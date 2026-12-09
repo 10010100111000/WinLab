@@ -1,10 +1,9 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { LabRecord } from '../../types';
-import { LabRepository } from '../../storage/LabRepository';
+import { createDefaultLab, LabRepository } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from './NetworkEngine';
-import type { LabRepository } from '../../storage/LabRepository';
 
 function makeMachine(id: string, displayName: string) {
   return {
@@ -303,6 +302,17 @@ describe('Network Engine v1', () => {
   });
 });
 
+
+describe('Default Lab Package schema', () => {
+  it('creates a schema-valid two-Machine LAN baseline', () => {
+    const lab = createDefaultLab();
+    expect(LabRecordSchema.safeParse(lab).success).toBe(true);
+    expect(Object.keys(lab.blueprint.machines)).toEqual(['server-01', 'server-02']);
+    expect(lab.blueprint.networkSegments['segment-lan-01'].name).toBe('LAN01');
+    expect(lab.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01'].addresses[0].address)
+      .toBe('192.168.10.10');
+  });
+});
 
 describe('Lab Package persistence and migration', () => {
   async function deleteLabDatabase(): Promise<void> {
