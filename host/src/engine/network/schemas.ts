@@ -170,6 +170,7 @@ const EmptyArgsSchema = z.object({}).strict();
 export const NetworkEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({ engine: z.literal('network'), operation: z.literal('interface.list'), target: NetworkTargetSchema, arguments: EmptyArgsSchema }),
   z.object({ engine: z.literal('network'), operation: z.literal('interface.set-admin-state'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, adminState: z.enum(['up', 'down']) }).strict() }),
+  z.object({ engine: z.literal('network'), operation: z.literal('interface.set-dns'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, dnsServers: z.array(ipv4Text).optional(), searchSuffixes: z.array(z.string().max(253)).optional() }).strict().refine(args => args.dnsServers !== undefined || args.searchSuffixes !== undefined, 'At least one DNS setting must be provided.') }),
   z.object({ engine: z.literal('network'), operation: z.literal('address.add'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, address: ipv4Text, prefixLength: z.number().int().min(1).max(30) }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('address.remove'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, address: ipv4Text }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('route.list'), target: NetworkTargetSchema, arguments: EmptyArgsSchema }),
