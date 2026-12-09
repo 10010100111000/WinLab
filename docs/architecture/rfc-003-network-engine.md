@@ -1,8 +1,8 @@
 # RFC 003 — Network Engine
 
 > Status: Draft  
-> Version: 0.2  
-> Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
+> Version: 0.3  
+> Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. Purpose
 
@@ -41,6 +41,7 @@ The first executable slice supports:
 - ARP request / reply on one Segment.
 - ICMPv4 Echo Request / Echo Reply between running Machines on the same directly attached L2 Segment, using either a connected route or an explicit on-link static route.
 - A bounded, expiring ARP cache per source NIC, with caller-scoped list, remove and clear operations.
+- A bounded, Host-only UDP datagram delivery path for registered Protocol Service Instances, using IPv4 direct/on-link reachability only.
 - Structured network events and a monotonically increasing network revision.
 
 ### 3.2 Explicitly deferred
@@ -53,7 +54,7 @@ The following are not implemented by Network Engine v1:
 - Router forwarding between L3 subnets, NAT and dynamic routing.
 - Switch devices, VLAN access/trunk behavior, MAC learning and spanning tree.
 - Firewall / ACL packet filtering.
-- External Internet access, TCP/UDP sessions and application protocols.
+- External Internet access, general-purpose UDP sockets, TCP sessions and arbitrary application protocols. Host-only UDP datagram delivery to registered Protocol Service Instances is defined in Section 8.1; it is not a Runtime socket API.
 - Packet fragmentation, reassembly and full MTU behavior.
 - Real-time packet loss or bandwidth emulation.
 
@@ -205,6 +206,41 @@ Rules:
 - Network mutations are committed to the Host Lab record before a success response is sent.
 - A failed IndexedDB transaction returns \`PersistenceFailed\`; the Runtime must not report the operation as saved.
 
+### 8.1 Host-only UDP Service Delivery
+
+Protocol Services may ask the Host Network Engine to deliver a bounded UDP datagram. This is an internal Host API, not an operation exposed to Runtime iframes.
+
+~~~typescript
+interface HostUdpDeliveryRequest {
+  sourceMachineId: MachineId; // supplied by trusted Host orchestration, never by Runtime input
+  destinationAddress: IPv4Address;
+  destinationPort: number;
+  payload: Uint8Array;
+  correlationId: string;
+}
+
+interface HostUdpDeliveryResult {
+  sourceMachineId: MachineId;
+  sourceInterfaceId: NetworkInterfaceId;
+  sourceAddress: IPv4Address;
+  destinationMachineId: MachineId;
+  destinationInterfaceId: NetworkInterfaceId;
+  destinationAddress: IPv4Address;
+  destinationPort: number;
+}
+~~~
+
+Rules:
+
+- Only the Host Protocol Service Engine may invoke this API. Runtime iframes cannot send arbitrary UDP payloads or select another Machine as the source.
+- The Engine performs the same route selection, NIC state validation, ARP resolution and destination endpoint checks used by the supported IPv4 data plane.
+- A direct connected route or explicit on-link static route may deliver to a Machine NIC on the same L2 Segment. A route requiring a Router returns CommandNotSupported.
+- The destination Machine must be running and the destination NIC must be attached and administratively up.
+- The Network Engine returns the resolved delivery path. The Protocol Service Engine then matches the destination against a running Service Instance binding and dispatches the payload. The Network Engine does not parse DNS or other application payloads.
+- Responses use the same path in reverse, initiated by the Host on behalf of the service Machine.
+- The initial DNS profile limits UDP payloads to 512 bytes. Fragmentation, reassembly and TCP fallback are not supported.
+- Events record addresses, ports, payload length and correlation ID; raw payload bytes are never copied into Network Events.
+
 ## 9. Initial Operation Contract
 
 | Operation | Arguments | Result |
@@ -243,6 +279,7 @@ The Engine uses stable codes, not message-string parsing:
 - \`CommandNotSupported\`
 - \`RevisionConflict\`
 - \`PersistenceFailed\`
+- \`TransportPayloadTooLarge\`
 
 Each error includes a human-readable message and optional structured details such as conflicting interface IDs, selected route ID or unsupported feature.
 
@@ -266,6 +303,9 @@ The initial event types are:
 - \`network.icmp.echo.request\`
 - \`network.icmp.echo.reply\`
 - \`network.icmp.echo.failed\`
+- \`network.udp.datagram.request\`
+- \`network.udp.datagram.delivered\`
+- \`network.udp.datagram.failed\`
 
 Events contain no credentials or secrets. A request's correlation ID ties the Runtime command, Engine operation and resulting network events together.
 
@@ -309,7 +349,7 @@ Events contain no credentials or secrets. A request's correlation ID ties the Ru
 
 ### Acceptance Boundary
 
-Network Engine v1 is complete only when the unit tests and browser integration tests pass. This does not mean DNS, DHCP, routing between subnets, VLAN, firewall, AD DS or application protocols are complete.
+Network Engine v1 is complete only when the unit tests and browser integration tests pass. The Host-only UDP service delivery extension does not expose general sockets and does not make DNS, DHCP, routing between subnets, VLAN, firewall, AD DS or arbitrary application protocols complete.
 
 ## 14. Implementation Sequence
 
@@ -318,5 +358,6 @@ Network Engine v1 is complete only when the unit tests and browser integration t
 - **003-C — Runtime Bridge:** per-operation schemas, Machine identity binding, persistence acknowledgement and Hosted \`WS.net.shared\` facade.
 - **003-D — Windows Command Integration:** migrate \`ipconfig\`, \`ping\`, \`Get-NetIPAddress\`, \`New-NetIPAddress\`, and \`Test-Connection\` to the asynchronous shared facade.
 - **003-E — Router / Switch Expansion:** L3 forwarding, NetworkLinks, Switch Ports, VLAN and device runtime state; specified and tested before claiming support.
+- **003-F — Protocol Service Transport:** bounded Host-only UDP delivery to registered service bindings, with direct/on-link routing, ARP, response delivery and negative-path tests.
 
-RFC 003 v0.2 records the bounded ARP cache management API, on-link static route behavior and the first Windows route/ARP command integration. Later increments must update this RFC before expanding the data plane.
+RFC 003 v0.3 records the Windows route/ARP command integration and defines a Host-only UDP delivery boundary for Protocol Services. The UDP path is not a general Runtime socket API and remains limited to directly reachable registered services.

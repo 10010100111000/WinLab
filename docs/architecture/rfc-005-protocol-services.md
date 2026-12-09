@@ -1,0 +1,359 @@
+# RFC 005 — Protocol Services (DNS First Slice)
+
+> Status: Draft
+> Version: 0.1
+> Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md)
+
+## 1. Purpose
+
+This RFC defines the Lab-scoped Protocol Service Registry and the first executable service: DNS.
+
+Protocol Services are not fields inside a Machine Runtime Snapshot. They are Host-owned service instances that listen on explicit Machine NIC bindings and process requests delivered through the Network Engine.
+
+The first DNS slice must support authoritative DNS for standard, file-backed primary zones. It must provide real DNS record and response semantics, rather than returning success from a local record lookup that bypasses network reachability.
+
+## 2. Decisions
+
+1. The Host owns one Protocol Service Registry per Lab. Service instances are stored in Lab Runtime State and referenced by stable IDs.
+2. A Service Instance belongs to one host Machine. Its endpoint is defined by explicit NIC, address, port and transport bindings.
+3. Windows Service Control Manager state and Protocol Service endpoint state are related through a Service Adapter; they are not two independent sources of truth for whether a protocol endpoint can answer requests.
+4. DNS client server lists and search suffixes remain in the canonical Machine Network Runtime State.
+5. DNS client cache remains client-local Runtime state. It is not stored in the DNS Server Service Instance.
+6. File-backed DNS zones and records are owned by the DNS Service Instance. AD-integrated zones are owned by the Directory Application Partition and are deferred until RFC 004 defines Directory Engine behavior.
+7. DNS queries must traverse the Host-only UDP service delivery path defined by RFC 003 v0.3. A Protocol Service must never read another Machine's Runtime Snapshot to answer a query.
+8. The Standalone WinLab DNS model remains available for Standalone mode. Hosted mode must use the asynchronous Protocol Service API and must not fall back to WS.state.dns.
+9. A Service Instance that is stopped, failed, unbound or unreachable cannot return a successful protocol response.
+10. Unsupported DNS behavior returns a structured error or DNS response code; it must not be silently simulated as a successful answer.
+
+## 3. Scope
+
+### 3.1 Protocol Service Registry
+
+The initial registry supports the service kinds already reserved by RFC 001:
+
+- DNS
+- DHCP
+- LDAP
+- Kerberos KDC
+- SMB
+- RPC
+- WinRM
+
+Only DNS is implemented by this RFC's first slice. The other service kinds remain typed extension points and must not be shown as working services until their own behavior is implemented.
+
+A Lab Runtime State implementation must include:
+
+- A services map keyed by ServiceInstanceId.
+- A service revision counter.
+- A bounded Protocol Service Event list and monotonic event sequence.
+- Schema validation and migration for all persisted service records.
+
+Service state must not be copied into MachineRuntimeState or RuntimeProviderSnapshot.
+
+### 3.2 DNS v1
+
+DNS v1 supports:
+
+- One DNS Service Instance per host Machine.
+- Explicit UDP port 53 bindings to one or more Machine NICs.
+- Standard, file-backed primary zones.
+- Forward and reverse lookup zones.
+- SOA and NS zone-apex records.
+- A, AAAA, CNAME, MX, NS, PTR, SRV and TXT resource records.
+- Authoritative queries for zones hosted by the selected DNS Service Instance.
+- CNAME chaining with a bounded hop count and loop detection.
+- NXDOMAIN and NODATA distinction.
+- Zone pause, resume, create and delete.
+- Resource record add, update and delete.
+- Persistence across Host reload.
+
+DNS over UDP uses the standard DNS message format for one IN question. The first slice supports the standard QUERY opcode and the record types listed above. The maximum UDP payload is 512 bytes.
+
+### 3.3 Explicitly Deferred
+
+The following are not implemented by DNS v1:
+
+- AD-integrated zones and replication scopes. These require RFC 004 Directory Partitions and Replica ownership.
+- Secure or non-secure dynamic DNS updates. Secure updates require Kerberos authentication and Directory ACL evaluation.
+- Recursive resolution, root hints, general forwarders and conditional forwarders.
+- External Internet DNS.
+- Secondary and stub zones.
+- AXFR, IXFR and NOTIFY.
+- DNS over TCP, TCP fallback for truncated responses, EDNS0 and DNSSEC.
+- LLMNR and NetBIOS name resolution.
+- IPv6 network transport. AAAA records may be stored and returned over IPv4 DNS transport, but IPv6 reachability is not implied.
+
+## 4. Service Instance Ownership
+
+### 4.1 Generic Service Instance
+
+The registry follows the RFC 001 ServiceInstanceState contract:
+
+~~~typescript
+type ProtocolServiceKind =
+  | "dns"
+  | "dhcp"
+  | "ldap"
+  | "kerberos-kdc"
+  | "smb"
+  | "rpc"
+  | "winrm";
+
+interface ServiceBinding {
+  interfaceId: NetworkInterfaceId;
+  address?: string;
+  port: number;
+  transport: "tcp" | "udp";
+}
+
+interface ServiceInstanceState {
+  id: ServiceInstanceId;
+  hostMachineId: MachineId;
+  serviceType: ProtocolServiceKind;
+  status: "stopped" | "starting" | "running" | "failed";
+  bindings: ServiceBinding[];
+  configuration: ServiceConfiguration;
+  runtimeData: ServiceRuntimeData;
+  revision: number;
+}
+~~~
+
+The registry enforces at most one DNS Service Instance per host Machine in v1. A binding with no explicit address means all eligible IPv4 addresses on that NIC. Bindings reference stable NIC IDs, never display names.
+
+### 4.2 DNS Service Configuration
+
+~~~typescript
+interface DnsServiceConfiguration {
+  recursionEnabled: false;
+  allowZoneTransfers: false;
+  listenOn: "bound-interfaces";
+}
+
+interface DnsServiceRuntimeData {
+  zones: Record<DnsZoneId, DnsZoneState>;
+}
+
+interface DnsZoneState {
+  id: DnsZoneId;
+  name: string;
+  kind: "primary";
+  storage: "file";
+  fileName: string;
+  paused: boolean;
+  serial: number;
+  records: DnsResourceRecord[];
+}
+~~~
+
+The DNS Service Instance is the authority for file-backed zones. The file name is a stable service-owned path such as the DNS Server data directory. The serialized zone state is authoritative; any virtual filesystem view of the zone file is a projection and must not become a second writable copy.
+
+### 4.3 Resource Record Model
+
+Every record has a stable ID, a relative owner name, a type, a TTL and type-specific validated data.
+
+~~~typescript
+interface DnsRecordBase {
+  id: DnsRecordId;
+  ownerName: string; // "@" represents the zone apex
+  ttl: number;
+}
+
+type DnsResourceRecord =
+  | (DnsRecordBase & { type: "A"; data: { address: string } })
+  | (DnsRecordBase & { type: "AAAA"; data: { address: string } })
+  | (DnsRecordBase & { type: "CNAME" | "NS" | "PTR"; data: { target: string } })
+  | (DnsRecordBase & { type: "MX"; data: { preference: number; exchange: string } })
+  | (DnsRecordBase & { type: "SRV"; data: { priority: number; weight: number; port: number; target: string } })
+  | (DnsRecordBase & { type: "TXT"; data: { strings: string[] } })
+  | (DnsRecordBase & { type: "SOA"; data: { primaryServer: string; responsibleParty: string; refresh: number; retry: number; expire: number; minimum: number } });
+~~~
+
+Rules:
+
+- Zone and owner names are canonicalized case-insensitively. FQDNs are returned with a trailing dot at protocol boundaries.
+- Every primary zone has exactly one SOA record and at least one apex NS record.
+- SOA serial is derived from the zone serial and increases on every successful zone mutation.
+- A CNAME owner cannot contain other ordinary record types. A CNAME chain is limited to eight hops and must detect loops.
+- Duplicate records are rejected. TTL and numeric record fields are range-validated.
+- A and AAAA data are validated as IP addresses; MX, NS, PTR, CNAME and SRV targets are validated as DNS names.
+- Dynamic update timestamps are not used in v1 because dynamic DNS updates are deferred.
+
+## 5. DNS Query Semantics
+
+### 5.1 Client Server Selection
+
+A Hosted DNS client resolves through the DNS Server list configured on its Machine NICs:
+
+1. An explicit Server parameter, when present, overrides the configured list.
+2. Otherwise, the client uses configured DNS server addresses in deterministic NIC-index and list order.
+3. Every candidate server must be reached through the Network Engine. A server address is not trusted merely because it appears in the client configuration.
+4. If no DNS Server is configured, return DNS_SERVER_NOT_CONFIGURED.
+5. If the selected server has no reachable DNS Service Instance bound to UDP 53, return a structured transport/service error. Do not fall back to the local legacy DNS model.
+
+For a single-label name, the client tries configured search suffixes in order and then the absolute name. A name ending in a dot is treated as absolute. The initial resolver does not implement Windows devolution rules.
+
+### 5.2 Authoritative Lookup
+
+The DNS Service selects the most specific active zone that is authoritative for the queried name.
+
+- A matching record produces an authoritative answer with the configured TTL.
+- A CNAME response includes the alias and follows the target within the hosted zones, subject to the hop limit.
+- A name that does not exist in an authoritative zone returns NXDOMAIN.
+- An existing owner name without the requested type returns NOERROR with an empty answer section (NODATA).
+- If no authoritative zone matches and recursion is disabled, return REFUSED.
+- A paused zone is not authoritative for the query.
+- No response may be fabricated from another Machine's WS.state, localStorage or Provider Snapshot.
+
+The initial DNS server is authoritative-only. It does not query root hints or forwarders.
+
+### 5.3 DNS Wire and Transport
+
+The Host Protocol Service Engine encodes a standard DNS query message, sends it through the RFC 003 Host-only UDP delivery API to the selected server address on port 53, dispatches it to the matching running DNS Service Instance, and returns the encoded response through the reverse delivery path.
+
+The first wire implementation supports:
+
+- Standard QUERY opcode.
+- One IN question per request.
+- The record types supported by DNS v1.
+- Standard response codes, authoritative-answer flag, TTL and truncation flag.
+- UDP payloads up to 512 bytes.
+
+EDNS0, multiple questions, DNSSEC, TCP fallback and zone transfer are deferred. If an answer exceeds 512 bytes, the server sets the TC bit and truncates at a resource-record boundary. It must not return a partial answer without setting TC.
+
+The Network Engine validates routing, NIC state, ARP and destination Machine reachability. The Protocol Service Engine performs Service Instance binding lookup and DNS message handling. These responsibilities must remain separate.
+
+## 6. Runtime Bridge Contract
+
+Hosted Runtime requests use the RFC 002 request/response envelope and are bound to the calling Machine identity.
+
+Initial Protocol operations:
+
+| Operation | Arguments | Result |
+|---|---|---|
+| service.list | none | Service Instances hosted by the calling Machine |
+| dns.resolve | name, type, server? | DNS response and typed answer records |
+| dns.zone.list | serviceInstanceId | Zones owned by the selected local DNS Service Instance |
+| dns.zone.create | serviceInstanceId, name, fileName | New standard primary zone |
+| dns.zone.delete | serviceInstanceId, zoneId | Deleted zone |
+| dns.zone.pause | serviceInstanceId, zoneId | Paused zone |
+| dns.zone.resume | serviceInstanceId, zoneId | Resumed zone |
+| dns.record.add | serviceInstanceId, zoneId, record | Added record |
+| dns.record.update | serviceInstanceId, zoneId, recordId, changes | Updated record |
+| dns.record.remove | serviceInstanceId, zoneId, recordId | Removed record |
+
+Rules:
+
+- The Host derives the caller Machine from the Runtime Adapter identity.
+- DNS administration operations may only mutate a Service Instance whose hostMachineId equals the caller Machine in v1. Remote DNS administration is deferred.
+- A DNS query may target a remote DNS server, but the request must use the caller Machine's configured DNS server list or an explicit IPv4 Server parameter and must traverse Network Engine UDP delivery.
+- Service Instance IDs and Zone IDs are validated against the Lab record. Arbitrary object paths and direct state mutation are forbidden.
+- The Runtime receives typed response records and structured errors. It never receives a reference to a mutable Service Instance object.
+
+## 7. Service Lifecycle and Windows Integration
+
+The Windows Service Control Manager remains the OS-visible control plane. The Protocol Service Registry represents the actual protocol endpoint.
+
+A Service Adapter must:
+
+- Create a DNS Service Instance only when the DNS Server role is installed through an authoritative Host-owned role operation.
+- Map DNS Server service start/stop to ServiceInstanceState.status.
+- Register UDP 53 bindings against stable NIC IDs.
+- Make the endpoint unavailable when the Service Instance is stopped, failed, or has no eligible binding.
+- Reconcile bindings when NIC addresses or administrative state change.
+- Remove or disable the Service Instance when the role is removed.
+
+The Host must not infer installed roles by inspecting an opaque legacy Provider Snapshot. Until the canonical role adapter is implemented, DNS Service Instances used in tests must be explicitly seeded in the Host Lab fixture.
+
+## 8. WinLab Integration
+
+- Standalone mode continues to use the existing WS.dns model.
+- Hosted mode uses a new asynchronous WS.protocol.dns facade.
+- Resolve-DnsName and nslookup are the first client commands migrated to the Protocol Service Engine.
+- Get-DnsClientServerAddress and DNS suffix configuration continue to use the Network Engine as their source of truth.
+- ipconfig /all reads DNS server and suffix settings from canonical Machine Network Runtime State.
+- DNS Server PowerShell cmdlets and DNS Manager use the same Protocol Service operations. They must not keep a second Hosted DNS zone store.
+- dnscmd and the full DNS Manager feature set may be migrated after the initial query and zone/record command slice.
+- A Hosted command that is not migrated must return NotSupported rather than use WS.dns.
+
+## 9. Error Contract
+
+Stable service errors include:
+
+- DNS_SERVER_NOT_CONFIGURED
+- DNS_NAME_ERROR (NXDOMAIN)
+- DNS_NO_DATA
+- DNS_REFUSED
+- DNS_SERVER_UNAVAILABLE
+- DNS_SERVICE_STOPPED
+- DNS_PORT_UNREACHABLE
+- DNS_INVALID_NAME
+- DNS_INVALID_RECORD
+- DNS_ZONE_NOT_FOUND
+- DNS_RECORD_EXISTS
+- DNS_NOT_AUTHORIZED
+- DNS_NOT_SUPPORTED
+- TRANSPORT_NO_ROUTE
+- TRANSPORT_HOST_UNREACHABLE
+- TRANSPORT_PAYLOAD_TOO_LARGE
+
+DNS response codes and Host transport errors are distinct. A transport failure must not be converted into NXDOMAIN.
+
+## 10. Events and Observability
+
+Protocol Service Events include:
+
+- protocol.service.registered
+- protocol.service.started
+- protocol.service.stopped
+- protocol.service.failed
+- protocol.dns.zone.created
+- protocol.dns.zone.deleted
+- protocol.dns.zone.paused
+- protocol.dns.zone.resumed
+- protocol.dns.record.added
+- protocol.dns.record.updated
+- protocol.dns.record.removed
+- protocol.dns.query.received
+- protocol.dns.query.answered
+- protocol.dns.query.failed
+
+Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and simulated timestamp. DNS query events may record name, type, response code and answer count, but must not store raw packet payloads or credentials.
+
+## 11. Test Plan
+
+### Unit Tests
+
+- DNS name canonicalization and zone selection.
+- Record type and data validation.
+- SOA / NS zone-apex invariants.
+- CNAME exclusivity, chain limit and loop detection.
+- A, AAAA, CNAME, MX, NS, PTR, SRV, TXT and SOA encoding / decoding.
+- NXDOMAIN, NODATA, REFUSED and truncation behavior.
+- Service binding selection and stopped-service behavior.
+- Service Instance and zone schema validation.
+
+### Browser Integration Tests
+
+- DC01 hosts a DNS Service Instance bound to its Lab NIC on UDP 53.
+- WS01 uses DC01's IP as its configured DNS server.
+- WS01 resolves an A record through Network Engine ARP and UDP delivery.
+- WS01 resolves a manually registered LDAP/Kerberos SRV record.
+- Isolated Segment, missing route, stopped DNS service and missing binding each fail with the correct error.
+- A DNS zone and record survive Host reload.
+- DNS queries never read DC01's Runtime Snapshot directly.
+- Standalone DNS tests continue to pass unchanged.
+
+## 12. Implementation Sequence
+
+- **005-A — Service Registry:** typed ServiceInstanceState, Lab persistence, schema migration, Service Adapter contract and lifecycle events.
+- **005-B — DNS Data Model:** zones, records, file-backed persistence, validation and serial handling.
+- **005-C — DNS Transport:** RFC 003 UDP delivery, DNS wire encoder/decoder, authoritative query handler and response delivery.
+- **005-D — Runtime Client Bridge:** WS.protocol.dns, Resolve-DnsName, nslookup and Hosted ipconfig integration.
+- **005-E — Server Administration Bridge:** DNS Server PowerShell cmdlets, DNS Manager and dnscmd migration.
+- **005-F — AD Integration:** AD-integrated zones, secure dynamic updates and automatic DC/KDC SRV registration after RFC 004 is implemented.
+
+## 13. Acceptance Boundary
+
+DNS v1 is complete only when a client Machine can query a separate running DNS Service Instance through the configured NIC DNS server list, Network Engine UDP delivery and a persisted authoritative zone. A local in-memory lookup or direct read of another Machine's Runtime Snapshot does not satisfy acceptance.
+
+DHCP, AD-integrated DNS, secure dynamic updates, LDAP, Kerberos, SMB, RPC and general recursive Internet DNS remain separate implementation milestones.
