@@ -53,3 +53,4 @@ The two origins communicate only through the versioned \`MessageChannel\` protoc
 - Strict Runtime / Machine identity checks and Zod validation of protocol messages.
 
 This phase uses \`legacy-isolated\` WinLab Provider Snapshots. Machines do not yet share a Network Engine, Active Directory directory, DNS, Kerberos or SMB services. The Host returns \`NotSupported\` for shared Engine requests rather than pretending cross-machine communication works.
+
