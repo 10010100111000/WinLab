@@ -83,7 +83,15 @@
     if (!flushTimer) flushTimer = setTimeout(flush, 0);
     if (isHosted() && WS.runtime.markDirty) WS.runtime.markDirty([...pendingTopics]);
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 250);
+    saveTimer = setTimeout(() => {
+      const pending = saveNow();
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch(error => {
+          persistenceOk = false;
+          if (isHosted() && WS.runtime.reportError) WS.runtime.reportError(error);
+        });
+      }
+    }, 250);
   }
   function flush() {
     flushTimer = null;
@@ -106,7 +114,7 @@
     const s = JSON.parse(text);
     if (!s || typeof s !== 'object' || !s.meta) throw new Error('Not a lab state file.');
     WS.state = ensure(s);
-    saveNow();
+    return saveNow();
   }
 
   /* ---------- checkpoints (Hyper-V style snapshots of the whole lab) ---------- */
