@@ -88,6 +88,9 @@ React Flow Nodes / Edges 是底层资源关系的可视化投影，不是权威�
 ### 4.1 ID
 
 ~~~typescript
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
 type Id<T extends string> = string & { readonly __kind: T };
 
 type LabId = Id<"Lab">;
