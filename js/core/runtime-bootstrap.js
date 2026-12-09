@@ -213,14 +213,15 @@
     }
   }
 
-  function handleRestore(message) {
+  async function handleRestore(message) {
     try {
       const snapshot = message.payload && message.payload.providerSnapshot;
       if (!validSnapshot(snapshot)) throw fail('SnapshotInvalid', 'The restore snapshot is invalid.');
       if (!attached || !WS.store) throw fail('RuntimeNotReady', 'Runtime state cannot be restored before initialization.');
       if (snapshot.revision < snapshotRevision) throw fail('RevisionConflict', 'The restore snapshot is older than the current Runtime state.');
-      WS.store.applyState(snapshot.data);
       snapshotRevision = snapshot.revision;
+      const persisted = await WS.store.applyState(snapshot.data);
+      if (persisted === false) throw fail('PersistenceFailed', 'The Host did not persist the restored Runtime state.', true);
       send('runtime.ack', { ok: true, operation: 'restore', revision: snapshotRevision }, message.requestId);
     } catch (error) {
       sendError(error, message.requestId);
