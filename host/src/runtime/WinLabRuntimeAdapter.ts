@@ -157,11 +157,6 @@ export class WinLabRuntimeAdapter {
       || hello.runtimeId !== this.identity.runtimeId) return;
 
     window.removeEventListener('message', this.handleWindowMessage);
-    if (this.handshakeTimer != null) {
-      window.clearTimeout(this.handshakeTimer);
-      this.handshakeTimer = null;
-    }
-
     const channel = new MessageChannel();
     this.port = channel.port1;
     this.port.onmessage = eventMessage => {
@@ -215,6 +210,10 @@ export class WinLabRuntimeAdapter {
         return;
       }
       case 'runtime.initialized':
+        if (this.handshakeTimer != null) {
+          window.clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = null;
+        }
         this.setStatus('ready');
         this.mountResolve?.();
         this.mountResolve = null;
