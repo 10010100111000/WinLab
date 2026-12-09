@@ -130,6 +130,17 @@ button {
   box-shadow: 0 0 0 3px #65c99620;
 }
 
+.power-dot.starting,
+.power-dot.stopping {
+  background: #e9bd75;
+  box-shadow: 0 0 0 3px #e9bd7520;
+}
+
+.power-dot.error {
+  background: #e98282;
+  box-shadow: 0 0 0 3px #e9828220;
+}
+
 .machine-name {
   font-size: 12px;
   font-weight: 650;
