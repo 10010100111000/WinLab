@@ -528,17 +528,31 @@
 
   async function hostedRouteCommand(argv, io) {
     const args = argv.slice();
+    if (args.some(arg => arg === '/?' || arg === '-?')) {
+      io.writeLine('Usage: ROUTE PRINT | ADD destination MASK netmask [gateway] [METRIC metric] [IF interface] | DELETE destination [MASK netmask] [gateway] [IF interface]');
+      io.writeLine('Hosted Network Engine v1 supports IPv4 routes only.');
+      return 0;
+    }
     if (args.some(arg => /^[-/]6$/i.test(arg))) {
       io.writeLine('IPv6 routing is not supported by Network Engine v1.');
       return 1;
     }
+    const unknownSwitch = args.find(arg => /^[-/]/.test(arg) && !/^[-/](p|4)$/i.test(arg));
+    if (unknownSwitch) {
+      io.writeLine('The route option ' + unknownSwitch + ' is not supported by Hosted Network Engine v1.');
+      return 1;
+    }
     const opIndex = args.findIndex(arg => /^(print|add|delete)$/i.test(arg));
+    if (opIndex < 0 && args.some(arg => !/^[-/](p|4)$/i.test(arg))) {
+      io.writeLine('Unknown or unsupported route operation. Use ROUTE /? for help.');
+      return 1;
+    }
     const operation = opIndex < 0 ? 'print' : lc(args[opIndex]);
     if (operation === 'print') {
       try { await hostedRoutePrint(io); return 0; }
       catch (error) { io.writeLine(error instanceof Error ? error.message : String(error)); return 1; }
     }
-    const rest = args.slice(opIndex + 1).filter(arg => !/^-p$/i.test(arg));
+    const rest = args.slice(opIndex + 1).filter(arg => !/^[-/]p$/i.test(arg));
     const destination = rest[0];
     if (!U.isValidIp(destination || '')) {
       io.writeLine('The destination must be a valid IPv4 address.');

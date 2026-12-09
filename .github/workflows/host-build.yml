@@ -5,13 +5,23 @@ on:
     branches:
       - feat/hosted-runtime-bootstrap
     paths:
+      - ".github/workflows/host-build.yml"
       - "host/**"
+      - "index.html"
+      - "js/core/**"
+      - "js/model/network.js"
+      - "js/term/**"
   pull_request:
     branches:
       - docs/ad-lab-architecture-baseline
       - main
     paths:
+      - ".github/workflows/host-build.yml"
       - "host/**"
+      - "index.html"
+      - "js/core/**"
+      - "js/model/network.js"
+      - "js/term/**"
 
 permissions:
   contents: read
@@ -38,8 +48,7 @@ jobs:
       - name: Syntax check WinLab Runtime modules
         run: |
           node --check js/model/network.js
-          node --check js/term/natives.js
-          node --check js/term/ps-cmdlets-net.js
+          for file in js/term/*.js; do node --check "$file"; done
       - name: Build Host
         working-directory: host
         run: npm run build

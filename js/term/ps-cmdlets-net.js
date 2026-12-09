@@ -527,6 +527,7 @@
   cmdlet({ name: 'Get-NetRoute', module: 'NetTCPIP', synopsis: 'Gets the IP route table.',
     params: routeSelect,
     async process(ctx, p) {
+      if (p.AddressFamily === 'IPv6') ctx.throw({ message: 'IPv6 routes are not supported by Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Get-NetRoute' });
       const result = await sharedRoutesForCommand(ctx, p);
       const rows = result.routes.filter(route => route.interface.kind === 'machine-nic').filter(route => {
         const adapter = result.byId.get(route.interface.interfaceId);

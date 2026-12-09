@@ -78,6 +78,8 @@ async function getPersistedNetworkState(page: import('@playwright/test').Page): 
       networkRevision: record?.runtimeState?.networkRevision,
       firstArp: record?.runtimeState?.machineNetworks?.['server-01']?.arpCache || [],
       secondArp: record?.runtimeState?.machineNetworks?.['server-02']?.arpCache || [],
+      firstRoutes: record?.runtimeState?.machineNetworks?.['server-01']?.routes || [],
+      secondRoutes: record?.runtimeState?.machineNetworks?.['server-02']?.routes || [],
       eventTypes: (record?.runtimeState?.networkEvents || []).map((event: { type: string }) => event.type)
     };
   });
@@ -164,6 +166,15 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     await cmd.execute('route delete 10.30.0.0 mask 255.255.255.0 192.168.10.1 if 6');
     const routeDelete = cmdConsole.text();
     cmdConsole.clear();
+    await cmd.execute('route add 10.31.0.0 mask 255.255.255.0 if 6');
+    const onLinkRouteAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route print');
+    const onLinkRoutePrint = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route delete 10.31.0.0 mask 255.255.255.0 if 6');
+    const onLinkRouteDelete = cmdConsole.text();
+    cmdConsole.clear();
     await cmd.execute('arp -d 192.168.10.11');
     const arpDelete = cmdConsole.text();
     cmdConsole.clear();
@@ -186,9 +197,15 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     psConsole.clear();
     await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
     const routeAfter = psConsole.text();
+    psConsole.clear();
+    await ps.execute("New-NetRoute -DestinationPrefix '10.20.0.0/24' -InterfaceIndex 6 -RouteMetric 20 -PassThru");
+    const onLinkRoute = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
+    const onLinkRouteVisible = psConsole.text();
     const errors = ps.errors.length;
     await ws.net.shared.ping('192.168.10.11', 1);
-    return { arpBefore, routePrint, routeAdd, routeAdded, routeDelete, arpDelete, arpAfter, getRoutes, newRoute, routeVisible, removeRoute, routeAfter, errors };
+    return { arpBefore, routePrint, routeAdd, routeAdded, routeDelete, onLinkRouteAdd, onLinkRoutePrint, onLinkRouteDelete, arpDelete, arpAfter, getRoutes, newRoute, routeVisible, removeRoute, routeAfter, onLinkRoute, onLinkRouteVisible, errors };
   });
   expect(networkCommands.arpBefore).toContain('192.168.10.11');
   expect(networkCommands.routePrint).toContain('192.168.10.0');
@@ -196,12 +213,17 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(networkCommands.routeAdd).toContain('OK!');
   expect(networkCommands.routeAdded).toContain('10.30.0.0');
   expect(networkCommands.routeDelete).toContain('OK!');
+  expect(networkCommands.onLinkRouteAdd).toContain('OK!');
+  expect(networkCommands.onLinkRoutePrint).toContain('10.31.0.0');
+  expect(networkCommands.onLinkRouteDelete).toContain('OK!');
   expect(networkCommands.arpDelete).toContain('OK!');
   expect(networkCommands.arpAfter).not.toContain('192.168.10.11');
   expect(networkCommands.getRoutes).toContain('192.168.10.0/24');
   expect(networkCommands.newRoute).toContain('10.20.0.0/24');
   expect(networkCommands.routeVisible).toContain('10.20.0.0/24');
   expect(networkCommands.routeAfter).not.toContain('10.20.0.0/24');
+  expect(networkCommands.onLinkRoute).toContain('10.20.0.0/24');
+  expect(networkCommands.onLinkRouteVisible).toContain('10.20.0.0/24');
   expect(networkCommands.errors).toBe(0);
 
   // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
@@ -234,6 +256,14 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(persistedNetwork.secondArp).toEqual(expect.arrayContaining([
     expect.objectContaining({ interfaceId: 'nic-server-02', address: '192.168.10.10' })
   ]));
+  expect(persistedNetwork.firstRoutes).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      destination: '10.20.0.0/24',
+      origin: 'static',
+      interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' }
+    })
+  ]));
+  expect(persistedNetwork.firstRoutes.find((route: { destination: string }) => route.destination === '10.20.0.0/24')?.nextHop).toBeUndefined();
   expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.request');
   expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.reply');
   await expectNoLegacySharedStorage(runtime);
