@@ -64,6 +64,7 @@ export class WinLabRuntimeAdapter {
   private mountResolve: (() => void) | null = null;
   private mountReject: ((error: Error) => void) | null = null;
   private pendingInitPayload: RuntimeInitPayload | null = null;
+  private runtimeInitialized = false;
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
 
@@ -91,6 +92,7 @@ export class WinLabRuntimeAdapter {
     this.hostSequence = 0;
     this.runtimeSequence = 0;
     this.disposed = false;
+    this.runtimeInitialized = false;
     this.setStatus('mounting');
 
     const url = new URL(this.runtimeUrl);
@@ -214,6 +216,7 @@ export class WinLabRuntimeAdapter {
           window.clearTimeout(this.handshakeTimer);
           this.handshakeTimer = null;
         }
+        this.runtimeInitialized = true;
         this.setStatus('ready');
         this.mountResolve?.();
         this.mountResolve = null;
@@ -360,8 +363,10 @@ export class WinLabRuntimeAdapter {
     this.setStatus('flushing');
     try {
       await this.requestControl('flush');
-    } finally {
       if (!this.disposed) this.setStatus('ready');
+    } catch (error) {
+      if (!this.disposed) this.setStatus('dirty');
+      throw error;
     }
   }
 
@@ -370,26 +375,32 @@ export class WinLabRuntimeAdapter {
   }
 
   async unmount(): Promise<void> {
-    if (!this.iframe) return;
-    try {
-      if (this.port && !this.disposed && ['ready', 'dirty', 'flushing'].includes(this.status)) {
+    const iframe = this.iframe;
+    if (!iframe) return;
+
+    // Never remove a live Runtime if its final Host-owned snapshot was not acknowledged.
+    if (this.port && this.runtimeInitialized && !this.disposed) {
+      try {
         await this.requestControl('dispose');
+      } catch (error) {
+        this.setStatus('dirty');
+        throw error;
       }
-    } finally {
-      this.disposed = true;
-      if (this.handshakeTimer != null) window.clearTimeout(this.handshakeTimer);
-      window.removeEventListener('message', this.handleWindowMessage);
-      for (const [requestId, pending] of this.pending) {
-        window.clearTimeout(pending.timer);
-        pending.reject(new Error('WinLab Runtime was unmounted.'));
-        this.pending.delete(requestId);
-      }
-      this.port?.close();
-      this.port = null;
-      this.iframe.remove();
-      this.iframe = null;
-      this.identity = null;
-      this.setStatus('unmounted');
     }
-  }
-}
+
+    this.disposed = true;
+    this.runtimeInitialized = false;
+    if (this.handshakeTimer != null) window.clearTimeout(this.handshakeTimer);
+    window.removeEventListener('message', this.handleWindowMessage);
+    for (const [requestId, pending] of this.pending) {
+      window.clearTimeout(pending.timer);
+      pending.reject(new Error('WinLab Runtime was unmounted.'));
+      this.pending.delete(requestId);
+    }
+    this.port?.close();
+    this.port = null;
+    iframe.remove();
+    this.iframe = null;
+    this.identity = null;
+    this.setStatus('unmounted');
+  }}
