@@ -2,7 +2,7 @@
 
 > 状态：Draft  
 > 版本：0.1  
-> 关联：[架构与产品基线](./README.md) · [RFC 001 v0.3](./rfc-001-core-data-model-v0.3.md) · [RFC 001 Review](./rfc-001-review.md)
+> 关联：[架构与产品基线](./README.md) · [RFC 001 v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 001 Review](./rfc-001-review.md)
 
 ## 1. 目标
 
@@ -620,7 +620,7 @@ interface RuntimeEvent {
 
 ### 9.5 LabPackage Schema Gate
 
-RFC 001 v0.3 now includes runtimeProviderSnapshots in LabRuntimeState and makes MachineRuntimeState a discriminated union:
+RFC 001 v0.4 now includes runtimeProviderSnapshots in LabRuntimeState and makes MachineRuntimeState a discriminated union:
 
 - legacy-isolated: the Machine record contains lifecycle metadata and providerSnapshotRevision; the RuntimeProviderSnapshot is the sole persisted representation of the legacy WinLab WS.state for that Machine.
 - canonical: the typed MachineRuntimeState is authoritative; a full duplicate Provider Snapshot must not be retained.
