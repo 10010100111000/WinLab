@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { LabRecordSchema } from './lab-schema.js';
 import { createDefaultLab, migrateSchema2Lab } from './LabRepository.js';
 
+type TestDnsZone = {
+  records: Array<{
+    id: string;
+    ownerName: string;
+    ttl: number;
+    type: string;
+    data: unknown;
+  }>;
+};
+
+function dnsZone(lab: ReturnType<typeof createDefaultLab>): TestDnsZone {
+  const services = lab.runtimeState.services as Record<string, { runtimeData: { zones: Record<string, TestDnsZone> } }>;
+  return services['dns-server-01'].runtimeData.zones['zone-example-test'];
+}
+
 function withDnsService() {
   const lab = structuredClone(createDefaultLab());
   lab.runtimeState.services['dns-server-01'] = {
@@ -91,14 +106,14 @@ describe('Protocol Service Lab schema', () => {
 
   it('rejects a primary zone without exactly one apex SOA and an apex NS record', () => {
     const lab = withDnsService();
-    const zone = lab.runtimeState.services['dns-server-01'].runtimeData.zones['zone-example-test'];
+    const zone = dnsZone(lab);
     zone.records = zone.records.filter(record => record.type !== 'SOA');
     expect(LabRecordSchema.safeParse(lab).success).toBe(false);
   });
 
   it('rejects CNAME coexistence with other ordinary records at the same owner', () => {
     const lab = withDnsService();
-    const zone = lab.runtimeState.services['dns-server-01'].runtimeData.zones['zone-example-test'];
+    const zone = dnsZone(lab);
     zone.records.push({
       id: 'record-cname',
       ownerName: 'ns1',
