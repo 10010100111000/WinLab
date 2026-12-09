@@ -64,6 +64,7 @@ The tests run in headless Firefox and need only Node.js and Firefox, with no pac
 node tests/run-headless.mjs              # every suite
 node tests/run-headless.mjs dns labs     # just these suites
 node tests/run-headless.mjs snap --shot assist   # stop at a screen and save a screenshot
+node --test tests/runtime-bootstrap-test.mjs    # Hosted Runtime protocol and state isolation
 ```
 
 Logs, DOM dumps and screenshots go to `.test-output/`.
