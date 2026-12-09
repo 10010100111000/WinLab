@@ -114,7 +114,23 @@ export default function App() {
       },
       onError: error => {
         machineTransitionRef.current = false;
-        if (!cancelled) setRuntimeError(error.message);
+        if (!cancelled) {
+          setRuntimeError(error.message);
+          setLab(current => {
+            if (!current) return current;
+            const next: LabRecord = {
+              ...current,
+              machines: current.machines.map(machine => machine.id === activeMachine.id
+                ? { ...machine, powerState: 'error' }
+                : machine),
+              updatedAt: Date.now()
+            };
+            void repository.saveLab(next).catch(saveError => {
+              setRuntimeError(saveError instanceof Error ? saveError.message : String(saveError));
+            });
+            return next;
+          });
+        }
       }
     });
     adapterRef.current = adapter;
