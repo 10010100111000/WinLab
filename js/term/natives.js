@@ -2073,7 +2073,7 @@ MOUNTVOL drive: /S
       io.writeLine(MOUNTVOL_HELP + '\nPossible values for VolumeName along with current mount points are:\n');
       const cd = S.cdrom();
       const list = vols().map(v => [v.path, v.letter || v.paths.length ? [...(v.letter ? [v.letter + ':\\'] : []), ...v.paths] : null]);
-      if (cd) list.push([`\\\\?\\Volume{${U.hashStr('cdrom').toString(16).padStart(8, '0')}-0000-0000-0000-000000000000}\`, cd.letter ? [cd.letter + ':\\'] : null]);
+      if (cd) list.push([`\\\\?\\Volume{${U.hashStr('cdrom').toString(16).padStart(8, '0')}-0000-0000-0000-000000000000}\\`, cd.letter ? [cd.letter + ':\\'] : null]);
       for (const [path, mounts] of list) io.writeLine(`    ${path}\n${mounts ? mounts.map(m => '        ' + m).join('\n') : '        *** NO MOUNT POINTS ***'}\n`);
       return 0;
     }
