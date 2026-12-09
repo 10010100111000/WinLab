@@ -144,9 +144,6 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     if (!runtimeState.machineNetworks[machineId]) {
       issue(['runtimeState', 'machineNetworks', machineId], 'Every Machine requires canonical Network Runtime State, even when it has no NICs.');
     }
-    if (!Object.prototype.hasOwnProperty.call(runtimeState.machineNetworks, machineId)) {
-      issue(['runtimeState', 'machineNetworks', machineId], 'Machine Network Runtime State is missing.');
-    }
   }
 
   for (const [machineId, runtime] of Object.entries(runtimeState.machines)) {
@@ -220,6 +217,16 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       for (const portId of Object.keys(runtime.ports)) {
         if (!device.ports[portId]) issue(['runtimeState', 'networkDevices', deviceId, 'ports', portId], 'Network Device Runtime references a missing port.');
       }
+      runtime.macForwardingTable.forEach((entry, index) => {
+        if (!device.ports[entry.portId]) issue(['runtimeState', 'networkDevices', deviceId, 'macForwardingTable', index, 'portId'], 'MAC forwarding entry references a missing device port.');
+      });
+      runtime.routes.forEach((route, index) => {
+        if (route.interface.kind !== 'network-device-port'
+          || route.interface.deviceId !== deviceId
+          || !device.ports[route.interface.portId]) {
+          issue(['runtimeState', 'networkDevices', deviceId, 'routes', index, 'interface'], 'Network Device routes must use an egress port owned by that device.');
+        }
+      });
     }
   }
 
