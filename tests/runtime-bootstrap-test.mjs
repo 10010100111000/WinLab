@@ -108,7 +108,7 @@ function initPayload(ids, overrides = {}) {
 }
 
 test('standalone mode does not start a Host handshake', () => {
-  const runtime = createRuntime({ search: '', hostOrigins: [] });
+  const runtime = createRuntime({ search: '?hosted=0', hostOrigins: [] });
   assert.equal(runtime.window.WS.runtime.hosted, false);
 });
 
@@ -181,6 +181,7 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.deepEqual(await enginePromise, { address: '192.168.10.10' });
 
   runtime.window.WS.store = { save: () => runtime.window.WS.runtime.persistState(state) };
+  runtime.window.WS.shell = {};
   port.receive(hostEnvelope(ids, 4, 'runtime.control', { operation: 'flush' }, 'flush-1'));
   await new Promise(resolve => setImmediate(resolve));
   const secondSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
