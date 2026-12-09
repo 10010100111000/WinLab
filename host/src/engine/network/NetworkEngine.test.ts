@@ -496,6 +496,44 @@ describe('Lab Package persistence and migration', () => {
     });
   }
 
+  it('serializes concurrent Network Engine and Machine lifecycle mutations without losing either state', async () => {
+    await deleteLabDatabase();
+    const repository = new LabRepository();
+    const lab = await repository.loadOrCreateDefault();
+
+    await repository.mutateLab(lab.metadata.id, current => {
+      for (const machine of Object.values(current.runtimeState.machines)) {
+        machine.powerState = 'running';
+        machine.bootState = 'ready';
+      }
+      return { value: current, changed: true };
+    });
+
+    const engine = new NetworkEngine(repository);
+    const [ping] = await Promise.all([
+      engine.execute('ad-lab-default', 'server-01',
+        request('server-01', 'icmp.echo', { destination: '192.168.10.11', count: 1 }), 'corr-idb-concurrency'),
+      repository.mutateLab(lab.metadata.id, current => {
+        current.runtimeState.machines['server-01'].revision += 1;
+        current.metadata.runtimeRevision += 1;
+        return { value: current, changed: true };
+      })
+    ]);
+
+    expect(ping.ok).toBe(true);
+    const persisted = await repository.getLab(lab.metadata.id);
+    expect(persisted.runtimeState.machines['server-01'].revision).toBeGreaterThan(0);
+    expect(persisted.runtimeState.networkRevision).toBeGreaterThan(0);
+    expect(persisted.runtimeState.machineNetworks['server-01'].arpCache)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ interfaceId: 'nic-server-01', address: '192.168.10.11' })
+      ]));
+    expect(persisted.runtimeState.networkEvents.some(event => event.type === 'network.icmp.echo.reply')).toBe(true);
+
+    await repository.close();
+    await deleteLabDatabase();
+  });
+
   it('rolls back a transactional mutation that breaks Lab references', async () => {
     await deleteLabDatabase();
     const repository = new LabRepository();
