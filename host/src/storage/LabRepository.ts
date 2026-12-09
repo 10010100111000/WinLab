@@ -260,8 +260,11 @@ function migrateLegacyLab(raw: Record<string, unknown>): LabRecord {
 export class LabRepository {
   private dbPromise: Promise<IDBDatabase> | null = null;
 
-  close(): void {
-    if (this.dbPromise) void this.dbPromise.then(db => db.close()).catch(() => {});
+  async close(): Promise<void> {
+    if (this.dbPromise) {
+      const db = await this.dbPromise.catch(() => null);
+      db?.close();
+    }
     this.dbPromise = null;
   }
 
