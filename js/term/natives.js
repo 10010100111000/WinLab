@@ -98,15 +98,77 @@
     }
     return out;
   }
+  async function hostedIpconfigText(all) {
+    const [interfaceData, routeData] = await Promise.all([
+      WS.net.shared.listInterfaces(),
+      WS.net.shared.listRoutes()
+    ]);
+    const out = ['', 'Windows IP Configuration', ''];
+    if (all) {
+      out.push(dots('Host Name') + WS.sys.name);
+      out.push(dots('Primary Dns Suffix ') + (WS.state.system.domain || ''));
+      out.push(dots('Node Type') + 'Hybrid');
+      out.push(dots('IP Routing Enabled') + 'No');
+      out.push(dots('WINS Proxy Enabled') + 'No');
+    }
+    for (const item of interfaceData.interfaces || []) {
+      const definition = item.definition;
+      const config = item.configuration;
+      const attachment = item.attachment;
+      const connected = !!attachment && attachment.enabled && config.adminState === 'up';
+      const addresses = config.addresses || [];
+      const defaultRoute = (routeData.routes || []).find(route =>
+        route.destination === '0.0.0.0/0'
+        && route.interface.kind === 'machine-nic'
+        && route.interface.interfaceId === definition.id
+      );
+      out.push(\`Ethernet adapter \${definition.name}:\`, '');
+      if (!connected) {
+        out.push(dots('Media State') + 'Media disconnected', dots('Connection-specific DNS Suffix ') + '', '');
+        continue;
+      }
+      out.push(dots('Connection-specific DNS Suffix ') + (config.searchSuffixes[0] || ''));
+      if (all) {
+        out.push(dots('Description') + 'WinLab Virtual Ethernet Adapter');
+        out.push(dots('Physical Address') + definition.macAddress);
+        out.push(dots('DHCP Enabled') + (config.dhcp.enabled ? 'Yes' : 'No'));
+        out.push(dots('Autoconfiguration Enabled') + 'Yes');
+      }
+      for (const assignment of addresses) {
+        if (assignment.origin !== 'static' && assignment.origin !== 'dhcp') continue;
+        out.push(dots('IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        out.push(dots('Subnet Mask') + U.prefixToMask(assignment.prefixLength));
+      }
+      out.push(dots('Default Gateway') + (defaultRoute ? defaultRoute.nextHop || '' : ''));
+      if (all) {
+        if (config.dnsServers.length) {
+          out.push(dots('DNS Servers') + config.dnsServers[0]);
+          for (const server of config.dnsServers.slice(1)) out.push(' '.repeat(39) + server);
+        }
+        out.push(dots('NetBIOS over Tcpip') + 'Enabled');
+      }
+      out.push('');
+    }
+    return out;
+  }
+
   defineNative('ipconfig', async (argv, io) => {
     const a = argv.map(lc);
     const flag = a.find(x => /^[/-]/.test(x));
-    if (!flag || flag === '/all' || flag === '-all') { ipconfigText(flag != null).forEach(l => io.writeLine(l)); return 0; }
+    if (!flag || flag === '/all' || flag === '-all') {
+      const lines = WS.runtime && WS.runtime.hosted ? await hostedIpconfigText(flag != null) : ipconfigText(flag != null);
+      lines.forEach(line => io.writeLine(line));
+      return 0;
+    }
     if (flag === '/?' || flag === '-?') { io.writeLine('\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n                                 /renew [adapter] | /release [adapter] |\n                                 /renew6 [adapter] | /release6 [adapter] |\n                                 /flushdns | /displaydns | /registerdns |\n                                 /showclassid adapter |\n                                 /setclassid adapter [classid] |\n                                 /showclassid6 adapter |\n                                 /setclassid6 adapter [classid] ]\n'); return 0; }
     if (flag === '/flushdns') { io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.'); return 0; }
     if (flag === '/registerdns') { io.writeLine('\nWindows IP Configuration\n\nRegistration of the DNS resource records for all adapters of this computer has been initiated. Any errors will be reported in the Event Viewer in 15 minutes.'); return 0; }
     if (flag === '/displaydns') { io.writeLine('\nWindows IP Configuration\n\n    localhost\n    ----------------------------------------\n    Record Name . . . . . : localhost\n    Record Type . . . . . : 1\n    Time To Live  . . . . : 604800\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : 127.0.0.1\n'); return 0; }
     if (flag === '/release' || flag === '/renew') {
+      if (WS.runtime && WS.runtime.hosted) {
+        io.writeLine('DHCP Client operations are not supported until the DHCP Engine is implemented.');
+        return 1;
+      }
       const ad = WS.net.adapter();
       io.writeLine('\nWindows IP Configuration\n');
       if (flag === '/renew') await io.wait(800);
@@ -134,6 +196,52 @@
       else target = argv[i];
     }
     if (!target) { io.writeLine('IP address must be specified.'); return 1; }
+    if (WS.runtime && WS.runtime.hosted) {
+      if (!U.isValidIp(target)) {
+        io.writeLine(\`Ping request could not find host \${target}. DNS resolution is not implemented in Network Engine v1.\`);
+        return 1;
+      }
+      io.writeLine('');
+      io.writeLine(\`Pinging \${target} with \${size} bytes of data:\`);
+      let sent = 0, recv = 0;
+      const times = [];
+      let stopped = false;
+      const limit = forever ? Number.MAX_SAFE_INTEGER : count;
+      for (let i = 0; i < limit; i++) {
+        let reply = null;
+        try {
+          const result = await WS.net.shared.ping(target, 1);
+          reply = result.replies && result.replies[0];
+        } catch (error) {
+          const code = error && error.code;
+          const message = error instanceof Error ? error.message : String(error);
+          io.writeLine(code === 'HostUnreachable'
+            ? \`Reply from \${target}: Destination host unreachable.\`
+            : code === 'NoRoute' || code === 'InterfaceDown'
+              ? 'PING: transmit failed. General failure.'
+              : message);
+        }
+        sent++;
+        const keepGoing = await io.wait(i === 0 ? 50 : 1000);
+        if (!keepGoing) { stopped = true; sent--; break; }
+        if (reply) {
+          recv++;
+          times.push(reply.timeMs);
+          io.writeLine(\`Reply from \${reply.address}: bytes=\${size} time\${reply.timeMs < 1 ? '<1' : '=' + reply.timeMs}ms TTL=\${reply.ttl}\`);
+        } else if (!stopped) {
+          io.writeLine('Request timed out.');
+        }
+      }
+      io.writeLine('');
+      io.writeLine(\`Ping statistics for \${target}:\`);
+      io.writeLine(\`    Packets: Sent = \${sent}, Received = \${recv}, Lost = \${sent - recv} (\${sent ? Math.round((sent - recv) * 100 / sent) : 0}% loss),\`);
+      if (times.length) {
+        io.writeLine('Approximate round trip times in milli-seconds:');
+        io.writeLine(\`    Minimum = \${Math.min(...times)}ms, Maximum = \${Math.max(...times)}ms, Average = \${Math.round(times.reduce((a, b) => a + b, 0) / times.length)}ms\`);
+      }
+      if (stopped) io.writeLine('Control-C');
+      return times.length ? 0 : 1;
+    }
     const first = WS.net.ping(target, 1);
     if (first.error) { io.writeLine(first.error); return 1; }
     const ip = first.ip;
