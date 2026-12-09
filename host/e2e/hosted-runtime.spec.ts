@@ -103,7 +103,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 
   // The two independent WinLab Runtime instances now use the Host-owned Network Engine.
   const firstToSecond = await runtime.evaluate(async () => {
-    const ws = window as typeof window & { WS: any };
+    const ws = (window as typeof window & { WS: any }).WS;
     const interfaces = await ws.net.shared.listInterfaces();
     const ping = await ws.net.shared.ping('192.168.10.11', 2);
     return { interfaces, ping };
@@ -126,7 +126,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   const restoredSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
   expect(restoredSecondName).toBe('WS01');
   const secondToFirst = await runtime.evaluate(async () => {
-    const ws = window as typeof window & { WS: any };
+    const ws = (window as typeof window & { WS: any }).WS;
     return ws.net.shared.ping('192.168.10.10', 1);
   });
   expect(secondToFirst).toMatchObject({
