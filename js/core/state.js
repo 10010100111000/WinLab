@@ -64,9 +64,10 @@
       try {
         const pending = WS.runtime.persistState(WS.state);
         if (pending && typeof pending.then === 'function') {
-          pending.then(() => { persistenceOk = true; }, () => { persistenceOk = false; });
-        } else if (pending === false) persistenceOk = false;
-        return pending;
+          return pending.then(() => { persistenceOk = true; return true; }, () => { persistenceOk = false; return false; });
+        }
+        if (pending === false) persistenceOk = false;
+        return pending !== false;
       } catch (e) {
         persistenceOk = false;
         return Promise.reject(e);
