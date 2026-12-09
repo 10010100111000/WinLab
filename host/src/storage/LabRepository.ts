@@ -1,5 +1,12 @@
-import type { LabRecord, MachineRecord } from '../types';
 import { RuntimeProviderSnapshotSchema, type RuntimeProviderSnapshot } from '../runtime/protocol';
+import type {
+  LabRecord,
+  MachineDefinition,
+  MachineNetworkConfig,
+  MachineRuntimeState,
+  NetworkInterfaceDefinition
+} from '../types';
+import { LabRecordSchema } from './lab-schema';
 
 const DB_NAME = 'adlab-host-v1';
 const DB_VERSION = 1;
@@ -13,8 +20,201 @@ interface SnapshotRecord {
   updatedAt: number;
 }
 
+interface MutationResult<T> {
+  value: T;
+  changed: boolean;
+}
+
+function slug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80) || 'machine';
+}
+
+function macFor(index: number): string {
+  const value = Math.max(1, index) >>> 0;
+  return '02-AD-' + [
+    (value >>> 16) & 255,
+    (value >>> 8) & 255,
+    value & 255
+  ].map(part => part.toString(16).padStart(2, '0')).join('-').toUpperCase();
+}
+
+function machineDefinition(labId: string, id: string, displayName: string, osProfileId: string, osProfileVersion: string): MachineDefinition {
+  return {
+    id,
+    labId,
+    displayName,
+    kind: 'windows-server',
+    osProfileId,
+    osProfileVersion,
+    hardware: { vcpu: 2, memoryMB: 4096 },
+    tags: []
+  };
+}
+
+function networkConfig(interfaceId: string, address: string): MachineNetworkConfig {
+  return {
+    interfaces: {
+      [interfaceId]: {
+        interfaceId,
+        adminState: 'up',
+        addresses: [{ address, prefixLength: 24, origin: 'static' }],
+        dhcp: { enabled: false, state: 'disabled' },
+        dnsServers: [],
+        searchSuffixes: []
+      }
+    },
+    routes: [],
+    arpCache: []
+  };
+}
+
+function buildLab(
+  labId: string,
+  name: string,
+  machines: Array<{
+    id: string;
+    displayName: string;
+    osProfileId: string;
+    osProfileVersion: string;
+    powerState: 'stopped' | 'running' | 'starting' | 'stopping' | 'error';
+    ownershipMode: 'legacy-isolated' | 'canonical';
+    providerSnapshotRevision?: number;
+  }>
+): LabRecord {
+  const now = Date.now();
+  const machineDefinitions: Record<string, MachineDefinition> = {};
+  const machineRuntime: Record<string, MachineRuntimeState> = {};
+  const networkInterfaces: Record<string, NetworkInterfaceDefinition> = {};
+  const machineNetworks: Record<string, MachineNetworkConfig> = {};
+  const networkAttachments: Record<string, {
+    id: string;
+    labId: string;
+    endpoint: { kind: 'machine-nic'; interfaceId: string };
+    segmentId: string;
+    enabled: boolean;
+  }> = {};
+  const nodes: Record<string, { x: number; y: number }> = {};
+
+  machines.forEach((machine, index) => {
+    const machineId = machine.id;
+    const nicId = 'nic-' + slug(machineId);
+    const attachmentId = 'attachment-' + slug(machineId);
+    const address = '192.168.10.' + String(10 + index);
+    machineDefinitions[machineId] = machineDefinition(
+      labId,
+      machineId,
+      machine.displayName,
+      machine.osProfileId,
+      machine.osProfileVersion
+    );
+    const bootState = machine.powerState === 'running' ? 'ready'
+      : machine.powerState === 'error' ? 'failed'
+      : machine.powerState === 'starting' ? 'booting'
+      : machine.powerState === 'stopping' ? 'restarting'
+      : 'off';
+    if (machine.ownershipMode === 'canonical') {
+      machineRuntime[machineId] = {
+        machineId,
+        revision: 0,
+        powerState: machine.powerState,
+        bootState,
+        ownershipMode: 'canonical',
+        system: {},
+        localSecurity: {},
+        installedRoles: {},
+        windowsServices: {},
+        filesystem: {},
+        registry: {},
+        eventLog: {},
+        extensions: {}
+      };
+    } else {
+      machineRuntime[machineId] = {
+        machineId,
+        revision: 0,
+        powerState: machine.powerState,
+        bootState,
+        ownershipMode: 'legacy-isolated',
+        providerSnapshotRevision: machine.providerSnapshotRevision || 0
+      };
+    }
+    networkInterfaces[nicId] = {
+      id: nicId,
+      labId,
+      machineId,
+      name: 'Ethernet',
+      macAddress: macFor(index + 1),
+      adapterType: 'ethernet',
+      enabledByDefault: true
+    };
+    networkAttachments[attachmentId] = {
+      id: attachmentId,
+      labId,
+      endpoint: { kind: 'machine-nic', interfaceId: nicId },
+      segmentId: 'segment-lan-01',
+      enabled: true
+    };
+    machineNetworks[machineId] = networkConfig(nicId, address);
+    nodes[machineId] = { x: 120 + (index % 4) * 220, y: 120 + Math.floor(index / 4) * 150 };
+  });
+
+  return {
+    format: 'ad-lab',
+    schemaVersion: 2,
+    metadata: {
+      id: labId,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      blueprintRevision: 1,
+      runtimeRevision: 1,
+      layoutRevision: 1,
+      tags: []
+    },
+    blueprint: {
+      labId,
+      machines: machineDefinitions,
+      networkInterfaces,
+      networkSegments: {
+        'segment-lan-01': {
+          id: 'segment-lan-01',
+          labId,
+          name: 'LAN01',
+          kind: 'ethernet',
+          mtu: 1500,
+          description: 'Default shared Lab Ethernet segment'
+        }
+      },
+      subnets: {
+        'subnet-lan-01': {
+          id: 'subnet-lan-01',
+          labId,
+          cidr: '192.168.10.0/24',
+          addressFamily: 'ipv4',
+          description: 'Default Lab IPv4 subnet'
+        }
+      },
+      networkDevices: {},
+      networkAttachments,
+      networkLinks: {}
+    },
+    runtimeState: {
+      machines: machineRuntime,
+      machineNetworks,
+      networkDevices: {},
+      networkRevision: 0,
+      networkEvents: [],
+      clock: { mode: 'realtime', simulatedNow: now, speed: 1, paused: false }
+    },
+    layout: {
+      nodes,
+      viewport: { x: 0, y: 0, zoom: 1 }
+    }
+  };
+}
+
 function createDefaultLab(): LabRecord {
-  const machines: MachineRecord[] = [
+  return buildLab(DEFAULT_LAB_ID, 'Active Directory Lab', [
     {
       id: 'server-01',
       displayName: 'SERVER01',
@@ -31,15 +231,30 @@ function createDefaultLab(): LabRecord {
       powerState: 'stopped',
       ownershipMode: 'legacy-isolated'
     }
-  ];
-  return {
-    id: DEFAULT_LAB_ID,
-    name: 'Active Directory Lab',
-    schemaVersion: 1,
-    machines,
-    activeMachineId: machines[0].id,
-    updatedAt: Date.now()
-  };
+  ]);
+}
+
+function migrateLegacyLab(raw: Record<string, unknown>): LabRecord {
+  const legacyMachines = Array.isArray(raw.machines) ? raw.machines as Array<Record<string, unknown>> : [];
+  const machines = legacyMachines.map((machine, index) => ({
+    id: String(machine.id || 'server-' + String(index + 1).padStart(2, '0')),
+    displayName: String(machine.displayName || machine.id || 'SERVER' + String(index + 1).padStart(2, '0')),
+    osProfileId: String(machine.osProfileId || 'windows-server-2025'),
+    osProfileVersion: String(machine.osProfileVersion || 'winlab-1'),
+    powerState: (['stopped', 'running', 'starting', 'stopping', 'error'].includes(String(machine.powerState))
+      ? String(machine.powerState) : 'stopped') as 'stopped' | 'running' | 'starting' | 'stopping' | 'error',
+    ownershipMode: machine.ownershipMode === 'canonical' ? 'canonical' as const : 'legacy-isolated' as const
+  }));
+  return buildLab(
+    String(raw.id || DEFAULT_LAB_ID),
+    String(raw.name || 'Active Directory Lab'),
+    machines.length ? machines : createDefaultLab().metadata.id === DEFAULT_LAB_ID
+      ? [
+          { id: 'server-01', displayName: 'SERVER01', osProfileId: 'windows-server-2025', osProfileVersion: 'winlab-1', powerState: 'stopped', ownershipMode: 'legacy-isolated' },
+          { id: 'server-02', displayName: 'SERVER02', osProfileId: 'windows-server-2025', osProfileVersion: 'winlab-1', powerState: 'stopped', ownershipMode: 'legacy-isolated' }
+        ]
+      : []
+  );
 }
 
 export class LabRepository {
@@ -51,12 +266,18 @@ export class LabRepository {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'metadata.id' });
         if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'key' });
       };
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('Could not open AD Lab IndexedDB.'));
-      request.onblocked = () => reject(new Error('AD Lab IndexedDB upgrade is blocked by another open tab.'));
+      request.onerror = () => {
+        this.dbPromise = null;
+        reject(request.error || new Error('Could not open AD Lab IndexedDB.'));
+      };
+      request.onblocked = () => {
+        this.dbPromise = null;
+        reject(new Error('AD Lab IndexedDB upgrade is blocked by another open tab.'));
+      };
     });
     return this.dbPromise;
   }
@@ -68,32 +289,103 @@ export class LabRepository {
       const store = transaction.objectStore('labs');
       const request = store.get(DEFAULT_LAB_ID);
       let result: LabRecord | null = null;
+      let failure: Error | null = null;
 
       request.onsuccess = () => {
-        if (request.result) {
-          result = request.result as LabRecord;
-        } else {
-          result = createDefaultLab();
-          store.put(result);
+        try {
+          const raw = request.result as Record<string, unknown> | undefined;
+          if (!raw) {
+            result = createDefaultLab();
+            store.put(result);
+            return;
+          }
+
+          const parsed = LabRecordSchema.safeParse(raw);
+          if (parsed.success) {
+            result = parsed.data as LabRecord;
+            return;
+          }
+
+          if (raw.schemaVersion === 1 || Array.isArray(raw.machines)) {
+            result = migrateLegacyLab(raw);
+            const validated = LabRecordSchema.parse(result);
+            result = validated as LabRecord;
+            store.put(result);
+            return;
+          }
+
+          throw new Error('Stored Lab Package failed schema validation: ' + parsed.error.issues.map(issue => issue.path.join('.')).join(', '));
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error(String(error));
+          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
         }
       };
       transaction.oncomplete = () => {
         if (result) resolve(result);
-        else reject(new Error('Could not initialize the default Lab.'));
+        else reject(failure || new Error('Could not initialize the default Lab.'));
       };
-      transaction.onerror = () => reject(transaction.error || new Error('Could not read the Lab record.'));
-      transaction.onabort = () => reject(transaction.error || new Error('Lab initialization was aborted.'));
+      transaction.onerror = () => reject(failure || transaction.error || new Error('Could not read the Lab record.'));
+      transaction.onabort = () => reject(failure || transaction.error || new Error('Lab initialization was aborted.'));
+    });
+  }
+
+  async getLab(labId: string): Promise<LabRecord> {
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('labs', 'readonly');
+      const request = transaction.objectStore('labs').get(labId);
+      request.onsuccess = () => {
+        const parsed = LabRecordSchema.safeParse(request.result);
+        if (parsed.success) resolve(parsed.data as LabRecord);
+        else reject(new Error('Lab Package was not found or failed schema validation.'));
+      };
+      request.onerror = () => reject(request.error || new Error('Could not read the Lab Package.'));
     });
   }
 
   async saveLab(lab: LabRecord): Promise<void> {
+    const parsed = LabRecordSchema.parse(lab);
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction('labs', 'readwrite');
-      transaction.objectStore('labs').put({ ...lab, updatedAt: Date.now() });
+      const next: LabRecord = {
+        ...parsed,
+        metadata: { ...parsed.metadata, updatedAt: Date.now() }
+      } as LabRecord;
+      transaction.objectStore('labs').put(next);
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error || new Error('Could not save the Lab.'));
+      transaction.onerror = () => reject(transaction.error || new Error('Could not save the Lab Package.'));
       transaction.onabort = () => reject(transaction.error || new Error('Lab save was aborted.'));
+    });
+  }
+
+  async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => MutationResult<T>): Promise<T> {
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('labs', 'readwrite');
+      const store = transaction.objectStore('labs');
+      const request = store.get(labId);
+      let output: T | undefined;
+      let failure: Error | null = null;
+
+      request.onsuccess = () => {
+        try {
+          const parsed = LabRecordSchema.parse(request.result);
+          const lab = parsed as LabRecord;
+          const result = mutate(lab);
+          output = result.value;
+          if (result.changed) {
+            lab.metadata.updatedAt = Date.now();
+            store.put(lab);
+          }
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error(String(error));
+          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+        }
+      };
+      transaction.oncomplete = () => resolve(output as T);
+      transaction.onerror = () => reject(failure || transaction.error || new Error('Lab mutation failed.'));
+      transaction.onabort = () => reject(failure || transaction.error || new Error('Lab mutation was aborted.'));
     });
   }
 
@@ -131,7 +423,6 @@ export class LabRepository {
 
       request.onsuccess = () => {
         const current = request.result as SnapshotRecord | undefined;
-        // A later revision may already have been committed. Never overwrite it with an older message.
         if (current && current.snapshot.revision > snapshot.revision) return;
         if (current && current.snapshot.revision === snapshot.revision) {
           if (JSON.stringify(current.snapshot) !== JSON.stringify(snapshot)) {
