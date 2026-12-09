@@ -289,7 +289,7 @@ function resolveArp(
 
   const sourceOwnsAddress = source.config.addresses.some(item => item.address === address);
   if (sourceOwnsAddress) {
-    return success({ address, macAddress: source.definition.macAddress, interfaceId, cacheHit: true }, false);
+    return success({ address, macAddress: source.definition.macAddress, interfaceId, cacheHit: true, targetMachineId: sourceMachineId }, false);
   }
 
   const candidates = getActiveEndpoints(lab, segmentId, address);
@@ -309,7 +309,7 @@ function resolveArp(
   const cached = machineNetwork.arpCache.find(entry =>
     entry.interfaceId === interfaceId && entry.address === address && entry.expiresAtSimulated > now);
   if (cached && cached.macAddress.toUpperCase() === target.definition.macAddress.toUpperCase()) {
-    return success({ address, macAddress: cached.macAddress, interfaceId, cacheHit: true }, false);
+    return success({ address, macAddress: cached.macAddress, interfaceId, cacheHit: true, targetMachineId: target.machineId }, false);
   }
 
   addEvent(lab, sourceMachineId, 'network.arp.request', { interfaceId, address, segmentId }, now, correlationId);
