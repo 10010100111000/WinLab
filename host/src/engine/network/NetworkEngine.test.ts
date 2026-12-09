@@ -259,6 +259,41 @@ describe('Network Engine v1', () => {
     if (!result.ok) expect(result.error.code).toBe('NoRoute');
   });
 
+  it('delivers Host UDP over an explicit on-link static route on the same L2 Segment', async () => {
+    repository.lab.blueprint.machines['server-03'] = makeMachine('server-03', 'SERVER03');
+    repository.lab.blueprint.networkInterfaces['nic-server-03'] = {
+      id: 'nic-server-03', labId: 'lab-test', machineId: 'server-03', name: 'Ethernet',
+      macAddress: '02-AD-00-00-00-03', adapterType: 'ethernet', enabledByDefault: true
+    };
+    repository.lab.blueprint.networkAttachments['attachment-server-03'] = {
+      id: 'attachment-server-03', labId: 'lab-test',
+      endpoint: { kind: 'machine-nic', interfaceId: 'nic-server-03' },
+      segmentId: 'segment-lan-01', enabled: true
+    };
+    repository.lab.runtimeState.machines['server-03'] = {
+      machineId: 'server-03', revision: 0, powerState: 'running', bootState: 'ready',
+      ownershipMode: 'legacy-isolated', providerSnapshotRevision: 0
+    };
+    repository.lab.runtimeState.machineNetworks['server-03'] = makeNetwork('192.168.20.20', 'nic-server-03');
+
+    const route = await engine.execute('lab-test', 'server-01', request('server-01', 'route.add', {
+      id: 'on-link-udp-20', destination: '192.168.20.0/24',
+      interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' }, metric: 10
+    }), 'corr-udp-on-link-route');
+    expect(route.ok).toBe(true);
+
+    const result = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.20.20',
+      destinationPort: 53, payload: new Uint8Array([1, 2]), correlationId: 'corr-udp-on-link'
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({
+      sourceMachineId: 'server-01', sourceAddress: '192.168.10.10',
+      destinationMachineId: 'server-03', destinationAddress: '192.168.20.20',
+      destinationInterfaceId: 'nic-server-03', payloadLength: 2
+    });
+  });
   it('does not forward Host UDP datagrams through a configured next hop', async () => {
     repository.lab.runtimeState.machineNetworks['server-01'].routes.push({
       id: 'route-udp-router', destination: '10.20.0.0/24', nextHop: '192.168.10.1',
