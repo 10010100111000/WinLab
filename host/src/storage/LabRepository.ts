@@ -364,7 +364,7 @@ export class LabRepository {
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => MutationResult<T>): Promise<T> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('labs', 'readwrite');
+      const transaction = db.transaction('labs-v2', 'readwrite');
       const store = transaction.objectStore('labs-v2');
       const request = store.get(labId);
       let output: T | undefined;
