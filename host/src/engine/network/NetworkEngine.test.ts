@@ -373,6 +373,23 @@ describe('Lab Package persistence and migration', () => {
     });
   }
 
+  it('rolls back a transactional mutation that breaks Lab references', async () => {
+    await deleteLabDatabase();
+    const repository = new LabRepository();
+    const initial = await repository.loadOrCreateDefault();
+
+    await expect(repository.mutateLab(initial.metadata.id, lab => {
+      delete lab.blueprint.machines['server-01'];
+      return { value: true, changed: true };
+    })).rejects.toThrow();
+
+    const after = await repository.getLab(initial.metadata.id);
+    expect(after.blueprint.machines['server-01']).toBeDefined();
+    expect(LabRecordSchema.safeParse(after).success).toBe(true);
+    await repository.close();
+    await deleteLabDatabase();
+  });
+
   it('migrates the v1 Machine list to a schema-valid Lab Package and creates a default LAN', async () => {
     await deleteLabDatabase();
 
