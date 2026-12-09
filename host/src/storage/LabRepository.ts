@@ -213,7 +213,7 @@ function buildLab(
   };
 }
 
-function createDefaultLab(): LabRecord {
+export function createDefaultLab(): LabRecord {
   return buildLab(DEFAULT_LAB_ID, 'Active Directory Lab', [
     {
       id: 'server-01',
@@ -259,6 +259,11 @@ function migrateLegacyLab(raw: Record<string, unknown>): LabRecord {
 
 export class LabRepository {
   private dbPromise: Promise<IDBDatabase> | null = null;
+
+  close(): void {
+    if (this.dbPromise) void this.dbPromise.then(db => db.close()).catch(() => {});
+    this.dbPromise = null;
+  }
 
   private openDb(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
