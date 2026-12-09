@@ -403,4 +403,5 @@ export class WinLabRuntimeAdapter {
     this.iframe = null;
     this.identity = null;
     this.setStatus('unmounted');
-  }}
+  }
+}
