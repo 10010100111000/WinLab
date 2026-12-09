@@ -270,6 +270,129 @@ describe('Network Engine v1', () => {
     expect(result.error.code).toBe('GatewayUnreachable');
   });
 
+  it('routes through the correct NIC when a Machine has multiple interfaces', async () => {
+    const lab = repository.lab;
+    lab.blueprint.networkInterfaces['nic-server-01-lan02'] = {
+      id: 'nic-server-01-lan02',
+      labId: 'lab-test',
+      machineId: 'server-01',
+      name: 'Ethernet 2',
+      macAddress: '02-AD-00-00-01-01',
+      adapterType: 'ethernet',
+      enabledByDefault: true
+    };
+    lab.blueprint.networkInterfaces['nic-server-02-lan02'] = {
+      id: 'nic-server-02-lan02',
+      labId: 'lab-test',
+      machineId: 'server-02',
+      name: 'Ethernet 2',
+      macAddress: '02-AD-00-00-01-02',
+      adapterType: 'ethernet',
+      enabledByDefault: true
+    };
+    lab.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01-lan02'] = {
+      interfaceId: 'nic-server-01-lan02',
+      adminState: 'up',
+      addresses: [{ address: '10.20.0.10', prefixLength: 24, origin: 'static' }],
+      dhcp: { enabled: false, state: 'disabled' },
+      dnsServers: [],
+      searchSuffixes: []
+    };
+    lab.runtimeState.machineNetworks['server-02'].interfaces['nic-server-02-lan02'] = {
+      interfaceId: 'nic-server-02-lan02',
+      adminState: 'up',
+      addresses: [{ address: '10.20.0.11', prefixLength: 24, origin: 'static' }],
+      dhcp: { enabled: false, state: 'disabled' },
+      dnsServers: [],
+      searchSuffixes: []
+    };
+    lab.blueprint.networkAttachments['attachment-server-01-lan02'] = {
+      id: 'attachment-server-01-lan02',
+      labId: 'lab-test',
+      endpoint: { kind: 'machine-nic', interfaceId: 'nic-server-01-lan02' },
+      segmentId: 'segment-lan-02',
+      enabled: true
+    };
+    lab.blueprint.networkAttachments['attachment-server-02-lan02'] = {
+      id: 'attachment-server-02-lan02',
+      labId: 'lab-test',
+      endpoint: { kind: 'machine-nic', interfaceId: 'nic-server-02-lan02' },
+      segmentId: 'segment-lan-02',
+      enabled: true
+    };
+
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'icmp.echo', { destination: '10.20.0.11', count: 1 }), 'corr-multi-nic');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({
+      destinationMachineId: 'server-02',
+      sourceAddress: '10.20.0.10',
+      destinationAddress: '10.20.0.11',
+      interfaceId: 'nic-server-01-lan02',
+      sent: 1,
+      received: 1
+    });
+  });
+
+  it('selects the longest-prefix static route and uses metric as a tie-breaker', async () => {
+    const addRoute = (id: string, destination: string, metric: number) => engine.execute(
+      'lab-test',
+      'server-01',
+      request('server-01', 'route.add', {
+        id,
+        destination,
+        interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' },
+        metric
+      }),
+      'corr-' + id
+    );
+
+    expect((await addRoute('route-wide', '10.0.0.0/8', 5)).ok).toBe(true);
+    expect((await addRoute('route-specific-high-metric', '10.20.0.0/16', 50)).ok).toBe(true);
+    expect((await addRoute('route-specific-low-metric', '10.20.0.0/16', 10)).ok).toBe(true);
+
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'route.lookup', { destination: '10.20.30.40' }), 'corr-longest-prefix');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({
+      destination: '10.20.30.40',
+      route: { id: 'route-specific-low-metric', destination: '10.20.0.0/16', metric: 10 }
+    });
+  });
+
+  it('reports InterfaceDown instead of claiming a packet can leave a disabled NIC', async () => {
+    await engine.execute('lab-test', 'server-01',
+      request('server-01', 'interface.set-admin-state', { interfaceId: 'nic-server-01', adminState: 'down' }),
+      'corr-disable-nic');
+
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'icmp.echo', { destination: '192.168.10.11', count: 1 }), 'corr-down-nic');
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('InterfaceDown');
+  });
+
+  it('rejects a duplicate MAC address on the same L2 Segment', async () => {
+    repository.lab.blueprint.networkInterfaces['nic-server-02'].macAddress =
+      repository.lab.blueprint.networkInterfaces['nic-server-01'].macAddress;
+
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'address.add', {
+        interfaceId: 'nic-server-01',
+        address: '192.168.10.12',
+        prefixLength: 24
+      }), 'corr-mac-conflict');
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('MacConflict');
+  });
+
   it('binds every request to the calling Machine identity', async () => {
     const result = await engine.execute('lab-test', 'server-01',
       request('server-02', 'interface.list'), 'corr-identity');
