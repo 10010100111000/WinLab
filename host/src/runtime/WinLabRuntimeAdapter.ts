@@ -96,6 +96,16 @@ export class WinLabRuntimeAdapter {
     this.setStatus('mounting');
 
     const url = new URL(this.runtimeUrl);
+    const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+    if (url.origin === window.location.origin) {
+      throw new Error('WinLab Runtime must be hosted on a different Origin from the AD Lab Host.');
+    }
+    if (url.protocol !== 'https:' && !localHttp) {
+      throw new Error('WinLab Runtime must use HTTPS, except for localhost development.');
+    }
+    if (window.location.protocol === 'https:' && url.protocol !== 'https:') {
+      throw new Error('An HTTPS Host cannot embed an insecure HTTP Runtime.');
+    }
     this.runtimeOrigin = url.origin;
     url.searchParams.set('hosted', '1');
     url.searchParams.set('labId', this.identity.labId);
