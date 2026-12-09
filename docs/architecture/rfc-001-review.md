@@ -2,7 +2,7 @@
 
 > Review status: Completed with required amendments  
 > Reviewed revision: RFC 001 v0.1, commit 9c791e9  
-> Revised target: RFC 001 v0.2  
+> Revised target: RFC 001 v0.3  
 > Scope: data ownership, entity boundaries, network topology, AD directory model, WinLab integration, persistence and runtime contracts.
 
 ## 1. Executive conclusion
