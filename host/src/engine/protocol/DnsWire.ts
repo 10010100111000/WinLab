@@ -186,6 +186,26 @@ function decodeType(code: number): DnsRecordType {
   return type;
 }
 
+export function encodeDnsQuery(id: number, name: string, type: DnsRecordType, recursionDesired = true): Uint8Array {
+  if (!Number.isInteger(id) || id < 0 || id > 65535) {
+    throw new DnsWireError('InvalidRecord', 'A DNS message ID must be an unsigned 16-bit value.');
+  }
+  const writer = new ByteWriter();
+  writer.u16(id);
+  writer.u16(recursionDesired ? 0x0100 : 0);
+  writer.u16(1);
+  writer.u16(0);
+  writer.u16(0);
+  writer.u16(0);
+  writer.bytes(encodeName(name));
+  writer.u16(TYPE_CODE[type]);
+  writer.u16(1);
+  if (writer.length > 512) {
+    throw new DnsWireError('NotSupported', 'DNS v1 accepts UDP queries up to 512 bytes.');
+  }
+  return writer.toUint8Array();
+}
+
 export function decodeDnsQuery(packet: Uint8Array): DnsWireQuery {
   if (!(packet instanceof Uint8Array) || packet.byteLength < 12) {
     throw new DnsWireError('MalformedPacket', 'A DNS query must contain a complete 12-byte header.');

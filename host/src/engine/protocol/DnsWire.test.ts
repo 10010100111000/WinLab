@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canonicalizeDnsName,
   decodeDnsQuery,
+  encodeDnsQuery,
   DnsWireError,
   encodeDnsResponse,
   type DnsWireResourceRecord
@@ -25,6 +26,13 @@ describe('DNS wire codec', () => {
     expect(canonicalizeDnsName('.')).toBe('.');
   });
 
+  it('encodes standard single-question IN queries that decode back to the same question', () => {
+    const packet = encodeDnsQuery(0x4321, 'WWW.Example.Test', 'SRV');
+    const decoded = decodeDnsQuery(packet);
+    expect(decoded).toEqual({
+      id: 0x4321, flags: 0x0100, question: { name: 'www.example.test.', type: 'SRV' }
+    });
+  });
   it('decodes a standard single-question IN A query', () => {
     const decoded = decodeDnsQuery(queryPacket());
     expect(decoded).toEqual({
