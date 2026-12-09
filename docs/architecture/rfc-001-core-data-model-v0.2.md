@@ -1301,6 +1301,7 @@ interface SysvolFileState {
 
 SYSVOL 文件内容属于每台 DC 的文件 / SYSVOL Replica State。多 DC SYSVOL 复制语义在后续 RFC 中定义。
 
+~~~typescript
 interface DirectoryIndexes {
   groupPolicies: Record<GroupPolicyId, GroupPolicyDefinition>;
   trusts: Record<string, TrustRelationship>;
