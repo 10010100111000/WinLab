@@ -84,6 +84,8 @@ async function getPersistedNetworkState(page: import('@playwright/test').Page): 
 }
 
 test('two WinLab Server runtimes keep independent state across switch and reload', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', error => pageErrors.push(error.stack || error.message));
   await page.goto('/');
   try {
     await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
@@ -143,6 +145,13 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
 
   // CMD and PowerShell must use the same Host-owned route and ARP state.
+  const terminalApi = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return { native: typeof ws.term.native, nativeNames: typeof ws.term.nativeNames, registrySize: ws.term.natives ? Object.keys(ws.term.natives).length : -1, termKeys: Object.keys(ws.term) };
+  });
+  if (terminalApi.native !== 'function') {
+    throw new Error('Hosted terminal native registry is missing: ' + JSON.stringify(terminalApi) + '; page errors: ' + pageErrors.join(' | '));
+  }
   const networkCommands = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const cmdConsole = new ws.term.TextConsole();
