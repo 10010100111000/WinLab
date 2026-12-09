@@ -194,12 +194,24 @@ export interface NetworkDevicePortRuntimeState {
   allowedVlanIds?: number[];
 }
 
+export interface FirewallRule {
+  id: string;
+  action: 'allow' | 'deny';
+  direction: 'inbound' | 'outbound' | 'forward';
+  protocol: 'any' | 'tcp' | 'udp' | 'icmp';
+  source?: string;
+  destination?: string;
+  destinationPort?: number;
+  enabled: boolean;
+}
+
 export interface NetworkDeviceRuntimeState {
   deviceId: NetworkDeviceId;
   powerState: 'off' | 'booting' | 'running' | 'failed';
   ports: Record<NetworkDevicePortId, NetworkDevicePortRuntimeState>;
   macForwardingTable: Array<{ macAddress: string; portId: NetworkDevicePortId; vlanId?: number; learnedAtSimulated: number }>;
   routes: RouteEntry[];
+  firewallRules?: FirewallRule[];
   revision: number;
 }
 
