@@ -275,9 +275,10 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 - [RFC 001 v0.2 (superseded)](./rfc-001-core-data-model-v0.2.md)
 - [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
 - [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
+- [RFC 003 — Network Engine](./rfc-003-network-engine.md)
 - [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：仅保留历史入口，不作为开发依据。
 - RFC 002 — WinLab Runtime Isolation：Runtime Context、iframe、MessageChannel 和状态迁移。
-- RFC 003 — Network Engine：NIC、Segment、Subnet、Link、路由和服务可达性。
+- RFC 003 — Network Engine：NIC、Segment、Subnet、Attachment、Link、Routing、ARP、ICMP 和可达性。
 - RFC 004 — Active Directory Model：Forest、Domain、DC、Directory Replica、对象和安全描述符。
 - RFC 005 — Protocol Services：DNS、DHCP、LDAP、Kerberos、SMB、RPC。
 - RFC 006 — Persistence and Snapshot：保存、恢复、Checkpoint、Reset 和迁移。
