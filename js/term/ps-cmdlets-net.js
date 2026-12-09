@@ -362,10 +362,8 @@
     { label: 'ConnectionSpecificSuffix\nSearchList', width: 24, value: () => '{}' }, { label: 'RegisterThis\nConn.sAddress', width: 13, value: o => (o.RegisterThisConnectionsAddress ? 'True' : 'False') }, { label: 'UseSuffixWhen\nRegistering', value: o => (o.UseSuffixWhenRegistering ? 'True' : 'False') }] } });
   const dnsClientSel = { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] } };
   const dnsClientAdapters = async (ctx, p) => adaptersForCommand(ctx, {
-    InterfaceAlias: p.InterfaceAlias || (p.InterfaceIndex ? p.InterfaceIndex.map(index => {
-      if (isHostedNetwork()) return String(index);
-      return (WS.net.adapter(index) || {}).name || String(index);
-    }) : null)
+    InterfaceAlias: p.InterfaceAlias,
+    InterfaceIndex: p.InterfaceIndex
   }, 'MSFT_DNSClient');
   cmdlet({ name: 'Get-DnsClient', module: 'DnsClient', params: dnsClientSel, async process(ctx, p) {
     (await dnsClientAdapters(ctx, p)).forEach(adapter => ctx.out(dnsClientObj(adapter)));
@@ -481,6 +479,39 @@
     params: { ComputerName: { type: 'string[]', pos: 0, mandatory: true, alias: ['CN', 'IPAddress', '__SERVER', 'Server', 'Destination'], pipe: 'both' }, Count: { type: 'int' }, Quiet: { type: 'switch' }, BufferSize: { type: 'int', alias: ['Size', 'Bytes', 'BS'] }, Delay: { type: 'int' }, Source: { type: 'string[]' } },
     async process(ctx, p) {
       for (const target of p.ComputerName) {
+        if (isHostedNetwork()) {
+          if (!U.isValidIp(target)) {
+            if (p.Quiet) { ctx.out(false); continue; }
+            ctx.error({ message: `DNS resolution for '${target}' is not available in Network Engine v1; specify an IPv4 address.`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'NetworkNameResolutionNotSupported,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+            continue;
+          }
+          let okCount = 0;
+          try {
+            for (let i = 0; i < (p.Count || 4); i++) {
+              if (i) await ctx.sleep(Math.min(5000, (p.Delay || 1) * 1000));
+              const result = await WS.net.shared.ping(target, 1);
+              const reply = result.replies && result.replies[0];
+              if (reply) {
+                okCount++;
+                if (!p.Quiet) ctx.out(psobj('System.Management.ManagementObject#root\\cimv2\\Win32_PingStatus', {
+                  PSComputerName: WS.sys.name,
+                  Address: target,
+                  IPV4Address: reply.address,
+                  IPV6Address: '',
+                  BufferSize: p.BufferSize || 32,
+                  ResponseTime: reply.timeMs,
+                  StatusCode: 0
+                }));
+              }
+            }
+          } catch (error) {
+            if (!p.Quiet) ctx.error({ message: `Testing connection to computer '${target}' failed: ${error instanceof Error ? error.message : String(error)}`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+          }
+          if (p.Quiet) ctx.out(okCount > 0);
+          else if (!okCount) ctx.error({ message: `Testing connection to computer '${target}' failed: No Echo Reply was received`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+          continue;
+        }
+
         const first = WS.net.ping(target, 1);
         if (first.error) {
           if (p.Quiet) { ctx.out(false); continue; }
@@ -520,6 +551,37 @@
   cmdlet({ name: 'Test-NetConnection', module: 'NetTCPIP', synopsis: 'Displays diagnostic information for a connection.', aliases: ['TNC'],
     params: { ComputerName: { pos: 0, alias: ['RemoteAddress', 'cn'] }, Port: { type: 'int', alias: ['RemotePort'] }, CommonTCPPort: { type: 'enum', values: ['HTTP', 'RDP', 'SMB', 'WINRM'] }, InformationLevel: { type: 'enum', values: ['Quiet', 'Detailed'] }, TraceRoute: { type: 'switch' } },
     async process(ctx, p) {
+      if (isHostedNetwork()) {
+        const target = p.ComputerName;
+        if (!target || !U.isValidIp(target)) ctx.throw({ message: 'Network Engine v1 requires an IPv4 destination; DNS resolution is not implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+        if (p.Port || p.CommonTCPPort) ctx.throw({ message: 'TCP connection testing is not implemented in Network Engine v1; only ICMPv4 Echo is supported.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+        if (p.TraceRoute) ctx.throw({ message: 'Traceroute requires routed network forwarding, which is not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+        try {
+          const result = await WS.net.shared.ping(target, 1);
+          const reply = result.replies && result.replies[0];
+          if (p.InformationLevel === 'Quiet') { ctx.out(!!reply); return; }
+          ctx.out(psobj('TestNetConnectionResult', {
+            ComputerName: target,
+            RemoteAddress: target,
+            InterfaceAlias: result.interfaceId,
+            SourceAddress: result.sourceAddress,
+            PingSucceeded: !!reply,
+            'PingReplyDetails (RTT)': reply ? reply.timeMs + ' ms' : '0 ms'
+          }));
+        } catch (error) {
+          if (p.InformationLevel === 'Quiet') { ctx.out(false); return; }
+          ctx.warn(error instanceof Error ? error.message : String(error));
+          ctx.out(psobj('TestNetConnectionResult', {
+            ComputerName: target,
+            RemoteAddress: target,
+            InterfaceAlias: '',
+            SourceAddress: '',
+            PingSucceeded: false,
+            'PingReplyDetails (RTT)': '0 ms'
+          }));
+        }
+        return;
+      }
       const target = p.ComputerName || 'internetbeacon.msedge.net';
       const port = p.Port || (p.CommonTCPPort ? COMMON_PORTS[p.CommonTCPPort] : null);
       ctx.progress({ activity: `Test-NetConnection - ${target}`, status: port ? 'Attempting TCP connect' : 'Ping/ICMP test', percent: 40 });
