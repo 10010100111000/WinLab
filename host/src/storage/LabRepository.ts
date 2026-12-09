@@ -31,7 +31,7 @@ function slug(value: string): string {
 
 function macFor(index: number): string {
   const value = Math.max(1, index) >>> 0;
-  return '02-AD-' + [
+  return '02-AD-00-' + [
     (value >>> 16) & 255,
     (value >>> 8) & 255,
     value & 255
