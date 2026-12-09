@@ -9,7 +9,7 @@ import type {
 import { LabRecordSchema } from './lab-schema';
 
 const DB_NAME = 'adlab-host-v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const DEFAULT_LAB_ID = 'ad-lab-default';
 
 interface SnapshotRecord {
@@ -266,7 +266,9 @@ export class LabRepository {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'metadata.id' });
+        // Keep the v1 "labs" store intact for migration. New Lab Packages use a v2 key path.
+        if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('labs-v2')) db.createObjectStore('labs-v2', { keyPath: 'metadata.id' });
         if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'key' });
       };
       request.onsuccess = () => resolve(request.result);
@@ -285,36 +287,36 @@ export class LabRepository {
   async loadOrCreateDefault(): Promise<LabRecord> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('labs', 'readwrite');
-      const store = transaction.objectStore('labs');
-      const request = store.get(DEFAULT_LAB_ID);
+      const transaction = db.transaction(['labs', 'labs-v2'], 'readwrite');
+      const currentStore = transaction.objectStore('labs-v2');
+      const legacyStore = transaction.objectStore('labs');
+      const request = currentStore.get(DEFAULT_LAB_ID);
       let result: LabRecord | null = null;
       let failure: Error | null = null;
 
       request.onsuccess = () => {
         try {
-          const raw = request.result as Record<string, unknown> | undefined;
-          if (!raw) {
-            result = createDefaultLab();
-            store.put(result);
+          if (request.result) {
+            result = LabRecordSchema.parse(request.result) as LabRecord;
             return;
           }
 
-          const parsed = LabRecordSchema.safeParse(raw);
-          if (parsed.success) {
-            result = parsed.data as LabRecord;
-            return;
-          }
-
-          if (raw.schemaVersion === 1 || Array.isArray(raw.machines)) {
-            result = migrateLegacyLab(raw);
-            const validated = LabRecordSchema.parse(result);
-            result = validated as LabRecord;
-            store.put(result);
-            return;
-          }
-
-          throw new Error('Stored Lab Package failed schema validation: ' + parsed.error.issues.map(issue => issue.path.join('.')).join(', '));
+          const legacyRequest = legacyStore.get(DEFAULT_LAB_ID);
+          legacyRequest.onsuccess = () => {
+            try {
+              const raw = legacyRequest.result as Record<string, unknown> | undefined;
+              result = raw ? migrateLegacyLab(raw) : createDefaultLab();
+              result = LabRecordSchema.parse(result) as LabRecord;
+              currentStore.put(result);
+            } catch (error) {
+              failure = error instanceof Error ? error : new Error(String(error));
+              try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+            }
+          };
+          legacyRequest.onerror = () => {
+            failure = legacyRequest.error || new Error('Could not read the legacy Lab record.');
+            try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+          };
         } catch (error) {
           failure = error instanceof Error ? error : new Error(String(error));
           try { transaction.abort(); } catch { /* transaction may already be inactive */ }
@@ -332,8 +334,8 @@ export class LabRepository {
   async getLab(labId: string): Promise<LabRecord> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('labs', 'readonly');
-      const request = transaction.objectStore('labs').get(labId);
+      const transaction = db.transaction('labs-v2', 'readonly');
+      const request = transaction.objectStore('labs-v2').get(labId);
       request.onsuccess = () => {
         const parsed = LabRecordSchema.safeParse(request.result);
         if (parsed.success) resolve(parsed.data as LabRecord);
@@ -347,12 +349,12 @@ export class LabRepository {
     const parsed = LabRecordSchema.parse(lab);
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('labs', 'readwrite');
+      const transaction = db.transaction('labs-v2', 'readwrite');
       const next: LabRecord = {
         ...parsed,
         metadata: { ...parsed.metadata, updatedAt: Date.now() }
       } as LabRecord;
-      transaction.objectStore('labs').put(next);
+      transaction.objectStore('labs-v2').put(next);
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error || new Error('Could not save the Lab Package.'));
       transaction.onabort = () => reject(transaction.error || new Error('Lab save was aborted.'));
@@ -363,7 +365,7 @@ export class LabRepository {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('labs', 'readwrite');
-      const store = transaction.objectStore('labs');
+      const store = transaction.objectStore('labs-v2');
       const request = store.get(labId);
       let output: T | undefined;
       let failure: Error | null = null;
