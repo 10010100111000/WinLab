@@ -2,7 +2,7 @@
 
 > 状态：Draft  
 > 版本：0.1  
-> 本文是项目统一设计入口。当前规范数据模型以 [RFC 001 v0.2](./rfc-001-core-data-model-v0.2.md) 为准；审查结论见 [RFC 001 Review](./rfc-001-review.md)。Runtime 集成边界见 [RFC 002](./rfc-002-winlab-runtime-isolation.md)。
+> 本文是项目统一设计入口。当前规范数据模型以 [RFC 001 v0.3](./rfc-001-core-data-model-v0.3.md) 为准；审查结论见 [RFC 001 Review](./rfc-001-review.md)。Runtime 集成边界见 [RFC 002](./rfc-002-winlab-runtime-isolation.md)。
 
 ## 1. 产品定位
 
@@ -271,7 +271,8 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 
 ## 10. 文档与决策顺序
 
-- [RFC 001 — Core Data Model v0.2](./rfc-001-core-data-model-v0.2.md)
+- [RFC 001 — Core Data Model v0.3](./rfc-001-core-data-model-v0.3.md)
+- [RFC 001 v0.2 (superseded)](./rfc-001-core-data-model-v0.2.md)
 - [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
 - [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
 - [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：仅保留历史入口，不作为开发依据。
@@ -281,4 +282,4 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 - RFC 005 — Protocol Services：DNS、DHCP、LDAP、Kerberos、SMB、RPC。
 - RFC 006 — Persistence and Snapshot：保存、恢复、Checkpoint、Reset 和迁移。
 
-RFC 002 提出的 Runtime Provider Snapshot 需要在实现前纳入 Lab Package 的持久化模型，并明确它与 MachineRuntimeState 的权威关系。在 RFC 001 / 002 / 003 的数据边界稳定前，不开始大规模 UI 或模拟功能开发。
+RFC 001 v0.3 已将 Runtime Provider Snapshot 纳入 LabRuntimeState，并用 ownershipMode 区分 legacy-isolated 与 canonical MachineRuntimeState。RFC 002 必须遵守该单一权威来源规则。在 RFC 001 / 002 / 003 的数据边界稳定前，不开始大规模 UI 或模拟功能开发。
