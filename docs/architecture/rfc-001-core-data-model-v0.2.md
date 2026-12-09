@@ -296,7 +296,7 @@ interface NetworkAttachmentDefinition {
 }
 ~~~
 
-Attachment 表示 NIC 或设备端口加入某个 L2 Segment。直接虚拟 LAN 可以让 NIC 直接 Attachment 到 Segment。使用 Switch 时，NIC 通过 NetworkLink 连接 Switch Port，再由 Switch Port 的 VLAN / Segment 配置决定二层转发。
+Attachment 表示 Machine NIC 或 Router / Firewall 的三层端口接入某个 L2 Segment。直接虚拟 LAN 可以让 NIC 直接 Attachment 到 Segment。使用 Switch 时，NIC 通过 NetworkLink 连接 Switch Port；Switch Port 的 VLAN Mode、Access VLAN 和 Allowed VLAN 列表由 Switch Port Runtime State 唯一管理，并映射到对应 Network Segment。
 
 ### 6.5 Network Link
 
@@ -463,7 +463,7 @@ interface DomainControllerState {
 }
 ~~~
 
-DC 必须关联存在且兼容的 Windows Server Machine，并满足 AD DS 角色安装和提升条件。DC 不保存 replicaIds 反向数组。
+DC 必须关联存在且兼容的 Windows Server Machine，并满足 AD DS 角色安装和提升条件。DC 不保存 replicaIds 反向数组。siteId 和 isGlobalCatalog 是 DC 配置的类型化字段；若后续以 AD 对象属性作为权威来源，这些字段必须作为投影同步，不能出现双写。
 
 ### 7.5 FSMO Roles
 
@@ -485,7 +485,7 @@ interface FsmoRoleAssignment {
 
 FsmoRoleAssignment 是对应命名上下文根对象 fSMORoleOwner 属性的类型化投影，不作为第二份独立权威状态。
 
-FSMO 角色通过独立 Assignment 记录管理，不使用无约束 string[]。
+FSMO 角色由命名上下文根对象的 fSMORoleOwner 属性管理；FsmoRoleAssignment 只是查询投影，不是第二份权威状态，也不使用无约束 string[]。
 
 ### 7.6 AD Sites
 
