@@ -285,15 +285,13 @@ Subnet 是独立的 L3 地址前缀，不直接归属于某一个 Segment。接�
 ~~~typescript
 type AttachableEndpoint =
   | { kind: "machine-nic"; interfaceId: NetworkInterfaceId }
-  | { kind: "device-port"; deviceId: NetworkDeviceId; portId: NetworkDevicePortId };
+  | { kind: "routed-device-port"; deviceId: NetworkDeviceId; portId: NetworkDevicePortId };
 
 interface NetworkAttachmentDefinition {
   id: NetworkAttachmentId;
   labId: LabId;
   endpoint: AttachableEndpoint;
   segmentId: NetworkSegmentId;
-  mode: "access" | "trunk" | "untagged";
-  vlanIds?: number[];
   enabled: boolean;
 }
 ~~~
@@ -397,6 +395,7 @@ interface RouteEntry {
 - DHCP Service 是 DHCP Lease 的权威来源；客户端配置保存 leaseId 和应用后的地址投影。
 - Network Engine 根据 Attachment、Segment、接口状态、IP、路由和设备状态计算可达性。
 - ARP Cache 属于发起请求的 Machine Runtime。
+- Switch Port VLAN Mode / Allowed VLAN 属于 Switch Port Runtime State。
 - Switch MAC Forwarding Table 属于 Switch Runtime。
 - Network Engine 不得通过直接读取目标 Machine 内部对象来伪造通信成功。
 - IP / MAC 冲突按相关 L2 广播域检测；不同隔离 Segment 可以使用相同地址。
@@ -1130,21 +1129,20 @@ interface EventLogRecord {
 interface NetworkDeviceRuntimeState {
   deviceId: NetworkDeviceId;
   powerState: "off" | "booting" | "running" | "failed";
-  ports: Record<NetworkDevicePortId, {
-    adminState: "up" | "down";
-    operState: "up" | "down";
-    vlanMode?: "access" | "trunk";
-    accessVlanId?: number;
-    allowedVlanIds?: number[];
-  }>;
-  interfaces: Record<NetworkDevicePortId, {
-    addresses: IpAddressAssignment[];
-    adminState: "up" | "down";
-  }>;
+  ports: Record<NetworkDevicePortId, NetworkDevicePortRuntimeState>;
   macForwardingTable: MacForwardingEntry[];
   routes: RouteEntry[];
   firewallRules?: FirewallRule[];
   revision: number;
+}
+
+interface NetworkDevicePortRuntimeState {
+  adminState: "up" | "down";
+  operState: "up" | "down";
+  addresses: IpAddressAssignment[];
+  vlanMode?: "access" | "trunk";
+  accessVlanId?: number;
+  allowedVlanIds?: number[];
 }
 
 interface MacForwardingEntry {
