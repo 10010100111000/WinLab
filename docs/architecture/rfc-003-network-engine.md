@@ -1,7 +1,7 @@
 # RFC 003 — Network Engine
 
 > Status: Draft  
-> Version: 0.3  
+> Version: 0.4  
 > Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. Purpose
@@ -240,10 +240,11 @@ Rules:
 - The Engine performs the same route selection, NIC state validation, ARP resolution and destination endpoint checks used by the supported IPv4 data plane.
 - A direct connected route or explicit on-link static route may deliver to a Machine NIC on the same L2 Segment. A route requiring a Router returns CommandNotSupported.
 - The destination Machine must be running and the destination NIC must be attached and administratively up.
-- The Network Engine returns the resolved delivery path. The Protocol Service Engine then matches the destination against a running Service Instance binding and dispatches the payload. The Network Engine does not parse DNS or other application payloads.
+- The Network Engine exposes this as an internal `NetworkEngine.deliverUdp(labId, request)` Host API. It validates the trusted source Machine, source and destination ports, IPv4 destination and byte payload, then performs route selection, source address selection, ARP resolution and active destination NIC validation in one Lab mutation. The returned delivery path contains Machine/NIC identities, addresses, ports, Segment ID and payload length; it never returns or persists the payload bytes. A payload larger than 512 bytes returns `PayloadTooLarge`. The Protocol Service Engine then matches the destination against a running Service Instance binding and dispatches the payload. The Network Engine does not parse DNS or other application payloads.
 - Responses use the same path in reverse, initiated by the Host on behalf of the service Machine.
 - The initial DNS profile limits UDP payloads to 512 bytes. Fragmentation, reassembly and TCP fallback are not supported.
 - Events record addresses, ports, payload length and correlation ID; raw payload bytes are never copied into Network Events.
+- The API is not included in `NetworkEngineRequestSchema` and is not reachable through the Runtime MessagePort bridge.
 
 ## 9. Initial Operation Contract
 
@@ -362,6 +363,6 @@ Network Engine v1 is complete only when the unit tests and browser integration t
 - **003-C — Runtime Bridge:** per-operation schemas, Machine identity binding, persistence acknowledgement and Hosted \`WS.net.shared\` facade.
 - **003-D — Windows Command Integration:** migrate \`ipconfig\`, \`ping\`, \`Get-NetIPAddress\`, \`New-NetIPAddress\`, and \`Test-Connection\` to the asynchronous shared facade.
 - **003-E — Router / Switch Expansion:** L3 forwarding, NetworkLinks, Switch Ports, VLAN and device runtime state; specified and tested before claiming support.
-- **003-F — Protocol Service Transport:** bounded Host-only UDP delivery to registered service bindings, with direct/on-link routing, ARP, response delivery and negative-path tests.
+- **003-F — Protocol Service Transport:** bounded Host-only UDP path resolution and delivery metadata, with direct/on-link routing, ARP, payload-size enforcement, event redaction and negative-path tests. Protocol binding dispatch and reverse response delivery are completed by the Protocol Service Engine in RFC 005-C.
 
-RFC 003 v0.3 records the Windows route/ARP command integration and defines a Host-only UDP delivery boundary for Protocol Services. The UDP path is not a general Runtime socket API and remains limited to directly reachable registered services.
+RFC 003 v0.4 records the Host-only `deliverUdp` API, atomic Lab-owned ARP/event persistence, the 512-byte datagram limit and explicit no-router behavior. The UDP path is not a general Runtime socket API; service binding dispatch remains owned by the Protocol Service Engine.

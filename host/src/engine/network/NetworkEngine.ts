@@ -12,7 +12,9 @@ import type { LabRepository } from '../../storage/LabRepository';
 import {
   NetworkEngineRequestSchema,
   type NetworkEngineError,
-  type NetworkEngineResult
+  type NetworkEngineResult,
+  HostUdpDeliveryRequestSchema,
+  type HostUdpDeliveryRequest
 } from './schemas';
 
 interface OperationOutcome {
@@ -370,6 +372,98 @@ function resolveArp(
   return success({ address, macAddress: target.definition.macAddress, interfaceId, cacheHit: false, targetMachineId: target.machineId }, true);
 }
 
+function deliverUdpOperation(
+  lab: LabRecord,
+  request: HostUdpDeliveryRequest,
+  now: number
+): OperationOutcome {
+  const machineId = request.sourceMachineId;
+  const destination = request.destinationAddress;
+  const machineNetwork = getMachineNetwork(lab, machineId);
+  if (!lab.blueprint.machines[machineId] || !lab.runtimeState.machines[machineId] || !machineNetwork) {
+    return fail('InvalidReference', 'The UDP source Machine does not exist in this Lab.', { machineId });
+  }
+  if (getMachinePower(lab, machineId) !== 'running') {
+    return fail('MachinePoweredOff', 'The UDP source Machine must be running.', { machineId });
+  }
+
+  const route = selectRoute(lab, machineId, destination);
+  if (!route) {
+    const hasDownConnectedInterface = Object.entries(machineNetwork.interfaces).some(([interfaceId, config]) =>
+      config.adminState === 'down'
+      && !!getAttachmentForInterface(lab, interfaceId)
+      && config.addresses.some(assignment => assignment.origin === 'static'
+        && containsAddress({
+          network: (ipv4ToInt(assignment.address)! & prefixMask(assignment.prefixLength)) >>> 0,
+          prefixLength: assignment.prefixLength,
+          text: ''
+        }, destination)));
+    return hasDownConnectedInterface
+      ? fail('InterfaceDown', 'The only matching connected route belongs to an administratively down NIC.', { destination })
+      : fail('NoRoute', 'No route matches the UDP destination IPv4 address.', { destination });
+  }
+  if (route.nextHop) {
+    return fail('CommandNotSupported', 'Host UDP v1 does not forward through a Router or static next hop.', { routeId: route.id, nextHop: route.nextHop });
+  }
+  if (route.interface.kind !== 'machine-nic') {
+    return fail('CommandNotSupported', 'Host UDP v1 supports Machine NIC egress only.', { routeId: route.id });
+  }
+
+  const interfaceId = route.interface.interfaceId;
+  const source = getInterface(lab, machineId, interfaceId);
+  if (!source || source.config.adminState !== 'up') {
+    return fail('InterfaceDown', 'The selected UDP egress NIC is not operational.', { interfaceId });
+  }
+  const sourceAddress = source.config.addresses.find(assignment => assignment.origin === 'static' && (
+    route.origin === 'static' || containsAddress({
+      network: (ipv4ToInt(assignment.address)! & prefixMask(assignment.prefixLength)) >>> 0,
+      prefixLength: assignment.prefixLength,
+      text: ''
+    }, destination)
+  ));
+  if (!sourceAddress) {
+    return fail('NoRoute', 'The selected UDP route has no usable source IPv4 address.', { interfaceId });
+  }
+  const segmentId = getSegmentId(lab, interfaceId);
+  if (!segmentId) {
+    return fail('HostUnreachable', 'The UDP egress NIC is not attached to an active L2 Segment.', { interfaceId });
+  }
+
+  const targets = getActiveEndpoints(lab, segmentId, destination);
+  if (targets.length > 1) {
+    return resolveArp(lab, machineId, interfaceId, destination, now, request.correlationId);
+  }
+  if (!targets.length) {
+    return resolveArp(lab, machineId, interfaceId, destination, now, request.correlationId);
+  }
+
+  const arp = resolveArp(lab, machineId, interfaceId, destination, now, request.correlationId);
+  if (!arp.ok) return arp;
+  const target = targets[0];
+  const targetMachineId = String((arp.result as { targetMachineId?: string }).targetMachineId || machineId);
+  if (target.machineId !== targetMachineId) {
+    return fail('AddressConflict', 'ARP resolution and the active destination endpoint disagree.', {
+      destination,
+      arpMachineId: targetMachineId,
+      endpointMachineId: target.machineId
+    });
+  }
+
+  const path = {
+    sourceMachineId: machineId,
+    sourceInterfaceId: interfaceId,
+    sourceAddress: sourceAddress.address,
+    sourcePort: request.sourcePort,
+    destinationMachineId: target.machineId,
+    destinationInterfaceId: target.interfaceId,
+    destinationAddress: destination,
+    destinationPort: request.destinationPort,
+    segmentId,
+    payloadLength: request.payload.byteLength
+  };
+  addEvent(lab, machineId, 'network.udp.datagram.delivered', path, now, request.correlationId);
+  return success(path, true);
+}
 function executeOperation(
   lab: LabRecord,
   machineId: string,
@@ -688,6 +782,67 @@ function executeOperation(
 }
 
 export class NetworkEngine {
+  /**
+   * Internal Host-only UDP delivery. This method is intentionally not exposed
+   * through RuntimeEngineRequestSchema or the Runtime MessagePort bridge.
+   */
+  async deliverUdp(labId: string, request: unknown): Promise<NetworkEngineResult> {
+    const parsed = HostUdpDeliveryRequestSchema.safeParse(request);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: {
+          code: 'InvalidMessage',
+          message: 'The Host UDP delivery request failed schema validation.',
+          details: { issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message })) }
+        },
+        networkRevision: 0
+      };
+    }
+    if (parsed.data.payload.byteLength > 512) {
+      return {
+        ok: false,
+        error: {
+          code: 'PayloadTooLarge',
+          message: 'Host UDP v1 accepts payloads up to 512 bytes.',
+          details: { payloadLength: parsed.data.payload.byteLength, maximumLength: 512 }
+        },
+        networkRevision: 0
+      };
+    }
+
+    try {
+      return await this.repository.mutateLab(labId, lab => {
+        const outcome = deliverUdpOperation(
+          lab,
+          parsed.data,
+          lab.runtimeState.clock.mode === 'manual' ? lab.runtimeState.clock.simulatedNow : this.now()
+        );
+        if (outcome.changed) {
+          lab.runtimeState.networkRevision += 1;
+          lab.metadata.runtimeRevision += 1;
+        }
+        const networkRevision = lab.runtimeState.networkRevision;
+        return {
+          changed: outcome.changed,
+          value: outcome.ok
+            ? { ok: true, result: outcome.result, networkRevision } as NetworkEngineResult
+            : { ok: false, error: outcome.error!, networkRevision } as NetworkEngineResult
+        };
+      });
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: 'PersistenceFailed',
+          message: error instanceof Error ? error.message : 'The Lab Network State could not be committed.',
+          retryable: true
+        },
+        networkRevision: 0
+      };
+    }
+  }
+
   constructor(
     private readonly repository: LabRepository,
     private readonly now: () => number = () => Date.now()

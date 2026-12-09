@@ -4,6 +4,7 @@ import type { LabRecord } from '../../types';
 import { createDefaultLab, LabRepository } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from './NetworkEngine';
+import { NetworkEngineRequestSchema } from './schemas';
 
 function makeMachine(id: string, displayName: string) {
   return {
@@ -200,6 +201,103 @@ describe('Network Engine v1', () => {
     expect(repository.lab.runtimeState.machineNetworks['server-01'].arpCache).toHaveLength(1);
   });
 
+  it('keeps Host UDP delivery outside the Runtime-facing Network Engine request schema', () => {
+    const parsed = NetworkEngineRequestSchema.safeParse({
+      engine: 'network', operation: 'udp.deliver', target: { machineId: 'server-01' },
+      arguments: { sourcePort: 53000, destinationAddress: '192.168.10.11', destinationPort: 53, payload: new Uint8Array([1]) }
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it('delivers a bounded Host UDP datagram across a directly attached Segment', async () => {
+    const result = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.10.11',
+      destinationPort: 53, payload: new Uint8Array([0x12, 0x34, 0x01, 0x00]), correlationId: 'corr-udp-1'
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({
+      sourceMachineId: 'server-01', sourceInterfaceId: 'nic-server-01', sourceAddress: '192.168.10.10', sourcePort: 53000,
+      destinationMachineId: 'server-02', destinationInterfaceId: 'nic-server-02', destinationAddress: '192.168.10.11',
+      destinationPort: 53, segmentId: 'segment-lan-01', payloadLength: 4
+    });
+    const event = repository.lab.runtimeState.networkEvents.find(item => item.type === 'network.udp.datagram.delivered');
+    expect(event?.payload).toMatchObject({ sourcePort: 53000, destinationPort: 53, payloadLength: 4 });
+    expect(event?.payload).not.toHaveProperty('payload');
+    expect(repository.lab.runtimeState.machineNetworks['server-01'].arpCache).toHaveLength(1);
+    expect(result.networkRevision).toBe(1);
+  });
+
+  it('reuses the source NIC ARP cache for subsequent Host UDP datagrams', async () => {
+    const request = {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.10.11', destinationPort: 53,
+      payload: new Uint8Array([1, 2, 3]), correlationId: 'corr-udp-cache-1'
+    };
+    await engine.deliverUdp('lab-test', request);
+    await engine.deliverUdp('lab-test', { ...request, correlationId: 'corr-udp-cache-2' });
+    expect(repository.lab.runtimeState.networkEvents.filter(event => event.type === 'network.arp.request')).toHaveLength(1);
+    expect(repository.lab.runtimeState.networkEvents.filter(event => event.type === 'network.udp.datagram.delivered')).toHaveLength(2);
+    expect(repository.lab.runtimeState.machineNetworks['server-01'].arpCache).toHaveLength(1);
+  });
+
+  it('rejects Host UDP payloads larger than the RFC 003 v1 limit', async () => {
+    const result = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.10.11', destinationPort: 53,
+      payload: new Uint8Array(513), correlationId: 'corr-udp-large'
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('PayloadTooLarge');
+    expect(repository.lab.runtimeState.networkEvents).toHaveLength(0);
+  });
+
+  it('rejects Host UDP delivery when no route matches the destination', async () => {
+    const result = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.20.10', destinationPort: 53,
+      payload: new Uint8Array([1]), correlationId: 'corr-udp-no-route'
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('NoRoute');
+  });
+
+  it('does not forward Host UDP datagrams through a configured next hop', async () => {
+    repository.lab.runtimeState.machineNetworks['server-01'].routes.push({
+      id: 'route-udp-router', destination: '10.20.0.0/24', nextHop: '192.168.10.1',
+      interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' }, metric: 10, origin: 'static'
+    });
+    const result = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '10.20.0.10', destinationPort: 53,
+      payload: new Uint8Array([1]), correlationId: 'corr-udp-router'
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('CommandNotSupported');
+  });
+
+  it('rejects Host UDP delivery to a powered-off destination Machine', async () => {
+    repository.lab.runtimeState.machines['server-02'].powerState = 'stopped';
+    repository.lab.runtimeState.machines['server-02'].bootState = 'off';
+    const result = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.10.11', destinationPort: 53,
+      payload: new Uint8Array([1]), correlationId: 'corr-udp-offline'
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('HostUnreachable');
+    expect(repository.lab.runtimeState.networkEvents.some(event => event.type === 'network.udp.datagram.delivered')).toBe(false);
+  });
+
+  it('rejects invalid Host UDP ports and non-byte payloads', async () => {
+    const badPort = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 0, destinationAddress: '192.168.10.11', destinationPort: 53,
+      payload: new Uint8Array([1]), correlationId: 'corr-udp-port'
+    });
+    expect(badPort.ok).toBe(false);
+    if (!badPort.ok) expect(badPort.error.code).toBe('InvalidMessage');
+    const badPayload = await engine.deliverUdp('lab-test', {
+      sourceMachineId: 'server-01', sourcePort: 53000, destinationAddress: '192.168.10.11', destinationPort: 53,
+      payload: [1, 2, 3], correlationId: 'corr-udp-bytes'
+    });
+    expect(badPayload.ok).toBe(false);
+    if (!badPayload.ok) expect(badPayload.error.code).toBe('InvalidMessage');
+  });
   it('expires ARP entries against the Lab simulation clock', async () => {
     repository.lab.runtimeState.clock.mode = 'manual';
     repository.lab.runtimeState.clock.simulatedNow = now;

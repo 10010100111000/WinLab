@@ -167,6 +167,18 @@ const NetworkTargetSchema = z.object({
 
 const EmptyArgsSchema = z.object({}).strict();
 
+const HostUdpDeliveryRequestSchema = z.object({
+  sourceMachineId: id,
+  sourcePort: z.number().int().min(1).max(65535),
+  destinationAddress: ipv4Text,
+  destinationPort: z.number().int().min(1).max(65535),
+  payload: z.custom<Uint8Array>((value): value is Uint8Array => value instanceof Uint8Array),
+  correlationId: id
+}).strict();
+
+export { HostUdpDeliveryRequestSchema };
+export type HostUdpDeliveryRequest = z.infer<typeof HostUdpDeliveryRequestSchema>;
+
 export const NetworkEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({ engine: z.literal('network'), operation: z.literal('interface.list'), target: NetworkTargetSchema, arguments: EmptyArgsSchema }),
   z.object({ engine: z.literal('network'), operation: z.literal('interface.set-admin-state'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, adminState: z.enum(['up', 'down']) }).strict() }),
@@ -200,7 +212,8 @@ export type NetworkEngineErrorCode =
   | 'GatewayUnreachable'
   | 'CommandNotSupported'
   | 'RevisionConflict'
-  | 'PersistenceFailed';
+  | 'PersistenceFailed'
+  | 'PayloadTooLarge';
 
 export interface NetworkEngineError {
   code: NetworkEngineErrorCode;
