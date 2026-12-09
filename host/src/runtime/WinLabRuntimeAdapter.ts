@@ -62,6 +62,7 @@ export class WinLabRuntimeAdapter {
   private handshakeTimer: number | null = null;
   private mountResolve: (() => void) | null = null;
   private mountReject: ((error: Error) => void) | null = null;
+  private pendingInitPayload: ReturnType<typeof RuntimeInitPayloadSchema.parse> | null = null;
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
 
@@ -99,6 +100,21 @@ export class WinLabRuntimeAdapter {
     url.searchParams.set('runtimeId', this.identity.runtimeId);
     url.searchParams.set('protocolVersion', String(PROTOCOL_VERSION));
 
+    this.pendingInitPayload = RuntimeInitPayloadSchema.parse({
+      protocolVersion: PROTOCOL_VERSION,
+      ...this.identity,
+      osProfile: {
+        profileId: input.machine.osProfileId,
+        version: input.machine.osProfileVersion,
+        provider: 'winlab'
+      },
+      machinePowerState: input.machine.powerState,
+      ownershipMode: input.machine.ownershipMode,
+      startupMode: input.startupMode,
+      ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
+      capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
+    });
+
     const iframe = document.createElement('iframe');
     iframe.className = 'runtime-frame';
     iframe.title = input.machine.displayName + ' Windows Server Runtime';
@@ -120,25 +136,6 @@ export class WinLabRuntimeAdapter {
 
     try {
       await mounted;
-      const current = this.identity;
-      if (!current) throw new Error('Runtime identity was cleared before mount completed.');
-
-      const initPayload = RuntimeInitPayloadSchema.parse({
-        protocolVersion: PROTOCOL_VERSION,
-        ...current,
-        osProfile: {
-          profileId: input.machine.osProfileId,
-          version: input.machine.osProfileVersion,
-          provider: 'winlab'
-        },
-        machinePowerState: input.machine.powerState,
-        ownershipMode: input.machine.ownershipMode,
-        startupMode: input.startupMode,
-        ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
-        capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
-      });
-
-      this.send('runtime.init', initPayload);
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       this.fail(failure);
@@ -203,7 +200,16 @@ export class WinLabRuntimeAdapter {
     switch (message.type) {
       case 'runtime.ack': {
         const payload = message.payload as { phase?: string; ok?: boolean };
-        if (payload?.phase === 'connected') return;
+        if (payload?.phase === 'connected') {
+          if (!this.pendingInitPayload) {
+            this.fail(new Error('Host received a Runtime connect acknowledgement without an init payload.'));
+            return;
+          }
+          const initPayload = this.pendingInitPayload;
+          this.pendingInitPayload = null;
+          this.send('runtime.init', initPayload);
+          return;
+        }
         this.resolvePending(message.requestId, payload);
         return;
       }
