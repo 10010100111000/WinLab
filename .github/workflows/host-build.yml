@@ -38,6 +38,9 @@ jobs:
       - name: Build Host
         working-directory: host
         run: npm run build
+      - name: Run Network Engine unit tests
+        working-directory: host
+        run: npm run test:unit
       - name: Install Playwright Chromium
         working-directory: host
         run: npx playwright install --with-deps chromium
