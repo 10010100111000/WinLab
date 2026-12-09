@@ -40,6 +40,7 @@ export default function App() {
   const repository = useMemo(() => new LabRepository(), []);
   const runtimeContainer = useRef<HTMLDivElement | null>(null);
   const adapterRef = useRef<WinLabRuntimeAdapter | null>(null);
+  const machineTransitionRef = useRef(false);
 
   const [lab, setLab] = useState<LabRecord | null>(null);
   const [activeMachineId, setActiveMachineId] = useState('');
@@ -55,6 +56,7 @@ export default function App() {
     repository.loadOrCreateDefault()
       .then(async record => {
         if (cancelled) return;
+        machineTransitionRef.current = false;
         // A browser reload can interrupt a boot or shutdown transition. Recover transitional
         // Machine states as powered off; the last acknowledged Provider Snapshot remains intact.
         const recovered: LabRecord = {
@@ -79,6 +81,7 @@ export default function App() {
   }, [repository]);
 
   const updateMachinePower = useCallback((machineId: string, event: RuntimeLifecycleEvent) => {
+    machineTransitionRef.current = isTransitioning(event.machinePowerState);
     setLab(current => {
       if (!current) return current;
       const next: LabRecord = {
@@ -110,6 +113,7 @@ export default function App() {
         if (!cancelled) setSavedRevision(snapshot.revision);
       },
       onError: error => {
+        machineTransitionRef.current = false;
         if (!cancelled) setRuntimeError(error.message);
       }
     });
@@ -148,7 +152,7 @@ export default function App() {
   }, [lab?.id, activeMachineId, repository, updateMachinePower]);
 
   const selectMachine = async (machineId: string) => {
-    if (!lab || machineId === activeMachineId || switching) return;
+    if (!lab || machineId === activeMachineId || switching || machineTransitionRef.current) return;
     const currentMachine = lab.machines.find(machine => machine.id === activeMachineId);
     if (currentMachine && isTransitioning(currentMachine.powerState)) return;
     setSwitching(true);
