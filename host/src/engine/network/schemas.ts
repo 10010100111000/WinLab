@@ -62,6 +62,22 @@ export const NetworkLinkDefinitionSchema = z.object({
   }).optional()
 });
 
+export const NetworkDevicePortDefinitionSchema = z.object({
+  id,
+  name: z.string().min(1).max(64),
+  layer: z.enum(['layer2', 'layer3', 'management']),
+  macAddress: z.string().regex(/^(?:[0-9A-F]{2}-){5}[0-9A-F]{2}$/i).optional()
+});
+
+export const NetworkDeviceDefinitionSchema = z.object({
+  id,
+  labId: id,
+  displayName: z.string().min(1).max(64),
+  kind: z.enum(['router', 'switch', 'firewall']),
+  ports: z.record(z.string(), NetworkDevicePortDefinitionSchema),
+  profileId: id
+});
+
 export const IpAddressAssignmentSchema = z.object({
   address: ipv4Text,
   prefixLength: z.number().int().min(1).max(32),
@@ -107,6 +123,41 @@ export const MachineNetworkConfigSchema = z.object({
   interfaces: z.record(z.string(), NetworkInterfaceRuntimeConfigSchema),
   routes: z.array(RouteEntrySchema),
   arpCache: z.array(ArpCacheEntrySchema)
+});
+
+export const FirewallRuleSchema = z.object({
+  id,
+  action: z.enum(['allow', 'deny']),
+  direction: z.enum(['inbound', 'outbound', 'forward']),
+  protocol: z.enum(['any', 'tcp', 'udp', 'icmp']),
+  source: z.string().max(64).optional(),
+  destination: z.string().max(64).optional(),
+  destinationPort: z.number().int().min(1).max(65535).optional(),
+  enabled: z.boolean()
+});
+
+export const NetworkDevicePortRuntimeStateSchema = z.object({
+  adminState: z.enum(['up', 'down']),
+  operState: z.enum(['up', 'down']),
+  addresses: z.array(IpAddressAssignmentSchema),
+  vlanMode: z.enum(['access', 'trunk']).optional(),
+  accessVlanId: z.number().int().min(1).max(4094).optional(),
+  allowedVlanIds: z.array(z.number().int().min(1).max(4094)).optional()
+});
+
+export const NetworkDeviceRuntimeStateSchema = z.object({
+  deviceId: id,
+  powerState: z.enum(['off', 'booting', 'running', 'failed']),
+  ports: z.record(z.string(), NetworkDevicePortRuntimeStateSchema),
+  macForwardingTable: z.array(z.object({
+    macAddress: z.string().regex(/^(?:[0-9A-F]{2}-){5}[0-9A-F]{2}$/i),
+    portId: id,
+    vlanId: z.number().int().min(1).max(4094).optional(),
+    learnedAtSimulated: z.number().finite()
+  })),
+  routes: z.array(RouteEntrySchema),
+  firewallRules: z.array(FirewallRuleSchema).optional(),
+  revision: z.number().int().nonnegative()
 });
 
 const NetworkTargetSchema = z.object({
