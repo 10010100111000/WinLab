@@ -2,7 +2,7 @@
 
 > 状态：Draft  
 > 版本：0.1  
-> 本文是项目统一设计入口。当前规范数据模型以 [RFC 001 v0.2](./rfc-001-core-data-model-v0.2.md) 为准；审查结论见 [RFC 001 Review](./rfc-001-review.md)。
+> 本文是项目统一设计入口。当前规范数据模型以 [RFC 001 v0.2](./rfc-001-core-data-model-v0.2.md) 为准；审查结论见 [RFC 001 Review](./rfc-001-review.md)。Runtime 集成边界见 [RFC 002](./rfc-002-winlab-runtime-isolation.md)。
 
 ## 1. 产品定位
 
@@ -117,7 +117,7 @@ flowchart TB
 
 ## 5. 核心数据模型原则
 
-数据模型优先级高于 UI 组件选择。详细定义见 [RFC 001 — Core Data Model](./rfc-001-core-data-model.md)。
+数据模型优先级高于 UI 组件选择。详细定义见 [RFC 001 — Core Data Model v0.2](./rfc-001-core-data-model-v0.2.md)。
 
 必须遵守：
 
@@ -149,7 +149,7 @@ flowchart TB
 
 拓扑组件、状态管理和 UI 库都属于可替换的表现层依赖。Simulation Core 不得依赖 React、React Flow 或 DOM。
 
-第一阶段使用 Cloudflare Pages 托管静态应用，实验数据保存在用户浏览器。此阶段不承诺跨设备云同步或多人协作。
+第一阶段使用 Cloudflare Pages 托管静态应用，实验数据保存在用户浏览器。建议 Host 与 Runtime 使用两个 Pages 项目和不同 Origin，例如 adlab.example.com 与 winlab-runtime.example.com。此阶段不承诺跨设备云同步或多人协作。
 
 ## 7. WinLab 复用策略
 
@@ -166,12 +166,14 @@ WinLab 是 Windows Server 单机模拟 Runtime 的起点，不是整个多机系
 
 因此：
 
-1. 保留现有桌面、管理工具、命令解析和实验能力。
+1. 保留现有桌面、管理工具、命令解析和 Standalone 启动能力。
 2. 不把 Hyper-V Guest 当成已经完成的多机 Runtime。
-3. 第一阶段通过每台机器独立 iframe 隔离 window.WS，并为存储 key 增加 Lab / Machine 命名空间。
-4. 使用受限、版本化的 MessageChannel 协议连接宿主与 Runtime。
-5. 逐步把 WinLab 的单例状态工厂化为 Machine Context。
-6. 网络和域服务由共享 Engine 提供；Runtime 不得读取其他 iframe 的内部对象。
+3. Hosted 模式必须等待 Host 初始化后再加载 Machine State，不能沿用立即读取固定 localStorage Key 的启动流程。
+4. 生产环境优先将 React Host 与 WinLab Runtime 部署到不同 Origin；两者通过受限、版本化的 MessageChannel 通信。
+5. Host IndexedDB 是 Lab 持久化权威来源；Runtime Snapshot 是有版本的 Provider State，Runtime 本地存储只能作为命名空间化缓存。
+6. 第一阶段完整旧版 WS.state 只能以 legacy-isolated Provider Snapshot 按 Machine 隔离保存，不代表共享网络或 AD。
+7. 逐步把 WinLab 单例状态工厂化为 Machine Context，并将 AD、DNS、DHCP、网络等共享状态迁移到对应 Engine。
+8. Runtime 不得直接读取其他 iframe 的内部对象或持久化数据。
 
 ## 8. 开发阶段
 
@@ -184,11 +186,14 @@ WinLab 是 Windows Server 单机模拟 Runtime 的起点，不是整个多机系
 
 ### Phase 1 — WinLab Runtime Adapter
 
-- 以 iframe 隔离现有 WinLab。
-- 注入 labId、machineId 和 runtimeId。
-- 增加 namespaced persistence。
-- 建立 typed MessageChannel。
-- 验证一台机器的保存、恢复、重置和 GUI / PowerShell 状态一致性。
+- 增加 Hosted Bootstrap，等待 Host 初始化后再调用 WS.store。
+- 保留 Standalone 原有启动与存储路径。
+- 使用独立 Origin 的 WinLab iframe Runtime。
+- 建立 typed MessageChannel 和 Runtime Lifecycle。
+- 定义版本化 Runtime Provider Snapshot。
+- 由 Host IndexedDB 持久化每台 Machine 的状态。
+- 先用两台独立 Windows Server Runtime 验证隔离、保存、恢复和重置。
+- 验证 GUI / PowerShell 仍共享同一份单机状态。
 
 ### Phase 2 — 多机器与基础网络
 
@@ -268,6 +273,7 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 
 - [RFC 001 — Core Data Model v0.2](./rfc-001-core-data-model-v0.2.md)
 - [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
+- [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
 - [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：仅保留历史入口，不作为开发依据。
 - RFC 002 — WinLab Runtime Isolation：Runtime Context、iframe、MessageChannel 和状态迁移。
 - RFC 003 — Network Engine：NIC、Segment、Subnet、Link、路由和服务可达性。
@@ -275,4 +281,4 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 - RFC 005 — Protocol Services：DNS、DHCP、LDAP、Kerberos、SMB、RPC。
 - RFC 006 — Persistence and Snapshot：保存、恢复、Checkpoint、Reset 和迁移。
 
-在 RFC 001 / 002 / 003 的数据边界稳定前，不开始大规模 UI 或模拟功能开发。
+RFC 002 提出的 Runtime Provider Snapshot 需要在实现前纳入 Lab Package 的持久化模型，并明确它与 MachineRuntimeState 的权威关系。在 RFC 001 / 002 / 003 的数据边界稳定前，不开始大规模 UI 或模拟功能开发。
