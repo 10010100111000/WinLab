@@ -65,12 +65,14 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   // The active Machine selection and its snapshot must survive a Host page reload.
   await page.reload();
   runtime = await getRuntimeFrame(page, 'server-02');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
   const restoredSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
   expect(restoredSecondName).toBe('WS01');
 
   // Switching back must restore SERVER01's own snapshot, not the last active machine's state.
   await page.locator('.machine-tab').nth(0).click();
   runtime = await getRuntimeFrame(page, 'server-01');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
   const restoredFirstName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
   expect(restoredFirstName).toBe('DC01');
   await expectNoLegacySharedStorage(runtime);
