@@ -29,7 +29,7 @@ async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
   }, newName);
 
   expect(actualName).toBe(newName);
-  await expect(frame.getByText(/Press Ctrl\+Alt\+Delete to unlock/)).toBeVisible();
+  await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
 }
 
 async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
