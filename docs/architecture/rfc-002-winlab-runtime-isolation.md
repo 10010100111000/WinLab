@@ -309,7 +309,7 @@ interface RuntimeInitPayload {
   startupMode: "first-boot" | "locked" | "powered-off" | "auto-logon";
 
   providerSnapshot?: RuntimeProviderSnapshot;
-  providerSnapshotRevision: number;
+  machineLocalState?: MachineLocalState;
 
   capabilities: string[];
 }
@@ -477,7 +477,7 @@ interface RuntimeMountInput {
   ownershipMode: "legacy-isolated" | "canonical";
   startupMode: "first-boot" | "locked" | "powered-off" | "auto-logon";
   providerSnapshot?: RuntimeProviderSnapshot;
-  providerSnapshotRevision: number;
+  machineLocalState?: MachineLocalState;
 }
 
 interface RuntimeHandle {
