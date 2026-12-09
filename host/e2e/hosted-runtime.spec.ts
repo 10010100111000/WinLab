@@ -1,0 +1,77 @@
+import { expect, test, type Frame } from '@playwright/test';
+
+async function getRuntimeFrame(page: import('@playwright/test').Page, machineId: string): Promise<Frame> {
+  const iframe = page.locator('iframe.runtime-frame');
+  await expect(iframe).toHaveAttribute('src', new RegExp('machineId=' + machineId));
+  await expect(page.locator('.runtime-status')).toHaveText('已连接', { timeout: 60_000 });
+
+  const frame = page.frames().find(candidate => candidate.url().includes('machineId=' + machineId));
+  expect(frame, 'Expected the selected WinLab Runtime iframe to be attached').toBeTruthy();
+  return frame!;
+}
+
+async function finishOobe(frame: Frame, password: string): Promise<void> {
+  await expect(frame.getByText('Customize settings', { exact: true })).toBeVisible();
+  const fields = frame.locator('input[type="password"]');
+  await fields.nth(0).fill(password);
+  await fields.nth(1).fill(password);
+  await frame.getByRole('button', { name: 'Finish' }).click();
+  await expect(frame.getByText(/Press Ctrl\+Alt\+Delete to unlock/)).toBeVisible();
+}
+
+async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
+  const actualName = await frame.evaluate(async name => {
+    const runtime = window as typeof window & { WS: any };
+    const result = runtime.WS.sys.rename(name);
+    if (!result.ok) throw new Error(result.error || 'Rename-Computer failed.');
+    await runtime.WS.shell.restart();
+    return runtime.WS.sys.name;
+  }, newName);
+
+  expect(actualName).toBe(newName);
+  await expect(frame.getByText(/Press Ctrl\+Alt\+Delete to unlock/)).toBeVisible();
+}
+
+async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
+  const legacyState = await frame.evaluate(() => localStorage.getItem('ws2025lab.state.v1'));
+  expect(legacyState).toBeNull();
+}
+
+test('two WinLab Server runtimes keep independent state across switch and reload', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand-name')).toHaveText('AD Lab');
+
+  // SERVER01 first boot and local machine identity change.
+  let runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-DC01!');
+  await renameAndRestart(runtime, 'DC01');
+  await expectNoLegacySharedStorage(runtime);
+  await page.getByRole('button', { name: '保存' }).click();
+  await expect(page.locator('.revision')).not.toHaveText('—');
+
+  // Switch to SERVER02. It must receive a fresh default OS state, not SERVER01's snapshot.
+  await page.locator('.machine-tab').nth(1).click();
+  runtime = await getRuntimeFrame(page, 'server-02');
+  await expect(runtime.getByText('Customize settings', { exact: true })).toBeVisible();
+  const initialSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(initialSecondName).not.toBe('DC01');
+
+  await finishOobe(runtime, 'Simulated-Only-WS01!');
+  await renameAndRestart(runtime, 'WS01');
+  await expectNoLegacySharedStorage(runtime);
+  await page.getByRole('button', { name: '保存' }).click();
+  await expect(page.locator('.revision')).not.toHaveText('—');
+
+  // The active Machine selection and its snapshot must survive a Host page reload.
+  await page.reload();
+  runtime = await getRuntimeFrame(page, 'server-02');
+  const restoredSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(restoredSecondName).toBe('WS01');
+
+  // Switching back must restore SERVER01's own snapshot, not the last active machine's state.
+  await page.locator('.machine-tab').nth(0).click();
+  runtime = await getRuntimeFrame(page, 'server-01');
+  const restoredFirstName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(restoredFirstName).toBe('DC01');
+  await expectNoLegacySharedStorage(runtime);
+});
