@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const bootstrapSource = fs.readFileSync(path.join(here, '../js/core/runtime-bootstrap.js'), 'utf8');
 const stateSource = fs.readFileSync(path.join(here, '../js/core/state.js'), 'utf8');
+const mainSource = fs.readFileSync(path.join(here, '../js/main.js'), 'utf8');
+const shellSource = fs.readFileSync(path.join(here, '../js/shell/shell.js'), 'utf8');
+const indexSource = fs.readFileSync(path.join(here, '../index.html'), 'utf8');
 
 class FakePort {
   constructor() {
@@ -106,6 +109,28 @@ function initPayload(ids, overrides = {}) {
     ...overrides
   };
 }
+
+
+test('Hosted startup waits for Host initialization and uses the exported lockSession API', () => {
+  const hostedStart = mainSource.slice(
+    mainSource.indexOf('async function startHosted()'),
+    mainSource.indexOf("if (WS.runtime && WS.runtime.hosted)")
+  );
+  assert.match(hostedStart, /await WS\.runtime\.start\(\)/);
+  assert.match(hostedStart, /WS\.store\.load\(/);
+  assert.match(hostedStart, /WS\.shell\.lockSession\(\)/);
+  assert.doesNotMatch(hostedStart, /WS\.shell\.lock\(\)/);
+  assert.doesNotMatch(hostedStart, /P@ssw0rd/);
+  assert.ok(indexSource.indexOf('js/core/runtime-bootstrap.js') < indexSource.indexOf('js/core/state.js'));
+});
+
+test('Hosted shell publishes lifecycle and persists before reboot and shutdown transitions', () => {
+  assert.match(shellSource, /publishRuntimeLifecycle\('starting', 'booting', 'boot-started'\)/);
+  assert.match(shellSource, /publishRuntimeLifecycle\('running', 'ready', 'boot-complete'\)/);
+  assert.match(shellSource, /publishRuntimeLifecycle\('stopped', 'off', 'powered-off'\)/);
+  assert.match(shellSource, /await WS\.store\.save\(\)/);
+  assert.match(shellSource, /function lockSession\(\)/);
+});
 
 test('standalone mode does not start a Host handshake', () => {
   const runtime = createRuntime({ search: '?hosted=0', hostOrigins: [] });
