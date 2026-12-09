@@ -87,7 +87,7 @@ WinLab simulates Windows Server for study. Behaviour may differ from the real pr
 The multi-machine AD Lab direction, product scope, runtime boundaries, and implementation phases are documented in:
 
 - [Architecture & Product Baseline](docs/architecture/README.md)
-- [RFC 001 — Core Data Model v0.2](docs/architecture/rfc-001-core-data-model-v0.2.md)
+- [RFC 001 — Core Data Model v0.3](docs/architecture/rfc-001-core-data-model-v0.3.md)
 - [RFC 001 Review — Data Model Audit](docs/architecture/rfc-001-review.md)
 - [RFC 002 — WinLab Runtime Isolation](docs/architecture/rfc-002-winlab-runtime-isolation.md)
 
