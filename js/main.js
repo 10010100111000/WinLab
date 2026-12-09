@@ -33,7 +33,7 @@
           await WS.shell.boot();
           break;
         case 'locked':
-          WS.shell.lock();
+          WS.shell.lockSession();
           break;
         case 'powered-off':
           WS.shell.poweredOff();
