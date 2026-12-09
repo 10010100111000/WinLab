@@ -19,6 +19,13 @@ npm install
 npm run dev
 ~~~
 
+In another terminal, run the browser integration test:
+
+~~~bash
+npx playwright install chromium
+npm run test:e2e
+~~~
+
 Open the Vite URL shown in the terminal (normally \`http://localhost:5173\`). The Runtime deployment configuration already allows the two local Vite origins:
 
 - \`http://localhost:5173\`
