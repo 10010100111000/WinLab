@@ -7,7 +7,18 @@ import type { RuntimeLifecycleEvent, RuntimeProviderSnapshot } from './runtime/p
 const RUNTIME_URL = import.meta.env.VITE_WINLAB_RUNTIME_URL || 'http://localhost:4173/index.html';
 
 function powerLabel(state: MachineRecord['powerState']): string {
-  return state === 'running' ? '运行中' : '已关机';
+  const labels: Record<MachineRecord['powerState'], string> = {
+    stopped: '已关机',
+    starting: '正在启动',
+    running: '运行中',
+    stopping: '正在关机',
+    error: '异常'
+  };
+  return labels[state];
+}
+
+function isTransitioning(state: MachineRecord['powerState']): boolean {
+  return state === 'starting' || state === 'stopping';
 }
 
 function statusLabel(status: RuntimeAdapterStatus | 'loading' | 'switching'): string {
@@ -44,8 +55,19 @@ export default function App() {
     repository.loadOrCreateDefault()
       .then(record => {
         if (cancelled) return;
-        setLab(record);
-        setActiveMachineId(record.activeMachineId || record.machines[0]?.id || '');
+        // A browser reload can interrupt a boot or shutdown transition. Recover transitional
+        // Machine states as powered off; the last acknowledged Provider Snapshot remains intact.
+        const recovered: LabRecord = {
+          ...record,
+          machines: record.machines.map(machine => isTransitioning(machine.powerState) || machine.powerState === 'error'
+            ? { ...machine, powerState: 'stopped' }
+            : machine)
+        };
+        if (recovered.machines.some((machine, index) => machine.powerState !== record.machines[index].powerState)) {
+          await repository.saveLab(recovered);
+        }
+        setLab(recovered);
+        setActiveMachineId(recovered.activeMachineId || recovered.machines[0]?.id || '');
       })
       .catch(error => {
         if (!cancelled) {
@@ -57,13 +79,12 @@ export default function App() {
   }, [repository]);
 
   const updateMachinePower = useCallback((machineId: string, event: RuntimeLifecycleEvent) => {
-    if (event.machinePowerState !== 'running' && event.machinePowerState !== 'stopped') return;
     setLab(current => {
       if (!current) return current;
       const next: LabRecord = {
         ...current,
         machines: current.machines.map(machine => machine.id === machineId
-          ? { ...machine, powerState: event.machinePowerState as MachineRecord['powerState'] }
+          ? { ...machine, powerState: event.machinePowerState }
           : machine),
         updatedAt: Date.now()
       };
@@ -128,12 +149,13 @@ export default function App() {
 
   const selectMachine = async (machineId: string) => {
     if (!lab || machineId === activeMachineId || switching) return;
+    const currentMachine = lab.machines.find(machine => machine.id === activeMachineId);
+    if (currentMachine && isTransitioning(currentMachine.powerState)) return;
     setSwitching(true);
     setRuntimeStatus('switching');
     setRuntimeError('');
 
     const currentAdapter = adapterRef.current;
-    const currentMachine = lab.machines.find(machine => machine.id === activeMachineId);
     try {
       if (currentAdapter) {
         if (currentMachine?.powerState === 'running'
@@ -205,7 +227,7 @@ export default function App() {
               className={'machine-tab' + (machine.id === activeMachineId ? ' active' : '')}
               key={machine.id}
               onClick={() => void selectMachine(machine.id)}
-              disabled={switching}
+              disabled={switching || (!!activeMachine && isTransitioning(activeMachine.powerState))}
               type="button"
             >
               <span className={'power-dot ' + machine.powerState} />
@@ -217,7 +239,7 @@ export default function App() {
 
         <div className="topbar-right">
           <span className={'runtime-status ' + runtimeStatus}>{statusLabel(runtimeStatus)}</span>
-          <button className="tool-button" onClick={() => void saveCurrentMachine()} disabled={!adapterRef.current || switching} type="button">
+          <button className="tool-button" onClick={() => void saveCurrentMachine()} disabled={!adapterRef.current || switching || (!!activeMachine && isTransitioning(activeMachine.powerState))} type="button">
             保存
           </button>
           <button className="tool-button secondary" onClick={() => void lockCurrentMachine()} disabled={!adapterRef.current || switching || activeMachine?.powerState !== 'running'} type="button">
