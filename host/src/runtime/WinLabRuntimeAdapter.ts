@@ -7,7 +7,8 @@ import {
   RuntimeProviderSnapshotSchema,
   RuntimeEngineRequestSchema,
   type RuntimeLifecycleEvent,
-  type RuntimeProviderSnapshot
+  type RuntimeProviderSnapshot,
+  type RuntimeInitPayload
 } from './protocol';
 import type { LabRepository } from '../storage/LabRepository';
 import type { MachineRecord } from '../types';
@@ -62,7 +63,7 @@ export class WinLabRuntimeAdapter {
   private handshakeTimer: number | null = null;
   private mountResolve: (() => void) | null = null;
   private mountReject: ((error: Error) => void) | null = null;
-  private pendingInitPayload: ReturnType<typeof RuntimeInitPayloadSchema.parse> | null = null;
+  private pendingInitPayload: RuntimeInitPayload | null = null;
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
 
@@ -270,6 +271,7 @@ export class WinLabRuntimeAdapter {
     try {
       await this.repository.saveSnapshot(this.identity.labId, parsed.data);
       this.send('runtime.state.persisted', { revision: parsed.data.revision, ok: true });
+      if (this.status === 'dirty') this.setStatus('ready');
       this.callbacks.onSnapshot?.(parsed.data);
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
@@ -341,6 +343,7 @@ export class WinLabRuntimeAdapter {
     this.mountReject?.(error);
     this.mountReject = null;
     this.mountResolve = null;
+    this.pendingInitPayload = null;
     for (const [requestId, pending] of this.pending) {
       window.clearTimeout(pending.timer);
       pending.reject(error);
@@ -370,7 +373,7 @@ export class WinLabRuntimeAdapter {
   async unmount(): Promise<void> {
     if (!this.iframe) return;
     try {
-      if (this.port && !this.disposed && this.status !== 'failed') {
+      if (this.port && !this.disposed && ['ready', 'dirty', 'flushing'].includes(this.status)) {
         await this.requestControl('dispose');
       }
     } finally {
