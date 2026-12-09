@@ -38,3 +38,9 @@ jobs:
       - name: Build Host
         working-directory: host
         run: npm run build
+      - name: Install Playwright Chromium
+        working-directory: host
+        run: npx playwright install --with-deps chromium
+      - name: Run two-machine browser integration test
+        working-directory: host
+        run: npm run test:e2e
