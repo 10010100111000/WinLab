@@ -140,8 +140,10 @@ export class WinLabRuntimeAdapter {
 
       this.send('runtime.init', initPayload);
     } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
-      throw error;
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.fail(failure);
+      await this.unmount().catch(() => {});
+      throw failure;
     }
   }
 
@@ -230,7 +232,8 @@ export class WinLabRuntimeAdapter {
         const payload = message.payload as { code?: string; message?: string };
         const error = new Error(payload?.message || 'WinLab Runtime reported an error.');
         if (message.requestId) this.rejectPending(message.requestId, error);
-        this.callbacks.onError?.(error);
+        if (this.status !== 'ready' && this.status !== 'dirty' && this.status !== 'flushing') this.fail(error);
+        else this.callbacks.onError?.(error);
         return;
       }
       default:
@@ -247,7 +250,7 @@ export class WinLabRuntimeAdapter {
 
     if (!parsed.success || !this.identity || parsed.data.machineId !== this.identity.machineId) {
       const error = new Error('WinLab Runtime Provider Snapshot failed schema or Machine identity validation.');
-      if (Number.isInteger(revision)) {
+      if (typeof revision === 'number' && Number.isInteger(revision)) {
         this.send('runtime.state.persisted', {
           revision,
           ok: false,
@@ -332,6 +335,11 @@ export class WinLabRuntimeAdapter {
     this.mountReject?.(error);
     this.mountReject = null;
     this.mountResolve = null;
+    for (const [requestId, pending] of this.pending) {
+      window.clearTimeout(pending.timer);
+      pending.reject(error);
+      this.pending.delete(requestId);
+    }
     this.callbacks.onError?.(error);
   }
 
