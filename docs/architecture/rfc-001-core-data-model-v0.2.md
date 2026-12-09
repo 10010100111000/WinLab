@@ -841,7 +841,6 @@ interface LabRuntimeState {
   domainControllers: Record<DomainControllerId, DomainControllerState>;
   directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
   sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
-  directoryIndexes: DirectoryIndexes;
   clock: LabClockState;
   eventSequence: number;
 }
@@ -1301,6 +1300,17 @@ interface SysvolFileState {
 ~~~
 
 SYSVOL 文件内容属于每台 DC 的文件 / SYSVOL Replica State。多 DC SYSVOL 复制语义在后续 RFC 中定义。
+
+interface DirectoryIndexes {
+  groupPolicies: Record<GroupPolicyId, GroupPolicyDefinition>;
+  trusts: Record<string, TrustRelationship>;
+  sites: Record<AdSiteId, AdSiteState>;
+  adSiteSubnetMappings: Record<string, AdSiteSubnetMapping>;
+  fsmoAssignments: Record<string, FsmoRoleAssignment>;
+}
+~~~
+
+DirectoryIndexes 是从 Directory Replica 中权威 AD 对象属性重建的内存索引 / 只读投影，不进入 LabRuntimeState 的持久化权威数据。更新目录对象后必须使相关索引失效并重建。
 
 ### 20.7 Runtime Bridge Contracts
 
