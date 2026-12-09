@@ -80,3 +80,15 @@ Logs, DOM dumps and screenshots go to `.test-output/`.
 WinLab is an independent, unofficial training simulator. It isn't affiliated with, endorsed by or sponsored by Microsoft. Windows, Windows Server, Active Directory, Hyper-V and related names are trademarks of Microsoft Corporation and are used only to describe what the simulator imitates. WinLab contains no Microsoft code or images: its icons and backgrounds are original.
 
 WinLab simulates Windows Server for study. Behaviour may differ from the real product, so check anything important against Windows Server itself and Microsoft's documentation.
+
+
+## Architecture and Development Plan
+
+The multi-machine AD Lab direction, product scope, runtime boundaries, and implementation phases are documented in:
+
+- [Architecture & Product Baseline](docs/architecture/README.md)
+- [RFC 001 — Core Data Model v0.3](docs/architecture/rfc-001-core-data-model-v0.3.md)
+- [RFC 001 Review — Data Model Audit](docs/architecture/rfc-001-review.md)
+- [RFC 002 — WinLab Runtime Isolation](docs/architecture/rfc-002-winlab-runtime-isolation.md)
+
+The architecture prioritizes a versioned Lab data model, independent Machine Runtime contexts, explicit network layers, and separate Active Directory directory replicas before expanding the UI or protocol simulation.
