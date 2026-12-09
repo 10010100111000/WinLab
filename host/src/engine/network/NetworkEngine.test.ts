@@ -354,7 +354,7 @@ describe('Lab Package persistence and migration', () => {
     expect(migrated.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01'].addresses[0])
       .toMatchObject({ address: '192.168.10.10', prefixLength: 24, origin: 'static' });
     expect('activeMachineId' in migrated).toBe(false);
-    repository.close();
+    await repository.close();
 
     await deleteLabDatabase();
     const freshRepository = new LabRepository();
@@ -362,7 +362,7 @@ describe('Lab Package persistence and migration', () => {
     expect(LabRecordSchema.safeParse(fresh).success).toBe(true);
     expect(Object.keys(fresh.blueprint.machines)).toHaveLength(2);
     expect(fresh.blueprint.networkAttachments['attachment-server-02'].segmentId).toBe('segment-lan-01');
-    freshRepository.close();
+    await freshRepository.close();
     await deleteLabDatabase();
   });
 });
