@@ -31,31 +31,12 @@
       switch (init.startupMode) {
         case 'first-boot':
           await WS.shell.boot();
-          await WS.store.save();
-          WS.runtime.publishLifecycle({
-            runtimeStatus: 'ready',
-            machinePowerState: 'running',
-            bootState: 'ready',
-            stateRevision: WS.runtime.snapshotRevision
-          });
           break;
         case 'locked':
           WS.shell.lock();
-          WS.runtime.publishLifecycle({
-            runtimeStatus: 'ready',
-            machinePowerState: 'running',
-            bootState: 'ready',
-            stateRevision: WS.runtime.snapshotRevision
-          });
           break;
         case 'powered-off':
           WS.shell.poweredOff();
-          WS.runtime.publishLifecycle({
-            runtimeStatus: 'ready',
-            machinePowerState: 'stopped',
-            bootState: 'off',
-            stateRevision: WS.runtime.snapshotRevision
-          });
           break;
         default:
           throw new Error('Unsupported Hosted Runtime startup mode.');
