@@ -1,4 +1,4 @@
-export type MachinePowerState = 'stopped' | 'running';
+export type MachinePowerState = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
 
 export type MachineOwnershipMode = 'legacy-isolated' | 'canonical';
 
