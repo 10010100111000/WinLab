@@ -2,7 +2,7 @@
 
 > 状态：Draft  
 > 版本：0.1  
-> 关联：[架构与产品基线](./README.md) · [RFC 001 v0.2](./rfc-001-core-data-model-v0.2.md) · [RFC 001 Review](./rfc-001-review.md)
+> 关联：[架构与产品基线](./README.md) · [RFC 001 v0.3](./rfc-001-core-data-model-v0.3.md) · [RFC 001 Review](./rfc-001-review.md)
 
 ## 1. 目标
 
@@ -619,26 +619,14 @@ interface RuntimeEvent {
 
 ### 9.5 LabPackage Schema Gate
 
-RFC 001 v0.2 currently defines LabPackage and LabRuntimeState but does not yet include a persisted RuntimeProviderSnapshot registry.
+RFC 001 v0.3 now includes runtimeProviderSnapshots in LabRuntimeState and makes MachineRuntimeState a discriminated union:
 
-Before implementing Hosted Runtime persistence, RFC 001 must be amended with an explicit schema equivalent to:
+- legacy-isolated: the Machine record contains lifecycle metadata and providerSnapshotRevision; the RuntimeProviderSnapshot is the sole persisted representation of the legacy WinLab WS.state for that Machine.
+- canonical: the typed MachineRuntimeState is authoritative; a full duplicate Provider Snapshot must not be retained.
 
-~~~typescript
-interface LabRuntimeState {
-  // Existing canonical engine state...
-  runtimeProviderSnapshots: Record<MachineId, RuntimeProviderSnapshot>;
-}
-~~~
+The v0.3 schema is the required contract for Hosted Runtime persistence. Do not add a second snapshot registry or store the same fields as independently writable copies.
 
-The amendment must define these ownership rules:
-
-- In legacy-isolated mode, RuntimeProviderSnapshot is the only authoritative persisted representation of the legacy WinLab WS.state for that Machine. Host must treat the blob as opaque and must not independently mutate overlapping AD / DNS / LAN fields in canonical shared Engine state.
-- In machine-local mode, canonical MachineRuntimeState is authoritative. Provider Snapshot may contain only provider-specific serialization that is not represented in the canonical model; it must not duplicate independently writable copies of the same fields.
-- A transition from legacy-isolated to machine-local requires an explicit migration that extracts shared Network / Directory / Protocol data into their owning Engines, validates the result, and only then changes ownershipMode.
-- Snapshot revision and Machine Runtime revision must be correlated so an older Provider Snapshot cannot overwrite newer canonical state.
-- LabPackage export / import, schema migration, default Secret redaction and Snapshot restore must include this registry.
-
-This is a blocking data-model amendment, not an optional implementation detail. No Hosted Runtime persistence code should be merged until the amended LabPackage schema and ownership rules are approved.
+A transition from legacy-isolated to canonical requires an explicit migration that extracts shared Network / Directory / Protocol data into their owning Engines, validates all references and state, then changes ownershipMode. Snapshot revision and Machine Runtime revision must be correlated. LabPackage export / import, schema migration, default Secret redaction and Snapshot restore must include the provider snapshot registry.
 
 ## 10. 状态保存与恢复
 
