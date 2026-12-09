@@ -187,7 +187,12 @@ function connectedRoutes(lab: LabRecord, machineId: string): RouteEntry[] {
 function routeTable(lab: LabRecord, machineId: string): RouteEntry[] {
   const machineNetwork = getMachineNetwork(lab, machineId);
   if (!machineNetwork) return [];
-  return [...connectedRoutes(lab, machineId), ...machineNetwork.routes];
+  const staticRoutes = machineNetwork.routes.filter(route => {
+    if (route.interface.kind !== 'machine-nic') return false;
+    const config = machineNetwork.interfaces[route.interface.interfaceId];
+    return !!config && config.adminState === 'up' && !!getAttachmentForInterface(lab, route.interface.interfaceId);
+  });
+  return [...connectedRoutes(lab, machineId), ...staticRoutes];
 }
 
 function selectRoute(lab: LabRecord, machineId: string, destination: string): RouteEntry | null {
@@ -444,6 +449,9 @@ function executeOperation(
       if (machineNetwork.routes.some(route => route.id === routeId)) {
         return fail('InvalidReference', 'A static route with this ID already exists.', { routeId });
       }
+      const config = machineNetwork.interfaces[interfaceId];
+      if (!getAttachmentForInterface(lab, interfaceId)) return fail('InvalidReference', 'The NIC is not attached to an L2 Segment.', { interfaceId });
+      if (config.adminState !== 'up') return fail('InterfaceDown', 'The selected NIC is administratively down.', { interfaceId });
       const nextHop = args.nextHop ? String(args.nextHop) : undefined;
       if (nextHop) {
         const config = machineNetwork.interfaces[interfaceId];
