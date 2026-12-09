@@ -202,6 +202,35 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.equal(error.payload.code, 'InvalidMessage');
 });
 
+
+test('Hosted Runtime does not report a snapshot saved when the Host rejects persistence', async () => {
+  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
+  const runtime = createRuntime();
+  const startPromise = runtime.window.WS.runtime.start();
+  const port = new FakePort();
+
+  runtime.dispatch('message', {
+    source: runtime.window.parent,
+    origin: 'https://adlab.example.test',
+    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
+    ports: [port]
+  });
+  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
+  await startPromise;
+
+  const attachPromise = runtime.window.WS.runtime.attachStore({
+    meta: { version: 1 },
+    system: { computerName: 'SERVER01' }
+  });
+  port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', {
+    revision: 1,
+    ok: false,
+    error: { message: 'IndexedDB quota exceeded' }
+  }));
+  await assert.rejects(attachPromise, /IndexedDB quota exceeded/);
+  assert.equal(runtime.window.WS.runtime.persistenceOk, false);
+});
+
 test('Runtime rejects a connect message from an untrusted origin', async () => {
   const runtime = createRuntime();
   const startPromise = runtime.window.WS.runtime.start();
