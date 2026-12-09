@@ -12,6 +12,7 @@ import {
 } from './protocol';
 import type { LabRepository } from '../storage/LabRepository';
 import type { MachineRecord } from '../types';
+import { NetworkEngine } from '../engine/network/NetworkEngine';
 
 export type RuntimeAdapterStatus =
   | 'unmounted'
@@ -67,12 +68,15 @@ export class WinLabRuntimeAdapter {
   private runtimeInitialized = false;
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
+  private readonly networkEngine: NetworkEngine;
 
   constructor(
     private readonly runtimeUrl: string,
     private readonly repository: LabRepository,
     private readonly callbacks: RuntimeAdapterCallbacks = {}
-  ) {}
+  ) {
+    this.networkEngine = new NetworkEngine(repository);
+  }
 
   get currentStatus(): RuntimeAdapterStatus {
     return this.status;
@@ -247,7 +251,7 @@ export class WinLabRuntimeAdapter {
         return;
       }
       case 'runtime.engine.request':
-        this.handleEngineRequest(message.payload, message.requestId);
+        await this.handleEngineRequest(message.payload, message.requestId, message.correlationId);
         return;
       case 'runtime.error': {
         const payload = message.payload as { code?: string; message?: string };
@@ -298,12 +302,44 @@ export class WinLabRuntimeAdapter {
     }
   }
 
-  private handleEngineRequest(payload: unknown, requestId?: string): void {
+  private async handleEngineRequest(payload: unknown, requestId?: string, correlationId?: string): Promise<void> {
     const parsed = RuntimeEngineRequestSchema.safeParse(payload);
-    const error = parsed.success
-      ? { code: 'NotSupported', message: 'The shared Network / Directory / Protocol Engine is not implemented in this phase.', retryable: false }
-      : { code: 'InvalidMessage', message: 'The Engine request failed schema validation.', retryable: false };
-    this.send('runtime.engine.response', { ok: false, error }, requestId);
+    if (!parsed.success || !this.identity) {
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'InvalidMessage', message: 'The Engine request failed protocol validation.', retryable: false }
+      }, requestId);
+      return;
+    }
+
+    if (parsed.data.engine !== 'network') {
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'NotSupported', message: 'Only the Network Engine is implemented in this phase.', retryable: false }
+      }, requestId);
+      return;
+    }
+
+    if (parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId) {
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'InvalidReference', message: 'A Runtime cannot issue Engine requests as another Machine.', retryable: false }
+      }, requestId);
+      return;
+    }
+
+    const result = await this.networkEngine.execute(
+      this.identity.labId,
+      this.identity.machineId,
+      {
+        ...parsed.data,
+        target: { machineId: this.identity.machineId }
+      },
+      correlationId || requestId
+    );
+    this.send('runtime.engine.response', result.ok
+      ? { ok: true, result: result.result, networkRevision: result.networkRevision }
+      : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
   }
 
   private send(type: string, payload: unknown, requestId?: string): void {
