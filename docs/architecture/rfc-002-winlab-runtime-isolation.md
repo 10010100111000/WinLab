@@ -555,6 +555,68 @@ interface WinLabHostedRuntime {
 
 Runtime Adapter 不应向 React 暴露 WS.state、WS.ad、WS.net 等内部对象。
 
+### 9.4 完整契约基础类型
+
+~~~typescript
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+type RuntimeMountState =
+  | "unmounted"
+  | "mounting"
+  | "awaiting-init"
+  | "restoring"
+  | "ready"
+  | "flushing"
+  | "unmounting"
+  | "failed";
+
+interface RuntimeCommandResult {
+  ok: boolean;
+  requestId: string;
+  revision?: number;
+  result?: JsonValue;
+  error?: {
+    code: string;
+    message: string;
+    retryable: boolean;
+    details?: JsonValue;
+  };
+}
+
+interface RuntimeLifecycleEvent {
+  runtimeStatus: RuntimeMountState;
+  machinePowerState: "stopped" | "starting" | "running" | "stopping" | "error";
+  bootState?: "off" | "booting" | "ready" | "restarting" | "failed";
+  reason?: string;
+  stateRevision: number;
+}
+
+type RuntimeHostEvent =
+  | { kind: "lifecycle"; event: RuntimeLifecycleEvent }
+  | { kind: "snapshot"; snapshot: RuntimeProviderSnapshot }
+  | { kind: "simulation-event"; event: RuntimeEvent }
+  | { kind: "error"; error: RuntimeError };
+
+interface RuntimeError {
+  code: string;
+  message: string;
+  retryable: boolean;
+  requestId?: string;
+  details?: JsonValue;
+}
+
+interface RuntimeEvent {
+  machineId: string;
+  runtimeId: string;
+  type: string;
+  simulatedAt: number;
+  payload: JsonValue;
+}
+~~~
+
+以上类型是协议契约。实现时必须使用 Zod Schema 验证运行时数据；TypeScript 类型本身不能验证来自 MessagePort 的不可信 payload。
+
 ## 10. 状态保存与恢复
 
 ### 10.1 权威来源
