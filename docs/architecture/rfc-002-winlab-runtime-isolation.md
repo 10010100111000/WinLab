@@ -305,6 +305,7 @@ interface RuntimeInitPayload {
   };
 
   machinePowerState: "stopped" | "running";
+  ownershipMode: "legacy-isolated" | "canonical";
   startupMode: "first-boot" | "locked" | "powered-off" | "auto-logon";
 
   providerSnapshot?: RuntimeProviderSnapshot;
@@ -473,6 +474,7 @@ interface RuntimeMountInput {
   runtimeId: string;
   osProfileId: string;
   machinePowerState: "stopped" | "running";
+  ownershipMode: "legacy-isolated" | "canonical";
   startupMode: "first-boot" | "locked" | "powered-off" | "auto-logon";
   providerSnapshot?: RuntimeProviderSnapshot;
   providerSnapshotRevision: number;
