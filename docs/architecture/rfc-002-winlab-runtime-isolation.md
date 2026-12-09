@@ -520,20 +520,18 @@ RuntimeHandle 是 Session 级对象，不得写入 Lab Package。
 
 ~~~typescript
 interface RuntimeProviderSnapshot {
-  provider: "winlab";
-  schemaVersion: number;
-  ownershipMode: "legacy-isolated" | "machine-local";
   machineId: string;
+  providerId: string;
+  schemaVersion: number;
   revision: number;
   capturedAt: number;
   data: JsonValue;
 }
-~~~
 
-ownershipMode：
+ownershipMode 属于 MachineRuntimeState，不属于 Provider Snapshot：
 
 - legacy-isolated：完整保存当前 WinLab 旧状态，但 Host 不解释其中的 AD、DNS、DHCP 或旧网络字段。每个 Machine 独立保存，禁止跨机共享。
-- machine-local：完成状态迁移后，只保存 Machine-local OS State。共享服务状态由对应 Engine 持有。
+- canonical：MachineLocalState 是权威状态；不得同时保存包含相同字段的完整 Provider Snapshot。
 
 Provider Snapshot 是适配器状态，不是整个 Lab 的 Runtime State。
 
