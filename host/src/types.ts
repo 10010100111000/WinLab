@@ -172,6 +172,8 @@ export interface RouteEntry {
   origin: 'static' | 'system';
 }
 
+export type StaticRouteEntry = Omit<RouteEntry, 'origin'> & { origin: 'static' };
+
 export interface ArpCacheEntry {
   interfaceId: NetworkInterfaceId;
   address: string;
@@ -181,7 +183,7 @@ export interface ArpCacheEntry {
 
 export interface MachineNetworkConfig {
   interfaces: Record<NetworkInterfaceId, NetworkInterfaceRuntimeConfig>;
-  routes: RouteEntry[];
+  routes: StaticRouteEntry[];
   arpCache: ArpCacheEntry[];
 }
 
