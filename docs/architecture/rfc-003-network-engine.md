@@ -84,7 +84,7 @@ The Host persists one \`MachineNetworkConfig\` per Machine:
 ~~~typescript
 interface MachineNetworkConfig {
   interfaces: Record<NetworkInterfaceId, NetworkInterfaceRuntimeConfig>;
-  routes: RouteEntry[];
+  routes: StaticRouteEntry[];
   arpCache: ArpCacheEntry[];
 }
 
@@ -103,6 +103,8 @@ interface RouteEntry {
   metric: number;
   origin: "static" | "system";
 }
+
+type StaticRouteEntry = Omit<RouteEntry, "origin"> & { origin: "static" };
 ~~~
 
 The RFC 001 \`ArpCacheEntry\` is refined with \`interfaceId\`: a multi-NIC Machine can have different neighbors for the same IPv4 address on different L2 Segments. Route entries receive a stable ID so a static route can be updated or removed without using display text as identity.
