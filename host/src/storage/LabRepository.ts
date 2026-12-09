@@ -385,8 +385,9 @@ export class LabRepository {
           const result = mutate(lab);
           output = result.value;
           if (result.changed) {
-            lab.metadata.updatedAt = Date.now();
-            store.put(lab);
+            const validated = LabRecordSchema.parse(lab) as LabRecord;
+            validated.metadata.updatedAt = Date.now();
+            store.put(validated);
           }
         } catch (error) {
           failure = error instanceof Error ? error : new Error(String(error));
