@@ -361,15 +361,39 @@
     { label: 'InterfaceAlias', width: 28, value: 'InterfaceAlias' }, { label: 'Interface\nIndex', width: 9, align: 'right', value: 'InterfaceIndex' }, { label: 'ConnectionSpecificSuffix', width: 24, value: 'ConnectionSpecificSuffix' },
     { label: 'ConnectionSpecificSuffix\nSearchList', width: 24, value: () => '{}' }, { label: 'RegisterThis\nConn.sAddress', width: 13, value: o => (o.RegisterThisConnectionsAddress ? 'True' : 'False') }, { label: 'UseSuffixWhen\nRegistering', value: o => (o.UseSuffixWhenRegistering ? 'True' : 'False') }] } });
   const dnsClientSel = { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] } };
-  const dnsClientAdapters = (ctx, p) => adaptersFor(ctx, { Name: p.InterfaceAlias || (p.InterfaceIndex ? p.InterfaceIndex.map(i => (WS.net.adapter(i) || {}).name || String(i)) : null) });
-  cmdlet({ name: 'Get-DnsClient', module: 'DnsClient', params: dnsClientSel, process(ctx, p) { dnsClientAdapters(ctx, p).forEach(a => ctx.out(dnsClientObj(a))); } });
+  const dnsClientAdapters = async (ctx, p) => adaptersForCommand(ctx, {
+    InterfaceAlias: p.InterfaceAlias || (p.InterfaceIndex ? p.InterfaceIndex.map(index => {
+      if (isHostedNetwork()) return String(index);
+      return (WS.net.adapter(index) || {}).name || String(index);
+    }) : null)
+  }, 'MSFT_DNSClient');
+  cmdlet({ name: 'Get-DnsClient', module: 'DnsClient', params: dnsClientSel, async process(ctx, p) {
+    (await dnsClientAdapters(ctx, p)).forEach(adapter => ctx.out(dnsClientObj(adapter)));
+  } });
   cmdlet({ name: 'Set-DnsClient', module: 'DnsClient', shouldProcess: true, params: { ...dnsClientSel, ConnectionSpecificSuffix: {}, RegisterThisConnectionsAddress: { type: 'bool' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of dnsClientAdapters(ctx, p)) {
-        if (!(await ctx.confirm('Set', a.name))) continue;
-        const r = WS.net.setDnsClient(a.name, { ...(p.ConnectionSpecificSuffix != null ? { suffix: p.ConnectionSpecificSuffix } : {}), ...(p.RegisterThisConnectionsAddress != null ? { register: p.RegisterThisConnectionsAddress } : {}) });
-        if (!r.ok) cimError(ctx, r.error, { cls: 'MSFT_DNSClient', code: 87 });
-        else if (p.PassThru) ctx.out(dnsClientObj(a));
+      for (const adapter of await dnsClientAdapters(ctx, p)) {
+        if (!(await ctx.confirm('Set', adapter.name))) continue;
+        try {
+          if (isHostedNetwork()) {
+            if (p.RegisterThisConnectionsAddress != null) ctx.throw({ message: 'Dynamic DNS registration is not implemented until the DNS Service Engine is available.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClient' });
+            if (p.ConnectionSpecificSuffix != null) {
+              await WS.net.shared.setDns(adapter.sharedInterfaceId, {
+                searchSuffixes: p.ConnectionSpecificSuffix ? [p.ConnectionSpecificSuffix] : []
+              });
+            }
+            if (p.PassThru) {
+              const updated = (await dnsClientAdapters(ctx, { InterfaceAlias: [adapter.name] }))[0];
+              if (updated) ctx.out(dnsClientObj(updated));
+            }
+          } else {
+            const result = WS.net.setDnsClient(adapter.name, { ...(p.ConnectionSpecificSuffix != null ? { suffix: p.ConnectionSpecificSuffix } : {}), ...(p.RegisterThisConnectionsAddress != null ? { register: p.RegisterThisConnectionsAddress } : {}) });
+            if (!result.ok) cimError(ctx, result.error, { cls: 'MSFT_DNSClient', code: 87 });
+            else if (p.PassThru) ctx.out(dnsClientObj(adapter));
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClient', code: 87 });
+        }
       }
     } });
 
@@ -378,23 +402,35 @@
     { label: 'InterfaceAlias', width: 28, value: 'InterfaceAlias' }, { label: 'Interface\nIndex', width: 9, align: 'right', value: 'InterfaceIndex' },
     { label: 'Address\nFamily', width: 7, value: o => (o.AddressFamily === 2 ? 'IPv4' : 'IPv6') }, { label: 'ServerAddresses', value: 'ServerAddresses' }] } });
   cmdlet({ name: 'Get-DnsClientServerAddress', module: 'DnsClient', synopsis: 'Gets DNS server IP addresses from the TCP/IP properties on an interface.', params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum[]', values: ['IPv4', 'IPv6'] } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const mk = (alias, idx, fam, servers) => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_DNSClientServerAddress', { InterfaceAlias: alias, InterfaceIndex: idx, AddressFamily: fam === 'IPv4' ? 2 : 23, ServerAddresses: servers });
       const rows = [];
-      for (const a of adaptersFor(ctx, p, 'MSFT_DNSClientServerAddress')) { rows.push(mk(a.name, a.ifIndex, 'IPv4', a.dnsServers.slice()), mk(a.name, a.ifIndex, 'IPv6', [])); }
-      if (!p.InterfaceAlias && !p.InterfaceIndex) rows.push(mk(LOOP.name, 1, 'IPv4', []), mk(LOOP.name, 1, 'IPv6', ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']));
-      ctx.outMany(rows.filter(r => !p.AddressFamily || p.AddressFamily.includes(r.AddressFamily === 2 ? 'IPv4' : 'IPv6')));
+      for (const adapter of await adaptersForCommand(ctx, p, 'MSFT_DNSClientServerAddress')) {
+        rows.push(mk(adapter.name, adapter.ifIndex, 'IPv4', adapter.dnsServers.slice()));
+        if (!isHostedNetwork()) rows.push(mk(adapter.name, adapter.ifIndex, 'IPv6', []));
+      }
+      if (!isHostedNetwork() && !p.InterfaceAlias && !p.InterfaceIndex) rows.push(mk(LOOP.name, 1, 'IPv4', []), mk(LOOP.name, 1, 'IPv6', ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']));
+      ctx.outMany(rows.filter(row => !p.AddressFamily || p.AddressFamily.includes(row.AddressFamily === 2 ? 'IPv4' : 'IPv6')));
     } });
   cmdlet({ name: 'Set-DnsClientServerAddress', module: 'DnsClient', shouldProcess: true, synopsis: 'Sets DNS server addresses associated with the TCP/IP properties on an interface.',
     params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'], pipe: 'name' }, ServerAddresses: { type: 'string[]', alias: ['Addresses'] }, ResetServerAddresses: { type: 'switch' }, Validate: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       if (!p.ServerAddresses && !p.ResetServerAddresses) ctx.throw({ message: 'Parameter set cannot be resolved using the specified named parameters.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'AmbiguousParameterSet,Set-DnsClientServerAddress' });
-      for (const a of adaptersFor(ctx, p, 'MSFT_DNSClientServerAddress')) {
-        if (!(await ctx.confirm('Set', `DNSClientServerAddress ${a.name}`))) continue;
-        const bad = (p.ServerAddresses || []).find(x => !U.isValidIp(x));
-        if (bad) { cimError(ctx, `The parameter is incorrect.`, { cls: 'MSFT_DNSClientServerAddress', code: 87 }); continue; }
-        const r = WS.net.setDnsServers(a.name, p.ResetServerAddresses ? null : p.ServerAddresses);
-        if (!r.ok) cimError(ctx, r.error, { cls: 'MSFT_DNSClientServerAddress', code: 87 });
+      for (const adapter of await adaptersForCommand(ctx, p, 'MSFT_DNSClientServerAddress')) {
+        if (!(await ctx.confirm('Set', `DNSClientServerAddress ${adapter.name}`))) continue;
+        const bad = (p.ServerAddresses || []).find(address => !U.isValidIp(address));
+        if (bad) { cimError(ctx, 'The parameter is incorrect.', { cls: 'MSFT_DNSClientServerAddress', code: 87 }); continue; }
+        try {
+          if (isHostedNetwork()) {
+            if (p.ResetServerAddresses) ctx.throw({ message: 'Resetting DNS servers from DHCP is not supported until the DHCP Engine is implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClientServerAddress' });
+            await WS.net.shared.setDns(adapter.sharedInterfaceId, { dnsServers: p.ServerAddresses });
+          } else {
+            const result = WS.net.setDnsServers(adapter.name, p.ResetServerAddresses ? null : p.ServerAddresses);
+            if (!result.ok) cimError(ctx, result.error, { cls: 'MSFT_DNSClientServerAddress', code: 87 });
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClientServerAddress', code: 87 });
+        }
       }
     } });
   cmdlet({ name: 'Clear-DnsClientCache', module: 'DnsClient', process() {} });
@@ -411,6 +447,7 @@
   cmdlet({ name: 'Resolve-DnsName', module: 'DnsClient', synopsis: 'Performs a DNS name query resolution for the specified name.',
     params: { Name: { pos: 0, mandatory: true, pipe: 'both' }, Type: { pos: 1, type: 'enum', values: ['A', 'AAAA', 'ANY', 'CNAME', 'MX', 'NS', 'PTR', 'SOA', 'SRV', 'TXT', 'A_AAAA'] }, Server: { type: 'string[]' }, DnsOnly: { type: 'switch' }, NoHostsFile: { type: 'switch' } },
     process(ctx, p) {
+      if (isHostedNetwork()) ctx.throw({ message: 'DNS query resolution is not implemented until the DNS Protocol Service Engine is available.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Resolve-DnsName' });
       let type = p.Type || 'A_AAAA';
       let name = p.Name.replace(/\.$/, '');
       if (U.isValidIp(name)) { name = name.split('.').reverse().join('.') + '.in-addr.arpa'; type = 'PTR'; }
