@@ -645,7 +645,7 @@ interface ServiceInstanceState {
   serviceType: ProtocolServiceKind;
   status: "stopped" | "starting" | "running" | "failed";
   bindings: ServiceBinding[];
-  configuration: Record<string, unknown>;
+  configuration: ServiceConfiguration;
   revision: number;
 }
 ~~~
@@ -822,8 +822,10 @@ interface LabRuntimeState {
   domainControllers: Record<DomainControllerId, DomainControllerState>;
   directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
   groupPolicies: Record<GroupPolicyId, GroupPolicyDefinition>;
+  sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
   trusts: Record<string, TrustRelationship>;
   sites: Record<AdSiteId, AdSiteState>;
+  adSiteSubnetMappings: Record<string, AdSiteSubnetMapping>;
   fsmoAssignments: Record<string, FsmoRoleAssignment>;
   clock: LabClockState;
   eventSequence: number;
@@ -1004,7 +1006,305 @@ Workstation Runtime Profile 完成后再执行：
 11. Reset 后恢复初始环境。
 12. 停止 DC01 DNS Service 后，依赖该 DNS 的查询必须失败。
 
-## 20. 后续 RFC
+## 20. 被引用的基础类型契约
+
+本节补齐核心 RFC 代码片段引用的叶子类型。更完整的 Windows 文件系统、注册表、协议配置和角色行为可在后续模块 Schema 中细化，但其归属边界不得改变。
+
+### 20.1 Machine-local State
+
+~~~typescript
+interface LocalSecurityState {
+  users: Record<string, LocalAccountRecord>;
+  groups: Record<string, LocalGroupRecord>;
+  policies: Record<string, unknown>;
+}
+
+interface LocalAccountRecord {
+  name: string;
+  enabled: boolean;
+  lockedOut: boolean;
+  secretRef?: SecretRef;
+  groupIds: string[];
+}
+
+interface LocalGroupRecord {
+  name: string;
+  members: string[];
+}
+
+interface InstalledRoleState {
+  roleId: string;
+  status: "installing" | "installed" | "failed" | "removed";
+  installedAt?: number;
+  featureIds: string[];
+}
+
+interface WindowsServiceState {
+  serviceName: string;
+  status: "stopped" | "start-pending" | "running" | "stop-pending" | "failed";
+  startType: "automatic" | "manual" | "disabled";
+  dependencies: string[];
+  exitCode?: number;
+}
+
+interface FileSystemState {
+  rootId: string;
+  entries: Record<string, FileSystemEntry>;
+}
+
+interface FileSystemEntry {
+  id: string;
+  parentId?: string;
+  name: string;
+  kind: "file" | "directory";
+  contentRef?: string;
+  size?: number;
+  securityDescriptorId?: SecurityDescriptorId;
+}
+
+interface RegistryState {
+  hives: Record<string, RegistryKeyState>;
+}
+
+interface RegistryKeyState {
+  path: string;
+  values: Record<string, DirectoryAttributeValue[]>;
+  subKeys: string[];
+}
+
+interface EventLogState {
+  channels: Record<string, EventLogChannelState>;
+}
+
+interface EventLogChannelState {
+  enabled: boolean;
+  records: EventLogRecord[];
+}
+
+interface EventLogRecord {
+  recordId: number;
+  provider: string;
+  eventId: number;
+  level: "information" | "warning" | "error" | "critical";
+  simulatedAt: number;
+  message: string;
+  data?: Record<string, string | number | boolean>;
+}
+~~~
+
+### 20.2 Network Device Runtime
+
+~~~typescript
+interface NetworkDeviceRuntimeState {
+  deviceId: NetworkDeviceId;
+  powerState: "off" | "booting" | "running" | "failed";
+  ports: Record<NetworkDevicePortId, {
+    adminState: "up" | "down";
+    operState: "up" | "down";
+    vlanMode?: "access" | "trunk";
+    accessVlanId?: number;
+    allowedVlanIds?: number[];
+  }>;
+  interfaces: Record<string, {
+    addresses: IpAddressAssignment[];
+    adminState: "up" | "down";
+  }>;
+  routes: RouteEntry[];
+  firewallRules?: FirewallRule[];
+  revision: number;
+}
+
+interface FirewallRule {
+  id: string;
+  action: "allow" | "deny";
+  direction: "inbound" | "outbound" | "forward";
+  protocol: "any" | "tcp" | "udp" | "icmp";
+  source?: string;
+  destination?: string;
+  destinationPort?: number;
+  enabled: boolean;
+}
+~~~
+
+### 20.3 Protocol Service Configuration
+
+~~~typescript
+type ServiceConfiguration =
+  | { kind: "dns"; zones: DnsZoneConfiguration[]; forwarders: string[] }
+  | { kind: "dhcp"; scopes: DhcpScopeConfiguration[] }
+  | { kind: "ldap"; partitionIds: DirectoryPartitionId[] }
+  | { kind: "kerberos-kdc"; domainId: DomainId }
+  | { kind: "smb"; shares: SmbShareConfiguration[] }
+  | { kind: "rpc" }
+  | { kind: "winrm"; authenticationMethods: string[] };
+
+type DnsZoneConfiguration =
+  | {
+      kind: "file-backed";
+      zoneName: string;
+      records: DnsRecord[];
+    }
+  | {
+      kind: "ad-integrated";
+      zoneName: string;
+      partitionId: DirectoryPartitionId;
+      zoneObjectId: DirectoryObjectId;
+    };
+
+interface DnsRecord {
+  name: string;
+  type: "A" | "AAAA" | "CNAME" | "PTR" | "MX" | "SRV" | "TXT" | "NS";
+  values: string[];
+  ttlSeconds: number;
+}
+
+interface DhcpScopeConfiguration {
+  id: string;
+  name: string;
+  network: string;
+  rangeStart: string;
+  rangeEnd: string;
+  subnetMask: string;
+  options: Record<string, string | number>;
+}
+
+interface SmbShareConfiguration {
+  name: string;
+  path: string;
+  shareSecurityDescriptorId?: SecurityDescriptorId;
+}
+
+interface SecretRef {
+  id: SecretId;
+  purpose: string;
+  format: "simulated";
+}
+
+interface ServiceInstanceState {
+  id: ServiceInstanceId;
+  hostMachineId: MachineId;
+  serviceType: ProtocolServiceKind;
+  status: "stopped" | "starting" | "running" | "failed";
+  bindings: ServiceBinding[];
+  configuration: ServiceConfiguration;
+  revision: number;
+}
+
+interface DhcpLeaseRecord {
+  id: string;
+  machineId: MachineId;
+  interfaceId: NetworkInterfaceId;
+  address: string;
+  expiresAtSimulated: number;
+  state: "active" | "expired" | "released" | "declined";
+}
+~~~
+
+DNS 的 AD-integrated Zone 不得同时在 DNS Service 和 Directory Replica 中保存两份独立可写的 Record 集合。DNS Service 通过指定 Partition / Replica 读取并服务这些记录。
+
+### 20.4 Directory Replication Metadata
+
+~~~typescript
+interface AttributeReplicationMetadata {
+  objectId: DirectoryObjectId;
+  attributeName: string;
+  version: number;
+  originatingChangeTime: number;
+  originatingInvocationId: string;
+  originatingUsn: number;
+  localUsn: number;
+}
+~~~
+
+### 20.5 AD Sites 与 SYSVOL
+
+~~~typescript
+interface AdSiteState {
+  id: AdSiteId;
+  name: string;
+  description?: string;
+}
+
+interface AdSiteSubnetMapping {
+  id: string;
+  networkSubnetId: SubnetId;
+  siteId: AdSiteId;
+}
+
+interface SysvolReplicaState {
+  domainControllerId: DomainControllerId;
+  files: Record<string, SysvolFileState>;
+  version: number;
+}
+
+interface SysvolFileState {
+  path: string;
+  contentRef?: string;
+  contentBase64?: string;
+  version: number;
+  modifiedAt: number;
+}
+~~~
+
+SYSVOL 文件内容属于每台 DC 的文件 / SYSVOL Replica State。多 DC SYSVOL 复制语义在后续 RFC 中定义。
+
+### 20.6 Runtime Bridge Contracts
+
+~~~typescript
+interface MachineLocalState {
+  system: MachineSystemState;
+  network: MachineNetworkConfig;
+  localSecurity: LocalSecurityState;
+  installedRoles: Record<string, InstalledRoleState>;
+  windowsServices: Record<string, WindowsServiceState>;
+  filesystem: FileSystemState;
+  registry: RegistryState;
+  eventLog: EventLogState;
+  extensions: Record<string, unknown>;
+}
+
+interface RuntimeHandle {
+  readonly runtimeId: string;
+  readonly machineId: MachineId;
+  readonly opaque: true;
+}
+
+type MachineOsCommand =
+  | { kind: "powershell"; line: string }
+  | { kind: "cmd"; line: string }
+  | { kind: "ui-action"; applicationId: string; action: string; payload?: unknown };
+
+interface CommandResult {
+  ok: boolean;
+  output?: unknown;
+  error?: {
+    code: string;
+    message: string;
+    details?: unknown;
+  };
+  eventIds?: SimulationEventId[];
+}
+
+interface RuntimeEvent {
+  runtimeId: string;
+  machineId: MachineId;
+  type: string;
+  simulatedAt: number;
+  payload: unknown;
+}
+
+interface TopologyAnnotation {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  color?: string;
+}
+~~~
+
+RuntimeHandle 是进程内 opaque handle，不进入持久化结构。MachineLocalState 只包含该 Runtime 拥有的本地 OS 状态。
+
+## 21. 后续 RFC
 
 - RFC 002 — WinLab Runtime Isolation：Machine Context、iframe、MessageChannel、状态桥接和多实例生命周期。
 - RFC 003 — Network Engine：L2 Segment、NIC Attachment、L3 Route、数据包路径和可达性。
