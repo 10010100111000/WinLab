@@ -527,6 +527,7 @@ interface RuntimeProviderSnapshot {
   capturedAt: number;
   data: JsonValue;
 }
+~~~
 
 ownershipMode 属于 MachineRuntimeState，不属于 Provider Snapshot：
 
