@@ -89,5 +89,6 @@ The multi-machine AD Lab direction, product scope, runtime boundaries, and imple
 - [Architecture & Product Baseline](docs/architecture/README.md)
 - [RFC 001 — Core Data Model v0.2](docs/architecture/rfc-001-core-data-model-v0.2.md)
 - [RFC 001 Review — Data Model Audit](docs/architecture/rfc-001-review.md)
+- [RFC 002 — WinLab Runtime Isolation](docs/architecture/rfc-002-winlab-runtime-isolation.md)
 
 The architecture prioritizes a versioned Lab data model, independent Machine Runtime contexts, explicit network layers, and separate Active Directory directory replicas before expanding the UI or protocol simulation.
