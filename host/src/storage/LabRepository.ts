@@ -9,7 +9,7 @@ import type {
 import { LabRecordSchema } from './lab-schema';
 
 const DB_NAME = 'adlab-host-v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const DEFAULT_LAB_ID = 'ad-lab-default';
 
 interface SnapshotRecord {
@@ -161,7 +161,7 @@ function buildLab(
 
   return {
     format: 'ad-lab',
-    schemaVersion: 2,
+    schemaVersion: 3,
     metadata: {
       id: labId,
       name,
@@ -205,6 +205,9 @@ function buildLab(
       networkDevices: {},
       networkRevision: 0,
       networkEvents: [],
+      services: {},
+      serviceRevision: 0,
+      serviceEvents: [],
       clock: { mode: 'realtime', simulatedNow: now, speed: 1, paused: false }
     },
     layout: {
@@ -258,6 +261,23 @@ function migrateLegacyLab(raw: Record<string, unknown>): LabRecord {
   );
 }
 
+function migrateSchema2Lab(raw: unknown): { value: unknown; changed: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { value: raw, changed: false };
+  const record = raw as Record<string, unknown>;
+  if (record.schemaVersion !== 2) return { value: raw, changed: false };
+  const runtimeState = record.runtimeState && typeof record.runtimeState === 'object'
+    ? record.runtimeState as Record<string, unknown>
+    : {};
+  return {
+    value: {
+      ...record,
+      schemaVersion: 3,
+      runtimeState: { ...runtimeState, services: {}, serviceRevision: 0, serviceEvents: [] }
+    },
+    changed: true
+  };
+}
+
 export class LabRepository {
   private dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -275,7 +295,7 @@ export class LabRepository {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        // Keep the v1 "labs" store intact for migration. New Lab Packages use a v2 key path.
+        // Keep the v1 "labs" store intact for migration. Lab Packages remain in the metadata.id-keyed labs-v2 store.
         if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('labs-v2')) db.createObjectStore('labs-v2', { keyPath: 'metadata.id' });
         if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'key' });
@@ -306,7 +326,9 @@ export class LabRepository {
       request.onsuccess = () => {
         try {
           if (request.result) {
-            result = LabRecordSchema.parse(request.result) as LabRecord;
+            const migrated = migrateSchema2Lab(request.result);
+            result = LabRecordSchema.parse(migrated.value) as LabRecord;
+            if (migrated.changed) currentStore.put(result);
             return;
           }
 
@@ -343,12 +365,22 @@ export class LabRepository {
   async getLab(labId: string): Promise<LabRecord> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('labs-v2', 'readonly');
-      const request = transaction.objectStore('labs-v2').get(labId);
+      const transaction = db.transaction('labs-v2', 'readwrite');
+      const store = transaction.objectStore('labs-v2');
+      const request = store.get(labId);
       request.onsuccess = () => {
-        const parsed = LabRecordSchema.safeParse(request.result);
-        if (parsed.success) resolve(parsed.data as LabRecord);
-        else reject(new Error('Lab Package was not found or failed schema validation.'));
+        try {
+          const migrated = migrateSchema2Lab(request.result);
+          const parsed = LabRecordSchema.safeParse(migrated.value);
+          if (!parsed.success) {
+            reject(new Error('Lab Package was not found or failed schema validation.'));
+            return;
+          }
+          if (migrated.changed) store.put(parsed.data);
+          resolve(parsed.data as LabRecord);
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
       };
       request.onerror = () => reject(request.error || new Error('Could not read the Lab Package.'));
     });
@@ -381,11 +413,11 @@ export class LabRepository {
 
       request.onsuccess = () => {
         try {
-          const parsed = LabRecordSchema.parse(request.result);
-          const lab = parsed as LabRecord;
+          const migrated = migrateSchema2Lab(request.result);
+          const lab = LabRecordSchema.parse(migrated.value) as LabRecord;
           const result = mutate(lab);
           output = result.value;
-          if (result.changed) {
+          if (result.changed || migrated.changed) {
             lab.metadata.updatedAt = Date.now();
             const validated = LabRecordSchema.parse(lab) as LabRecord;
             store.put(validated);

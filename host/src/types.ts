@@ -6,6 +6,9 @@ export type NetworkDeviceId = string;
 export type NetworkDevicePortId = string;
 export type NetworkAttachmentId = string;
 export type NetworkLinkId = string;
+export type ServiceInstanceId = string;
+export type DnsZoneId = string;
+export type DnsRecordId = string;
 
 export type MachinePowerState = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
 export type OsBootState = 'off' | 'booting' | 'ready' | 'restarting' | 'failed';
@@ -229,6 +232,91 @@ export interface NetworkSimulationEvent {
   payload: Record<string, unknown>;
 }
 
+export type ProtocolServiceKind = 'dns' | 'dhcp' | 'ldap' | 'kerberos-kdc' | 'smb' | 'rpc' | 'winrm';
+export type ProtocolServiceStatus = 'stopped' | 'starting' | 'running' | 'failed';
+
+export interface ServiceBinding {
+  interfaceId: NetworkInterfaceId;
+  address?: string;
+  port: number;
+  transport: 'tcp' | 'udp';
+}
+
+export interface DnsRecordBase {
+  id: DnsRecordId;
+  ownerName: string;
+  ttl: number;
+}
+
+export type DnsResourceRecord =
+  | (DnsRecordBase & { type: 'A'; data: { address: string } })
+  | (DnsRecordBase & { type: 'AAAA'; data: { address: string } })
+  | (DnsRecordBase & { type: 'CNAME'; data: { target: string } })
+  | (DnsRecordBase & { type: 'NS'; data: { target: string } })
+  | (DnsRecordBase & { type: 'PTR'; data: { target: string } })
+  | (DnsRecordBase & { type: 'MX'; data: { preference: number; exchange: string } })
+  | (DnsRecordBase & { type: 'SRV'; data: { priority: number; weight: number; port: number; target: string } })
+  | (DnsRecordBase & { type: 'TXT'; data: { strings: string[] } })
+  | (DnsRecordBase & { type: 'SOA'; data: { primaryServer: string; responsibleParty: string; refresh: number; retry: number; expire: number; minimum: number } });
+
+export interface DnsZoneState {
+  id: DnsZoneId;
+  name: string;
+  kind: 'primary';
+  storage: 'file';
+  fileName: string;
+  paused: boolean;
+  serial: number;
+  records: DnsResourceRecord[];
+}
+
+export interface DnsServiceConfiguration {
+  recursionEnabled: false;
+  allowZoneTransfers: false;
+  listenOn: 'bound-interfaces';
+}
+
+export interface DnsServiceRuntimeData {
+  zones: Record<DnsZoneId, DnsZoneState>;
+}
+
+export interface ServiceInstanceBase {
+  id: ServiceInstanceId;
+  hostMachineId: MachineId;
+  status: ProtocolServiceStatus;
+  bindings: ServiceBinding[];
+  revision: number;
+}
+
+export interface DnsServiceInstanceState extends ServiceInstanceBase {
+  serviceType: 'dns';
+  configuration: DnsServiceConfiguration;
+  runtimeData: DnsServiceRuntimeData;
+}
+
+export interface ReservedProtocolServiceInstanceState extends ServiceInstanceBase {
+  serviceType: Exclude<ProtocolServiceKind, 'dns'>;
+  status: 'stopped';
+  bindings: [];
+  configuration: Record<string, unknown>;
+  runtimeData: Record<string, unknown>;
+}
+
+export type ServiceInstanceState = DnsServiceInstanceState | ReservedProtocolServiceInstanceState;
+
+export interface ProtocolServiceEvent {
+  id: string;
+  labId: string;
+  serviceInstanceId?: ServiceInstanceId;
+  hostMachineId?: MachineId;
+  correlationId: string;
+  sequence: number;
+  simulatedAt: number;
+  recordedAt: number;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
 export interface LabClockState {
   mode: 'realtime' | 'manual';
   simulatedNow: number;
@@ -253,6 +341,9 @@ export interface LabRuntimeState {
   networkDevices: Record<NetworkDeviceId, NetworkDeviceRuntimeState>;
   networkRevision: number;
   networkEvents: NetworkSimulationEvent[];
+  services: Record<ServiceInstanceId, ServiceInstanceState>;
+  serviceRevision: number;
+  serviceEvents: ProtocolServiceEvent[];
   clock: LabClockState;
 }
 
@@ -263,7 +354,7 @@ export interface TopologyLayout {
 
 export interface LabRecord {
   format: 'ad-lab';
-  schemaVersion: 2;
+  schemaVersion: 3;
   metadata: LabMetadata;
   blueprint: LabBlueprint;
   runtimeState: LabRuntimeState;
