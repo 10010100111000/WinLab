@@ -210,7 +210,8 @@
           const saved = await WS.store.save();
           if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before Runtime disposal.', true);
           send('runtime.ack', { ok: true, operation }, message.requestId);
-          disposePort();
+          // Let the acknowledgement leave the port before closing it; the Host removes the iframe next.
+          setTimeout(disposePort, 0);
           return;
         }
         default:
