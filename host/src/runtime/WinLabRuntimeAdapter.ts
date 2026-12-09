@@ -13,6 +13,7 @@ import {
 import type { LabRepository } from '../storage/LabRepository';
 import type { MachineRecord } from '../types';
 import { NetworkEngine } from '../engine/network/NetworkEngine';
+import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
 
 export type RuntimeAdapterStatus =
   | 'unmounted'
@@ -69,6 +70,7 @@ export class WinLabRuntimeAdapter {
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
   private readonly networkEngine: NetworkEngine;
+  private readonly protocolServiceEngine: ProtocolServiceEngine;
 
   constructor(
     private readonly runtimeUrl: string,
@@ -76,6 +78,7 @@ export class WinLabRuntimeAdapter {
     private readonly callbacks: RuntimeAdapterCallbacks = {}
   ) {
     this.networkEngine = new NetworkEngine(repository);
+    this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -312,14 +315,6 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
-    if (parsed.data.engine !== 'network') {
-      this.send('runtime.engine.response', {
-        ok: false,
-        error: { code: 'NotSupported', message: 'Only the Network Engine is implemented in this phase.', retryable: false }
-      }, requestId);
-      return;
-    }
-
     if (parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId) {
       this.send('runtime.engine.response', {
         ok: false,
@@ -328,18 +323,58 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
-    const result = await this.networkEngine.execute(
-      this.identity.labId,
-      this.identity.machineId,
-      {
-        ...parsed.data,
-        target: { machineId: this.identity.machineId }
-      },
-      correlationId || requestId || crypto.randomUUID()
-    );
-    this.send('runtime.engine.response', result.ok
-      ? { ok: true, result: result.result, networkRevision: result.networkRevision }
-      : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
+    const requestCorrelationId = correlationId || requestId || crypto.randomUUID();
+    if (parsed.data.engine === 'network') {
+      const result = await this.networkEngine.execute(
+        this.identity.labId,
+        this.identity.machineId,
+        {
+          ...parsed.data,
+          target: { machineId: this.identity.machineId }
+        },
+        requestCorrelationId
+      );
+      this.send('runtime.engine.response', result.ok
+        ? { ok: true, result: result.result, networkRevision: result.networkRevision }
+        : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'dns.resolve') {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'DNS client queries cannot select a Service Instance or Domain identity.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.protocolServiceEngine.resolveDns(
+          this.identity.labId,
+          this.identity.machineId,
+          parsed.data.arguments,
+          requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'DNS_SERVER_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The Protocol Service Engine failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    this.send('runtime.engine.response', {
+      ok: false,
+      error: { code: 'NotSupported', message: 'The requested Protocol or Directory Engine operation is not implemented.', retryable: false }
+    }, requestId);
   }
 
   private send(type: string, payload: unknown, requestId?: string): void {

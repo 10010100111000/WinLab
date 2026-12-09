@@ -226,6 +226,19 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(networkCommands.onLinkRouteVisible).toContain('10.20.0.0/24');
   expect(networkCommands.errors).toBe(0);
 
+  // Hosted DNS requests must cross the Runtime bridge and use the Lab-owned DNS server list.
+  const dnsBridge = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    try {
+      await ws.protocol.dns.resolve('www.example.test', 'A');
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, code: (error as any).code, message: (error as Error).message };
+    }
+  });
+  expect(dnsBridge.ok).toBe(false);
+  expect(dnsBridge.code).toBe('DNS_SERVER_NOT_CONFIGURED');
+
   // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
   await page.locator('.machine-tab').nth(1).click();
   runtime = await getRuntimeFrame(page, 'server-02');

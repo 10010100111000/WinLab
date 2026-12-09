@@ -537,4 +537,25 @@
     setUseRootHints(v) { D().useRootHints = !!v; changed(); return { ok: true }; },
     reverseCovers, ptrName
   };
+
+  /* Hosted DNS client bridge. Standalone DNS continues to use WS.dns above. */
+  WS.protocol = Object.assign(WS.protocol || {}, {
+    dns: {
+      resolve(name, type = 'A', server) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('The Lab DNS Protocol Service Engine is available only in Hosted mode.'));
+        }
+        const identity = WS.runtime.initPayload;
+        if (!identity || !identity.machineId) {
+          return Promise.reject(new Error('The Hosted Runtime has no bound Machine identity.'));
+        }
+        return WS.runtime.requestEngine({
+          engine: 'protocol',
+          operation: 'dns.resolve',
+          target: { machineId: identity.machineId },
+          arguments: { name, type: String(type).toUpperCase(), ...(server ? { server } : {}) }
+        });
+      }
+    }
+  });
 })();
