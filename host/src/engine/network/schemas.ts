@@ -87,6 +87,7 @@ export const IpAddressAssignmentSchema = z.object({
 
 export const NetworkInterfaceRuntimeConfigSchema = z.object({
   interfaceId: id,
+  interfaceIndex: z.number().int().min(1).max(65535),
   adminState: z.enum(['up', 'down']),
   addresses: z.array(IpAddressAssignmentSchema),
   dhcp: z.object({
