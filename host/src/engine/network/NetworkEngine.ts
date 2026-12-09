@@ -5,7 +5,8 @@ import type {
   NetworkAttachmentDefinition,
   NetworkInterfaceDefinition,
   NetworkInterfaceRuntimeConfig,
-  RouteEntry
+  RouteEntry,
+  StaticRouteEntry
 } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import {
@@ -459,7 +460,7 @@ function executeOperation(
           && containsAddress({ network: (ipv4ToInt(item.address)! & prefixMask(item.prefixLength)) >>> 0, prefixLength: item.prefixLength, text: '' }, nextHop));
         if (!reachable) return fail('GatewayUnreachable', 'The next hop must be on a directly connected IPv4 prefix of the selected NIC.', { nextHop, interfaceId });
       }
-      const route: RouteEntry = {
+      const route: StaticRouteEntry = {
         id: routeId,
         destination: cidr.text,
         ...(nextHop ? { nextHop } : {}),
