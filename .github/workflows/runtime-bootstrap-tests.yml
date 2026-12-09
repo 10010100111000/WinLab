@@ -4,6 +4,14 @@ on:
   push:
     branches:
       - feat/hosted-runtime-bootstrap
+    paths:
+      - "js/core/runtime-*.js"
+      - "js/core/state.js"
+      - "js/core/labs.js"
+      - "js/main.js"
+      - "js/shell/hostbar.js"
+      - "tests/runtime-bootstrap-test.mjs"
+      - ".github/workflows/runtime-bootstrap-tests.yml"
   pull_request:
     branches:
       - docs/ad-lab-architecture-baseline
@@ -19,6 +27,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: hosted-runtime-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   runtime-bootstrap:
