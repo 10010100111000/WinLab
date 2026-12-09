@@ -31,6 +31,7 @@
       switch (init.startupMode) {
         case 'first-boot':
           await WS.shell.boot();
+          await WS.store.save();
           WS.runtime.publishLifecycle({
             runtimeStatus: 'ready',
             machinePowerState: 'running',
