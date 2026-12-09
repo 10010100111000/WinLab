@@ -385,9 +385,10 @@ export class LabRepository {
           const result = mutate(lab);
           output = result.value;
           if (result.changed) {
+            lab.metadata.updatedAt = Date.now();
             const validated = LabRecordSchema.parse(lab) as LabRecord;
-            validated.metadata.updatedAt = Date.now();
             store.put(validated);
+            if (Object.is(result.value, lab)) output = validated as T;
           }
         } catch (error) {
           failure = error instanceof Error ? error : new Error(String(error));
