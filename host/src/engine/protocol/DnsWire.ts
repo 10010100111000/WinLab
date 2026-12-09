@@ -140,6 +140,9 @@ function readName(data: Uint8Array, start: number): { name: string; nextOffset: 
       if (pointer >= data.byteLength) {
         throw new DnsWireError('MalformedPacket', 'A DNS compression pointer is outside the packet.');
       }
+      if (pointer < 12 || pointer >= offset) {
+        throw new DnsWireError('MalformedPacket', 'A DNS compression pointer must refer to an earlier name offset.');
+      }
       if (!jumped) nextOffset = offset + 2;
       jumped = true;
       offset = pointer;

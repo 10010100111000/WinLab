@@ -57,7 +57,7 @@ describe('DNS wire codec', () => {
   it('rejects compression pointer loops and pointers outside the packet', () => {
     const loop = Uint8Array.from([
       0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0,
-      0xc0, 0x0c, 0, 1, 0, 1
+      1, 0x61, 0xc0, 0x0c, 0, 1, 0, 1
     ]);
     expect(() => decodeDnsQuery(loop)).toThrow(/pointer contains a loop/);
     const outside = Uint8Array.from([
