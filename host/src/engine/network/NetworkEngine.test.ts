@@ -23,6 +23,7 @@ function makeNetwork(address: string, interfaceId: string) {
     interfaces: {
       [interfaceId]: {
         interfaceId,
+        interfaceIndex: 6,
         adminState: 'up' as const,
         addresses: [{ address, prefixLength: 24, origin: 'static' as const }],
         dhcp: { enabled: false, state: 'disabled' as const },
@@ -292,6 +293,7 @@ describe('Network Engine v1', () => {
     };
     lab.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01-lan02'] = {
       interfaceId: 'nic-server-01-lan02',
+      interfaceIndex: 7,
       adminState: 'up',
       addresses: [{ address: '10.20.0.10', prefixLength: 24, origin: 'static' }],
       dhcp: { enabled: false, state: 'disabled' },
@@ -300,6 +302,7 @@ describe('Network Engine v1', () => {
     };
     lab.runtimeState.machineNetworks['server-02'].interfaces['nic-server-02-lan02'] = {
       interfaceId: 'nic-server-02-lan02',
+      interfaceIndex: 7,
       adminState: 'up',
       addresses: [{ address: '10.20.0.11', prefixLength: 24, origin: 'static' }],
       dhcp: { enabled: false, state: 'disabled' },
