@@ -377,7 +377,7 @@ Router、Switch 和 Firewall 与 Windows / Linux Machine 分开建模。其运�
 ~~~typescript
 interface MachineNetworkConfig {
   interfaces: Record<NetworkInterfaceId, NetworkInterfaceRuntimeConfig>;
-  routes: RouteEntry[];
+  routes: StaticRouteEntry[];
   arpCache: ArpCacheEntry[];
 }
 
@@ -420,6 +420,8 @@ interface RouteEntry {
   metric: number;
   origin: "connected" | "static" | "dhcp" | "system";
 }
+
+type StaticRouteEntry = Omit<RouteEntry, "origin"> & { origin: "static" };
 ~~~
 
 ### 6.8 网络状态所有权
