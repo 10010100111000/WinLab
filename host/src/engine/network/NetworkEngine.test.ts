@@ -314,6 +314,55 @@ describe('Default Lab Package schema', () => {
   });
 });
 
+describe('Lab Package reference integrity', () => {
+  it('rejects a NIC that references a missing Machine', () => {
+    const lab = createDefaultLab();
+    delete lab.blueprint.machines['server-01'];
+    const parsed = LabRecordSchema.safeParse(lab);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    expect(parsed.error.issues.some(issue => issue.path.join('.').includes('networkInterfaces.nic-server-01.machineId'))).toBe(true);
+  });
+
+  it('rejects an Attachment that references a missing Segment', () => {
+    const lab = createDefaultLab();
+    lab.blueprint.networkAttachments['attachment-server-01'].segmentId = 'segment-missing';
+    const parsed = LabRecordSchema.safeParse(lab);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    expect(parsed.error.issues.some(issue => issue.path.join('.').includes('networkAttachments.attachment-server-01.segmentId'))).toBe(true);
+  });
+
+  it('rejects a Machine Network Runtime record that contains another Machine NIC', () => {
+    const lab = createDefaultLab();
+    lab.runtimeState.machineNetworks['server-01'].interfaces['nic-server-02'] = {
+      ...lab.runtimeState.machineNetworks['server-02'].interfaces['nic-server-02']
+    };
+    const parsed = LabRecordSchema.safeParse(lab);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    expect(parsed.error.issues.some(issue => issue.message.includes('cannot own another Machine NIC'))).toBe(true);
+  });
+
+  it('rejects inconsistent Machine Power State and Boot State', () => {
+    const lab = createDefaultLab();
+    lab.runtimeState.machines['server-01'].powerState = 'running';
+    const parsed = LabRecordSchema.safeParse(lab);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    expect(parsed.error.issues.some(issue => issue.path.join('.').includes('machines.server-01.bootState'))).toBe(true);
+  });
+
+  it('rejects an invalid IPv4 Subnet CIDR', () => {
+    const lab = createDefaultLab();
+    lab.blueprint.subnets['subnet-lan-01'].cidr = '192.168.10.0/99';
+    const parsed = LabRecordSchema.safeParse(lab);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    expect(parsed.error.issues.some(issue => issue.path.join('.').includes('subnets.subnet-lan-01.cidr'))).toBe(true);
+  });
+});
+
 describe('Lab Package persistence and migration', () => {
   async function deleteLabDatabase(): Promise<void> {
     await new Promise<void>((resolve, reject) => {
