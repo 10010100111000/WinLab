@@ -142,6 +142,66 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     lossPercent: 0
   });
 
+  // CMD and PowerShell must use the same Host-owned route and ARP state.
+  const networkCommands = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('arp -a');
+    const arpBefore = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route print');
+    const routePrint = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route add 10.30.0.0 mask 255.255.255.0 192.168.10.1 metric 5 if 6');
+    const routeAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route print');
+    const routeAdded = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route delete 10.30.0.0 mask 255.255.255.0 192.168.10.1 if 6');
+    const routeDelete = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('arp -d 192.168.10.11');
+    const arpDelete = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('arp -a');
+    const arpAfter = cmdConsole.text();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('Get-NetRoute');
+    const getRoutes = psConsole.text();
+    psConsole.clear();
+    await ps.execute("New-NetRoute -DestinationPrefix '10.20.0.0/24' -InterfaceIndex 6 -NextHop 192.168.10.1 -RouteMetric 10 -PassThru");
+    const newRoute = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
+    const routeVisible = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Remove-NetRoute -DestinationPrefix '10.20.0.0/24' -InterfaceIndex 6 -NextHop 192.168.10.1");
+    const removeRoute = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
+    const routeAfter = psConsole.text();
+    const errors = ps.errors.length;
+    await ws.net.shared.ping('192.168.10.11', 1);
+    return { arpBefore, routePrint, routeAdd, routeAdded, routeDelete, arpDelete, arpAfter, getRoutes, newRoute, routeVisible, removeRoute, routeAfter, errors };
+  });
+  expect(networkCommands.arpBefore).toContain('192.168.10.11');
+  expect(networkCommands.routePrint).toContain('192.168.10.0');
+  expect(networkCommands.routePrint).toContain('255.255.255.0');
+  expect(networkCommands.routeAdd).toContain('OK!');
+  expect(networkCommands.routeAdded).toContain('10.30.0.0');
+  expect(networkCommands.routeDelete).toContain('OK!');
+  expect(networkCommands.arpDelete).toContain('OK!');
+  expect(networkCommands.arpAfter).not.toContain('192.168.10.11');
+  expect(networkCommands.getRoutes).toContain('192.168.10.0/24');
+  expect(networkCommands.newRoute).toContain('10.20.0.0/24');
+  expect(networkCommands.routeVisible).toContain('10.20.0.0/24');
+  expect(networkCommands.routeAfter).not.toContain('10.20.0.0/24');
+  expect(networkCommands.errors).toBe(0);
+
   // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
   await page.locator('.machine-tab').nth(1).click();
   runtime = await getRuntimeFrame(page, 'server-02');

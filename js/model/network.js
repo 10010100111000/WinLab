@@ -489,6 +489,9 @@
     removeRoute: routeId => sharedRequest('route.remove', { routeId }),
     lookupRoute: destination => sharedRequest('route.lookup', { destination }),
     resolveArp: (interfaceId, address) => sharedRequest('arp.resolve', { interfaceId, address }),
+    listArp: interfaceId => sharedRequest('arp.list', interfaceId ? { interfaceId } : {}),
+    removeArp: (interfaceId, address) => sharedRequest('arp.remove', { interfaceId, address }),
+    clearArp: interfaceId => sharedRequest('arp.clear', interfaceId ? { interfaceId } : {}),
     ping: (destination, count = 4) => sharedRequest('icmp.echo', { destination, count }),
     validateTopology: () => sharedRequest('topology.validate')
   };

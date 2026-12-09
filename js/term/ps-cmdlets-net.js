@@ -473,6 +473,155 @@
       }
     } });
 
+  /* ================================================================ shared IPv4 routes */
+  const ROUTE_CIM = 'Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetRoute';
+  const routeObj = (route, adapter) => psobj(ROUTE_CIM, {
+    DestinationPrefix: route.destination,
+    InterfaceIndex: adapter.ifIndex,
+    InterfaceAlias: adapter.name,
+    NextHop: route.nextHop || '0.0.0.0',
+    RouteMetric: route.metric,
+    Protocol: route.origin === 'static' ? 'NetMgmt' : 'Local',
+    State: 'Alive',
+    PolicyStore: route.origin === 'static' ? 'PersistentStore' : 'ActiveStore',
+    Publish: 'No',
+    AddressFamily: 'IPv4'
+  }, { str: route.destination, hidden: { __route: route } });
+  view(ROUTE_CIM, { table: { columns: [
+    { label: 'DestinationPrefix', width: 25, value: 'DestinationPrefix' },
+    { label: 'NextHop', width: 16, value: 'NextHop' },
+    { label: 'InterfaceIndex', width: 14, align: 'right', value: 'InterfaceIndex' },
+    { label: 'InterfaceAlias', width: 18, value: 'InterfaceAlias' },
+    { label: 'RouteMetric', width: 11, align: 'right', value: 'RouteMetric' },
+    { label: 'Protocol', width: 10, value: 'Protocol' },
+    { label: 'State', value: 'State' }
+  ] } });
+  function validIPv4Prefix(value) {
+    const match = String(value || '').match(/^(.+)\/(\d{1,2})$/);
+    return !!match && U.isValidIp(match[1]) && Number(match[2]) >= 0 && Number(match[2]) <= 32;
+  }
+  async function sharedRoutesForCommand(ctx, p) {
+    if (!isHostedNetwork()) {
+      ctx.throw({ message: 'NetRoute cmdlets require the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,' + ctx.name });
+    }
+    try {
+      const results = await Promise.all([
+        adaptersForCommand(ctx, p, 'MSFT_NetRoute'),
+        WS.net.shared.listRoutes()
+      ]);
+      const adapters = results[0], data = results[1];
+      const byId = new Map(adapters.map(adapter => [adapter.sharedInterfaceId, adapter]));
+      return { adapters, byId, routes: data.routes || [] };
+    } catch (error) {
+      throwSharedError(ctx, error, 'MSFT_NetRoute');
+    }
+  }
+  const routeSelect = {
+    DestinationPrefix: { type: 'string[]', pos: 0 },
+    InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] },
+    InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] },
+    NextHop: { type: 'string[]' },
+    RouteMetric: { type: 'int[]' },
+    AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] }
+  };
+  cmdlet({ name: 'Get-NetRoute', module: 'NetTCPIP', synopsis: 'Gets the IP route table.',
+    params: routeSelect,
+    async process(ctx, p) {
+      const result = await sharedRoutesForCommand(ctx, p);
+      const rows = result.routes.filter(route => route.interface.kind === 'machine-nic').filter(route => {
+        const adapter = result.byId.get(route.interface.interfaceId);
+        if (!adapter) return false;
+        if (p.AddressFamily === 'IPv6') return false;
+        if (p.DestinationPrefix && !p.DestinationPrefix.some(value => wild(value, route.destination))) return false;
+        if (p.NextHop && !p.NextHop.some(value => wild(value, route.nextHop || '0.0.0.0'))) return false;
+        if (p.RouteMetric && !p.RouteMetric.includes(route.metric)) return false;
+        return true;
+      });
+      ctx.outMany(rows.map(route => routeObj(route, result.byId.get(route.interface.interfaceId))));
+    } });
+  cmdlet({ name: 'New-NetRoute', module: 'NetTCPIP', synopsis: 'Creates an IP route.',
+    shouldProcess: true,
+    params: {
+      DestinationPrefix: { type: 'string', pos: 0, mandatory: true },
+      InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] },
+      InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] },
+      NextHop: {},
+      RouteMetric: { type: 'int', alias: ['Metric'] },
+      AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] },
+      PassThru: { type: 'switch' }
+    },
+    async process(ctx, p) {
+      if (!isHostedNetwork()) ctx.throw({ message: 'New-NetRoute requires the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,New-NetRoute' });
+      if (p.AddressFamily === 'IPv6') ctx.throw({ message: 'IPv6 routes are not supported by Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,New-NetRoute' });
+      if (!validIPv4Prefix(p.DestinationPrefix)) return cimError(ctx, 'The destination prefix is not a valid IPv4 CIDR prefix.', { cls: 'MSFT_NetRoute', code: 87 });
+      if (p.InterfaceAlias == null && p.InterfaceIndex == null) {
+        ctx.throw({ message: 'Specify InterfaceAlias or InterfaceIndex for the route.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'AmbiguousParameterSet,New-NetRoute' });
+      }
+      if (p.NextHop && p.NextHop !== '0.0.0.0' && !U.isValidIp(p.NextHop)) return cimError(ctx, 'The next hop is not a valid IPv4 address.', { cls: 'MSFT_NetRoute', code: 87 });
+      const metric = p.RouteMetric == null ? 256 : p.RouteMetric;
+      if (!Number.isInteger(metric) || metric < 0 || metric > 999999) return cimError(ctx, 'The route metric is outside the supported range.', { cls: 'MSFT_NetRoute', code: 87 });
+      const adapters = await adaptersForCommand(ctx, p, 'MSFT_NetRoute');
+      for (const adapter of adapters) {
+        const routeId = WS.util.uid('route');
+        const nextHop = p.NextHop && p.NextHop !== '0.0.0.0' ? p.NextHop : undefined;
+        if (!(await ctx.confirm('New', 'NetRoute ' + p.DestinationPrefix + ' on ' + adapter.name))) continue;
+        try {
+          await WS.net.shared.addRoute({
+            id: routeId,
+            destination: p.DestinationPrefix,
+            ...(nextHop ? { nextHop } : {}),
+            interface: { kind: 'machine-nic', interfaceId: adapter.sharedInterfaceId },
+            metric
+          });
+          if (p.PassThru) {
+            const data = await WS.net.shared.listRoutes();
+            const route = (data.routes || []).find(item => item.id === routeId);
+            if (route) ctx.out(routeObj(route, adapter));
+          }
+        } catch (error) {
+          throwSharedError(ctx, error, 'MSFT_NetRoute');
+        }
+      }
+    } });
+  cmdlet({ name: 'Remove-NetRoute', module: 'NetTCPIP', synopsis: 'Removes an IP route.',
+    shouldProcess: true,
+    params: {
+      DestinationPrefix: { type: 'string[]', pos: 0 },
+      InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] },
+      InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] },
+      NextHop: { type: 'string[]' },
+      RouteMetric: { type: 'int[]' },
+      PassThru: { type: 'switch' }
+    },
+    async process(ctx, p) {
+      if (!isHostedNetwork()) ctx.throw({ message: 'Remove-NetRoute requires the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,Remove-NetRoute' });
+      if (!p.DestinationPrefix) {
+        ctx.throw({ message: 'Specify DestinationPrefix to remove a static route.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDestinationPrefix,Remove-NetRoute' });
+      }
+      const result = await sharedRoutesForCommand(ctx, p);
+      const matches = result.routes.filter(route => route.origin === 'static' && route.interface.kind === 'machine-nic').filter(route => {
+        if (!result.byId.has(route.interface.interfaceId)) return false;
+        if (!p.DestinationPrefix.some(value => wild(value, route.destination))) return false;
+        if (p.NextHop && !p.NextHop.some(value => wild(value, route.nextHop || '0.0.0.0'))) return false;
+        if (p.RouteMetric && !p.RouteMetric.includes(route.metric)) return false;
+        return true;
+      });
+      if (!matches.length) {
+        notFound(ctx, 'MSFT_NetRoute', 'DestinationPrefix', p.DestinationPrefix.join(','));
+        return;
+      }
+      for (const route of matches) {
+        const adapter = result.byId.get(route.interface.interfaceId);
+        if (!(await ctx.confirm('Remove', 'NetRoute ' + route.destination + ' via ' + (route.nextHop || 'On-link')))) continue;
+        try {
+          await WS.net.shared.removeRoute(route.id);
+          if (p.PassThru && adapter) ctx.out(routeObj(route, adapter));
+        } catch (error) {
+          throwSharedError(ctx, error, 'MSFT_NetRoute');
+        }
+      }
+    } });
+
   /* ================================================================ connectivity tests */
   view('System.Management.ManagementObject#root\\cimv2\\Win32_PingStatus', { table: { columns: [{ label: 'Source', width: 13, value: 'PSComputerName' }, { label: 'Destination', width: 15, value: 'Address' }, { label: 'IPV4Address', width: 16, value: 'IPV4Address' }, { label: 'IPV6Address', width: 40, value: 'IPV6Address' }, { label: 'Bytes', width: 8, value: 'BufferSize' }, { label: 'Time(ms)', value: 'ResponseTime' }] } });
   cmdlet({ name: 'Test-Connection', module: 'Microsoft.PowerShell.Management', synopsis: 'Sends ICMP echo request packets, or pings, to one or more computers.',

@@ -1,7 +1,7 @@
 # RFC 003 — Network Engine
 
 > Status: Draft  
-> Version: 0.1  
+> Version: 0.2  
 > Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
 
 ## 1. Purpose
@@ -39,8 +39,8 @@ The first executable slice supports:
 - Connected-route derivation and deterministic route lookup.
 - IPv4 address and MAC conflict validation within an L2 Segment.
 - ARP request / reply on one Segment.
-- ICMPv4 Echo Request / Reply between running Machines on the same directly attached L2 Segment and same connected IPv4 prefix.
-- A bounded, expiring ARP cache per source NIC.
+- ICMPv4 Echo Request / Echo Reply between running Machines on the same directly attached L2 Segment, using either a connected route or an explicit on-link static route.
+- A bounded, expiring ARP cache per source NIC, with caller-scoped list, remove and clear operations.
 - Structured network events and a monotonically increasing network revision.
 
 ### 3.2 Explicitly deferred
@@ -141,7 +141,7 @@ For each active source Machine:
 
 The selected route identifies the egress NIC. If the destination is on that NIC's connected prefix, the next-hop address is the destination itself.
 
-A route with a next hop can be inspected and validated, but v1 does not forward through a Router. A packet requiring L3 forwarding returns \`NotSupported\` with a specific reason; it must not be reported as a successful ping.
+An on-link route (without a next hop) resolves the destination itself through ARP on the selected Segment. This permits an explicit static route to another IPv4 prefix on the same L2 Segment. A route with a next hop can be inspected and validated, but v1 does not forward through a Router. A packet requiring L3 forwarding returns NotSupported with a specific reason; it must not be reported as a successful ping.
 
 If no route matches, return \`NoRoute\`. If the selected egress interface or its Attachment is down, return \`InterfaceDown\`.
 
@@ -184,6 +184,9 @@ interface NetworkEngineRequest {
     | "route.remove"
     | "route.lookup"
     | "arp.resolve"
+    | "arp.list"
+    | "arp.remove"
+    | "arp.clear"
     | "icmp.echo"
     | "topology.validate";
   target: { machineId: MachineId };
@@ -215,6 +218,9 @@ Rules:
 | \`route.remove\` | \`routeId\` | removed static route |
 | \`route.lookup\` | \`destination\` | selected route or \`NoRoute\` |
 | \`arp.resolve\` | \`interfaceId, address\` | resolved MAC or structured failure |
+| `arp.list` | optional `interfaceId` | unexpired ARP cache entries owned by the caller Machine |
+| `arp.remove` | `interfaceId, address` | removed ARP cache entry |
+| `arp.clear` | optional `interfaceId` | number of removed ARP cache entries |
 | \`icmp.echo\` | \`destination, count?\` | Echo result and per-attempt replies |
 | \`topology.validate\` | none | validation issues for the Lab topology |
 
@@ -252,6 +258,11 @@ The initial event types are:
 - \`network.route.removed\`
 - \`network.arp.request\`
 - \`network.arp.reply\`
+- `network.arp.conflict`
+- `network.arp.cache.evicted`
+- `network.arp.cache.removed`
+- `network.arp.cache.cleared`
+- `network.mac.conflict`
 - \`network.icmp.echo.request\`
 - \`network.icmp.echo.reply\`
 - \`network.icmp.echo.failed\`
@@ -265,7 +276,7 @@ Events contain no credentials or secrets. A request's correlation ID ties the Ru
 3. The Runtime calls the Host Network Engine through \`WS.runtime.requestEngine()\`.
 4. A small Hosted-only \`WS.net.shared\` facade exposes asynchronous operations. It does not read another Runtime's state.
 5. Standalone \`WS.net\` retains the existing single-machine simulator behavior.
-6. PowerShell and CMD networking commands are migrated incrementally to the asynchronous facade. A command that has not been migrated must not claim cross-Machine connectivity in Hosted mode.
+6. PowerShell and CMD networking commands are migrated incrementally to the asynchronous facade. The first route/ARP command slice includes Get-NetRoute, New-NetRoute, Remove-NetRoute, route print/add/delete, arp -a and arp -d. Static ARP entries, traceroute, netsh interface and DNS query commands remain explicitly unsupported in Hosted mode until their owning Engine or protocol behavior is implemented.
 7. DNS and DHCP are integrated only after their respective Protocol Service RFCs define their ownership and request flows.
 
 ## 13. Test Plan and Acceptance
@@ -308,4 +319,4 @@ Network Engine v1 is complete only when the unit tests and browser integration t
 - **003-D — Windows Command Integration:** migrate \`ipconfig\`, \`ping\`, \`Get-NetIPAddress\`, \`New-NetIPAddress\`, and \`Test-Connection\` to the asynchronous shared facade.
 - **003-E — Router / Switch Expansion:** L3 forwarding, NetworkLinks, Switch Ports, VLAN and device runtime state; specified and tested before claiming support.
 
-RFC 003 v0.1 covers 003-A through the initial 003-C slice. Later increments must update this RFC before expanding the data plane.
+RFC 003 v0.2 records the bounded ARP cache management API, on-link static route behavior and the first Windows route/ARP command integration. Later increments must update this RFC before expanding the data plane.

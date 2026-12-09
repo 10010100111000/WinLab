@@ -329,6 +329,10 @@
     return 0;
   }
   defineNative('nslookup', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      io.writeLine('DNS queries are not supported until the Lab DNS Protocol Service Engine is implemented.');
+      return 1;
+    }
     let type = 'A';
     const rest = [];
     for (const a of argv) {
@@ -377,6 +381,10 @@
     return 1;
   }
   defineNative('dnscmd', (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      io.writeLine('DNS Server administration is not supported until the Lab DNS Protocol Service Engine is implemented.');
+      return 1;
+    }
     const D = WS.dns;
     let args = argv.slice();
     if (args[0] && !/^\//.test(args[0])) args = args.slice(1); // a server name; this is the only DNS server
@@ -470,15 +478,163 @@
   });
 
   /* ================================================================ tracert / arp / getmac / route */
+  async function hostedNetworkInterfaces() {
+    const data = await WS.net.shared.listInterfaces();
+    return (data.interfaces || []).filter(item => item.definition && item.configuration);
+  }
+
+  function hostedInterfaceAddress(item) {
+    const addresses = item.configuration.addresses || [];
+    const primary = addresses.find(address => address.origin === 'static')
+      || addresses.find(address => address.origin === 'dhcp')
+      || addresses[0];
+    return primary ? primary.address : '0.0.0.0';
+  }
+
+  async function hostedRoutePrint(io) {
+    const results = await Promise.all([hostedNetworkInterfaces(), WS.net.shared.listRoutes()]);
+    const interfaces = results[0], routeData = results[1];
+    const byId = new Map(interfaces.map(item => [item.definition.id, item]));
+    io.writeLine('===========================================================================\nInterface List');
+    for (const item of interfaces) {
+      const d = item.definition, c = item.configuration;
+      io.writeLine('  ' + String(c.interfaceIndex).padStart(2) + '...' + d.macAddress.replace(/-/g, ' ').toLowerCase() + ' ......WinLab Virtual Ethernet Adapter (' + d.name + ')');
+    }
+    io.writeLine('  1...........................Software Loopback Interface 1');
+    io.writeLine('===========================================================================\n');
+    io.writeLine('IPv4 Route Table\n===========================================================================\nActive Routes:\nNetwork Destination        Netmask          Gateway       Interface  Metric');
+    const routes = (routeData.routes || []).filter(route => route.interface && route.interface.kind === 'machine-nic');
+    for (const route of routes) {
+      const item = byId.get(route.interface.interfaceId);
+      if (!item) continue;
+      const parts = route.destination.split('/');
+      const prefix = Number(parts[1]);
+      const destination = U.networkOf(parts[0], prefix);
+      const mask = U.prefixToMask(prefix);
+      const gateway = route.nextHop || 'On-link';
+      const local = hostedInterfaceAddress(item);
+      io.writeLine('  ' + destination.padStart(15) + '  ' + mask.padStart(15) + '  ' + gateway.padStart(13) + '  ' + local.padStart(12) + '  ' + String(route.metric).padStart(6));
+    }
+    io.writeLine('===========================================================================\nPersistent Routes:');
+    const persistent = routes.filter(route => route.origin === 'static');
+    if (!persistent.length) io.writeLine('  None');
+    else for (const route of persistent) {
+      const parts = route.destination.split('/');
+      const prefix = Number(parts[1]);
+      io.writeLine('  Network Address          Netmask  Gateway Address  Metric\n  ' + U.networkOf(parts[0], prefix) + '  ' + U.prefixToMask(prefix) + '  ' + (route.nextHop || 'On-link') + '  ' + route.metric);
+    }
+    io.writeLine('');
+  }
+
+  async function hostedRouteCommand(argv, io) {
+    const args = argv.slice();
+    if (args.some(arg => /^[-/]6$/i.test(arg))) {
+      io.writeLine('IPv6 routing is not supported by Network Engine v1.');
+      return 1;
+    }
+    const opIndex = args.findIndex(arg => /^(print|add|delete)$/i.test(arg));
+    const operation = opIndex < 0 ? 'print' : lc(args[opIndex]);
+    if (operation === 'print') {
+      try { await hostedRoutePrint(io); return 0; }
+      catch (error) { io.writeLine(error instanceof Error ? error.message : String(error)); return 1; }
+    }
+    const rest = args.slice(opIndex + 1).filter(arg => !/^-p$/i.test(arg));
+    const destination = rest[0];
+    if (!U.isValidIp(destination || '')) {
+      io.writeLine('The destination must be a valid IPv4 address.');
+      return 1;
+    }
+    let index = 1, prefix = 32;
+    if (/^mask$/i.test(rest[index] || '')) {
+      prefix = U.maskToPrefix(rest[index + 1] || '');
+      if (prefix < 0) { io.writeLine('The netmask is invalid.'); return 1; }
+      index += 2;
+    }
+    let gateway = null;
+    if (rest[index] && !/^(metric|if)$/i.test(rest[index])) gateway = rest[index++];
+    if (gateway && !/^(on-link|0\.0\.0\.0)$/i.test(gateway) && !U.isValidIp(gateway)) {
+      io.writeLine('The gateway address is invalid.');
+      return 1;
+    }
+    let metric = 256, ifIndex = null;
+    while (index < rest.length) {
+      const option = lc(rest[index++]);
+      if (option === 'metric') {
+        metric = Number(rest[index++]);
+        if (!Number.isInteger(metric) || metric < 0 || metric > 999999) { io.writeLine('The route metric is invalid.'); return 1; }
+      } else if (option === 'if') {
+        ifIndex = Number(rest[index++]);
+        if (!Number.isInteger(ifIndex) || ifIndex < 1) { io.writeLine('The interface index is invalid.'); return 1; }
+      } else {
+        io.writeLine('The parameter ' + option + ' is not supported by Hosted route.');
+        return 1;
+      }
+    }
+    const destinationPrefix = U.networkOf(destination, prefix) + '/' + prefix;
+    try {
+      const interfaces = await hostedNetworkInterfaces();
+      if (operation === 'add') {
+        let selected = ifIndex == null ? null : interfaces.find(item => item.configuration.interfaceIndex === ifIndex);
+        const nextHop = gateway && !/^(on-link|0\.0\.0\.0)$/i.test(gateway) ? gateway : undefined;
+        if (!selected && !nextHop) {
+          const lookup = await WS.net.shared.lookupRoute(destination);
+          selected = interfaces.find(item => item.definition.id === lookup.route.interface.interfaceId) || null;
+        } else if (!selected && nextHop) {
+          const lookup = await WS.net.shared.lookupRoute(nextHop);
+          selected = interfaces.find(item => item.definition.id === lookup.route.interface.interfaceId) || null;
+        }
+        if (!selected) {
+          io.writeLine('A valid interface could not be selected. Specify IF with a local interface index.');
+          return 1;
+        }
+        await WS.net.shared.addRoute({
+          id: WS.util.uid('route'),
+          destination: destinationPrefix,
+          ...(nextHop ? { nextHop } : {}),
+          interface: { kind: 'machine-nic', interfaceId: selected.definition.id },
+          metric
+        });
+        io.writeLine('OK!');
+        return 0;
+      }
+      const routeData = await WS.net.shared.listRoutes();
+      let selectedInterfaceId = null;
+      if (ifIndex != null) {
+        const selected = interfaces.find(item => item.configuration.interfaceIndex === ifIndex);
+        if (!selected) { io.writeLine('The interface index was not found.'); return 1; }
+        selectedInterfaceId = selected.definition.id;
+      }
+      const matches = (routeData.routes || []).filter(route => {
+        const gatewayMatches = !gateway
+          || (/^(on-link|0\.0\.0\.0)$/i.test(gateway) ? !route.nextHop : route.nextHop === gateway);
+        return route.origin === 'static'
+          && route.destination === destinationPrefix
+          && gatewayMatches
+          && (!selectedInterfaceId || route.interface.interfaceId === selectedInterfaceId);
+      });
+      if (!matches.length) { io.writeLine('The route specified was not found.'); return 1; }
+      for (const route of matches) await WS.net.shared.removeRoute(route.id);
+      io.writeLine('OK!');
+      return 0;
+    } catch (error) {
+      io.writeLine(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+
   defineNative('tracert', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      io.writeLine('Traceroute is not supported: Network Engine v1 does not implement TTL expiry, ICMP Time Exceeded or routed forwarding.');
+      return 1;
+    }
     const target = argv.find(a => !/^[-/]/.test(a));
     if (!target) { io.writeLine('\nUsage: tracert [-d] [-h maximum_hops] [-j host-list] [-w timeout]\n               [-R] [-S srcaddr] [-4] [-6] target_name\n'); return 1; }
     const r = WS.net.resolve(target);
-    if (!r.ok) { io.writeLine(`Unable to resolve target system name ${target}.`); return 1; }
-    io.writeLine(`\nTracing route to ${U.isValidIp(target) ? r.ip : `${r.name} [${r.ip}]`}\nover a maximum of 30 hops:\n`);
+    if (!r.ok) { io.writeLine('Unable to resolve target system name ' + target + '.'); return 1; }
+    io.writeLine('\nTracing route to ' + (U.isValidIp(target) ? r.ip : r.name + ' [' + r.ip + ']') + '\nover a maximum of 30 hops:\n');
     const route = WS.net.route(r.ip);
     const gw = WS.net.adapter().gateway;
-    const hop = async (n, ip, base) => { if (!(await io.wait(500))) return false; const t = () => base ? String(base + U.randInt(0, 3)).padStart(4) + ' ms' : '  <1 ms'; io.writeLine(`  ${n}  ${t()}  ${t()}  ${t()}  ${ip}`); return true; };
+    const hop = async (n, ip, base) => { if (!(await io.wait(500))) return false; const t = () => base ? String(base + U.randInt(0, 3)).padStart(4) + ' ms' : '  <1 ms'; io.writeLine('  ' + n + '  ' + t() + '  ' + t() + '  ' + t() + '  ' + ip); return true; };
     if (route === 'local') await hop(1, r.ip, 0);
     else if (route === 'direct') { if (WS.net.ping(r.ip, 1).ok) await hop(1, r.ip, 0); else io.writeLine('  1     *        *        *     Request timed out.'); }
     else if (route === 'routed') {
@@ -486,37 +642,124 @@
       const ok = WS.net.ping(r.ip, 1).ok;
       if (!(await hop(2, '10.0.0.1', 8))) return 0;
       if (ok) await hop(3, r.ip, 13);
-      else for (let n = 3; n <= 5; n++) { if (!(await io.wait(600))) return 0; io.writeLine(`  ${n}     *        *        *     Request timed out.`); }
+      else for (let n = 3; n <= 5; n++) { if (!(await io.wait(600))) return 0; io.writeLine('  ' + n + '     *        *        *     Request timed out.'); }
     } else { io.writeLine('  1  General failure.'); }
     io.writeLine('\nTrace complete.');
     return 0;
   });
-  defineNative('arp', (argv, io) => {
+
+  defineNative('arp', async (argv, io) => {
+    const operation = argv.find(arg => /^[-/][agds]$/i.test(arg));
+    if (!operation) {
+      io.writeLine('\nDisplays and modifies the IP-to-Physical address translation tables used by\naddress resolution protocol (ARP).\n\nARP -s inet_addr eth_addr [if_addr]\nARP -d inet_addr [if_addr]\nARP -a [inet_addr] [-N if_addr] [-v]\n');
+      return 0;
+    }
+    if (WS.runtime && WS.runtime.hosted) {
+      if (/^[-/]s$/i.test(operation)) {
+        io.writeLine('Static ARP entries are not supported by Network Engine v1.');
+        return 1;
+      }
+      const opIndex = argv.indexOf(operation);
+      const nIndex = argv.findIndex(arg => /^[-/]n$/i.test(arg));
+      const localAddress = nIndex >= 0 ? argv[nIndex + 1] : null;
+      const positional = argv.filter((arg, index) =>
+        index !== opIndex && index !== nIndex && index !== nIndex + 1 && !/^[-/]/.test(arg));
+      const target = positional[0] || null;
+      if (target && target !== '*' && !U.isValidIp(target)) {
+        io.writeLine('The IP address is invalid.');
+        return 1;
+      }
+      try {
+        const interfaces = await hostedNetworkInterfaces();
+        const selected = localAddress
+          ? interfaces.filter(item => (item.configuration.addresses || []).some(address => address.address === localAddress))
+          : interfaces;
+        if (localAddress && !selected.length) {
+          io.writeLine('The specified interface address was not found.');
+          return 1;
+        }
+        if (/^[-/]d$/i.test(operation)) {
+          if (!target) { io.writeLine('The ARP entry to delete must be specified.'); return 1; }
+          if (target === '*') {
+            let removed = 0;
+            for (const item of selected) {
+              const result = await WS.net.shared.clearArp(item.definition.id);
+              removed += result.removed || 0;
+            }
+            if (!removed) { io.writeLine('The ARP entry deletion failed: The specified entry was not found.'); return 1; }
+            io.writeLine('OK!');
+            return 0;
+          }
+          let removed = 0;
+          for (const item of selected) {
+            const cache = await WS.net.shared.listArp(item.definition.id);
+            if ((cache.entries || []).some(entry => entry.address === target)) {
+              await WS.net.shared.removeArp(item.definition.id, target);
+              removed++;
+            }
+          }
+          if (!removed) { io.writeLine('The ARP entry deletion failed: The specified entry was not found.'); return 1; }
+          io.writeLine('OK!');
+          return 0;
+        }
+        for (const item of selected) {
+          const local = hostedInterfaceAddress(item);
+          const index = item.configuration.interfaceIndex;
+          const cache = await WS.net.shared.listArp(item.definition.id);
+          const entries = (cache.entries || []).filter(entry => !target || entry.address === target);
+          io.writeLine('\nInterface: ' + local + ' --- 0x' + index.toString(16));
+          io.writeLine('  Internet Address      Physical Address      Type');
+          for (const entry of entries) {
+            io.writeLine('  ' + entry.address.padEnd(22) + entry.macAddress.toLowerCase().padEnd(22) + 'dynamic');
+          }
+        }
+        io.writeLine('');
+        return 0;
+      } catch (error) {
+        io.writeLine(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
     if (!sw(argv, '/a', '/g')) { io.writeLine('\nDisplays and modifies the IP-to-Physical address translation tables used by\naddress resolution protocol (ARP).\n\nARP -s inet_addr eth_addr [if_addr]\nARP -d inet_addr [if_addr]\nARP -a [inet_addr] [-N if_addr] [-v]\n'); return 0; }
     const a = WS.net.adapter();
-    io.writeLine(`\nInterface: ${a.ip} --- 0x${a.ifIndex.toString(16)}`);
+    io.writeLine('\nInterface: ' + a.ip + ' --- 0x' + a.ifIndex.toString(16));
     io.writeLine('  Internet Address      Physical Address      Type');
-    for (const p of WS.state.network.peers.filter(x => U.inSubnet(x.ip, a.ip, a.prefix))) io.writeLine(`  ${p.ip.padEnd(22)}${p.mac.toLowerCase().padEnd(22)}dynamic`);
-    io.writeLine(`  ${U.broadcastOf(a.ip, a.prefix).padEnd(22)}${'ff-ff-ff-ff-ff-ff'.padEnd(22)}static`);
-    io.writeLine(`  ${'224.0.0.22'.padEnd(22)}${'01-00-5e-00-00-16'.padEnd(22)}static`);
-    io.writeLine(`  ${'224.0.0.251'.padEnd(22)}${'01-00-5e-00-00-fb'.padEnd(22)}static`);
+    for (const p of WS.state.network.peers.filter(x => U.inSubnet(x.ip, a.ip, a.prefix))) io.writeLine('  ' + p.ip.padEnd(22) + p.mac.toLowerCase().padEnd(22) + 'dynamic');
+    io.writeLine('  ' + U.broadcastOf(a.ip, a.prefix).padEnd(22) + 'ff-ff-ff-ff-ff-ff'.padEnd(22) + 'static');
+    io.writeLine('  ' + '224.0.0.22'.padEnd(22) + '01-00-5e-00-00-16'.padEnd(22) + 'static');
+    io.writeLine('  ' + '224.0.0.251'.padEnd(22) + '01-00-5e-00-00-fb'.padEnd(22) + 'static');
     io.writeLine('');
     return 0;
   });
-  defineNative('getmac', (argv, io) => {
+
+  defineNative('getmac', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      try {
+        const interfaces = await hostedNetworkInterfaces();
+        io.writeLine('\nPhysical Address    Transport Name');
+        io.writeLine('=================== ==========================================================');
+        for (const item of interfaces) io.writeLine(item.definition.macAddress + '   WinLab Hosted NIC (' + item.definition.id + ')');
+        return 0;
+      } catch (error) {
+        io.writeLine(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
     const a = WS.net.adapter();
     io.writeLine('\nPhysical Address    Transport Name');
     io.writeLine('=================== ==========================================================');
-    io.writeLine(`${a.mac}   ${a.enabled ? '\\Device\\Tcpip_{3F8A2C61-0C1B-4B67-9C3E-5D0A1E2B7C40}' : 'Disconnected'}`);
+    io.writeLine(a.mac + '   ' + (a.enabled ? '\\Device\\Tcpip_{3F8A2C61-0C1B-4B67-9C3E-5D0A1E2B7C40}' : 'Disconnected'));
     return 0;
   });
-  defineNative('route', (argv, io) => {
+
+  defineNative('route', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) return hostedRouteCommand(argv, io);
     const a = WS.net.adapter();
     io.writeLine('===========================================================================\nInterface List\n  6...' + a.mac.replace(/-/g, ' ').toLowerCase() + ' ......' + a.description + '\n  1...........................Software Loopback Interface 1\n===========================================================================\n');
     io.writeLine('IPv4 Route Table\n===========================================================================\nActive Routes:\nNetwork Destination        Netmask          Gateway       Interface  Metric');
-    if (a.gateway) io.writeLine(`          0.0.0.0          0.0.0.0      ${a.gateway.padStart(11)}   ${a.ip.padStart(12)}    271`);
-    io.writeLine(`        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331`);
-    io.writeLine(`  ${U.networkOf(a.ip, a.prefix).padStart(15)}  ${U.prefixToMask(a.prefix).padStart(15)}         On-link   ${a.ip.padStart(15)}    271`);
+    if (a.gateway) io.writeLine('          0.0.0.0          0.0.0.0      ' + a.gateway.padStart(11) + '   ' + a.ip.padStart(12) + '    271');
+    io.writeLine('        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331');
+    io.writeLine('  ' + U.networkOf(a.ip, a.prefix).padStart(15) + '  ' + U.prefixToMask(a.prefix).padStart(15) + '         On-link   ' + a.ip.padStart(15) + '    271');
     io.writeLine('===========================================================================\nPersistent Routes:\n  None\n');
     return 0;
   });
@@ -1412,6 +1655,10 @@
   }
   async function netshRun(args, io) {
     const ctx = lc(args[0] || '');
+    if ((ctx === 'interface' || ctx === 'int') && WS.runtime && WS.runtime.hosted) {
+      io.writeLine('netsh interface is not supported in Hosted mode yet. Use the migrated NetTCPIP cmdlets for shared Lab network configuration.');
+      return 1;
+    }
     if (ctx === 'interface' || ctx === 'int') return netshInterface(args.slice(1), io);
     if (ctx === 'advfirewall') return netshAdvfirewall(args.slice(1), io);
     if (ctx === 'firewall') { io.writeLine('\nIMPORTANT: Command executed successfully.\nHowever, "netsh firewall" is deprecated;\nuse "netsh advfirewall firewall" instead.\nFor more information on using "netsh advfirewall firewall" commands\ninstead of "netsh firewall", see KB article 947709\nat https://go.microsoft.com/fwlink/?linkid=121488 .\n'); return 0; }
