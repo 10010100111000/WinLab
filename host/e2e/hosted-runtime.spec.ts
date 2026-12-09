@@ -32,6 +32,29 @@ async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
   await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
 }
 
+
+async function expectPersistedPowerState(
+  page: import('@playwright/test').Page,
+  machineId: string,
+  expected: string
+): Promise<void> {
+  await expect.poll(async () => page.evaluate(async id => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('adlab-host-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise<any>((resolve, reject) => {
+      const transaction = db.transaction('labs', 'readonly');
+      const request = transaction.objectStore('labs').get('ad-lab-default');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return record?.machines?.find((machine: { id: string }) => machine.id === id)?.powerState;
+  }, machineId)).toBe(expected);
+}
+
 async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
   const legacyState = await frame.evaluate(() => localStorage.getItem('ws2025lab.state.v1'));
   expect(legacyState).toBeNull();
@@ -48,6 +71,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();
   await expect(page.locator('.revision')).not.toHaveText('—');
+  await expectPersistedPowerState(page, 'server-01', 'running');
 
   // Switch to SERVER02. It must receive a fresh default OS state, not SERVER01's snapshot.
   await page.locator('.machine-tab').nth(1).click();
@@ -61,6 +85,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();
   await expect(page.locator('.revision')).not.toHaveText('—');
+  await expectPersistedPowerState(page, 'server-02', 'running');
 
   // The active Machine selection and its snapshot must survive a Host page reload.
   await page.reload();
