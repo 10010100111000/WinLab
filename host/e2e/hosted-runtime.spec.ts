@@ -87,18 +87,48 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   await expect(page.locator('.revision')).not.toHaveText('—');
   await expectPersistedPowerState(page, 'server-02', 'running');
 
-  // The active Machine selection and its snapshot must survive a Host page reload.
+  // Active Machine is transient Lab Session state; reload selects the first Machine by default.
+  // Both Machine Provider Snapshots and the canonical Lab Network must survive the reload.
   await page.reload();
-  runtime = await getRuntimeFrame(page, 'server-02');
-  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
-  const restoredSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
-  expect(restoredSecondName).toBe('WS01');
-
-  // Switching back must restore SERVER01's own snapshot, not the last active machine's state.
-  await page.locator('.machine-tab').nth(0).click();
   runtime = await getRuntimeFrame(page, 'server-01');
   await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
   const restoredFirstName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
   expect(restoredFirstName).toBe('DC01');
+  await expectNoLegacySharedStorage(runtime);
+
+  // The two independent WinLab Runtime instances now use the Host-owned Network Engine.
+  const firstToSecond = await runtime.evaluate(async () => {
+    const ws = window as typeof window & { WS: any };
+    const interfaces = await ws.net.shared.listInterfaces();
+    const ping = await ws.net.shared.ping('192.168.10.11', 2);
+    return { interfaces, ping };
+  });
+  expect(firstToSecond.interfaces.interfaces[0].configuration.addresses[0].address).toBe('192.168.10.10');
+  expect(firstToSecond.ping).toMatchObject({
+    sourceMachineId: 'server-01',
+    destinationMachineId: 'server-02',
+    sourceAddress: '192.168.10.10',
+    destinationAddress: '192.168.10.11',
+    sent: 2,
+    received: 2,
+    lossPercent: 0
+  });
+
+  // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
+  await page.locator('.machine-tab').nth(1).click();
+  runtime = await getRuntimeFrame(page, 'server-02');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
+  const restoredSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(restoredSecondName).toBe('WS01');
+  const secondToFirst = await runtime.evaluate(async () => {
+    const ws = window as typeof window & { WS: any };
+    return ws.net.shared.ping('192.168.10.10', 1);
+  });
+  expect(secondToFirst).toMatchObject({
+    sourceMachineId: 'server-02',
+    destinationMachineId: 'server-01',
+    sent: 1,
+    received: 1
+  });
   await expectNoLegacySharedStorage(runtime);
 });
