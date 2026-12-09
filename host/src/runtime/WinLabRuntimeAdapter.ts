@@ -121,7 +121,9 @@ export class WinLabRuntimeAdapter {
         version: input.machine.osProfileVersion,
         provider: 'winlab'
       },
-      machinePowerState: input.machine.powerState,
+      // Runtime v1 can initialize only stable power states. Transitional / error states
+      // are recovered as powered off and can be started from the WinLab power screen.
+      machinePowerState: input.machine.powerState === 'running' ? 'running' : 'stopped',
       ownershipMode: input.machine.ownershipMode,
       startupMode: input.startupMode,
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
