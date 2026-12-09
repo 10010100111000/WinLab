@@ -206,11 +206,13 @@
         case 'restart':
           await WS.shell.restart();
           break;
-        case 'dispose':
-          await WS.store.save();
+        case 'dispose': {
+          const saved = await WS.store.save();
+          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before Runtime disposal.', true);
           send('runtime.ack', { ok: true, operation }, message.requestId);
           disposePort();
           return;
+        }
         default:
           throw fail('CommandNotSupported', 'Unsupported Runtime control operation: ' + String(operation));
       }
