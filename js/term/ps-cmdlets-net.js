@@ -159,27 +159,95 @@
     params: { IPAddress: { pos: 0, mandatory: true, alias: ['LocalAddress'] }, InterfaceAlias: { alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int', alias: ['ifIndex'], pipe: 'name' }, PrefixLength: { type: 'int', alias: ['Length'] }, DefaultGateway: {}, AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'], enumType: 'AddressFamily' }, Type: {}, PolicyStore: {}, SkipAsSource: { type: 'bool' }, ValidLifetime: {}, PreferredLifetime: {} },
     async process(ctx, p) {
       if (p.InterfaceAlias == null && p.InterfaceIndex == null) ctx.throw({ message: 'Parameter set cannot be resolved using the specified named parameters.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'AmbiguousParameterSet,New-NetIPAddress' });
-      const a = adaptersFor(ctx, p, 'MSFT_NetIPInterface')[0];
+      const a = (await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface'))[0];
       if (!a) return;
-      if (!U.isValidIp(p.IPAddress)) return cimError(ctx, `The parameter is incorrect.\n`, { cls: 'MSFT_NetIPAddress', code: 87 });
+      if (!U.isValidIp(p.IPAddress)) return cimError(ctx, 'The parameter is incorrect.\\n', { cls: 'MSFT_NetIPAddress', code: 87 });
+      const prefix = p.PrefixLength || 24;
+      if (isHostedNetwork()) {
+        if (!(await ctx.confirm('New', \`NetIPAddress -IPv4Address \${p.IPAddress} -PrefixLength \${prefix} -InterfaceIndex \${a.ifIndex}\`))) return;
+        let previousDefault = null;
+        try {
+          await WS.net.shared.addAddress(a.sharedInterfaceId, p.IPAddress, prefix);
+          if (p.DefaultGateway) {
+            const routes = await WS.net.shared.listRoutes();
+            previousDefault = (routes.routes || []).find(route => route.id === 'default-' + a.sharedInterfaceId) || null;
+            if (previousDefault) await WS.net.shared.removeRoute(previousDefault.id);
+            try {
+              await WS.net.shared.addRoute({
+                id: 'default-' + a.sharedInterfaceId,
+                destination: '0.0.0.0/0',
+                nextHop: p.DefaultGateway,
+                interface: { kind: 'machine-nic', interfaceId: a.sharedInterfaceId },
+                metric: 15
+              });
+            } catch (routeError) {
+              if (previousDefault) await WS.net.shared.addRoute(previousDefault);
+              await WS.net.shared.removeAddress(a.sharedInterfaceId, p.IPAddress);
+              throw routeError;
+            }
+          }
+          const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
+          const objects = ipObjs(updated).filter(item => item.AddressFamily === 'IPv4' && item.IPAddress === p.IPAddress);
+          for (const store of ['ActiveStore', 'PersistentStore']) {
+            for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetIPAddress', code: 87 });
+        }
+        return;
+      }
+
       if (!a.dhcp && a.ip === p.IPAddress) return cimError(ctx, 'Instance MSFT_NetIPAddress already exists', { cls: 'MSFT_NetIPAddress', code: 5010, category: 'ResourceExists' });
       if (!a.dhcp && a.gateway && p.DefaultGateway) return cimError(ctx, 'Instance DefaultGateway already exists', { cls: 'MSFT_NetRoute', code: 1, category: 'InvalidArgument' });
-      if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${p.PrefixLength || 24} -InterfaceIndex ${a.ifIndex}`))) return;
-      const r = WS.net.setStatic(a.name, { ip: p.IPAddress, prefix: p.PrefixLength || 24, gateway: p.DefaultGateway || (a.dhcp ? null : a.gateway) });
-      if (!r.ok) return cimError(ctx, r.error, { cls: 'MSFT_NetIPAddress', code: 87 });
-      const objs = ipObjs(WS.net.adapter(a.name)).filter(x => x.AddressFamily === 'IPv4');
-      for (const store of ['ActiveStore', 'PersistentStore']) for (const o of objs) ctx.out(psobj(PS.typeName(o), { ...o, PolicyStore: store }, { str: o.IPAddress }));
+      if (!(await ctx.confirm('New', \`NetIPAddress -IPv4Address \${p.IPAddress} -PrefixLength \${prefix} -InterfaceIndex \${a.ifIndex}\`))) return;
+      const result = WS.net.setStatic(a.name, { ip: p.IPAddress, prefix, gateway: p.DefaultGateway || (a.dhcp ? null : a.gateway) });
+      if (!result.ok) return cimError(ctx, result.error, { cls: 'MSFT_NetIPAddress', code: 87 });
+      const objects = ipObjs(WS.net.adapter(a.name)).filter(item => item.AddressFamily === 'IPv4');
+      for (const store of ['ActiveStore', 'PersistentStore']) for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
     } });
   cmdlet({ name: 'Remove-NetIPAddress', module: 'NetTCPIP', shouldProcess: true, impact: 'High', synopsis: 'Removes an IP address and its configuration.',
     params: { IPAddress: { type: 'string[]', pos: 0, pipe: 'name' }, InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: {}, PrefixLength: { type: 'int' }, DefaultGateway: {}, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      const adapters = p.InterfaceAlias || p.InterfaceIndex ? adaptersFor(ctx, p, 'MSFT_NetIPAddress') : WS.net.adapters();
+      const adapters = await adaptersForCommand(ctx, p, 'MSFT_NetIPAddress');
       for (const a of adapters) {
-        if (!a.ip || (p.IPAddress && !p.IPAddress.includes(a.ip))) { if (p.IPAddress) notFound(ctx, 'MSFT_NetIPAddress', 'IPAddress', p.IPAddress.join(',')); continue; }
+        const addresses = a.addresses || (a.ip ? [{ address: a.ip, prefixLength: a.prefix, origin: a.dhcp ? 'dhcp' : 'static' }] : []);
+        const selected = addresses.filter(item => !p.IPAddress || p.IPAddress.includes(item.address));
+        if (!selected.length) {
+          if (p.IPAddress) notFound(ctx, 'MSFT_NetIPAddress', 'IPAddress', p.IPAddress.join(','));
+          continue;
+        }
         if (p.AddressFamily && /6/.test(p.AddressFamily)) continue;
-        if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${a.ip} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
-        a.ip = null; if (p.DefaultGateway) a.gateway = null;
-        WS.store.changed('network');
+        if (isHostedNetwork()) {
+          for (const assignment of selected) {
+            if (!(await ctx.confirm('Delete', \`NetIPAddress -IPv4Address \${assignment.address} -InterfaceIndex \${a.ifIndex} -Store Active\`, { impact: 'High' }))) continue;
+            try {
+              await WS.net.shared.removeAddress(a.sharedInterfaceId, assignment.address);
+              if (p.DefaultGateway) {
+                const routes = await WS.net.shared.listRoutes();
+                const matching = (routes.routes || []).filter(route =>
+                  route.destination === '0.0.0.0/0'
+                  && route.interface.kind === 'machine-nic'
+                  && route.interface.interfaceId === a.sharedInterfaceId
+                  && (!p.DefaultGateway || route.nextHop === p.DefaultGateway)
+                );
+                for (const route of matching) await WS.net.shared.removeRoute(route.id);
+              }
+              if (p.PassThru) {
+                const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
+                ctx.outMany(ipObjs(updated).filter(object => object.AddressFamily === 'IPv4'));
+              }
+            } catch (error) {
+              cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetIPAddress', code: 87 });
+            }
+          }
+          continue;
+        }
+        for (const assignment of selected) {
+          if (!(await ctx.confirm('Delete', \`NetIPAddress -IPv4Address \${assignment.address} -InterfaceIndex \${a.ifIndex} -Store Active\`, { impact: 'High' }))) continue;
+          a.ip = null;
+          if (p.DefaultGateway) a.gateway = null;
+          WS.store.changed('network');
+        }
       }
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', { table: { columns: [
