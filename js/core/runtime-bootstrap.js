@@ -159,6 +159,11 @@
     if (!pending) return;
     clearTimeout(pending.timer);
     pendingSnapshots.delete(payload.revision);
+    if (payload.ok === false) {
+      pending.reject(fail('PersistenceFailed',
+        payload.error && payload.error.message || 'The Host rejected the Runtime snapshot.', true));
+      return;
+    }
     lastPersistedRevision = Math.max(lastPersistedRevision, payload.revision);
     pending.resolve(payload.revision);
   }
