@@ -335,7 +335,7 @@ export class WinLabRuntimeAdapter {
         ...parsed.data,
         target: { machineId: this.identity.machineId }
       },
-      correlationId || requestId
+      correlationId || requestId || crypto.randomUUID()
     );
     this.send('runtime.engine.response', result.ok
       ? { ok: true, result: result.result, networkRevision: result.networkRevision }
