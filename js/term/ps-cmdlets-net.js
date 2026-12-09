@@ -164,7 +164,7 @@
       if (!U.isValidIp(p.IPAddress)) return cimError(ctx, 'The parameter is incorrect.\\n', { cls: 'MSFT_NetIPAddress', code: 87 });
       const prefix = p.PrefixLength || 24;
       if (isHostedNetwork()) {
-        if (!(await ctx.confirm('New', \`NetIPAddress -IPv4Address \${p.IPAddress} -PrefixLength \${prefix} -InterfaceIndex \${a.ifIndex}\`))) return;
+        if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
         let previousDefault = null;
         try {
           await WS.net.shared.addAddress(a.sharedInterfaceId, p.IPAddress, prefix);
@@ -199,7 +199,7 @@
 
       if (!a.dhcp && a.ip === p.IPAddress) return cimError(ctx, 'Instance MSFT_NetIPAddress already exists', { cls: 'MSFT_NetIPAddress', code: 5010, category: 'ResourceExists' });
       if (!a.dhcp && a.gateway && p.DefaultGateway) return cimError(ctx, 'Instance DefaultGateway already exists', { cls: 'MSFT_NetRoute', code: 1, category: 'InvalidArgument' });
-      if (!(await ctx.confirm('New', \`NetIPAddress -IPv4Address \${p.IPAddress} -PrefixLength \${prefix} -InterfaceIndex \${a.ifIndex}\`))) return;
+      if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
       const result = WS.net.setStatic(a.name, { ip: p.IPAddress, prefix, gateway: p.DefaultGateway || (a.dhcp ? null : a.gateway) });
       if (!result.ok) return cimError(ctx, result.error, { cls: 'MSFT_NetIPAddress', code: 87 });
       const objects = ipObjs(WS.net.adapter(a.name)).filter(item => item.AddressFamily === 'IPv4');
@@ -219,7 +219,7 @@
         if (p.AddressFamily && /6/.test(p.AddressFamily)) continue;
         if (isHostedNetwork()) {
           for (const assignment of selected) {
-            if (!(await ctx.confirm('Delete', \`NetIPAddress -IPv4Address \${assignment.address} -InterfaceIndex \${a.ifIndex} -Store Active\`, { impact: 'High' }))) continue;
+            if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
             try {
               await WS.net.shared.removeAddress(a.sharedInterfaceId, assignment.address);
               if (p.DefaultGateway) {
@@ -243,7 +243,7 @@
           continue;
         }
         for (const assignment of selected) {
-          if (!(await ctx.confirm('Delete', \`NetIPAddress -IPv4Address \${assignment.address} -InterfaceIndex \${a.ifIndex} -Store Active\`, { impact: 'High' }))) continue;
+          if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
           a.ip = null;
           if (p.DefaultGateway) a.gateway = null;
           WS.store.changed('network');

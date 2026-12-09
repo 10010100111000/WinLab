@@ -122,7 +122,7 @@
         && route.interface.kind === 'machine-nic'
         && route.interface.interfaceId === definition.id
       );
-      out.push(\`Ethernet adapter \${definition.name}:\`, '');
+      out.push(`Ethernet adapter ${definition.name}:`, '');
       if (!connected) {
         out.push(dots('Media State') + 'Media disconnected', dots('Connection-specific DNS Suffix ') + '', '');
         continue;
@@ -198,11 +198,11 @@
     if (!target) { io.writeLine('IP address must be specified.'); return 1; }
     if (WS.runtime && WS.runtime.hosted) {
       if (!U.isValidIp(target)) {
-        io.writeLine(\`Ping request could not find host \${target}. DNS resolution is not implemented in Network Engine v1.\`);
+        io.writeLine(`Ping request could not find host ${target}. DNS resolution is not implemented in Network Engine v1.`);
         return 1;
       }
       io.writeLine('');
-      io.writeLine(\`Pinging \${target} with \${size} bytes of data:\`);
+      io.writeLine(`Pinging ${target} with ${size} bytes of data:`);
       let sent = 0, recv = 0;
       const times = [];
       let stopped = false;
@@ -216,7 +216,7 @@
           const code = error && error.code;
           const message = error instanceof Error ? error.message : String(error);
           io.writeLine(code === 'HostUnreachable'
-            ? \`Reply from \${target}: Destination host unreachable.\`
+            ? `Reply from ${target}: Destination host unreachable.`
             : code === 'NoRoute' || code === 'InterfaceDown'
               ? 'PING: transmit failed. General failure.'
               : message);
@@ -227,17 +227,17 @@
         if (reply) {
           recv++;
           times.push(reply.timeMs);
-          io.writeLine(\`Reply from \${reply.address}: bytes=\${size} time\${reply.timeMs < 1 ? '<1' : '=' + reply.timeMs}ms TTL=\${reply.ttl}\`);
+          io.writeLine(`Reply from ${reply.address}: bytes=${size} time${reply.timeMs < 1 ? '<1' : '=' + reply.timeMs}ms TTL=${reply.ttl}`);
         } else if (!stopped) {
           io.writeLine('Request timed out.');
         }
       }
       io.writeLine('');
-      io.writeLine(\`Ping statistics for \${target}:\`);
-      io.writeLine(\`    Packets: Sent = \${sent}, Received = \${recv}, Lost = \${sent - recv} (\${sent ? Math.round((sent - recv) * 100 / sent) : 0}% loss),\`);
+      io.writeLine(`Ping statistics for ${target}:`);
+      io.writeLine(`    Packets: Sent = ${sent}, Received = ${recv}, Lost = ${sent - recv} (${sent ? Math.round((sent - recv) * 100 / sent) : 0}% loss),`);
       if (times.length) {
         io.writeLine('Approximate round trip times in milli-seconds:');
-        io.writeLine(\`    Minimum = \${Math.min(...times)}ms, Maximum = \${Math.max(...times)}ms, Average = \${Math.round(times.reduce((a, b) => a + b, 0) / times.length)}ms\`);
+        io.writeLine(`    Minimum = ${Math.min(...times)}ms, Maximum = ${Math.max(...times)}ms, Average = ${Math.round(times.reduce((a, b) => a + b, 0) / times.length)}ms`);
       }
       if (stopped) io.writeLine('Control-C');
       return times.length ? 0 : 1;
@@ -2073,7 +2073,7 @@ MOUNTVOL drive: /S
       io.writeLine(MOUNTVOL_HELP + '\nPossible values for VolumeName along with current mount points are:\n');
       const cd = S.cdrom();
       const list = vols().map(v => [v.path, v.letter || v.paths.length ? [...(v.letter ? [v.letter + ':\\'] : []), ...v.paths] : null]);
-      if (cd) list.push([`\\\\?\\Volume{${U.hashStr('cdrom').toString(16).padStart(8, '0')}-0000-0000-0000-000000000000}\\`, cd.letter ? [cd.letter + ':\\'] : null]);
+      if (cd) list.push([`\\\\?\\Volume{${U.hashStr('cdrom').toString(16).padStart(8, '0')}-0000-0000-0000-000000000000}\`, cd.letter ? [cd.letter + ':\\'] : null]);
       for (const [path, mounts] of list) io.writeLine(`    ${path}\n${mounts ? mounts.map(m => '        ' + m).join('\n') : '        *** NO MOUNT POINTS ***'}\n`);
       return 0;
     }
