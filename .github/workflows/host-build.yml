@@ -35,6 +35,11 @@ jobs:
       - name: Install dependencies
         working-directory: host
         run: npm install
+      - name: Syntax check WinLab Runtime modules
+        run: |
+          node --check js/model/network.js
+          node --check js/term/natives.js
+          node --check js/term/ps-cmdlets-net.js
       - name: Build Host
         working-directory: host
         run: npm run build

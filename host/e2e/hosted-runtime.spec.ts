@@ -144,7 +144,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     lossPercent: 0
   });
 
-  // CMD and PowerShell must use the same Host-owned route and ARP state.
+  // CMD and PowerShell must use the same Host-owned route and ARP state. Syntax-check CI covers the shared Runtime command modules.
   const terminalApi = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     return { native: typeof ws.term.native, nativeNames: typeof ws.term.nativeNames, registrySize: ws.term.natives ? Object.keys(ws.term.natives).length : -1, termKeys: Object.keys(ws.term) };
