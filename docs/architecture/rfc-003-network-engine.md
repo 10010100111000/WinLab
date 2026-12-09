@@ -211,8 +211,11 @@ Rules:
 Protocol Services may ask the Host Network Engine to deliver a bounded UDP datagram. This is an internal Host API, not an operation exposed to Runtime iframes.
 
 ~~~typescript
+interface IPv4Address = string; // validated by the Network Engine's IPv4 schema
+
 interface HostUdpDeliveryRequest {
   sourceMachineId: MachineId; // supplied by trusted Host orchestration, never by Runtime input
+  sourcePort: number;
   destinationAddress: IPv4Address;
   destinationPort: number;
   payload: Uint8Array;
@@ -223,6 +226,7 @@ interface HostUdpDeliveryResult {
   sourceMachineId: MachineId;
   sourceInterfaceId: NetworkInterfaceId;
   sourceAddress: IPv4Address;
+  sourcePort: number;
   destinationMachineId: MachineId;
   destinationInterfaceId: NetworkInterfaceId;
   destinationAddress: IPv4Address;

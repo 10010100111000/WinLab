@@ -48,7 +48,7 @@ A Lab Runtime State implementation must include:
 - A bounded Protocol Service Event list and monotonic event sequence.
 - Schema validation and migration for all persisted service records.
 
-Service state must not be copied into MachineRuntimeState or RuntimeProviderSnapshot.
+Service state must not be copied into MachineRuntimeState or RuntimeProviderSnapshot. The Host schema migration adds a typed services map, serviceRevision and bounded serviceEvents to LabRuntimeState; the Lab Package schema version must be incremented and old records must migrate to an empty service registry.
 
 ### 3.2 DNS v1
 
@@ -132,6 +132,22 @@ interface DnsServiceConfiguration {
 interface DnsServiceRuntimeData {
   zones: Record<DnsZoneId, DnsZoneState>;
 }
+
+interface ProtocolServiceEvent {
+  id: SimulationEventId;
+  labId: LabId;
+  serviceInstanceId?: ServiceInstanceId;
+  hostMachineId?: MachineId;
+  correlationId: string;
+  sequence: number;
+  simulatedAt: number;
+  recordedAt: number;
+  type: string;
+  payload: Record<string, JsonValue>;
+}
+
+type DnsZoneId = Id<"DnsZone">;
+type DnsRecordId = Id<"DnsRecord">;
 
 interface DnsZoneState {
   id: DnsZoneId;
