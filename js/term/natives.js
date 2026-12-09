@@ -339,7 +339,7 @@
     }
     io.writeLine('Server:  ' + response.serverMachineId + '\nAddress:  ' + response.serverAddress + '\n');
     if (response.responseCode === 3) {
-      io.writeLine('*** ' + response.serverAddress + ' can\\'t find ' + name + ': Non-existent domain\n');
+      io.writeLine('*** ' + response.serverAddress + " can't find " + name + ': Non-existent domain\n');
       return 1;
     }
     if (response.responseCode === 5) {
