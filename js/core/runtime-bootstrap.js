@@ -184,21 +184,29 @@
     try {
       if (!attached || !WS.store || !WS.shell) throw fail('RuntimeNotReady', 'The Windows Runtime is not ready.', true);
       switch (operation) {
-        case 'flush':
-          await WS.store.save();
+        case 'flush': {
+          const saved = await WS.store.save();
+          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the latest Machine state.', true);
           break;
+        }
         case 'lock':
           WS.shell.lockSession ? WS.shell.lockSession() : WS.shell.lock();
           break;
         case 'boot':
           await WS.shell.boot();
           break;
-        case 'shutdown':
+        case 'shutdown': {
+          const saved = await WS.store.save();
+          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before shutdown.', true);
           await WS.shell.shutdown();
           break;
-        case 'restart':
+        }
+        case 'restart': {
+          const saved = await WS.store.save();
+          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before restart.', true);
           await WS.shell.restart();
           break;
+        }
         case 'dispose':
           await WS.store.save();
           send('runtime.ack', { ok: true, operation }, message.requestId);
@@ -382,6 +390,11 @@
 
   function requestEngine(request) {
     if (!attached || disposed) return Promise.reject(fail('RuntimeNotReady', 'The Runtime is not ready.', true));
+    if (!isObject(request) || !['network', 'directory', 'protocol'].includes(request.engine)
+      || typeof request.operation !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(request.operation)
+      || (request.arguments != null && !isObject(request.arguments))) {
+      return Promise.reject(fail('InvalidMessage', 'The shared Engine request is not a valid operation envelope.'));
+    }
     const requestId = makeId('req');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
