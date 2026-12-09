@@ -390,6 +390,7 @@ interface ArpCacheEntry {
 
 interface NetworkInterfaceRuntimeConfig {
   interfaceId: NetworkInterfaceId;
+  interfaceIndex: number;
   adminState: "up" | "down";
   addresses: IpAddressAssignment[];
   dhcp: {
