@@ -51,11 +51,12 @@ function machineDefinition(labId: string, id: string, displayName: string, osPro
   };
 }
 
-function networkConfig(interfaceId: string, address: string): MachineNetworkConfig {
+function networkConfig(interfaceId: string, address: string, interfaceIndex: number): MachineNetworkConfig {
   return {
     interfaces: {
       [interfaceId]: {
         interfaceId,
+        interfaceIndex,
         adminState: 'up',
         addresses: [{ address, prefixLength: 24, origin: 'static' }],
         dhcp: { enabled: false, state: 'disabled' },
@@ -154,7 +155,7 @@ function buildLab(
       segmentId: 'segment-lan-01',
       enabled: true
     };
-    machineNetworks[machineId] = networkConfig(nicId, address);
+    machineNetworks[machineId] = networkConfig(nicId, address, 6 + index);
     nodes[machineId] = { x: 120 + (index % 4) * 220, y: 120 + Math.floor(index / 4) * 150 };
   });
 
