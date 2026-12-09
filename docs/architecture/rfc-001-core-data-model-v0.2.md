@@ -349,6 +349,13 @@ Router、Switch 和 Firewall 与 Windows / Linux Machine 分开建模。其运�
 interface MachineNetworkConfig {
   interfaces: Record<NetworkInterfaceId, NetworkInterfaceRuntimeConfig>;
   routes: RouteEntry[];
+  arpCache: ArpCacheEntry[];
+}
+
+interface ArpCacheEntry {
+  address: string;
+  macAddress: string;
+  expiresAtSimulated: number;
 }
 
 interface NetworkInterfaceRuntimeConfig {
@@ -371,10 +378,14 @@ interface IpAddressAssignment {
   leaseId?: string;
 }
 
+type RoutedInterfaceRef =
+  | { kind: "machine-nic"; interfaceId: NetworkInterfaceId }
+  | { kind: "network-device-port"; deviceId: NetworkDeviceId; portId: NetworkDevicePortId };
+
 interface RouteEntry {
   destination: string;
   nextHop?: string;
-  interfaceId: NetworkInterfaceId;
+  interface: RoutedInterfaceRef;
   metric: number;
   origin: "connected" | "static" | "dhcp" | "system";
 }
@@ -473,11 +484,13 @@ interface FsmoRoleAssignment {
 }
 ~~~
 
+FsmoRoleAssignment 是对应命名上下文根对象 fSMORoleOwner 属性的类型化投影，不作为第二份独立权威状态。
+
 FSMO 角色通过独立 Assignment 记录管理，不使用无约束 string[]。
 
 ### 7.6 AD Sites
 
-AD Site / Subnet Mapping 与 L3 Network Subnet 是不同概念。AdSite 表示 AD 站点；AdSiteSubnetMapping 将 Network Subnet 映射到 AD Site；DC.siteId 引用 AdSiteId。站点复制拓扑在后续 RFC 中定义。
+AD Site / Subnet Mapping 与 L3 Network Subnet 是不同概念。AdSite 表示 AD 站点；AdSiteSubnetMapping 将 Network Subnet 映射到 AD Site；DC.siteId 引用 AdSiteId。AdSiteState 和 AdSiteSubnetMapping 是 Configuration Partition 中相应 AD 对象的类型化投影，不是第二份权威状态。站点复制拓扑在后续 RFC 中定义。
 
 ## 8. Directory Replica 与对象
 
@@ -546,6 +559,7 @@ interface DirectoryObjectRecord {
 ~~~typescript
 interface TrustRelationship {
   id: string;
+  trustedDomainObjectId: DirectoryObjectId;
   sourceDomainId: DomainId;
   targetDomainId: DomainId;
   direction: "inbound" | "outbound" | "bidirectional";
@@ -555,6 +569,8 @@ interface TrustRelationship {
   state: "active" | "disabled" | "broken";
 }
 ~~~
+
+TrustRelationship 是 trustedDomain 目录对象的类型化只读投影，不是第二份独立权威状态。
 
 具体认证和 SID filtering 行为由后续 RFC 定义。
 
@@ -615,6 +631,8 @@ interface GroupPolicyLink {
 ~~~
 
 SYSVOL 文件内容属于 DC 的文件 / SYSVOL Replica State，不与 AD Directory Object 混为一谈。
+
+GroupPolicyDefinition 是 GPC + GPT 的类型化索引 / 投影；GPC 对象属性和 SYSVOL 文件分别是权威来源。GroupPolicyLink 是目标对象 gPLink 属性的类型化投影。
 
 ## 11. Protocol Service Instances
 
@@ -822,12 +840,8 @@ interface LabRuntimeState {
   directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
   domainControllers: Record<DomainControllerId, DomainControllerState>;
   directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
-  groupPolicies: Record<GroupPolicyId, GroupPolicyDefinition>;
   sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
-  trusts: Record<string, TrustRelationship>;
-  sites: Record<AdSiteId, AdSiteState>;
-  adSiteSubnetMappings: Record<string, AdSiteSubnetMapping>;
-  fsmoAssignments: Record<string, FsmoRoleAssignment>;
+  directoryIndexes: DirectoryIndexes;
   clock: LabClockState;
   eventSequence: number;
 }
@@ -1124,13 +1138,21 @@ interface NetworkDeviceRuntimeState {
     accessVlanId?: number;
     allowedVlanIds?: number[];
   }>;
-  interfaces: Record<string, {
+  interfaces: Record<NetworkDevicePortId, {
     addresses: IpAddressAssignment[];
     adminState: "up" | "down";
   }>;
+  macForwardingTable: MacForwardingEntry[];
   routes: RouteEntry[];
   firewallRules?: FirewallRule[];
   revision: number;
+}
+
+interface MacForwardingEntry {
+  macAddress: string;
+  portId: NetworkDevicePortId;
+  vlanId?: number;
+  learnedAtSimulated: number;
 }
 
 interface FirewallRule {
