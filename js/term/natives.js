@@ -426,6 +426,45 @@
 
   defineNative('nslookup', async (argv, io) => {
     if (WS.runtime && WS.runtime.hosted) return hostedNslookup(argv, io);
+    let type = 'A';
+    const rest = [];
+    for (const a of argv) {
+      const m = a.match(/^-(?:type|q|querytype)=(\w+)$/i);
+      if (m) type = m[1]; else if (/^-/.test(a)) { /* other options ignored */ } else rest.push(a);
+    }
+    let serverIp = rest[1] ? (U.isValidIp(rest[1]) ? rest[1] : (WS.net.resolve(rest[1]).ip || rest[1])) : WS.net.dnsServers()[0];
+    if (!serverIp) {
+      io.writeLine('*** Default servers are not available');
+      io.writeLine('Server:  UnKnown\nAddress:  127.0.0.1\n');
+      if (rest[0]) { io.writeLine(`*** UnKnown can't find ${rest[0]}: No response from server`); return 1; }
+      serverIp = '127.0.0.1';
+    }
+    let serverName = serverInfo(io, serverIp);
+    if (rest[0]) {
+      io.writeLine(`Server:  ${serverName}\nAddress:  ${serverIp}\n`);
+      return lookup(io, rest[0], serverIp, serverName, type);
+    }
+    // interactive mode
+    io.writeLine(`Default Server:  ${serverName}\nAddress:  ${serverIp}\n`);
+    for (;;) {
+      const line = await io.readLine({ prompt: '> ' });
+      if (line === null) return 0;
+      const t = line.trim();
+      if (!t) continue;
+      if (/^(exit|quit)$/i.test(t)) return 0;
+      let m;
+      if ((m = t.match(/^set\s+(?:type|q|querytype)=(\w+)$/i))) { type = m[1]; continue; }
+      if (/^set\s+/i.test(t)) continue;
+      if ((m = t.match(/^(?:l)?server\s+(\S+)$/i))) {
+        serverIp = U.isValidIp(m[1]) ? m[1] : (WS.net.resolve(m[1]).ip || m[1]);
+        serverName = serverInfo(io, serverIp);
+        io.writeLine(`Default Server:  ${serverName}\nAddress:  ${serverIp}\n`);
+        continue;
+      }
+      io.writeLine(`Server:  ${serverName}\nAddress:  ${serverIp}\n`);
+      lookup(io, t.split(/\s+/)[0], serverIp, serverName, type);
+    }
+  });
 
   /* ================================================================ dnscmd (the DNS Server command-line tool, over WS.dns) */
   const DNS_ERR = { ResourceExists: [9609, 'DNS_ERROR_ZONE_ALREADY_EXISTS'], NotFound: [9601, 'DNS_ERROR_ZONE_DOES_NOT_EXIST'], NotInstalled: [1722, 'RPC_S_SERVER_UNAVAILABLE'] };
