@@ -250,6 +250,23 @@ describe('Network Engine v1', () => {
     expect(empty.result).toMatchObject({ entries: [] });
   });
 
+  it('clears only the calling Machine ARP cache and records a mutation', async () => {
+    await engine.execute('lab-test', 'server-01',
+      request('server-01', 'icmp.echo', { destination: '192.168.10.11', count: 1 }), 'corr-ping-server-01');
+    await engine.execute('lab-test', 'server-02',
+      request('server-02', 'icmp.echo', { destination: '192.168.10.10', count: 1 }), 'corr-ping-server-02');
+
+    const cleared = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.clear'), 'corr-arp-clear');
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+    expect(cleared.result).toMatchObject({ removed: 1 });
+    expect(repository.lab.runtimeState.machineNetworks['server-01'].arpCache).toHaveLength(0);
+    expect(repository.lab.runtimeState.machineNetworks['server-02'].arpCache).toHaveLength(1);
+    expect(repository.lab.runtimeState.networkEvents.map(event => event.type)).toContain('network.arp.cache.cleared');
+    expect(cleared.networkRevision).toBe(3);
+  });
+
   it('bounds the ARP cache independently for each NIC', async () => {
     repository.lab.runtimeState.machineNetworks['server-01'].arpCache = Array.from({ length: 256 }, (_, index) => ({
       interfaceId: 'nic-server-01',
