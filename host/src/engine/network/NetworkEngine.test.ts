@@ -1,5 +1,8 @@
+import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { LabRecord } from '../../types';
+import { LabRepository } from '../../storage/LabRepository';
+import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from './NetworkEngine';
 import type { LabRepository } from '../../storage/LabRepository';
 
@@ -297,5 +300,69 @@ describe('Network Engine v1', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.result).toEqual({ valid: true, issues: [] });
+  });
+});
+
+
+describe('Lab Package persistence and migration', () => {
+  async function deleteLabDatabase(): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase('adlab-host-v1');
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error || new Error('Could not delete test database.'));
+      request.onblocked = () => reject(new Error('Test database deletion was blocked.'));
+    });
+  }
+
+  it('migrates the v1 Machine list to a schema-valid Lab Package and creates a default LAN', async () => {
+    await deleteLabDatabase();
+
+    const legacyDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('adlab-host-v1', 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        db.createObjectStore('labs', { keyPath: 'id' });
+        db.createObjectStore('snapshots', { keyPath: 'key' });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const transaction = legacyDb.transaction('labs', 'readwrite');
+      transaction.objectStore('labs').put({
+        id: 'ad-lab-default',
+        name: 'Active Directory Lab',
+        schemaVersion: 1,
+        activeMachineId: 'server-02',
+        machines: [
+          { id: 'server-01', displayName: 'SERVER01', osProfileId: 'windows-server-2025', osProfileVersion: 'winlab-1', powerState: 'stopped', ownershipMode: 'legacy-isolated' },
+          { id: 'server-02', displayName: 'SERVER02', osProfileId: 'windows-server-2025', osProfileVersion: 'winlab-1', powerState: 'running', ownershipMode: 'legacy-isolated' }
+        ]
+      });
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+    legacyDb.close();
+
+    const repository = new LabRepository();
+    const migrated = await repository.loadOrCreateDefault();
+    expect(LabRecordSchema.safeParse(migrated).success).toBe(true);
+    expect(Object.keys(migrated.blueprint.machines)).toEqual(['server-01', 'server-02']);
+    expect(migrated.runtimeState.machines['server-02'].powerState).toBe('running');
+    expect(migrated.blueprint.networkSegments['segment-lan-01'].name).toBe('LAN01');
+    expect(migrated.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01'].addresses[0])
+      .toMatchObject({ address: '192.168.10.10', prefixLength: 24, origin: 'static' });
+    expect('activeMachineId' in migrated).toBe(false);
+    repository.close();
+
+    await deleteLabDatabase();
+    const freshRepository = new LabRepository();
+    const fresh = await freshRepository.loadOrCreateDefault();
+    expect(LabRecordSchema.safeParse(fresh).success).toBe(true);
+    expect(Object.keys(fresh.blueprint.machines)).toHaveLength(2);
+    expect(fresh.blueprint.networkAttachments['attachment-server-02'].segmentId).toBe('segment-lan-01');
+    freshRepository.close();
+    await deleteLabDatabase();
   });
 });
