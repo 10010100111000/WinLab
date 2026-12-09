@@ -368,21 +368,31 @@ export class LabRepository {
       const transaction = db.transaction('labs-v2', 'readwrite');
       const store = transaction.objectStore('labs-v2');
       const request = store.get(labId);
+      let result: LabRecord | null = null;
+      let failure: Error | null = null;
       request.onsuccess = () => {
         try {
           const migrated = migrateSchema2Lab(request.result);
           const parsed = LabRecordSchema.safeParse(migrated.value);
           if (!parsed.success) {
-            reject(new Error('Lab Package was not found or failed schema validation.'));
+            failure = new Error('Lab Package was not found or failed schema validation.');
+            try { transaction.abort(); } catch { /* transaction may already be inactive */ }
             return;
           }
-          if (migrated.changed) store.put(parsed.data);
-          resolve(parsed.data as LabRecord);
+          result = parsed.data as LabRecord;
+          if (migrated.changed) store.put(result);
         } catch (error) {
-          reject(error instanceof Error ? error : new Error(String(error)));
+          failure = error instanceof Error ? error : new Error(String(error));
+          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
         }
       };
-      request.onerror = () => reject(request.error || new Error('Could not read the Lab Package.'));
+      request.onerror = () => {
+        failure = request.error || new Error('Could not read the Lab Package.');
+        try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+      };
+      transaction.oncomplete = () => result ? resolve(result) : reject(failure || new Error('Could not read the Lab Package.'));
+      transaction.onerror = () => reject(failure || transaction.error || new Error('Could not read the Lab Package.'));
+      transaction.onabort = () => reject(failure || transaction.error || new Error('Lab Package read was aborted.'));
     });
   }
 

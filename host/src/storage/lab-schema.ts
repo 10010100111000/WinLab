@@ -63,7 +63,7 @@ const NetworkSimulationEventSchema = z.object({
   payload: z.record(z.string(), z.unknown())
 });
 
-const ipv4Text = z.string().regex(/^(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$/);
+const ipv4Text = z.string().regex(/^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/);
 const dnsName = z.string().min(1).max(253);
 const ServiceBindingSchema = z.object({
   interfaceId: id,
@@ -134,7 +134,7 @@ const DnsServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
 const ReservedProtocolServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
   serviceType: z.enum(['dhcp', 'ldap', 'kerberos-kdc', 'smb', 'rpc', 'winrm']),
   status: z.literal('stopped'),
-  bindings: z.array(ServiceBindingSchema).max(0),
+  bindings: z.tuple([]),
   configuration: z.record(z.string(), z.unknown()),
   runtimeData: z.record(z.string(), z.unknown())
 });
@@ -387,7 +387,7 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       const zoneNames = new Set<string>();
       for (const [zoneId, zone] of Object.entries(service.runtimeData.zones)) {
         if (zone.id !== zoneId) issue(['runtimeState', 'services', serviceId, 'runtimeData', 'zones', zoneId, 'id'], 'DNS Zone key must equal DnsZone.id.');
-        const canonicalName = zone.name.toLowerCase().replace(/\\.$/, '');
+        const canonicalName = zone.name.toLowerCase().replace(/\.$/, '');
         if (zoneNames.has(canonicalName)) issue(['runtimeState', 'services', serviceId, 'runtimeData', 'zones', zoneId, 'name'], 'DNS Zone names must be unique within a Service Instance.');
         zoneNames.add(canonicalName);
         const recordIds = new Set<string>();
