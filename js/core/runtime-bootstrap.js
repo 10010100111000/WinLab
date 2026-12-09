@@ -200,18 +200,12 @@
         case 'boot':
           await WS.shell.boot();
           break;
-        case 'shutdown': {
-          const saved = await WS.store.save();
-          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before shutdown.', true);
+        case 'shutdown':
           await WS.shell.shutdown();
           break;
-        }
-        case 'restart': {
-          const saved = await WS.store.save();
-          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before restart.', true);
+        case 'restart':
           await WS.shell.restart();
           break;
-        }
         case 'dispose':
           await WS.store.save();
           send('runtime.ack', { ok: true, operation }, message.requestId);
