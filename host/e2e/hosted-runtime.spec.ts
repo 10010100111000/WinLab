@@ -60,6 +60,29 @@ async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
   expect(legacyState).toBeNull();
 }
 
+async function getPersistedNetworkState(page: import('@playwright/test').Page): Promise<any> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('adlab-host-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise<any>((resolve, reject) => {
+      const transaction = db.transaction('labs-v2', 'readonly');
+      const request = transaction.objectStore('labs-v2').get('ad-lab-default');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return {
+      networkRevision: record?.runtimeState?.networkRevision,
+      firstArp: record?.runtimeState?.machineNetworks?.['server-01']?.arpCache || [],
+      secondArp: record?.runtimeState?.machineNetworks?.['server-02']?.arpCache || [],
+      eventTypes: (record?.runtimeState?.networkEvents || []).map((event: { type: string }) => event.type)
+    };
+  });
+}
+
 test('two WinLab Server runtimes keep independent state across switch and reload', async ({ page }) => {
   await page.goto('/');
   try {
@@ -135,5 +158,21 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     sent: 1,
     received: 1
   });
+  await expectNoLegacySharedStorage(runtime);
+
+  // Network mutations must survive a second Host reload, not only the WinLab Provider Snapshots.
+  await page.reload();
+  runtime = await getRuntimeFrame(page, 'server-01');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
+  const persistedNetwork = await getPersistedNetworkState(page);
+  expect(persistedNetwork.networkRevision).toBeGreaterThan(0);
+  expect(persistedNetwork.firstArp).toEqual(expect.arrayContaining([
+    expect.objectContaining({ interfaceId: 'nic-server-01', address: '192.168.10.11' })
+  ]));
+  expect(persistedNetwork.secondArp).toEqual(expect.arrayContaining([
+    expect.objectContaining({ interfaceId: 'nic-server-02', address: '192.168.10.10' })
+  ]));
+  expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.request');
+  expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.reply');
   await expectNoLegacySharedStorage(runtime);
 });
