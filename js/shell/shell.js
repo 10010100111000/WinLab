@@ -95,6 +95,7 @@
   /* ---------------- boot sequence ---------------- */
   async function boot(statusText) {
     closeFlyouts();
+    publishRuntimeLifecycle('starting', 'booting', 'boot-started');
     WS.wm.closeAll();
     document.getElementById('taskbar').style.display = 'none';
     const status = h('div.status', statusText || '');
