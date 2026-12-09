@@ -2,7 +2,7 @@
 
 > 状态：Draft  
 > 版本：0.1  
-> 本文是项目统一设计入口。核心数据模型以 [RFC 001](./rfc-001-core-data-model.md) 为准。
+> 本文是项目统一设计入口。当前规范数据模型以 [RFC 001 v0.2](./rfc-001-core-data-model-v0.2.md) 为准；审查结论见 [RFC 001 Review](./rfc-001-review.md)。
 
 ## 1. 产品定位
 
@@ -227,41 +227,48 @@ WinLab 是 Windows Server 单机模拟 Runtime 的起点，不是整个多机系
 
 ## 9. 第一阶段验收场景
 
-预设 Lab：Basic Active Directory
+### Runtime Isolation 基线
+
+首先使用两个独立 WinLab Windows Server Runtime 实例验证多实例隔离：
+
+| Machine | OS Profile | 初始用途 |
+|---|---|---|
+| SERVER01 | Windows Server 2025（WinLab Runtime Profile） | 独立系统状态 |
+| SERVER02 | Windows Server 2025（WinLab Runtime Profile） | 独立系统状态 |
+
+必须验证两个 Runtime 拥有不同的 Machine ID、Runtime ID、WS State、持久化命名空间、事件序列和桌面状态。
+
+### 完整多机 AD 场景（Workstation Runtime 完成后）
 
 | Machine | OS Profile | 初始用途 |
 |---|---|---|
 | DC01 | Windows Server 2025（WinLab Runtime Profile） | AD DS + DNS |
-| WS01 | Windows Workstation Profile | 域成员 |
-| FILE01 | Windows Server Profile | 文件服务 |
+| WS01 | Windows Workstation Runtime Profile（待实现） | 域成员 |
+| FILE01 | Windows Server Runtime Profile | 文件服务 |
 
-网络：
-
-- LAN01
-- 192.168.10.0/24
+网络：LAN01，192.168.10.0/24。
 
 验收流程：
 
-1. 创建三台机器，每台拥有独立 Machine ID 和 Runtime Context。
-2. 为每台机器创建独立 NIC。
-3. 将 NIC 连接到 LAN01。
-4. 配置 IP、DNS 和 Gateway。
-5. 通过 Network Engine 验证连通性。
-6. 在 DC01 创建 Forest / Domain。
-7. 在 WS01 执行域加入流程。
-8. 在 ADUC 创建域用户。
-9. 在 WS01 通过域身份验证。
-10. 在 FILE01 提供受域身份授权的共享访问。
-11. 保存 Lab、重新打开并验证状态一致。
-12. Reset 后恢复初始实验状态。
+1. 创建三台机器和独立 NIC。
+2. 将 NIC 连接到 LAN01。
+3. 配置 IP、DNS 和 Gateway。
+4. 通过 Network Engine 验证连通性。
+5. 在 DC01 创建 Forest / Domain。
+6. WS01 通过 DNS、网络和认证流程加入域。
+7. 在 ADUC 创建域用户。
+8. WS01 通过域身份验证。
+9. FILE01 通过 SMB Service、域认证和资源授权提供共享访问。
+10. 保存、重新打开并验证状态一致。
+11. Reset 后恢复初始环境。
 
-任何尚未实现的协议步骤都必须标为未支持，不能通过固定成功消息通过验收。
+Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景标记为已验收。任何尚未实现的协议步骤必须明确标记为 NotSupported，不得通过固定成功消息验收。
 
 ## 10. 文档与决策顺序
 
 - [RFC 001 — Core Data Model v0.2](./rfc-001-core-data-model-v0.2.md)
 - [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
-- [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：五个核心对象、关系、状态所有权和序列化规范。
+- [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：仅保留历史入口，不作为开发依据。
 - RFC 002 — WinLab Runtime Isolation：Runtime Context、iframe、MessageChannel 和状态迁移。
 - RFC 003 — Network Engine：NIC、Segment、Subnet、Link、路由和服务可达性。
 - RFC 004 — Active Directory Model：Forest、Domain、DC、Directory Replica、对象和安全描述符。
