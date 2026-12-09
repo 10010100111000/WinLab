@@ -11,12 +11,12 @@ async function getRuntimeFrame(page: import('@playwright/test').Page, machineId:
 }
 
 async function finishOobe(frame: Frame, password: string): Promise<void> {
-  await expect(frame.getByText('Customize settings', { exact: true })).toBeVisible();
+  await expect(frame.locator('#overlays .overlay.oobe')).toBeVisible();
   const fields = frame.locator('input[type="password"]');
   await fields.nth(0).fill(password);
   await fields.nth(1).fill(password);
   await frame.getByRole('button', { name: 'Finish' }).click();
-  await expect(frame.getByText(/Press Ctrl\+Alt\+Delete to unlock/)).toBeVisible();
+  await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
 }
 
 async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
