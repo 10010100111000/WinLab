@@ -301,7 +301,7 @@ function resolveArp(
   }
   if (!candidates.length) {
     addEvent(lab, sourceMachineId, 'network.arp.request', { interfaceId, address, segmentId }, now, correlationId);
-    return fail('HostUnreachable', 'No active NIC on the local Segment answered the ARP request.', { address, segmentId });
+    return { ...fail('HostUnreachable', 'No active NIC on the local Segment answered the ARP request.', { address, segmentId }), changed: true };
   }
 
   const target = candidates[0];
@@ -490,7 +490,20 @@ function executeOperation(
         return fail('MachinePoweredOff', 'The source Machine must be running to send ICMP Echo requests.', { machineId });
       }
       const route = selectRoute(lab, machineId, destination);
-      if (!route) return fail('NoRoute', 'No route matches the destination IPv4 address.', { destination });
+      if (!route) {
+        const hasDownConnectedInterface = Object.entries(machineNetwork.interfaces).some(([interfaceId, config]) =>
+          config.adminState === 'down'
+          && !!getAttachmentForInterface(lab, interfaceId)
+          && config.addresses.some(assignment => assignment.origin === 'static'
+            && containsAddress({
+              network: (ipv4ToInt(assignment.address)! & prefixMask(assignment.prefixLength)) >>> 0,
+              prefixLength: assignment.prefixLength,
+              text: ''
+            }, destination)));
+        return hasDownConnectedInterface
+          ? fail('InterfaceDown', 'The only matching connected route belongs to an administratively down NIC.', { destination })
+          : fail('NoRoute', 'No route matches the destination IPv4 address.', { destination });
+      }
       if (route.origin !== 'system' || route.nextHop) {
         return fail('CommandNotSupported', 'Network Engine v1 does not forward packets through a Router or static next hop.', { routeId: route.id, nextHop: route.nextHop });
       }
@@ -505,26 +518,18 @@ function executeOperation(
       if (!sourceAddress) return fail('NoRoute', 'The selected route has no usable source IPv4 address.', { interfaceId });
       const segmentId = getSegmentId(lab, interfaceId);
       if (!segmentId) return fail('HostUnreachable', 'The egress NIC is not attached to an active L2 Segment.', { interfaceId });
-      const candidates = getActiveEndpoints(lab, segmentId, destination);
-      if (candidates.length > 1) {
-        return fail('AddressConflict', 'More than one active NIC on this Segment owns the destination IPv4 address.', {
-          destination,
-          interfaceIds: candidates.map(item => item.interfaceId)
-        });
-      }
-      if (!candidates.length) return fail('HostUnreachable', 'No active NIC on the connected Segment owns the destination IPv4 address.', { destination, segmentId });
-      const target = candidates[0];
       const arp = resolveArp(lab, machineId, interfaceId, destination, now, correlationId);
       if (!arp.ok) return arp;
+      const targetMachineId = String((arp.result as { targetMachineId?: string }).targetMachineId || machineId);
       const replies = [];
       for (let sequence = 1; sequence <= count; sequence++) {
         addEvent(lab, machineId, 'network.icmp.echo.request', {
           sequence,
           sourceAddress: sourceAddress.address,
           destinationAddress: destination,
-          targetMachineId: target.machineId
+          targetMachineId
         }, now, correlationId);
-        addEvent(lab, target.machineId, 'network.icmp.echo.reply', {
+        addEvent(lab, targetMachineId, 'network.icmp.echo.reply', {
           sequence,
           sourceAddress: destination,
           destinationAddress: sourceAddress.address,
@@ -534,7 +539,7 @@ function executeOperation(
       }
       return success({
         sourceMachineId: machineId,
-        destinationMachineId: target.machineId,
+        destinationMachineId: targetMachineId,
         sourceAddress: sourceAddress.address,
         destinationAddress: destination,
         interfaceId,
