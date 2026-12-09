@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LabRepository } from './storage/LabRepository';
 import { WinLabRuntimeAdapter, type RuntimeAdapterStatus } from './runtime/WinLabRuntimeAdapter';
-import type { LabRecord, MachineRecord } from './types';
+import { getMachineRecord, getMachineRecords, type LabRecord, type MachineRecord, type MachineRuntimeState } from './types';
 import type { RuntimeLifecycleEvent, RuntimeProviderSnapshot } from './runtime/protocol';
 
 const RUNTIME_URL = import.meta.env.VITE_WINLAB_RUNTIME_URL || 'http://localhost:4173/index.html';
@@ -49,7 +49,7 @@ export default function App() {
   const [savedRevision, setSavedRevision] = useState(0);
   const [switching, setSwitching] = useState(false);
 
-  const activeMachine = lab?.machines.find(machine => machine.id === activeMachineId) || null;
+  const activeMachine = lab ? getMachineRecord(lab, activeMachineId) : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -59,17 +59,27 @@ export default function App() {
         machineTransitionRef.current = false;
         // A browser reload can interrupt a boot or shutdown transition. Recover transitional
         // Machine states as powered off; the last acknowledged Provider Snapshot remains intact.
-        const recovered: LabRecord = {
-          ...record,
-          machines: record.machines.map(machine => isTransitioning(machine.powerState) || machine.powerState === 'error'
-            ? { ...machine, powerState: 'stopped' }
-            : machine)
-        };
-        if (recovered.machines.some((machine, index) => machine.powerState !== record.machines[index].powerState)) {
-          await repository.saveLab(recovered);
+        const recoveredMachines = { ...record.runtimeState.machines };
+        let didRecover = false;
+        for (const [machineId, runtime] of Object.entries(recoveredMachines)) {
+          if (isTransitioning(runtime.powerState) || runtime.powerState === 'error') {
+            recoveredMachines[machineId] = {
+              ...runtime,
+              powerState: 'stopped',
+              bootState: 'off',
+              revision: runtime.revision + 1
+            } as MachineRuntimeState;
+            didRecover = true;
+          }
         }
+        const recovered: LabRecord = didRecover ? {
+          ...record,
+          runtimeState: { ...record.runtimeState, machines: recoveredMachines },
+          metadata: { ...record.metadata, runtimeRevision: record.metadata.runtimeRevision + 1 }
+        } : record;
+        if (didRecover) await repository.saveLab(recovered);
         setLab(recovered);
-        setActiveMachineId(recovered.activeMachineId || recovered.machines[0]?.id || '');
+        setActiveMachineId(getMachineRecords(recovered)[0]?.id || '');
       })
       .catch(error => {
         if (!cancelled) {
@@ -84,12 +94,27 @@ export default function App() {
     machineTransitionRef.current = isTransitioning(event.machinePowerState);
     setLab(current => {
       if (!current) return current;
+      const machineRuntime = current.runtimeState.machines[machineId];
+      if (!machineRuntime) return current;
       const next: LabRecord = {
         ...current,
-        machines: current.machines.map(machine => machine.id === machineId
-          ? { ...machine, powerState: event.machinePowerState }
-          : machine),
-        updatedAt: Date.now()
+        runtimeState: {
+          ...current.runtimeState,
+          machines: {
+            ...current.runtimeState.machines,
+            [machineId]: {
+              ...machineRuntime,
+              powerState: event.machinePowerState,
+              bootState: event.bootState || machineRuntime.bootState,
+              revision: machineRuntime.revision + 1
+            } as MachineRuntimeState
+          }
+        },
+        metadata: {
+          ...current.metadata,
+          runtimeRevision: current.metadata.runtimeRevision + 1,
+          updatedAt: Date.now()
+        }
       };
       void repository.saveLab(next).catch(error => {
         setRuntimeError(error instanceof Error ? error.message : String(error));
@@ -120,10 +145,19 @@ export default function App() {
             if (!current) return current;
             const next: LabRecord = {
               ...current,
-              machines: current.machines.map(machine => machine.id === activeMachine.id
-                ? { ...machine, powerState: 'error' }
-                : machine),
-              updatedAt: Date.now()
+              runtimeState: {
+                ...current.runtimeState,
+                machines: {
+                  ...current.runtimeState.machines,
+                  [activeMachine.id]: {
+                    ...current.runtimeState.machines[activeMachine.id],
+                    powerState: 'error',
+                    bootState: 'failed',
+                    revision: current.runtimeState.machines[activeMachine.id].revision + 1
+                  } as MachineRuntimeState
+                }
+              },
+              metadata: { ...current.metadata, runtimeRevision: current.metadata.runtimeRevision + 1, updatedAt: Date.now() }
             };
             void repository.saveLab(next).catch(saveError => {
               setRuntimeError(saveError instanceof Error ? saveError.message : String(saveError));
@@ -137,7 +171,7 @@ export default function App() {
 
     void (async () => {
       try {
-        const snapshot = await repository.getSnapshot(lab.id, activeMachine.id);
+        const snapshot = await repository.getSnapshot(lab.metadata.id, activeMachine.id);
         if (cancelled || !runtimeContainer.current) return;
 
         const startupMode = activeMachine.powerState === 'running'
@@ -145,7 +179,7 @@ export default function App() {
           : snapshot ? 'powered-off' : 'first-boot';
 
         await adapter.mount(runtimeContainer.current, {
-          labId: lab.id,
+          labId: lab.metadata.id,
           machine: activeMachine,
           startupMode,
           providerSnapshot: snapshot
@@ -165,11 +199,11 @@ export default function App() {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       });
     };
-  }, [lab?.id, activeMachineId, repository, updateMachinePower]);
+  }, [lab?.metadata.id, activeMachineId, repository, updateMachinePower]);
 
   const selectMachine = async (machineId: string) => {
     if (!lab || machineId === activeMachineId || switching || machineTransitionRef.current) return;
-    const currentMachine = lab.machines.find(machine => machine.id === activeMachineId);
+    const currentMachine = getMachineRecord(lab, activeMachineId);
     if (currentMachine && isTransitioning(currentMachine.powerState)) return;
     setSwitching(true);
     setRuntimeStatus('switching');
@@ -186,13 +220,7 @@ export default function App() {
         adapterRef.current = null;
       }
 
-      const nextLab: LabRecord = {
-        ...lab,
-        activeMachineId: machineId,
-        updatedAt: Date.now()
-      };
-      await repository.saveLab(nextLab);
-      setLab(nextLab);
+      // activeMachineId is Lab Session state, not part of the persisted Lab Package.
       setActiveMachineId(machineId);
     } catch (error) {
       setRuntimeStatus('failed');
@@ -236,13 +264,13 @@ export default function App() {
         <div className="brand">
           <div className="brand-mark">AD</div>
           <div>
-            <div className="brand-name">AD Lab</div>
+            <div className="brand-name">{lab.metadata.name}</div>
             <div className="brand-subtitle">Windows Server Runtime</div>
           </div>
         </div>
 
         <div className="machine-switcher" aria-label="机器切换">
-          {lab.machines.map(machine => (
+          {getMachineRecords(lab).map(machine => (
             <button
               className={'machine-tab' + (machine.id === activeMachineId ? ' active' : '')}
               key={machine.id}
