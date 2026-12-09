@@ -136,7 +136,10 @@ export default function App() {
     const currentMachine = lab.machines.find(machine => machine.id === activeMachineId);
     try {
       if (currentAdapter) {
-        if (currentMachine?.powerState === 'running') await currentAdapter.lock();
+        if (currentMachine?.powerState === 'running'
+          && ['ready', 'dirty'].includes(currentAdapter.currentStatus)) {
+          await currentAdapter.lock();
+        }
         await currentAdapter.unmount();
         adapterRef.current = null;
       }
