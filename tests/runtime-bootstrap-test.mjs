@@ -268,7 +268,7 @@ test('Hosted state store never reads or writes shared localStorage', async () =>
   assert.equal(persisted.length, 1);
   assert.equal(persisted[0].sample.value, 2);
 
-  assert.deepEqual(window.WS.store.listCheckpoints(), []);
+  assert.equal(window.WS.store.listCheckpoints().length, 0);
   assert.throws(() => window.WS.store.createCheckpoint(), /managed by the AD Lab Host/);
   assert.equal(await window.WS.store.reset(), true);
   assert.equal(window.WS.state.sample.value, 1);
