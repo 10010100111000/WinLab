@@ -226,24 +226,92 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(networkCommands.onLinkRouteVisible).toContain('10.20.0.0/24');
   expect(networkCommands.errors).toBe(0);
 
-  // Hosted DNS requests must cross the Runtime bridge and use the Lab-owned DNS server list.
-  const dnsBridge = await runtime.evaluate(async () => {
-    const ws = (window as typeof window & { WS: any }).WS;
-    try {
-      await ws.protocol.dns.resolve('www.example.test', 'A');
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, code: (error as any).code, message: (error as Error).message };
-    }
+  // Seed a persisted authoritative DNS Service Instance on SERVER02.
+  await page.evaluate(async () => {
+    const openDatabase = () => new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('ad-lab-host-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Could not open the Lab database.'));
+    });
+    const db = await openDatabase();
+    const read = db.transaction('labs-v2', 'readonly').objectStore('labs-v2').get('ad-lab-default');
+    const lab = await new Promise<any>((resolve, reject) => {
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error || new Error('Could not read the Lab record.'));
+    });
+    db.close();
+    lab.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01'].dnsServers = ['192.168.10.11'];
+    lab.runtimeState.services['dns-server-02'] = {
+      id: 'dns-server-02',
+      hostMachineId: 'server-02',
+      serviceType: 'dns',
+      status: 'running',
+      bindings: [{ interfaceId: 'nic-server-02', address: '192.168.10.11', port: 53, transport: 'udp' }],
+      configuration: { recursionEnabled: false, allowZoneTransfers: false, listenOn: 'bound-interfaces' },
+      runtimeData: {
+        zones: {
+          'zone-example-test': {
+            id: 'zone-example-test',
+            name: 'example.test',
+            kind: 'primary',
+            storage: 'file',
+            fileName: 'C:\\Windows\\System32\\dns\\example.test.dns',
+            paused: false,
+            serial: 2026121001,
+            records: [
+              {
+                id: 'record-soa', ownerName: '@', ttl: 3600, type: 'SOA',
+                data: {
+                  primaryServer: 'ns1.example.test.',
+                  responsibleParty: 'hostmaster.example.test.',
+                  refresh: 900, retry: 600, expire: 86400, minimum: 3600
+                }
+              },
+              { id: 'record-ns', ownerName: '@', ttl: 3600, type: 'NS', data: { target: 'ns1.example.test.' } },
+              { id: 'record-ns1', ownerName: 'ns1', ttl: 3600, type: 'A', data: { address: '192.168.10.11' } },
+              { id: 'record-www', ownerName: 'www', ttl: 300, type: 'A', data: { address: '192.0.2.10' } }
+            ]
+          }
+        }
+      },
+      revision: 0
+    };
+    lab.runtimeState.serviceRevision += 1;
+    lab.metadata.runtimeRevision += 1;
+    lab.metadata.updatedAt = Date.now();
+
+    const writeDb = await openDatabase();
+    const transaction = writeDb.transaction('labs-v2', 'readwrite');
+    transaction.objectStore('labs-v2').put(lab);
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error || new Error('Could not persist DNS fixture.'));
+      transaction.onabort = () => reject(transaction.error || new Error('DNS fixture persistence was aborted.'));
+    });
+    writeDb.close();
   });
-  expect(dnsBridge.ok).toBe(false);
-  expect(dnsBridge.code).toBe('DNS_SERVER_NOT_CONFIGURED');
+
+  const dnsResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('www.example.test', 'A');
+  });
+  expect(dnsResult).toMatchObject({
+    serverAddress: '192.168.10.11',
+    serverMachineId: 'server-02',
+    serviceInstanceId: 'dns-server-02',
+    question: { name: 'www.example.test.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(dnsResult.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.10' } })
+  ]);
 
   const hostedDnsCommands = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const psConsole = new ws.term.TextConsole();
     const ps = new ws.ps.Session({ console: psConsole });
-    await ps.execute('Resolve-DnsName www.example.test');
+    await ps.execute('Resolve-DnsName www.example.test A');
     const psOutput = psConsole.text();
     const psErrorCount = ps.errors.length;
     const cmdConsole = new ws.term.TextConsole();
@@ -251,9 +319,9 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     await cmd.execute('nslookup www.example.test');
     return { psOutput, psErrorCount, cmdOutput: cmdConsole.text() };
   });
-  expect(hostedDnsCommands.psErrorCount).toBe(1);
-  expect(hostedDnsCommands.psOutput).toContain('DNS_SERVER_NOT_CONFIGURED');
-  expect(hostedDnsCommands.cmdOutput).toContain('DNS_SERVER_NOT_CONFIGURED');
+  expect(hostedDnsCommands.psErrorCount).toBe(0);
+  expect(hostedDnsCommands.psOutput).toContain('192.0.2.10');
+  expect(hostedDnsCommands.cmdOutput).toContain('192.0.2.10');
 
 
   // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
