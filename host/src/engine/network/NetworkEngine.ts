@@ -379,6 +379,25 @@ function executeOperation(
       return success({ interfaceId, adminState }, true);
     }
 
+    case 'interface.set-dns': {
+      const interfaceId = String(args.interfaceId);
+      const invalid = validateMachineAndInterface(lab, machineId, interfaceId);
+      if (invalid) return invalid;
+      const config = machineNetwork.interfaces[interfaceId];
+      const dnsServers = args.dnsServers as string[] | undefined;
+      const searchSuffixes = args.searchSuffixes as string[] | undefined;
+      const nextServers = dnsServers ? [...dnsServers] : config.dnsServers;
+      const nextSuffixes = searchSuffixes ? [...searchSuffixes] : config.searchSuffixes;
+      if (JSON.stringify(config.dnsServers) === JSON.stringify(nextServers)
+        && JSON.stringify(config.searchSuffixes) === JSON.stringify(nextSuffixes)) {
+        return success({ interfaceId, dnsServers: nextServers, searchSuffixes: nextSuffixes }, false);
+      }
+      config.dnsServers = nextServers;
+      config.searchSuffixes = nextSuffixes;
+      addEvent(lab, machineId, 'network.interface.dns.changed', { interfaceId, dnsServers: nextServers, searchSuffixes: nextSuffixes }, now, correlationId);
+      return success({ interfaceId, dnsServers: nextServers, searchSuffixes: nextSuffixes }, true);
+    }
+
     case 'address.add': {
       const interfaceId = String(args.interfaceId);
       const address = String(args.address);
