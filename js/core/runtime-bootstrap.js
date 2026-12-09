@@ -210,8 +210,14 @@
           const saved = await WS.store.save();
           if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before Runtime disposal.', true);
           send('runtime.ack', { ok: true, operation }, message.requestId);
-          // Let the acknowledgement leave the port before closing it; the Host removes the iframe next.
-          setTimeout(disposePort, 0);
+          // The Host owns the MessagePort and closes it after receiving this acknowledgement.
+          disposed = true;
+          runtimeStatus = 'unmounted';
+          clearPending(fail('RuntimeUnavailable', 'The Runtime was disposed.', true));
+          if (port) {
+            port.onmessage = null;
+            port.onmessageerror = null;
+          }
           return;
         }
         default:
@@ -239,6 +245,7 @@
   }
 
   function handlePortMessage(message) {
+    if (disposed) return;
     if (!isObject(message) || message.protocolVersion !== PROTOCOL_VERSION
       || message.labId !== labId || message.machineId !== machineId || message.runtimeId !== runtimeId
       || !Number.isInteger(message.sequence) || message.sequence <= inSequence
