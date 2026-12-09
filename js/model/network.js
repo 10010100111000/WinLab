@@ -481,6 +481,7 @@
     available: () => !!(WS.runtime && WS.runtime.hosted && WS.runtime.status === 'ready'),
     listInterfaces: () => sharedRequest('interface.list'),
     setAdminState: (interfaceId, adminState) => sharedRequest('interface.set-admin-state', { interfaceId, adminState }),
+    setDns: (interfaceId, settings) => sharedRequest('interface.set-dns', { interfaceId, ...settings }),
     addAddress: (interfaceId, address, prefixLength) => sharedRequest('address.add', { interfaceId, address, prefixLength }),
     removeAddress: (interfaceId, address) => sharedRequest('address.remove', { interfaceId, address }),
     listRoutes: () => sharedRequest('route.list'),
