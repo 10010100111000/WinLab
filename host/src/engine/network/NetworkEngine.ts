@@ -17,6 +17,19 @@ import {
   type HostUdpDeliveryRequest
 } from './schemas';
 
+export interface HostUdpDeliveryPath {
+  sourceMachineId: string;
+  sourceInterfaceId: string;
+  sourceAddress: string;
+  sourcePort: number;
+  destinationMachineId: string;
+  destinationInterfaceId: string;
+  destinationAddress: string;
+  destinationPort: number;
+  segmentId: string;
+  payloadLength: number;
+}
+
 interface OperationOutcome {
   ok: boolean;
   result?: unknown;
@@ -786,7 +799,7 @@ export class NetworkEngine {
    * Internal Host-only UDP delivery. This method is intentionally not exposed
    * through RuntimeEngineRequestSchema or the Runtime MessagePort bridge.
    */
-  async deliverUdp(labId: string, request: unknown): Promise<NetworkEngineResult> {
+  async deliverUdp(labId: string, request: unknown): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
     const parsed = HostUdpDeliveryRequestSchema.safeParse(request);
     if (!parsed.success) {
       return {
@@ -826,8 +839,8 @@ export class NetworkEngine {
         return {
           changed: outcome.changed,
           value: outcome.ok
-            ? { ok: true, result: outcome.result, networkRevision } as NetworkEngineResult
-            : { ok: false, error: outcome.error!, networkRevision } as NetworkEngineResult
+            ? { ok: true, result: outcome.result as HostUdpDeliveryPath, networkRevision } as NetworkEngineResult<HostUdpDeliveryPath>
+            : { ok: false, error: outcome.error!, networkRevision } as NetworkEngineResult<HostUdpDeliveryPath>
         };
       });
     } catch (error) {
