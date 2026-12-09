@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { LabRecord } from '../../types';
 import { createDefaultLab, LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine } from '../network/NetworkEngine';
@@ -152,7 +152,9 @@ describe('Protocol Service Engine DNS v1', () => {
   });
 
   it('does not answer from a paused zone', async () => {
-    repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones['zone-example-test'].paused = true;
+    const service = repository.lab.runtimeState.services['dns-server-02'];
+    if (service.serviceType !== 'dns') throw new Error('Expected DNS Service Instance.');
+    service.runtimeData.zones['zone-example-test'].paused = true;
     const result = await engine.resolveDns(labId, 'server-01', { name: 'www.example.test', type: 'A' }, 'corr-dns-paused');
     expect(result.ok).toBe(true);
     if (!result.ok) return;

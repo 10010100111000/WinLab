@@ -354,7 +354,7 @@ export class ProtocolServiceEngine {
     const path = delivery.result as HostUdpDeliveryPath;
     let dispatch: DnsDispatchResult;
     try {
-      dispatch = await this.repository.mutateLab(labId, current => {
+      dispatch = await this.repository.mutateLab<DnsDispatchResult>(labId, current => {
         const simulatedAt = current.runtimeState.clock.mode === 'manual'
           ? current.runtimeState.clock.simulatedNow
           : this.now();
