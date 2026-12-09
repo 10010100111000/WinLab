@@ -119,3 +119,18 @@ The current WinLab source makes several Runtime integration constraints explicit
 - The complete legacy WS.state contains both machine-local and future shared-service slices. Until those slices are extracted, it can only be persisted as a per-Machine legacy-isolated Provider Snapshot.
 
 RFC 002 defines the Hosted Bootstrap, Runtime Lifecycle, MessageChannel protocol, Provider Snapshot and Host-owned persistence boundary. Before implementation, the LabPackage schema must explicitly include the provider snapshot representation and define whether it is the authoritative serialized form or a derived cache for each ownership mode.
+
+
+## 8. RFC 001 v0.3 — Provider Snapshot ownership
+
+RFC 002 exposed a persistence gap: the Lab Package needed to preserve the current WinLab legacy state without duplicating it as independently writable canonical MachineRuntimeState.
+
+RFC 001 v0.3 resolves this with:
+
+- LabRuntimeState.runtimeProviderSnapshots keyed by MachineId.
+- MachineRuntimeState as a discriminated union.
+- legacy-isolated mode: lifecycle metadata plus a revision reference; the Provider Snapshot is the sole persisted representation of the legacy WinLab WS.state for that Machine.
+- canonical mode: typed MachineRuntimeState is authoritative; a duplicate full Provider Snapshot is not retained.
+- Explicit migration from legacy-isolated to canonical after Network / Directory / Protocol state is extracted and validated.
+
+RFC 001 v0.2 is marked superseded. New implementation work must use v0.3.
