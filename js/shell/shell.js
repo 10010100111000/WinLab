@@ -111,8 +111,7 @@
     if (WS.runtime && WS.runtime.hosted) {
       const saved = await WS.store.save();
       if (saved === false) {
-        WS.runtime.reportError(new Error('The Host could not persist the Machine after boot.'));
-        return;
+        throw new Error('The Host could not persist the Machine after boot.');
       }
       publishRuntimeLifecycle('running', 'ready', 'boot-complete');
     }
@@ -688,8 +687,7 @@
     if (WS.runtime && WS.runtime.hosted) {
       const saved = await WS.store.save();
       if (saved === false) {
-        WS.runtime.reportError(new Error('The Host could not persist the Machine before shutdown.'));
-        return;
+        throw new Error('The Host could not persist the Machine before shutdown.');
       }
     }
     publishRuntimeLifecycle('stopping', restart ? 'restarting' : 'off', restart ? 'restart-requested' : 'shutdown-requested');
