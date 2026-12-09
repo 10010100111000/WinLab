@@ -261,7 +261,7 @@ function migrateLegacyLab(raw: Record<string, unknown>): LabRecord {
   );
 }
 
-function migrateSchema2Lab(raw: unknown): { value: unknown; changed: boolean } {
+export function migrateSchema2Lab(raw: unknown): { value: unknown; changed: boolean } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { value: raw, changed: false };
   const record = raw as Record<string, unknown>;
   if (record.schemaVersion !== 2) return { value: raw, changed: false };
