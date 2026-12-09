@@ -646,6 +646,7 @@ interface ServiceInstanceState {
   status: "stopped" | "starting" | "running" | "failed";
   bindings: ServiceBinding[];
   configuration: ServiceConfiguration;
+  runtimeData: ServiceRuntimeData;
   revision: number;
 }
 ~~~
@@ -1010,7 +1011,25 @@ Workstation Runtime Profile 完成后再执行：
 
 本节补齐核心 RFC 代码片段引用的叶子类型。更完整的 Windows 文件系统、注册表、协议配置和角色行为可在后续模块 Schema 中细化，但其归属边界不得改变。
 
-### 20.1 Machine-local State
+### 20.1 OS Profile Catalog
+
+~~~typescript
+interface OsProfileCatalogEntry {
+  id: string;
+  version: string;
+  machineKind: MachineKind;
+  family: "windows" | "linux";
+  product: string;
+  edition?: string;
+  runtimeProvider: "winlab" | "native-simulator";
+  implementationStatus: "implemented" | "partial" | "planned" | "unsupported";
+  capabilities: string[];
+}
+~~~
+
+Windows Server 2025 is the currently reused WinLab profile. A Windows 11 profile must remain planned / unsupported until a separate Workstation Runtime is implemented and tested.
+
+### 20.2 Machine-local State
 
 ~~~typescript
 interface LocalSecurityState {
@@ -1092,7 +1111,7 @@ interface EventLogRecord {
 }
 ~~~
 
-### 20.2 Network Device Runtime
+### 20.3 Network Device Runtime
 
 ~~~typescript
 interface NetworkDeviceRuntimeState {
@@ -1126,7 +1145,7 @@ interface FirewallRule {
 }
 ~~~
 
-### 20.3 Protocol Service Configuration
+### 20.4 Protocol Service Configuration
 
 ~~~typescript
 type ServiceConfiguration =
@@ -1174,20 +1193,33 @@ interface SmbShareConfiguration {
   shareSecurityDescriptorId?: SecurityDescriptorId;
 }
 
+type ServiceRuntimeData =
+  | { kind: "dns"; cacheEntries: DnsCacheEntry[] }
+  | { kind: "dhcp"; leases: Record<string, DhcpLeaseRecord> }
+  | { kind: "ldap"; activeBinds: number }
+  | { kind: "kerberos-kdc"; issuedTicketIds: string[] }
+  | { kind: "smb"; sessions: SmbSessionRecord[] }
+  | { kind: "rpc" | "winrm" };
+
+interface DnsCacheEntry {
+  queryName: string;
+  queryType: string;
+  values: string[];
+  expiresAtSimulated: number;
+}
+
+interface SmbSessionRecord {
+  id: string;
+  clientMachineId: MachineId;
+  authenticatedPrincipalSid?: string;
+  shareName: string;
+  connectedAtSimulated: number;
+}
+
 interface SecretRef {
   id: SecretId;
   purpose: string;
   format: "simulated";
-}
-
-interface ServiceInstanceState {
-  id: ServiceInstanceId;
-  hostMachineId: MachineId;
-  serviceType: ProtocolServiceKind;
-  status: "stopped" | "starting" | "running" | "failed";
-  bindings: ServiceBinding[];
-  configuration: ServiceConfiguration;
-  revision: number;
 }
 
 interface DhcpLeaseRecord {
@@ -1202,7 +1234,7 @@ interface DhcpLeaseRecord {
 
 DNS 的 AD-integrated Zone 不得同时在 DNS Service 和 Directory Replica 中保存两份独立可写的 Record 集合。DNS Service 通过指定 Partition / Replica 读取并服务这些记录。
 
-### 20.4 Directory Replication Metadata
+### 20.5 Directory Replication Metadata
 
 ~~~typescript
 interface AttributeReplicationMetadata {
@@ -1216,7 +1248,7 @@ interface AttributeReplicationMetadata {
 }
 ~~~
 
-### 20.5 AD Sites 与 SYSVOL
+### 20.6 AD Sites 与 SYSVOL
 
 ~~~typescript
 interface AdSiteState {
@@ -1248,10 +1280,12 @@ interface SysvolFileState {
 
 SYSVOL 文件内容属于每台 DC 的文件 / SYSVOL Replica State。多 DC SYSVOL 复制语义在后续 RFC 中定义。
 
-### 20.6 Runtime Bridge Contracts
+### 20.7 Runtime Bridge Contracts
 
 ~~~typescript
 interface MachineLocalState {
+  powerState: MachinePowerState;
+  bootState: OsBootState;
   system: MachineSystemState;
   network: MachineNetworkConfig;
   localSecurity: LocalSecurityState;
