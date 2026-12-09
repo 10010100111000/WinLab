@@ -105,6 +105,8 @@
     await U.sleep(statusText ? 1800 : 2200);
     WS.session.resume = false;
     WS.sys.onBoot();
+    if (WS.wu) WS.wu.reset();
+    if (WS.personal) WS.personal.apply();
     if (WS.runtime && WS.runtime.hosted) {
       const saved = await WS.store.save();
       if (saved === false) {
@@ -113,8 +115,6 @@
       }
       publishRuntimeLifecycle('running', 'ready', 'boot-complete');
     }
-    if (WS.wu) WS.wu.reset();
-    if (WS.personal) WS.personal.apply();
     if (!WS.state.meta.oobeDone) return oobe();
     lock();
   }
