@@ -442,14 +442,87 @@
   view('Microsoft.DnsClient.Commands.DnsRecord_MX', dnsRecView([{ label: 'NameExchange', value: 'NameExchange' }, { label: 'Preference', value: 'Preference' }]));
   view('Microsoft.DnsClient.Commands.DnsRecord_SRV', dnsRecView([{ label: 'NameTarget', value: 'NameTarget' }, { label: 'Priority', value: 'Priority' }, { label: 'Weight', value: 'Weight' }, { label: 'Port', value: 'Port' }]));
   view('Microsoft.DnsClient.Commands.DnsRecord_SOA', { list: ['Name', 'Type', 'TTL', 'Section', 'PrimaryServer', 'NameAdministrator', 'SerialNumber'] });
+  view('Microsoft.DnsClient.Commands.DnsRecord_AAAA', dnsRecView([{ label: 'IPAddress', value: 'IPAddress' }]));
+  view('Microsoft.DnsClient.Commands.DnsRecord_TXT', dnsRecView([{ label: 'Strings', value: 'Strings' }]));
   cmdlet({ name: 'Resolve-DnsName', module: 'DnsClient', synopsis: 'Performs a DNS name query resolution for the specified name.',
     params: { Name: { pos: 0, mandatory: true, pipe: 'both' }, Type: { pos: 1, type: 'enum', values: ['A', 'AAAA', 'ANY', 'CNAME', 'MX', 'NS', 'PTR', 'SOA', 'SRV', 'TXT', 'A_AAAA'] }, Server: { type: 'string[]' }, DnsOnly: { type: 'switch' }, NoHostsFile: { type: 'switch' } },
-    process(ctx, p) {
-      if (isHostedNetwork()) ctx.throw({ message: 'DNS query resolution is not implemented until the DNS Protocol Service Engine is available.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Resolve-DnsName' });
+    async process(ctx, p) {
       let type = p.Type || 'A_AAAA';
       let name = p.Name.replace(/\.$/, '');
       if (U.isValidIp(name)) { name = name.split('.').reverse().join('.') + '.in-addr.arpa'; type = 'PTR'; }
-      const fail = (msg, code) => ctx.error({ message: `${p.Name} : ${msg}`, category: msg === 'DNS name does not exist' ? 'ResourceUnavailable' : 'OperationTimeout', target: p.Name, exception: 'Win32Exception', id: `${code},Microsoft.DnsClient.Commands.ResolveDnsName` });
+      const fail = (msg, code) => ctx.error({ message: p.Name + ' : ' + msg, category: msg === 'DNS name does not exist' ? 'ResourceUnavailable' : 'OperationTimeout', target: p.Name, exception: 'Win32Exception', id: code + ',Microsoft.DnsClient.Commands.ResolveDnsName' });
+      if (isHostedNetwork()) {
+        if (type === 'ANY') return fail('The ANY query type is not supported by DNS v1.', 'DNS_NOT_SUPPORTED');
+        if (p.Server && p.Server[0] && !U.isValidIp(p.Server[0])) return fail('The Server parameter must be an IPv4 address.', 'DNS_INVALID_NAME');
+        const queryTypes = type === 'A_AAAA' ? ['A', 'AAAA'] : [type];
+        const suffixes = [WS.state.system.domain].filter(Boolean);
+        const candidates = name.includes('.') ? [name] : [...suffixes.map(suffix => name + '.' + suffix), name];
+        for (const candidate of candidates) {
+          const answers = [];
+          const authority = [];
+          let nxdomain = false;
+          for (const queryType of queryTypes) {
+            let response;
+            try {
+              response = await WS.protocol.dns.resolve(candidate, queryType, p.Server && p.Server[0]);
+            } catch (cause) {
+              const failure = cause instanceof Error ? cause : new Error(String(cause));
+              return fail(failure.message, failure.code || 'DNS_SERVER_FAILURE');
+            }
+            if (response.responseCode === 3) {
+              nxdomain = true;
+              authority.push(...(response.authority || []));
+              break;
+            }
+            if (response.responseCode === 5) return fail('The DNS server refused the query.', 'DNS_ERROR_RCODE_REFUSED');
+            if (response.responseCode !== 0) return fail('The DNS server returned response code ' + response.responseCode + '.', 'DNS_ERROR_RCODE_SERVER_FAILURE');
+            answers.push(...response.answers);
+            authority.push(...(response.authority || []));
+          }
+          if (nxdomain) continue;
+          const seen = new Set();
+          for (const record of [...answers, ...authority]) {
+            const key = record.type + ':' + record.name + ':' + JSON.stringify(record.data);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const data = record.data;
+            const base = { Name: record.name.replace(/\.$/, ''), Type: record.type, TTL: record.ttl, Section: answers.includes(record) ? 'Answer' : 'Authority' };
+            let extra = {};
+            switch (record.type) {
+              case 'A':
+              case 'AAAA':
+                extra = { IPAddress: data.address };
+                break;
+              case 'CNAME':
+              case 'NS':
+              case 'PTR':
+                extra = { NameHost: data.target.replace(/\.$/, '') };
+                break;
+              case 'MX':
+                extra = { NameExchange: data.exchange.replace(/\.$/, ''), Preference: data.preference };
+                break;
+              case 'SRV':
+                extra = { NameTarget: data.target.replace(/\.$/, ''), Priority: data.priority, Weight: data.weight, Port: data.port };
+                break;
+              case 'TXT':
+                extra = { Strings: data.strings };
+                break;
+              case 'SOA':
+                extra = {
+                  PrimaryServer: data.primaryServer.replace(/\.$/, ''),
+                  NameAdministrator: data.responsibleParty.replace(/\.$/, ''),
+                  SerialNumber: data.serial
+                };
+                break;
+            }
+            ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_' + record.type, { ...base, ...extra }));
+          }
+          if (!answers.length && !authority.length) return fail('DNS query returned no records', 'DNS_NO_DATA');
+          return;
+        }
+        return fail('DNS name does not exist', 'DNS_ERROR_RCODE_NAME_ERROR');
+      }
+
       if ((type === 'A' || type === 'A_AAAA') && !p.Server && !p.DnsOnly) {
         const r = WS.net.resolve(name);
         if (!r.ok) return fail(r.error === 'timeout' ? 'This operation returned because the timeout period expired' : 'DNS name does not exist', r.error === 'timeout' ? 'ERROR_TIMEOUT' : 'DNS_ERROR_RCODE_NAME_ERROR');

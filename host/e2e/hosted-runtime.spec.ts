@@ -239,6 +239,23 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(dnsBridge.ok).toBe(false);
   expect(dnsBridge.code).toBe('DNS_SERVER_NOT_CONFIGURED');
 
+  const hostedDnsCommands = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('Resolve-DnsName www.example.test');
+    const psOutput = psConsole.text();
+    const psErrorCount = ps.errors.length;
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('nslookup www.example.test');
+    return { psOutput, psErrorCount, cmdOutput: cmdConsole.text() };
+  });
+  expect(hostedDnsCommands.psErrorCount).toBe(1);
+  expect(hostedDnsCommands.psOutput).toContain('DNS_SERVER_NOT_CONFIGURED');
+  expect(hostedDnsCommands.cmdOutput).toContain('DNS_SERVER_NOT_CONFIGURED');
+
+
   // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
   await page.locator('.machine-tab').nth(1).click();
   runtime = await getRuntimeFrame(page, 'server-02');

@@ -328,50 +328,104 @@
     io.writeLine('');
     return 0;
   }
-  defineNative('nslookup', async (argv, io) => {
-    if (WS.runtime && WS.runtime.hosted) {
-      io.writeLine('DNS queries are not supported until the Lab DNS Protocol Service Engine is implemented.');
+  async function hostedNslookupQuery(io, name, type, server) {
+    let response;
+    try {
+      response = await WS.protocol.dns.resolve(name, type, server);
+    } catch (cause) {
+      const failure = cause instanceof Error ? cause : new Error(String(cause));
+      io.writeLine('*** ' + (failure.code || 'DNS_SERVER_FAILURE') + ': ' + failure.message);
       return 1;
     }
+    io.writeLine('Server:  ' + response.serverMachineId + '\nAddress:  ' + response.serverAddress + '\n');
+    if (response.responseCode === 3) {
+      io.writeLine('*** ' + response.serverAddress + ' can\\'t find ' + name + ': Non-existent domain\n');
+      return 1;
+    }
+    if (response.responseCode === 5) {
+      io.writeLine('*** ' + response.serverAddress + ' refused the query for ' + name + '\n');
+      return 1;
+    }
+    if (response.responseCode !== 0) {
+      io.writeLine('*** DNS server returned response code ' + response.responseCode + '\n');
+      return 1;
+    }
+    for (const record of response.answers || []) {
+      const data = record.data;
+      const owner = record.name.replace(/\.$/, '');
+      if (record.type === 'A' || record.type === 'AAAA') {
+        io.writeLine('Name:    ' + owner + '\nAddress: ' + data.address);
+      } else if (record.type === 'CNAME') {
+        io.writeLine(owner + '\tcanonical name = ' + data.target);
+      } else if (record.type === 'NS') {
+        io.writeLine(owner + '\tnameserver = ' + data.target);
+      } else if (record.type === 'PTR') {
+        io.writeLine(owner + '\tname = ' + data.target);
+      } else if (record.type === 'MX') {
+        io.writeLine(owner + '\tmail exchanger = ' + data.exchange + ' preference = ' + data.preference);
+      } else if (record.type === 'SRV') {
+        io.writeLine(owner + '\tservice = ' + data.target + ' priority = ' + data.priority + ' weight = ' + data.weight + ' port = ' + data.port);
+      } else if (record.type === 'TXT') {
+        io.writeLine(owner + '\ttext = ' + data.strings.map(value => '"' + value + '"').join(' '));
+      } else if (record.type === 'SOA') {
+        io.writeLine(owner + '\tprimary name server = ' + data.primaryServer + '\n\tresponsible mail addr = ' + data.responsibleParty + '\n\tserial = ' + data.serial);
+      }
+    }
+    io.writeLine('');
+    return 0;
+  }
+
+  async function hostedNslookup(argv, io) {
     let type = 'A';
     const rest = [];
-    for (const a of argv) {
-      const m = a.match(/^-(?:type|q|querytype)=(\w+)$/i);
-      if (m) type = m[1]; else if (/^-/.test(a)) { /* other options ignored */ } else rest.push(a);
+    for (const arg of argv) {
+      const match = arg.match(/^-(?:type|q|querytype)=(\w+)$/i);
+      if (match) type = match[1].toUpperCase();
+      else if (!arg.startsWith('-')) rest.push(arg);
     }
-    let serverIp = rest[1] ? (U.isValidIp(rest[1]) ? rest[1] : (WS.net.resolve(rest[1]).ip || rest[1])) : WS.net.dnsServers()[0];
-    if (!serverIp) {
-      io.writeLine('*** Default servers are not available');
-      io.writeLine('Server:  UnKnown\nAddress:  127.0.0.1\n');
-      if (rest[0]) { io.writeLine(`*** UnKnown can't find ${rest[0]}: No response from server`); return 1; }
-      serverIp = '127.0.0.1';
+    let server = rest[1];
+    if (server && !U.isValidIp(server)) {
+      io.writeLine('The DNS Server parameter must be an IPv4 address.');
+      return 1;
     }
-    let serverName = serverInfo(io, serverIp);
+    const normalizeName = value => {
+      if (U.isValidIp(value)) return { name: value.split('.').reverse().join('.') + '.in-addr.arpa', type: 'PTR' };
+      return { name: value, type };
+    };
     if (rest[0]) {
-      io.writeLine(`Server:  ${serverName}\nAddress:  ${serverIp}\n`);
-      return lookup(io, rest[0], serverIp, serverName, type);
+      const query = normalizeName(rest[0]);
+      return hostedNslookupQuery(io, query.name, query.type, server);
     }
-    // interactive mode
-    io.writeLine(`Default Server:  ${serverName}\nAddress:  ${serverIp}\n`);
+
+    io.writeLine('Default Server:  Configured DNS Server\n');
     for (;;) {
       const line = await io.readLine({ prompt: '> ' });
       if (line === null) return 0;
-      const t = line.trim();
-      if (!t) continue;
-      if (/^(exit|quit)$/i.test(t)) return 0;
-      let m;
-      if ((m = t.match(/^set\s+(?:type|q|querytype)=(\w+)$/i))) { type = m[1]; continue; }
-      if (/^set\s+/i.test(t)) continue;
-      if ((m = t.match(/^(?:l)?server\s+(\S+)$/i))) {
-        serverIp = U.isValidIp(m[1]) ? m[1] : (WS.net.resolve(m[1]).ip || m[1]);
-        serverName = serverInfo(io, serverIp);
-        io.writeLine(`Default Server:  ${serverName}\nAddress:  ${serverIp}\n`);
+      const input = line.trim();
+      if (!input) continue;
+      if (/^(exit|quit)$/i.test(input)) return 0;
+      let match;
+      if ((match = input.match(/^set\s+(?:type|q|querytype)=(\w+)$/i))) {
+        type = match[1].toUpperCase();
         continue;
       }
-      io.writeLine(`Server:  ${serverName}\nAddress:  ${serverIp}\n`);
-      lookup(io, t.split(/\s+/)[0], serverIp, serverName, type);
+      if ((match = input.match(/^(?:l)?server\s+(\S+)$/i))) {
+        if (!U.isValidIp(match[1])) {
+          io.writeLine('The DNS Server parameter must be an IPv4 address.');
+          continue;
+        }
+        server = match[1];
+        io.writeLine('Default Server:  ' + server + '\n');
+        continue;
+      }
+      const query = normalizeName(input.split(/\s+/)[0]);
+      const result = await hostedNslookupQuery(io, query.name, query.type, server);
+      if (result !== 0) io.writeLine('');
     }
-  });
+  }
+
+  defineNative('nslookup', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) return hostedNslookup(argv, io);
 
   /* ================================================================ dnscmd (the DNS Server command-line tool, over WS.dns) */
   const DNS_ERR = { ResourceExists: [9609, 'DNS_ERROR_ZONE_ALREADY_EXISTS'], NotFound: [9601, 'DNS_ERROR_ZONE_DOES_NOT_EXIST'], NotInstalled: [1722, 'RPC_S_SERVER_UNAVAILABLE'] };
@@ -382,7 +436,7 @@
   }
   defineNative('dnscmd', (argv, io) => {
     if (WS.runtime && WS.runtime.hosted) {
-      io.writeLine('DNS Server administration is not supported until the Lab DNS Protocol Service Engine is implemented.');
+      io.writeLine('DNS Server administration commands are not implemented in Hosted mode yet; DNS client queries use the Lab Protocol Service Engine.');
       return 1;
     }
     const D = WS.dns;
