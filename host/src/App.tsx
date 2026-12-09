@@ -92,36 +92,46 @@ export default function App() {
 
   const updateMachinePower = useCallback((machineId: string, event: RuntimeLifecycleEvent) => {
     machineTransitionRef.current = isTransitioning(event.machinePowerState);
-    setLab(current => {
-      if (!current) return current;
+    const labId = lab?.metadata.id;
+    if (!labId) return;
+
+    void repository.mutateLab(labId, current => {
       const machineRuntime = current.runtimeState.machines[machineId];
-      if (!machineRuntime) return current;
-      const next: LabRecord = {
-        ...current,
-        runtimeState: {
-          ...current.runtimeState,
-          machines: {
-            ...current.runtimeState.machines,
-            [machineId]: {
-              ...machineRuntime,
-              powerState: event.machinePowerState,
-              bootState: event.bootState || machineRuntime.bootState,
-              revision: machineRuntime.revision + 1
-            } as MachineRuntimeState
-          }
-        },
-        metadata: {
-          ...current.metadata,
-          runtimeRevision: current.metadata.runtimeRevision + 1,
-          updatedAt: Date.now()
-        }
-      };
-      void repository.saveLab(next).catch(error => {
-        setRuntimeError(error instanceof Error ? error.message : String(error));
-      });
-      return next;
+      if (!machineRuntime) return { value: current, changed: false };
+      current.runtimeState.machines[machineId] = {
+        ...machineRuntime,
+        powerState: event.machinePowerState,
+        bootState: event.bootState || machineRuntime.bootState,
+        revision: machineRuntime.revision + 1
+      } as MachineRuntimeState;
+      current.metadata.runtimeRevision += 1;
+      return { value: current, changed: true };
+    }).then(setLab).catch(error => {
+      setRuntimeError(error instanceof Error ? error.message : String(error));
     });
-  }, [repository]);
+  }, [repository, lab?.metadata.id]);
+
+  const markMachineError = useCallback((machineId: string, error: Error) => {
+    machineTransitionRef.current = false;
+    setRuntimeError(error.message);
+    const labId = lab?.metadata.id;
+    if (!labId) return;
+
+    void repository.mutateLab(labId, current => {
+      const machineRuntime = current.runtimeState.machines[machineId];
+      if (!machineRuntime) return { value: current, changed: false };
+      current.runtimeState.machines[machineId] = {
+        ...machineRuntime,
+        powerState: 'error',
+        bootState: 'failed',
+        revision: machineRuntime.revision + 1
+      } as MachineRuntimeState;
+      current.metadata.runtimeRevision += 1;
+      return { value: current, changed: true };
+    }).then(setLab).catch(saveError => {
+      setRuntimeError(saveError instanceof Error ? saveError.message : String(saveError));
+    });
+  }, [repository, lab?.metadata.id]);
 
   useEffect(() => {
     if (!lab || !activeMachine || !runtimeContainer.current) return;
@@ -138,33 +148,7 @@ export default function App() {
         if (!cancelled) setSavedRevision(snapshot.revision);
       },
       onError: error => {
-        machineTransitionRef.current = false;
-        if (!cancelled) {
-          setRuntimeError(error.message);
-          setLab(current => {
-            if (!current) return current;
-            const next: LabRecord = {
-              ...current,
-              runtimeState: {
-                ...current.runtimeState,
-                machines: {
-                  ...current.runtimeState.machines,
-                  [activeMachine.id]: {
-                    ...current.runtimeState.machines[activeMachine.id],
-                    powerState: 'error',
-                    bootState: 'failed',
-                    revision: current.runtimeState.machines[activeMachine.id].revision + 1
-                  } as MachineRuntimeState
-                }
-              },
-              metadata: { ...current.metadata, runtimeRevision: current.metadata.runtimeRevision + 1, updatedAt: Date.now() }
-            };
-            void repository.saveLab(next).catch(saveError => {
-              setRuntimeError(saveError instanceof Error ? saveError.message : String(saveError));
-            });
-            return next;
-          });
-        }
+        if (!cancelled) markMachineError(activeMachine.id, error);
       }
     });
     adapterRef.current = adapter;
@@ -199,7 +183,7 @@ export default function App() {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       });
     };
-  }, [lab?.metadata.id, activeMachineId, repository, updateMachinePower]);
+  }, [lab?.metadata.id, activeMachineId, repository, updateMachinePower, markMachineError]);
 
   const selectMachine = async (machineId: string) => {
     if (!lab || machineId === activeMachineId || switching || machineTransitionRef.current) return;
