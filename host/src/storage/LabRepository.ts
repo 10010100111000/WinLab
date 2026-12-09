@@ -132,7 +132,14 @@ export class LabRepository {
       request.onsuccess = () => {
         const current = request.result as SnapshotRecord | undefined;
         // A later revision may already have been committed. Never overwrite it with an older message.
-        if (current && current.snapshot.revision >= snapshot.revision) return;
+        if (current && current.snapshot.revision > snapshot.revision) return;
+        if (current && current.snapshot.revision === snapshot.revision) {
+          if (JSON.stringify(current.snapshot) !== JSON.stringify(snapshot)) {
+            transaction.abort();
+            reject(new Error('Conflicting Runtime snapshots use the same revision.'));
+          }
+          return;
+        }
         const record: SnapshotRecord = {
           key,
           labId,
