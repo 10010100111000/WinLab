@@ -84,17 +84,6 @@ export class WinLabRuntimeAdapter {
       throw new Error('The current WinLab Runtime only supports legacy-isolated Machine state.');
     }
 
-    this.identity = {
-      labId: input.labId,
-      machineId: input.machine.id,
-      runtimeId: crypto.randomUUID()
-    };
-    this.hostSequence = 0;
-    this.runtimeSequence = 0;
-    this.disposed = false;
-    this.runtimeInitialized = false;
-    this.setStatus('mounting');
-
     const url = new URL(this.runtimeUrl);
     const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
     if (url.origin === window.location.origin) {
@@ -106,6 +95,17 @@ export class WinLabRuntimeAdapter {
     if (window.location.protocol === 'https:' && url.protocol !== 'https:') {
       throw new Error('An HTTPS Host cannot embed an insecure HTTP Runtime.');
     }
+
+    this.identity = {
+      labId: input.labId,
+      machineId: input.machine.id,
+      runtimeId: crypto.randomUUID()
+    };
+    this.hostSequence = 0;
+    this.runtimeSequence = 0;
+    this.disposed = false;
+    this.runtimeInitialized = false;
+    this.setStatus('mounting');
     this.runtimeOrigin = url.origin;
     url.searchParams.set('hosted', '1');
     url.searchParams.set('labId', this.identity.labId);
