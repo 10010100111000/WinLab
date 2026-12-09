@@ -259,7 +259,9 @@ WinLab 是 Windows Server 单机模拟 Runtime 的起点，不是整个多机系
 
 ## 10. 文档与决策顺序
 
-- [RFC 001 — Core Data Model](./rfc-001-core-data-model.md)：五个核心对象、关系、状态所有权和序列化规范。
+- [RFC 001 — Core Data Model v0.2](./rfc-001-core-data-model-v0.2.md)
+- [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
+- [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：五个核心对象、关系、状态所有权和序列化规范。
 - RFC 002 — WinLab Runtime Isolation：Runtime Context、iframe、MessageChannel 和状态迁移。
 - RFC 003 — Network Engine：NIC、Segment、Subnet、Link、路由和服务可达性。
 - RFC 004 — Active Directory Model：Forest、Domain、DC、Directory Replica、对象和安全描述符。
