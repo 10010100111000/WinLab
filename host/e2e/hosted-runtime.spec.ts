@@ -45,13 +45,13 @@ async function expectPersistedPowerState(
       request.onerror = () => reject(request.error);
     });
     const record = await new Promise<any>((resolve, reject) => {
-      const transaction = db.transaction('labs', 'readonly');
-      const request = transaction.objectStore('labs').get('ad-lab-default');
+      const transaction = db.transaction('labs-v2', 'readonly');
+      const request = transaction.objectStore('labs-v2').get('ad-lab-default');
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
     db.close();
-    return record?.machines?.find((machine: { id: string }) => machine.id === id)?.powerState;
+    return record?.runtimeState?.machines?.[id]?.powerState;
   }, machineId)).toBe(expected);
 }
 
