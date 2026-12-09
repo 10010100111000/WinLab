@@ -1,0 +1,276 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const bootstrapSource = fs.readFileSync(path.join(here, '../js/core/runtime-bootstrap.js'), 'utf8');
+const stateSource = fs.readFileSync(path.join(here, '../js/core/state.js'), 'utf8');
+
+class FakePort {
+  constructor() {
+    this.sent = [];
+    this.onmessage = null;
+    this.onmessageerror = null;
+    this.closed = false;
+  }
+  postMessage(message) { this.sent.push(message); }
+  start() {}
+  close() { this.closed = true; }
+  receive(data) {
+    if (this.onmessage) this.onmessage({ data });
+  }
+}
+
+function createRuntime(options = {}) {
+  const search = options.search || '?hosted=1&labId=lab-1&machineId=server-1&runtimeId=runtime-1';
+  const protocol = options.protocol || 'https:';
+  const hostOrigins = options.hostOrigins || ['https://adlab.example.test'];
+  const listeners = new Map();
+  const postedToParent = [];
+  const parent = {
+    postMessage(message, targetOrigin) {
+      postedToParent.push({ message, targetOrigin });
+    }
+  };
+  const window = {
+    WS: { util: { deepClone: value => JSON.parse(JSON.stringify(value)) } },
+    WS_RUNTIME_CONFIG: { hostOrigins, handshakeTimeoutMs: 1000, requestTimeoutMs: 1000 },
+    location: { search, protocol, origin: protocol === 'file:' ? 'null' : 'https://winlab.example.test' },
+    parent,
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    removeEventListener(type, listener) {
+      listeners.set(type, (listeners.get(type) || []).filter(item => item !== listener));
+    }
+  };
+  const context = {
+    window,
+    URL,
+    URLSearchParams,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Promise,
+    Object,
+    Array,
+    String,
+    Number,
+    RegExp,
+    Error,
+    setTimeout,
+    clearTimeout
+  };
+  vm.runInNewContext(bootstrapSource, context, { filename: 'runtime-bootstrap.js' });
+  return {
+    window,
+    postedToParent,
+    dispatch(type, event) {
+      for (const listener of (listeners.get(type) || []).slice()) listener(event);
+    }
+  };
+}
+
+function hostEnvelope(ids, sequence, type, payload, requestId) {
+  return {
+    protocolVersion: 1,
+    messageId: 'host-message-' + sequence,
+    labId: ids.labId,
+    machineId: ids.machineId,
+    runtimeId: ids.runtimeId,
+    sequence,
+    type,
+    payload,
+    ...(requestId ? { requestId } : {})
+  };
+}
+
+function initPayload(ids, overrides = {}) {
+  return {
+    protocolVersion: 1,
+    labId: ids.labId,
+    machineId: ids.machineId,
+    runtimeId: ids.runtimeId,
+    osProfile: { profileId: 'windows-server-2025', version: '1', provider: 'winlab' },
+    machinePowerState: 'stopped',
+    ownershipMode: 'legacy-isolated',
+    startupMode: 'first-boot',
+    capabilities: [],
+    ...overrides
+  };
+}
+
+test('standalone mode does not start a Host handshake', () => {
+  const runtime = createRuntime({ search: '', hostOrigins: [] });
+  assert.equal(runtime.window.WS.runtime.hosted, false);
+});
+
+test('Hosted mode fails closed when no Host origin is configured', async () => {
+  const runtime = createRuntime({ hostOrigins: [] });
+  await assert.rejects(runtime.window.WS.runtime.start(), /No trusted Host origin/);
+  assert.equal(runtime.postedToParent.length, 0);
+});
+
+test('Hosted mode validates URL identifiers before sending hello', async () => {
+  const runtime = createRuntime({ search: '?hosted=1&labId=bad%20id&machineId=server-1&runtimeId=runtime-1' });
+  await assert.rejects(runtime.window.WS.runtime.start(), /valid labId/);
+  assert.equal(runtime.postedToParent.length, 0);
+});
+
+test('Hosted Runtime completes handshake, persists snapshots and correlates Engine requests', async () => {
+  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
+  const runtime = createRuntime();
+  const startPromise = runtime.window.WS.runtime.start();
+
+  assert.equal(runtime.postedToParent.length, 1);
+  assert.equal(runtime.postedToParent[0].message.type, 'runtime.hello');
+  assert.equal(runtime.postedToParent[0].targetOrigin, '*');
+
+  const port = new FakePort();
+  const parent = runtime.window.parent;
+  runtime.dispatch('message', {
+    source: parent,
+    origin: 'https://adlab.example.test',
+    data: { type: 'runtime.connect', protocolVersion: 1, ...ids, requestId: 'connect-1' },
+    ports: [port]
+  });
+  assert.equal(port.sent[0].type, 'runtime.ack');
+  assert.equal(port.sent[0].payload.phase, 'connected');
+
+  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
+  const init = await startPromise;
+  assert.equal(init.ownershipMode, 'legacy-isolated');
+  assert.equal(runtime.window.WS.runtime.status, 'awaiting-init');
+
+  const state = {
+    meta: { version: 1, oobeDone: false, bootCount: 0 },
+    system: { computerName: 'SERVER01', adminPassword: 'simulated-only' }
+  };
+  const attachPromise = runtime.window.WS.runtime.attachStore(state);
+  const initialized = port.sent.find(message => message.type === 'runtime.initialized');
+  const firstSnapshot = port.sent.find(message => message.type === 'runtime.state.snapshot');
+  assert.ok(initialized);
+  assert.equal(initialized.payload.ownershipMode, 'legacy-isolated');
+  assert.equal(firstSnapshot.payload.providerSnapshot.machineId, ids.machineId);
+  assert.equal(firstSnapshot.payload.providerSnapshot.providerId, 'winlab');
+  assert.deepEqual(firstSnapshot.payload.providerSnapshot.data.system, state.system);
+
+  port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', { revision: 1 }));
+  await attachPromise;
+  assert.equal(runtime.window.WS.runtime.persistenceOk, true);
+  assert.equal(runtime.window.WS.runtime.lastPersistedRevision, 1);
+
+  const enginePromise = runtime.window.WS.runtime.requestEngine({
+    engine: 'network',
+    operation: 'resolve',
+    arguments: { name: 'dc01.contoso.test' }
+  });
+  const engineRequest = port.sent.find(message => message.type === 'runtime.engine.request');
+  assert.ok(engineRequest);
+  port.receive(hostEnvelope(ids, 3, 'runtime.engine.response', {
+    ok: true,
+    result: { address: '192.168.10.10' }
+  }, engineRequest.requestId));
+  assert.deepEqual(await enginePromise, { address: '192.168.10.10' });
+
+  runtime.window.WS.store = { save: () => runtime.window.WS.runtime.persistState(state) };
+  port.receive(hostEnvelope(ids, 4, 'runtime.control', { operation: 'flush' }, 'flush-1'));
+  await new Promise(resolve => setImmediate(resolve));
+  const secondSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
+  assert.equal(secondSnapshot.payload.providerSnapshot.revision, 2);
+  port.receive(hostEnvelope(ids, 5, 'runtime.state.persisted', { revision: 2 }));
+  await new Promise(resolve => setImmediate(resolve));
+  const flushAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'flush-1');
+  assert.ok(flushAck);
+  assert.equal(flushAck.payload.ok, true);
+  assert.equal(runtime.window.WS.runtime.persistenceOk, true);
+
+  port.receive({
+    ...hostEnvelope(ids, 6, 'runtime.control', { operation: 'flush' }, 'stale-runtime'),
+    runtimeId: 'runtime-old'
+  });
+  const error = port.sent.at(-1);
+  assert.equal(error.type, 'runtime.error');
+  assert.equal(error.payload.code, 'InvalidMessage');
+});
+
+test('Runtime rejects a connect message from an untrusted origin', async () => {
+  const runtime = createRuntime();
+  const startPromise = runtime.window.WS.runtime.start();
+  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
+  const port = new FakePort();
+
+  runtime.dispatch('message', {
+    source: runtime.window.parent,
+    origin: 'https://evil.example.test',
+    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
+    ports: [port]
+  });
+  assert.equal(port.sent.length, 0);
+
+  runtime.dispatch('message', {
+    source: runtime.window.parent,
+    origin: 'https://adlab.example.test',
+    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
+    ports: [port]
+  });
+  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
+  await startPromise;
+  assert.equal(runtime.window.WS.runtime.status, 'awaiting-init');
+});
+
+test('Hosted state store never reads or writes shared localStorage', async () => {
+  const persisted = [];
+  const window = {
+    WS: {
+      util: {
+        deepClone: value => JSON.parse(JSON.stringify(value)),
+        uid: prefix => prefix + '-test',
+        fmtDateTime: () => 'test-time'
+      },
+      runtime: {
+        hosted: true,
+        markDirty() {},
+        persistState(state) {
+          persisted.push(JSON.parse(JSON.stringify(state)));
+          return Promise.resolve(persisted.length);
+        },
+        get persistenceOk() { return true; }
+      }
+    }
+  };
+  const context = {
+    window,
+    setTimeout,
+    clearTimeout,
+    Date,
+    JSON,
+    Object,
+    Array,
+    Set,
+    Promise,
+    Error,
+    get localStorage() { throw new Error('localStorage must not be accessed in Hosted mode'); }
+  };
+  vm.runInNewContext(stateSource, context, { filename: 'state.js' });
+  window.WS.store.init('sample', state => { state.sample = { value: 1 }; });
+
+  window.WS.store.load({ meta: { version: 1 }, sample: { value: 2 } });
+  assert.equal(window.WS.state.sample.value, 2);
+  assert.equal(await window.WS.store.save(), true);
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].sample.value, 2);
+
+  assert.deepEqual(window.WS.store.listCheckpoints(), []);
+  assert.throws(() => window.WS.store.createCheckpoint(), /managed by the AD Lab Host/);
+  assert.equal(await window.WS.store.reset(), true);
+  assert.equal(window.WS.state.sample.value, 1);
+  assert.equal(persisted.length, 2);
+});
