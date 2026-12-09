@@ -121,7 +121,7 @@ export const ArpCacheEntrySchema = z.object({
 
 export const MachineNetworkConfigSchema = z.object({
   interfaces: z.record(z.string(), NetworkInterfaceRuntimeConfigSchema),
-  routes: z.array(RouteEntrySchema),
+  routes: z.array(RouteEntrySchema.extend({ origin: z.literal('static') })),
   arpCache: z.array(ArpCacheEntrySchema)
 });
 
