@@ -225,6 +225,18 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   const error = port.sent.at(-1);
   assert.equal(error.type, 'runtime.error');
   assert.equal(error.payload.code, 'InvalidMessage');
+
+  port.receive(hostEnvelope(ids, 7, 'runtime.control', { operation: 'dispose' }, 'dispose-1'));
+  await new Promise(resolve => setImmediate(resolve));
+  const finalSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
+  assert.equal(finalSnapshot.payload.providerSnapshot.revision, 3);
+  port.receive(hostEnvelope(ids, 8, 'runtime.state.persisted', { revision: 3 }));
+  await new Promise(resolve => setImmediate(resolve));
+  const disposeAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'dispose-1');
+  assert.ok(disposeAck);
+  assert.equal(disposeAck.payload.operation, 'dispose');
+  assert.equal(runtime.window.WS.runtime.status, 'unmounted');
+  assert.equal(port.closed, false, 'The Host owns closing the MessagePort after receiving the acknowledgement.');
 });
 
 
