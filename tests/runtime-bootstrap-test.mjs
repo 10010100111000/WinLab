@@ -160,7 +160,7 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.equal(initialized.payload.ownershipMode, 'legacy-isolated');
   assert.equal(firstSnapshot.payload.providerSnapshot.machineId, ids.machineId);
   assert.equal(firstSnapshot.payload.providerSnapshot.providerId, 'winlab');
-  assert.deepEqual(firstSnapshot.payload.providerSnapshot.data.system, state.system);
+  assert.equal(JSON.stringify(firstSnapshot.payload.providerSnapshot.data.system), JSON.stringify(state.system));
 
   port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', { revision: 1 }));
   await attachPromise;
