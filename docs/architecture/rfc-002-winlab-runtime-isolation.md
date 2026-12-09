@@ -617,6 +617,29 @@ interface RuntimeEvent {
 
 以上类型是协议契约。实现时必须使用 Zod Schema 验证运行时数据；TypeScript 类型本身不能验证来自 MessagePort 的不可信 payload。
 
+### 9.5 LabPackage Schema Gate
+
+RFC 001 v0.2 currently defines LabPackage and LabRuntimeState but does not yet include a persisted RuntimeProviderSnapshot registry.
+
+Before implementing Hosted Runtime persistence, RFC 001 must be amended with an explicit schema equivalent to:
+
+~~~typescript
+interface LabRuntimeState {
+  // Existing canonical engine state...
+  runtimeProviderSnapshots: Record<MachineId, RuntimeProviderSnapshot>;
+}
+~~~
+
+The amendment must define these ownership rules:
+
+- In legacy-isolated mode, RuntimeProviderSnapshot is the only authoritative persisted representation of the legacy WinLab WS.state for that Machine. Host must treat the blob as opaque and must not independently mutate overlapping AD / DNS / LAN fields in canonical shared Engine state.
+- In machine-local mode, canonical MachineRuntimeState is authoritative. Provider Snapshot may contain only provider-specific serialization that is not represented in the canonical model; it must not duplicate independently writable copies of the same fields.
+- A transition from legacy-isolated to machine-local requires an explicit migration that extracts shared Network / Directory / Protocol data into their owning Engines, validates the result, and only then changes ownershipMode.
+- Snapshot revision and Machine Runtime revision must be correlated so an older Provider Snapshot cannot overwrite newer canonical state.
+- LabPackage export / import, schema migration, default Secret redaction and Snapshot restore must include this registry.
+
+This is a blocking data-model amendment, not an optional implementation detail. No Hosted Runtime persistence code should be merged until the amended LabPackage schema and ownership rules are approved.
+
 ## 10. 状态保存与恢复
 
 ### 10.1 权威来源
