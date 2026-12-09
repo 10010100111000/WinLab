@@ -565,7 +565,7 @@ export class NetworkEngine {
     labId: string,
     callerMachineId: string,
     request: unknown,
-    correlationId = crypto.randomUUID()
+    correlationId: string = crypto.randomUUID()
   ): Promise<NetworkEngineResult> {
     const parsed = NetworkEngineRequestSchema.safeParse(request);
     if (!parsed.success) {
