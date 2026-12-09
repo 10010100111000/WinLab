@@ -83,6 +83,12 @@ export function canonicalizeDnsName(input: string): string {
   if (labels.some(label => !label || textEncoder.encode(label).byteLength > 63)) {
     throw new DnsWireError('InvalidRecord', 'A DNS name contains an empty or oversized label.');
   }
+  if (labels.some(label => [...label].some(character => {
+    const code = character.codePointAt(0) || 0;
+    return code < 0x21 || code > 0x7e;
+  }))) {
+    throw new DnsWireError('InvalidRecord', 'DNS v1 accepts printable ASCII labels only.');
+  }
   const wireLength = labels.reduce((sum, label) => sum + textEncoder.encode(label).byteLength + 1, 1);
   if (wireLength > 255) {
     throw new DnsWireError('InvalidRecord', 'A DNS name exceeds the 255-byte wire limit.');
@@ -289,6 +295,13 @@ function ipv6Bytes(value: string): Uint8Array {
   return writer.toUint8Array();
 }
 
+function uint16(value: number, field: string): number {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+    throw new DnsWireError('InvalidRecord', 'The DNS ' + field + ' field is outside the unsigned 16-bit range.');
+  }
+  return value;
+}
+
 function uint32(value: number, field: string): number {
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     throw new DnsWireError('InvalidRecord', 'The DNS ' + field + ' field is outside the unsigned 32-bit range.');
@@ -309,16 +322,19 @@ function encodeRecordData(record: DnsWireResourceRecord): Uint8Array {
       writer.bytes(encodeName(record.data.target));
       break;
     case 'MX':
-      writer.u16(record.data.preference);
+      writer.u16(uint16(record.data.preference, 'MX preference'));
       writer.bytes(encodeName(record.data.exchange));
       break;
     case 'SRV':
-      writer.u16(record.data.priority);
-      writer.u16(record.data.weight);
-      writer.u16(record.data.port);
+      writer.u16(uint16(record.data.priority, 'SRV priority'));
+      writer.u16(uint16(record.data.weight, 'SRV weight'));
+      writer.u16(uint16(record.data.port, 'SRV port'));
       writer.bytes(encodeName(record.data.target));
       break;
     case 'TXT':
+      if (record.data.strings.length < 1 || record.data.strings.length > 16) {
+        throw new DnsWireError('InvalidRecord', 'A TXT record must contain between one and sixteen character-strings.');
+      }
       for (const value of record.data.strings) {
         const bytes = textEncoder.encode(value);
         if (bytes.byteLength > 255) {

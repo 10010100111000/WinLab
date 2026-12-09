@@ -136,6 +136,12 @@ describe('DNS wire codec', () => {
       authoritative: true, rcode: 0,
       answers: [{ name: 'example.test.', type: 'A', ttl: 60, data: { address: '999.0.0.1' } }]
     })).toThrow(DnsWireError);
+    expect(() => encodeDnsResponse({
+      id: 1, requestFlags: 0, question: { name: 'example.test.', type: 'MX' },
+      authoritative: true, rcode: 0,
+      answers: [{ name: 'example.test.', type: 'MX', ttl: 60, data: { preference: 65536, exchange: 'mail.example.test.' } }]
+    })).toThrow(/unsigned 16-bit range/);
     expect(() => canonicalizeDnsName('a..example.test')).toThrow(DnsWireError);
+    expect(() => canonicalizeDnsName('bücher.example')).toThrow(/printable ASCII/);
   });
 });
