@@ -255,16 +255,24 @@
     { label: 'NlMtu(Bytes)', width: 12, align: 'right', value: 'NlMtu' }, { label: 'InterfaceMetric', width: 15, align: 'right', value: 'InterfaceMetric' }, { label: 'Dhcp', width: 8, value: 'Dhcp' },
     { label: 'ConnectionState', width: 15, value: 'ConnectionState' }, { label: 'PolicyStore', value: 'PolicyStore' }] } });
   cmdlet({ name: 'Get-NetIPInterface', module: 'NetTCPIP', params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const rows = [];
-      for (const a of adaptersFor(ctx, p, 'MSFT_NetIPInterface')) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : fam === 'IPv6' ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
-      if (!p.InterfaceAlias && !p.InterfaceIndex) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: fam, NlMtu: 4294967295, InterfaceMetric: 75, Dhcp: 'Disabled', ConnectionState: 'Connected', PolicyStore: 'ActiveStore' });
-      for (const r of rows) if (!p.AddressFamily || p.AddressFamily === r.AddressFamily) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', r));
+      for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) for (const fam of ['IPv6', 'IPv4']) {
+        if (isHostedNetwork() && fam === 'IPv6') continue;
+        rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
+      }
+      if (!isHostedNetwork() && !p.InterfaceAlias && !p.InterfaceIndex) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: fam, NlMtu: 4294967295, InterfaceMetric: 75, Dhcp: 'Disabled', ConnectionState: 'Connected', PolicyStore: 'ActiveStore' });
+      for (const row of rows) if (!p.AddressFamily || p.AddressFamily === row.AddressFamily) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', row));
     } });
   cmdlet({ name: 'Set-NetIPInterface', module: 'NetTCPIP', shouldProcess: true, params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'], pipe: 'name' }, AddressFamily: {}, Dhcp: { type: 'enum', values: ['Enabled', 'Disabled'], enumType: 'Dhcp' }, InterfaceMetric: { type: 'int' }, NlMtuBytes: { type: 'int' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of adaptersFor(ctx, p, 'MSFT_NetIPInterface')) {
+      for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!(await ctx.confirm('Set', `NetIPInterface -InterfaceIndex ${a.ifIndex} -Store Active`))) continue;
+        if (isHostedNetwork()) {
+          if (p.Dhcp === 'Enabled') ctx.throw({ message: 'DHCP Client configuration is not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
+          if (p.InterfaceMetric != null || p.NlMtuBytes != null) ctx.throw({ message: 'Interface metrics and MTU configuration are not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
+          continue;
+        }
         if (p.Dhcp === 'Enabled') WS.net.setDhcp(a.name);
         if (p.Dhcp === 'Disabled' && a.dhcp) { if (a.ip && !/^169\.254/.test(a.ip)) WS.net.setStatic(a.name, { ip: a.ip, prefix: a.prefix, gateway: a.gateway }); else { a.dhcp = false; WS.store.changed('network'); } }
       }
@@ -272,12 +280,12 @@
   view('NetIPConfiguration', { list: ['InterfaceAlias', 'InterfaceIndex', 'InterfaceDescription', 'NetProfile.Name', 'IPv4Address', 'IPv6DefaultGateway', 'IPv4DefaultGateway', 'DNSServer'] });
   cmdlet({ name: 'Get-NetIPConfiguration', module: 'NetTCPIP', synopsis: 'Gets IP network configuration.', aliases: ['gip'],
     params: { InterfaceAlias: { pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int', alias: ['ifIndex'] }, Detailed: { type: 'switch' }, All: { type: 'switch' } },
-    process(ctx, p) {
-      for (const a of adaptersFor(ctx, p, 'MSFT_NetIPInterface')) {
+    async process(ctx, p) {
+      for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!a.enabled) continue;
         const o = {
           InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, InterfaceDescription: a.description, 'NetProfile.Name': WS.sys.isDC() ? WS.state.system.domain : 'Network',
-          IPv4Address: a.ip || '', IPv6DefaultGateway: '', IPv4DefaultGateway: a.gateway || '', DNSServer: (a.dnsServers.length ? a.dnsServers : ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']).join('\n')
+          IPv4Address: (a.addresses || []).map(address => address.address).join('\n') || a.ip || '', IPv6DefaultGateway: '', IPv4DefaultGateway: a.gateway || '', DNSServer: (a.dnsServers.length ? a.dnsServers : []).join('\n')
         };
         if (p.Detailed) Object.assign(o, { ComputerName: WS.sys.name, 'NetAdapter.LinkLayerAddress': a.mac, 'NetAdapter.Status': WS.net.status(a), 'NetProfile.NetworkCategory': WS.fw.activeProfile() === 'Domain' ? 'DomainAuthenticated' : WS.fw.activeProfile(), 'NetIPv4Interface.DHCP': a.dhcp ? 'Enabled' : 'Disabled' });
         ctx.out(psobj('NetIPConfiguration', o));
@@ -288,14 +296,31 @@
     { label: 'Status', width: 12, value: 'Status' }, { label: 'MacAddress', width: 21, value: 'MacAddress' }, { label: 'LinkSpeed', align: 'right', value: 'LinkSpeed' }] } });
   const adapterObj = a => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetAdapter', { Name: a.name, InterfaceDescription: a.description, ifIndex: a.ifIndex, Status: a.enabled ? (WS.net.status(a) === 'Disconnected' ? 'Disconnected' : 'Up') : 'Disabled', MacAddress: a.mac, LinkSpeed: a.enabled ? a.linkSpeed : '0 bps', MediaConnectionState: a.connected ? 'Connected' : 'Disconnected', AdminStatus: a.enabled ? 'Up' : 'Down', InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, DriverDescription: a.description }, { str: a.name });
   cmdlet({ name: 'Get-NetAdapter', module: 'NetAdapter', version: '2.0.0.0', synopsis: 'Gets the basic network adapter properties.', params: { Name: { type: 'string[]', pos: 0, alias: ['ifAlias', 'InterfaceAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, Physical: { type: 'switch' } },
-    process(ctx, p) { adaptersFor(ctx, p).forEach(a => ctx.out(adapterObj(a))); } });
+    async process(ctx, p) { (await adaptersForCommand(ctx, p)).forEach(a => ctx.out(adapterObj(a))); } });
   const adapterSet = (name, fn, verb) => cmdlet({ name, module: 'NetAdapter', version: '2.0.0.0', shouldProcess: true, impact: verb === 'Disable' ? 'High' : 'Medium', params: { Name: { type: 'string[]', pos: 0, pipe: 'name', alias: ['ifAlias', 'InterfaceAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, NewName: { pos: 1 }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of adaptersFor(ctx, p)) {
+      for (const a of await adaptersForCommand(ctx, p)) {
         if (!(await ctx.confirm(verb, `${verb}-NetAdapter '${a.name}'`, { impact: verb === 'Disable' ? 'High' : 'Medium' }))) continue;
-        const r = fn(a, p);
-        if (r && !r.ok) cimError(ctx, r.error, { cls: 'MSFT_NetAdapter', code: 183 });
-        else if (p.PassThru) ctx.out(adapterObj(WS.net.adapter(p.NewName || a.name)));
+        try {
+          if (isHostedNetwork()) {
+            if (verb === 'Disable' || verb === 'Enable') {
+              await WS.net.shared.setAdminState(a.sharedInterfaceId, verb === 'Enable' ? 'up' : 'down');
+            } else {
+              ctx.throw({ message: verb + '-NetAdapter is not implemented for shared Lab NICs.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,' + name });
+            }
+          } else {
+            const result = fn(a, p);
+            if (result && !result.ok) cimError(ctx, result.error, { cls: 'MSFT_NetAdapter', code: 183 });
+          }
+          if (p.PassThru) {
+            const updated = isHostedNetwork()
+              ? (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }))[0]
+              : WS.net.adapter(p.NewName || a.name);
+            if (updated) ctx.out(adapterObj(updated));
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetAdapter', code: 183 });
+        }
       }
     } });
   adapterSet('Rename-NetAdapter', (a, p) => WS.net.rename(a.name, p.NewName), 'Rename');
