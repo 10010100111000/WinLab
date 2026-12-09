@@ -40,7 +40,7 @@ function makeLab(): LabRecord {
   const now = 1_800_000_000_000;
   return {
     format: 'ad-lab',
-    schemaVersion: 2,
+    schemaVersion: 3,
     metadata: {
       id: 'lab-test',
       name: 'Network Engine Test',
@@ -129,6 +129,9 @@ function makeLab(): LabRecord {
       networkDevices: {},
       networkRevision: 0,
       networkEvents: [],
+      services: {},
+      serviceRevision: 0,
+      serviceEvents: [],
       clock: { mode: 'realtime', simulatedNow: now, speed: 1, paused: false }
     },
     layout: { nodes: {}, viewport: { x: 0, y: 0, zoom: 1 } }
