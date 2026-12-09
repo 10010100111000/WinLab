@@ -53,7 +53,7 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     repository.loadOrCreateDefault()
-      .then(record => {
+      .then(async record => {
         if (cancelled) return;
         // A browser reload can interrupt a boot or shutdown transition. Recover transitional
         // Machine states as powered off; the last acknowledged Provider Snapshot remains intact.
