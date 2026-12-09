@@ -105,3 +105,17 @@ A second pass over the revised model identified several details that were tighte
 - Service configuration and service runtime data are separate, and service type/configuration-kind consistency must be validated.
 
 These changes preserve the single-source-of-truth rule and prevent the topology editor, Network Engine and Directory Engine from drifting into separate competing models.
+
+
+## 7. RFC 002 runtime integration findings
+
+The current WinLab source makes several Runtime integration constraints explicit:
+
+- js/main.js calls WS.store.load() before the desktop starts; Hosted mode must wait for Host initialization before loading Machine state.
+- The current quick=1 path sets a fixed test Administrator password when OOBE is incomplete. It is a test / preview path and must not be used by Hosted production Runtime.
+- WS.sys.onBoot() increments bootCount and runs Boot Hooks. Rehydrating an already-running Machine must not call it.
+- WS.shell exposes distinct boot, restart, lock and poweredOff flows; Runtime Mount / Unmount must not be confused with OS Power State.
+- The current WinLab Lab Step Snapshot uses IndexedDB key current. It cannot be shared by multiple same-origin Machine iframes.
+- The complete legacy WS.state contains both machine-local and future shared-service slices. Until those slices are extracted, it can only be persisted as a per-Machine legacy-isolated Provider Snapshot.
+
+RFC 002 defines the Hosted Bootstrap, Runtime Lifecycle, MessageChannel protocol, Provider Snapshot and Host-owned persistence boundary. Before implementation, the LabPackage schema must explicitly include the provider snapshot representation and define whether it is the authoritative serialized form or a derived cache for each ownership mode.
