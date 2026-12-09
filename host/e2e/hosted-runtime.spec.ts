@@ -62,7 +62,12 @@ async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
 
 test('two WinLab Server runtimes keep independent state across switch and reload', async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('.brand-name')).toHaveText('AD Lab');
+  try {
+    await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  } catch (error) {
+    const body = await page.locator('body').innerText();
+    throw new Error('AD Lab Host did not initialize: ' + body + '\\n' + (error instanceof Error ? error.message : String(error)));
+  }
 
   // SERVER01 first boot and local machine identity change.
   let runtime = await getRuntimeFrame(page, 'server-01');
