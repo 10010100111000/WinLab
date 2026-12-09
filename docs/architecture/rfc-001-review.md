@@ -91,3 +91,17 @@ RFC 002 may start when the team accepts these decisions and can answer:
 - What happens when a machine is stopped, reset, restored or removed while another machine has an active protocol request to it?
 
 No multi-machine implementation should begin while these ownership boundaries remain ambiguous.
+
+
+## 6. v0.2 follow-up consistency checks
+
+A second pass over the revised model identified several details that were tightened before the RFC was treated as the v0.2 baseline:
+
+- Route entries now reference either a Machine NIC or a Network Device port. A route model limited to Machine NIC IDs cannot represent Router forwarding.
+- Machine ARP Cache and Switch MAC Forwarding Table now have explicit owners.
+- Switch VLAN mode / access VLAN / allowed VLAN are owned by Switch Port Runtime State. Network Attachment no longer duplicates those fields.
+- Trust, FSMO, GPO and AD Site query structures are typed projections from their authoritative AD objects / SYSVOL state, not independent mutable copies.
+- DirectoryIndexes is a rebuildable in-memory index and is not part of the persisted authoritative LabRuntimeState.
+- Service configuration and service runtime data are separate, and service type/configuration-kind consistency must be validated.
+
+These changes preserve the single-source-of-truth rule and prevent the topology editor, Network Engine and Directory Engine from drifting into separate competing models.
