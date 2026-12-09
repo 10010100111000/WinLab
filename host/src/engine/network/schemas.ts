@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const id = z.string().min(1).max(128);
-const ipv4Text = z.string().regex(/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/);
+const ipv4Text = z.string().regex(/^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/);
 
 export const NetworkInterfaceDefinitionSchema = z.object({
   id,
@@ -178,6 +178,9 @@ export const NetworkEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({ engine: z.literal('network'), operation: z.literal('route.remove'), target: NetworkTargetSchema, arguments: z.object({ routeId: id }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('route.lookup'), target: NetworkTargetSchema, arguments: z.object({ destination: ipv4Text }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('arp.resolve'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, address: ipv4Text }).strict() }),
+  z.object({ engine: z.literal('network'), operation: z.literal('arp.list'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id.optional() }).strict() }),
+  z.object({ engine: z.literal('network'), operation: z.literal('arp.remove'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, address: ipv4Text }).strict() }),
+  z.object({ engine: z.literal('network'), operation: z.literal('arp.clear'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id.optional() }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('icmp.echo'), target: NetworkTargetSchema, arguments: z.object({ destination: ipv4Text, count: z.number().int().min(1).max(4).optional() }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('topology.validate'), target: NetworkTargetSchema, arguments: EmptyArgsSchema })
 ]);

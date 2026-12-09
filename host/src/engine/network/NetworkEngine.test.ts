@@ -197,6 +197,76 @@ describe('Network Engine v1', () => {
     expect(repository.lab.runtimeState.machineNetworks['server-01'].arpCache).toHaveLength(1);
   });
 
+  it('expires ARP entries against the Lab simulation clock', async () => {
+    repository.lab.runtimeState.clock.mode = 'manual';
+    repository.lab.runtimeState.clock.simulatedNow = now;
+
+    const first = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.resolve', { interfaceId: 'nic-server-01', address: '192.168.10.11' }), 'corr-arp-1');
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.result).toMatchObject({ cacheHit: false });
+
+    const second = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.resolve', { interfaceId: 'nic-server-01', address: '192.168.10.11' }), 'corr-arp-2');
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.result).toMatchObject({ cacheHit: true });
+
+    repository.lab.runtimeState.clock.simulatedNow = now + 60_001;
+    const listed = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.list'), 'corr-arp-list');
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.result).toMatchObject({ entries: [] });
+
+    const afterExpiry = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.resolve', { interfaceId: 'nic-server-01', address: '192.168.10.11' }), 'corr-arp-3');
+    expect(afterExpiry.ok).toBe(true);
+    if (!afterExpiry.ok) return;
+    expect(afterExpiry.result).toMatchObject({ cacheHit: false });
+    expect(repository.lab.runtimeState.networkEvents.filter(event => event.type === 'network.arp.request')).toHaveLength(2);
+  });
+
+  it('lists and removes ARP entries only from the selected NIC cache', async () => {
+    await engine.execute('lab-test', 'server-01',
+      request('server-01', 'icmp.echo', { destination: '192.168.10.11', count: 1 }), 'corr-ping-1');
+
+    const listed = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.list', { interfaceId: 'nic-server-01' }), 'corr-arp-list');
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.result).toMatchObject({
+      entries: [expect.objectContaining({ interfaceId: 'nic-server-01', address: '192.168.10.11' })]
+    });
+
+    const removed = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.remove', { interfaceId: 'nic-server-01', address: '192.168.10.11' }), 'corr-arp-remove');
+    expect(removed.ok).toBe(true);
+    const empty = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.list', { interfaceId: 'nic-server-01' }), 'corr-arp-empty');
+    expect(empty.ok).toBe(true);
+    if (!empty.ok) return;
+    expect(empty.result).toMatchObject({ entries: [] });
+  });
+
+  it('bounds the ARP cache independently for each NIC', async () => {
+    repository.lab.runtimeState.machineNetworks['server-01'].arpCache = Array.from({ length: 256 }, (_, index) => ({
+      interfaceId: 'nic-server-01',
+      address: '10.0.' + Math.floor(index / 254) + '.' + ((index % 254) + 1),
+      macAddress: '02-AD-00-00-' + Math.floor(index / 256).toString(16).padStart(2, '0') + '-' + (index % 256).toString(16).padStart(2, '0'),
+      expiresAtSimulated: now + 120_000
+    }));
+
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.resolve', { interfaceId: 'nic-server-01', address: '192.168.10.11' }), 'corr-arp-limit');
+    expect(result.ok).toBe(true);
+    const cache = repository.lab.runtimeState.machineNetworks['server-01'].arpCache;
+    expect(cache).toHaveLength(256);
+    expect(cache.some(entry => entry.address === '10.0.0.1')).toBe(false);
+    expect(cache.some(entry => entry.address === '192.168.10.11')).toBe(true);
+  });
+
   it('rejects duplicate IPv4 addresses on the same L2 Segment', async () => {
     const result = await engine.execute('lab-test', 'server-01',
       request('server-01', 'address.add', {
@@ -210,6 +280,8 @@ describe('Network Engine v1', () => {
     expect(result.error.code).toBe('AddressConflict');
     expect(repository.lab.runtimeState.machineNetworks['server-01'].interfaces['nic-server-01'].addresses)
       .toHaveLength(1);
+    expect(repository.lab.runtimeState.networkEvents.map(event => event.type)).toContain('network.address.conflict');
+    expect(result.networkRevision).toBe(1);
   });
 
   it('allows the same IPv4 address on a different isolated Segment', async () => {
@@ -224,6 +296,88 @@ describe('Network Engine v1', () => {
     expect(result.ok).toBe(true);
     expect(repository.lab.runtimeState.machineNetworks['server-02'].interfaces['nic-server-02'].addresses)
       .toHaveLength(2);
+  });
+
+  it('rejects a network or broadcast address as a static route next hop', async () => {
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'route.add', {
+        id: 'bad-broadcast-gateway',
+        destination: '10.20.0.0/16',
+        nextHop: '192.168.10.255',
+        interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' },
+        metric: 10
+      }), 'corr-route-broadcast-gateway');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('GatewayUnreachable');
+  });
+
+  it('rejects ambiguous multiple enabled Attachments for a NIC', async () => {
+    repository.lab.blueprint.networkAttachments['attachment-server-01-extra'] = {
+      id: 'attachment-server-01-extra',
+      labId: 'lab-test',
+      endpoint: { kind: 'machine-nic', interfaceId: 'nic-server-01' },
+      segmentId: 'segment-lan-02',
+      enabled: true
+    };
+    const result = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'arp.resolve', { interfaceId: 'nic-server-01', address: '192.168.10.11' }), 'corr-multiple-attachments');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe('InvalidReference');
+    expect(result.error.details?.attachmentIds).toEqual(expect.arrayContaining([
+      'attachment-server-01',
+      'attachment-server-01-extra'
+    ]));
+  });
+
+  it('supports an on-link static route without claiming L3 forwarding', async () => {
+    repository.lab.blueprint.machines['server-03'] = makeMachine('server-03', 'SERVER03');
+    repository.lab.blueprint.networkInterfaces['nic-server-03'] = {
+      id: 'nic-server-03',
+      labId: 'lab-test',
+      machineId: 'server-03',
+      name: 'Ethernet',
+      macAddress: '02-AD-00-00-00-03',
+      adapterType: 'ethernet',
+      enabledByDefault: true
+    };
+    repository.lab.blueprint.networkAttachments['attachment-server-03'] = {
+      id: 'attachment-server-03',
+      labId: 'lab-test',
+      endpoint: { kind: 'machine-nic', interfaceId: 'nic-server-03' },
+      segmentId: 'segment-lan-01',
+      enabled: true
+    };
+    repository.lab.runtimeState.machines['server-03'] = {
+      machineId: 'server-03',
+      revision: 0,
+      powerState: 'running',
+      bootState: 'ready',
+      ownershipMode: 'legacy-isolated',
+      providerSnapshotRevision: 0
+    };
+    repository.lab.runtimeState.machineNetworks['server-03'] = makeNetwork('192.168.20.20', 'nic-server-03');
+
+    const added = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'route.add', {
+        id: 'on-link-20',
+        destination: '192.168.20.0/24',
+        interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' },
+        metric: 10
+      }), 'corr-on-link-route');
+    expect(added.ok).toBe(true);
+
+    const ping = await engine.execute('lab-test', 'server-01',
+      request('server-01', 'icmp.echo', { destination: '192.168.20.20', count: 1 }), 'corr-on-link-ping');
+    expect(ping.ok).toBe(true);
+    if (!ping.ok) return;
+    expect(ping.result).toMatchObject({
+      sourceAddress: '192.168.10.10',
+      destinationAddress: '192.168.20.20',
+      destinationMachineId: 'server-03',
+      received: 1
+    });
   });
 
   it('does not deliver ICMP across isolated Segments without a Router', async () => {

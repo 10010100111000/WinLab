@@ -38,6 +38,7 @@ interface ActiveEndpoint {
 }
 
 const ARP_TTL_MS = 60_000;
+const MAX_ARP_CACHE_ENTRIES_PER_INTERFACE = 256;
 const MAX_EVENTS = 1000;
 
 function fail(code: NetworkEngineError['code'], message: string, details?: Record<string, unknown>): OperationOutcome {
@@ -102,11 +103,16 @@ function getMachinePower(lab: LabRecord, machineId: string): string | null {
   return lab.runtimeState.machines[machineId]?.powerState || null;
 }
 
-function getAttachmentForInterface(lab: LabRecord, interfaceId: string): NetworkAttachmentDefinition | null {
+function getEnabledAttachmentsForInterface(lab: LabRecord, interfaceId: string): NetworkAttachmentDefinition[] {
   return Object.values(lab.blueprint.networkAttachments)
-    .find(attachment => attachment.enabled
+    .filter(attachment => attachment.enabled
       && attachment.endpoint.kind === 'machine-nic'
-      && attachment.endpoint.interfaceId === interfaceId) || null;
+      && attachment.endpoint.interfaceId === interfaceId);
+}
+
+function getAttachmentForInterface(lab: LabRecord, interfaceId: string): NetworkAttachmentDefinition | null {
+  const attachments = getEnabledAttachmentsForInterface(lab, interfaceId);
+  return attachments.length === 1 ? attachments[0] : null;
 }
 
 function getInterface(lab: LabRecord, machineId: string, interfaceId: string): {
@@ -127,6 +133,7 @@ function getActiveEndpoints(lab: LabRecord, segmentId: string, address?: string)
     const interfaceId = attachment.endpoint.interfaceId;
     const definition = lab.blueprint.networkInterfaces[interfaceId];
     if (!definition || !definition.enabledByDefault) continue;
+    if (getAttachmentForInterface(lab, interfaceId)?.id !== attachment.id) continue;
     const machineId = definition.machineId;
     if (getMachinePower(lab, machineId) !== 'running') continue;
     const config = lab.runtimeState.machineNetworks[machineId]?.interfaces[interfaceId];
@@ -248,10 +255,12 @@ function validateTopology(lab: LabRecord): { valid: boolean; issues: Array<{ cod
   for (const segment of Object.values(lab.blueprint.networkSegments)) {
     const macOwners = new Map<string, string>();
     const ipOwners = new Map<string, string>();
+    const seenNics = new Set<string>();
     for (const attachment of Object.values(lab.blueprint.networkAttachments)) {
       if (!attachment.enabled || attachment.segmentId !== segment.id || attachment.endpoint.kind !== 'machine-nic') continue;
       const nic = lab.blueprint.networkInterfaces[attachment.endpoint.interfaceId];
-      if (!nic) continue;
+      if (!nic || seenNics.has(nic.id)) continue;
+      seenNics.add(nic.id);
       const mac = nic.macAddress.toUpperCase();
       if (macOwners.has(mac)) issues.push({ code: 'MacConflict', message: 'Duplicate MAC address on the same Segment.', resourceId: nic.id });
       else macOwners.set(mac, nic.id);
@@ -271,6 +280,13 @@ function validateMachineAndInterface(lab: LabRecord, machineId: string, interfac
   }
   if (!getInterface(lab, machineId, interfaceId)) {
     return fail('InvalidReference', 'The NIC does not belong to the calling Machine or has no Runtime configuration.', { machineId, interfaceId });
+  }
+  const attachments = getEnabledAttachmentsForInterface(lab, interfaceId);
+  if (attachments.length > 1) {
+    return fail('InvalidReference', 'The NIC has multiple enabled Attachments; Network Engine v1 requires exactly one.', {
+      interfaceId,
+      attachmentIds: attachments.map(attachment => attachment.id)
+    });
   }
   return null;
 }
@@ -300,10 +316,16 @@ function resolveArp(
 
   const candidates = getActiveEndpoints(lab, segmentId, address);
   if (candidates.length > 1) {
-    return fail('AddressConflict', 'More than one active NIC on this Segment owns the requested IPv4 address.', {
+    addEvent(lab, sourceMachineId, 'network.arp.conflict', {
+      interfaceId,
+      address,
+      segmentId,
+      interfaceIds: candidates.map(item => item.interfaceId)
+    }, now, correlationId);
+    return { ...fail('AddressConflict', 'More than one active NIC on this Segment owns the requested IPv4 address.', {
       address,
       interfaceIds: candidates.map(item => item.interfaceId)
-    });
+    }), changed: true };
   }
   if (!candidates.length) {
     addEvent(lab, sourceMachineId, 'network.arp.request', { interfaceId, address, segmentId }, now, correlationId);
@@ -319,7 +341,18 @@ function resolveArp(
   }
 
   addEvent(lab, sourceMachineId, 'network.arp.request', { interfaceId, address, segmentId }, now, correlationId);
-  machineNetwork.arpCache = machineNetwork.arpCache.filter(entry => !(entry.interfaceId === interfaceId && entry.address === address));
+  machineNetwork.arpCache = machineNetwork.arpCache.filter(entry =>
+    entry.expiresAtSimulated > now && !(entry.interfaceId === interfaceId && entry.address === address));
+  const interfaceEntries = machineNetwork.arpCache.filter(entry => entry.interfaceId === interfaceId);
+  if (interfaceEntries.length >= MAX_ARP_CACHE_ENTRIES_PER_INTERFACE) {
+    const oldest = interfaceEntries[0];
+    machineNetwork.arpCache = machineNetwork.arpCache.filter(entry => entry !== oldest);
+    addEvent(lab, sourceMachineId, 'network.arp.cache.evicted', {
+      interfaceId,
+      address: oldest.address,
+      macAddress: oldest.macAddress
+    }, now, correlationId);
+  }
   const entry: ArpCacheEntry = {
     interfaceId,
     address,
@@ -409,7 +442,13 @@ function executeOperation(
       }
       const config = machineNetwork.interfaces[interfaceId];
       if (config.addresses.some(item => item.address === address)) {
-        return fail('AddressConflict', 'The NIC already has this IPv4 address.', { address, interfaceId });
+        addEvent(lab, machineId, 'network.address.conflict', {
+          interfaceId,
+          address,
+          conflictingInterfaceId: interfaceId,
+          reason: 'same-interface'
+        }, now, correlationId);
+        return { ...fail('AddressConflict', 'The NIC already has this IPv4 address.', { address, interfaceId }), changed: true };
       }
       const segmentId = getSegmentId(lab, interfaceId);
       if (segmentId) {
@@ -419,18 +458,29 @@ function executeOperation(
           if (!nic || (nic.machineId === machineId && nic.id === interfaceId)) continue;
           const otherConfig = lab.runtimeState.machineNetworks[nic.machineId]?.interfaces[nic.id];
           if (otherConfig?.addresses.some(item => item.address === address)) {
-            return fail('AddressConflict', 'The IPv4 address is already configured on another NIC in this L2 Segment.', {
+            addEvent(lab, machineId, 'network.address.conflict', {
               address,
               interfaceId,
               conflictingInterfaceId: nic.id,
               conflictingMachineId: nic.machineId
-            });
+            }, now, correlationId);
+            return { ...fail('AddressConflict', 'The IPv4 address is already configured on another NIC in this L2 Segment.', {
+              address,
+              interfaceId,
+              conflictingInterfaceId: nic.id,
+              conflictingMachineId: nic.machineId
+            }), changed: true };
           }
           if (nic.macAddress.toUpperCase() === lab.blueprint.networkInterfaces[interfaceId].macAddress.toUpperCase()) {
-            return fail('MacConflict', 'The MAC address is already used on another NIC in this L2 Segment.', {
+            addEvent(lab, machineId, 'network.mac.conflict', {
+              interfaceId,
+              conflictingInterfaceId: nic.id,
+              segmentId
+            }, now, correlationId);
+            return { ...fail('MacConflict', 'The MAC address is already used on another NIC in this L2 Segment.', {
               interfaceId,
               conflictingInterfaceId: nic.id
-            });
+            }), changed: true };
           }
         }
       }
@@ -476,6 +526,8 @@ function executeOperation(
       if (nextHop) {
         const config = machineNetwork.interfaces[interfaceId];
         const reachable = config.addresses.some(item => item.origin === 'static'
+          && nextHop !== item.address
+          && hostAddressIsUsable(nextHop, item.prefixLength)
           && containsAddress({ network: (ipv4ToInt(item.address)! & prefixMask(item.prefixLength)) >>> 0, prefixLength: item.prefixLength, text: '' }, nextHop));
         if (!reachable) return fail('GatewayUnreachable', 'The next hop must be on a directly connected IPv4 prefix of the selected NIC.', { nextHop, interfaceId });
       }
@@ -511,6 +563,48 @@ function executeOperation(
       return resolveArp(lab, machineId, String(args.interfaceId), String(args.address), now, correlationId);
     }
 
+    case 'arp.list': {
+      const interfaceId = args.interfaceId ? String(args.interfaceId) : undefined;
+      if (interfaceId) {
+        const invalid = validateMachineAndInterface(lab, machineId, interfaceId);
+        if (invalid) return invalid;
+      }
+      const entries = machineNetwork.arpCache
+        .filter(entry => entry.expiresAtSimulated > now && (!interfaceId || entry.interfaceId === interfaceId))
+        .sort((a, b) => a.interfaceId.localeCompare(b.interfaceId) || a.address.localeCompare(b.address));
+      return success({ entries }, false);
+    }
+
+    case 'arp.remove': {
+      const interfaceId = String(args.interfaceId);
+      const address = String(args.address);
+      const invalid = validateMachineAndInterface(lab, machineId, interfaceId);
+      if (invalid) return invalid;
+      const before = machineNetwork.arpCache.length;
+      machineNetwork.arpCache = machineNetwork.arpCache.filter(entry =>
+        !(entry.interfaceId === interfaceId && entry.address === address));
+      if (machineNetwork.arpCache.length === before) {
+        return fail('InvalidReference', 'The requested ARP cache entry does not exist on this NIC.', { interfaceId, address });
+      }
+      addEvent(lab, machineId, 'network.arp.cache.removed', { interfaceId, address }, now, correlationId);
+      return success({ interfaceId, address }, true);
+    }
+
+    case 'arp.clear': {
+      const interfaceId = args.interfaceId ? String(args.interfaceId) : undefined;
+      if (interfaceId) {
+        const invalid = validateMachineAndInterface(lab, machineId, interfaceId);
+        if (invalid) return invalid;
+      }
+      const before = machineNetwork.arpCache.length;
+      machineNetwork.arpCache = machineNetwork.arpCache.filter(entry =>
+        interfaceId ? entry.interfaceId !== interfaceId : false);
+      const removed = before - machineNetwork.arpCache.length;
+      if (!removed) return success({ removed: 0 }, false);
+      addEvent(lab, machineId, 'network.arp.cache.cleared', { interfaceId, removed }, now, correlationId);
+      return success({ removed }, true);
+    }
+
     case 'icmp.echo': {
       const destination = String(args.destination);
       const count = Number(args.count || 4);
@@ -532,7 +626,7 @@ function executeOperation(
           ? fail('InterfaceDown', 'The only matching connected route belongs to an administratively down NIC.', { destination })
           : fail('NoRoute', 'No route matches the destination IPv4 address.', { destination });
       }
-      if (route.origin !== 'system' || route.nextHop) {
+      if (route.nextHop) {
         return fail('CommandNotSupported', 'Network Engine v1 does not forward packets through a Router or static next hop.', { routeId: route.id, nextHop: route.nextHop });
       }
       if (route.interface.kind !== 'machine-nic') {
@@ -541,8 +635,13 @@ function executeOperation(
       const interfaceId = route.interface.interfaceId;
       const source = getInterface(lab, machineId, interfaceId);
       if (!source || source.config.adminState !== 'up') return fail('InterfaceDown', 'The selected egress NIC is not operational.', { interfaceId });
-      const sourceAddress = source.config.addresses.find(item => item.origin === 'static'
-        && containsAddress({ network: (ipv4ToInt(item.address)! & prefixMask(item.prefixLength)) >>> 0, prefixLength: item.prefixLength, text: '' }, destination));
+      const sourceAddress = source.config.addresses.find(item => item.origin === 'static' && (
+        route.origin === 'static' || containsAddress({
+          network: (ipv4ToInt(item.address)! & prefixMask(item.prefixLength)) >>> 0,
+          prefixLength: item.prefixLength,
+          text: ''
+        }, destination)
+      ));
       if (!sourceAddress) return fail('NoRoute', 'The selected route has no usable source IPv4 address.', { interfaceId });
       const segmentId = getSegmentId(lab, interfaceId);
       if (!segmentId) return fail('HostUnreachable', 'The egress NIC is not attached to an active L2 Segment.', { interfaceId });
@@ -631,7 +730,9 @@ export class NetworkEngine {
           callerMachineId,
           parsed.data.operation,
           parsed.data.arguments as Record<string, unknown>,
-          this.now(),
+          lab.runtimeState.clock.mode === 'manual'
+            ? lab.runtimeState.clock.simulatedNow
+            : this.now(),
           correlationId
         );
         if (outcome.changed) {
