@@ -22,7 +22,28 @@
   }
 
   /* ================================================================ adapters and IP */
+  function isHostedNetwork() {
+    return !!(WS.runtime && WS.runtime.hosted);
+  }
+  function throwSharedError(ctx, error, cls = 'NetworkEngine') {
+    const code = error && error.code ? error.code : 'NetworkEngineError';
+    ctx.throw({
+      message: error && error.message ? error.message : 'The shared Network Engine request failed.',
+      category: code === 'NotSupported' || code === 'CommandNotSupported' ? 'NotImplemented' : 'InvalidOperation',
+      targetType: cls,
+      exception: 'CimException',
+      id: code + ',' + ctx.name
+    });
+  }
   function adaptersFor(ctx, p, cls = 'MSFT_NetAdapter') {
+    if (isHostedNetwork()) {
+      ctx.throw({
+        message: 'This cmdlet has not been migrated to the shared Lab Network Engine.',
+        category: 'NotImplemented',
+        exception: 'NotSupportedException',
+        id: 'SharedNetworkEngineRequired,' + ctx.name
+      });
+    }
     const all = WS.net.adapters();
     if (p.InterfaceIndex != null) { const a = all.filter(x => toArray(p.InterfaceIndex).includes(x.ifIndex)); if (!a.length) notFound(ctx, cls, 'InterfaceIndex', p.InterfaceIndex); return a; }
     const names = p.InterfaceAlias || p.Name;
@@ -31,6 +52,63 @@
     for (const n of toArray(names)) {
       const hits = all.filter(a => wild(n, a.name));
       if (!hits.length) notFound(ctx, cls, p.InterfaceAlias ? 'InterfaceAlias' : 'Name', n);
+      out.push(...hits);
+    }
+    return out;
+  }
+  async function adaptersForCommand(ctx, p, cls = 'MSFT_NetAdapter') {
+    if (!isHostedNetwork()) return adaptersFor(ctx, p, cls);
+    let interfaceData, routeData;
+    try {
+      [interfaceData, routeData] = await Promise.all([
+        WS.net.shared.listInterfaces(),
+        WS.net.shared.listRoutes()
+      ]);
+    } catch (error) {
+      throwSharedError(ctx, error, cls);
+    }
+    const all = (interfaceData.interfaces || []).map(item => {
+      const definition = item.definition;
+      const config = item.configuration;
+      const attachment = item.attachment;
+      const defaultRoute = (routeData.routes || []).find(route =>
+        route.destination === '0.0.0.0/0'
+        && route.interface.kind === 'machine-nic'
+        && route.interface.interfaceId === definition.id
+      );
+      const addresses = config ? config.addresses : [];
+      const primary = addresses.find(address => address.origin === 'static') || addresses[0];
+      return {
+        name: definition.name,
+        ifIndex: config.interfaceIndex,
+        description: 'WinLab Virtual Ethernet Adapter',
+        mac: definition.macAddress,
+        enabled: !!config && config.adminState === 'up',
+        connected: !!attachment && attachment.enabled,
+        linkSpeed: '1 Gbps',
+        dhcp: !!config && config.dhcp.enabled,
+        ip: primary ? primary.address : null,
+        prefix: primary ? primary.prefixLength : 24,
+        gateway: defaultRoute ? (defaultRoute.nextHop || null) : null,
+        dnsServers: config ? config.dnsServers.slice() : [],
+        dnsSuffix: config && config.searchSuffixes.length ? config.searchSuffixes[0] : '',
+        ipv6: false,
+        bindings: {},
+        addresses,
+        sharedInterfaceId: definition.id
+      };
+    });
+    if (p.InterfaceIndex != null) {
+      const selected = all.filter(adapter => toArray(p.InterfaceIndex).includes(adapter.ifIndex));
+      if (!selected.length) notFound(ctx, cls, 'InterfaceIndex', p.InterfaceIndex);
+      return selected;
+    }
+    const names = p.InterfaceAlias || p.Name;
+    if (names == null) return all;
+    const out = [];
+    for (const name of toArray(names)) {
+      const hits = all.filter(adapter => wild(name, adapter.name));
+      if (!hits.length) notFound(ctx, cls, p.InterfaceAlias ? 'InterfaceAlias' : 'Name', name);
       out.push(...hits);
     }
     return out;
@@ -44,7 +122,13 @@
     }, { str: ip });
     if (a.enabled && WS.net.status(a) !== 'Disconnected') {
       if (WS.net.bound(a, 'ms_tcpip6')) out.push(mk(a.linkLocal6.replace(/%\d+$/, ''), 'IPv6', 64, 'WellKnown', 'Preferred', a.name, a.ifIndex));
-      if (a.ip && a.ip !== '0.0.0.0' && WS.net.bound(a, 'ms_tcpip')) out.push(mk(a.ip, 'IPv4', a.prefix, /^169\.254/.test(a.ip) ? 'WellKnown' : a.dhcp ? 'Dhcp' : 'Manual', WS.net.status(a) === 'Duplicate' ? 'Duplicate' : 'Preferred', a.name, a.ifIndex));
+      if (WS.net.bound(a, 'ms_tcpip')) {
+        const addresses = a.addresses || (a.ip ? [{ address: a.ip, prefixLength: a.prefix, origin: a.dhcp ? 'dhcp' : 'static' }] : []);
+        for (const assignment of addresses) {
+          const origin = assignment.origin === 'dhcp' ? 'Dhcp' : /^169\\.254\\./.test(assignment.address) ? 'WellKnown' : 'Manual';
+          out.push(mk(assignment.address, 'IPv4', assignment.prefixLength, origin, WS.net.status(a) === 'Duplicate' ? 'Duplicate' : 'Preferred', a.name, a.ifIndex));
+        }
+      }
     }
     return out;
   }
@@ -52,13 +136,13 @@
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPAddress', { list: ipList });
   cmdlet({ name: 'Get-NetIPAddress', module: 'NetTCPIP', synopsis: 'Gets the IP address configuration.',
     params: { IPAddress: { type: 'string[]', pos: 0 }, InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum[]', values: ['IPv4', 'IPv6'], enumType: 'AddressFamily' }, PrefixOrigin: { type: 'string[]' } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const loop = [
         psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPAddress', { IPAddress: '::1', InterfaceIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: 'IPv6', Type: 'Unicast', PrefixLength: 128, PrefixOrigin: 'WellKnown', SuffixOrigin: 'WellKnown', AddressState: 'Preferred', ValidLifetime: 'Infinite ([TimeSpan]::MaxValue)', PreferredLifetime: 'Infinite ([TimeSpan]::MaxValue)', SkipAsSource: false, PolicyStore: 'ActiveStore' }, { str: '::1' }),
         psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPAddress', { IPAddress: '127.0.0.1', InterfaceIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: 'IPv4', Type: 'Unicast', PrefixLength: 8, PrefixOrigin: 'WellKnown', SuffixOrigin: 'WellKnown', AddressState: 'Preferred', ValidLifetime: 'Infinite ([TimeSpan]::MaxValue)', PreferredLifetime: 'Infinite ([TimeSpan]::MaxValue)', SkipAsSource: false, PolicyStore: 'ActiveStore' }, { str: '127.0.0.1' })
       ];
       let all = [];
-      const adapters = p.InterfaceAlias || p.InterfaceIndex ? adaptersFor(ctx, p, 'MSFT_NetIPAddress') : WS.net.adapters();
+      const adapters = await adaptersForCommand(ctx, p, 'MSFT_NetIPAddress');
       for (const a of adapters) all.push(...ipObjs(a));
       if (!p.InterfaceAlias && !p.InterfaceIndex) all.push(...loop);
       if (p.InterfaceAlias && p.InterfaceAlias.some(n => wild(n, LOOP.name))) all.push(...loop);
