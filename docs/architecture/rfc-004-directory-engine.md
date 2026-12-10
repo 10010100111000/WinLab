@@ -78,10 +78,24 @@ Directory Engine 负责：
 
 ### 4.1 Lab Runtime State
 
-RFC 001 §15 已将 Forest、Domain、Partition、DC、Replica 和 SYSVOL 放在 LabRuntimeState。RFC 004 对该结构作如下明确约束：
+RFC 001 §15 已将 Forest、Domain、Partition、DC、Replica 和 SYSVOL 放在 LabRuntimeState。RFC 004 固定采用该顶层布局，不再保留第二种目录聚合形态。
 
-- 继续使用 RFC 001 §15 的顶层字段：forests、domains、directoryPartitions、domainControllers、directoryReplicas、sysvolReplicas。
-- 新增 directoryRevision、directoryEvents、directoryEventSequence。
+LabRuntimeState 必须包含以下目录字段：
+
+~~~typescript
+interface LabRuntimeState {
+  forests: Record<ForestId, ForestState>;
+  domains: Record<DomainId, DomainState>;
+  directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
+  domainControllers: Record<DomainControllerId, DomainControllerState>;
+  directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
+  sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
+  directoryRevision: number;
+  directoryEvents: DirectoryEvent[];
+  directoryEventSequence: number;
+}
+~~~
+
 - 不新增 runtimeState.directory 镜像对象，也不把同一批 Map 同时放在顶层和子对象中。
 - Network / Protocol / Directory 各自拥有独立 Revision 和 Event Sequence；Lab runtimeRevision 仍作为整个 Lab 的提交版本。
 - DirectoryIndexes 只存在于 Engine 内存，不写入 Lab Package。
