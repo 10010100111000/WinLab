@@ -566,7 +566,44 @@
 
   /* ================================================================ DnsServer */
   const DNSM = 'DnsServer';
-  const dnsCmd = def => cmdlet({ module: DNSM, version: '2.0.0.0', feature: 'RSAT-DNS-Server', cls: def.name, ...def });
+  // ps-cmdlets-net.js registers the Host-owned DNS commands before this file loads.
+  // Do not let the legacy WS.dns definitions below overwrite those Hosted handlers.
+  // Other DnsServer commands remain discoverable in Hosted mode but fail explicitly
+  // until their Host Protocol Service operations are implemented.
+  const HOSTED_DNS_CMDLETS = new Set([
+    'Get-DnsServerZone',
+    'Add-DnsServerPrimaryZone',
+    'Remove-DnsServerZone',
+    'Get-DnsServerResourceRecord',
+    'Add-DnsServerResourceRecordA',
+    'Add-DnsServerResourceRecordCName',
+    'Add-DnsServerResourceRecordSrv',
+    'Add-DnsServerResourceRecordTxt',
+    'Remove-DnsServerResourceRecord'
+  ]);
+  const dnsCmd = def => {
+    if (WS.runtime && WS.runtime.hosted) {
+      if (HOSTED_DNS_CMDLETS.has(def.name)) return;
+      return cmdlet({
+        name: def.name,
+        module: DNSM,
+        version: '2.0.0.0',
+        cls: def.cls || def.name,
+        synopsis: def.synopsis,
+        params: def.params,
+        shouldProcess: def.shouldProcess,
+        process(ctx) {
+          ctx.throw({
+            message: `${def.name} is not implemented by the Hosted DNS Service.`,
+            category: 'NotImplemented',
+            exception: 'NotSupportedException',
+            id: `NotSupported,${def.name}`
+          });
+        }
+      });
+    }
+    return cmdlet({ module: DNSM, version: '2.0.0.0', feature: 'RSAT-DNS-Server', cls: def.name, ...def });
+  };
   function dnsCheck(ctx, cls = 'DnsServerZone') {
     if (!WS.dns.isInstalled() || !WS.svc.isRunning('DNS')) ctx.throw({ message: `Failed to get information for server ${WS.sys.name}.`, category: 'ResourceUnavailable', target: WS.sys.name, targetType: `root/Microsoft/Windows/DNS/${cls}`, exception: 'CimException', id: `WIN32 1722,${ctx.name}` });
   }
