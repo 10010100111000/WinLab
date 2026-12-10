@@ -118,6 +118,7 @@ function addObject(
   partitionId: string,
   domainSid: string,
   now: number,
+  usnAllocator: { value: number },
   objectClasses: string[],
   rdnAttribute: string,
   rdnValue: string,
@@ -140,7 +141,7 @@ function addObject(
 
   const distinguishedName = options.rootDn
     || (rdnAttribute + '=' + escapeRdnValue(rdnValue) + (parent ? ',' + parent.distinguishedName : ''));
-  const usn = replica.highestCommittedUsn + 1;
+  const usn = ++usnAllocator.value;
   replica.highestCommittedUsn = usn;
   replica.revision += 1;
 
@@ -171,13 +172,14 @@ function addLinkedValue(
   replica: DirectoryReplicaState,
   partitionId: string,
   invocationId: string,
+  usnAllocator: { value: number },
   sourceObjectId: string,
   targetObjectId: string,
   kind: 'member' | 'gpo-link',
   options: { order?: number; flags?: number } = {}
 ): void {
   const id = makeId('directory-link');
-  const usn = replica.highestCommittedUsn + 1;
+  const usn = ++usnAllocator.value;
   replica.highestCommittedUsn = usn;
   replica.revision += 1;
   replica.linkedValues[id] = {
@@ -247,13 +249,14 @@ function addGroup(
   partitionId: string,
   domainSid: string,
   now: number,
+  usnAllocator: { value: number },
   parent: DirectoryObjectRecord,
   name: string,
   rid: number,
   scope: 'global' | 'universal' | 'domain-local'
 ): DirectoryObjectRecord {
   const groupType = scope === 'global' ? -2147483646 : scope === 'universal' ? -2147483640 : -2147483644;
-  return addObject(replica, partitionId, domainSid, now, ['top', 'group'], 'CN', name, parent, {
+  return addObject(replica, partitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', name, parent, {
     sAMAccountName: stringValue(name),
     groupType: integerValue(groupType),
     description: stringValue(name)
@@ -265,13 +268,14 @@ function addUser(
   partitionId: string,
   domainSid: string,
   now: number,
+  usnAllocator: { value: number },
   parent: DirectoryObjectRecord,
   name: string,
   rid: number,
   userAccountControl: number,
   primaryGroupId: number
 ): DirectoryObjectRecord {
-  return addObject(replica, partitionId, domainSid, now, ['top', 'person', 'organizationalPerson', 'user'], 'CN', name, parent, {
+  return addObject(replica, partitionId, domainSid, now, usnAllocator, ['top', 'person', 'organizationalPerson', 'user'], 'CN', name, parent, {
     sAMAccountName: stringValue(name),
     displayName: stringValue(name),
     userAccountControl: integerValue(userAccountControl),
@@ -338,6 +342,7 @@ function createForest(
   const domainControllerId = 'dc-' + callerMachineId;
   const invocationId = crypto.randomUUID();
   const domainSid = createDomainSid();
+  const usnAllocator = { value: 0 };
   const functionalLevel = request.functionalLevel || 'WindowsServer2025';
 
   const schemaReplica = createReplica(makeId('directory-replica'), schemaPartitionId, domainControllerId, invocationId);
@@ -434,12 +439,12 @@ function createForest(
 
   server.attributes.serverReference = stringValue(computer.distinguishedName);
 
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, domainAdmins.id, administrator.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, enterpriseAdmins.id, administrator.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, schemaAdmins.id, administrator.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, builtinAdministrators.id, domainAdmins.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, builtinAdministrators.id, enterpriseAdmins.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, domainControllers.id, computer.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainAdmins.id, administrator.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, enterpriseAdmins.id, administrator.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, schemaAdmins.id, administrator.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, domainAdmins.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, enterpriseAdmins.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllers.id, computer.id, 'member');
 
   const policies = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Policies', system, {});
   const defaultDomainPolicyGuid = '31b2f340-016d-11d2-945f-00c04fb984f9';
@@ -458,12 +463,13 @@ function createForest(
     versionNumber: integerValue(0),
     flags: integerValue(0)
   }, { objectGuid: defaultDcPolicyGuid });
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, domainRoot.id, defaultDomainPolicy.id, 'gpo-link', { order: 1, flags: 0 });
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, domainControllersOu.id, defaultDcPolicy.id, 'gpo-link', { order: 1, flags: 0 });
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainRoot.id, defaultDomainPolicy.id, 'gpo-link', { order: 1, flags: 0 });
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllersOu.id, defaultDcPolicy.id, 'gpo-link', { order: 1, flags: 0 });
 
   const replicas: DirectoryReplicaState[] = [schemaReplica, configurationReplica, domainReplica];
   for (const replica of replicas) {
-    replica.upToDatenessVector[invocationId] = replica.highestCommittedUsn;
+    replica.highestCommittedUsn = usnAllocator.value;
+    replica.upToDatenessVector[invocationId] = usnAllocator.value;
   }
 
   const forest: ForestState = {
