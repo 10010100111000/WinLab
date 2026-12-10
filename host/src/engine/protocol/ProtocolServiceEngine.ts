@@ -462,6 +462,160 @@ export class ProtocolServiceEngine {
       return { ok: true, result: services };
     }
 
+    if (parsed.data.operation === 'dns.service.sync') {
+      const syncRequest = parsed.data;
+      try {
+        return await this.repository.mutateLab<ProtocolServiceResult<unknown>>(labId, current => {
+          const simulatedAt = current.runtimeState.clock.mode === 'manual'
+            ? current.runtimeState.clock.simulatedNow
+            : this.now();
+          const recordedAt = this.now();
+          const existing = Object.values(current.runtimeState.services).filter((candidate): candidate is DnsServiceInstanceState =>
+            candidate.hostMachineId === callerMachineId && candidate.serviceType === 'dns');
+
+          if (!syncRequest.installed) {
+            if (!existing.length) {
+              return {
+                changed: false,
+                value: { ok: true, result: { installed: false, status: 'stopped', serviceInstanceId: null } }
+              };
+            }
+            for (const service of existing) {
+              delete current.runtimeState.services[service.id];
+              appendServiceEvent(current, callerMachineId, service.id, correlationId, simulatedAt, recordedAt, 'protocol.dns.service.removed', {
+                serviceInstanceId: service.id,
+                reason: 'dns-role-uninstalled'
+              });
+            }
+            current.runtimeState.serviceRevision += 1;
+            current.metadata.runtimeRevision += 1;
+            return {
+              changed: true,
+              value: { ok: true, result: { installed: false, status: 'stopped', serviceInstanceId: null } }
+            };
+          }
+
+          if (!current.blueprint.machines[callerMachineId]) {
+            return {
+              changed: false,
+              value: { ok: false, error: error('DNS_SERVER_UNAVAILABLE', 'The caller Machine does not exist in this Lab.') }
+            };
+          }
+          const machineNetwork = current.runtimeState.machineNetworks[callerMachineId];
+          const interfaceIds = machineNetwork
+            ? Object.keys(machineNetwork.interfaces).filter(interfaceId =>
+                current.blueprint.networkInterfaces[interfaceId]?.machineId === callerMachineId)
+            : [];
+          if (!interfaceIds.length) {
+            return {
+              changed: false,
+              value: { ok: false, error: error('DNS_SERVER_UNAVAILABLE', 'The DNS Server Machine has no registered Network Interface.') }
+            };
+          }
+          if (existing.length > 1) {
+            return {
+              changed: false,
+              value: { ok: false, error: error('DNS_SERVER_UNAVAILABLE', 'More than one DNS Service Instance is registered on this Machine.', {
+                serviceInstanceIds: existing.map(service => service.id)
+              }) }
+            };
+          }
+
+          const bindings = interfaceIds.map(interfaceId => ({
+            interfaceId,
+            port: 53,
+            transport: 'udp' as const
+          }));
+          const serviceId = existing[0]?.id || 'dns-' + callerMachineId;
+          const collision = current.runtimeState.services[serviceId];
+          if (collision && collision.serviceType !== 'dns') {
+            return {
+              changed: false,
+              value: { ok: false, error: error('DNS_SERVER_UNAVAILABLE', 'The stable DNS Service Instance ID is already used by another Protocol Service.') }
+            };
+          }
+
+          const service: DnsServiceInstanceState = existing[0] || {
+            id: serviceId,
+            hostMachineId: callerMachineId,
+            serviceType: 'dns',
+            status: syncRequest.status,
+            bindings,
+            configuration: {
+              recursionEnabled: false,
+              allowZoneTransfers: false,
+              listenOn: 'bound-interfaces'
+            },
+            runtimeData: { zones: {} },
+            revision: 0
+          };
+          const wasRegistered = !existing.length;
+          const statusChanged = service.status !== syncRequest.status;
+          const bindingsChanged = JSON.stringify(service.bindings) !== JSON.stringify(bindings);
+          if (!wasRegistered && !statusChanged && !bindingsChanged) {
+            return {
+              changed: false,
+              value: {
+                ok: true,
+                result: {
+                  installed: true,
+                  serviceInstanceId: service.id,
+                  status: service.status,
+                  bindings: structuredClone(service.bindings),
+                  revision: service.revision
+                }
+              }
+            };
+          }
+
+          service.status = syncRequest.status;
+          service.bindings = bindings;
+          service.revision += 1;
+          current.runtimeState.services[service.id] = service;
+          if (wasRegistered) {
+            appendServiceEvent(current, callerMachineId, service.id, correlationId, simulatedAt, recordedAt, 'protocol.dns.service.registered', {
+              serviceInstanceId: service.id,
+              bindingCount: bindings.length
+            });
+          } else if (bindingsChanged) {
+            appendServiceEvent(current, callerMachineId, service.id, correlationId, simulatedAt, recordedAt, 'protocol.dns.service.bindings.reconciled', {
+              serviceInstanceId: service.id,
+              bindingCount: bindings.length
+            });
+          }
+          if (statusChanged || wasRegistered) {
+            appendServiceEvent(
+              current,
+              callerMachineId,
+              service.id,
+              correlationId,
+              simulatedAt,
+              recordedAt,
+              syncRequest.status === 'running' ? 'protocol.dns.service.started' : 'protocol.dns.service.stopped',
+              { serviceInstanceId: service.id, status: service.status }
+            );
+          }
+          current.runtimeState.serviceRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          return {
+            changed: true,
+            value: {
+              ok: true,
+              result: {
+                installed: true,
+                serviceInstanceId: service.id,
+                status: service.status,
+                bindings: structuredClone(service.bindings),
+                revision: service.revision
+              }
+            }
+          };
+        });
+      } catch (cause) {
+        return { ok: false, error: error('DNS_SERVER_UNAVAILABLE', cause instanceof Error ? cause.message : 'The DNS Service Instance could not be synchronized.') };
+      }
+    }
+
     const request = parsed.data;
     try {
       return await this.repository.mutateLab<ProtocolServiceResult<unknown>>(labId, current => {
