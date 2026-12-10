@@ -337,6 +337,7 @@ export type DirectoryAttributeValue =
 
 export interface MachineCapabilitySnapshot {
   machineId: MachineId;
+  runtimeId: string;
   providerId: 'winlab';
   revision: number;
   capturedAt: number;
@@ -527,6 +528,7 @@ export interface LabRuntimeState {
   services: Record<ServiceInstanceId, ServiceInstanceState>;
   serviceRevision: number;
   serviceEvents: ProtocolServiceEvent[];
+  machineCapabilities: Record<MachineId, MachineCapabilitySnapshot>;
   machineCapabilities: Record<MachineId, MachineCapabilitySnapshot>;
   forests: Record<ForestId, ForestState>;
   domains: Record<DomainId, DomainState>;

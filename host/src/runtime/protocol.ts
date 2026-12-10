@@ -57,6 +57,15 @@ export const RuntimeInitPayloadSchema = z.object({
 
 export type RuntimeInitPayload = z.infer<typeof RuntimeInitPayloadSchema>;
 
+export const RuntimeMachineFactsSchema = z.object({
+  providerId: z.literal('winlab'),
+  schemaVersion: z.literal(1),
+  revision: z.number().int().nonnegative(),
+  capturedAt: z.number().finite(),
+  installedRoles: z.array(z.string().min(1).max(128)).max(512),
+  windowsServices: z.record(z.string().min(1).max(128), z.enum(['running', 'stopped', 'failed']))
+});
+
 export const RuntimeLifecycleEventSchema = z.object({
   runtimeStatus: z.enum(['unmounted', 'mounting', 'awaiting-init', 'restoring', 'ready', 'flushing', 'unmounting', 'failed']),
   machinePowerState: z.enum(['stopped', 'starting', 'running', 'stopping', 'error']),

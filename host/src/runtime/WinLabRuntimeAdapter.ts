@@ -4,6 +4,7 @@ import {
   RuntimeHelloSchema,
   RuntimeInitPayloadSchema,
   RuntimeLifecycleEventSchema,
+  RuntimeMachineFactsSchema,
   RuntimeProviderSnapshotSchema,
   RuntimeEngineRequestSchema,
   type RuntimeLifecycleEvent,
@@ -244,6 +245,9 @@ export class WinLabRuntimeAdapter {
       case 'runtime.state.snapshot':
         await this.persistRuntimeSnapshot(message.payload);
         return;
+      case 'runtime.machine-facts':
+        await this.persistMachineFacts(message.payload);
+        return;
       case 'runtime.state.dirty':
         this.setStatus('dirty');
         return;
@@ -302,6 +306,32 @@ export class WinLabRuntimeAdapter {
         error: { message: failure.message }
       });
       this.callbacks.onError?.(failure);
+    }
+  }
+
+  private async persistMachineFacts(payload: unknown): Promise<void> {
+    const parsed = RuntimeMachineFactsSchema.safeParse(payload);
+    if (!parsed.success || !this.identity) {
+      this.callbacks.onError?.(new Error('WinLab Runtime Machine Capability Snapshot failed schema validation.'));
+      return;
+    }
+
+    try {
+      await this.repository.mutateLab(this.identity.labId, current => {
+        const previous = current.runtimeState.machineCapabilities[this.identity!.machineId];
+        if (previous?.runtimeId === this.identity!.runtimeId && parsed.data.revision <= previous.revision) {
+          return { value: false, changed: false };
+        }
+        current.runtimeState.machineCapabilities[this.identity!.machineId] = {
+          machineId: this.identity!.machineId,
+          runtimeId: this.identity!.runtimeId,
+          ...parsed.data
+        };
+        current.metadata.runtimeRevision += 1;
+        return { value: true, changed: true };
+      });
+    } catch (cause) {
+      this.callbacks.onError?.(cause instanceof Error ? cause : new Error(String(cause)));
     }
   }
 

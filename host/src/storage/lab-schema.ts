@@ -248,6 +248,7 @@ const DirectoryReplicaStateSchema = z.object({
 });
 const MachineCapabilitySnapshotSchema = z.object({
   machineId: id,
+  runtimeId: id,
   providerId: z.literal('winlab'),
   revision: z.number().int().nonnegative(),
   capturedAt: z.number().finite(),
@@ -354,6 +355,7 @@ const LabRecordBaseSchema = z.object({
     services: z.record(z.string(), ServiceInstanceSchema),
     serviceRevision: z.number().int().nonnegative(),
     serviceEvents: z.array(ProtocolServiceEventSchema).max(1000),
+    machineCapabilities: z.record(z.string(), MachineCapabilitySnapshotSchema),
     machineCapabilities: z.record(z.string(), MachineCapabilitySnapshotSchema),
     forests: z.record(z.string(), ForestStateSchema),
     domains: z.record(z.string(), DomainStateSchema),
@@ -590,6 +592,11 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 
   const directoryObjectOwners = new Map<string, { objectId: string; field: 'objectGuid' | 'objectSid' }>();
   const replicaPairs = new Set<string>();
+  for (const [machineId, facts] of Object.entries(runtimeState.machineCapabilities)) {
+    if (facts.machineId !== machineId) issue(['runtimeState', 'machineCapabilities', machineId, 'machineId'], 'Machine capability record key must equal machineId.');
+    if (!blueprint.machines[machineId]) issue(['runtimeState', 'machineCapabilities', machineId], 'Machine capability record references a missing Machine.');
+  }
+
   for (const [machineId, facts] of Object.entries(runtimeState.machineCapabilities)) {
     if (facts.machineId !== machineId) issue(['runtimeState', 'machineCapabilities', machineId, 'machineId'], 'Machine capability record key must equal machineId.');
     if (!blueprint.machines[machineId]) issue(['runtimeState', 'machineCapabilities', machineId], 'Machine capability record references a missing Machine.');
