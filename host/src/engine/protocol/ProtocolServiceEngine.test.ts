@@ -207,6 +207,179 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(explicit.ok).toBe(true);
   });
 
+  it('lists only Protocol Service Instances hosted by the caller Machine', async () => {
+    const local = await engine.manageDns(labId, 'server-02', 'service.list', undefined, {}, 'corr-service-list-local');
+    expect(local.ok).toBe(true);
+    if (!local.ok) return;
+    expect(local.result).toEqual([
+      expect.objectContaining({ id: 'dns-server-02', hostMachineId: 'server-02', serviceType: 'dns', status: 'running' })
+    ]);
+
+    const remote = await engine.manageDns(labId, 'server-01', 'service.list', undefined, {}, 'corr-service-list-remote');
+    expect(remote.ok).toBe(true);
+    if (remote.ok) expect(remote.result).toEqual([]);
+  });
+
+  it('creates a persisted primary zone with SOA, NS and an in-zone nameserver address', async () => {
+    const created = await engine.manageDns(
+      labId, 'server-02', 'dns.zone.create', 'dns-server-02',
+      { name: 'corp.example', fileName: 'corp.example.dns' }, 'corr-dns-zone-create'
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.result).toMatchObject({
+      name: 'corp.example.',
+      kind: 'primary',
+      storage: 'file',
+      fileName: 'C:\\Windows\\System32\\dns\\corp.example.dns',
+      paused: false
+    });
+    expect(created.result.records.map((record: { type: string; ownerName: string }) => [record.ownerName, record.type]))
+      .toEqual([['@', 'SOA'], ['@', 'NS'], ['ns1', 'A']]);
+    expect(repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones[created.result.id]).toBeDefined();
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.created');
+
+    const duplicate = await engine.manageDns(
+      labId, 'server-02', 'dns.zone.create', 'dns-server-02',
+      { name: 'CORP.EXAMPLE.' }, 'corr-dns-zone-duplicate'
+    );
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.error.code).toBe('DNS_ZONE_EXISTS');
+  });
+
+  it('enforces caller ownership for DNS administration', async () => {
+    const result = await engine.manageDns(
+      labId, 'server-01', 'dns.zone.list', 'dns-server-02', {}, 'corr-dns-admin-remote'
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('DNS_NOT_AUTHORIZED');
+  });
+
+  it('pauses and resumes zones while advancing the SOA serial', async () => {
+    const paused = await engine.manageDns(
+      labId, 'server-02', 'dns.zone.pause', 'dns-server-02',
+      { zoneId: 'zone-example-test' }, 'corr-dns-zone-pause'
+    );
+    expect(paused.ok).toBe(true);
+    if (!paused.ok) return;
+    expect(paused.result.paused).toBe(true);
+    expect(paused.result.serial).toBe(2026121002);
+
+    const resumed = await engine.manageDns(
+      labId, 'server-02', 'dns.zone.resume', 'dns-server-02',
+      { zoneId: 'zone-example-test' }, 'corr-dns-zone-resume'
+    );
+    expect(resumed.ok).toBe(true);
+    if (!resumed.ok) return;
+    expect(resumed.result.paused).toBe(false);
+    expect(resumed.result.serial).toBe(2026121003);
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.paused');
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.resumed');
+  });
+
+  it('adds, lists, updates and removes resource records with zone invariants', async () => {
+    const added = await engine.manageDns(
+      labId, 'server-02', 'dns.record.add', 'dns-server-02',
+      {
+        zoneId: 'zone-example-test',
+        record: { ownerName: 'portal', ttl: 300, type: 'A', data: { address: '192.0.2.20' } }
+      }, 'corr-dns-record-add'
+    );
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(added.result).toMatchObject({
+      ownerName: 'portal',
+      fqdn: 'portal.example.test.',
+      type: 'A',
+      data: { address: '192.0.2.20' }
+    });
+
+    const duplicate = await engine.manageDns(
+      labId, 'server-02', 'dns.record.add', 'dns-server-02',
+      {
+        zoneId: 'zone-example-test',
+        record: { ownerName: 'portal', ttl: 300, type: 'A', data: { address: '192.0.2.20' } }
+      }, 'corr-dns-record-duplicate'
+    );
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.error.code).toBe('DNS_RECORD_EXISTS');
+
+    const conflict = await engine.manageDns(
+      labId, 'server-02', 'dns.record.add', 'dns-server-02',
+      {
+        zoneId: 'zone-example-test',
+        record: { ownerName: 'portal', ttl: 300, type: 'CNAME', data: { target: 'www.example.test' } }
+      }, 'corr-dns-record-cname-conflict'
+    );
+    expect(conflict.ok).toBe(false);
+    if (!conflict.ok) expect(conflict.error.code).toBe('DNS_INVALID_RECORD');
+
+    const updated = await engine.manageDns(
+      labId, 'server-02', 'dns.record.update', 'dns-server-02',
+      {
+        zoneId: 'zone-example-test',
+        recordId: added.result.id,
+        changes: { ttl: 600, data: { address: '192.0.2.21' } }
+      }, 'corr-dns-record-update'
+    );
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.result).toMatchObject({ ttl: 600, data: { address: '192.0.2.21' } });
+
+    const listed = await engine.manageDns(
+      labId, 'server-02', 'dns.record.list', 'dns-server-02',
+      { zoneId: 'zone-example-test', ownerName: 'portal', type: 'A' }, 'corr-dns-record-list'
+    );
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.result).toHaveLength(1);
+    expect(listed.result[0]).toMatchObject({ id: added.result.id, fqdn: 'portal.example.test.' });
+
+    const removed = await engine.manageDns(
+      labId, 'server-02', 'dns.record.remove', 'dns-server-02',
+      { zoneId: 'zone-example-test', recordId: added.result.id }, 'corr-dns-record-remove'
+    );
+    expect(removed.ok).toBe(true);
+    expect(repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones['zone-example-test'].records)
+      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: added.result.id })]));
+    const events = repository.lab.runtimeState.serviceEvents.map(event => event.type);
+    expect(events).toContain('protocol.dns.record.added');
+    expect(events).toContain('protocol.dns.record.updated');
+    expect(events).toContain('protocol.dns.record.removed');
+  });
+
+  it('protects primary zone apex SOA and the last NS record from deletion', async () => {
+    const soa = await engine.manageDns(
+      labId, 'server-02', 'dns.record.remove', 'dns-server-02',
+      { zoneId: 'zone-example-test', recordId: 'record-soa' }, 'corr-dns-remove-soa'
+    );
+    expect(soa.ok).toBe(false);
+    if (!soa.ok) expect(soa.error.code).toBe('DNS_INVALID_RECORD');
+
+    const ns = await engine.manageDns(
+      labId, 'server-02', 'dns.record.remove', 'dns-server-02',
+      { zoneId: 'zone-example-test', recordId: 'record-ns' }, 'corr-dns-remove-last-ns'
+    );
+    expect(ns.ok).toBe(false);
+    if (!ns.ok) expect(ns.error.code).toBe('DNS_INVALID_RECORD');
+  });
+
+  it('deletes a DNS zone by its stable Zone ID', async () => {
+    const created = await engine.manageDns(
+      labId, 'server-02', 'dns.zone.create', 'dns-server-02',
+      { name: 'delete-me.example' }, 'corr-dns-zone-delete-create'
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const deleted = await engine.manageDns(
+      labId, 'server-02', 'dns.zone.delete', 'dns-server-02',
+      { zoneId: created.result.id }, 'corr-dns-zone-delete'
+    );
+    expect(deleted.ok).toBe(true);
+    expect(repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones[created.result.id]).toBeUndefined();
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.deleted');
+  });
+
   it('maps unreachable DNS servers to the Network Engine transport error contract', async () => {
     const result = await engine.resolveDns(labId, 'server-01', {
       name: 'www.example.test', type: 'A', server: '10.20.0.53'
