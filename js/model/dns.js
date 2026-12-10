@@ -555,6 +555,51 @@
           target: { machineId: identity.machineId },
           arguments: { name, type: String(type).toUpperCase(), ...(server ? { server } : {}) }
         });
+      },
+      admin(operation, serviceInstanceId, args = {}) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('DNS administration through the Lab Protocol Service Engine is available only in Hosted mode.'));
+        }
+        const identity = WS.runtime.initPayload;
+        if (!identity || !identity.machineId) {
+          return Promise.reject(new Error('The Hosted Runtime has no bound Machine identity.'));
+        }
+        return WS.runtime.requestEngine({
+          engine: 'protocol',
+          operation,
+          target: { machineId: identity.machineId, ...(serviceInstanceId ? { serviceInstanceId } : {}) },
+          arguments: args
+        });
+      },
+      listServices() {
+        return this.admin('service.list');
+      },
+      listZones(serviceInstanceId) {
+        return this.admin('dns.zone.list', serviceInstanceId);
+      },
+      createZone(serviceInstanceId, name, fileName) {
+        return this.admin('dns.zone.create', serviceInstanceId, { name, ...(fileName ? { fileName } : {}) });
+      },
+      deleteZone(serviceInstanceId, zoneId) {
+        return this.admin('dns.zone.delete', serviceInstanceId, { zoneId });
+      },
+      pauseZone(serviceInstanceId, zoneId) {
+        return this.admin('dns.zone.pause', serviceInstanceId, { zoneId });
+      },
+      resumeZone(serviceInstanceId, zoneId) {
+        return this.admin('dns.zone.resume', serviceInstanceId, { zoneId });
+      },
+      listRecords(serviceInstanceId, zoneId, filters = {}) {
+        return this.admin('dns.record.list', serviceInstanceId, { zoneId, ...filters });
+      },
+      addRecord(serviceInstanceId, zoneId, record) {
+        return this.admin('dns.record.add', serviceInstanceId, { zoneId, record });
+      },
+      updateRecord(serviceInstanceId, zoneId, recordId, changes) {
+        return this.admin('dns.record.update', serviceInstanceId, { zoneId, recordId, changes });
+      },
+      removeRecord(serviceInstanceId, zoneId, recordId) {
+        return this.admin('dns.record.remove', serviceInstanceId, { zoneId, recordId });
       }
     }
   });
