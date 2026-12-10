@@ -10,6 +10,7 @@ on:
       - "index.html"
       - "js/core/**"
       - "js/model/network.js"
+      - "js/model/dns.js"
       - "js/term/**"
   pull_request:
     branches:
@@ -21,6 +22,7 @@ on:
       - "index.html"
       - "js/core/**"
       - "js/model/network.js"
+      - "js/model/dns.js"
       - "js/term/**"
 
 permissions:
@@ -55,9 +57,17 @@ jobs:
       - name: Run Network Engine unit tests
         working-directory: host
         run: npm run test:unit
-      - name: Install Playwright Chromium
+      - name: Install Playwright browsers
         working-directory: host
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium firefox
+      - name: Run Standalone regression suites
+        run: |
+          FIREFOX="$(find "$HOME/.cache/ms-playwright" -type f -path '*/firefox/firefox' -print -quit)"
+          if [ -z "$FIREFOX" ]; then
+            echo "Playwright Firefox executable was not found."
+            exit 1
+          fi
+          FIREFOX="$FIREFOX" node tests/run-headless.mjs term model dns net --jobs 2
       - name: Run two-machine browser integration test
         working-directory: host
         run: npm run test:e2e
