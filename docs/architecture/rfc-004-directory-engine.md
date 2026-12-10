@@ -208,6 +208,7 @@ interface DomainControllerState {
   domainId: DomainId;
   serverObjectId: DirectoryObjectId;
   ntdsSettingsObjectId: DirectoryObjectId;
+  dsrmSecretRef: SecretRef;
   siteId?: AdSiteId;
   isGlobalCatalog: boolean;
   ntdsServiceState: "running" | "stopped" | "failed";
@@ -635,7 +636,9 @@ Join 成功至少需要：
 
 - Directory Object Attribute Bag 不存储明文密码。
 - unicodePwd、dBCSPwd、NT Hash、Kerberos Key 等敏感材料只能通过受控 Secret Store / SecretRef 访问。
-- DSRM Secret 属于 DC 的 Machine-local Security State，不是域用户密码。
+- DSRM Secret 属于 DC 的 Machine-local Security State，不是域用户密码；DomainControllerState 只保存 SecretRef，不保存 Secret 内容。
+- SecretVault 使用独立 IndexedDB 数据库保存 PBKDF2-SHA256 verifier；明文只在创建 / 验证请求期间存在于内存，不进入 LabRecord、Provider Snapshot、事件或日志。
+- SecretVault 当前只提供 DSRM 凭据验证所需的 verifier；NTLM / Kerberos 派生材料由后续认证阶段单独定义。
 - 事件、错误、PowerShell Transcript 和常规 Lab Export 不得包含明文或可直接复用的认证材料。
 - 默认 Lab Export 不包含 Secret；完整导出必须单独提示并获得确认。
 - 浏览器 IndexedDB 是本地模拟数据存储，不得宣传为加密保险箱。

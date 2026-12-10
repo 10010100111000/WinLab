@@ -378,12 +378,21 @@ export interface DirectoryPartitionState {
   domainId?: DomainId;
 }
 
+export type SecretPurpose = 'dsrm-password' | 'directory-user-password' | 'trust-secret';
+
+export interface SecretRef {
+  id: string;
+  purpose: SecretPurpose;
+  format: 'pbkdf2-sha256';
+}
+
 export interface DomainControllerState {
   id: DomainControllerId;
   machineId: MachineId;
   domainId: DomainId;
   serverObjectId: DirectoryObjectId;
   ntdsSettingsObjectId: DirectoryObjectId;
+  dsrmSecretRef: SecretRef;
   siteId?: AdSiteId;
   isGlobalCatalog: boolean;
   ntdsServiceState: 'running' | 'stopped' | 'failed';

@@ -285,12 +285,18 @@ const DirectoryPartitionStateSchema = z.object({
   rootObjectId: id,
   domainId: id.optional()
 });
+const SecretRefSchema = z.object({
+  id,
+  purpose: z.enum(['dsrm-password', 'directory-user-password', 'trust-secret']),
+  format: z.literal('pbkdf2-sha256')
+});
 const DomainControllerStateSchema = z.object({
   id,
   machineId: id,
   domainId: id,
   serverObjectId: id,
   ntdsSettingsObjectId: id,
+  dsrmSecretRef: SecretRefSchema,
   siteId: id.optional(),
   isGlobalCatalog: z.boolean(),
   ntdsServiceState: z.enum(['running', 'stopped', 'failed'])
