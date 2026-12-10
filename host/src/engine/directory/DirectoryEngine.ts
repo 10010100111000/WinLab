@@ -601,7 +601,7 @@ export class DirectoryEngine {
       const bootstrapArguments = parsed.data.arguments;
       let secretRef: SecretRef;
       try {
-        secretRef = await this.secretVault.create(labId, 'dsrm-password', bootstrapArguments.dsrmPassword);
+        secretRef = await this.secretVault.create(labId, 'dsrm-password', bootstrapArguments.dsrmPassword, callerMachineId);
       } catch (cause) {
         return failure('DIRECTORY_DSRM_SECRET_FAILED', cause instanceof Error ? cause.message : 'The DSRM SecretRef could not be created.');
       }
