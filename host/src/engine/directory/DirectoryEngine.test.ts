@@ -23,6 +23,9 @@ class MemoryLabRepository {
     const machine = this.lab.runtimeState.machines['server-02'];
     machine.powerState = 'running';
     machine.bootState = 'ready';
+    const nic = this.lab.runtimeState.machineNetworks['server-02'].interfaces['nic-server-02'];
+    nic.adminState = 'up';
+    nic.addresses = [{ address: '192.168.10.11', prefixLength: 24, origin: 'static' }];
     this.lab.runtimeState.machineCapabilities['server-02'] = {
       machineId: 'server-02',
       runtimeId: 'runtime-server-02',
