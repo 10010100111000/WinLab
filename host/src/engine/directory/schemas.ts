@@ -154,6 +154,26 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('object.restore'),
     arguments: z.object({ objectId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('group.member.add'),
+    arguments: z.object({ groupId: id, memberId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('group.member.remove'),
+    arguments: z.object({ groupId: id, memberId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('group.members.list'),
+    arguments: z.object({ groupId: id, recursive: z.boolean().default(false) }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.memberOf.list'),
+    arguments: z.object({ objectId: id, recursive: z.boolean().default(false) }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.primary-group.set'),
+    arguments: z.object({ objectId: id, groupId: id, expectedRevision: z.number().int().nonnegative() }).strict()
   }).strict()
 ]);
 

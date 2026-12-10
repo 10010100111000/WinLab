@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.1  
+> 版本：0.2  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -437,6 +437,29 @@ Group 对象必须有类型化属性：
 - 禁止环形嵌套组；查询必须有 visited 集合和深度上限。
 - primaryGroupID 不创建 member Linked Value；Get-ADGroupMember / Token Expansion 必须单独计算 Primary Group 成员。
 - Builtin SID、Domain RID 和 objectSid 必须保持真实的 Authority / SubAuthority 结构，不得用显示名称推断 SID。
+
+#### Directory Engine v1 Membership API
+
+第一阶段将上述关系语义落实为 Host-owned 命令：
+
+| Operation | 用途 |
+|---|---|
+| `group.member.add` | 创建 Group → Member Linked Value |
+| `group.member.remove` | 删除指定 Linked Value |
+| `group.members.list` | 查询直接成员；可选展开嵌套组 |
+| `object.memberOf.list` | 从 Linked Values 反向计算所属组 |
+| `object.primary-group.set` | 修改 User / Computer 的 primaryGroupID |
+
+实现约束：
+
+- 所有写操作携带 `expectedRevision`，并在同一个 Lab Repository 事务中更新 Replica、USN、Directory Revision 和事件。
+- Group Scope 约束按单域 v1 规则执行；跨 Naming Context / Domain 成员和 Foreign Security Principal 返回 NotSupported。
+- 嵌套组写入执行环路检测；成员查询使用 visited 集合，并限制最大嵌套深度为 32。
+- 成员投影返回 `membershipTypes`，区分 `linked` 与 `primary-group`；`viaGroupIds` / `viaObjectIds` 用于说明递归路径。
+- `primaryGroupID` 只能指向同一 Domain 内 security-enabled Global Group。对象创建时校验引用；后续变更必须使用专用命令，不能通过普通属性更新绕过校验。
+- 如果对象已通过 primaryGroupID 属于目标组，添加重复 member Linked Value 会被拒绝；移除 primary-group-only 关系必须先更改 Primary Group。
+- Distribution Group 的成员关系可保存，但其安全组令牌语义不在本阶段实现。
+- 这不是完整 LDAP matching / token expansion 实现；LDAP 查询和完整安全令牌生成仍由后续 RFC 阶段定义。
 
 ### 6.3 Trust
 

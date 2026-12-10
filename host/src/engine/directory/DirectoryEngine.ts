@@ -868,6 +868,203 @@ function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator: { valu
   }
 }
 
+type DirectoryGroupScope = 'global' | 'universal' | 'domain-local';
+type MembershipSource = 'linked' | 'primary-group';
+
+interface DirectoryGroupTypeInfo {
+  scope: DirectoryGroupScope;
+  securityEnabled: boolean;
+}
+
+interface GroupMemberProjection {
+  object: DirectoryObjectRecord;
+  membershipTypes: MembershipSource[];
+  viaGroupIds: string[];
+}
+
+interface MemberOfProjection {
+  group: DirectoryObjectRecord;
+  membershipTypes: MembershipSource[];
+  viaObjectIds: string[];
+}
+
+function groupTypeInfoFromValue(value: number): DirectoryGroupTypeInfo | null {
+  const flags = value >>> 0;
+  const scopeBits = flags & 0x0000000e;
+  const scope: DirectoryGroupScope | null = scopeBits === 0x2
+    ? 'global'
+    : scopeBits === 0x4
+      ? 'domain-local'
+      : scopeBits === 0x8
+        ? 'universal'
+        : null;
+  return scope ? { scope, securityEnabled: (flags & 0x80000000) !== 0 } : null;
+}
+
+function groupTypeInfo(group: DirectoryObjectRecord): DirectoryGroupTypeInfo | null {
+  if (!group.objectClasses.includes('group')) return null;
+  const value = group.attributes.groupType?.find(item => item.type === 'integer');
+  return value?.type === 'integer' ? groupTypeInfoFromValue(value.value) : null;
+}
+
+function isUserOrComputer(object: DirectoryObjectRecord): boolean {
+  return object.objectClasses.includes('user') || object.objectClasses.includes('computer');
+}
+
+function primaryGroupIdOf(object: DirectoryObjectRecord): number | null {
+  const value = object.attributes.primaryGroupID?.find(item => item.type === 'integer');
+  return value?.type === 'integer' ? value.value : null;
+}
+
+function groupRidForDomain(group: DirectoryObjectRecord, domainSid: string): number | null {
+  const prefix = domainSid + '-';
+  if (!group.objectSid?.startsWith(prefix)) return null;
+  const ridText = group.objectSid.slice(prefix.length);
+  if (!/^\d+$/.test(ridText)) return null;
+  const rid = Number(ridText);
+  return Number.isSafeInteger(rid) && rid > 0 ? rid : null;
+}
+
+function findPrimaryGroupByRid(replica: DirectoryReplicaState, domainSid: string, rid: number): DirectoryObjectRecord | null {
+  const sid = domainSid + '-' + rid;
+  return Object.values(replica.objects).find(object =>
+    object.lifecycle === 'live' && object.objectClasses.includes('group') && object.objectSid === sid
+  ) || null;
+}
+
+function isPrimaryGroupMember(group: DirectoryObjectRecord, member: DirectoryObjectRecord, domainSid: string): boolean {
+  const groupRid = groupRidForDomain(group, domainSid);
+  return groupRid != null && primaryGroupIdOf(member) === groupRid;
+}
+
+function groupScopeAllowsMember(parentScope: DirectoryGroupScope, memberScope: DirectoryGroupScope): boolean {
+  if (parentScope === 'global') return memberScope === 'global';
+  if (parentScope === 'universal') return memberScope === 'global' || memberScope === 'universal';
+  return true;
+}
+
+function wouldCreateGroupCycle(replica: DirectoryReplicaState, parentGroupId: string, memberGroupId: string): boolean {
+  const pending: Array<{ groupId: string; depth: number }> = [{ groupId: memberGroupId, depth: 0 }];
+  const visited = new Set<string>();
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.groupId === parentGroupId) return true;
+    if (visited.has(current.groupId)) continue;
+    visited.add(current.groupId);
+    if (current.depth >= 32) return true;
+    for (const link of Object.values(replica.linkedValues)) {
+      if (link.kind !== 'member' || link.sourceObjectId !== current.groupId) continue;
+      const target = replica.objects[link.targetObjectId];
+      if (target?.lifecycle === 'live' && target.objectClasses.includes('group')) {
+        pending.push({ groupId: target.id, depth: current.depth + 1 });
+      }
+    }
+  }
+  return visited.size > 10000;
+}
+
+function directGroupMembers(replica: DirectoryReplicaState, group: DirectoryObjectRecord, domainSid: string): GroupMemberProjection[] {
+  const members = new Map<string, GroupMemberProjection>();
+  for (const link of Object.values(replica.linkedValues)) {
+    if (link.kind !== 'member' || link.sourceObjectId !== group.id) continue;
+    const object = replica.objects[link.targetObjectId];
+    if (!object || object.lifecycle !== 'live') continue;
+    members.set(object.id, { object, membershipTypes: ['linked'], viaGroupIds: [group.id] });
+  }
+  const groupRid = groupRidForDomain(group, domainSid);
+  if (groupRid != null) {
+    for (const object of Object.values(replica.objects)) {
+      if (object.lifecycle !== 'live' || !isUserOrComputer(object) || primaryGroupIdOf(object) !== groupRid) continue;
+      const existing = members.get(object.id);
+      if (existing) {
+        if (!existing.membershipTypes.includes('primary-group')) existing.membershipTypes.push('primary-group');
+      } else {
+        members.set(object.id, { object, membershipTypes: ['primary-group'], viaGroupIds: [group.id] });
+      }
+    }
+  }
+  return [...members.values()];
+}
+
+function listGroupMembers(replica: DirectoryReplicaState, rootGroup: DirectoryObjectRecord, domainSid: string, recursive: boolean): GroupMemberProjection[] {
+  const results = new Map<string, GroupMemberProjection>();
+  const pending: Array<{ groupId: string; depth: number; path: string[] }> = [
+    { groupId: rootGroup.id, depth: 0, path: [] }
+  ];
+  const visitedGroups = new Set<string>();
+  while (pending.length) {
+    const current = pending.shift()!;
+    if (visitedGroups.has(current.groupId)) continue;
+    visitedGroups.add(current.groupId);
+    const group = replica.objects[current.groupId];
+    if (!group || group.lifecycle !== 'live' || !group.objectClasses.includes('group')) continue;
+    const path = [...current.path, group.id];
+    for (const member of directGroupMembers(replica, group, domainSid)) {
+      const existing = results.get(member.object.id);
+      if (existing) {
+        for (const source of member.membershipTypes) if (!existing.membershipTypes.includes(source)) existing.membershipTypes.push(source);
+        for (const groupId of path) if (!existing.viaGroupIds.includes(groupId)) existing.viaGroupIds.push(groupId);
+      } else {
+        results.set(member.object.id, { object: member.object, membershipTypes: [...member.membershipTypes], viaGroupIds: path });
+      }
+      if (recursive && member.object.objectClasses.includes('group') && current.depth < 32) {
+        pending.push({ groupId: member.object.id, depth: current.depth + 1, path });
+      }
+    }
+  }
+  return [...results.values()].sort((left, right) => left.object.distinguishedName.localeCompare(right.object.distinguishedName));
+}
+
+function directMemberOfGroups(replica: DirectoryReplicaState, object: DirectoryObjectRecord, domainSid: string): MemberOfProjection[] {
+  const groups = new Map<string, MemberOfProjection>();
+  for (const link of Object.values(replica.linkedValues)) {
+    if (link.kind !== 'member' || link.targetObjectId !== object.id) continue;
+    const group = replica.objects[link.sourceObjectId];
+    if (!group || group.lifecycle !== 'live' || !group.objectClasses.includes('group')) continue;
+    groups.set(group.id, { group, membershipTypes: ['linked'], viaObjectIds: [object.id] });
+  }
+  const primaryGroupId = primaryGroupIdOf(object);
+  if (primaryGroupId != null) {
+    const group = findPrimaryGroupByRid(replica, domainSid, primaryGroupId);
+    if (group) {
+      const existing = groups.get(group.id);
+      if (existing) {
+        if (!existing.membershipTypes.includes('primary-group')) existing.membershipTypes.push('primary-group');
+      } else {
+        groups.set(group.id, { group, membershipTypes: ['primary-group'], viaObjectIds: [object.id] });
+      }
+    }
+  }
+  return [...groups.values()];
+}
+
+function listObjectMemberOfGroups(replica: DirectoryReplicaState, object: DirectoryObjectRecord, domainSid: string, recursive: boolean): MemberOfProjection[] {
+  const results = new Map<string, MemberOfProjection>();
+  const pending: Array<{ objectId: string; depth: number; path: string[] }> = [
+    { objectId: object.id, depth: 0, path: [] }
+  ];
+  const visitedObjects = new Set<string>();
+  while (pending.length) {
+    const current = pending.shift()!;
+    if (visitedObjects.has(current.objectId)) continue;
+    visitedObjects.add(current.objectId);
+    const currentObject = replica.objects[current.objectId];
+    if (!currentObject || currentObject.lifecycle !== 'live') continue;
+    const path = [...current.path, current.objectId];
+    for (const membership of directMemberOfGroups(replica, currentObject, domainSid)) {
+      const existing = results.get(membership.group.id);
+      if (existing) {
+        for (const source of membership.membershipTypes) if (!existing.membershipTypes.includes(source)) existing.membershipTypes.push(source);
+        for (const objectId of path) if (!existing.viaObjectIds.includes(objectId)) existing.viaObjectIds.push(objectId);
+      } else {
+        results.set(membership.group.id, { group: membership.group, membershipTypes: [...membership.membershipTypes], viaObjectIds: path });
+      }
+      if (recursive && current.depth < 32) pending.push({ objectId: membership.group.id, depth: current.depth + 1, path });
+    }
+  }
+  return [...results.values()].sort((left, right) => left.group.distinguishedName.localeCompare(right.group.distinguishedName));
+}
+
 export class DirectoryEngine {
   constructor(
     private readonly repository: LabRepository,
@@ -970,6 +1167,27 @@ export class DirectoryEngine {
           if (objectClass === 'computer' && !systemAttributes.userAccountControl) systemAttributes.userAccountControl = integerValue(4096);
           if (objectClass === 'computer' && !systemAttributes.primaryGroupID) systemAttributes.primaryGroupID = integerValue(515);
           if (objectClass === 'group' && !systemAttributes.groupType) systemAttributes.groupType = integerValue(-2147483646);
+          if (objectClass === 'group') {
+            const groupType = systemAttributes.groupType?.find(value => value.type === 'integer');
+            if (groupType?.type !== 'integer' || !groupTypeInfoFromValue(groupType.value)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The groupType must define exactly one supported Global, Universal or Domain Local scope.'), changed: false };
+            }
+          } else if (systemAttributes.groupType) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'groupType can only be assigned to a Group object.'), changed: false };
+          }
+          if (objectClass !== 'user' && objectClass !== 'computer' && systemAttributes.primaryGroupID) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'primaryGroupID is only valid on User and Computer objects.'), changed: false };
+          }
+          if (objectClass === 'user' || objectClass === 'computer') {
+            const primaryGroupValue = systemAttributes.primaryGroupID?.find(value => value.type === 'integer');
+            const primaryGroup = primaryGroupValue?.type === 'integer'
+              ? findPrimaryGroupByRid(writer.replica, writer.domain.domainSid, primaryGroupValue.value)
+              : null;
+            const primaryGroupType = primaryGroup ? groupTypeInfo(primaryGroup) : null;
+            if (!primaryGroup || !primaryGroupType || primaryGroupType.scope !== 'global' || !primaryGroupType.securityEnabled) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'primaryGroupID must reference an existing security-enabled Global Group in this Domain.'), changed: false };
+            }
+          }
 
           let objectSid: string | undefined;
           if (requiredAccount) {
@@ -1039,6 +1257,12 @@ export class DirectoryEngine {
           const attributesResult = normalizeWritableAttributes(updateArguments.attributes);
           if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
           const attributes = attributesResult.attributes;
+          if (Object.prototype.hasOwnProperty.call(attributes, 'primaryGroupID')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Use object.primary-group.set to change primaryGroupID so the referenced Group is validated.'), changed: false };
+          }
+          if (Object.prototype.hasOwnProperty.call(attributes, 'groupType')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Changing group scope is not supported by object.update; create a Group with its intended scope.'), changed: false };
+          }
           const uniqueError = validateUniqueDirectoryAttributes(current, object.partitionId, attributes, object.id);
           if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
@@ -1084,6 +1308,185 @@ export class DirectoryEngine {
         });
       } catch (cause) {
         return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Directory Object could not be updated.');
+      }
+    }
+
+    if (parsed.data.operation === 'group.member.add' || parsed.data.operation === 'group.member.remove') {
+      const membershipRequest = parsed.data;
+      const membershipArguments = membershipRequest.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== membershipArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: membershipArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const groupReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[membershipArguments.groupId]);
+          const group = groupReplica?.objects[membershipArguments.groupId];
+          if (!groupReplica || !group) return { value: failure('DIRECTORY_NOT_FOUND', 'The target Group does not exist.'), changed: false };
+          const memberReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[membershipArguments.memberId]);
+          const member = memberReplica?.objects[membershipArguments.memberId];
+          if (!memberReplica || !member) return { value: failure('DIRECTORY_NOT_FOUND', 'The target Group member does not exist.'), changed: false };
+          if (groupReplica.id !== memberReplica.id || group.partitionId !== member.partitionId) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Cross-Naming-Context and cross-Domain group membership is not supported in Directory Engine v1.'), changed: false };
+          }
+          if (group.lifecycle !== 'live' || !group.objectClasses.includes('group')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The source object must be a live Group.'), changed: false };
+          }
+          if (member.lifecycle !== 'live') return { value: failure('DIRECTORY_NOT_FOUND', 'A deleted Directory Object cannot be added to or removed from a Group.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, groupReplica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          if (writer.replica.id !== groupReplica.id) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
+          }
+          const parentGroupType = groupTypeInfo(group);
+          if (!parentGroupType) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The Group has an invalid or unsupported groupType.'), changed: false };
+          const memberIsGroup = member.objectClasses.includes('group');
+          const memberIsUserOrComputer = isUserOrComputer(member);
+          if (member.objectClasses.includes('foreignSecurityPrincipal')) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Foreign Security Principal membership requires Trust and SID resolution, which are not implemented yet.'), changed: false };
+          }
+          if (!memberIsGroup && !memberIsUserOrComputer) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A Group can contain only User, Computer or Group security principals in this phase.'), changed: false };
+          }
+          if (memberIsGroup) {
+            const memberGroupType = groupTypeInfo(member);
+            if (!memberGroupType) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The member Group has an invalid or unsupported groupType.'), changed: false };
+            if (!groupScopeAllowsMember(parentGroupType.scope, memberGroupType.scope)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The member Group scope is not permitted by the target Group scope.'), changed: false };
+            }
+          }
+          const existingLink = Object.values(groupReplica.linkedValues).find(link =>
+            link.kind === 'member' && link.sourceObjectId === group.id && link.targetObjectId === member.id
+          );
+          if (membershipRequest.operation === 'group.member.add') {
+            if (isPrimaryGroupMember(group, member, writer.domain.domainSid)) {
+              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The object is already a member through primaryGroupID; a duplicate member link is not created.'), changed: false };
+            }
+            if (existingLink) return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The object is already present in the Group member link.'), changed: false };
+            if (memberIsGroup && wouldCreateGroupCycle(groupReplica, group.id, member.id)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Adding this nested Group would create a membership cycle or exceed the maximum nesting depth.'), changed: false };
+            }
+            const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+              .filter(replica => replica.domainControllerId === writer.dc.id)
+              .map(replica => replica.highestCommittedUsn)) };
+            addLinkedValue(groupReplica, groupReplica.partitionId, groupReplica.invocationId, allocator, group.id, member.id, 'member');
+            synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+            current.runtimeState.directoryRevision += 1;
+            current.metadata.runtimeRevision += 1;
+            const link = Object.values(groupReplica.linkedValues).find(candidate =>
+              candidate.kind === 'member' && candidate.sourceObjectId === group.id && candidate.targetObjectId === member.id
+            )!;
+            appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.group.member.added', {
+              groupId: group.id, memberId: member.id, linkedValueId: link.id
+            }, writer.dc.id);
+            return {
+              value: { ok: true, result: { groupId: group.id, memberId: member.id, linkedValueId: link.id }, directoryRevision: current.runtimeState.directoryRevision },
+              changed: true
+            };
+          }
+          if (!existingLink) {
+            if (isPrimaryGroupMember(group, member, writer.domain.domainSid)) {
+              return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The member belongs to this Group through primaryGroupID. Change its primary Group before removing that membership.'), changed: false };
+            }
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested member link does not exist.'), changed: false };
+          }
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          delete groupReplica.linkedValues[existingLink.id];
+          allocator.value += 1;
+          groupReplica.highestCommittedUsn = allocator.value;
+          groupReplica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.group.member.removed', {
+            groupId: group.id, memberId: member.id, linkedValueId: existingLink.id
+          }, writer.dc.id);
+          return {
+            value: { ok: true, result: { groupId: group.id, memberId: member.id, removedLinkedValueId: existingLink.id }, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Group membership change could not be persisted.');
+      }
+    }
+
+    if (parsed.data.operation === 'object.primary-group.set') {
+      const primaryGroupArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== primaryGroupArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: primaryGroupArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const objectReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[primaryGroupArguments.objectId]);
+          const object = objectReplica?.objects[primaryGroupArguments.objectId];
+          if (!objectReplica || !object || object.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The target User or Computer does not exist.'), changed: false };
+          }
+          const groupReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[primaryGroupArguments.groupId]);
+          const group = groupReplica?.objects[primaryGroupArguments.groupId];
+          if (!groupReplica || !group || groupReplica.id !== objectReplica.id) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The primary Group must exist in the same Domain Naming Context.'), changed: false };
+          }
+          if (!isUserOrComputer(object)) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'primaryGroupID can only be assigned to a User or Computer object.'), changed: false };
+          }
+          if (group.lifecycle !== 'live' || !group.objectClasses.includes('group')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The primary Group must be a live Group object.'), changed: false };
+          }
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, objectReplica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          if (writer.replica.id !== objectReplica.id) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
+          }
+          const groupType = groupTypeInfo(group);
+          const groupRid = groupRidForDomain(group, writer.domain.domainSid);
+          if (!groupType || groupType.scope !== 'global' || !groupType.securityEnabled || groupRid == null) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A primary Group must be a security-enabled Global Group in the same Domain.'), changed: false };
+          }
+          const previousPrimaryGroupId = primaryGroupIdOf(object);
+          if (previousPrimaryGroupId === groupRid) {
+            return { value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+          }
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          object.attributes.primaryGroupID = integerValue(groupRid);
+          object.modifiedAt = this.now();
+          object.usnChanged = ++allocator.value;
+          const metadataKey = object.id + ':primarygroupid';
+          const previous = objectReplica.attributeReplicationMetadata[metadataKey];
+          objectReplica.attributeReplicationMetadata[metadataKey] = {
+            objectId: object.id,
+            attributeName: 'primaryGroupID',
+            version: (previous?.version || 0) + 1,
+            originatingChangeTime: this.now(),
+            originatingInvocationId: objectReplica.invocationId,
+            originatingUsn: allocator.value,
+            localUsn: allocator.value
+          };
+          objectReplica.highestCommittedUsn = allocator.value;
+          objectReplica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.object.primary-group.changed', {
+            objectId: object.id, previousPrimaryGroupId, primaryGroupId: groupRid, groupId: group.id
+          }, writer.dc.id);
+          return {
+            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The primary Group change could not be persisted.');
       }
     }
 
@@ -1273,6 +1676,27 @@ export class DirectoryEngine {
               highestCommittedUsn: replica.highestCommittedUsn
             }));
           return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'group.members.list': {
+          const groupId = request.arguments.groupId;
+          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[groupId]);
+          const group = replica?.objects[groupId];
+          if (!replica || !group || group.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Group does not exist.');
+          if (!group.objectClasses.includes('group')) return failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected Directory Object is not a Group.');
+          const domain = Object.values(lab.runtimeState.domains).find(item => item.namingContextPartitionId === replica.partitionId);
+          if (!domain) return failure('DIRECTORY_NOT_SUPPORTED', 'Group membership projections are currently available only for Domain Naming Contexts.');
+          const members = listGroupMembers(replica, group, domain.domainSid, request.arguments.recursive);
+          return { ok: true, result: { groupId, recursive: request.arguments.recursive, members }, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'object.memberOf.list': {
+          const objectId = request.arguments.objectId;
+          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
+          const object = replica?.objects[objectId];
+          if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
+          const domain = Object.values(lab.runtimeState.domains).find(item => item.namingContextPartitionId === replica.partitionId);
+          if (!domain) return failure('DIRECTORY_NOT_SUPPORTED', 'Membership projections are currently available only for Domain Naming Contexts.');
+          const groups = listObjectMemberOfGroups(replica, object, domain.domainSid, request.arguments.recursive);
+          return { ok: true, result: { objectId, recursive: request.arguments.recursive, groups }, directoryRevision: lab.runtimeState.directoryRevision };
         }
         case 'object.get': {
           const lookup = request.arguments;

@@ -73,6 +73,41 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-directory-bootstrap');
   }
 
+  async function activateDirectoryWriter(): Promise<{ domainSid: string }> {
+    const created = await bootstrap();
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    repository.lab.runtimeState.machineCapabilities['server-02'].windowsServices.NTDS = 'running';
+    const activated = await engine.execute(labId, 'server-02', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-directory-test-activate');
+    if (!activated.ok) throw new Error(JSON.stringify(activated));
+    return { domainSid: Object.values(repository.lab.runtimeState.domains)[0].domainSid };
+  }
+
+  async function createDirectoryObject(
+    objectClass: 'user' | 'group' | 'computer',
+    name: string,
+    attributes: Record<string, any> = {}
+  ): Promise<DirectoryObjectRecord> {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects).find(object =>
+      object.rdnValue === 'Users' && object.objectClasses.includes('container')
+    )!;
+    const result = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass,
+      rdnValue: name,
+      attributes: { sAMAccountName: [{ type: 'string', value: name }], ...attributes },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-test-create-' + name);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return result.result as DirectoryObjectRecord;
+  }
+
   it('creates a persisted single-domain Forest, three Naming Context replicas and default AD objects', async () => {
     const result = await bootstrap();
     expect(result.ok).toBe(true);
@@ -400,5 +435,149 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!stale.ok) expect(stale.error.code).toBe('DIRECTORY_REVISION_CONFLICT');
   });
 
+  it('enforces Group Scope, maintains linked membership, projects memberOf and rejects nesting cycles', async () => {
+    const { domainSid } = await activateDirectoryWriter();
+    const alice = await createDirectoryObject('user', 'alice-membership');
+    const globalA = await createDirectoryObject('group', 'Global-A');
+    const universalB = await createDirectoryObject('group', 'Universal-B', {
+      groupType: [{ type: 'integer', value: -2147483640 }]
+    });
+    const domainLocalC = await createDirectoryObject('group', 'DomainLocal-C', {
+      groupType: [{ type: 'integer', value: -2147483644 }]
+    });
+    const add = async (groupId: string, memberId: string) => engine.execute(
+      labId, 'server-02', runtimeId, 'group.member.add',
+      { groupId, memberId, expectedRevision: repository.lab.runtimeState.directoryRevision }
+    );
+    expect((await add(globalA.id, alice.id)).ok).toBe(true);
+    expect((await add(universalB.id, globalA.id)).ok).toBe(true);
+    expect((await add(domainLocalC.id, universalB.id)).ok).toBe(true);
 
+    const direct = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', { groupId: domainLocalC.id });
+    expect(direct.ok).toBe(true);
+    if (direct.ok) {
+      const value = direct.result as { members: Array<{ object: DirectoryObjectRecord }> };
+      expect(value.members.map(item => item.object.id)).toEqual([universalB.id]);
+    }
+    const recursive = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', {
+      groupId: domainLocalC.id, recursive: true
+    });
+    expect(recursive.ok).toBe(true);
+    if (recursive.ok) {
+      const value = recursive.result as { members: Array<{ object: DirectoryObjectRecord; membershipTypes: string[] }> };
+      expect(value.members.map(item => item.object.id)).toEqual(expect.arrayContaining([universalB.id, globalA.id, alice.id]));
+      expect(value.members.find(item => item.object.id === alice.id)?.membershipTypes).toContain('linked');
+    }
+
+    const memberOf = await engine.execute(labId, 'server-02', runtimeId, 'object.memberOf.list', {
+      objectId: alice.id, recursive: true
+    });
+    expect(memberOf.ok).toBe(true);
+    if (memberOf.ok) {
+      const value = memberOf.result as { groups: Array<{ group: DirectoryObjectRecord; membershipTypes: string[] }> };
+      expect(value.groups.map(item => item.group.id)).toEqual(expect.arrayContaining([globalA.id, universalB.id, domainLocalC.id]));
+      expect(value.groups.find(item => item.group.id === globalA.id)?.membershipTypes).toContain('linked');
+      expect(value.groups.find(item => item.group.rdnValue === 'Domain Users')?.membershipTypes).toContain('primary-group');
+    }
+
+    const duplicate = await add(globalA.id, alice.id);
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.error.code).toBe('DIRECTORY_OBJECT_EXISTS');
+
+    const globalRejectsUniversal = await add(globalA.id, universalB.id);
+    expect(globalRejectsUniversal.ok).toBe(false);
+    if (!globalRejectsUniversal.ok) expect(globalRejectsUniversal.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+
+    const universalRejectsDomainLocal = await add(universalB.id, domainLocalC.id);
+    expect(universalRejectsDomainLocal.ok).toBe(false);
+    if (!universalRejectsDomainLocal.ok) expect(universalRejectsDomainLocal.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+
+    const cycleA = await createDirectoryObject('group', 'Cycle-A');
+    const cycleB = await createDirectoryObject('group', 'Cycle-B');
+    const cycleC = await createDirectoryObject('group', 'Cycle-C');
+    expect((await add(cycleA.id, cycleB.id)).ok).toBe(true);
+    expect((await add(cycleB.id, cycleC.id)).ok).toBe(true);
+    const cycle = await add(cycleC.id, cycleA.id);
+    expect(cycle.ok).toBe(false);
+    if (!cycle.ok) expect(cycle.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+
+    const removed = await engine.execute(labId, 'server-02', runtimeId, 'group.member.remove', {
+      groupId: globalA.id, memberId: alice.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(removed.ok).toBe(true);
+    const afterRemove = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', { groupId: globalA.id });
+    expect(afterRemove.ok).toBe(true);
+    if (afterRemove.ok) {
+      const value = afterRemove.result as { members: Array<{ object: DirectoryObjectRecord }> };
+      expect(value.members.some(item => item.object.id === alice.id)).toBe(false);
+    }
+    const currentDomain = Object.values(repository.lab.runtimeState.domains)[0];
+    const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === currentDomain.namingContextPartitionId)!;
+    expect(Object.values(currentReplica.linkedValues).filter(link =>
+      link.kind === 'member' && link.sourceObjectId === globalA.id && link.targetObjectId === alice.id
+    )).toHaveLength(0);
+    expect(domainSid).toBe(currentDomain.domainSid);
+  });
+
+  it('models primaryGroupID as a separate membership source and validates changes', async () => {
+    const { domainSid } = await activateDirectoryWriter();
+    const alice = await createDirectoryObject('user', 'alice-primary-group');
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const currentReplica = () => Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const domainUsers = Object.values(currentReplica().objects).find(object => object.objectSid === domainSid + '-513')!;
+    const engineering = await createDirectoryObject('group', 'Engineering-Primary');
+
+    const defaultMembers = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', { groupId: domainUsers.id });
+    expect(defaultMembers.ok).toBe(true);
+    if (defaultMembers.ok) {
+      const value = defaultMembers.result as { members: Array<{ object: DirectoryObjectRecord; membershipTypes: string[] }> };
+      expect(value.members.find(item => item.object.id === alice.id)?.membershipTypes).toEqual(['primary-group']);
+    }
+
+    const changed = await engine.execute(labId, 'server-02', runtimeId, 'object.primary-group.set', {
+      objectId: alice.id, groupId: engineering.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(changed.ok).toBe(true);
+    const currentAlice = currentReplica().objects[alice.id];
+    expect(currentAlice.attributes.primaryGroupID).toEqual([
+      { type: 'integer', value: Number(engineering.objectSid?.slice((domainSid + '-').length)) }
+    ]);
+    expect(Object.values(currentReplica().linkedValues).some(link =>
+      link.kind === 'member' && link.sourceObjectId === engineering.id && link.targetObjectId === alice.id
+    )).toBe(false);
+
+    const engineeringMembers = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', { groupId: engineering.id });
+    expect(engineeringMembers.ok).toBe(true);
+    if (engineeringMembers.ok) {
+      const value = engineeringMembers.result as { members: Array<{ object: DirectoryObjectRecord; membershipTypes: string[] }> };
+      expect(value.members.find(item => item.object.id === alice.id)?.membershipTypes).toEqual(['primary-group']);
+    }
+
+    const oldPrimaryGroupMembers = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', { groupId: domainUsers.id });
+    expect(oldPrimaryGroupMembers.ok).toBe(true);
+    if (oldPrimaryGroupMembers.ok) {
+      const value = oldPrimaryGroupMembers.result as { members: Array<{ object: DirectoryObjectRecord }> };
+      expect(value.members.some(item => item.object.id === alice.id)).toBe(false);
+    }
+
+    const cannotRemovePrimaryGroup = await engine.execute(labId, 'server-02', runtimeId, 'group.member.remove', {
+      groupId: engineering.id, memberId: alice.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(cannotRemovePrimaryGroup.ok).toBe(false);
+    if (!cannotRemovePrimaryGroup.ok) expect(cannotRemovePrimaryGroup.error.code).toBe('DIRECTORY_OBJECT_PROTECTED');
+
+    const memberOf = await engine.execute(labId, 'server-02', runtimeId, 'object.memberOf.list', { objectId: alice.id });
+    expect(memberOf.ok).toBe(true);
+    if (memberOf.ok) {
+      const value = memberOf.result as { groups: Array<{ group: DirectoryObjectRecord; membershipTypes: string[] }> };
+      expect(value.groups.map(item => item.group.id)).toContain(engineering.id);
+      expect(value.groups.map(item => item.group.id)).not.toContain(domainUsers.id);
+      expect(value.groups.find(item => item.group.id === engineering.id)?.membershipTypes).toContain('primary-group');
+    }
+  });
 });
