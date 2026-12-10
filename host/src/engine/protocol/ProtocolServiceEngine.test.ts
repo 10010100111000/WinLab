@@ -195,6 +195,52 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(explicit.ok).toBe(true);
   });
 
+  it('registers, updates and removes the DNS Service Instance from Windows role lifecycle state', async () => {
+    delete repository.lab.runtimeState.services['dns-server-02'];
+
+    const installed = await engine.manageDns(
+      labId, 'server-02', 'dns.service.sync', undefined,
+      { installed: true, status: 'running' }, 'corr-dns-service-install'
+    );
+    expect(installed.ok).toBe(true);
+    if (!installed.ok) return;
+    expect(installed.result).toMatchObject({
+      installed: true,
+      serviceInstanceId: 'dns-server-02',
+      status: 'running',
+      bindings: [{ interfaceId: 'nic-server-02', port: 53, transport: 'udp' }]
+    });
+    expect(getDnsService(repository).runtimeData.zones).toEqual({});
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.service.registered');
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.service.started');
+
+    const revision = repository.lab.runtimeState.serviceRevision;
+    const unchanged = await engine.manageDns(
+      labId, 'server-02', 'dns.service.sync', undefined,
+      { installed: true, status: 'running' }, 'corr-dns-service-idempotent'
+    );
+    expect(unchanged.ok).toBe(true);
+    expect(repository.lab.runtimeState.serviceRevision).toBe(revision);
+
+    const stopped = await engine.manageDns(
+      labId, 'server-02', 'dns.service.sync', undefined,
+      { installed: true, status: 'stopped' }, 'corr-dns-service-stop'
+    );
+    expect(stopped.ok).toBe(true);
+    if (!stopped.ok) return;
+    expect(stopped.result).toMatchObject({ installed: true, status: 'stopped' });
+    expect(getDnsService(repository).status).toBe('stopped');
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.service.stopped');
+
+    const removed = await engine.manageDns(
+      labId, 'server-02', 'dns.service.sync', undefined,
+      { installed: false, status: 'stopped' }, 'corr-dns-role-uninstall'
+    );
+    expect(removed.ok).toBe(true);
+    expect(repository.lab.runtimeState.services['dns-server-02']).toBeUndefined();
+    expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.service.removed');
+  });
+
   it('lists only Protocol Service Instances hosted by the caller Machine', async () => {
     const local = await engine.manageDns(labId, 'server-02', 'service.list', undefined, {}, 'corr-service-list-local');
     expect(local.ok).toBe(true);
