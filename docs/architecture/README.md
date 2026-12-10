@@ -277,6 +277,8 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 - [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
 - [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
 - [RFC 003 — Network Engine](./rfc-003-network-engine.md)
+- [RFC 004 — Active Directory Directory Engine (Draft)](./rfc-004-directory-engine.md)
+- [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 - [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：仅保留历史入口，不作为开发依据。
 - RFC 002 — WinLab Runtime Isolation：Runtime Context、iframe、MessageChannel 和状态迁移。
 - RFC 003 — Network Engine：NIC、Segment、Subnet、Attachment、Link、Routing、ARP、ICMP 和可达性。
@@ -284,4 +286,4 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 - RFC 005 — Protocol Services：DNS、DHCP、LDAP、Kerberos、SMB、RPC。
 - RFC 006 — Persistence and Snapshot：保存、恢复、Checkpoint、Reset 和迁移。
 
-RFC 001 v0.4 将共享网络配置统一放入 LabRuntimeState.machineNetworks，并明确 Runtime Provider Snapshot 与 canonical Machine-local State 的边界；v0.3 及更早版本仅作为历史记录。RFC 002 必须遵守该单一权威来源规则。在 RFC 001 / 002 / 003 的数据边界稳定前，不开始大规模 UI 或模拟功能开发。
+RFC 001 v0.4 将共享网络配置统一放入 LabRuntimeState.machineNetworks，并明确 Runtime Provider Snapshot 与 canonical Machine-local State 的边界；v0.3 及更早版本仅作为历史记录。RFC 002 必须遵守该单一权威来源规则。在 RFC 001 / 002 / 003 / 004 的数据边界稳定前，不开始大规模 UI 或模拟功能开发。
