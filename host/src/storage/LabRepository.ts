@@ -31,6 +31,7 @@ function slug(value: string): string {
 
 function emptyDirectoryState() {
   return {
+    machineCapabilities: {},
     forests: {},
     domains: {},
     directoryPartitions: {},

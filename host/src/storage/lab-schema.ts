@@ -246,6 +246,14 @@ const DirectoryReplicaStateSchema = z.object({
   attributeReplicationMetadata: z.record(z.string(), AttributeReplicationMetadataSchema),
   revision: z.number().int().nonnegative()
 });
+const MachineCapabilitySnapshotSchema = z.object({
+  machineId: id,
+  providerId: z.literal('winlab'),
+  revision: z.number().int().nonnegative(),
+  capturedAt: z.number().finite(),
+  installedRoles: z.array(z.string().min(1).max(128)).max(512),
+  windowsServices: z.record(z.string().min(1).max(128), z.enum(['running', 'stopped', 'failed']))
+});
 const ForestStateSchema = z.object({
   id,
   rootDomainId: id,
@@ -346,6 +354,7 @@ const LabRecordBaseSchema = z.object({
     services: z.record(z.string(), ServiceInstanceSchema),
     serviceRevision: z.number().int().nonnegative(),
     serviceEvents: z.array(ProtocolServiceEventSchema).max(1000),
+    machineCapabilities: z.record(z.string(), MachineCapabilitySnapshotSchema),
     forests: z.record(z.string(), ForestStateSchema),
     domains: z.record(z.string(), DomainStateSchema),
     directoryPartitions: z.record(z.string(), DirectoryPartitionStateSchema),
@@ -581,6 +590,11 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 
   const directoryObjectOwners = new Map<string, { objectId: string; field: 'objectGuid' | 'objectSid' }>();
   const replicaPairs = new Set<string>();
+  for (const [machineId, facts] of Object.entries(runtimeState.machineCapabilities)) {
+    if (facts.machineId !== machineId) issue(['runtimeState', 'machineCapabilities', machineId, 'machineId'], 'Machine capability record key must equal machineId.');
+    if (!blueprint.machines[machineId]) issue(['runtimeState', 'machineCapabilities', machineId], 'Machine capability record references a missing Machine.');
+  }
+
   for (const [forestId, forest] of Object.entries(runtimeState.forests)) {
     if (forest.id !== forestId) issue(['runtimeState', 'forests', forestId, 'id'], 'Forest record key must equal Forest.id.');
     if (!runtimeState.domains[forest.rootDomainId]) issue(['runtimeState', 'forests', forestId, 'rootDomainId'], 'Forest references a missing Root Domain.');

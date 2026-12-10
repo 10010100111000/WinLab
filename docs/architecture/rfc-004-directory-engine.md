@@ -117,6 +117,30 @@ interface LabRuntimeState {
 | GPO Link | Domain / OU / Site 对象的 gPLink 语义 | GroupPolicyLink |
 | DNS AD-integrated Zone | 对应 Application Partition 的 Directory Replica | DNS Service 查询结果 |
 
+### 4.3 Machine Capability Snapshot
+
+AD DS Role 和 NTDS Service 属于 Machine-local Windows 状态，不能复制成 Directory Object，也不能让 Directory Engine 直接读取 Provider Snapshot 内部结构。
+
+Host 为 Directory Engine 提供一个受限的 MachineCapabilitySnapshot：
+
+~~~typescript
+interface MachineCapabilitySnapshot {
+  machineId: MachineId;
+  providerId: "winlab";
+  revision: number;
+  capturedAt: number;
+  installedRoles: string[];
+  windowsServices: Record<string, "running" | "stopped" | "failed">;
+}
+~~~
+
+- Snapshot 由已绑定身份的 WinLab Runtime Provider 通过专用 MessagePort 消息上报；Host 从 Runtime Adapter 身份绑定 machineId，不接受 Payload 覆盖。
+- Snapshot 只是 Machine-local 状态的预检投影，不替代 Provider Snapshot，也不允许其他模块将它当作完整 Machine Runtime State。
+- Role / Service 安装、卸载、启动、停止和 Runtime attach 时必须重新发布。
+- Directory Engine 只使用该投影检查 AD DS Role、NTDS Service 等前置条件；不能从请求参数接受 roleInstalled=true。
+- 缺失或尚未上报的 Capability 必须视为未知 / 不满足，不得推断成功。
+- DSRM 凭据仍必须通过 SecretRef；Capability Snapshot 不包含密码或 Secret 内容。
+
 ### 4.3 Hosted / Standalone 边界
 
 - Standalone WinLab 继续使用现有 WS.ad / WS.gpo 模型，不在本 RFC 中重写。
@@ -510,6 +534,8 @@ directory.forest.bootstrap 必须验证：
 
 - Machine 存在且 Profile 支持 AD DS。
 - Machine 正在运行，Boot State 为 Ready。
+- Host 已收到该 Machine 的最新 MachineCapabilitySnapshot。
+- Capability Snapshot 显示 AD DS Role 已安装，且 NTDS Service 正在运行。
 - AD DS Role 已安装，且没有待处理重启。
 - Machine 尚未是 DC。
 - Machine 有可用的静态网络配置；DNS Server 配置和 DNS Service 状态满足所选部署方式。
@@ -851,6 +877,7 @@ Legacy AD 处理：
 
 ### Phase 1 — Persistence / Single DC Bootstrap
 - LabRecord v4 Migration。
+- Runtime Machine Capability Snapshot 消息与 Host 持久化。
 - Directory Repository helpers。
 - Forest / Domain / Partition / DC / Replica。
 - 单 DC Forest Bootstrap 和默认目录对象。

@@ -335,6 +335,15 @@ export type DirectoryAttributeValue =
   | { type: 'dn'; value: string }
   | { type: 'binary-base64'; value: string };
 
+export interface MachineCapabilitySnapshot {
+  machineId: MachineId;
+  providerId: 'winlab';
+  revision: number;
+  capturedAt: number;
+  installedRoles: string[];
+  windowsServices: Record<string, 'running' | 'stopped' | 'failed'>;
+}
+
 export interface ForestState {
   id: ForestId;
   rootDomainId: DomainId;
@@ -518,6 +527,7 @@ export interface LabRuntimeState {
   services: Record<ServiceInstanceId, ServiceInstanceState>;
   serviceRevision: number;
   serviceEvents: ProtocolServiceEvent[];
+  machineCapabilities: Record<MachineId, MachineCapabilitySnapshot>;
   forests: Record<ForestId, ForestState>;
   domains: Record<DomainId, DomainState>;
   directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
