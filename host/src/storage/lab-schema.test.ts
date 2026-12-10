@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LabRecordSchema } from './lab-schema.js';
-import { createDefaultLab, migrateSchema2Lab } from './LabRepository.js';
+import { createDefaultLab, migrateSchema2Lab, migrateSchema3Lab } from './LabRepository.js';
 
 type TestDnsZone = {
   records: Array<{
@@ -79,12 +79,21 @@ function withDnsService() {
 }
 
 describe('Protocol Service Lab schema', () => {
-  it('creates a Lab with an empty authoritative Service Instance registry', () => {
+  it('creates a Lab with empty authoritative Service and Directory registries', () => {
     const lab = LabRecordSchema.parse(createDefaultLab());
-    expect(lab.schemaVersion).toBe(3);
+    expect(lab.schemaVersion).toBe(4);
     expect(lab.runtimeState.services).toEqual({});
     expect(lab.runtimeState.serviceRevision).toBe(0);
     expect(lab.runtimeState.serviceEvents).toEqual([]);
+    expect(lab.runtimeState.forests).toEqual({});
+    expect(lab.runtimeState.domains).toEqual({});
+    expect(lab.runtimeState.directoryPartitions).toEqual({});
+    expect(lab.runtimeState.domainControllers).toEqual({});
+    expect(lab.runtimeState.directoryReplicas).toEqual({});
+    expect(lab.runtimeState.sysvolReplicas).toEqual({});
+    expect(lab.runtimeState.directoryRevision).toBe(0);
+    expect(lab.runtimeState.directoryEvents).toEqual([]);
+    expect(lab.runtimeState.directoryEventSequence).toBe(0);
   });
 
   it('accepts a file-backed DNS primary zone bound to a NIC on its host Machine', () => {
@@ -157,7 +166,7 @@ describe('Protocol Service Lab schema', () => {
     expect(LabRecordSchema.safeParse(lab).success).toBe(false);
   });
 
-  it('migrates a schema v2 Lab to v3 with an empty Service Instance registry', () => {
+  it('migrates a schema v2 Lab directly to v4 with empty Service and Directory registries', () => {
     const lab = structuredClone(createDefaultLab()) as unknown as Record<string, unknown>;
     lab.schemaVersion = 2;
     const runtimeState = lab.runtimeState as Record<string, unknown>;
@@ -168,8 +177,35 @@ describe('Protocol Service Lab schema', () => {
     const migrated = migrateSchema2Lab(lab);
     expect(migrated.changed).toBe(true);
     const parsed = LabRecordSchema.parse(migrated.value);
-    expect(parsed.schemaVersion).toBe(3);
+    expect(parsed.schemaVersion).toBe(4);
     expect(parsed.runtimeState.services).toEqual({});
     expect(parsed.runtimeState.serviceRevision).toBe(0);
+    expect(parsed.runtimeState.forests).toEqual({});
+    expect(parsed.runtimeState.directoryReplicas).toEqual({});
+    expect(parsed.runtimeState.directoryRevision).toBe(0);
+  });
+
+  it('migrates a schema v3 Lab without modifying existing Network and Protocol state', () => {
+    const lab = structuredClone(createDefaultLab()) as unknown as Record<string, unknown>;
+    lab.schemaVersion = 3;
+    const runtimeState = lab.runtimeState as Record<string, unknown>;
+    delete runtimeState.forests;
+    delete runtimeState.domains;
+    delete runtimeState.directoryPartitions;
+    delete runtimeState.domainControllers;
+    delete runtimeState.directoryReplicas;
+    delete runtimeState.sysvolReplicas;
+    delete runtimeState.directoryRevision;
+    delete runtimeState.directoryEvents;
+    delete runtimeState.directoryEventSequence;
+
+    const migrated = migrateSchema3Lab(lab);
+    expect(migrated.changed).toBe(true);
+    const parsed = LabRecordSchema.parse(migrated.value);
+    expect(parsed.schemaVersion).toBe(4);
+    expect(parsed.runtimeState.networkRevision).toBe(0);
+    expect(parsed.runtimeState.services).toEqual({});
+    expect(parsed.runtimeState.forests).toEqual({});
+    expect(parsed.runtimeState.directoryRevision).toBe(0);
   });
 });

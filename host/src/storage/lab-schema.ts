@@ -580,7 +580,6 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 
   const directoryObjectOwners = new Map<string, { objectId: string; field: 'objectGuid' | 'objectSid' }>();
   const replicaPairs = new Set<string>();
-  const objectsByReplica = new Map<string, Map<string, z.infer<typeof DirectoryObjectRecordSchema>>>();
   for (const [forestId, forest] of Object.entries(runtimeState.forests)) {
     if (forest.id !== forestId) issue(['runtimeState', 'forests', forestId, 'id'], 'Forest record key must equal Forest.id.');
     if (!runtimeState.domains[forest.rootDomainId]) issue(['runtimeState', 'forests', forestId, 'rootDomainId'], 'Forest references a missing Root Domain.');
@@ -626,10 +625,8 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     if (replicaPairs.has(pair)) issue(['runtimeState', 'directoryReplicas', replicaId], 'A DC may host only one Replica for a given Partition.');
     replicaPairs.add(pair);
 
-    const objectMap = new Map<string, z.infer<typeof DirectoryObjectRecordSchema>>();
     const distinguishedNames = new Set<string>();
     for (const [objectId, object] of Object.entries(replica.objects)) {
-      objectMap.set(objectId, object);
       if (object.id !== objectId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'id'], 'Directory Object key must equal Object.id.');
       if (object.partitionId !== replica.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'partitionId'], 'Directory Object must belong to its Replica Partition.');
       const dn = object.distinguishedName.toLowerCase();
@@ -651,8 +648,6 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
         else directoryObjectOwners.set(key, { objectId, field });
       }
     }
-    objectsByReplica.set(replicaId, objectMap);
-
     for (const [descriptorId, descriptor] of Object.entries(replica.securityDescriptors)) {
       if (descriptor.id !== descriptorId) issue(['runtimeState', 'directoryReplicas', replicaId, 'securityDescriptors', descriptorId, 'id'], 'Security Descriptor key must equal descriptor.id.');
     }
