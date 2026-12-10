@@ -44,6 +44,7 @@ export type DirectoryEngineErrorCode =
   | 'DIRECTORY_SAM_EXISTS'
   | 'DIRECTORY_UPN_EXISTS'
   | 'DIRECTORY_REPLICA_UNAVAILABLE'
+  | 'DIRECTORY_PARTITION_NOT_FOUND'
   | 'DIRECTORY_RID_POOL_EXHAUSTED';
 
 export interface DirectoryEngineError {
@@ -698,7 +699,9 @@ function normalizeWritableAttributes(input: Record<string, DirectoryAttributeVal
       return { ok: false, message: 'The attribute ' + name + ' exceeds its maximum length.' };
     }
     if (name === 'sAMAccountName' && values.some(value => value.type === 'string'
-      && (!/^[^"\\/\\\\\\[\\]:;|=,+*?<>]{1,20}$/.test(value.value) || value.value.endsWith('.')))) {
+      && (value.value.length < 1 || value.value.length > 20
+        || ['"', '/', '\\\\', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>'].some(character => value.value.includes(character))
+        || value.value.endsWith('.')))) {
       return { ok: false, message: 'The sAMAccountName contains unsupported characters or is too long.' };
     }
     if (name === 'userPrincipalName' && values.some(value => value.type === 'string'

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { LabRecord } from '../../types';
+import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import {
@@ -283,7 +283,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-directory-create-alice');
     expect(createdUser.ok, JSON.stringify(createdUser)).toBe(true);
     if (!createdUser.ok) return;
-    expect(createdUser.result).toMatchObject({
+    const createdObject = createdUser.result as DirectoryObjectRecord;
+    expect(createdObject).toMatchObject({
       rdnAttribute: 'CN',
       rdnValue: 'alice',
       objectSid: domain.domainSid + '-1001',
@@ -296,7 +297,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(repository.lab.runtimeState.domains[domain.id].ridAllocation.nextRid).toBe(1002);
 
     const updatedUser = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
-      objectId: createdUser.result.id,
+      objectId: createdObject.id,
       attributes: { displayName: [{ type: 'string', value: 'Alice Example' }] },
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-directory-update-alice');
@@ -317,7 +318,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!duplicate.ok) expect(duplicate.error.code).toBe('DIRECTORY_SAM_EXISTS');
 
     const stale = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
-      objectId: createdUser.result.id,
+      objectId: createdObject.id,
       attributes: { description: [{ type: 'string', value: 'stale update' }] },
       expectedRevision: 0
     }, 'corr-directory-stale-update');
