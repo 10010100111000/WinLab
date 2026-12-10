@@ -45,6 +45,7 @@ const DnsRecordChangesSchema = z.object({
 }).strict().refine(changes => Object.keys(changes).length > 0, 'At least one record field must be changed.');
 
 export const ProtocolServiceAdminRequestSchema = z.discriminatedUnion('operation', [
+  z.object({ operation: z.literal('dns.service.sync'), installed: z.boolean(), status: z.enum(['running', 'stopped']) }).strict(),
   z.object({ operation: z.literal('service.list') }).strict(),
   z.object({ operation: z.literal('dns.zone.list'), serviceInstanceId: id }).strict(),
   z.object({ operation: z.literal('dns.zone.create'), serviceInstanceId: id, name: dnsName, fileName: z.string().min(1).max(512).optional() }).strict(),
