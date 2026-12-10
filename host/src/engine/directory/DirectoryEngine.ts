@@ -700,7 +700,7 @@ function normalizeWritableAttributes(input: Record<string, DirectoryAttributeVal
     }
     if (name === 'sAMAccountName' && values.some(value => value.type === 'string'
       && (value.value.length < 1 || value.value.length > 20
-        || ['"', '/', '\\\\', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>'].some(character => value.value.includes(character))
+        || ['"', '/', String.fromCharCode(92), '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>'].some(character => value.value.includes(character))
         || value.value.endsWith('.')))) {
       return { ok: false, message: 'The sAMAccountName contains unsupported characters or is too long.' };
     }
@@ -857,7 +857,7 @@ export class DirectoryEngine {
           const objectClass = createArguments.objectClass;
           const rdnAttribute = objectClass === 'organizationalUnit' ? 'OU' : 'CN';
           const rdnValue = createArguments.rdnValue.trim();
-          if (!rdnValue || /[\\u0000-\\u001f\\u007f]/.test(rdnValue)) {
+          if (!rdnValue || Array.from(rdnValue).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The RDN value contains invalid control characters.'), changed: false };
           }
           const attributesResult = normalizeWritableAttributes(createArguments.attributes);
