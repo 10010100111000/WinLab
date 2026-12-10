@@ -1,10 +1,5 @@
-export type SecretPurpose = 'dsrm-password' | 'directory-user-password' | 'trust-secret';
-
-export interface SecretRef {
-  id: string;
-  purpose: SecretPurpose;
-  format: 'pbkdf2-sha256';
-}
+import type { SecretPurpose, SecretRef } from '../types';
+export type { SecretPurpose, SecretRef } from '../types';
 
 export interface SecretVaultRecord extends SecretRef {
   labId: string;
