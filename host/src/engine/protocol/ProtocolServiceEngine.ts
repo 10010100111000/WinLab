@@ -1,8 +1,10 @@
 import type {
   DnsResourceRecord,
+  DnsResourceRecord,
   DnsServiceInstanceState,
   DnsZoneState,
-  LabRecord
+  LabRecord,
+  ServiceInstanceState
 } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine, type HostUdpDeliveryPath } from '../network/NetworkEngine';
@@ -16,7 +18,14 @@ import {
   type DnsWireResourceRecord,
   type DnsWireResponse
 } from './DnsWire';
-import { DnsResolveRequestSchema, type DnsRecordType } from './schemas';
+import {
+  DnsRecordInputSchema,
+  DnsResolveRequestSchema,
+  ProtocolServiceAdminRequestSchema,
+  type DnsRecordInput,
+  type DnsRecordType,
+  type ProtocolServiceAdminRequest
+} from './schemas';
 
 export type ProtocolServiceErrorCode =
   | 'DNS_SERVER_NOT_CONFIGURED'
@@ -25,6 +34,11 @@ export type ProtocolServiceErrorCode =
   | 'DNS_PORT_UNREACHABLE'
   | 'DNS_INVALID_NAME'
   | 'DNS_INVALID_RECORD'
+  | 'DNS_ZONE_EXISTS'
+  | 'DNS_ZONE_NOT_FOUND'
+  | 'DNS_RECORD_EXISTS'
+  | 'DNS_RECORD_NOT_FOUND'
+  | 'DNS_NOT_AUTHORIZED'
   | 'DNS_NOT_SUPPORTED'
   | 'TRANSPORT_NO_ROUTE'
   | 'TRANSPORT_HOST_UNREACHABLE'
@@ -227,6 +241,128 @@ function resolveAuthoritativeQuery(service: DnsServiceInstanceState, query: DnsW
   };
 }
 
+
+function normalizeOwnerNameForZone(input: string, zoneName: string): string {
+  const raw = input.trim().toLowerCase();
+  if (!raw || raw === '@') return '@';
+  const zone = canonicalizeDnsName(zoneName);
+  const zoneWithoutRoot = zone.slice(0, -1);
+  const absolute = raw.endsWith('.')
+    ? canonicalizeDnsName(raw)
+    : canonicalizeDnsName(raw);
+  if (absolute === zone) return '@';
+  if (absolute.endsWith('.' + zone)) {
+    return absolute.slice(0, absolute.length - zone.length - 1);
+  }
+  if (raw.endsWith('.')) {
+    throw new DnsWireError('InvalidRecord', 'The record owner name is outside the selected DNS zone.');
+  }
+  const relative = canonicalizeDnsName(raw + '.' + zoneWithoutRoot);
+  return relative.slice(0, relative.length - zone.length - 1);
+}
+
+function normalizeDnsRecordInput(input: DnsRecordInput, zone: DnsZoneState, id: string): DnsResourceRecord {
+  const ownerName = normalizeOwnerNameForZone(input.ownerName, zone.name);
+  let data: DnsResourceRecord['data'];
+  switch (input.type) {
+    case 'A':
+    case 'AAAA':
+      data = { address: input.data.address };
+      break;
+    case 'CNAME':
+    case 'NS':
+    case 'PTR':
+      data = { target: canonicalizeDnsName(input.data.target) };
+      break;
+    case 'MX':
+      data = { preference: input.data.preference, exchange: canonicalizeDnsName(input.data.exchange) };
+      break;
+    case 'SRV':
+      data = {
+        priority: input.data.priority,
+        weight: input.data.weight,
+        port: input.data.port,
+        target: canonicalizeDnsName(input.data.target)
+      };
+      break;
+    case 'TXT':
+      data = { strings: [...input.data.strings] };
+      break;
+    case 'SOA':
+      data = {
+        primaryServer: canonicalizeDnsName(input.data.primaryServer),
+        responsibleParty: canonicalizeDnsName(input.data.responsibleParty),
+        refresh: input.data.refresh,
+        retry: input.data.retry,
+        expire: input.data.expire,
+        minimum: input.data.minimum
+      };
+      break;
+  }
+  const record = { id, ownerName, ttl: input.ttl, type: input.type, data } as DnsResourceRecord;
+  const wireRecord = toWireRecord(record, zone);
+  encodeDnsResponse({
+    id: 1,
+    requestFlags: 0,
+    question: { name: zone.name, type: record.type },
+    authoritative: true,
+    rcode: 0,
+    answers: [wireRecord]
+  });
+  return record;
+}
+
+function assertDnsRecordConstraints(zone: DnsZoneState, record: DnsResourceRecord, replacingRecordId?: string): void {
+  const peers = zone.records.filter(candidate => candidate.id !== replacingRecordId);
+  if (record.type === 'SOA' && record.ownerName !== '@') {
+    throw new DnsWireError('InvalidRecord', 'A primary DNS zone SOA record must be at the zone apex.');
+  }
+  if (peers.some(candidate =>
+    candidate.ownerName === record.ownerName
+    && candidate.type === record.type
+    && JSON.stringify(candidate.data) === JSON.stringify(record.data))) {
+    throw new DnsWireError('InvalidRecord', 'An identical DNS resource record already exists.');
+  }
+  if (record.type === 'CNAME' && peers.some(candidate => candidate.ownerName === record.ownerName)) {
+    throw new DnsWireError('InvalidRecord', 'A CNAME owner cannot contain other resource record types.');
+  }
+  if (record.type !== 'CNAME' && peers.some(candidate =>
+    candidate.ownerName === record.ownerName && candidate.type === 'CNAME')) {
+    throw new DnsWireError('InvalidRecord', 'A CNAME owner cannot contain other resource record types.');
+  }
+  if (record.type === 'SOA' && peers.some(candidate => candidate.type === 'SOA' && candidate.ownerName === '@')) {
+    throw new DnsWireError('InvalidRecord', 'A primary DNS zone can contain only one apex SOA record.');
+  }
+}
+
+function bumpZoneSerial(zone: DnsZoneState): void {
+  zone.serial = zone.serial >= 0xffffffff ? 1 : zone.serial + 1;
+}
+
+function dnsZoneFileName(name: string, requested?: string): string {
+  const defaultName = name.slice(0, -1) + '.dns';
+  const basename = requested ? requested.split(/[\\/]/).pop() || '' : defaultName;
+  if (!/^[a-z0-9._-]+\.dns$/i.test(basename) || basename === '..' || basename.includes('..')) {
+    throw new DnsWireError('InvalidRecord', 'The DNS zone file name must be a simple .dns file name.');
+  }
+  return 'C:\\Windows\\System32\\dns\\' + basename;
+}
+
+function createDnsZoneSerial(now: number): number {
+  const date = new Date(now);
+  const value = Number(
+    String(date.getUTCFullYear())
+    + String(date.getUTCMonth() + 1).padStart(2, '0')
+    + String(date.getUTCDate()).padStart(2, '0')
+    + '01'
+  );
+  return value > 0 && value <= 0xffffffff ? value : 1;
+}
+
+function recordWithFqdn(record: DnsResourceRecord, zone: DnsZoneState): DnsResourceRecord & { fqdn: string } {
+  return { ...structuredClone(record), fqdn: absoluteOwner(record.ownerName, zone.name) };
+}
+
 function appendServiceEvent(
   lab: LabRecord,
   hostMachineId: string,
@@ -280,6 +416,276 @@ export class ProtocolServiceEngine {
     private readonly networkEngine: NetworkEngine,
     private readonly now: () => number = () => Date.now()
   ) {}
+
+  async manageDns(
+    labId: string,
+    callerMachineId: string,
+    operation: string,
+    serviceInstanceId: string | undefined,
+    argumentsValue: unknown,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<ProtocolServiceResult<unknown>> {
+    const args = argumentsValue && typeof argumentsValue === 'object' && !Array.isArray(argumentsValue)
+      ? argumentsValue as Record<string, unknown>
+      : {};
+    const parsed = ProtocolServiceAdminRequestSchema.safeParse({
+      ...args,
+      operation,
+      ...(serviceInstanceId ? { serviceInstanceId } : {})
+    });
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: error('DNS_INVALID_RECORD', 'The DNS administration request failed schema validation.', {
+          issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message }))
+        })
+      };
+    }
+
+    let lab: LabRecord;
+    try {
+      lab = await this.repository.getLab(labId);
+    } catch (cause) {
+      return { ok: false, error: error('DNS_SERVER_UNAVAILABLE', cause instanceof Error ? cause.message : 'The Lab could not be read.') };
+    }
+
+    if (parsed.data.operation === 'service.list') {
+      const services = Object.values(lab.runtimeState.services)
+        .filter(service => service.hostMachineId === callerMachineId)
+        .map(service => ({
+          id: service.id,
+          hostMachineId: service.hostMachineId,
+          serviceType: service.serviceType,
+          status: service.status,
+          bindings: structuredClone(service.bindings),
+          revision: service.revision,
+          zoneCount: service.serviceType === 'dns' ? Object.keys(service.runtimeData.zones).length : 0
+        }));
+      return { ok: true, result: services };
+    }
+
+    const request = parsed.data;
+    try {
+      return await this.repository.mutateLab<ProtocolServiceResult<unknown>>(labId, current => {
+        const simulatedAt = current.runtimeState.clock.mode === 'manual'
+          ? current.runtimeState.clock.simulatedNow
+          : this.now();
+        const recordedAt = this.now();
+        const service = current.runtimeState.services[request.serviceInstanceId];
+
+        if (!service || service.serviceType !== 'dns') {
+          return {
+            changed: false,
+            value: { ok: false, error: error('DNS_SERVER_UNAVAILABLE', 'The selected DNS Service Instance does not exist.') }
+          };
+        }
+        if (service.hostMachineId !== callerMachineId) {
+          return {
+            changed: false,
+            value: { ok: false, error: error('DNS_NOT_AUTHORIZED', 'A Runtime may administer only DNS Service Instances hosted by its own Machine.') }
+          };
+        }
+        if (service.status !== 'running') {
+          return {
+            changed: false,
+            value: { ok: false, error: error('DNS_SERVICE_STOPPED', 'The DNS Service Instance must be running to accept administration requests.') }
+          };
+        }
+
+        const zoneForId = (zoneId: string): DnsZoneState | null =>
+          service.runtimeData.zones[zoneId] || null;
+        const completeMutation = (eventType: string, eventPayload: Record<string, unknown>, result: unknown) => {
+          service.revision += 1;
+          current.runtimeState.serviceRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendServiceEvent(current, callerMachineId, service.id, correlationId, simulatedAt, recordedAt, eventType, eventPayload);
+          return { changed: true, value: { ok: true, result } as ProtocolServiceResult<unknown> };
+        };
+        const failResult = (failure: ProtocolServiceError) => ({
+          changed: false,
+          value: { ok: false, error: failure } as ProtocolServiceResult<unknown>
+        });
+
+        switch (request.operation) {
+          case 'dns.zone.list': {
+            const zones = Object.values(service.runtimeData.zones)
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map(zone => ({
+                id: zone.id,
+                name: zone.name,
+                kind: zone.kind,
+                storage: zone.storage,
+                fileName: zone.fileName,
+                paused: zone.paused,
+                serial: zone.serial,
+                recordCount: zone.records.length
+              }));
+            return { changed: false, value: { ok: true, result: zones } };
+          }
+          case 'dns.zone.create': {
+            let name: string;
+            let fileName: string;
+            try {
+              name = canonicalizeDnsName(request.name);
+              const labels = name.slice(0, -1).split('.');
+              if (labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+                throw new DnsWireError('InvalidRecord', 'A primary DNS zone name must contain valid hostname labels.');
+              }
+              fileName = dnsZoneFileName(name, request.fileName);
+            } catch (cause) {
+              return failResult(error('DNS_INVALID_NAME', cause instanceof Error ? cause.message : 'The DNS zone name is invalid.'));
+            }
+            const existing = Object.values(service.runtimeData.zones).find(zone => canonicalizeDnsName(zone.name) === name);
+            if (existing) return failResult(error('DNS_ZONE_EXISTS', 'A DNS zone with this name already exists.', { zoneId: existing.id, name }));
+            const serial = createDnsZoneSerial(simulatedAt);
+            const zoneId = 'zone-' + crypto.randomUUID();
+            const primaryServer = 'ns1.' + name;
+            const responsibleParty = 'hostmaster.' + name;
+            const records: DnsResourceRecord[] = [
+              {
+                id: 'dns-record-' + crypto.randomUUID(),
+                ownerName: '@',
+                ttl: 3600,
+                type: 'SOA',
+                data: { primaryServer, responsibleParty, refresh: 900, retry: 600, expire: 86400, minimum: 3600 }
+              },
+              {
+                id: 'dns-record-' + crypto.randomUUID(),
+                ownerName: '@',
+                ttl: 3600,
+                type: 'NS',
+                data: { target: primaryServer }
+              }
+            ];
+            const binding = service.bindings[0];
+            const nic = binding ? current.runtimeState.machineNetworks[callerMachineId]?.interfaces[binding.interfaceId] : undefined;
+            const address = binding?.address || nic?.addresses.find(item => item.origin === 'static')?.address;
+            if (address) {
+              records.push({
+                id: 'dns-record-' + crypto.randomUUID(),
+                ownerName: 'ns1',
+                ttl: 3600,
+                type: 'A',
+                data: { address }
+              });
+            }
+            const zone: DnsZoneState = {
+              id: zoneId,
+              name,
+              kind: 'primary',
+              storage: 'file',
+              fileName,
+              paused: false,
+              serial,
+              records
+            };
+            service.runtimeData.zones[zoneId] = zone;
+            return completeMutation('protocol.dns.zone.created', { zoneId, name, fileName, serial }, structuredClone(zone));
+          }
+          case 'dns.zone.delete': {
+            const zone = zoneForId(request.zoneId);
+            if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
+            delete service.runtimeData.zones[request.zoneId];
+            return completeMutation('protocol.dns.zone.deleted', { zoneId: zone.id, name: zone.name }, { zoneId: zone.id, name: zone.name });
+          }
+          case 'dns.zone.pause':
+          case 'dns.zone.resume': {
+            const zone = zoneForId(request.zoneId);
+            if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
+            const paused = request.operation === 'dns.zone.pause';
+            if (zone.paused === paused) return { changed: false, value: { ok: true, result: structuredClone(zone) } };
+            zone.paused = paused;
+            bumpZoneSerial(zone);
+            return completeMutation(
+              paused ? 'protocol.dns.zone.paused' : 'protocol.dns.zone.resumed',
+              { zoneId: zone.id, name: zone.name, serial: zone.serial },
+              structuredClone(zone)
+            );
+          }
+          case 'dns.record.list': {
+            const zone = zoneForId(request.zoneId);
+            if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
+            const ownerFilter = request.ownerName
+              ? normalizeOwnerNameForZone(request.ownerName, zone.name)
+              : undefined;
+            const records = zone.records
+              .filter(record => !ownerFilter || record.ownerName === ownerFilter)
+              .filter(record => !request.type || record.type === request.type)
+              .sort((a, b) => a.ownerName.localeCompare(b.ownerName) || a.type.localeCompare(b.type))
+              .map(record => recordWithFqdn(record, zone));
+            return { changed: false, value: { ok: true, result: records } };
+          }
+          case 'dns.record.add': {
+            const zone = zoneForId(request.zoneId);
+            if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
+            try {
+              const record = normalizeDnsRecordInput(request.record, zone, 'dns-record-' + crypto.randomUUID());
+              assertDnsRecordConstraints(zone, record);
+              zone.records.push(record);
+              bumpZoneSerial(zone);
+              return completeMutation('protocol.dns.record.added', {
+                zoneId: zone.id, recordId: record.id, ownerName: record.ownerName, type: record.type, ttl: record.ttl, serial: zone.serial
+              }, recordWithFqdn(record, zone));
+            } catch (cause) {
+              const message = cause instanceof Error ? cause.message : 'The DNS resource record is invalid.';
+              const code = message.includes('already exists') ? 'DNS_RECORD_EXISTS' : 'DNS_INVALID_RECORD';
+              return failResult(error(code, message, { zoneId: zone.id }));
+            }
+          }
+          case 'dns.record.update': {
+            const zone = zoneForId(request.zoneId);
+            if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
+            const index = zone.records.findIndex(record => record.id === request.recordId);
+            if (index < 0) return failResult(error('DNS_RECORD_NOT_FOUND', 'The selected DNS resource record does not exist.', { recordId: request.recordId }));
+            const previous = zone.records[index];
+            try {
+              const merged = {
+                ownerName: request.changes.ownerName ?? previous.ownerName,
+                ttl: request.changes.ttl ?? previous.ttl,
+                type: previous.type,
+                data: request.changes.data ? { ...previous.data, ...request.changes.data } : previous.data
+              };
+              const input = DnsRecordInputSchema.parse(merged);
+              const record = normalizeDnsRecordInput(input, zone, previous.id);
+              assertDnsRecordConstraints(zone, record, previous.id);
+              zone.records[index] = record;
+              bumpZoneSerial(zone);
+              return completeMutation('protocol.dns.record.updated', {
+                zoneId: zone.id, recordId: record.id, ownerName: record.ownerName, type: record.type, ttl: record.ttl, serial: zone.serial
+              }, recordWithFqdn(record, zone));
+            } catch (cause) {
+              const message = cause instanceof Error ? cause.message : 'The DNS resource record update is invalid.';
+              const code = message.includes('already exists') ? 'DNS_RECORD_EXISTS' : 'DNS_INVALID_RECORD';
+              return failResult(error(code, message, { zoneId: zone.id, recordId: request.recordId }));
+            }
+          }
+          case 'dns.record.remove': {
+            const zone = zoneForId(request.zoneId);
+            if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
+            const index = zone.records.findIndex(record => record.id === request.recordId);
+            if (index < 0) return failResult(error('DNS_RECORD_NOT_FOUND', 'The selected DNS resource record does not exist.', { recordId: request.recordId }));
+            const record = zone.records[index];
+            if (record.type === 'SOA' && record.ownerName === '@') {
+              return failResult(error('DNS_INVALID_RECORD', 'The apex SOA record cannot be removed from a primary zone.'));
+            }
+            if (record.type === 'NS' && record.ownerName === '@'
+              && zone.records.filter(candidate => candidate.type === 'NS' && candidate.ownerName === '@').length <= 1) {
+              return failResult(error('DNS_INVALID_RECORD', 'A primary zone must retain at least one apex NS record.'));
+            }
+            zone.records.splice(index, 1);
+            bumpZoneSerial(zone);
+            return completeMutation('protocol.dns.record.removed', {
+              zoneId: zone.id, recordId: record.id, ownerName: record.ownerName, type: record.type, serial: zone.serial
+            }, { recordId: record.id, zoneId: zone.id });
+          }
+          default:
+            return failResult(error('DNS_NOT_SUPPORTED', 'The requested Protocol Service operation is not implemented.'));
+        }
+      });
+    } catch (cause) {
+      return { ok: false, error: error('DNS_SERVER_UNAVAILABLE', cause instanceof Error ? cause.message : 'The DNS administration operation failed.') };
+    }
+  }
 
   async resolveDns(
     labId: string,
