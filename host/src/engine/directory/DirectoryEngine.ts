@@ -45,7 +45,8 @@ export type DirectoryEngineErrorCode =
   | 'DIRECTORY_UPN_EXISTS'
   | 'DIRECTORY_REPLICA_UNAVAILABLE'
   | 'DIRECTORY_PARTITION_NOT_FOUND'
-  | 'DIRECTORY_RID_POOL_EXHAUSTED';
+  | 'DIRECTORY_RID_POOL_EXHAUSTED'
+  | 'DIRECTORY_OBJECT_PROTECTED';
 
 export interface DirectoryEngineError {
   code: DirectoryEngineErrorCode;
@@ -781,7 +782,551 @@ function validateUniqueDirectoryAttributes(
   return null;
 }
 
+function collectDirectorySubtree(replica: DirectoryReplicaState, rootId: string): DirectoryObjectRecord[] {
+  const result: DirectoryObjectRecord[] = [];
+  const queue = [rootId];
+  const seen = new Set<string>();
+  while (queue.length) {
+    const id = queue.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const object = replica.objects[id];
+    if (!object) continue;
+    result.push(object);
+    for (const child of Object.values(replica.objects)) {
+      if (child.lifecycle === 'live' && child.parentId === id) queue.push(child.id);
+    }
+  }
+  return result;
+}
+
+function directoryDnConflict(
+  replica: DirectoryReplicaState,
+  distinguishedName: string,
+  excludedIds: Set<string>
+): boolean {
+  const canonical = distinguishedName.toLowerCase();
+  return Object.values(replica.objects).some(object =>
+    object.lifecycle === 'live' && !excludedIds.has(object.id)
+    && object.distinguishedName.toLowerCase() === canonical
+  );
+}
+
+function isDirectoryContainer(object: DirectoryObjectRecord): boolean {
+  return ['domainDNS', 'organizationalUnit', 'container', 'builtinDomain'].some(name => object.objectClasses.includes(name));
+}
+
+function isProtectedDirectoryObject(object: DirectoryObjectRecord): boolean {
+  if (object.namingContextRoot || object.objectClasses.includes('domainDNS')) return true;
+  if (object.objectSid && /-(500|502)$/.test(object.objectSid)) return true;
+  return ['Domain Admins', 'Domain Controllers', 'Enterprise Admins', 'Schema Admins', 'Administrators']
+    .some(name => object.rdnValue.toLowerCase() === name.toLowerCase());
+}
+
+function hasInvalidRdnControlCharacters(value: string): boolean {
+  return Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+}
+
+function updateDirectorySubtreeDns(
+  replica: DirectoryReplicaState,
+  subtree: DirectoryObjectRecord[],
+  root: DirectoryObjectRecord,
+  parent: DirectoryObjectRecord | null,
+  newRdnValue: string | null,
+  allocator: { value: number },
+  now: number
+): void {
+  if (newRdnValue != null) {
+    root.rdnValue = newRdnValue;
+    root.attributes.name = stringValue(newRdnValue);
+    root.attributes[root.rdnAttribute.toLowerCase()] = stringValue(newRdnValue);
+  }
+  root.parentId = parent?.id;
+  const subtreeIds = new Set(subtree.map(object => object.id));
+  for (const object of subtree) {
+    if (object.id === root.id) {
+      object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue)
+        + (parent ? ',' + parent.distinguishedName : '');
+    } else {
+      const currentParent = object.parentId ? replica.objects[object.parentId] : undefined;
+      if (!currentParent || !subtreeIds.has(currentParent.id)) continue;
+      object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue)
+        + ',' + currentParent.distinguishedName;
+    }
+    object.modifiedAt = now;
+    object.usnChanged = ++allocator.value;
+  }
+  replica.highestCommittedUsn = allocator.value;
+  replica.revision += 1;
+}
+
 function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator: { value: number }): void {
+  for (const replica of Object.values(lab.runtimeState.directoryReplicas)) {
+    if (replica.domainControllerId !== dcId) continue;
+    replica.highestCommittedUsn = Math.max(replica.highestCommittedUsn, allocator.value);
+    replica.upToDatenessVector[replica.invocationId] = Math.max(replica.upToDatenessVector[replica.invocationId] || 0, allocator.value);
+  }
+}
+
+export class DirectoryEngine {
+  constructor(
+    private readonly repository: LabRepository,
+    private readonly secretVault: SecretVault = new SecretVault(),
+    private readonly now: () => number = () => Date.now()
+  ) {}
+
+  async execute(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    operation: string,
+    argumentsValue: unknown,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<DirectoryEngineResult<unknown>> {
+    const args = argumentsValue && typeof argumentsValue === 'object' && !Array.isArray(argumentsValue)
+      ? argumentsValue as Record<string, unknown>
+      : {};
+    const parsed = DirectoryEngineRequestSchema.safeParse({ operation, arguments: args });
+    if (!parsed.success) {
+      return failure('DIRECTORY_INVALID_REQUEST', 'The Directory Engine request failed schema validation.', {
+        issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message }))
+      });
+    }
+
+    if (parsed.data.operation === 'forest.bootstrap') {
+      const bootstrapArguments = parsed.data.arguments;
+      let secretRef: SecretRef;
+      try {
+        secretRef = await this.secretVault.create(labId, 'dsrm-password', bootstrapArguments.dsrmPassword, callerMachineId);
+      } catch (cause) {
+        return failure('DIRECTORY_DSRM_SECRET_FAILED', cause instanceof Error ? cause.message : 'The DSRM SecretRef could not be created.');
+      }
+      try {
+        const result = await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          const value = createForest(current, callerMachineId, runtimeId, bootstrapArguments, secretRef, this.now(), correlationId);
+          return { value, changed: value.ok };
+        });
+        if (!result.ok) await this.secretVault.delete(labId, secretRef, callerMachineId);
+        return result;
+      } catch (cause) {
+        await this.secretVault.delete(labId, secretRef, callerMachineId).catch(() => {});
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Forest could not be persisted.');
+      }
+    }
+
+    if (parsed.data.operation === 'object.create') {
+      const createArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== createArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: createArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, createArguments.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const parent = writer.replica.objects[createArguments.parentObjectId];
+          if (!parent || parent.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The parent Directory Object does not exist or is deleted.'), changed: false };
+          }
+          if (!['domainDNS', 'organizationalUnit', 'container', 'builtinDomain'].some(objectClass => parent.objectClasses.includes(objectClass))) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected parent object is not a directory container.'), changed: false };
+          }
+          const objectClass = createArguments.objectClass;
+          const rdnAttribute = objectClass === 'organizationalUnit' ? 'OU' : 'CN';
+          const rdnValue = createArguments.rdnValue.trim();
+          if (!rdnValue || Array.from(rdnValue).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The RDN value contains invalid control characters.'), changed: false };
+          }
+          const attributesResult = normalizeWritableAttributes(createArguments.attributes);
+          if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
+          const attributes = attributesResult.attributes;
+          const requiredAccount = objectClass === 'user' || objectClass === 'group' || objectClass === 'computer';
+          if (requiredAccount && !attributes.sAMAccountName?.length) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'This security principal requires a sAMAccountName.'), changed: false };
+          }
+          if (Object.values(writer.replica.objects).some(object => object.lifecycle === 'live'
+            && object.parentId === parent.id
+            && object.rdnAttribute.toLowerCase() === rdnAttribute.toLowerCase()
+            && object.rdnValue.toLowerCase() === rdnValue.toLowerCase())) {
+            return { value: failure('DIRECTORY_OBJECT_EXISTS', 'A child object with this RDN already exists.'), changed: false };
+          }
+          const uniqueError = validateUniqueDirectoryAttributes(current, createArguments.partitionId, attributes);
+          if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
+
+          const classes: Record<typeof objectClass, string[]> = {
+            user: ['top', 'person', 'organizationalPerson', 'user'],
+            group: ['top', 'group'],
+            computer: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
+            organizationalUnit: ['top', 'organizationalUnit'],
+            container: ['top', 'container']
+          };
+          const systemAttributes = { ...attributes };
+          systemAttributes.name = stringValue(rdnValue);
+          systemAttributes[rdnAttribute.toLowerCase()] = stringValue(rdnValue);
+          if (objectClass === 'user' && !systemAttributes.userAccountControl) systemAttributes.userAccountControl = integerValue(512);
+          if (objectClass === 'user' && !systemAttributes.primaryGroupID) systemAttributes.primaryGroupID = integerValue(513);
+          if (objectClass === 'computer' && !systemAttributes.userAccountControl) systemAttributes.userAccountControl = integerValue(4096);
+          if (objectClass === 'computer' && !systemAttributes.primaryGroupID) systemAttributes.primaryGroupID = integerValue(515);
+          if (objectClass === 'group' && !systemAttributes.groupType) systemAttributes.groupType = integerValue(-2147483646);
+
+          let objectSid: string | undefined;
+          if (requiredAccount) {
+            const rid = writer.domain.ridAllocation.nextRid;
+            if (rid > (writer.domain.ridAllocation.poolEnd || 0xffffffff)) {
+              return { value: failure('DIRECTORY_RID_POOL_EXHAUSTED', 'The Domain RID allocation pool is exhausted.'), changed: false };
+            }
+            objectSid = writer.domain.domainSid + '-' + rid;
+            writer.domain.ridAllocation.nextRid = rid + 1;
+          }
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          const object = addObject(
+            writer.replica,
+            createArguments.partitionId,
+            writer.domain.domainSid,
+            this.now(),
+            allocator,
+            classes[objectClass],
+            rdnAttribute,
+            rdnValue,
+            parent,
+            systemAttributes,
+            objectSid ? { objectSid } : {}
+          );
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.object.created', {
+            objectId: object.id,
+            partitionId: object.partitionId,
+            objectClass,
+            distinguishedName: object.distinguishedName
+          }, writer.dc.id);
+          return {
+            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Directory Object could not be created.');
+      }
+    }
+
+    if (parsed.data.operation === 'object.update') {
+      const updateArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== updateArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: updateArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const located = Object.values(current.runtimeState.directoryReplicas)
+            .map(replica => ({ replica, object: replica.objects[updateArguments.objectId] }))
+            .find(item => !!item.object);
+          if (!located || !located.object) return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, located.replica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          if (writer.replica.id !== located.replica.id) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The caller DC does not own the selected Directory Replica.'), changed: false };
+          const object = located.object;
+          if (object.lifecycle !== 'live' || object.namingContextRoot) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Deleted objects and Naming Context roots cannot be updated through object.update.'), changed: false };
+          }
+          const attributesResult = normalizeWritableAttributes(updateArguments.attributes);
+          if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
+          const attributes = attributesResult.attributes;
+          const uniqueError = validateUniqueDirectoryAttributes(current, object.partitionId, attributes, object.id);
+          if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          for (const [attributeName, values] of Object.entries(attributes)) {
+            const key = attributeName.toLowerCase();
+            const existing = Object.keys(object.attributes).find(candidate => candidate.toLowerCase() === key);
+            if (!values.length) {
+              if (existing) delete object.attributes[existing];
+            } else {
+              object.attributes[attributeName] = structuredClone(values);
+            }
+            const metadataKey = object.id + ':' + key;
+            const previous = located.replica.attributeReplicationMetadata[metadataKey];
+            const usn = ++allocator.value;
+            located.replica.attributeReplicationMetadata[metadataKey] = {
+              objectId: object.id,
+              attributeName,
+              version: (previous?.version || 0) + 1,
+              originatingChangeTime: this.now(),
+              originatingInvocationId: located.replica.invocationId,
+              originatingUsn: usn,
+              localUsn: usn
+            };
+          }
+          object.modifiedAt = this.now();
+          object.usnChanged = allocator.value;
+          located.replica.highestCommittedUsn = allocator.value;
+          located.replica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.object.updated', {
+            objectId: object.id,
+            partitionId: object.partitionId,
+            attributes: Object.keys(attributes)
+          }, writer.dc.id);
+          return {
+            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Directory Object could not be updated.');
+      }
+    }
+
+    if (['object.rename', 'object.move', 'object.delete', 'object.restore'].includes(parsed.data.operation)) {
+      const mutation = parsed.data;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          const expectedRevision = mutation.arguments.expectedRevision;
+          if (current.runtimeState.directoryRevision !== expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const located = Object.values(current.runtimeState.directoryReplicas)
+            .map(replica => ({ replica, object: replica.objects[mutation.arguments.objectId] }))
+            .find(item => !!item.object);
+          if (!located || !located.object) return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.'), changed: false };
+          const object = located.object;
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, located.replica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          if (writer.replica.id !== located.replica.id) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The caller DC does not own the selected Directory Replica.'), changed: false };
+          if (object.namingContextRoot || isProtectedDirectoryObject(object)) {
+            return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The selected Directory Object is protected from this operation.'), changed: false };
+          }
+          const replica = located.replica;
+          const subtree = collectDirectorySubtree(replica, object.id);
+          const subtreeIds = new Set(subtree.map(item => item.id));
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(item => item.domainControllerId === writer.dc.id)
+            .map(item => item.highestCommittedUsn)) };
+          const now = this.now();
+
+          if (mutation.operation === 'object.rename') {
+            const rdnValue = mutation.arguments.rdnValue.trim();
+            if (!rdnValue || hasInvalidRdnControlCharacters(rdnValue)) {
+              return { value: failure('DIRECTORY_INVALID_DN', 'The new RDN contains invalid control characters.'), changed: false };
+            }
+            const newDn = object.rdnAttribute + '=' + escapeRdnValue(rdnValue)
+              + (object.parentId ? ',' + replica.objects[object.parentId].distinguishedName : '');
+            if (directoryDnConflict(replica, newDn, subtreeIds)) {
+              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The new distinguished name is already in use.'), changed: false };
+            }
+            const parent = object.parentId ? replica.objects[object.parentId] : null;
+            updateDirectorySubtreeDns(replica, subtree, object, parent, rdnValue, allocator, now);
+          } else if (mutation.operation === 'object.move') {
+            const parent = replica.objects[mutation.arguments.newParentId];
+            if (!parent || parent.lifecycle !== 'live' || !isDirectoryContainer(parent)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination must be a live container in the same Naming Context.'), changed: false };
+            }
+            if (subtreeIds.has(parent.id)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A Directory Object cannot be moved into its own subtree.'), changed: false };
+            }
+            const newDn = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue) + ',' + parent.distinguishedName;
+            if (directoryDnConflict(replica, newDn, subtreeIds)) {
+              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The destination already contains an object with this distinguished name.'), changed: false };
+            }
+            updateDirectorySubtreeDns(replica, subtree, object, parent, null, allocator, now);
+          } else if (mutation.operation === 'object.delete') {
+            if (subtree.length > 1) {
+              return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'A container with live child objects cannot be tombstoned until its children are moved or deleted.'), changed: false };
+            }
+            for (const [linkId, link] of Object.entries(replica.linkedValues)) {
+              if (link.sourceObjectId === object.id || link.targetObjectId === object.id) {
+                delete replica.linkedValues[linkId];
+                allocator.value += 1;
+              }
+            }
+            object.lifecycle = 'deleted';
+            object.modifiedAt = now;
+            object.usnChanged = ++allocator.value;
+            replica.highestCommittedUsn = allocator.value;
+            replica.revision += 1;
+          } else {
+            if (object.lifecycle !== 'deleted') {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Only a tombstoned Directory Object can be restored.'), changed: false };
+            }
+            const parent = object.parentId ? replica.objects[object.parentId] : null;
+            if (object.parentId && (!parent || parent.lifecycle !== 'live')) {
+              return { value: failure('DIRECTORY_NOT_FOUND', 'The original parent container is no longer available.'), changed: false };
+            }
+            if (directoryDnConflict(replica, object.distinguishedName, new Set([object.id]))) {
+              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The original distinguished name has been reused.'), changed: false };
+            }
+            const uniqueError = validateUniqueDirectoryAttributes(current, object.partitionId, object.attributes, object.id);
+            if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
+            object.lifecycle = 'live';
+            object.modifiedAt = now;
+            object.usnChanged = ++allocator.value;
+            replica.highestCommittedUsn = allocator.value;
+            replica.revision += 1;
+          }
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.object.' + mutation.operation.split('.')[1], {
+            objectId: object.id,
+            partitionId: object.partitionId,
+            distinguishedName: object.distinguishedName,
+            affectedObjectIds: subtree.map(item => item.id)
+          }, writer.dc.id);
+          return {
+            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Directory Object mutation could not be persisted.');
+      }
+    }
+
+    if (parsed.data.operation === 'dc.activate') {
+      const activationArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          const dc = current.runtimeState.domainControllers[activationArguments.domainControllerId];
+          if (!dc) return { value: failure('DIRECTORY_DC_NOT_FOUND', 'The selected Domain Controller does not exist.'), changed: false };
+          if (dc.machineId !== callerMachineId) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Only the Domain Controller Machine can activate its own NTDS Service.'), changed: false };
+          const facts = current.runtimeState.machineCapabilities[callerMachineId];
+          if (!facts || facts.runtimeId !== runtimeId) return { value: failure('DIRECTORY_RUNTIME_MISMATCH', 'The latest Machine Capability Snapshot belongs to another Runtime.'), changed: false };
+          if (!facts.installedRoles.includes('AD-Domain-Services')) return { value: failure('DIRECTORY_ADDS_ROLE_NOT_INSTALLED', 'The Active Directory Domain Services role is no longer installed.'), changed: false };
+          if (current.runtimeState.machines[callerMachineId]?.powerState !== 'running') return { value: failure('DIRECTORY_MACHINE_NOT_READY', 'The Domain Controller Machine must remain powered on during activation.'), changed: false };
+          if (facts.windowsServices.NTDS !== 'running') return { value: failure('DIRECTORY_NTDS_NOT_RUNNING', 'The Runtime has not reported the NTDS Service as running.'), changed: false };
+          if (dc.promotionState === 'active' && dc.ntdsServiceState === 'running') {
+            return { value: { ok: true, result: dc, directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+          }
+          dc.promotionState = 'active';
+          dc.ntdsServiceState = 'running';
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.dc.activated', {
+            domainControllerId: dc.id,
+            machineId: callerMachineId
+          }, dc.id);
+          return {
+            value: { ok: true, result: dc, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Domain Controller activation could not be persisted.');
+      }
+    }
+
+    try {
+      const lab = await this.repository.getLab(labId);
+      if (!lab.blueprint.machines[callerMachineId]) return failure('DIRECTORY_MACHINE_NOT_FOUND', 'The caller Machine does not exist in this Lab.');
+      const request = parsed.data;
+      switch (request.operation) {
+        case 'forest.get': {
+          const forestId = request.arguments.forestId || Object.keys(lab.runtimeState.forests)[0];
+          const forest = forestId ? lab.runtimeState.forests[forestId] : undefined;
+          return forest
+            ? { ok: true, result: forest, directoryRevision: lab.runtimeState.directoryRevision }
+            : failure('DIRECTORY_NOT_FOUND', 'No Forest was found in this Lab.');
+        }
+        case 'domain.get': {
+          const domainId = request.arguments.domainId || Object.keys(lab.runtimeState.domains)[0];
+          const domain = domainId ? lab.runtimeState.domains[domainId] : undefined;
+          return domain
+            ? { ok: true, result: domain, directoryRevision: lab.runtimeState.directoryRevision }
+            : failure('DIRECTORY_NOT_FOUND', 'No Domain was found in this Lab.');
+        }
+        case 'partition.list': {
+          const partitions = Object.values(lab.runtimeState.directoryPartitions)
+            .filter(partition => !request.arguments.forestId || partition.forestId === request.arguments.forestId);
+          return { ok: true, result: partitions, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'dc.list': {
+          const domainControllers = Object.values(lab.runtimeState.domainControllers)
+            .filter(dc => !request.arguments.domainId || dc.domainId === request.arguments.domainId);
+          return { ok: true, result: domainControllers, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'replica.list': {
+          const replicas = Object.values(lab.runtimeState.directoryReplicas)
+            .filter(replica => !request.arguments.domainControllerId || replica.domainControllerId === request.arguments.domainControllerId)
+            .map(replica => ({
+              id: replica.id,
+              partitionId: replica.partitionId,
+              domainControllerId: replica.domainControllerId,
+              mode: replica.mode,
+              objectCount: Object.keys(replica.objects).length,
+              revision: replica.revision,
+              highestCommittedUsn: replica.highestCommittedUsn
+            }));
+          return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'object.get': {
+          const lookup = request.arguments;
+          const replicas = Object.values(lab.runtimeState.directoryReplicas)
+            .filter(replica => !lookup.partitionId || replica.partitionId === lookup.partitionId);
+          const matches = replicas.flatMap(replica => Object.values(replica.objects).filter(object => {
+            if (lookup.objectId) return object.id === lookup.objectId;
+            if (lookup.objectGuid) return object.objectGuid.toLowerCase() === lookup.objectGuid.toLowerCase();
+            if (lookup.objectSid) return object.objectSid?.toLowerCase() === lookup.objectSid.toLowerCase();
+            return object.distinguishedName.toLowerCase() === lookup.distinguishedName?.toLowerCase();
+          }));
+          if (!matches.length) return failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.');
+          if (matches.length > 1) return failure('DIRECTORY_NOT_FOUND', 'The Directory Object identifier is ambiguous across Naming Contexts.');
+          return { ok: true, result: matches[0], directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'object.search': {
+          const search = request.arguments;
+          if (search.filter) {
+            const unsupportedAttribute = (() => {
+              const visit = (filter: any): string | null => {
+                if (filter.op === 'and' || filter.op === 'or') {
+                  for (const child of filter.filters) { const result = visit(child); if (result) return result; }
+                  return null;
+                }
+                if (filter.op === 'not') return visit(filter.filter);
+                const attribute = String(filter.attribute || '').toLowerCase();
+                return DIRECTORY_FILTER_ATTRIBUTES.has(attribute) ? null : attribute;
+              };
+              return visit(search.filter);
+            })();
+            if (unsupportedAttribute) return failure('DIRECTORY_FILTER_INVALID', 'The filter uses an attribute that is not supported by the Directory Schema Catalog.', { attribute: unsupportedAttribute });
+          }
+          const candidates = Object.values(lab.runtimeState.directoryReplicas)
+            .filter(replica => !search.partitionId || replica.partitionId === search.partitionId)
+            .flatMap(replica => Object.values(replica.objects))
+            .filter(object => object.lifecycle === 'live')
+            .filter(object => objectMatchesSearchScope(object, search.baseDn, search.scope))
+            .filter(object => !search.filter || matchesDirectoryFilter(object, search.filter))
+            .sort((left, right) => left.distinguishedName.localeCompare(right.distinguishedName));
+          const total = candidates.length;
+          const objects = candidates.slice(search.offset, search.offset + search.pageSize);
+          const nextOffset = search.offset + objects.length < total ? search.offset + objects.length : null;
+          return {
+            ok: true,
+            result: { objects, total, offset: search.offset, pageSize: search.pageSize, nextOffset },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
+        }
+      }
+    } catch (cause) {
+      return failure('DIRECTORY_NOT_FOUND', cause instanceof Error ? cause.message : 'The Lab could not be read.');
+    }
+
+    return failure('DIRECTORY_NOT_SUPPORTED', 'The requested Directory Engine operation is not implemented in this phase.', { operation });
+  }
+}
+
   for (const replica of Object.values(lab.runtimeState.directoryReplicas)) {
     if (replica.domainControllerId !== dcId) continue;
     replica.highestCommittedUsn = Math.max(replica.highestCommittedUsn, allocator.value);

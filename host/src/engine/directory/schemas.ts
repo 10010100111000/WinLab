@@ -138,6 +138,22 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
       attributes: DirectoryAttributeBagSchema.refine(value => Object.keys(value).length > 0, 'At least one attribute change is required.'),
       expectedRevision: z.number().int().nonnegative()
     }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.rename'),
+    arguments: z.object({ objectId: id, rdnValue: z.string().min(1).max(64), expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.move'),
+    arguments: z.object({ objectId: id, newParentId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.delete'),
+    arguments: z.object({ objectId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.restore'),
+    arguments: z.object({ objectId: id, expectedRevision: z.number().int().nonnegative() }).strict()
   }).strict()
 ]);
 

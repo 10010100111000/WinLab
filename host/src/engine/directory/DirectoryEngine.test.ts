@@ -317,6 +317,51 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(duplicate.ok).toBe(false);
     if (!duplicate.ok) expect(duplicate.error.code, JSON.stringify(duplicate)).toBe('DIRECTORY_SAM_EXISTS');
 
+    const staffOu = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Staff',
+      attributes: {},
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-create-staff');
+    expect(staffOu.ok).toBe(true);
+    if (!staffOu.ok) return;
+    const staff = staffOu.result as DirectoryObjectRecord;
+
+    const renamed = await engine.execute(labId, 'server-02', runtimeId, 'object.rename', {
+      objectId: createdObject.id,
+      rdnValue: 'alice-renamed',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-rename-alice');
+    expect(renamed.ok).toBe(true);
+    if (renamed.ok) expect(renamed.result).toMatchObject({ rdnValue: 'alice-renamed' });
+
+    const moved = await engine.execute(labId, 'server-02', runtimeId, 'object.move', {
+      objectId: createdObject.id,
+      newParentId: staff.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-move-alice');
+    expect(moved.ok).toBe(true);
+    if (moved.ok) expect(moved.result).toMatchObject({
+      parentId: staff.id,
+      distinguishedName: 'CN=alice-renamed,OU=Staff,DC=corp,DC=example,DC=test'
+    });
+
+    const deleted = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
+      objectId: createdObject.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-delete-alice');
+    expect(deleted.ok).toBe(true);
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id].lifecycle).toBe('deleted');
+
+    const restored = await engine.execute(labId, 'server-02', runtimeId, 'object.restore', {
+      objectId: createdObject.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-restore-alice');
+    expect(restored.ok).toBe(true);
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id].lifecycle).toBe('live');
+
     const stale = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
       objectId: createdObject.id,
       attributes: { description: [{ type: 'string', value: 'stale update' }] },
