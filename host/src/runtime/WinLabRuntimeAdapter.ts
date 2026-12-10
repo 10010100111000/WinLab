@@ -1,4 +1,6 @@
 import {
+import { DirectoryEngine } from '../engine/directory/DirectoryEngine';
+import { SecretVault } from '../storage/SecretVault';
   createRuntimeEnvelope,
   RuntimeEnvelopeSchema,
   RuntimeHelloSchema,
@@ -56,6 +58,7 @@ const REQUEST_TIMEOUT_MS = 15000;
 const HANDSHAKE_TIMEOUT_MS = 20000;
 
 export class WinLabRuntimeAdapter {
+  private readonly directoryEngine: DirectoryEngine;
   private iframe: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
   private identity: RuntimeIdentity | null = null;
@@ -78,6 +81,7 @@ export class WinLabRuntimeAdapter {
     private readonly repository: LabRepository,
     private readonly callbacks: RuntimeAdapterCallbacks = {}
   ) {
+    this.directoryEngine = new DirectoryEngine(this.repository, new SecretVault());
     this.networkEngine = new NetworkEngine(repository);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
   }
@@ -432,6 +436,32 @@ export class WinLabRuntimeAdapter {
           error: {
             code: 'DNS_SERVER_UNAVAILABLE',
             message: cause instanceof Error ? cause.message : 'The DNS administration request failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'directory') {
+      try {
+        const result = await this.directoryEngine.execute(
+          this.identity.labId,
+          this.identity.machineId,
+          this.identity.runtimeId,
+          parsed.data.operation,
+          parsed.data.arguments,
+          requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'DirectoryEngineUnavailable',
+            message: cause instanceof Error ? cause.message : 'The Directory Engine failed.',
             retryable: true
           }
         }, requestId);
