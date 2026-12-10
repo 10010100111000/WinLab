@@ -432,6 +432,8 @@ function createForest(
     ]
   }, { objectSid: domainSid + '-1000' });
 
+  server.attributes.serverReference = stringValue(computer.distinguishedName);
+
   addLinkedValue(domainReplica, domainPartitionId, invocationId, domainAdmins.id, administrator.id, 'member');
   addLinkedValue(domainReplica, domainPartitionId, invocationId, enterpriseAdmins.id, administrator.id, 'member');
   addLinkedValue(domainReplica, domainPartitionId, invocationId, schemaAdmins.id, administrator.id, 'member');
