@@ -126,7 +126,7 @@ export class SecretVault {
     );
     const verifier = new Uint8Array(await this.cryptoProvider.subtle.deriveBits({
       name: 'PBKDF2',
-      salt,
+      salt: Uint8Array.from(salt).buffer,
       iterations: PBKDF2_ITERATIONS,
       hash: 'SHA-256'
     }, key, 256));
@@ -160,7 +160,7 @@ export class SecretVault {
     );
     const verifier = new Uint8Array(await this.cryptoProvider.subtle.deriveBits({
       name: 'PBKDF2',
-      salt: hexToBytes(record.saltHex),
+      salt: Uint8Array.from(hexToBytes(record.saltHex)).buffer,
       iterations: record.iterations,
       hash: 'SHA-256'
     }, key, 256));

@@ -363,7 +363,6 @@ const LabRecordBaseSchema = z.object({
     serviceRevision: z.number().int().nonnegative(),
     serviceEvents: z.array(ProtocolServiceEventSchema).max(1000),
     machineCapabilities: z.record(z.string(), MachineCapabilitySnapshotSchema),
-    machineCapabilities: z.record(z.string(), MachineCapabilitySnapshotSchema),
     forests: z.record(z.string(), ForestStateSchema),
     domains: z.record(z.string(), DomainStateSchema),
     directoryPartitions: z.record(z.string(), DirectoryPartitionStateSchema),

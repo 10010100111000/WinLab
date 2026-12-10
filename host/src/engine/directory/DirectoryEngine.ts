@@ -586,15 +586,16 @@ export class DirectoryEngine {
     }
 
     if (parsed.data.operation === 'forest.bootstrap') {
+      const bootstrapArguments = parsed.data.arguments;
       let secretRef: SecretRef;
       try {
-        secretRef = await this.secretVault.create(labId, 'dsrm-password', parsed.data.arguments.dsrmPassword);
+        secretRef = await this.secretVault.create(labId, 'dsrm-password', bootstrapArguments.dsrmPassword);
       } catch (cause) {
         return failure('DIRECTORY_DSRM_SECRET_FAILED', cause instanceof Error ? cause.message : 'The DSRM SecretRef could not be created.');
       }
       try {
         const result = await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
-          const value = createForest(current, callerMachineId, runtimeId, parsed.data.arguments, secretRef, this.now(), correlationId);
+          const value = createForest(current, callerMachineId, runtimeId, bootstrapArguments, secretRef, this.now(), correlationId);
           return { value, changed: value.ok };
         });
         if (!result.ok) await this.secretVault.delete(labId, secretRef);
@@ -606,9 +607,10 @@ export class DirectoryEngine {
     }
 
     if (parsed.data.operation === 'dc.activate') {
+      const activationArguments = parsed.data.arguments;
       try {
         return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
-          const dc = current.runtimeState.domainControllers[parsed.data.arguments.domainControllerId];
+          const dc = current.runtimeState.domainControllers[activationArguments.domainControllerId];
           if (!dc) return { value: failure('DIRECTORY_DC_NOT_FOUND', 'The selected Domain Controller does not exist.'), changed: false };
           if (dc.machineId !== callerMachineId) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Only the Domain Controller Machine can activate its own NTDS Service.'), changed: false };
           const facts = current.runtimeState.machineCapabilities[callerMachineId];
@@ -638,16 +640,17 @@ export class DirectoryEngine {
     try {
       const lab = await this.repository.getLab(labId);
       if (!lab.blueprint.machines[callerMachineId]) return failure('DIRECTORY_MACHINE_NOT_FOUND', 'The caller Machine does not exist in this Lab.');
-      switch (parsed.data.operation) {
+      const request = parsed.data;
+      switch (request.operation) {
         case 'forest.get': {
-          const forestId = parsed.data.arguments.forestId || Object.keys(lab.runtimeState.forests)[0];
+          const forestId = request.arguments.forestId || Object.keys(lab.runtimeState.forests)[0];
           const forest = forestId ? lab.runtimeState.forests[forestId] : undefined;
           return forest
             ? { ok: true, result: forest, directoryRevision: lab.runtimeState.directoryRevision }
             : failure('DIRECTORY_NOT_FOUND', 'No Forest was found in this Lab.');
         }
         case 'domain.get': {
-          const domainId = parsed.data.arguments.domainId || Object.keys(lab.runtimeState.domains)[0];
+          const domainId = request.arguments.domainId || Object.keys(lab.runtimeState.domains)[0];
           const domain = domainId ? lab.runtimeState.domains[domainId] : undefined;
           return domain
             ? { ok: true, result: domain, directoryRevision: lab.runtimeState.directoryRevision }
@@ -655,7 +658,7 @@ export class DirectoryEngine {
         }
         case 'partition.list': {
           const partitions = Object.values(lab.runtimeState.directoryPartitions)
-            .filter(partition => !parsed.data.arguments.forestId || partition.forestId === parsed.data.arguments.forestId);
+            .filter(partition => !request.arguments.forestId || partition.forestId === parsed.data.arguments.forestId);
           return { ok: true, result: partitions, directoryRevision: lab.runtimeState.directoryRevision };
         }
         case 'dc.list': {
@@ -665,7 +668,7 @@ export class DirectoryEngine {
         }
         case 'replica.list': {
           const replicas = Object.values(lab.runtimeState.directoryReplicas)
-            .filter(replica => !parsed.data.arguments.domainControllerId || replica.domainControllerId === parsed.data.arguments.domainControllerId)
+            .filter(replica => !request.arguments.domainControllerId || replica.domainControllerId === parsed.data.arguments.domainControllerId)
             .map(replica => ({
               id: replica.id,
               partitionId: replica.partitionId,

@@ -539,7 +539,6 @@ export interface LabRuntimeState {
   serviceRevision: number;
   serviceEvents: ProtocolServiceEvent[];
   machineCapabilities: Record<MachineId, MachineCapabilitySnapshot>;
-  machineCapabilities: Record<MachineId, MachineCapabilitySnapshot>;
   forests: Record<ForestId, ForestState>;
   domains: Record<DomainId, DomainState>;
   directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
