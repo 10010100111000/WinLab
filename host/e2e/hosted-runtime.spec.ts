@@ -83,6 +83,7 @@ async function getPersistedNetworkState(page: import('@playwright/test').Page): 
       eventTypes: (record?.runtimeState?.networkEvents || []).map((event: { type: string }) => event.type),
       networkEventPayloads: (record?.runtimeState?.networkEvents || []).map((event: { payload: Record<string, unknown> }) => event.payload),
       dnsService: record?.runtimeState?.services?.['dns-server-02'] || null,
+      machineCapabilities: record?.runtimeState?.machineCapabilities || {},
       serviceEventTypes: (record?.runtimeState?.serviceEvents || []).map((event: { type: string }) => event.type),
       serviceEventPayloads: (record?.runtimeState?.serviceEvents || []).map((event: { payload: Record<string, unknown> }) => event.payload)
     };
@@ -466,6 +467,18 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.request');
   expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.reply');
   expect(persistedNetwork.eventTypes).toContain('network.udp.datagram.delivered');
+  expect(persistedNetwork.machineCapabilities['server-01']).toMatchObject({
+    machineId: 'server-01',
+    providerId: 'winlab'
+  });
+  expect(persistedNetwork.machineCapabilities['server-01'].runtimeId).toBeTruthy();
+  expect(persistedNetwork.machineCapabilities['server-01'].revision).toBeGreaterThan(0);
+  expect(persistedNetwork.machineCapabilities['server-02']).toMatchObject({
+    machineId: 'server-02',
+    providerId: 'winlab'
+  });
+  expect(persistedNetwork.machineCapabilities['server-02'].installedRoles).toContain('DNS');
+  expect(persistedNetwork.machineCapabilities['server-02'].windowsServices.DNS).toBe('running');
   expect(persistedNetwork.dnsService).toMatchObject({
     id: 'dns-server-02',
     hostMachineId: 'server-02',
