@@ -256,7 +256,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
         zones: {
           'zone-example-test': {
             id: 'zone-example-test',
-            name: 'example.test',
+            name: 'example.test.',
             kind: 'primary',
             storage: 'file',
             fileName: 'C:\\Windows\\System32\\dns\\example.test.dns',
