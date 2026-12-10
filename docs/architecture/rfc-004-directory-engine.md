@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.2  
+> 版本：0.3  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -306,6 +306,8 @@ interface DirectoryObjectRecord {
 ### 5.5 Schema Catalog 与属性校验
 
 Schema Catalog 是随 Engine 版本发布的只读定义，第一阶段不支持在线 Schema Extension。
+
+当前可执行目录包含 User、Group、Computer、Organizational Unit 和 Container 五种结构类，并通过 `schema.class.list/get` 与 `schema.attribute.list/get` 提供只读查询。创建和更新命令使用同一份 Class / Attribute Catalog 校验属性语法、基数、允许属性、必填属性、RDN 属性和 System Poss-Superiors。此目录是 RFC 004 第一阶段的明确子集，不代表完整 Windows AD Schema。
 
 ~~~typescript
 interface DirectoryAttributeDefinition {

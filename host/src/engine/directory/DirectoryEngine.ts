@@ -669,33 +669,126 @@ function objectMatchesSearchScope(object: DirectoryObjectRecord, baseDn: string 
   return isWithinDistinguishedName(object.distinguishedName, baseDn);
 }
 
-const DIRECTORY_WRITABLE_ATTRIBUTES: Record<string, { type: 'string' | 'integer'; multi?: boolean; maxLength?: number }> = {
-  sAMAccountName: { type: 'string', maxLength: 20 },
-  userPrincipalName: { type: 'string', maxLength: 256 },
-  displayName: { type: 'string', maxLength: 256 },
-  description: { type: 'string', maxLength: 1024 },
-  givenName: { type: 'string', maxLength: 64 },
-  sn: { type: 'string', maxLength: 64 },
-  userAccountControl: { type: 'integer' },
-  primaryGroupID: { type: 'integer' },
-  groupType: { type: 'integer' },
-  dNSHostName: { type: 'string', maxLength: 253 },
-  servicePrincipalName: { type: 'string', multi: true, maxLength: 256 }
+type DirectoryObjectClassName = 'user' | 'group' | 'computer' | 'organizationalUnit' | 'container';
+type DirectoryAttributeSyntax = 'string' | 'integer';
+
+interface DirectoryAttributeDefinition {
+  ldapDisplayName: string;
+  attributeSyntax: DirectoryAttributeSyntax;
+  singleValued: boolean;
+  systemOnly: boolean;
+  maxLength?: number;
+  writePolicy: 'normal' | 'create-only' | 'dedicated-operation';
+}
+
+interface DirectoryObjectClassDefinition {
+  ldapDisplayName: DirectoryObjectClassName;
+  category: 'structural';
+  objectClasses: string[];
+  rdnAttribute: 'CN' | 'OU';
+  mustContain: string[];
+  mayContain: string[];
+  systemPossSuperiors: string[];
+}
+
+const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefinition> = {
+  sAMAccountName: { ldapDisplayName: 'sAMAccountName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 20, writePolicy: 'normal' },
+  userPrincipalName: { ldapDisplayName: 'userPrincipalName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, writePolicy: 'normal' },
+  displayName: { ldapDisplayName: 'displayName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, writePolicy: 'normal' },
+  description: { ldapDisplayName: 'description', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 1024, writePolicy: 'normal' },
+  givenName: { ldapDisplayName: 'givenName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, writePolicy: 'normal' },
+  sn: { ldapDisplayName: 'sn', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, writePolicy: 'normal' },
+  userAccountControl: { ldapDisplayName: 'userAccountControl', attributeSyntax: 'integer', singleValued: true, systemOnly: false, writePolicy: 'normal' },
+  primaryGroupID: { ldapDisplayName: 'primaryGroupID', attributeSyntax: 'integer', singleValued: true, systemOnly: false, writePolicy: 'dedicated-operation' },
+  groupType: { ldapDisplayName: 'groupType', attributeSyntax: 'integer', singleValued: true, systemOnly: false, writePolicy: 'create-only' },
+  dNSHostName: { ldapDisplayName: 'dNSHostName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 253, writePolicy: 'normal' },
+  servicePrincipalName: { ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, writePolicy: 'normal' }
 };
+
+const DIRECTORY_CLASS_CATALOG: Record<DirectoryObjectClassName, DirectoryObjectClassDefinition> = {
+  user: {
+    ldapDisplayName: 'user', category: 'structural',
+    objectClasses: ['top', 'person', 'organizationalPerson', 'user'],
+    rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
+    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'servicePrincipalName'],
+    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
+  },
+  group: {
+    ldapDisplayName: 'group', category: 'structural',
+    objectClasses: ['top', 'group'],
+    rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
+    mayContain: ['sAMAccountName', 'description', 'groupType'],
+    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container', 'builtinDomain']
+  },
+  computer: {
+    ldapDisplayName: 'computer', category: 'structural',
+    objectClasses: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
+    rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
+    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'userAccountControl', 'primaryGroupID', 'dNSHostName', 'servicePrincipalName'],
+    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
+  },
+  organizationalUnit: {
+    ldapDisplayName: 'organizationalUnit', category: 'structural',
+    objectClasses: ['top', 'organizationalUnit'],
+    rdnAttribute: 'OU', mustContain: [],
+    mayContain: ['description'],
+    systemPossSuperiors: ['domainDNS', 'organizationalUnit']
+  },
+  container: {
+    ldapDisplayName: 'container', category: 'structural',
+    objectClasses: ['top', 'container'],
+    rdnAttribute: 'CN', mustContain: [],
+    mayContain: ['description'],
+    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
+  }
+};
+
+function validateDirectoryClassAttributeChanges(
+  objectClass: DirectoryObjectClassName,
+  changes: Record<string, DirectoryAttributeValue[]>,
+  existingAttributes?: Record<string, DirectoryAttributeValue[]>
+): { ok: true } | { ok: false; message: string } {
+  const definition = DIRECTORY_CLASS_CATALOG[objectClass];
+  const allowed = new Set(definition.mayContain.map(name => name.toLowerCase()));
+  for (const name of Object.keys(changes)) {
+    if (!allowed.has(name.toLowerCase())) {
+      return { ok: false, message: 'The attribute ' + name + ' is not permitted on the ' + objectClass + ' object class.' };
+    }
+  }
+  for (const required of definition.mustContain) {
+    const changedName = Object.keys(changes).find(name => name.toLowerCase() === required.toLowerCase());
+    const existingName = Object.keys(existingAttributes || {}).find(name => name.toLowerCase() === required.toLowerCase());
+    const values = changedName ? changes[changedName] : existingName ? existingAttributes?.[existingName] : undefined;
+    if (!values?.length) {
+      return { ok: false, message: 'The required attribute ' + required + ' must be present on the ' + objectClass + ' object class.' };
+    }
+  }
+  return { ok: true };
+}
+
+function getStructuralDirectoryClass(object: DirectoryObjectRecord): DirectoryObjectClassName | null {
+  if (object.objectClasses.includes('computer')) return 'computer';
+  if (object.objectClasses.includes('group')) return 'group';
+  if (object.objectClasses.includes('user')) return 'user';
+  if (object.objectClasses.includes('organizationalUnit')) return 'organizationalUnit';
+  if (object.objectClasses.includes('container')) return 'container';
+  return null;
+}
 
 function normalizeWritableAttributes(input: Record<string, DirectoryAttributeValue[]>): {
   ok: true;
   attributes: Record<string, DirectoryAttributeValue[]>;
 } | { ok: false; message: string } {
   const attributes: Record<string, DirectoryAttributeValue[]> = {};
-  const canonicalNames = new Map(Object.keys(DIRECTORY_WRITABLE_ATTRIBUTES).map(name => [name.toLowerCase(), name]));
+  const canonicalNames = new Map(Object.values(DIRECTORY_ATTRIBUTE_CATALOG).map(definition => [definition.ldapDisplayName.toLowerCase(), definition.ldapDisplayName]));
   for (const [providedName, values] of Object.entries(input)) {
     const name = canonicalNames.get(providedName.toLowerCase());
     if (!name) return { ok: false, message: 'The attribute ' + providedName + ' is unknown, linked, or system-managed.' };
-    const definition = DIRECTORY_WRITABLE_ATTRIBUTES[name];
+    const definition = DIRECTORY_ATTRIBUTE_CATALOG[name];
     if (!Array.isArray(values)) return { ok: false, message: 'The attribute ' + name + ' must be represented as a value array.' };
-    if (!definition.multi && values.length > 1) return { ok: false, message: 'The attribute ' + name + ' is single-valued.' };
-    if (values.some(value => value.type !== definition.type)) return { ok: false, message: 'The attribute ' + name + ' has an invalid value syntax.' };
+    if (definition.systemOnly) return { ok: false, message: 'The attribute ' + name + ' is system-managed.' };
+    if (definition.singleValued && values.length > 1) return { ok: false, message: 'The attribute ' + name + ' is single-valued.' };
+    if (values.some(value => value.type !== definition.attributeSyntax)) return { ok: false, message: 'The attribute ' + name + ' has an invalid value syntax.' };
     if (definition.maxLength && values.some(value => value.type === 'string' && value.value.length > definition.maxLength!)) {
       return { ok: false, message: 'The attribute ' + name + ' exceeds its maximum length.' };
     }
@@ -1123,15 +1216,16 @@ export class DirectoryEngine {
           }
           const writer = findDirectoryWriter(current, callerMachineId, runtimeId, createArguments.partitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const objectClass = createArguments.objectClass;
+          const classDefinition = DIRECTORY_CLASS_CATALOG[objectClass];
           const parent = writer.replica.objects[createArguments.parentObjectId];
           if (!parent || parent.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The parent Directory Object does not exist or is deleted.'), changed: false };
           }
-          if (!['domainDNS', 'organizationalUnit', 'container', 'builtinDomain'].some(objectClass => parent.objectClasses.includes(objectClass))) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected parent object is not a directory container.'), changed: false };
+          if (!classDefinition.systemPossSuperiors.some(superior => parent.objectClasses.includes(superior))) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected parent object is not an allowed superior for the ' + objectClass + ' object class.'), changed: false };
           }
-          const objectClass = createArguments.objectClass;
-          const rdnAttribute = objectClass === 'organizationalUnit' ? 'OU' : 'CN';
+          const rdnAttribute = classDefinition.rdnAttribute;
           const rdnValue = createArguments.rdnValue.trim();
           if (!rdnValue || Array.from(rdnValue).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The RDN value contains invalid control characters.'), changed: false };
@@ -1139,10 +1233,11 @@ export class DirectoryEngine {
           const attributesResult = normalizeWritableAttributes(createArguments.attributes);
           if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
           const attributes = attributesResult.attributes;
-          const requiredAccount = objectClass === 'user' || objectClass === 'group' || objectClass === 'computer';
-          if (requiredAccount && !attributes.sAMAccountName?.length) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'This security principal requires a sAMAccountName.'), changed: false };
+          const classAttributeValidation = validateDirectoryClassAttributeChanges(objectClass, attributes);
+          if (!classAttributeValidation.ok) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', classAttributeValidation.message), changed: false };
           }
+          const requiredAccount = objectClass === 'user' || objectClass === 'group' || objectClass === 'computer';
           if (Object.values(writer.replica.objects).some(object => object.lifecycle === 'live'
             && object.parentId === parent.id
             && object.rdnAttribute.toLowerCase() === rdnAttribute.toLowerCase()
@@ -1152,13 +1247,7 @@ export class DirectoryEngine {
           const uniqueError = validateUniqueDirectoryAttributes(current, createArguments.partitionId, attributes);
           if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
 
-          const classes: Record<typeof objectClass, string[]> = {
-            user: ['top', 'person', 'organizationalPerson', 'user'],
-            group: ['top', 'group'],
-            computer: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
-            organizationalUnit: ['top', 'organizationalUnit'],
-            container: ['top', 'container']
-          };
+          const classes = classDefinition.objectClasses;
           const systemAttributes = { ...attributes };
           systemAttributes.name = stringValue(rdnValue);
           systemAttributes[rdnAttribute.toLowerCase()] = stringValue(rdnValue);
@@ -1257,6 +1346,14 @@ export class DirectoryEngine {
           const attributesResult = normalizeWritableAttributes(updateArguments.attributes);
           if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
           const attributes = attributesResult.attributes;
+          const structuralClass = getStructuralDirectoryClass(object);
+          if (!structuralClass) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Updates for this Directory Object class are not implemented by the current Schema Catalog.'), changed: false };
+          }
+          const classAttributeValidation = validateDirectoryClassAttributeChanges(structuralClass, attributes, object.attributes);
+          if (!classAttributeValidation.ok) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', classAttributeValidation.message), changed: false };
+          }
           if (Object.prototype.hasOwnProperty.call(attributes, 'primaryGroupID')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Use object.primary-group.set to change primaryGroupID so the referenced Group is validated.'), changed: false };
           }
@@ -1540,6 +1637,13 @@ export class DirectoryEngine {
             if (!parent || parent.lifecycle !== 'live' || !isDirectoryContainer(parent)) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination must be a live container in the same Naming Context.'), changed: false };
             }
+            const structuralClass = getStructuralDirectoryClass(object);
+            if (!structuralClass) {
+              return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Move is not implemented for this Directory Object class.'), changed: false };
+            }
+            if (!DIRECTORY_CLASS_CATALOG[structuralClass].systemPossSuperiors.some(superior => parent.objectClasses.includes(superior))) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination is not an allowed superior for the ' + structuralClass + ' object class.'), changed: false };
+            }
             if (subtreeIds.has(parent.id)) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A Directory Object cannot be moved into its own subtree.'), changed: false };
             }
@@ -1676,6 +1780,26 @@ export class DirectoryEngine {
               highestCommittedUsn: replica.highestCommittedUsn
             }));
           return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'schema.class.list': {
+          return { ok: true, result: Object.values(DIRECTORY_CLASS_CATALOG), directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'schema.class.get': {
+          const definition = DIRECTORY_CLASS_CATALOG[request.arguments.objectClass];
+          return {
+            ok: true,
+            result: { ...definition, attributes: definition.mayContain.map(name => DIRECTORY_ATTRIBUTE_CATALOG[name]) },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
+        }
+        case 'schema.attribute.list': {
+          return { ok: true, result: Object.values(DIRECTORY_ATTRIBUTE_CATALOG), directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'schema.attribute.get': {
+          const definition = DIRECTORY_ATTRIBUTE_CATALOG[request.arguments.attribute];
+          return definition
+            ? { ok: true, result: definition, directoryRevision: lab.runtimeState.directoryRevision }
+            : failure('DIRECTORY_NOT_FOUND', 'The requested Schema Attribute was not found.');
         }
         case 'group.members.list': {
           const groupId = request.arguments.groupId;

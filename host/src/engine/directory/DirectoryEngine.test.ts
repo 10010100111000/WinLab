@@ -521,6 +521,100 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(domainSid).toBe(currentDomain.domainSid);
   });
 
+  it('exposes a read-only Schema Catalog and enforces class attributes and superior constraints', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+
+    const classes = await engine.execute(labId, 'server-02', runtimeId, 'schema.class.list', {});
+    expect(classes.ok).toBe(true);
+    if (classes.ok) {
+      const value = classes.result as Array<{ ldapDisplayName: string }>;
+      expect(value.map(item => item.ldapDisplayName)).toEqual(expect.arrayContaining([
+        'user', 'group', 'computer', 'organizationalUnit', 'container'
+      ]));
+    }
+
+    const userClass = await engine.execute(labId, 'server-02', runtimeId, 'schema.class.get', { objectClass: 'user' });
+    expect(userClass.ok).toBe(true);
+    if (userClass.ok) {
+      const value = userClass.result as { mustContain: string[]; mayContain: string[]; rdnAttribute: string };
+      expect(value.mustContain).toContain('sAMAccountName');
+      expect(value.mayContain).toContain('userPrincipalName');
+      expect(value.rdnAttribute).toBe('CN');
+    }
+
+    const primaryGroupAttribute = await engine.execute(labId, 'server-02', runtimeId, 'schema.attribute.get', { attribute: 'primaryGroupID' });
+    expect(primaryGroupAttribute.ok).toBe(true);
+    if (primaryGroupAttribute.ok) {
+      expect(primaryGroupAttribute.result).toMatchObject({
+        ldapDisplayName: 'primaryGroupID',
+        attributeSyntax: 'integer',
+        singleValued: true,
+        writePolicy: 'dedicated-operation'
+      });
+    }
+
+    const { domainSid } = await activateDirectoryWriter();
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const usersContainer = Object.values(replica.objects).find(object =>
+      object.rdnValue === 'Users' && object.objectClasses.includes('container')
+    )!;
+    const invalidUserAttribute = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: usersContainer.id,
+      objectClass: 'user',
+      rdnValue: 'bad-user',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'bad-user' }],
+        groupType: [{ type: 'integer', value: -2147483646 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(invalidUserAttribute.ok).toBe(false);
+    if (!invalidUserAttribute.ok) expect(invalidUserAttribute.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+
+    const invalidOuSuperior = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: usersContainer.id,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Invalid-OU',
+      attributes: {},
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(invalidOuSuperior.ok).toBe(false);
+    if (!invalidOuSuperior.ok) expect(invalidOuSuperior.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+
+    const validUser = await createDirectoryObject('user', 'schema-valid-user');
+    const deleteRequiredSam = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
+      objectId: validUser.id,
+      attributes: { sAMAccountName: [] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(deleteRequiredSam.ok).toBe(false);
+    if (!deleteRequiredSam.ok) expect(deleteRequiredSam.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+
+    const validOu = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Schema-OU',
+      attributes: {},
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(validOu.ok).toBe(true);
+    if (!validOu.ok) return;
+    const movedToInvalidSuperior = await engine.execute(labId, 'server-02', runtimeId, 'object.move', {
+      objectId: (validOu.result as DirectoryObjectRecord).id,
+      newParentId: usersContainer.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(movedToInvalidSuperior.ok).toBe(false);
+    if (!movedToInvalidSuperior.ok) expect(movedToInvalidSuperior.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+    expect(domainSid).toBe(Object.values(repository.lab.runtimeState.domains)[0].domainSid);
+  });
+
   it('models primaryGroupID as a separate membership source and validates changes', async () => {
     const { domainSid } = await activateDirectoryWriter();
     const alice = await createDirectoryObject('user', 'alice-primary-group');

@@ -174,6 +174,22 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('object.primary-group.set'),
     arguments: z.object({ objectId: id, groupId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('schema.class.list'),
+    arguments: z.object({}).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('schema.class.get'),
+    arguments: z.object({ objectClass: z.enum(['user', 'group', 'computer', 'organizationalUnit', 'container']) }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('schema.attribute.list'),
+    arguments: z.object({}).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('schema.attribute.get'),
+    arguments: z.object({ attribute: z.enum(['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'groupType', 'dNSHostName', 'servicePrincipalName']) }).strict()
   }).strict()
 ]);
 
