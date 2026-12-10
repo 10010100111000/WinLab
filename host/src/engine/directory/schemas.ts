@@ -5,6 +5,27 @@ const domainDnsName = z.string().min(1).max(253);
 const netbiosName = z.string().min(1).max(15).regex(/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i);
 const functionalLevel = z.string().min(1).max(64);
 
+const SecurityDescriptorAceInputSchema = z.object({
+  aceType: z.enum(['allow', 'deny', 'audit']),
+  trusteeSid: z.string().regex(/^S-1-(?:\\d+-)*\\d+$/i),
+  accessMask: z.number().int().min(0).max(0xffffffff),
+  objectTypeGuid: z.string().uuid().optional(),
+  inheritedObjectTypeGuid: z.string().uuid().optional(),
+  inheritanceFlags: z.array(z.enum(['container-inherit', 'object-inherit'])).max(2),
+  propagationFlags: z.array(z.enum(['no-propagate', 'inherit-only'])).max(2),
+  inherited: z.literal(false)
+}).strict().superRefine((ace, context) => {
+  if (new Set(ace.inheritanceFlags).size !== ace.inheritanceFlags.length) {
+    context.addIssue({ code: 'custom', path: ['inheritanceFlags'], message: 'Inheritance flags must not contain duplicates.' });
+  }
+  if (new Set(ace.propagationFlags).size !== ace.propagationFlags.length) {
+    context.addIssue({ code: 'custom', path: ['propagationFlags'], message: 'Propagation flags must not contain duplicates.' });
+  }
+  if (ace.propagationFlags.length && !ace.inheritanceFlags.length) {
+    context.addIssue({ code: 'custom', path: ['propagationFlags'], message: 'Propagation flags require at least one inheritance flag.' });
+  }
+});
+
 type DirectoryFilter =
   | { op: 'and' | 'or'; filters: DirectoryFilter[] }
   | { op: 'not'; filter: DirectoryFilter }
@@ -190,6 +211,42 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('schema.attribute.get'),
     arguments: z.object({ attribute: z.enum(['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'groupType', 'dNSHostName', 'servicePrincipalName']) }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('security-descriptor.get'),
+    arguments: z.object({ objectId: id }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('security-descriptor.effective.get'),
+    arguments: z.object({ objectId: id }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('security-descriptor.ace.add'),
+    arguments: z.object({
+      objectId: id,
+      section: z.enum(['dacl', 'sacl']),
+      ace: SecurityDescriptorAceInputSchema,
+      index: z.number().int().min(0).max(4096).optional(),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('security-descriptor.ace.remove'),
+    arguments: z.object({
+      objectId: id,
+      section: z.enum(['dacl', 'sacl']),
+      index: z.number().int().min(0).max(4096),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('security-descriptor.control-flags.set'),
+    arguments: z.object({
+      objectId: id,
+      controlFlags: z.array(z.enum(['DACL_PRESENT', 'SACL_PRESENT', 'DACL_PROTECTED', 'SACL_PROTECTED'])).max(4)
+        .refine(value => new Set(value).size === value.length, 'Security Descriptor control flags must be unique.'),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
   }).strict()
 ]);
 

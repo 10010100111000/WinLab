@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.3  
+> 版本：0.4  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -548,6 +548,10 @@ Token 至少包含：
 8. SACL Audit 只产生审计事件，不参与 Allow / Deny 决策。
 
 ### 7.3 权限操作
+
+当前可执行子集支持 Security Descriptor 读取、显式 DACL / SACL ACE 添加与删除、Control Flag 更新，以及 `security-descriptor.effective.get` 的继承 ACL 投影。继承计算处理 Container-Inherit、Object-Inherit、No-Propagate、Inherit-Only、DACL_PROTECTED 和 SACL_PROTECTED，并保留继承来源。包含 `inheritedObjectTypeGuid` 的 ACE 暂返回 NotSupported，因为当前 Schema Catalog 尚未提供 Object Class GUID 匹配表。
+
+**Access Check 尚未启用。** Runtime 请求目前没有 Host 派生的 Authenticated Principal Token；在该上下文建立前，不接受 Runtime 提交的 principalSid / tokenSids，也不以 Domain Admin 名称或 SID 硬编码放行。有效权限计算必须等 Host Authentication Context 与 Group Token Expansion 接入后再实现。
 
 第一阶段至少支持：
 

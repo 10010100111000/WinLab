@@ -916,6 +916,94 @@ function isProtectedDirectoryObject(object: DirectoryObjectRecord): boolean {
     .some(name => object.rdnValue.toLowerCase() === name.toLowerCase());
 }
 
+type SecurityDescriptorSection = 'dacl' | 'sacl';
+type InheritedAceView = AccessControlEntry & {
+  inheritedFromObjectId: string;
+  inheritedFromDistinguishedName: string;
+};
+
+function computeInheritedAces(
+  replica: DirectoryReplicaState,
+  object: DirectoryObjectRecord,
+  section: SecurityDescriptorSection
+): { ok: true; aces: InheritedAceView[] } | { ok: false; message: string } {
+  const descriptorId = object.securityDescriptorId;
+  const targetDescriptor = descriptorId ? replica.securityDescriptors[descriptorId] : undefined;
+  if (!targetDescriptor) return { ok: false, message: 'The target Directory Object has no Security Descriptor.' };
+  const protectedFlag = section === 'dacl' ? 'DACL_PROTECTED' : 'SACL_PROTECTED';
+  if (targetDescriptor.controlFlags.includes(protectedFlag)) return { ok: true, aces: [] };
+
+  const ancestors: DirectoryObjectRecord[] = [];
+  const visited = new Set<string>();
+  let parentId = object.parentId;
+  while (parentId) {
+    if (visited.has(parentId)) return { ok: false, message: 'The Directory parent chain contains a cycle.' };
+    visited.add(parentId);
+    const parent = replica.objects[parentId];
+    if (!parent) return { ok: false, message: 'The Directory parent chain references a missing object.' };
+    ancestors.push(parent);
+    if (ancestors.length > 256) return { ok: false, message: 'The Directory parent chain exceeds the inheritance depth limit.' };
+    parentId = parent.parentId;
+  }
+  ancestors.reverse();
+
+  const targetIsContainer = isDirectoryContainer(object);
+  const inherited: InheritedAceView[] = [];
+  for (let ancestorIndex = 0; ancestorIndex < ancestors.length; ancestorIndex += 1) {
+    const ancestor = ancestors[ancestorIndex];
+    const ancestorDescriptor = ancestor.securityDescriptorId
+      ? replica.securityDescriptors[ancestor.securityDescriptorId]
+      : undefined;
+    if (!ancestorDescriptor) return { ok: false, message: 'An ancestor Directory Object has no Security Descriptor.' };
+
+    const blockedByProtectedIntermediate = ancestors.slice(ancestorIndex + 1).some(intermediate => {
+      const descriptor = intermediate.securityDescriptorId
+        ? replica.securityDescriptors[intermediate.securityDescriptorId]
+        : undefined;
+      return descriptor?.controlFlags.includes(protectedFlag) || false;
+    });
+    if (blockedByProtectedIntermediate) continue;
+
+    const distance = ancestors.length - ancestorIndex;
+    for (const ace of ancestorDescriptor[section]) {
+      if (ace.inherited || ace.inheritanceFlags.length === 0) continue;
+      if (ace.inheritedObjectTypeGuid) {
+        return { ok: false, message: 'Inherited Object Type GUID matching is not implemented by the current Schema Catalog.' };
+      }
+
+      const noPropagate = ace.propagationFlags.includes('no-propagate');
+      if (noPropagate && distance > 1) continue;
+      const containerInherit = ace.inheritanceFlags.includes('container-inherit');
+      const objectInherit = ace.inheritanceFlags.includes('object-inherit');
+      const appliesToTarget = targetIsContainer ? containerInherit : objectInherit;
+      const propagatesThroughTarget = targetIsContainer && (containerInherit || objectInherit) && !noPropagate;
+      if (!appliesToTarget && !propagatesThroughTarget) continue;
+
+      let propagationFlags = ace.propagationFlags.filter(flag => flag !== 'no-propagate');
+      if (targetIsContainer && !containerInherit && objectInherit) {
+        if (!propagationFlags.includes('inherit-only')) propagationFlags.push('inherit-only');
+      } else {
+        propagationFlags = propagationFlags.filter(flag => flag !== 'inherit-only');
+      }
+      let inheritanceFlags = [...ace.inheritanceFlags];
+      if (noPropagate || !targetIsContainer) {
+        inheritanceFlags = [];
+        propagationFlags = [];
+      }
+
+      inherited.push({
+        ...ace,
+        inheritanceFlags,
+        propagationFlags,
+        inherited: true,
+        inheritedFromObjectId: ancestor.id,
+        inheritedFromDistinguishedName: ancestor.distinguishedName
+      });
+    }
+  }
+  return { ok: true, aces: inherited };
+}
+
 function hasInvalidRdnControlCharacters(value: string): boolean {
   return Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 }
@@ -1587,6 +1675,108 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'security-descriptor.ace.add'
+      || parsed.data.operation === 'security-descriptor.ace.remove'
+      || parsed.data.operation === 'security-descriptor.control-flags.set') {
+      const aclRequest = parsed.data;
+      const objectId = aclRequest.arguments.objectId;
+      const expectedRevision = aclRequest.arguments.expectedRevision;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const replica = Object.values(current.runtimeState.directoryReplicas)
+            .find(candidate => !!candidate.objects[objectId]);
+          const object = replica?.objects[objectId];
+          if (!replica || !object || object.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The target Directory Object does not exist.'), changed: false };
+          }
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, replica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          if (writer.replica.id !== replica.id) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
+          }
+          const descriptor = object.securityDescriptorId
+            ? replica.securityDescriptors[object.securityDescriptorId]
+            : undefined;
+          if (!descriptor) return { value: failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.'), changed: false };
+
+          let eventType: string;
+          let eventPayload: Record<string, unknown>;
+          if (aclRequest.operation === 'security-descriptor.ace.add') {
+            const args = aclRequest.arguments;
+            if (args.section === 'dacl' && args.ace.aceType === 'audit') {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Audit ACEs belong in the SACL, not the DACL.'), changed: false };
+            }
+            if (args.section === 'sacl' && args.ace.aceType !== 'audit') {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The SACL accepts audit ACEs only.'), changed: false };
+            }
+            if (args.section === 'sacl' && !descriptor.controlFlags.includes('SACL_PRESENT')) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'SACL_PRESENT must be enabled before adding an audit ACE.'), changed: false };
+            }
+            const entries = args.section === 'dacl' ? descriptor.dacl : descriptor.sacl;
+            const index = args.index ?? entries.length;
+            if (index > entries.length) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The ACE insertion index is outside the explicit ACL.'), changed: false };
+            }
+            entries.splice(index, 0, args.ace);
+            eventType = 'directory.security-descriptor.ace.added';
+            eventPayload = { objectId, section: args.section, index, aceType: args.ace.aceType, trusteeSid: args.ace.trusteeSid };
+          } else if (aclRequest.operation === 'security-descriptor.ace.remove') {
+            const args = aclRequest.arguments;
+            const entries = args.section === 'dacl' ? descriptor.dacl : descriptor.sacl;
+            const ace = entries[args.index];
+            if (!ace) return { value: failure('DIRECTORY_NOT_FOUND', 'The requested explicit ACE index does not exist.'), changed: false };
+            if (ace.inherited) return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'Inherited ACEs are projections and cannot be removed from the persisted Security Descriptor.'), changed: false };
+            entries.splice(args.index, 1);
+            eventType = 'directory.security-descriptor.ace.removed';
+            eventPayload = { objectId, section: args.section, index: args.index, aceType: ace.aceType, trusteeSid: ace.trusteeSid };
+          } else {
+            const args = aclRequest.arguments;
+            if (!args.controlFlags.includes('DACL_PRESENT')) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'DACL_PRESENT is required; a null DACL is not supported.'), changed: false };
+            }
+            if (args.controlFlags.includes('SACL_PROTECTED') && !args.controlFlags.includes('SACL_PRESENT')) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'SACL_PROTECTED requires SACL_PRESENT.'), changed: false };
+            }
+            if (!args.controlFlags.includes('SACL_PRESENT') && descriptor.sacl.length) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'SACL_PRESENT cannot be removed while explicit audit ACEs remain.'), changed: false };
+            }
+            descriptor.controlFlags = [...args.controlFlags];
+            eventType = 'directory.security-descriptor.control-flags.updated';
+            eventPayload = { objectId, controlFlags: [...args.controlFlags] };
+          }
+
+          descriptor.revision += 1;
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(candidate => candidate.domainControllerId === writer.dc.id)
+            .map(candidate => candidate.highestCommittedUsn)) };
+          object.modifiedAt = this.now();
+          object.usnChanged = ++allocator.value;
+          replica.highestCommittedUsn = allocator.value;
+          replica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), eventType, {
+            ...eventPayload,
+            securityDescriptorId: descriptor.id,
+            securityDescriptorRevision: descriptor.revision
+          }, writer.dc.id);
+          return {
+            value: { ok: true, result: descriptor, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Security Descriptor change could not be persisted.');
+      }
+    }
+
     if (parsed.data.operation === 'object.rename'
       || parsed.data.operation === 'object.move'
       || parsed.data.operation === 'object.delete'
@@ -1780,6 +1970,42 @@ export class DirectoryEngine {
               highestCommittedUsn: replica.highestCommittedUsn
             }));
           return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'security-descriptor.get': {
+          const objectId = request.arguments.objectId;
+          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
+          const object = replica?.objects[objectId];
+          if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
+          const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
+          return descriptor
+            ? { ok: true, result: descriptor, directoryRevision: lab.runtimeState.directoryRevision }
+            : failure('DIRECTORY_NOT_FOUND', 'The requested object has no Security Descriptor.');
+        }
+        case 'security-descriptor.effective.get': {
+          const objectId = request.arguments.objectId;
+          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
+          const object = replica?.objects[objectId];
+          if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
+          const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
+          if (!descriptor) return failure('DIRECTORY_NOT_FOUND', 'The requested object has no Security Descriptor.');
+          const inheritedDacl = computeInheritedAces(replica, object, 'dacl');
+          if (!inheritedDacl.ok) return failure('DIRECTORY_NOT_SUPPORTED', inheritedDacl.message);
+          const inheritedSacl = computeInheritedAces(replica, object, 'sacl');
+          if (!inheritedSacl.ok) return failure('DIRECTORY_NOT_SUPPORTED', inheritedSacl.message);
+          return {
+            ok: true,
+            result: {
+              objectId,
+              explicit: descriptor,
+              inherited: { dacl: inheritedDacl.aces, sacl: inheritedSacl.aces },
+              effective: {
+                ...descriptor,
+                dacl: [...descriptor.dacl, ...inheritedDacl.aces],
+                sacl: [...descriptor.sacl, ...inheritedSacl.aces]
+              }
+            },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
         }
         case 'schema.class.list': {
           return { ok: true, result: Object.values(DIRECTORY_CLASS_CATALOG), directoryRevision: lab.runtimeState.directoryRevision };

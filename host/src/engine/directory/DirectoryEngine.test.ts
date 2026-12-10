@@ -521,6 +521,132 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(domainSid).toBe(currentDomain.domainSid);
   });
 
+  it('manages explicit DACL/SACL ACEs and calculates inherited ACL projections', async () => {
+    await activateDirectoryWriter();
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const rootReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const createOu = async (name: string, parentObjectId: string) => {
+      const result = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+        partitionId: domain.namingContextPartitionId,
+        parentObjectId,
+        objectClass: 'organizationalUnit',
+        rdnValue: name,
+        attributes: {},
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.result as DirectoryObjectRecord;
+    };
+    const parent = await createOu('ACL-Parent', domain.rootObjectId);
+    const child = await createOu('ACL-Child', parent.id);
+    const customAce = {
+      aceType: 'allow' as const,
+      trusteeSid: 'S-1-5-11',
+      accessMask: 0x20,
+      inheritanceFlags: ['container-inherit' as const, 'object-inherit' as const],
+      propagationFlags: [] as Array<'no-propagate' | 'inherit-only'>,
+      inherited: false as const
+    };
+
+    const added = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.add', {
+      objectId: parent.id,
+      section: 'dacl',
+      ace: customAce,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(added.ok).toBe(true);
+
+    const effectiveBefore = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.effective.get', {
+      objectId: child.id
+    });
+    expect(effectiveBefore.ok).toBe(true);
+    if (effectiveBefore.ok) {
+      const value = effectiveBefore.result as {
+        inherited: { dacl: Array<AccessControlEntry & { inheritedFromObjectId: string }> };
+        effective: SecurityDescriptor;
+      };
+      expect(value.inherited.dacl.some(ace =>
+        ace.inheritedFromObjectId === parent.id && ace.accessMask === 0x20 && ace.inherited
+      )).toBe(true);
+      expect(value.effective.dacl.slice(0, 3).every(ace => !ace.inherited)).toBe(true);
+    }
+
+    const parentDescriptorResult = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.get', {
+      objectId: parent.id
+    });
+    expect(parentDescriptorResult.ok).toBe(true);
+    if (!parentDescriptorResult.ok) return;
+    const parentDescriptor = parentDescriptorResult.result as SecurityDescriptor;
+    const customAceIndex = parentDescriptor.dacl.findIndex(ace => ace.accessMask === 0x20 && ace.trusteeSid === 'S-1-5-11');
+
+    const protectedFlags = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.control-flags.set', {
+      objectId: parent.id,
+      controlFlags: ['DACL_PRESENT', 'SACL_PRESENT', 'DACL_PROTECTED'],
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(protectedFlags.ok).toBe(true);
+
+    const effectiveProtected = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.effective.get', {
+      objectId: child.id
+    });
+    expect(effectiveProtected.ok).toBe(true);
+    if (effectiveProtected.ok) {
+      const value = effectiveProtected.result as {
+        inherited: { dacl: Array<AccessControlEntry & { inheritedFromObjectId: string }> };
+      };
+      expect(value.inherited.dacl.length).toBeGreaterThan(0);
+      expect(value.inherited.dacl.every(ace => ace.inheritedFromObjectId === parent.id)).toBe(true);
+    }
+
+    const removed = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.remove', {
+      objectId: parent.id,
+      section: 'dacl',
+      index: customAceIndex,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(removed.ok).toBe(true);
+
+    const auditAce = {
+      aceType: 'audit' as const,
+      trusteeSid: 'S-1-5-11',
+      accessMask: 0x1,
+      inheritanceFlags: ['object-inherit' as const],
+      propagationFlags: [] as Array<'no-propagate' | 'inherit-only'>,
+      inherited: false as const
+    };
+    const auditAdded = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.add', {
+      objectId: parent.id,
+      section: 'sacl',
+      ace: auditAce,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(auditAdded.ok).toBe(true);
+
+    const effectiveAudit = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.effective.get', {
+      objectId: child.id
+    });
+    expect(effectiveAudit.ok).toBe(true);
+    if (effectiveAudit.ok) {
+      const value = effectiveAudit.result as {
+        inherited: { sacl: Array<AccessControlEntry & { inheritedFromObjectId: string }> };
+      };
+      const inheritedAudit = value.inherited.sacl.find(ace => ace.accessMask === 0x1 && ace.inheritedFromObjectId === parent.id);
+      expect(inheritedAudit).toBeDefined();
+      expect(inheritedAudit?.propagationFlags).toContain('inherit-only');
+    }
+
+    const invalidDaclAudit = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.add', {
+      objectId: parent.id,
+      section: 'dacl',
+      ace: auditAce,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(invalidDaclAudit.ok).toBe(false);
+    if (!invalidDaclAudit.ok) expect(invalidDaclAudit.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+    expect(rootReplica.securityDescriptors).toBeDefined();
+  });
+
   it('exposes a read-only Schema Catalog and enforces class attributes and superior constraints', async () => {
     const classes = await engine.execute(labId, 'server-02', runtimeId, 'schema.class.list', {});
     expect(classes.ok).toBe(true);
