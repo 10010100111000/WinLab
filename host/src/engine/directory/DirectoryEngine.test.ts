@@ -209,7 +209,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       { distinguishedName: administrator.distinguishedName }
     ]) {
       const result = await engine.execute(labId, 'server-02', runtimeId, 'object.get', argumentsValue);
-      expect(result.ok).toBe(true);
+      expect(result.ok, JSON.stringify({ argumentsValue, result })).toBe(true);
       if (result.ok) expect(result.result).toMatchObject({ id: administrator.id, objectGuid: administrator.objectGuid });
     }
   });
