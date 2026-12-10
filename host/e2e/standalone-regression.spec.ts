@@ -1,0 +1,34 @@
+import { expect, test } from '@playwright/test';
+
+const suites = ['term', 'model', 'dns', 'net'] as const;
+
+for (const suite of suites) {
+  test(`Standalone ${suite} regression suite`, async ({ page }) => {
+    test.setTimeout(360_000);
+
+    const output: string[] = [];
+    const failures: string[] = [];
+    const pageErrors: string[] = [];
+
+    page.on('console', message => {
+      const line = message.text();
+      if (message.type() === 'log') output.push(line);
+      if (/^FAIL /.test(line)) failures.push(line);
+    });
+    page.on('pageerror', error => pageErrors.push(error.stack || error.message));
+
+    await page.goto(`http://127.0.0.1:4173/tests/${suite}-test.html?quick=1`, {
+      waitUntil: 'load'
+    });
+
+    await expect.poll(
+      () => output.find(line => /^RESULT \\d+ passed, \\d+ failed$/.test(line)) || null,
+      { timeout: 300_000, message: `The Standalone ${suite} suite did not publish its result.` }
+    ).not.toBeNull();
+
+    const result = output.find(line => /^RESULT \\d+ passed, \\d+ failed$/.test(line));
+    expect(result).toMatch(/^RESULT \\d+ passed, 0 failed$/);
+    expect(failures).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+}
