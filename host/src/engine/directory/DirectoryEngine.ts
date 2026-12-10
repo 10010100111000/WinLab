@@ -4,7 +4,6 @@ import type {
   DirectoryObjectRecord,
   DirectoryPartitionState,
   DirectoryReplicaState,
-  DirectoryResourceRecord,
   DomainControllerState,
   DomainState,
   ForestState,
