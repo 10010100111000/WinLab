@@ -1296,7 +1296,7 @@ export class DirectoryEngine {
             writer.domain.domainSid,
             this.now(),
             allocator,
-            classes[objectClass],
+            classDefinition.objectClasses,
             rdnAttribute,
             rdnValue,
             parent,
