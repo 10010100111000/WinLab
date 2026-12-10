@@ -9,6 +9,15 @@ export type NetworkLinkId = string;
 export type ServiceInstanceId = string;
 export type DnsZoneId = string;
 export type DnsRecordId = string;
+export type ForestId = string;
+export type DomainId = string;
+export type DirectoryPartitionId = string;
+export type DomainControllerId = string;
+export type DirectoryReplicaId = string;
+export type DirectoryObjectId = string;
+export type DirectoryLinkedValueId = string;
+export type SecurityDescriptorId = string;
+export type AdSiteId = string;
 
 export type MachinePowerState = 'stopped' | 'starting' | 'running' | 'stopping' | 'error';
 export type OsBootState = 'off' | 'booting' | 'ready' | 'restarting' | 'failed';
@@ -317,6 +326,170 @@ export interface ProtocolServiceEvent {
   payload: Record<string, unknown>;
 }
 
+export type DirectoryAttributeValue =
+  | { type: 'string'; value: string }
+  | { type: 'integer'; value: number }
+  | { type: 'boolean'; value: boolean }
+  | { type: 'guid'; value: string }
+  | { type: 'sid'; value: string }
+  | { type: 'dn'; value: string }
+  | { type: 'binary-base64'; value: string };
+
+export interface ForestState {
+  id: ForestId;
+  rootDomainId: DomainId;
+  schemaPartitionId: DirectoryPartitionId;
+  configurationPartitionId: DirectoryPartitionId;
+  functionalLevel?: string;
+}
+
+export interface RidAllocationState {
+  nextRid: number;
+  poolStart?: number;
+  poolEnd?: number;
+  ridMasterDcId?: DomainControllerId;
+}
+
+export interface DomainState {
+  id: DomainId;
+  forestId: ForestId;
+  namingContextPartitionId: DirectoryPartitionId;
+  rootObjectId: DirectoryObjectId;
+  ridAllocation: RidAllocationState;
+  functionalLevel?: string;
+}
+
+export interface DirectoryPartitionState {
+  id: DirectoryPartitionId;
+  forestId: ForestId;
+  kind: 'domain' | 'schema' | 'configuration' | 'application';
+  namingContextDn: string;
+  rootObjectId: DirectoryObjectId;
+  domainId?: DomainId;
+}
+
+export interface DomainControllerState {
+  id: DomainControllerId;
+  machineId: MachineId;
+  domainId: DomainId;
+  serverObjectId: DirectoryObjectId;
+  ntdsSettingsObjectId: DirectoryObjectId;
+  siteId?: AdSiteId;
+  isGlobalCatalog: boolean;
+  ntdsServiceState: 'running' | 'stopped' | 'failed';
+}
+
+export interface DirectoryObjectRecord {
+  id: DirectoryObjectId;
+  objectGuid: string;
+  objectSid?: string;
+  partitionId: DirectoryPartitionId;
+  objectClasses: string[];
+  rdnAttribute: string;
+  rdnValue: string;
+  distinguishedName: string;
+  parentId?: DirectoryObjectId;
+  attributes: Record<string, DirectoryAttributeValue[]>;
+  securityDescriptorId?: SecurityDescriptorId;
+  lifecycle: 'live' | 'deleted';
+  createdAt: number;
+  modifiedAt: number;
+  usnCreated: number;
+  usnChanged: number;
+}
+
+export type DirectoryLinkedValueKind = 'member' | 'gpo-link';
+
+export interface DirectoryLinkedValue {
+  id: DirectoryLinkedValueId;
+  partitionId: DirectoryPartitionId;
+  sourceObjectId: DirectoryObjectId;
+  targetObjectId: DirectoryObjectId;
+  kind: DirectoryLinkedValueKind;
+  order?: number;
+  options?: number;
+  version: number;
+  originatingInvocationId: string;
+  originatingUsn: number;
+}
+
+export interface AccessControlEntry {
+  aceType: 'allow' | 'deny' | 'audit';
+  trusteeSid: string;
+  accessMask: number;
+  objectTypeGuid?: string;
+  inheritedObjectTypeGuid?: string;
+  inheritanceFlags: string[];
+  propagationFlags: string[];
+  inherited: boolean;
+}
+
+export interface SecurityDescriptor {
+  id: SecurityDescriptorId;
+  revision: number;
+  ownerSid?: string;
+  groupSid?: string;
+  controlFlags: string[];
+  dacl: AccessControlEntry[];
+  sacl: AccessControlEntry[];
+}
+
+export interface AttributeReplicationMetadata {
+  objectId: DirectoryObjectId;
+  attributeName: string;
+  version: number;
+  originatingChangeTime: number;
+  originatingInvocationId: string;
+  originatingUsn: number;
+  localUsn: number;
+}
+
+export type DirectoryReplicaMode = 'writable' | 'read-only' | 'partial';
+
+export interface DirectoryReplicaState {
+  id: DirectoryReplicaId;
+  partitionId: DirectoryPartitionId;
+  domainControllerId: DomainControllerId;
+  mode: DirectoryReplicaMode;
+  objects: Record<DirectoryObjectId, DirectoryObjectRecord>;
+  securityDescriptors: Record<SecurityDescriptorId, SecurityDescriptor>;
+  linkedValues: Record<DirectoryLinkedValueId, DirectoryLinkedValue>;
+  invocationId: string;
+  highestCommittedUsn: number;
+  upToDatenessVector: Record<string, number>;
+  attributeReplicationMetadata: Record<string, AttributeReplicationMetadata>;
+  revision: number;
+}
+
+export interface SysvolFileState {
+  path: string;
+  contentRef?: string;
+  contentBase64?: string;
+  version: number;
+  modifiedAt: number;
+}
+
+export interface SysvolReplicaState {
+  domainControllerId: DomainControllerId;
+  files: Record<string, SysvolFileState>;
+  version: number;
+}
+
+export interface DirectoryEvent {
+  id: string;
+  labId: string;
+  partitionId?: DirectoryPartitionId;
+  replicaId?: DirectoryReplicaId;
+  domainControllerId?: DomainControllerId;
+  actorSid?: string;
+  correlationId: string;
+  sequence: number;
+  simulatedAt: number;
+  recordedAt: number;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
 export interface LabClockState {
   mode: 'realtime' | 'manual';
   simulatedNow: number;
@@ -344,6 +517,15 @@ export interface LabRuntimeState {
   services: Record<ServiceInstanceId, ServiceInstanceState>;
   serviceRevision: number;
   serviceEvents: ProtocolServiceEvent[];
+  forests: Record<ForestId, ForestState>;
+  domains: Record<DomainId, DomainState>;
+  directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
+  domainControllers: Record<DomainControllerId, DomainControllerState>;
+  directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
+  sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
+  directoryRevision: number;
+  directoryEvents: DirectoryEvent[];
+  directoryEventSequence: number;
   clock: LabClockState;
 }
 
@@ -354,7 +536,7 @@ export interface TopologyLayout {
 
 export interface LabRecord {
   format: 'ad-lab';
-  schemaVersion: 3;
+  schemaVersion: 4;
   metadata: LabMetadata;
   blueprint: LabBlueprint;
   runtimeState: LabRuntimeState;

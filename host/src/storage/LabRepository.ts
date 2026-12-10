@@ -29,6 +29,20 @@ function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80) || 'machine';
 }
 
+function emptyDirectoryState() {
+  return {
+    forests: {},
+    domains: {},
+    directoryPartitions: {},
+    domainControllers: {},
+    directoryReplicas: {},
+    sysvolReplicas: {},
+    directoryRevision: 0,
+    directoryEvents: [],
+    directoryEventSequence: 0
+  };
+}
+
 function macFor(index: number): string {
   const value = Math.max(1, index) >>> 0;
   return '02-AD-00-' + [
@@ -161,7 +175,7 @@ function buildLab(
 
   return {
     format: 'ad-lab',
-    schemaVersion: 3,
+    schemaVersion: 4,
     metadata: {
       id: labId,
       name,
@@ -208,6 +222,7 @@ function buildLab(
       services: {},
       serviceRevision: 0,
       serviceEvents: [],
+      ...emptyDirectoryState(),
       clock: { mode: 'realtime', simulatedNow: now, speed: 1, paused: false }
     },
     layout: {
@@ -271,11 +286,43 @@ export function migrateSchema2Lab(raw: unknown): { value: unknown; changed: bool
   return {
     value: {
       ...record,
-      schemaVersion: 3,
-      runtimeState: { ...runtimeState, services: {}, serviceRevision: 0, serviceEvents: [] }
+      schemaVersion: 4,
+      runtimeState: {
+        ...runtimeState,
+        services: {},
+        serviceRevision: 0,
+        serviceEvents: [],
+        ...emptyDirectoryState()
+      }
     },
     changed: true
   };
+}
+
+export function migrateSchema3Lab(raw: unknown): { value: unknown; changed: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { value: raw, changed: false };
+  const record = raw as Record<string, unknown>;
+  if (record.schemaVersion !== 3) return { value: raw, changed: false };
+  const runtimeState = record.runtimeState && typeof record.runtimeState === 'object'
+    ? record.runtimeState as Record<string, unknown>
+    : {};
+  return {
+    value: {
+      ...record,
+      schemaVersion: 4,
+      runtimeState: {
+        ...runtimeState,
+        ...emptyDirectoryState()
+      }
+    },
+    changed: true
+  };
+}
+
+export function migrateLabRecord(raw: unknown): { value: unknown; changed: boolean } {
+  const v2 = migrateSchema2Lab(raw);
+  if (v2.changed) return v2;
+  return migrateSchema3Lab(raw);
 }
 
 export class LabRepository {
@@ -326,7 +373,7 @@ export class LabRepository {
       request.onsuccess = () => {
         try {
           if (request.result) {
-            const migrated = migrateSchema2Lab(request.result);
+            const migrated = migrateLabRecord(request.result);
             result = LabRecordSchema.parse(migrated.value) as LabRecord;
             if (migrated.changed) currentStore.put(result);
             return;
@@ -372,7 +419,7 @@ export class LabRepository {
       let failure: Error | null = null;
       request.onsuccess = () => {
         try {
-          const migrated = migrateSchema2Lab(request.result);
+          const migrated = migrateLabRecord(request.result);
           const parsed = LabRecordSchema.safeParse(migrated.value);
           if (!parsed.success) {
             failure = new Error('Lab Package was not found or failed schema validation.');
@@ -423,7 +470,7 @@ export class LabRepository {
 
       request.onsuccess = () => {
         try {
-          const migrated = migrateSchema2Lab(request.result);
+          const migrated = migrateLabRecord(request.result);
           const lab = LabRecordSchema.parse(migrated.value) as LabRecord;
           const result = mutate(lab);
           output = result.value;
