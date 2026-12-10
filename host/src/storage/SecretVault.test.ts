@@ -26,7 +26,7 @@ describe('SecretVault', () => {
     const storage = new MemorySecretVaultStorage();
     const vault = new SecretVault(storage, globalThis.crypto, () => 1_800_000_000_000);
     const password = 'DSRM-Lab-Pass!2026';
-    const reference = await vault.create('lab-secret-test', 'dsrm-password', password);
+    const reference = await vault.create('lab-secret-test', 'dsrm-password', password, 'server-02');
     const record = await storage.get(reference.id);
 
     expect(reference).toMatchObject({
@@ -36,6 +36,7 @@ describe('SecretVault', () => {
     expect(record).toMatchObject({
       id: reference.id,
       labId: 'lab-secret-test',
+      ownerMachineId: 'server-02',
       purpose: 'dsrm-password',
       format: 'pbkdf2-sha256',
       iterations: 120_000,
@@ -43,28 +44,28 @@ describe('SecretVault', () => {
     });
     expect(JSON.stringify(record)).not.toContain(password);
     expect(record).not.toHaveProperty('secret');
-    expect(await vault.verify('lab-secret-test', reference, password)).toBe(true);
-    expect(await vault.verify('lab-secret-test', reference, 'Wrong-Password!')).toBe(false);
+    expect(await vault.verify('lab-secret-test', reference, password, 'server-02')).toBe(true);
+    expect(await vault.verify('lab-secret-test', reference, 'Wrong-Password!', 'server-02')).toBe(false);
   });
 
   it('binds SecretRefs to their Lab and purpose', async () => {
     const storage = new MemorySecretVaultStorage();
     const vault = new SecretVault(storage, globalThis.crypto);
-    const reference = await vault.create('lab-one', 'dsrm-password', 'Another-DSRM!2026');
+    const reference = await vault.create('lab-one', 'dsrm-password', 'Another-DSRM!2026', 'server-01');
 
-    expect(await vault.verify('lab-two', reference, 'Another-DSRM!2026')).toBe(false);
-    expect(await vault.verify('lab-one', { ...reference, purpose: 'trust-secret' }, 'Another-DSRM!2026')).toBe(false);
+    expect(await vault.verify('lab-two', reference, 'Another-DSRM!2026', 'server-01')).toBe(false);
+    expect(await vault.verify('lab-one', { ...reference, purpose: 'trust-secret' }, 'Another-DSRM!2026', 'server-01')).toBe(false);
   });
 
   it('deletes only the matching Lab SecretRef', async () => {
     const storage = new MemorySecretVaultStorage();
     const vault = new SecretVault(storage, globalThis.crypto);
-    const reference = await vault.create('lab-one', 'dsrm-password', 'Delete-Me!2026');
+    const reference = await vault.create('lab-one', 'dsrm-password', 'Delete-Me!2026', 'server-01');
 
-    await vault.delete('lab-two', reference);
+    await vault.delete('lab-two', reference, 'server-01');
     expect(await storage.get(reference.id)).not.toBeNull();
 
-    await vault.delete('lab-one', reference);
+    await vault.delete('lab-one', reference, 'server-01');
     expect(await storage.get(reference.id)).toBeNull();
   });
 

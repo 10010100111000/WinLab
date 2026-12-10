@@ -3,6 +3,7 @@ export type { SecretPurpose, SecretRef } from '../types';
 
 export interface SecretVaultRecord extends SecretRef {
   labId: string;
+  ownerMachineId?: string;
   iterations: number;
   saltHex: string;
   verifierHex: string;
@@ -106,8 +107,9 @@ export class SecretVault {
     private readonly now: () => number = () => Date.now()
   ) {}
 
-  async create(labId: string, purpose: SecretPurpose, secret: string): Promise<SecretRef> {
+  async create(labId: string, purpose: SecretPurpose, secret: string, ownerMachineId?: string): Promise<SecretRef> {
     if (!labId.trim()) throw new Error('A Lab ID is required for a Secret Vault entry.');
+    if (purpose === 'dsrm-password' && !ownerMachineId) throw new Error('A DSRM Secret must be bound to its owning Machine.');
     if (typeof secret !== 'string' || secret.length < 8 || secret.length > 1024) {
       throw new Error('The secret must contain between 8 and 1024 characters.');
     }
@@ -133,6 +135,7 @@ export class SecretVault {
     await this.storage.put({
       ...reference,
       labId,
+      ...(ownerMachineId ? { ownerMachineId } : {}),
       iterations: PBKDF2_ITERATIONS,
       saltHex: bytesToHex(salt),
       verifierHex: bytesToHex(verifier),
@@ -141,9 +144,11 @@ export class SecretVault {
     return reference;
   }
 
-  async verify(labId: string, reference: SecretRef, secret: string): Promise<boolean> {
+  async verify(labId: string, reference: SecretRef, secret: string, ownerMachineId?: string): Promise<boolean> {
     const record = await this.storage.get(reference.id);
-    if (!record || record.labId !== labId || record.purpose !== reference.purpose || record.format !== reference.format) {
+    if (!record || record.labId !== labId || record.purpose !== reference.purpose || record.format !== reference.format) return false;
+    if (record.ownerMachineId && record.ownerMachineId !== ownerMachineId) return false;
+    if (record.purpose === 'dsrm-password' && !ownerMachineId) {
       return false;
     }
     const key = await this.cryptoProvider.subtle.importKey(
@@ -162,9 +167,10 @@ export class SecretVault {
     return equalBytes(verifier, hexToBytes(record.verifierHex));
   }
 
-  async delete(labId: string, reference: SecretRef): Promise<void> {
+  async delete(labId: string, reference: SecretRef, ownerMachineId?: string): Promise<void> {
     const record = await this.storage.get(reference.id);
-    if (record && record.labId === labId && record.purpose === reference.purpose) {
+    if (record && record.labId === labId && record.purpose === reference.purpose
+      && (!record.ownerMachineId || record.ownerMachineId === ownerMachineId)) {
       await this.storage.delete(reference.id);
     }
   }

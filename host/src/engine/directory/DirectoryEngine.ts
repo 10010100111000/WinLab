@@ -610,10 +610,10 @@ export class DirectoryEngine {
           const value = createForest(current, callerMachineId, runtimeId, bootstrapArguments, secretRef, this.now(), correlationId);
           return { value, changed: value.ok };
         });
-        if (!result.ok) await this.secretVault.delete(labId, secretRef);
+        if (!result.ok) await this.secretVault.delete(labId, secretRef, callerMachineId);
         return result;
       } catch (cause) {
-        await this.secretVault.delete(labId, secretRef).catch(() => {});
+        await this.secretVault.delete(labId, secretRef, callerMachineId).catch(() => {});
         return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Forest could not be persisted.');
       }
     }

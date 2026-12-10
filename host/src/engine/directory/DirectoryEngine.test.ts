@@ -115,8 +115,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(Object.values(domainReplica.linkedValues).filter(link => link.kind === 'gpo-link')).toHaveLength(2);
 
     const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
-    expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'DSRM-Lab-Pass!2026')).toBe(true);
-    expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'wrong-password')).toBe(false);
+    expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'DSRM-Lab-Pass!2026', 'server-02')).toBe(true);
+    expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'wrong-password', 'server-02')).toBe(false);
     expect(JSON.stringify(repository.lab)).not.toContain('DSRM-Lab-Pass!2026');
   });
 
