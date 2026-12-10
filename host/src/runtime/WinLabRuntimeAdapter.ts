@@ -1,6 +1,6 @@
-import {
 import { DirectoryEngine } from '../engine/directory/DirectoryEngine';
 import { SecretVault } from '../storage/SecretVault';
+import {
   createRuntimeEnvelope,
   RuntimeEnvelopeSchema,
   RuntimeHelloSchema,
