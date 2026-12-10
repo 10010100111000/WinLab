@@ -240,6 +240,8 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     const service = ws.svc.isRunning('DNS') ? { ok: true, alreadyRunning: true } : ws.svc.start('DNS');
     if (!service.ok) return { role, service, sync: null, errors: ['DNS service failed to start'] };
     const sync = await ws.protocol.dns.syncService();
+    const zones = await ws.protocol.dns.listZones(sync.serviceInstanceId);
+    const exampleZone = zones.find((zone: { name: string }) => zone.name === 'example.test.');
 
     const console = new ws.term.TextConsole();
     const ps = new ws.ps.Session({ console });
@@ -258,7 +260,11 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     console.clear();
     await ps.execute('Add-DnsServerResourceRecordSrv -Name _ldap._tcp -ZoneName example.test -DomainName dc.example.test -Port 389 -Priority 0 -Weight 100 -PassThru -Confirm:$false');
     const srvRecord = console.text();
-    return { role, service, sync, zoneCreate, zoneCreateErrors, zonesAfterCreate, wwwRecord, dcRecord, srvRecord, errors: ps.errors.map(item => item.message) };
+    return {
+      role, service, sync, exampleZoneId: exampleZone?.id,
+      zoneCreate, zoneCreateErrors, zonesAfterCreate, wwwRecord, dcRecord, srvRecord,
+      errors: ps.errors.map(item => item.message)
+    };
   });
   expect(dnsRoleSetup.role.ok).toBe(true);
   expect(dnsRoleSetup.service.ok).toBe(true);
@@ -267,6 +273,8 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     serviceInstanceId: 'dns-server-02',
     status: 'running'
   });
+  expect(dnsRoleSetup.exampleZoneId).toMatch(/^zone-/);
+  const exampleZoneId = dnsRoleSetup.exampleZoneId;
   expect(dnsRoleSetup.zoneCreate).toContain('example.test');
   expect(dnsRoleSetup.wwwRecord).toContain('192.0.2.10');
   expect(dnsRoleSetup.dcRecord).toContain('192.168.10.11');
@@ -350,7 +358,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     expect.objectContaining({ id: 'dns-server-02', serviceType: 'dns', status: 'running' })
   ]));
   expect(dnsAdmin.zones).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: 'zone-example-test', name: 'example.test.' })
+    expect.objectContaining({ id: exampleZoneId, name: 'example.test.' })
   ]));
   expect(dnsAdmin.createdZone).toMatchObject({
     name: 'managed.example.',
@@ -466,7 +474,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
   expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
     .toContain('managed.example.');
-    expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
+  expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
     .toContain('powershell.example.');
   const managedZone = Object.values(persistedNetwork.dnsService.runtimeData.zones).find((zone: any) => zone.name === 'managed.example.') as any;
   expect(managedZone.records).toEqual(expect.arrayContaining([
@@ -474,7 +482,10 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   ]));
   expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.zone.created');
   expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.record.added');
-  expect(persistedNetwork.dnsService.runtimeData.zones['zone-example-test'].records).toEqual(expect.arrayContaining([
+  const persistedExampleZone = Object.values(persistedNetwork.dnsService.runtimeData.zones)
+    .find((zone: any) => zone.id === exampleZoneId && zone.name === 'example.test.') as any;
+  expect(persistedExampleZone).toBeDefined();
+  expect(persistedExampleZone.records).toEqual(expect.arrayContaining([
     expect.objectContaining({ ownerName: 'www', type: 'A', data: { address: '192.0.2.10' } })
   ]));
   expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.query.received');
