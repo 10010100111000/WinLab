@@ -45,6 +45,7 @@ describe('SecretVault', () => {
     expect(JSON.stringify(record)).not.toContain(password);
     expect(record).not.toHaveProperty('secret');
     expect(await vault.verify('lab-secret-test', reference, password, 'server-02')).toBe(true);
+    expect(await vault.verify('lab-secret-test', reference, password, 'server-01')).toBe(false);
     expect(await vault.verify('lab-secret-test', reference, 'Wrong-Password!', 'server-02')).toBe(false);
   });
 
@@ -63,6 +64,9 @@ describe('SecretVault', () => {
     const reference = await vault.create('lab-one', 'dsrm-password', 'Delete-Me!2026', 'server-01');
 
     await vault.delete('lab-two', reference, 'server-01');
+    expect(await storage.get(reference.id)).not.toBeNull();
+
+    await vault.delete('lab-one', reference, 'server-02');
     expect(await storage.get(reference.id)).not.toBeNull();
 
     await vault.delete('lab-one', reference, 'server-01');
