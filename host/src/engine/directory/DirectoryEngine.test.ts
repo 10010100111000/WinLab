@@ -192,4 +192,57 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(dcs.ok && dcs.result).toHaveLength(1);
     expect(replicas.ok && replicas.result).toHaveLength(3);
   });
+
+  it('resolves Directory Objects by stable ID, GUID, SID and DN', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects)
+      .find(object => object.attributes.sAMAccountName?.some(value => value.type === 'string' && value.value === 'Administrator'))!;
+    for (const argumentsValue of [
+      { objectId: administrator.id },
+      { objectGuid: administrator.objectGuid },
+      { objectSid: administrator.objectSid },
+      { distinguishedName: administrator.distinguishedName }
+    ]) {
+      const result = await engine.execute(labId, 'server-02', runtimeId, 'object.get', argumentsValue);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.result).toMatchObject({ id: administrator.id, objectGuid: administrator.objectGuid });
+    }
+  });
+
+  it('searches a Naming Context with bounded typed filters and paging', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const first = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      partitionId: domain.namingContextPartitionId,
+      baseDn: 'DC=corp,DC=example,DC=test',
+      scope: 'subtree',
+      filter: {
+        op: 'and',
+        filters: [
+          { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } },
+          { op: 'present', attribute: 'objectSid' }
+        ]
+      },
+      pageSize: 1,
+      offset: 0
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.result).toMatchObject({ total: 1, offset: 0, pageSize: 1, nextOffset: null });
+    expect(first.result.objects[0]).toMatchObject({ rdnValue: 'Administrator' });
+
+    const invalid = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      filter: { op: 'present', attribute: 'notARealAttribute' }
+    });
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) expect(invalid.error.code).toBe('DIRECTORY_INVALID_REQUEST');
+  });
+
 });

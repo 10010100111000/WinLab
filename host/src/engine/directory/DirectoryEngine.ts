@@ -1,5 +1,6 @@
 import type {
   AccessControlEntry,
+  DirectoryAttributeValue,
   DirectoryEvent,
   DirectoryObjectRecord,
   DirectoryPartitionState,
@@ -28,6 +29,8 @@ export type DirectoryEngineErrorCode =
   | 'DIRECTORY_DSRM_SECRET_FAILED'
   | 'DIRECTORY_FOREST_EXISTS'
   | 'DIRECTORY_NOT_FOUND'
+  | 'DIRECTORY_INVALID_DN'
+  | 'DIRECTORY_FILTER_INVALID'
   | 'DIRECTORY_INVALID_DOMAIN_NAME'
   | 'DIRECTORY_INVALID_NETBIOS_NAME'
   | 'DIRECTORY_DC_NOT_FOUND'
@@ -572,6 +575,80 @@ function createForest(
   };
 }
 
+const DIRECTORY_FILTER_ATTRIBUTES = new Set([
+  'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid',
+  'samaccountname', 'userprincipalname', 'displayname', 'description', 'givenname', 'sn',
+  'useraccountcontrol', 'primarygroupid', 'member', 'memberof', 'manager', 'dnshostname',
+  'serviceprincipalname', 'gplink', 'gpoptions', 'fsmoroleowner', 'gpcfilesyspath',
+  'versionnumber', 'flags', 'grouptype', 'dc', 'netbiosname', 'ntsecuritydescriptor'
+]);
+
+function directoryObjectAttributeValues(object: DirectoryObjectRecord, attribute: string): DirectoryAttributeValue[] {
+  const key = attribute.toLowerCase();
+  if (key === 'objectguid') return [{ type: 'guid', value: object.objectGuid }];
+  if (key === 'objectsid') return object.objectSid ? [{ type: 'sid', value: object.objectSid }] : [];
+  if (key === 'objectclass') return object.objectClasses.map(value => ({ type: 'string', value }));
+  if (key === 'distinguishedname') return [{ type: 'dn', value: object.distinguishedName }];
+  if (key === 'cn' && object.rdnAttribute.toLowerCase() === 'cn') return [{ type: 'string', value: object.rdnValue }];
+  if (key === 'ou' && object.rdnAttribute.toLowerCase() === 'ou') return [{ type: 'string', value: object.rdnValue }];
+  if (key === 'dc' && object.rdnAttribute.toLowerCase() === 'dc') {
+    const values = object.attributes.dc;
+    return values || [{ type: 'string', value: object.rdnValue }];
+  }
+  const name = Object.keys(object.attributes).find(candidate => candidate.toLowerCase() === key);
+  return name ? object.attributes[name] : [];
+}
+
+function directoryAttributeValueEquals(left: DirectoryAttributeValue, right: DirectoryAttributeValue): boolean {
+  if (left.type !== right.type) return false;
+  if (left.type === 'string' && right.type === 'string') return left.value.toLowerCase() === right.value.toLowerCase();
+  if (left.type === 'dn' && right.type === 'dn') return left.value.toLowerCase() === right.value.toLowerCase();
+  return left.value === right.value;
+}
+
+function matchesDirectoryFilter(object: DirectoryObjectRecord, filter: {
+  op: 'and' | 'or' | 'not' | 'eq' | 'present' | 'prefix';
+  filters?: any[];
+  filter?: any;
+  attribute?: string;
+  value?: any;
+}): boolean {
+  if (filter.op === 'and') return (filter.filters || []).every(child => matchesDirectoryFilter(object, child));
+  if (filter.op === 'or') return (filter.filters || []).some(child => matchesDirectoryFilter(object, child));
+  if (filter.op === 'not') return !matchesDirectoryFilter(object, filter.filter);
+  const values = directoryObjectAttributeValues(object, filter.attribute || '');
+  if (filter.op === 'present') return values.length > 0;
+  if (filter.op === 'eq') return values.some(value => directoryAttributeValueEquals(value, filter.value));
+  if (filter.op === 'prefix') {
+    return values.some(value => value.type === 'string' && value.value.toLowerCase().startsWith(String(filter.value || '').toLowerCase()));
+  }
+  return false;
+}
+
+function parentDistinguishedName(dn: string): string | null {
+  let escaped = false;
+  for (let index = 0; index < dn.length; index += 1) {
+    const character = dn[index];
+    if (escaped) { escaped = false; continue; }
+    if (character === '\\\\') { escaped = true; continue; }
+    if (character === ',') return dn.slice(index + 1);
+  }
+  return null;
+}
+
+function isWithinDistinguishedName(dn: string, baseDn: string): boolean {
+  const candidate = dn.toLowerCase();
+  const base = baseDn.toLowerCase();
+  return candidate === base || candidate.endsWith(',' + base);
+}
+
+function objectMatchesSearchScope(object: DirectoryObjectRecord, baseDn: string | undefined, scope: 'base' | 'one-level' | 'subtree'): boolean {
+  if (!baseDn) return true;
+  if (scope === 'base') return object.distinguishedName.toLowerCase() === baseDn.toLowerCase();
+  if (scope === 'one-level') return parentDistinguishedName(object.distinguishedName)?.toLowerCase() === baseDn.toLowerCase();
+  return isWithinDistinguishedName(object.distinguishedName, baseDn);
+}
+
 export class DirectoryEngine {
   constructor(
     private readonly repository: LabRepository,
@@ -693,6 +770,53 @@ export class DirectoryEngine {
               highestCommittedUsn: replica.highestCommittedUsn
             }));
           return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'object.get': {
+          const lookup = request.arguments;
+          const replicas = Object.values(lab.runtimeState.directoryReplicas)
+            .filter(replica => !lookup.partitionId || replica.partitionId === lookup.partitionId);
+          const matches = replicas.flatMap(replica => Object.values(replica.objects).filter(object => {
+            if (lookup.objectId) return object.id === lookup.objectId;
+            if (lookup.objectGuid) return object.objectGuid.toLowerCase() === lookup.objectGuid.toLowerCase();
+            if (lookup.objectSid) return object.objectSid?.toLowerCase() === lookup.objectSid.toLowerCase();
+            return object.distinguishedName.toLowerCase() === lookup.distinguishedName?.toLowerCase();
+          }));
+          if (!matches.length) return failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.');
+          if (matches.length > 1) return failure('DIRECTORY_NOT_FOUND', 'The Directory Object identifier is ambiguous across Naming Contexts.');
+          return { ok: true, result: matches[0], directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        case 'object.search': {
+          const search = request.arguments;
+          if (search.filter) {
+            const unsupportedAttribute = (() => {
+              const visit = (filter: any): string | null => {
+                if (filter.op === 'and' || filter.op === 'or') {
+                  for (const child of filter.filters) { const result = visit(child); if (result) return result; }
+                  return null;
+                }
+                if (filter.op === 'not') return visit(filter.filter);
+                const attribute = String(filter.attribute || '').toLowerCase();
+                return DIRECTORY_FILTER_ATTRIBUTES.has(attribute) ? null : attribute;
+              };
+              return visit(search.filter);
+            })();
+            if (unsupportedAttribute) return failure('DIRECTORY_FILTER_INVALID', 'The filter uses an attribute that is not supported by the Directory Schema Catalog.', { attribute: unsupportedAttribute });
+          }
+          const candidates = Object.values(lab.runtimeState.directoryReplicas)
+            .filter(replica => !search.partitionId || replica.partitionId === search.partitionId)
+            .flatMap(replica => Object.values(replica.objects))
+            .filter(object => object.lifecycle === 'live')
+            .filter(object => objectMatchesSearchScope(object, search.baseDn, search.scope))
+            .filter(object => !search.filter || matchesDirectoryFilter(object, search.filter))
+            .sort((left, right) => left.distinguishedName.localeCompare(right.distinguishedName));
+          const total = candidates.length;
+          const objects = candidates.slice(search.offset, search.offset + search.pageSize);
+          const nextOffset = search.offset + objects.length < total ? search.offset + objects.length : null;
+          return {
+            ok: true,
+            result: { objects, total, offset: search.offset, pageSize: search.pageSize, nextOffset },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
         }
       }
     } catch (cause) {

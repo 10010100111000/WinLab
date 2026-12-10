@@ -5,6 +5,74 @@ const domainDnsName = z.string().min(1).max(253);
 const netbiosName = z.string().min(1).max(15).regex(/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i);
 const functionalLevel = z.string().min(1).max(64);
 
+type DirectoryFilter =
+  | { op: 'and' | 'or'; filters: DirectoryFilter[] }
+  | { op: 'not'; filter: DirectoryFilter }
+  | { op: 'eq'; attribute: string; value: { type: string; value: string | number | boolean } }
+  | { op: 'present'; attribute: string }
+  | { op: 'prefix'; attribute: string; value: string };
+
+const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('string'), value: z.string().max(1_000_000) }),
+  z.object({ type: z.literal('integer'), value: z.number().int() }),
+  z.object({ type: z.literal('boolean'), value: z.boolean() }),
+  z.object({ type: z.literal('guid'), value: z.string().uuid() }),
+  z.object({ type: z.literal('sid'), value: z.string().regex(/^S-1-(?:\\d+-)*\\d+$/i) }),
+  z.object({ type: z.literal('dn'), value: z.string().min(1).max(2048) }),
+  z.object({ type: z.literal('binary-base64'), value: z.string().max(1_000_000) })
+]);
+
+const DirectoryFilterSchema: z.ZodType<DirectoryFilter> = z.lazy(() => z.union([
+  z.object({ op: z.literal('and'), filters: z.array(DirectoryFilterSchema).min(1).max(16) }).strict(),
+  z.object({ op: z.literal('or'), filters: z.array(DirectoryFilterSchema).min(1).max(16) }).strict(),
+  z.object({ op: z.literal('not'), filter: DirectoryFilterSchema }).strict(),
+  z.object({ op: z.literal('eq'), attribute: z.string().min(1).max(128), value: DirectoryAttributeValueSchema }).strict(),
+  z.object({ op: z.literal('present'), attribute: z.string().min(1).max(128) }).strict(),
+  z.object({ op: z.literal('prefix'), attribute: z.string().min(1).max(128), value: z.string().max(1024) }).strict()
+]));
+
+const directoryFilterAttributes = new Set([
+  'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid',
+  'samaccountname', 'userprincipalname', 'displayname', 'description', 'givenname', 'sn',
+  'useraccountcontrol', 'primarygroupid', 'member', 'memberof', 'manager', 'dnshostname',
+  'serviceprincipalname', 'gplink', 'gpoptions', 'fsmoroleowner', 'gpcfilesyspath',
+  'versionnumber', 'flags', 'grouptype', 'dc', 'netbiosname', 'ntsecuritydescriptor'
+]);
+
+function validateFilterLimits(filter: DirectoryFilter, depth = 1, counter = { count: 0 }): boolean {
+  counter.count += 1;
+  if (depth > 8 || counter.count > 64) return false;
+  if (filter.op === 'and' || filter.op === 'or') return filter.filters.every(child => validateFilterLimits(child, depth + 1, counter));
+  if (filter.op === 'not') return validateFilterLimits(filter.filter, depth + 1, counter);
+  return directoryFilterAttributes.has(filter.attribute.toLowerCase());
+}
+
+const ObjectLookupArgumentsSchema = z.object({
+  partitionId: id.optional(),
+  objectId: id.optional(),
+  objectGuid: z.string().uuid().optional(),
+  objectSid: z.string().regex(/^S-1-(?:\\d+-)*\\d+$/i).optional(),
+  distinguishedName: z.string().min(1).max(2048).optional()
+}).strict().superRefine((value, context) => {
+  const identifiers = [value.objectId, value.objectGuid, value.objectSid, value.distinguishedName].filter(Boolean);
+  if (identifiers.length !== 1) {
+    context.addIssue({ code: 'custom', message: 'Exactly one Directory Object identifier is required.' });
+  }
+});
+
+const ObjectSearchArgumentsSchema = z.object({
+  partitionId: id.optional(),
+  baseDn: z.string().min(1).max(2048).optional(),
+  scope: z.enum(['base', 'one-level', 'subtree']).default('subtree'),
+  filter: DirectoryFilterSchema.optional(),
+  pageSize: z.number().int().min(1).max(500).default(100),
+  offset: z.number().int().min(0).max(1_000_000).default(0)
+}).strict().superRefine((value, context) => {
+  if (value.filter && !validateFilterLimits(value.filter)) {
+    context.addIssue({ code: 'custom', path: ['filter'], message: 'Directory filter exceeds depth / condition limits or uses an unsupported attribute.' });
+  }
+});
+
 export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('forest.bootstrap'),
@@ -38,6 +106,14 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('dc.activate'),
     arguments: z.object({ domainControllerId: id }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.get'),
+    arguments: ObjectLookupArgumentsSchema
+  }).strict(),
+  z.object({
+    operation: z.literal('object.search'),
+    arguments: ObjectSearchArgumentsSchema
   }).strict()
 ]);
 
