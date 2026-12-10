@@ -315,7 +315,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-directory-create-duplicate');
     expect(duplicate.ok).toBe(false);
-    if (!duplicate.ok) expect(duplicate.error.code).toBe('DIRECTORY_SAM_EXISTS');
+    if (!duplicate.ok) expect(duplicate.error.code, JSON.stringify(duplicate)).toBe('DIRECTORY_SAM_EXISTS');
 
     const stale = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
       objectId: createdObject.id,
