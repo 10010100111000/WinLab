@@ -349,13 +349,13 @@ function createForest(
   const configurationReplica = createReplica(makeId('directory-replica'), configurationPartitionId, domainControllerId, invocationId);
   const domainReplica = createReplica(makeId('directory-replica'), domainPartitionId, domainControllerId, invocationId);
 
-  const schemaRoot = addObject(schemaReplica, schemaPartitionId, domainSid, now, ['top', 'dMD'], 'CN', 'Schema', null, {
+  const schemaRoot = addObject(schemaReplica, schemaPartitionId, domainSid, now, usnAllocator, ['top', 'dMD'], 'CN', 'Schema', null, {
     name: stringValue('Schema')
   }, { rootDn: schemaDn });
-  const configurationRoot = addObject(configurationReplica, configurationPartitionId, domainSid, now, ['top', 'configuration'], 'CN', 'Configuration', null, {
+  const configurationRoot = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'configuration'], 'CN', 'Configuration', null, {
     name: stringValue('Configuration')
   }, { rootDn: configurationDn });
-  const domainRoot = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'domainDNS'], 'DC', labels[0], null, {
+  const domainRoot = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'domainDNS'], 'DC', labels[0], null, {
     dc: labels.map(label => ({ type: 'string' as const, value: label })),
     nETBIOSName: stringValue(netbiosName),
     name: stringValue(domainDnsName)
@@ -371,61 +371,61 @@ function createForest(
     id: domainPartitionId, forestId, kind: 'domain', namingContextDn: domainDn, rootObjectId: domainRoot.id, domainId
   };
 
-  const sites = addObject(configurationReplica, configurationPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Sites', configurationRoot, {});
-  const site = addObject(configurationReplica, configurationPartitionId, domainSid, now, ['top', 'site'], 'CN', 'Default-First-Site-Name', sites, {
+  const sites = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Sites', configurationRoot, {});
+  const site = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'site'], 'CN', 'Default-First-Site-Name', sites, {
     name: stringValue('Default-First-Site-Name')
   });
-  const servers = addObject(configurationReplica, configurationPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Servers', site, {});
+  const servers = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Servers', site, {});
   const machineName = lab.blueprint.machines[callerMachineId].displayName.toUpperCase();
-  const server = addObject(configurationReplica, configurationPartitionId, domainSid, now, ['top', 'server'], 'CN', machineName, servers, {
+  const server = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'server'], 'CN', machineName, servers, {
     name: stringValue(machineName)
   });
-  const ntdsSettings = addObject(configurationReplica, configurationPartitionId, domainSid, now, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
+  const ntdsSettings = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
     options: integerValue(0)
   });
 
-  const users = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Users', domainRoot, {});
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Computers', domainRoot, {});
-  const domainControllersOu = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'organizationalUnit'], 'OU', 'Domain Controllers', domainRoot, {
+  const users = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Users', domainRoot, {});
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Computers', domainRoot, {});
+  const domainControllersOu = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'organizationalUnit'], 'OU', 'Domain Controllers', domainRoot, {
     ou: stringValue('Domain Controllers')
   });
-  const builtin = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'builtinDomain'], 'CN', 'Builtin', domainRoot, {});
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'ForeignSecurityPrincipals', domainRoot, {});
-  const system = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'System', domainRoot, {});
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Managed Service Accounts', domainRoot, {});
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Keys', domainRoot, {});
+  const builtin = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'builtinDomain'], 'CN', 'Builtin', domainRoot, {});
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'ForeignSecurityPrincipals', domainRoot, {});
+  const system = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'System', domainRoot, {});
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Managed Service Accounts', domainRoot, {});
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Keys', domainRoot, {});
 
-  const domainAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Admins', 512, 'global');
-  addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Users', 513, 'global');
-  addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Guests', 514, 'global');
-  addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Computers', 515, 'global');
-  const domainControllers = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Controllers', 516, 'global');
-  const schemaAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Schema Admins', 518, 'universal');
-  const enterpriseAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Enterprise Admins', 519, 'universal');
-  addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Group Policy Creator Owners', 520, 'global');
+  const domainAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Domain Admins', 512, 'global');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Domain Users', 513, 'global');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Domain Guests', 514, 'global');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Domain Computers', 515, 'global');
+  const domainControllers = addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Domain Controllers', 516, 'global');
+  const schemaAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Schema Admins', 518, 'universal');
+  const enterpriseAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Enterprise Admins', 519, 'universal');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Group Policy Creator Owners', 520, 'global');
 
-  const builtinAdministrators = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'group'], 'CN', 'Administrators', builtin, {
+  const builtinAdministrators = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', 'Administrators', builtin, {
     sAMAccountName: stringValue('Administrators'),
     groupType: integerValue(-2147483644)
   }, { objectSid: 'S-1-5-32-544' });
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'group'], 'CN', 'Users', builtin, {
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', 'Users', builtin, {
     sAMAccountName: stringValue('Users'),
     groupType: integerValue(-2147483644)
   }, { objectSid: 'S-1-5-32-545' });
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'group'], 'CN', 'Guests', builtin, {
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', 'Guests', builtin, {
     sAMAccountName: stringValue('Guests'),
     groupType: integerValue(-2147483644)
   }, { objectSid: 'S-1-5-32-546' });
-  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'group'], 'CN', 'Remote Desktop Users', builtin, {
+  addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', 'Remote Desktop Users', builtin, {
     sAMAccountName: stringValue('Remote Desktop Users'),
     groupType: integerValue(-2147483644)
   }, { objectSid: 'S-1-5-32-555' });
 
-  const administrator = addUser(domainReplica, domainPartitionId, domainSid, now, users, 'Administrator', 500, 512, 513);
-  addUser(domainReplica, domainPartitionId, domainSid, now, users, 'Guest', 501, 514, 514);
-  addUser(domainReplica, domainPartitionId, domainSid, now, users, 'krbtgt', 502, 514, 513);
+  const administrator = addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Administrator', 500, 512, 513);
+  addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Guest', 501, 514, 514);
+  addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'krbtgt', 502, 514, 513);
 
-  const computer = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'person', 'organizationalPerson', 'user', 'computer'], 'CN', machineName, domainControllersOu, {
+  const computer = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'person', 'organizationalPerson', 'user', 'computer'], 'CN', machineName, domainControllersOu, {
     sAMAccountName: stringValue(machineName + '$'),
     dNSHostName: stringValue(machineName.toLowerCase() + '.' + domainDnsName),
     userAccountControl: integerValue(8192),
@@ -446,18 +446,18 @@ function createForest(
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, enterpriseAdmins.id, 'member');
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllers.id, computer.id, 'member');
 
-  const policies = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Policies', system, {});
+  const policies = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Policies', system, {});
   const defaultDomainPolicyGuid = '31b2f340-016d-11d2-945f-00c04fb984f9';
   const defaultDcPolicyGuid = '6ac1786c-016f-11d2-945f-00c04fb984f9';
   const domainPolicyPath = '\\\\' + domainDnsName + '\\SYSVOL\\' + domainDnsName + '\\Policies\\{' + defaultDomainPolicyGuid.toUpperCase() + '}';
   const dcPolicyPath = '\\\\' + domainDnsName + '\\SYSVOL\\' + domainDnsName + '\\Policies\\{' + defaultDcPolicyGuid.toUpperCase() + '}';
-  const defaultDomainPolicy = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'groupPolicyContainer'], 'CN', '{' + defaultDomainPolicyGuid.toUpperCase() + '}', policies, {
+  const defaultDomainPolicy = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'groupPolicyContainer'], 'CN', '{' + defaultDomainPolicyGuid.toUpperCase() + '}', policies, {
     displayName: stringValue('Default Domain Policy'),
     gPCFileSysPath: stringValue(domainPolicyPath),
     versionNumber: integerValue(0),
     flags: integerValue(0)
   }, { objectGuid: defaultDomainPolicyGuid });
-  const defaultDcPolicy = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'groupPolicyContainer'], 'CN', '{' + defaultDcPolicyGuid.toUpperCase() + '}', policies, {
+  const defaultDcPolicy = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'groupPolicyContainer'], 'CN', '{' + defaultDcPolicyGuid.toUpperCase() + '}', policies, {
     displayName: stringValue('Default Domain Controllers Policy'),
     gPCFileSysPath: stringValue(dcPolicyPath),
     versionNumber: integerValue(0),
@@ -672,17 +672,17 @@ export class DirectoryEngine {
         }
         case 'partition.list': {
           const partitions = Object.values(lab.runtimeState.directoryPartitions)
-            .filter(partition => !request.arguments.forestId || partition.forestId === parsed.data.arguments.forestId);
+            .filter(partition => !request.arguments.forestId || partition.forestId === request.arguments.forestId);
           return { ok: true, result: partitions, directoryRevision: lab.runtimeState.directoryRevision };
         }
         case 'dc.list': {
           const domainControllers = Object.values(lab.runtimeState.domainControllers)
-            .filter(dc => !parsed.data.arguments.domainId || dc.domainId === parsed.data.arguments.domainId);
+            .filter(dc => !request.arguments.domainId || dc.domainId === request.arguments.domainId);
           return { ok: true, result: domainControllers, directoryRevision: lab.runtimeState.directoryRevision };
         }
         case 'replica.list': {
           const replicas = Object.values(lab.runtimeState.directoryReplicas)
-            .filter(replica => !request.arguments.domainControllerId || replica.domainControllerId === parsed.data.arguments.domainControllerId)
+            .filter(replica => !request.arguments.domainControllerId || replica.domainControllerId === request.arguments.domainControllerId)
             .map(replica => ({
               id: replica.id,
               partitionId: replica.partitionId,
