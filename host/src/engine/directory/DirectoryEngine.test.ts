@@ -252,4 +252,78 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!invalid.ok) expect(invalid.error.code).toBe('DIRECTORY_INVALID_REQUEST');
   });
 
+
+  it('creates and updates typed Directory Objects only through the active DC replica', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const facts = repository.lab.runtimeState.machineCapabilities['server-02'];
+    facts.windowsServices.NTDS = 'running';
+    const activated = await engine.execute(labId, 'server-02', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-directory-create-activate');
+    expect(activated.ok).toBe(true);
+
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects).find(object => object.rdnValue === 'Users')!;
+    const createdUser = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'alice',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'alice' }],
+        userPrincipalName: [{ type: 'string', value: 'alice@corp.example.test' }],
+        description: [{ type: 'string', value: 'Lab user' }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-create-alice');
+    expect(createdUser.ok, JSON.stringify(createdUser)).toBe(true);
+    if (!createdUser.ok) return;
+    expect(createdUser.result).toMatchObject({
+      rdnAttribute: 'CN',
+      rdnValue: 'alice',
+      objectSid: domain.domainSid + '-1001',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'alice' }],
+        userAccountControl: [{ type: 'integer', value: 512 }],
+        primaryGroupID: [{ type: 'integer', value: 513 }]
+      }
+    });
+    expect(repository.lab.runtimeState.domains[domain.id].ridAllocation.nextRid).toBe(1002);
+
+    const updatedUser = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
+      objectId: createdUser.result.id,
+      attributes: { displayName: [{ type: 'string', value: 'Alice Example' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-update-alice');
+    expect(updatedUser.ok).toBe(true);
+    if (updatedUser.ok) expect(updatedUser.result).toMatchObject({
+      attributes: { displayName: [{ type: 'string', value: 'Alice Example' }] }
+    });
+
+    const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'alice2',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'ALICE' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-create-duplicate');
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.error.code).toBe('DIRECTORY_SAM_EXISTS');
+
+    const stale = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
+      objectId: createdUser.result.id,
+      attributes: { description: [{ type: 'string', value: 'stale update' }] },
+      expectedRevision: 0
+    }, 'corr-directory-stale-update');
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.code).toBe('DIRECTORY_REVISION_CONFLICT');
+  });
+
+
 });

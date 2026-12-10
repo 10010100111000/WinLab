@@ -50,6 +50,8 @@ function validateFilterLimits(filter: DirectoryFilter, depth = 1, counter = { co
   return false;
 }
 
+const DirectoryAttributeBagSchema = z.record(z.string().min(1).max(128), z.array(DirectoryAttributeValueSchema).max(1000));
+
 const ObjectLookupArgumentsSchema = z.object({
   partitionId: id.optional(),
   objectId: id.optional(),
@@ -117,6 +119,25 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('object.search'),
     arguments: ObjectSearchArgumentsSchema
+  }).strict(),
+  z.object({
+    operation: z.literal('object.create'),
+    arguments: z.object({
+      partitionId: id,
+      parentObjectId: id,
+      objectClass: z.enum(['user', 'group', 'computer', 'organizationalUnit', 'container']),
+      rdnValue: z.string().min(1).max(64),
+      attributes: DirectoryAttributeBagSchema.optional().default({}),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
+    operation: z.literal('object.update'),
+    arguments: z.object({
+      objectId: id,
+      attributes: DirectoryAttributeBagSchema.refine(value => Object.keys(value).length > 0, 'At least one attribute change is required.'),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
   }).strict()
 ]);
 
