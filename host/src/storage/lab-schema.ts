@@ -155,9 +155,167 @@ const ProtocolServiceEventSchema = z.object({
   payload: z.record(z.string(), z.unknown())
 });
 
+const directoryGuid = z.string().uuid();
+const directorySid = z.string().regex(/^S-1-(?:\d+-)*\d+$/i);
+const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('string'), value: z.string().max(1_000_000) }),
+  z.object({ type: z.literal('integer'), value: z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER) }),
+  z.object({ type: z.literal('boolean'), value: z.boolean() }),
+  z.object({ type: z.literal('guid'), value: directoryGuid }),
+  z.object({ type: z.literal('sid'), value: directorySid }),
+  z.object({ type: z.literal('dn'), value: z.string().min(1).max(2048) }),
+  z.object({ type: z.literal('binary-base64'), value: z.string().max(1_000_000) })
+]);
+const DirectoryObjectRecordSchema = z.object({
+  id,
+  objectGuid: directoryGuid,
+  objectSid: directorySid.optional(),
+  partitionId: id,
+  objectClasses: z.array(z.string().min(1).max(128)).min(1).max(32),
+  rdnAttribute: z.string().min(1).max(128),
+  rdnValue: z.string().min(1).max(1024),
+  distinguishedName: z.string().min(1).max(2048),
+  parentId: id.optional(),
+  attributes: z.record(z.string().min(1).max(128), z.array(DirectoryAttributeValueSchema).max(1000)),
+  securityDescriptorId: id.optional(),
+  lifecycle: z.enum(['live', 'deleted']),
+  createdAt: z.number().finite(),
+  modifiedAt: z.number().finite(),
+  usnCreated: z.number().int().nonnegative(),
+  usnChanged: z.number().int().nonnegative()
+});
+const AccessControlEntrySchema = z.object({
+  aceType: z.enum(['allow', 'deny', 'audit']),
+  trusteeSid: directorySid,
+  accessMask: z.number().int().min(0).max(0xffffffff),
+  objectTypeGuid: directoryGuid.optional(),
+  inheritedObjectTypeGuid: directoryGuid.optional(),
+  inheritanceFlags: z.array(z.enum(['container-inherit', 'object-inherit'])).max(2),
+  propagationFlags: z.array(z.enum(['no-propagate', 'inherit-only'])).max(2),
+  inherited: z.boolean()
+});
+const SecurityDescriptorSchema = z.object({
+  id,
+  revision: z.number().int().positive(),
+  ownerSid: directorySid.optional(),
+  groupSid: directorySid.optional(),
+  controlFlags: z.array(z.string().min(1).max(64)).max(32),
+  dacl: z.array(AccessControlEntrySchema).max(4096),
+  sacl: z.array(AccessControlEntrySchema).max(4096)
+});
+const DirectoryLinkedValueSchema = z.object({
+  id,
+  partitionId: id,
+  sourceObjectId: id,
+  targetObjectId: id,
+  kind: z.enum(['member', 'gpo-link']),
+  order: z.number().int().positive().optional(),
+  options: z.number().int().min(0).max(3).optional(),
+  version: z.number().int().positive(),
+  originatingInvocationId: directoryGuid,
+  originatingUsn: z.number().int().nonnegative()
+}).superRefine((value, context) => {
+  if (value.kind === 'member' && (value.order != null || value.options != null)) {
+    context.addIssue({ code: 'custom', path: ['options'], message: 'Membership links cannot carry GPO ordering or option flags.' });
+  }
+  if (value.kind === 'gpo-link' && value.order == null) {
+    context.addIssue({ code: 'custom', path: ['order'], message: 'GPO links require an explicit one-based link order.' });
+  }
+});
+const AttributeReplicationMetadataSchema = z.object({
+  objectId: id,
+  attributeName: z.string().min(1).max(128),
+  version: z.number().int().positive(),
+  originatingChangeTime: z.number().finite(),
+  originatingInvocationId: directoryGuid,
+  originatingUsn: z.number().int().nonnegative(),
+  localUsn: z.number().int().nonnegative()
+});
+const DirectoryReplicaStateSchema = z.object({
+  id,
+  partitionId: id,
+  domainControllerId: id,
+  mode: z.enum(['writable', 'read-only', 'partial']),
+  objects: z.record(z.string(), DirectoryObjectRecordSchema),
+  securityDescriptors: z.record(z.string(), SecurityDescriptorSchema),
+  linkedValues: z.record(z.string(), DirectoryLinkedValueSchema),
+  invocationId: directoryGuid,
+  highestCommittedUsn: z.number().int().nonnegative(),
+  upToDatenessVector: z.record(z.string(), z.number().int().nonnegative()),
+  attributeReplicationMetadata: z.record(z.string(), AttributeReplicationMetadataSchema),
+  revision: z.number().int().nonnegative()
+});
+const ForestStateSchema = z.object({
+  id,
+  rootDomainId: id,
+  schemaPartitionId: id,
+  configurationPartitionId: id,
+  functionalLevel: z.string().min(1).max(64).optional()
+});
+const RidAllocationStateSchema = z.object({
+  nextRid: z.number().int().min(1000).max(0xffffffff),
+  poolStart: z.number().int().min(1000).max(0xffffffff).optional(),
+  poolEnd: z.number().int().min(1000).max(0xffffffff).optional(),
+  ridMasterDcId: id.optional()
+}).refine(value => value.poolStart == null || value.poolEnd == null || value.poolStart <= value.poolEnd,
+  'RID pool start must not exceed its end.');
+const DomainStateSchema = z.object({
+  id,
+  forestId: id,
+  namingContextPartitionId: id,
+  rootObjectId: id,
+  ridAllocation: RidAllocationStateSchema,
+  functionalLevel: z.string().min(1).max(64).optional()
+});
+const DirectoryPartitionStateSchema = z.object({
+  id,
+  forestId: id,
+  kind: z.enum(['domain', 'schema', 'configuration', 'application']),
+  namingContextDn: z.string().min(1).max(2048),
+  rootObjectId: id,
+  domainId: id.optional()
+});
+const DomainControllerStateSchema = z.object({
+  id,
+  machineId: id,
+  domainId: id,
+  serverObjectId: id,
+  ntdsSettingsObjectId: id,
+  siteId: id.optional(),
+  isGlobalCatalog: z.boolean(),
+  ntdsServiceState: z.enum(['running', 'stopped', 'failed'])
+});
+const SysvolFileStateSchema = z.object({
+  path: z.string().min(1).max(2048),
+  contentRef: z.string().min(1).max(512).optional(),
+  contentBase64: z.string().max(4_000_000).optional(),
+  version: z.number().int().nonnegative(),
+  modifiedAt: z.number().finite()
+}).refine(value => Number(value.contentRef != null) + Number(value.contentBase64 != null) === 1,
+  'A SYSVOL file must contain exactly one content reference or inline Base64 payload.');
+const SysvolReplicaStateSchema = z.object({
+  domainControllerId: id,
+  files: z.record(z.string(), SysvolFileStateSchema),
+  version: z.number().int().nonnegative()
+});
+const DirectoryEventSchema = z.object({
+  id,
+  labId: id,
+  partitionId: id.optional(),
+  replicaId: id.optional(),
+  domainControllerId: id.optional(),
+  actorSid: directorySid.optional(),
+  correlationId: id,
+  sequence: z.number().int().positive(),
+  simulatedAt: z.number().finite(),
+  recordedAt: z.number().finite(),
+  type: z.string().min(1).max(128),
+  payload: z.record(z.string(), z.unknown())
+});
+
 const LabRecordBaseSchema = z.object({
   format: z.literal('ad-lab'),
-  schemaVersion: z.literal(3),
+  schemaVersion: z.literal(4),
   metadata: z.object({
     id,
     name: z.string().min(1).max(128),
@@ -187,6 +345,15 @@ const LabRecordBaseSchema = z.object({
     services: z.record(z.string(), ServiceInstanceSchema),
     serviceRevision: z.number().int().nonnegative(),
     serviceEvents: z.array(ProtocolServiceEventSchema).max(1000),
+    forests: z.record(z.string(), ForestStateSchema),
+    domains: z.record(z.string(), DomainStateSchema),
+    directoryPartitions: z.record(z.string(), DirectoryPartitionStateSchema),
+    domainControllers: z.record(z.string(), DomainControllerStateSchema),
+    directoryReplicas: z.record(z.string(), DirectoryReplicaStateSchema),
+    sysvolReplicas: z.record(z.string(), SysvolReplicaStateSchema),
+    directoryRevision: z.number().int().nonnegative(),
+    directoryEvents: z.array(DirectoryEventSchema).max(2000),
+    directoryEventSequence: z.number().int().nonnegative(),
     clock: z.object({
       mode: z.enum(['realtime', 'manual']),
       simulatedNow: z.number().finite(),
@@ -409,6 +576,121 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
         }
       }
     }
+  }
+
+  const directoryObjectOwners = new Map<string, { objectId: string; field: 'objectGuid' | 'objectSid' }>();
+  const replicaPairs = new Set<string>();
+  const objectsByReplica = new Map<string, Map<string, z.infer<typeof DirectoryObjectRecordSchema>>>();
+  for (const [forestId, forest] of Object.entries(runtimeState.forests)) {
+    if (forest.id !== forestId) issue(['runtimeState', 'forests', forestId, 'id'], 'Forest record key must equal Forest.id.');
+    if (!runtimeState.domains[forest.rootDomainId]) issue(['runtimeState', 'forests', forestId, 'rootDomainId'], 'Forest references a missing Root Domain.');
+    if (!runtimeState.directoryPartitions[forest.schemaPartitionId]) issue(['runtimeState', 'forests', forestId, 'schemaPartitionId'], 'Forest references a missing Schema Partition.');
+    if (!runtimeState.directoryPartitions[forest.configurationPartitionId]) issue(['runtimeState', 'forests', forestId, 'configurationPartitionId'], 'Forest references a missing Configuration Partition.');
+  }
+
+  for (const [domainId, domain] of Object.entries(runtimeState.domains)) {
+    if (domain.id !== domainId) issue(['runtimeState', 'domains', domainId, 'id'], 'Domain record key must equal Domain.id.');
+    if (!runtimeState.forests[domain.forestId]) issue(['runtimeState', 'domains', domainId, 'forestId'], 'Domain references a missing Forest.');
+    const partition = runtimeState.directoryPartitions[domain.namingContextPartitionId];
+    if (!partition || partition.kind !== 'domain' || partition.domainId !== domainId) {
+      issue(['runtimeState', 'domains', domainId, 'namingContextPartitionId'], 'Domain must reference its own Domain Naming Context Partition.');
+    }
+    const rootExists = Object.values(runtimeState.directoryReplicas).some(replica =>
+      replica.partitionId === domain.namingContextPartitionId && !!replica.objects[domain.rootObjectId]);
+    if (!rootExists) issue(['runtimeState', 'domains', domainId, 'rootObjectId'], 'Domain Root Object must exist in a replica of its Naming Context.');
+  }
+
+  for (const [partitionId, partition] of Object.entries(runtimeState.directoryPartitions)) {
+    if (partition.id !== partitionId) issue(['runtimeState', 'directoryPartitions', partitionId, 'id'], 'Directory Partition record key must equal Partition.id.');
+    if (!runtimeState.forests[partition.forestId]) issue(['runtimeState', 'directoryPartitions', partitionId, 'forestId'], 'Directory Partition references a missing Forest.');
+    if (partition.domainId && !runtimeState.domains[partition.domainId]) issue(['runtimeState', 'directoryPartitions', partitionId, 'domainId'], 'Directory Partition references a missing Domain.');
+    const rootExists = Object.values(runtimeState.directoryReplicas).some(replica =>
+      replica.partitionId === partitionId && !!replica.objects[partition.rootObjectId]);
+    if (!rootExists) issue(['runtimeState', 'directoryPartitions', partitionId, 'rootObjectId'], 'Partition Root Object must exist in a replica of that Partition.');
+  }
+
+  for (const [dcId, dc] of Object.entries(runtimeState.domainControllers)) {
+    if (dc.id !== dcId) issue(['runtimeState', 'domainControllers', dcId, 'id'], 'Domain Controller record key must equal DomainController.id.');
+    if (!blueprint.machines[dc.machineId]) issue(['runtimeState', 'domainControllers', dcId, 'machineId'], 'Domain Controller references a missing Machine.');
+    if (!runtimeState.domains[dc.domainId]) issue(['runtimeState', 'domainControllers', dcId, 'domainId'], 'Domain Controller references a missing Domain.');
+    if (dc.ntdsServiceState === 'running' && runtimeState.machines[dc.machineId]?.powerState !== 'running') {
+      issue(['runtimeState', 'domainControllers', dcId, 'ntdsServiceState'], 'NTDS cannot be running while its Machine is not running.');
+    }
+  }
+
+  for (const [replicaId, replica] of Object.entries(runtimeState.directoryReplicas)) {
+    if (replica.id !== replicaId) issue(['runtimeState', 'directoryReplicas', replicaId, 'id'], 'Directory Replica record key must equal Replica.id.');
+    if (!runtimeState.directoryPartitions[replica.partitionId]) issue(['runtimeState', 'directoryReplicas', replicaId, 'partitionId'], 'Directory Replica references a missing Partition.');
+    if (!runtimeState.domainControllers[replica.domainControllerId]) issue(['runtimeState', 'directoryReplicas', replicaId, 'domainControllerId'], 'Directory Replica references a missing Domain Controller.');
+    const pair = replica.domainControllerId + ':' + replica.partitionId;
+    if (replicaPairs.has(pair)) issue(['runtimeState', 'directoryReplicas', replicaId], 'A DC may host only one Replica for a given Partition.');
+    replicaPairs.add(pair);
+
+    const objectMap = new Map<string, z.infer<typeof DirectoryObjectRecordSchema>>();
+    const distinguishedNames = new Set<string>();
+    for (const [objectId, object] of Object.entries(replica.objects)) {
+      objectMap.set(objectId, object);
+      if (object.id !== objectId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'id'], 'Directory Object key must equal Object.id.');
+      if (object.partitionId !== replica.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'partitionId'], 'Directory Object must belong to its Replica Partition.');
+      const dn = object.distinguishedName.toLowerCase();
+      if (distinguishedNames.has(dn)) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'distinguishedName'], 'DN must be unique within a Directory Partition.');
+      distinguishedNames.add(dn);
+      if (object.parentId) {
+        const parent = replica.objects[object.parentId];
+        if (!parent || parent.partitionId !== object.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'parentId'], 'Directory Object parent must exist in the same Partition Replica.');
+        if (object.parentId === objectId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'parentId'], 'Directory Object cannot be its own parent.');
+      }
+      if (object.securityDescriptorId && !replica.securityDescriptors[object.securityDescriptorId]) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'securityDescriptorId'], 'Directory Object references a missing Security Descriptor.');
+      }
+      for (const [field, value] of [['objectGuid', object.objectGuid], ['objectSid', object.objectSid]] as const) {
+        if (!value) continue;
+        const key = field + ':' + value.toLowerCase();
+        const owner = directoryObjectOwners.get(key);
+        if (owner && owner.objectId !== objectId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, field], field + ' must identify only one Directory Object in the Forest.');
+        else directoryObjectOwners.set(key, { objectId, field });
+      }
+    }
+    objectsByReplica.set(replicaId, objectMap);
+
+    for (const [descriptorId, descriptor] of Object.entries(replica.securityDescriptors)) {
+      if (descriptor.id !== descriptorId) issue(['runtimeState', 'directoryReplicas', replicaId, 'securityDescriptors', descriptorId, 'id'], 'Security Descriptor key must equal descriptor.id.');
+    }
+    for (const [linkId, link] of Object.entries(replica.linkedValues)) {
+      if (link.id !== linkId) issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId, 'id'], 'Linked Value key must equal LinkedValue.id.');
+      if (link.partitionId !== replica.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId, 'partitionId'], 'Linked Value must belong to its Replica Partition.');
+      const source = replica.objects[link.sourceObjectId];
+      const target = replica.objects[link.targetObjectId];
+      if (!source || !target) issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId], 'Linked Value source and target must exist in the same Replica.');
+      if (link.kind === 'member' && source && !source.objectClasses.some(objectClass => objectClass.toLowerCase() === 'group')) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId, 'sourceObjectId'], 'Membership Linked Value source must be a Group Object.');
+      }
+      if (link.kind === 'gpo-link' && target && !target.objectClasses.some(objectClass => objectClass.toLowerCase() === 'grouppolicycontainer')) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId, 'targetObjectId'], 'GPO Link target must be a Group Policy Container Object.');
+      }
+    }
+  }
+
+  for (const [dcId, sysvol] of Object.entries(runtimeState.sysvolReplicas)) {
+    if (sysvol.domainControllerId !== dcId) issue(['runtimeState', 'sysvolReplicas', dcId, 'domainControllerId'], 'SYSVOL Replica key must equal domainControllerId.');
+    if (!runtimeState.domainControllers[dcId]) issue(['runtimeState', 'sysvolReplicas', dcId], 'SYSVOL Replica references a missing Domain Controller.');
+    for (const [filePath, file] of Object.entries(sysvol.files)) {
+      if (file.path !== filePath) issue(['runtimeState', 'sysvolReplicas', dcId, 'files', filePath, 'path'], 'SYSVOL file key must equal its normalized path.');
+    }
+  }
+
+  for (const [eventIndex, event] of runtimeState.directoryEvents.entries()) {
+    if (event.labId !== labId) issue(['runtimeState', 'directoryEvents', eventIndex, 'labId'], 'Directory Event must belong to this Lab.');
+    if (event.partitionId && !runtimeState.directoryPartitions[event.partitionId]) issue(['runtimeState', 'directoryEvents', eventIndex, 'partitionId'], 'Directory Event references a missing Partition.');
+    if (event.replicaId && !runtimeState.directoryReplicas[event.replicaId]) issue(['runtimeState', 'directoryEvents', eventIndex, 'replicaId'], 'Directory Event references a missing Replica.');
+    if (event.domainControllerId && !runtimeState.domainControllers[event.domainControllerId]) issue(['runtimeState', 'directoryEvents', eventIndex, 'domainControllerId'], 'Directory Event references a missing Domain Controller.');
+    if (eventIndex > 0 && event.sequence <= runtimeState.directoryEvents[eventIndex - 1].sequence) {
+      issue(['runtimeState', 'directoryEvents', eventIndex, 'sequence'], 'Directory Event sequence must increase monotonically.');
+    }
+  }
+  if (runtimeState.directoryEvents.length
+    && runtimeState.directoryEventSequence < runtimeState.directoryEvents[runtimeState.directoryEvents.length - 1].sequence) {
+    issue(['runtimeState', 'directoryEventSequence'], 'Directory Event Sequence cannot be behind the latest persisted event.');
   }
 
   for (const [eventIndex, event] of runtimeState.serviceEvents.entries()) {
