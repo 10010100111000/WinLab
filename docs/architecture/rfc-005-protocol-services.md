@@ -1,7 +1,7 @@
 # RFC 005 — Protocol Services (DNS First Slice)
 
 > Status: Draft
-> Version: 0.1
+> Version: 0.2
 > Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md)
 
 ## 1. Purpose
@@ -287,9 +287,10 @@ The Host must not infer installed roles by inspecting an opaque legacy Provider 
 - Resolve-DnsName and nslookup are the first client commands migrated to the Protocol Service Engine.
 - Get-DnsClientServerAddress and DNS suffix configuration continue to use the Network Engine as their source of truth.
 - ipconfig /all reads DNS server and suffix settings from canonical Machine Network Runtime State.
-- DNS Server PowerShell cmdlets and DNS Manager use the same Protocol Service operations. They must not keep a second Hosted DNS zone store.
-- dnscmd and the full DNS Manager feature set may be migrated after the initial query and zone/record command slice.
-- A Hosted command that is not migrated must return NotSupported rather than use WS.dns.
+- DNS Server PowerShell zone and record cmdlets use the same Protocol Service operations as the Host API. They must not keep a second Hosted DNS zone store.
+- The Hosted DNS Manager UI is explicitly disabled until its asynchronous UI bridge is migrated; it must not display or mutate the Standalone WS.dns store.
+- dnscmd and the full DNS Manager feature set remain deferred.
+- A Hosted command or application that is not migrated must return NotSupported rather than use WS.dns.
 
 ## 9. Error Contract
 
@@ -354,22 +355,24 @@ Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and 
 - WS01 uses DC01's IP as its configured DNS server.
 - WS01 resolves an A record through Network Engine ARP and UDP delivery.
 - WS01 resolves a manually registered LDAP/Kerberos SRV record.
+- WS01 resolves records created through the Host DNS administration API and DnsServer PowerShell cmdlets.
 - Isolated Segment, missing route, stopped DNS service and missing binding each fail with the correct error.
-- A DNS zone and record survive Host reload.
+- DNS zones, records and Service Events survive Host reload.
+- Zone/record create, list, update, pause, resume and delete operations preserve SOA serial and apex invariants.
 - DNS queries never read DC01's Runtime Snapshot directly.
 - Standalone DNS tests continue to pass unchanged.
 
 ## 12. Implementation Sequence
 
-- **005-A — Service Registry:** typed ServiceInstanceState, Lab persistence, schema migration, Service Adapter contract and lifecycle events.
-- **005-B — DNS Data Model:** zones, records, file-backed persistence, validation and serial handling.
-- **005-C — DNS Transport:** RFC 003 UDP delivery, DNS wire encoder/decoder, authoritative query handler and response delivery.
-- **005-D — Runtime Client Bridge:** WS.protocol.dns, Resolve-DnsName, nslookup and Hosted ipconfig integration.
-- **005-E — Server Administration Bridge:** DNS Server PowerShell cmdlets, DNS Manager and dnscmd migration.
-- **005-F — AD Integration:** AD-integrated zones, secure dynamic updates and automatic DC/KDC SRV registration after RFC 004 is implemented.
+- **005-A — Service Registry [Implemented]:** typed ServiceInstanceState, Lab persistence, schema migration, bounded events and service revisions. The canonical Windows role/service lifecycle adapter remains deferred.
+- **005-B — DNS Data Model [Implemented]:** file-backed primary zones, typed records, SOA/NS invariants, validation, serial handling and Host-owned zone/record CRUD.
+- **005-C — DNS Transport [Implemented]:** RFC 003 Host-only UDP delivery, DNS wire encoder/decoder, authoritative query handler, reverse response delivery and bounded payload handling.
+- **005-D — Runtime Client Bridge [Implemented]:** WS.protocol.dns, Resolve-DnsName, nslookup, canonical DNS client settings and two-Machine browser verification.
+- **005-E — Server Administration Bridge [Partial]:** Host-owned service/zone/record operations and initial DnsServer PowerShell cmdlets are implemented. DNS Manager and dnscmd remain deferred; DNS Service Instance creation still requires the canonical role/service adapter.
+- **005-F — AD Integration [Deferred]:** AD-integrated zones, secure dynamic updates and automatic DC/KDC SRV registration after RFC 004 is implemented.
 
 ## 13. Acceptance Boundary
 
-DNS v1 is complete only when a client Machine can query a separate running DNS Service Instance through the configured NIC DNS server list, Network Engine UDP delivery and a persisted authoritative zone. A local in-memory lookup or direct read of another Machine's Runtime Snapshot does not satisfy acceptance.
+DNS query v1 transport acceptance is met by the two-Machine browser test: a client Machine queries a separate running DNS Service Instance through its configured NIC DNS server list, Network Engine ARP/UDP delivery and a persisted authoritative zone, then repeats the query after Host reload. The initial zone/record administration slice is also exercised through the Runtime bridge and DnsServer PowerShell cmdlets. The overall RFC remains Draft until the canonical role/service lifecycle adapter and DNS Manager administration bridge are complete. A local in-memory lookup or direct read of another Machine's Runtime Snapshot does not satisfy acceptance.
 
 DHCP, AD-integrated DNS, secure dynamic updates, LDAP, Kerberos, SMB, RPC and general recursive Internet DNS remain separate implementation milestones.
