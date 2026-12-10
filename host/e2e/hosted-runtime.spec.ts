@@ -381,6 +381,30 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     expect.objectContaining({ fqdn: 'portal.managed.example.', type: 'A', data: { address: '192.0.2.44' } })
   ]);
 
+  const dnsPowerShell = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-DnsServerZone');
+    const zoneList = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerPrimaryZone -Name powershell.example -PassThru');
+    const zoneCreate = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerResourceRecordA -Name www -ZoneName powershell.example -IPv4Address 192.0.2.45 -PassThru');
+    const recordCreate = console.text();
+    console.clear();
+    await ps.execute('Get-DnsServerResourceRecord -ZoneName powershell.example -Name www -RRType A');
+    const recordList = console.text();
+    return { zoneList, zoneCreate, recordCreate, recordList, errors: ps.errors.length };
+  });
+  expect(dnsPowerShell.errors).toBe(0);
+  expect(dnsPowerShell.zoneList).toContain('example.test');
+  expect(dnsPowerShell.zoneCreate).toContain('powershell.example');
+  expect(dnsPowerShell.recordCreate).toContain('192.0.2.45');
+  expect(dnsPowerShell.recordList).toContain('192.0.2.45');
+
+
   // Network mutations must survive a second Host reload, not only the WinLab Provider Snapshots.
   await page.reload();
   runtime = await getRuntimeFrame(page, 'server-01');
@@ -415,6 +439,20 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     expect.objectContaining({ type: 'A', data: { address: '192.0.2.44' } })
   ]);
 
+  const powershellDnsAfterReload = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('www.powershell.example', 'A');
+  });
+  expect(powershellDnsAfterReload).toMatchObject({
+    serverMachineId: 'server-02',
+    question: { name: 'www.powershell.example.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(powershellDnsAfterReload.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.45' } })
+  ]);
+
   const persistedNetwork = await getPersistedNetworkState(page);
   expect(persistedNetwork.networkRevision).toBeGreaterThan(0);
   expect(persistedNetwork.firstArp).toEqual(expect.arrayContaining([
@@ -442,6 +480,8 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
   expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
     .toContain('managed.example.');
+    expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
+    .toContain('powershell.example.');
   const managedZone = Object.values(persistedNetwork.dnsService.runtimeData.zones).find((zone: any) => zone.name === 'managed.example.') as any;
   expect(managedZone.records).toEqual(expect.arrayContaining([
     expect.objectContaining({ ownerName: 'portal', type: 'A', data: { address: '192.0.2.44' } })
