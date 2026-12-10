@@ -571,6 +571,11 @@
           arguments: args
         });
       },
+      syncService() {
+        const installed = WS.features.isInstalled('DNS');
+        const status = WS.svc.isRunning('DNS') ? 'running' : 'stopped';
+        return this.admin('dns.service.sync', undefined, { installed, status });
+      },
       listServices() {
         return this.admin('service.list');
       },
@@ -603,4 +608,23 @@
       }
     }
   });
+
+  function syncHostedDnsService() {
+    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine
+      && ['ready', 'dirty'].includes(WS.runtime.status))) return;
+    WS.protocol.dns.syncService().catch(error => {
+      console.error('Hosted DNS Service synchronization failed:', error);
+    });
+  }
+
+  WS.features.on('install', featureId => {
+    if (featureId === 'DNS') syncHostedDnsService();
+  });
+  WS.features.on('uninstall', featureId => {
+    if (featureId === 'DNS') syncHostedDnsService();
+  });
+  WS.svc.on('status', serviceName => {
+    if (serviceName === 'DNS') syncHostedDnsService();
+  });
+  WS.sys.on('boot', syncHostedDnsService);
 })();
