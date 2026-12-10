@@ -1087,7 +1087,10 @@ export class DirectoryEngine {
       }
     }
 
-    if (['object.rename', 'object.move', 'object.delete', 'object.restore'].includes(parsed.data.operation)) {
+    if (parsed.data.operation === 'object.rename'
+      || parsed.data.operation === 'object.move'
+      || parsed.data.operation === 'object.delete'
+      || parsed.data.operation === 'object.restore') {
       const mutation = parsed.data;
       try {
         return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
