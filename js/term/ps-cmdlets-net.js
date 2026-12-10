@@ -607,7 +607,15 @@
     }
     const zone = (zones || []).find(item => item.name.toLowerCase() === String(zoneName || '').toLowerCase().replace(/\.$/, '') + '.'
       || item.name.toLowerCase() === String(zoneName || '').toLowerCase());
-    if (!zone) notFound(ctx, 'DnsServerZone', 'ZoneName', zoneName);
+    if (!zone) {
+      ctx.throw({
+        message: `No DnsServerZone objects found with property 'ZoneName' equal to '${zoneName}'. Verify the value of the property and retry.`,
+        category: 'ObjectNotFound',
+        target: zoneName,
+        exception: 'CimJobException',
+        id: 'CmdletizationQuery_NotFound_ZoneName,' + ctx.name
+      });
+    }
     return zone;
   }
 
@@ -807,7 +815,10 @@
         record.fqdn.toLowerCase() === (p.Name.toLowerCase().endsWith(zone.name.toLowerCase()) ? p.Name.toLowerCase() : (p.Name.toLowerCase() + '.' + zone.name.toLowerCase().replace(/\.$/, '') + '.'))
         || record.ownerName.toLowerCase() === p.Name.toLowerCase());
       if (p.RecordId) records = records.filter(record => record.id === p.RecordId);
-      if (!records.length) notFound(ctx, 'DnsServerResourceRecord', 'Name', p.Name);
+      if (!records.length) {
+        notFound(ctx, 'DnsServerResourceRecord', 'Name', p.Name);
+        return;
+      }
       if (!p.Force && !(await ctx.confirm('Remove', records.length + ' DNS resource record(s) from ' + zone.name))) return;
       for (const record of records) {
         try { await WS.protocol.dns.removeRecord(service.id, zone.id, record.id); }
