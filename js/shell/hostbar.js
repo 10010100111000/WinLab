@@ -9,6 +9,11 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util;
+  if (WS.runtime && WS.runtime.hosted) {
+    // In Hosted mode the React Lab Host owns Machine lifecycle, checkpoints and switching.
+    // Do not render the legacy Hyper-V-style local host bar inside the Windows desktop.
+    return;
+  }
   const VM = 'WS2025-LAB', HOST = 'LABHOST';
   const PREF_KEY = 'ws2025lab.host.v1';
   const s16 = b => `<svg viewBox="0 0 16 16">${b}</svg>`;

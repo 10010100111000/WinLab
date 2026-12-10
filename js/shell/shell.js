@@ -77,9 +77,25 @@
   function wallpaperStyle() { return getComputedStyle(document.getElementById('wallpaper')).background; }
   const now = () => (WS.sys.now ? WS.sys.now() : new Date());
 
+  function publishRuntimeLifecycle(machinePowerState, bootState, reason) {
+    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.publishLifecycle)) return;
+    try {
+      WS.runtime.publishLifecycle({
+        runtimeStatus: 'ready',
+        machinePowerState,
+        bootState,
+        reason: reason || undefined,
+        stateRevision: WS.runtime.snapshotRevision
+      });
+    } catch (error) {
+      if (WS.runtime.reportError) WS.runtime.reportError(error);
+    }
+  }
+
   /* ---------------- boot sequence ---------------- */
   async function boot(statusText) {
     closeFlyouts();
+    publishRuntimeLifecycle('starting', 'booting', 'boot-started');
     WS.wm.closeAll();
     document.getElementById('taskbar').style.display = 'none';
     const status = h('div.status', statusText || '');
@@ -92,6 +108,13 @@
     WS.sys.onBoot();
     if (WS.wu) WS.wu.reset();
     if (WS.personal) WS.personal.apply();
+    if (WS.runtime && WS.runtime.hosted) {
+      const saved = await WS.store.save();
+      if (saved === false) {
+        throw new Error('The Host could not persist the Machine after boot.');
+      }
+      publishRuntimeLifecycle('running', 'ready', 'boot-complete');
+    }
     if (!WS.state.meta.oobeDone) return oobe();
     lock();
   }
@@ -128,6 +151,7 @@
   function lock() {
     closeFlyouts();
     WS.session.loggedIn = false;
+    publishRuntimeLifecycle('running', 'ready', 'locked');
     document.getElementById('taskbar').style.display = 'none';
     const time = h('div.time'), date = h('div.date');
     const tick = () => { const d = now(); time.textContent = U.fmtTime(d).replace(/ [AP]M$/, ''); date.textContent = U.fmtLongDate(d).replace(/, \d{4}$/, ''); };
@@ -660,6 +684,13 @@
   async function shutdown(restart, reason) {
     closeFlyouts();
     WS.sys.onShutdown(restart, reason);
+    if (WS.runtime && WS.runtime.hosted) {
+      const saved = await WS.store.save();
+      if (saved === false) {
+        throw new Error('The Host could not persist the Machine before shutdown.');
+      }
+    }
+    publishRuntimeLifecycle('stopping', restart ? 'restarting' : 'off', restart ? 'restart-requested' : 'shutdown-requested');
     WS.wm.closeAll();
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
@@ -670,6 +701,7 @@
   }
   function poweredOff() {
     WS.session.loggedIn = false;
+    publishRuntimeLifecycle('stopped', 'off', 'powered-off');
     document.getElementById('taskbar').style.display = 'none';
     showOverlay('boot.off', h('div.status', { style: 'margin:0;color:#aaa' }, 'The virtual machine is turned off.'),
       h('button.btn', { onClick: () => boot() }, 'Start'));

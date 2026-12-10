@@ -460,11 +460,48 @@
     changed(to);
   }
 
+  /* Hosted shared Network Engine facade. Standalone WS.net remains the original single-machine simulator. */
+  function sharedRequest(operation, args = {}) {
+    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+      return Promise.reject(new Error('The shared Network Engine is available only in Hosted mode.'));
+    }
+    const identity = WS.runtime.initPayload;
+    if (!identity || !identity.machineId) {
+      return Promise.reject(new Error('The Hosted Runtime has no bound Machine identity.'));
+    }
+    return WS.runtime.requestEngine({
+      engine: 'network',
+      operation,
+      target: { machineId: identity.machineId },
+      arguments: args
+    });
+  }
+
+  const shared = {
+    available: () => !!(WS.runtime && WS.runtime.hosted && WS.runtime.status === 'ready'),
+    listInterfaces: () => sharedRequest('interface.list'),
+    setAdminState: (interfaceId, adminState) => sharedRequest('interface.set-admin-state', { interfaceId, adminState }),
+    setDns: (interfaceId, settings) => sharedRequest('interface.set-dns', { interfaceId, ...settings }),
+    addAddress: (interfaceId, address, prefixLength) => sharedRequest('address.add', { interfaceId, address, prefixLength }),
+    removeAddress: (interfaceId, address) => sharedRequest('address.remove', { interfaceId, address }),
+    listRoutes: () => sharedRequest('route.list'),
+    addRoute: route => sharedRequest('route.add', route),
+    removeRoute: routeId => sharedRequest('route.remove', { routeId }),
+    lookupRoute: destination => sharedRequest('route.lookup', { destination }),
+    resolveArp: (interfaceId, address) => sharedRequest('arp.resolve', { interfaceId, address }),
+    listArp: interfaceId => sharedRequest('arp.list', interfaceId ? { interfaceId } : {}),
+    removeArp: (interfaceId, address) => sharedRequest('arp.remove', { interfaceId, address }),
+    clearArp: interfaceId => sharedRequest('arp.clear', interfaceId ? { interfaceId } : {}),
+    ping: (destination, count = 4) => sharedRequest('icmp.echo', { destination, count }),
+    validateTopology: () => sharedRequest('topology.validate')
+  };
+
   WS.net = {
     addAdapter, removeAdapter, moveIpConfig, applyDhcp: a => { applyDhcp(a); changed(a); },
     INTERNET, adapter, adapters: () => net().adapters, status, setStatic, setDhcp, setDnsServers, setEnabled, rename: renameAdapter,
     bindings, setBinding, bound, setDnsClient, setAlternate, usable, checkStatic,
     renew, release, resolve, reverse, queryServer, dnsServers, ping, route, ipconfig, ownIps,
+    shared,
     primaryIp: () => ownIps()[0] || null,
     isStatic: () => !adapter().dhcp,
     onChange: fn => hooks.push(fn)

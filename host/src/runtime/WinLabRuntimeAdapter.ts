@@ -1,0 +1,528 @@
+import {
+  createRuntimeEnvelope,
+  RuntimeEnvelopeSchema,
+  RuntimeHelloSchema,
+  RuntimeInitPayloadSchema,
+  RuntimeLifecycleEventSchema,
+  RuntimeProviderSnapshotSchema,
+  RuntimeEngineRequestSchema,
+  type RuntimeLifecycleEvent,
+  type RuntimeProviderSnapshot,
+  type RuntimeInitPayload
+} from './protocol';
+import type { LabRepository } from '../storage/LabRepository';
+import type { MachineRecord } from '../types';
+import { NetworkEngine } from '../engine/network/NetworkEngine';
+import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
+
+export type RuntimeAdapterStatus =
+  | 'unmounted'
+  | 'mounting'
+  | 'awaiting-init'
+  | 'ready'
+  | 'dirty'
+  | 'flushing'
+  | 'failed';
+
+export interface RuntimeMountInput {
+  labId: string;
+  machine: MachineRecord;
+  startupMode: 'first-boot' | 'locked' | 'powered-off';
+  providerSnapshot?: RuntimeProviderSnapshot | null;
+}
+
+export interface RuntimeAdapterCallbacks {
+  onStatus?: (status: RuntimeAdapterStatus) => void;
+  onLifecycle?: (event: RuntimeLifecycleEvent) => void;
+  onSnapshot?: (snapshot: RuntimeProviderSnapshot) => void;
+  onError?: (error: Error) => void;
+}
+
+interface RuntimeIdentity {
+  labId: string;
+  machineId: string;
+  runtimeId: string;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timer: number;
+}
+
+const PROTOCOL_VERSION = 1;
+const REQUEST_TIMEOUT_MS = 15000;
+const HANDSHAKE_TIMEOUT_MS = 20000;
+
+export class WinLabRuntimeAdapter {
+  private iframe: HTMLIFrameElement | null = null;
+  private port: MessagePort | null = null;
+  private identity: RuntimeIdentity | null = null;
+  private runtimeOrigin = '';
+  private hostSequence = 0;
+  private runtimeSequence = 0;
+  private status: RuntimeAdapterStatus = 'unmounted';
+  private handshakeTimer: number | null = null;
+  private mountResolve: (() => void) | null = null;
+  private mountReject: ((error: Error) => void) | null = null;
+  private pendingInitPayload: RuntimeInitPayload | null = null;
+  private runtimeInitialized = false;
+  private pending = new Map<string, PendingRequest>();
+  private disposed = false;
+  private readonly networkEngine: NetworkEngine;
+  private readonly protocolServiceEngine: ProtocolServiceEngine;
+
+  constructor(
+    private readonly runtimeUrl: string,
+    private readonly repository: LabRepository,
+    private readonly callbacks: RuntimeAdapterCallbacks = {}
+  ) {
+    this.networkEngine = new NetworkEngine(repository);
+    this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
+  }
+
+  get currentStatus(): RuntimeAdapterStatus {
+    return this.status;
+  }
+
+  async mount(container: HTMLElement, input: RuntimeMountInput): Promise<void> {
+    if (this.iframe) throw new Error('A WinLab Runtime is already mounted.');
+    if (input.machine.ownershipMode !== 'legacy-isolated') {
+      throw new Error('The current WinLab Runtime only supports legacy-isolated Machine state.');
+    }
+
+    const url = new URL(this.runtimeUrl);
+    const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+    if (url.origin === window.location.origin) {
+      throw new Error('WinLab Runtime must be hosted on a different Origin from the AD Lab Host.');
+    }
+    if (url.protocol !== 'https:' && !localHttp) {
+      throw new Error('WinLab Runtime must use HTTPS, except for localhost development.');
+    }
+    if (window.location.protocol === 'https:' && url.protocol !== 'https:') {
+      throw new Error('An HTTPS Host cannot embed an insecure HTTP Runtime.');
+    }
+
+    this.identity = {
+      labId: input.labId,
+      machineId: input.machine.id,
+      runtimeId: crypto.randomUUID()
+    };
+    this.hostSequence = 0;
+    this.runtimeSequence = 0;
+    this.disposed = false;
+    this.runtimeInitialized = false;
+    this.setStatus('mounting');
+    this.runtimeOrigin = url.origin;
+    url.searchParams.set('hosted', '1');
+    url.searchParams.set('labId', this.identity.labId);
+    url.searchParams.set('machineId', this.identity.machineId);
+    url.searchParams.set('runtimeId', this.identity.runtimeId);
+    url.searchParams.set('protocolVersion', String(PROTOCOL_VERSION));
+
+    this.pendingInitPayload = RuntimeInitPayloadSchema.parse({
+      protocolVersion: PROTOCOL_VERSION,
+      ...this.identity,
+      osProfile: {
+        profileId: input.machine.osProfileId,
+        version: input.machine.osProfileVersion,
+        provider: 'winlab'
+      },
+      // Runtime v1 can initialize only stable power states. Transitional / error states
+      // are recovered as powered off and can be started from the WinLab power screen.
+      machinePowerState: input.machine.powerState === 'running' ? 'running' : 'stopped',
+      ownershipMode: input.machine.ownershipMode,
+      startupMode: input.startupMode,
+      ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
+      capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
+    });
+
+    const iframe = document.createElement('iframe');
+    iframe.className = 'runtime-frame';
+    iframe.title = input.machine.displayName + ' Windows Server Runtime';
+    iframe.referrerPolicy = 'no-referrer';
+    iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals');
+    this.iframe = iframe;
+
+    const mounted = new Promise<void>((resolve, reject) => {
+      this.mountResolve = resolve;
+      this.mountReject = reject;
+      this.handshakeTimer = window.setTimeout(() => {
+        this.fail(new Error('Timed out waiting for the WinLab Runtime handshake.'));
+      }, HANDSHAKE_TIMEOUT_MS);
+    });
+
+    window.addEventListener('message', this.handleWindowMessage);
+    container.replaceChildren(iframe);
+    iframe.src = url.toString();
+
+    try {
+      await mounted;
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.fail(failure);
+      await this.unmount().catch(() => {});
+      throw failure;
+    }
+  }
+
+  private handleWindowMessage = (event: MessageEvent): void => {
+    if (!this.iframe || !this.identity || event.source !== this.iframe.contentWindow) return;
+    if (event.origin !== this.runtimeOrigin) return;
+
+    const parsed = RuntimeHelloSchema.safeParse(event.data);
+    if (!parsed.success) return;
+    const hello = parsed.data;
+    if (hello.labId !== this.identity.labId
+      || hello.machineId !== this.identity.machineId
+      || hello.runtimeId !== this.identity.runtimeId) return;
+
+    window.removeEventListener('message', this.handleWindowMessage);
+    const channel = new MessageChannel();
+    this.port = channel.port1;
+    this.port.onmessage = eventMessage => {
+      void this.handleRuntimeMessage(eventMessage.data).catch(error => {
+        this.callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
+      });
+    };
+    this.port.onmessageerror = () => this.fail(new Error('WinLab Runtime sent an unreadable MessagePort payload.'));
+    this.port.start();
+    this.setStatus('awaiting-init');
+
+    this.iframe.contentWindow?.postMessage({
+      type: 'runtime.connect',
+      protocolVersion: PROTOCOL_VERSION,
+      ...this.identity,
+      requestId: crypto.randomUUID()
+    }, this.runtimeOrigin, [channel.port2]);
+  };
+
+  private async handleRuntimeMessage(data: unknown): Promise<void> {
+    const parsed = RuntimeEnvelopeSchema.safeParse(data);
+    if (!parsed.success || !this.identity) {
+      this.fail(new Error('WinLab Runtime message failed protocol validation.'));
+      return;
+    }
+
+    const message = parsed.data;
+    if (message.labId !== this.identity.labId
+      || message.machineId !== this.identity.machineId
+      || message.runtimeId !== this.identity.runtimeId
+      || message.sequence <= this.runtimeSequence) {
+      this.fail(new Error('WinLab Runtime message has an invalid identity or sequence.'));
+      return;
+    }
+    this.runtimeSequence = message.sequence;
+
+    switch (message.type) {
+      case 'runtime.ack': {
+        const payload = message.payload as { phase?: string; ok?: boolean };
+        if (payload?.phase === 'connected') {
+          if (!this.pendingInitPayload) {
+            this.fail(new Error('Host received a Runtime connect acknowledgement without an init payload.'));
+            return;
+          }
+          const initPayload = this.pendingInitPayload;
+          this.pendingInitPayload = null;
+          this.send('runtime.init', initPayload);
+          return;
+        }
+        this.resolvePending(message.requestId, payload);
+        return;
+      }
+      case 'runtime.initialized':
+        if (this.handshakeTimer != null) {
+          window.clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = null;
+        }
+        this.runtimeInitialized = true;
+        this.setStatus('ready');
+        this.mountResolve?.();
+        this.mountResolve = null;
+        this.mountReject = null;
+        return;
+      case 'runtime.state.snapshot':
+        await this.persistRuntimeSnapshot(message.payload);
+        return;
+      case 'runtime.state.dirty':
+        this.setStatus('dirty');
+        return;
+      case 'runtime.lifecycle': {
+        const lifecycle = RuntimeLifecycleEventSchema.parse(message.payload);
+        this.callbacks.onLifecycle?.(lifecycle);
+        this.setStatus('ready');
+        return;
+      }
+      case 'runtime.engine.request':
+        await this.handleEngineRequest(message.payload, message.requestId, message.correlationId);
+        return;
+      case 'runtime.error': {
+        const payload = message.payload as { code?: string; message?: string };
+        const error = new Error(payload?.message || 'WinLab Runtime reported an error.');
+        if (message.requestId) this.rejectPending(message.requestId, error);
+        if (this.status !== 'ready' && this.status !== 'dirty' && this.status !== 'flushing') this.fail(error);
+        else this.callbacks.onError?.(error);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private async persistRuntimeSnapshot(payload: unknown): Promise<void> {
+    const wrapper = payload as { providerSnapshot?: unknown } | null;
+    const parsed = RuntimeProviderSnapshotSchema.safeParse(wrapper?.providerSnapshot);
+    const revision = parsed.success
+      ? parsed.data.revision
+      : (wrapper?.providerSnapshot as { revision?: number } | undefined)?.revision;
+
+    if (!parsed.success || !this.identity || parsed.data.machineId !== this.identity.machineId) {
+      const error = new Error('WinLab Runtime Provider Snapshot failed schema or Machine identity validation.');
+      if (typeof revision === 'number' && Number.isInteger(revision)) {
+        this.send('runtime.state.persisted', {
+          revision,
+          ok: false,
+          error: { message: error.message }
+        });
+      }
+      this.callbacks.onError?.(error);
+      return;
+    }
+
+    try {
+      await this.repository.saveSnapshot(this.identity.labId, parsed.data);
+      this.send('runtime.state.persisted', { revision: parsed.data.revision, ok: true });
+      if (this.status === 'dirty') this.setStatus('ready');
+      this.callbacks.onSnapshot?.(parsed.data);
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.send('runtime.state.persisted', {
+        revision: parsed.data.revision,
+        ok: false,
+        error: { message: failure.message }
+      });
+      this.callbacks.onError?.(failure);
+    }
+  }
+
+  private async handleEngineRequest(payload: unknown, requestId?: string, correlationId?: string): Promise<void> {
+    const parsed = RuntimeEngineRequestSchema.safeParse(payload);
+    if (!parsed.success || !this.identity) {
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'InvalidMessage', message: 'The Engine request failed protocol validation.', retryable: false }
+      }, requestId);
+      return;
+    }
+
+    if (parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId) {
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'InvalidReference', message: 'A Runtime cannot issue Engine requests as another Machine.', retryable: false }
+      }, requestId);
+      return;
+    }
+
+    const requestCorrelationId = correlationId || requestId || crypto.randomUUID();
+    if (parsed.data.engine === 'network') {
+      const result = await this.networkEngine.execute(
+        this.identity.labId,
+        this.identity.machineId,
+        {
+          ...parsed.data,
+          target: { machineId: this.identity.machineId }
+        },
+        requestCorrelationId
+      );
+      this.send('runtime.engine.response', result.ok
+        ? { ok: true, result: result.result, networkRevision: result.networkRevision }
+        : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'dns.resolve') {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'DNS client queries cannot select a Service Instance or Domain identity.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.protocolServiceEngine.resolveDns(
+          this.identity.labId,
+          this.identity.machineId,
+          parsed.data.arguments,
+          requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'DNS_SERVER_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The Protocol Service Engine failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && (
+      parsed.data.operation === 'service.list'
+      || parsed.data.operation.startsWith('dns.service.')
+      || parsed.data.operation.startsWith('dns.zone.')
+      || parsed.data.operation.startsWith('dns.record.')
+    )) {
+      if (parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'DNS administration cannot target a Directory Domain.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.protocolServiceEngine.manageDns(
+          this.identity.labId,
+          this.identity.machineId,
+          parsed.data.operation,
+          parsed.data.target?.serviceInstanceId,
+          parsed.data.arguments,
+          requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'DNS_SERVER_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The DNS administration request failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    this.send('runtime.engine.response', {
+      ok: false,
+      error: { code: 'NotSupported', message: 'The requested Protocol or Directory Engine operation is not implemented.', retryable: false }
+    }, requestId);
+  }
+
+  private send(type: string, payload: unknown, requestId?: string): void {
+    if (!this.port || !this.identity || this.disposed) throw new Error('WinLab Runtime MessagePort is unavailable.');
+    this.port.postMessage(createRuntimeEnvelope(
+      this.identity,
+      ++this.hostSequence,
+      type,
+      payload,
+      requestId
+    ));
+  }
+
+  private requestControl(operation: 'flush' | 'lock' | 'boot' | 'shutdown' | 'restart' | 'dispose'): Promise<unknown> {
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.pending.delete(requestId);
+        reject(new Error('WinLab Runtime control request timed out: ' + operation));
+      }, REQUEST_TIMEOUT_MS);
+      this.pending.set(requestId, { resolve, reject, timer });
+      try {
+        this.send('runtime.control', { operation }, requestId);
+      } catch (error) {
+        window.clearTimeout(timer);
+        this.pending.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  private resolvePending(requestId: string | undefined, value: unknown): void {
+    if (!requestId) return;
+    const pending = this.pending.get(requestId);
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    this.pending.delete(requestId);
+    pending.resolve(value);
+  }
+
+  private rejectPending(requestId: string, error: Error): void {
+    const pending = this.pending.get(requestId);
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    this.pending.delete(requestId);
+    pending.reject(error);
+  }
+
+  private fail(error: Error): void {
+    this.setStatus('failed');
+    this.mountReject?.(error);
+    this.mountReject = null;
+    this.mountResolve = null;
+    this.pendingInitPayload = null;
+    for (const [requestId, pending] of this.pending) {
+      window.clearTimeout(pending.timer);
+      pending.reject(error);
+      this.pending.delete(requestId);
+    }
+    this.callbacks.onError?.(error);
+  }
+
+  private setStatus(status: RuntimeAdapterStatus): void {
+    this.status = status;
+    this.callbacks.onStatus?.(status);
+  }
+
+  async flush(): Promise<void> {
+    this.setStatus('flushing');
+    try {
+      await this.requestControl('flush');
+      if (!this.disposed) this.setStatus('ready');
+    } catch (error) {
+      if (!this.disposed) this.setStatus('dirty');
+      throw error;
+    }
+  }
+
+  async lock(): Promise<void> {
+    await this.requestControl('lock');
+  }
+
+  async unmount(): Promise<void> {
+    const iframe = this.iframe;
+    if (!iframe) return;
+
+    // Never remove a live Runtime if its final Host-owned snapshot was not acknowledged.
+    if (this.port && this.runtimeInitialized && !this.disposed) {
+      try {
+        await this.requestControl('dispose');
+      } catch (error) {
+        this.setStatus('dirty');
+        throw error;
+      }
+    }
+
+    this.disposed = true;
+    this.runtimeInitialized = false;
+    if (this.handshakeTimer != null) window.clearTimeout(this.handshakeTimer);
+    window.removeEventListener('message', this.handleWindowMessage);
+    for (const [requestId, pending] of this.pending) {
+      window.clearTimeout(pending.timer);
+      pending.reject(new Error('WinLab Runtime was unmounted.'));
+      this.pending.delete(requestId);
+    }
+    this.port?.close();
+    this.port = null;
+    iframe.remove();
+    this.iframe = null;
+    this.identity = null;
+    this.setStatus('unmounted');
+  }
+}

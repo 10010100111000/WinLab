@@ -1,0 +1,500 @@
+import { expect, test, type Frame } from '@playwright/test';
+
+async function getRuntimeFrame(page: import('@playwright/test').Page, machineId: string): Promise<Frame> {
+  const iframe = page.locator('iframe.runtime-frame');
+  await expect(iframe).toHaveAttribute('src', new RegExp('machineId=' + machineId));
+  await expect(page.locator('.runtime-status')).toHaveText('已连接', { timeout: 60_000 });
+
+  const frame = page.frames().find(candidate => candidate.url().includes('machineId=' + machineId));
+  expect(frame, 'Expected the selected WinLab Runtime iframe to be attached').toBeTruthy();
+  return frame!;
+}
+
+async function finishOobe(frame: Frame, password: string): Promise<void> {
+  await expect(frame.locator('#overlays .overlay.oobe')).toBeVisible();
+  const fields = frame.locator('input[type="password"]');
+  await fields.nth(0).fill(password);
+  await fields.nth(1).fill(password);
+  await frame.getByRole('button', { name: 'Finish' }).click();
+  await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
+}
+
+async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
+  const actualName = await frame.evaluate(async name => {
+    const runtime = window as typeof window & { WS: any };
+    const result = runtime.WS.sys.rename(name);
+    if (!result.ok) throw new Error(result.error || 'Rename-Computer failed.');
+    await runtime.WS.shell.restart();
+    return runtime.WS.sys.name;
+  }, newName);
+
+  expect(actualName).toBe(newName);
+  await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
+}
+
+
+async function expectPersistedPowerState(
+  page: import('@playwright/test').Page,
+  machineId: string,
+  expected: string
+): Promise<void> {
+  await expect.poll(async () => page.evaluate(async id => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('adlab-host-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise<any>((resolve, reject) => {
+      const transaction = db.transaction('labs-v2', 'readonly');
+      const request = transaction.objectStore('labs-v2').get('ad-lab-default');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return record?.runtimeState?.machines?.[id]?.powerState;
+  }, machineId)).toBe(expected);
+}
+
+async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
+  const legacyState = await frame.evaluate(() => localStorage.getItem('ws2025lab.state.v1'));
+  expect(legacyState).toBeNull();
+}
+
+async function getPersistedNetworkState(page: import('@playwright/test').Page): Promise<any> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('adlab-host-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const record = await new Promise<any>((resolve, reject) => {
+      const transaction = db.transaction('labs-v2', 'readonly');
+      const request = transaction.objectStore('labs-v2').get('ad-lab-default');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return {
+      networkRevision: record?.runtimeState?.networkRevision,
+      firstArp: record?.runtimeState?.machineNetworks?.['server-01']?.arpCache || [],
+      secondArp: record?.runtimeState?.machineNetworks?.['server-02']?.arpCache || [],
+      firstRoutes: record?.runtimeState?.machineNetworks?.['server-01']?.routes || [],
+      secondRoutes: record?.runtimeState?.machineNetworks?.['server-02']?.routes || [],
+      eventTypes: (record?.runtimeState?.networkEvents || []).map((event: { type: string }) => event.type),
+      networkEventPayloads: (record?.runtimeState?.networkEvents || []).map((event: { payload: Record<string, unknown> }) => event.payload),
+      dnsService: record?.runtimeState?.services?.['dns-server-02'] || null,
+      serviceEventTypes: (record?.runtimeState?.serviceEvents || []).map((event: { type: string }) => event.type),
+      serviceEventPayloads: (record?.runtimeState?.serviceEvents || []).map((event: { payload: Record<string, unknown> }) => event.payload)
+    };
+  });
+}
+
+test('two WinLab Server runtimes keep independent state across switch and reload', async ({ page }) => {
+  await page.goto('/');
+  try {
+    await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  } catch (error) {
+    const body = await page.locator('body').innerText();
+    throw new Error('AD Lab Host did not initialize: ' + body + '\\n' + (error instanceof Error ? error.message : String(error)));
+  }
+
+  // SERVER01 first boot and local machine identity change.
+  let runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-DC01!');
+  await renameAndRestart(runtime, 'DC01');
+  await expectNoLegacySharedStorage(runtime);
+  await page.getByRole('button', { name: '保存' }).click();
+  await expect(page.locator('.revision')).not.toHaveText('—');
+  await expectPersistedPowerState(page, 'server-01', 'running');
+
+  // Switch to SERVER02. It must receive a fresh default OS state, not SERVER01's snapshot.
+  await page.locator('.machine-tab').nth(1).click();
+  runtime = await getRuntimeFrame(page, 'server-02');
+  await expect(runtime.getByText('Customize settings', { exact: true })).toBeVisible();
+  const initialSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(initialSecondName).not.toBe('DC01');
+
+  await finishOobe(runtime, 'Simulated-Only-WS01!');
+  await renameAndRestart(runtime, 'WS01');
+  await expectNoLegacySharedStorage(runtime);
+  await page.getByRole('button', { name: '保存' }).click();
+  await expect(page.locator('.revision')).not.toHaveText('—');
+  await expectPersistedPowerState(page, 'server-02', 'running');
+
+  // Active Machine is transient Lab Session state; reload selects the first Machine by default.
+  // Both Machine Provider Snapshots and the canonical Lab Network must survive the reload.
+  await page.reload();
+  runtime = await getRuntimeFrame(page, 'server-01');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
+  const restoredFirstName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(restoredFirstName).toBe('DC01');
+  await expectNoLegacySharedStorage(runtime);
+
+  // The two independent WinLab Runtime instances now use the Host-owned Network Engine.
+  const firstToSecond = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const interfaces = await ws.net.shared.listInterfaces();
+    const ping = await ws.net.shared.ping('192.168.10.11', 2);
+    return { interfaces, ping };
+  });
+  expect(firstToSecond.interfaces.interfaces[0].configuration.addresses[0].address).toBe('192.168.10.10');
+  expect(firstToSecond.ping).toMatchObject({
+    sourceMachineId: 'server-01',
+    destinationMachineId: 'server-02',
+    sourceAddress: '192.168.10.10',
+    destinationAddress: '192.168.10.11',
+    sent: 2,
+    received: 2,
+    lossPercent: 0
+  });
+
+  // CMD and PowerShell must use the same Host-owned route and ARP state. Syntax-check CI covers the shared Runtime command modules.
+  const nativeRegistryType = await runtime.evaluate(() => typeof (window as typeof window & { WS: any }).WS.term.native);
+  expect(nativeRegistryType).toBe('function');
+  const networkCommands = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('arp -a');
+    const arpBefore = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route print');
+    const routePrint = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route add 10.30.0.0 mask 255.255.255.0 192.168.10.1 metric 5 if 6');
+    const routeAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route print');
+    const routeAdded = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route delete 10.30.0.0 mask 255.255.255.0 192.168.10.1 if 6');
+    const routeDelete = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route add 10.31.0.0 mask 255.255.255.0 if 6');
+    const onLinkRouteAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route print');
+    const onLinkRoutePrint = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('route delete 10.31.0.0 mask 255.255.255.0 if 6');
+    const onLinkRouteDelete = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('arp -d 192.168.10.11');
+    const arpDelete = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('arp -a');
+    const arpAfter = cmdConsole.text();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('Get-NetRoute');
+    const getRoutes = psConsole.text();
+    psConsole.clear();
+    await ps.execute("New-NetRoute -DestinationPrefix '10.20.0.0/24' -InterfaceIndex 6 -NextHop 192.168.10.1 -RouteMetric 10 -PassThru");
+    const newRoute = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
+    const routeVisible = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Remove-NetRoute -DestinationPrefix '10.20.0.0/24' -InterfaceIndex 6 -NextHop 192.168.10.1");
+    const removeRoute = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
+    const routeAfter = psConsole.text();
+    psConsole.clear();
+    await ps.execute("New-NetRoute -DestinationPrefix '10.20.0.0/24' -InterfaceIndex 6 -RouteMetric 20 -PassThru");
+    const onLinkRoute = psConsole.text();
+    psConsole.clear();
+    await ps.execute("Get-NetRoute -DestinationPrefix '10.20.0.0/24'");
+    const onLinkRouteVisible = psConsole.text();
+    const errors = ps.errors.length;
+    await ws.net.shared.ping('192.168.10.11', 1);
+    return { arpBefore, routePrint, routeAdd, routeAdded, routeDelete, onLinkRouteAdd, onLinkRoutePrint, onLinkRouteDelete, arpDelete, arpAfter, getRoutes, newRoute, routeVisible, removeRoute, routeAfter, onLinkRoute, onLinkRouteVisible, errors };
+  });
+  expect(networkCommands.arpBefore).toContain('192.168.10.11');
+  expect(networkCommands.routePrint).toContain('192.168.10.0');
+  expect(networkCommands.routePrint).toContain('255.255.255.0');
+  expect(networkCommands.routeAdd).toContain('OK!');
+  expect(networkCommands.routeAdded).toContain('10.30.0.0');
+  expect(networkCommands.routeDelete).toContain('OK!');
+  expect(networkCommands.onLinkRouteAdd).toContain('OK!');
+  expect(networkCommands.onLinkRoutePrint).toContain('10.31.0.0');
+  expect(networkCommands.onLinkRouteDelete).toContain('OK!');
+  expect(networkCommands.arpDelete).toContain('OK!');
+  expect(networkCommands.arpAfter).not.toContain('192.168.10.11');
+  expect(networkCommands.getRoutes).toContain('192.168.10.0/24');
+  expect(networkCommands.newRoute).toContain('10.20.0.0/24');
+  expect(networkCommands.routeVisible).toContain('10.20.0.0/24');
+  expect(networkCommands.routeAfter).not.toContain('10.20.0.0/24');
+  expect(networkCommands.onLinkRoute).toContain('10.20.0.0/24');
+  expect(networkCommands.onLinkRouteVisible).toContain('10.20.0.0/24');
+  expect(networkCommands.errors).toBe(0);
+
+  // Install the DNS Server role on SERVER02. The Host Service Registry is synchronized from the Runtime role/service lifecycle.
+  await page.locator('.machine-tab').nth(1).click();
+  runtime = await getRuntimeFrame(page, 'server-02');
+  const dnsRoleSetup = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('DNS') ? { ok: true, alreadyInstalled: true } : ws.features.install(['DNS']);
+    if (!role.ok) return { role, service: null, sync: null, errors: ['DNS role installation failed'] };
+    const service = ws.svc.isRunning('DNS') ? { ok: true, alreadyRunning: true } : ws.svc.start('DNS');
+    if (!service.ok) return { role, service, sync: null, errors: ['DNS service failed to start'] };
+    const sync = await ws.protocol.dns.syncService();
+
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Add-DnsServerPrimaryZone -Name example.test -PassThru -Confirm:$false');
+    const zoneCreate = console.text();
+    const zoneCreateErrors = ps.errors.map(item => item.message);
+    const zones = await ws.protocol.dns.listZones(sync.serviceInstanceId);
+    const exampleZone = zones.find((zone: { name: string }) => zone.name === 'example.test.');
+    console.clear();
+    await ps.execute('Get-DnsServerZone');
+    const zonesAfterCreate = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerResourceRecordA -Name www -ZoneName example.test -IPv4Address 192.0.2.10 -PassThru -Confirm:$false');
+    const wwwRecord = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerResourceRecordA -Name dc -ZoneName example.test -IPv4Address 192.168.10.11 -PassThru -Confirm:$false');
+    const dcRecord = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerResourceRecordSrv -Name _ldap._tcp -ZoneName example.test -DomainName dc.example.test -Port 389 -Priority 0 -Weight 100 -PassThru -Confirm:$false');
+    const srvRecord = console.text();
+    return {
+      role, service, sync, exampleZoneId: exampleZone?.id,
+      zoneCreate, zoneCreateErrors, zonesAfterCreate, wwwRecord, dcRecord, srvRecord,
+      errors: ps.errors.map(item => item.message)
+    };
+  });
+  expect(dnsRoleSetup.role.ok).toBe(true);
+  expect(dnsRoleSetup.service.ok).toBe(true);
+  expect(dnsRoleSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'dns-server-02',
+    status: 'running'
+  });
+  expect(dnsRoleSetup.exampleZoneId).toMatch(/^zone-/);
+  const exampleZoneId = dnsRoleSetup.exampleZoneId;
+  expect(dnsRoleSetup.zoneCreate).toContain('example.test');
+  expect(dnsRoleSetup.wwwRecord).toContain('192.0.2.10');
+  expect(dnsRoleSetup.dcRecord).toContain('192.168.10.11');
+  expect(dnsRoleSetup.srvRecord).toContain('dc.example.test');
+  expect(dnsRoleSetup.errors).toEqual([]);
+
+  // Configure SERVER01 to use SERVER02 through the canonical Lab Network Engine.
+  await page.locator('.machine-tab').nth(0).click();
+  runtime = await getRuntimeFrame(page, 'server-01');
+  const dnsClientConfig = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.net.shared.setDns('nic-server-01', { dnsServers: ['192.168.10.11'] });
+  });
+  expect(dnsClientConfig).toMatchObject({ interfaceId: 'nic-server-01' });
+  const dnsResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('www.example.test', 'A');
+  });
+  expect(dnsResult).toMatchObject({
+    serverAddress: '192.168.10.11',
+    serverMachineId: 'server-02',
+    serviceInstanceId: 'dns-server-02',
+    question: { name: 'www.example.test.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(dnsResult.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.10' } })
+  ]);
+
+  const hostedDnsCommands = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('Resolve-DnsName www.example.test A');
+    const psOutput = psConsole.text();
+    const psErrorCount = ps.errors.length;
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('nslookup www.example.test');
+    return { psOutput, psErrorCount, cmdOutput: cmdConsole.text() };
+  });
+  expect(hostedDnsCommands.psErrorCount).toBe(0);
+  expect(hostedDnsCommands.psOutput).toContain('192.0.2.10');
+  expect(hostedDnsCommands.cmdOutput).toContain('192.0.2.10');
+
+
+  // Switching back to SERVER02 restores its own WinLab state and it can ping SERVER01.
+  await page.locator('.machine-tab').nth(1).click();
+  runtime = await getRuntimeFrame(page, 'server-02');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
+  const restoredSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
+  expect(restoredSecondName).toBe('WS01');
+  const secondToFirst = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.net.shared.ping('192.168.10.10', 1);
+  });
+  expect(secondToFirst).toMatchObject({
+    sourceMachineId: 'server-02',
+    destinationMachineId: 'server-01',
+    sent: 1,
+    received: 1
+  });
+  await expectNoLegacySharedStorage(runtime);
+
+  const dnsAdmin = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const services = await ws.protocol.dns.listServices();
+    const zones = await ws.protocol.dns.listZones('dns-server-02');
+    const createdZone = await ws.protocol.dns.createZone('dns-server-02', 'managed.example');
+    const addedRecord = await ws.protocol.dns.addRecord('dns-server-02', createdZone.id, {
+      ownerName: 'portal',
+      ttl: 300,
+      type: 'A',
+      data: { address: '192.0.2.44' }
+    });
+    const records = await ws.protocol.dns.listRecords('dns-server-02', createdZone.id, { ownerName: 'portal', type: 'A' });
+    return { services, zones, createdZone, addedRecord, records };
+  });
+  expect(dnsAdmin.services).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'dns-server-02', serviceType: 'dns', status: 'running' })
+  ]));
+  expect(dnsAdmin.zones).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: exampleZoneId, name: 'example.test.' })
+  ]));
+  expect(dnsAdmin.createdZone).toMatchObject({
+    name: 'managed.example.',
+    kind: 'primary',
+    paused: false
+  });
+  expect(dnsAdmin.addedRecord).toMatchObject({
+    ownerName: 'portal',
+    fqdn: 'portal.managed.example.',
+    type: 'A',
+    data: { address: '192.0.2.44' }
+  });
+  expect(dnsAdmin.records).toEqual([
+    expect.objectContaining({ fqdn: 'portal.managed.example.', type: 'A', data: { address: '192.0.2.44' } })
+  ]);
+
+  const dnsPowerShell = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-DnsServerZone');
+    const zoneList = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerPrimaryZone -Name powershell.example -PassThru');
+    const zoneCreate = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerResourceRecordA -Name www -ZoneName powershell.example -IPv4Address 192.0.2.45 -PassThru');
+    const recordCreate = console.text();
+    console.clear();
+    await ps.execute('Get-DnsServerResourceRecord -ZoneName powershell.example -Name www -RRType A');
+    const recordList = console.text();
+    return { zoneList, zoneCreate, recordCreate, recordList, errors: ps.errors.length };
+  });
+  expect(dnsPowerShell.errors).toBe(0);
+  expect(dnsPowerShell.zoneList).toContain('example.test');
+  expect(dnsPowerShell.zoneCreate).toContain('powershell.example');
+  expect(dnsPowerShell.recordCreate).toContain('192.0.2.45');
+  expect(dnsPowerShell.recordList).toContain('192.0.2.45');
+
+
+  // Network mutations must survive a second Host reload, not only the WinLab Provider Snapshots.
+  await page.reload();
+  runtime = await getRuntimeFrame(page, 'server-01');
+  await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
+  const dnsAfterReload = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('www.example.test', 'A');
+  });
+  expect(dnsAfterReload).toMatchObject({
+    serverMachineId: 'server-02',
+    serviceInstanceId: 'dns-server-02',
+    question: { name: 'www.example.test.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(dnsAfterReload.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.10' } })
+  ]);
+
+  const managedDnsAfterReload = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('portal.managed.example', 'A');
+  });
+  expect(managedDnsAfterReload).toMatchObject({
+    serverMachineId: 'server-02',
+    serviceInstanceId: 'dns-server-02',
+    question: { name: 'portal.managed.example.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(managedDnsAfterReload.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.44' } })
+  ]);
+
+  const powershellDnsAfterReload = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('www.powershell.example', 'A');
+  });
+  expect(powershellDnsAfterReload).toMatchObject({
+    serverMachineId: 'server-02',
+    question: { name: 'www.powershell.example.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(powershellDnsAfterReload.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.45' } })
+  ]);
+
+  const persistedNetwork = await getPersistedNetworkState(page);
+  expect(persistedNetwork.networkRevision).toBeGreaterThan(0);
+  expect(persistedNetwork.firstArp).toEqual(expect.arrayContaining([
+    expect.objectContaining({ interfaceId: 'nic-server-01', address: '192.168.10.11' })
+  ]));
+  expect(persistedNetwork.secondArp).toEqual(expect.arrayContaining([
+    expect.objectContaining({ interfaceId: 'nic-server-02', address: '192.168.10.10' })
+  ]));
+  expect(persistedNetwork.firstRoutes).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      destination: '10.20.0.0/24',
+      origin: 'static',
+      interface: { kind: 'machine-nic', interfaceId: 'nic-server-01' }
+    })
+  ]));
+  expect(persistedNetwork.firstRoutes.find((route: { destination: string }) => route.destination === '10.20.0.0/24')?.nextHop).toBeUndefined();
+  expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.request');
+  expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.reply');
+  expect(persistedNetwork.eventTypes).toContain('network.udp.datagram.delivered');
+  expect(persistedNetwork.dnsService).toMatchObject({
+    id: 'dns-server-02',
+    hostMachineId: 'server-02',
+    serviceType: 'dns',
+    status: 'running'
+  });
+  expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
+    .toContain('managed.example.');
+  expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
+    .toContain('powershell.example.');
+  const managedZone = Object.values(persistedNetwork.dnsService.runtimeData.zones).find((zone: any) => zone.name === 'managed.example.') as any;
+  expect(managedZone.records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ownerName: 'portal', type: 'A', data: { address: '192.0.2.44' } })
+  ]));
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.zone.created');
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.record.added');
+  const persistedExampleZone = Object.values(persistedNetwork.dnsService.runtimeData.zones)
+    .find((zone: any) => zone.id === exampleZoneId && zone.name === 'example.test.') as any;
+  expect(persistedExampleZone).toBeDefined();
+  expect(persistedExampleZone.records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ownerName: 'www', type: 'A', data: { address: '192.0.2.10' } })
+  ]));
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.query.received');
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.query.answered');
+  expect(persistedNetwork.networkEventPayloads.every((payload: Record<string, unknown>) =>
+    !Object.prototype.hasOwnProperty.call(payload, 'payload')
+    && !Object.prototype.hasOwnProperty.call(payload, 'packet'))).toBe(true);
+  expect(persistedNetwork.serviceEventPayloads.every((payload: Record<string, unknown>) =>
+    !Object.prototype.hasOwnProperty.call(payload, 'payload')
+    && !Object.prototype.hasOwnProperty.call(payload, 'packet'))).toBe(true);
+  await expectNoLegacySharedStorage(runtime);
+});

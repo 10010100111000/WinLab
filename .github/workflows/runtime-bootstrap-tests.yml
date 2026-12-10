@@ -1,0 +1,57 @@
+name: Hosted Runtime Bootstrap Tests
+
+on:
+  push:
+    branches:
+      - feat/hosted-runtime-bootstrap
+    paths:
+      - "js/core/runtime-*.js"
+      - "js/core/state.js"
+      - "js/core/labs.js"
+      - "js/main.js"
+      - "js/shell/shell.js"
+      - "js/shell/hostbar.js"
+      - "index.html"
+      - "tests/runtime-bootstrap-test.mjs"
+      - ".github/workflows/runtime-bootstrap-tests.yml"
+  pull_request:
+    branches:
+      - docs/ad-lab-architecture-baseline
+      - main
+    paths:
+      - "js/core/runtime-*.js"
+      - "js/core/state.js"
+      - "js/core/labs.js"
+      - "js/main.js"
+      - "js/shell/hostbar.js"
+      - "tests/runtime-bootstrap-test.mjs"
+      - ".github/workflows/runtime-bootstrap-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-runtime-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime-bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Syntax check Runtime files
+        run: |
+          node --check js/core/runtime-config.js
+          node --check js/core/runtime-bootstrap.js
+          node --check js/core/state.js
+          node --check js/core/labs.js
+          node --check js/main.js
+          node --check js/shell/shell.js
+          node --check js/shell/hostbar.js
+      - name: Run Hosted Runtime tests
+        run: node --test tests/runtime-bootstrap-test.mjs

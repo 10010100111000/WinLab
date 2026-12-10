@@ -1,0 +1,175 @@
+import { describe, expect, it } from 'vitest';
+import { LabRecordSchema } from './lab-schema.js';
+import { createDefaultLab, migrateSchema2Lab } from './LabRepository.js';
+
+type TestDnsZone = {
+  records: Array<{
+    id: string;
+    ownerName: string;
+    ttl: number;
+    type: string;
+    data: unknown;
+  }>;
+};
+
+function dnsZone(lab: ReturnType<typeof createDefaultLab>): TestDnsZone {
+  const services = lab.runtimeState.services as Record<string, { runtimeData: { zones: Record<string, TestDnsZone> } }>;
+  return services['dns-server-01'].runtimeData.zones['zone-example-test'];
+}
+
+function withDnsService() {
+  const lab = structuredClone(createDefaultLab());
+  lab.runtimeState.services['dns-server-01'] = {
+    id: 'dns-server-01',
+    hostMachineId: 'server-01',
+    serviceType: 'dns',
+    status: 'stopped',
+    bindings: [{ interfaceId: 'nic-server-01', port: 53, transport: 'udp' }],
+    configuration: {
+      recursionEnabled: false,
+      allowZoneTransfers: false,
+      listenOn: 'bound-interfaces'
+    },
+    runtimeData: {
+      zones: {
+        'zone-example-test': {
+          id: 'zone-example-test',
+          name: 'example.test',
+          kind: 'primary',
+          storage: 'file',
+          fileName: 'C:\\Windows\\System32\\dns\\example.test.dns',
+          paused: false,
+          serial: 1,
+          records: [
+            {
+              id: 'record-soa',
+              ownerName: '@',
+              ttl: 3600,
+              type: 'SOA',
+              data: {
+                primaryServer: 'ns1.example.test.',
+                responsibleParty: 'hostmaster.example.test.',
+                refresh: 900,
+                retry: 600,
+                expire: 86400,
+                minimum: 3600
+              }
+            },
+            {
+              id: 'record-ns',
+              ownerName: '@',
+              ttl: 3600,
+              type: 'NS',
+              data: { target: 'ns1.example.test.' }
+            },
+            {
+              id: 'record-a',
+              ownerName: 'ns1',
+              ttl: 3600,
+              type: 'A',
+              data: { address: '192.168.10.10' }
+            }
+          ]
+        }
+      }
+    },
+    revision: 0
+  };
+  return lab;
+}
+
+describe('Protocol Service Lab schema', () => {
+  it('creates a Lab with an empty authoritative Service Instance registry', () => {
+    const lab = LabRecordSchema.parse(createDefaultLab());
+    expect(lab.schemaVersion).toBe(3);
+    expect(lab.runtimeState.services).toEqual({});
+    expect(lab.runtimeState.serviceRevision).toBe(0);
+    expect(lab.runtimeState.serviceEvents).toEqual([]);
+  });
+
+  it('accepts a file-backed DNS primary zone bound to a NIC on its host Machine', () => {
+    const parsed = LabRecordSchema.parse(withDnsService());
+    expect(parsed.runtimeState.services['dns-server-01'].serviceType).toBe('dns');
+  });
+
+  it('accepts valid compressed IPv6 AAAA records in persisted zones', () => {
+    const lab = withDnsService();
+    dnsZone(lab).records.push({
+      id: 'record-aaaa',
+      ownerName: 'ipv6',
+      ttl: 300,
+      type: 'AAAA',
+      data: { address: '2001:db8::10' }
+    });
+    expect(LabRecordSchema.safeParse(lab).success).toBe(true);
+  });
+
+  it('rejects malformed IPv6 AAAA records in persisted zones', () => {
+    const lab = withDnsService();
+    dnsZone(lab).records.push({
+      id: 'record-invalid-aaaa',
+      ownerName: 'invalid-ipv6',
+      ttl: 300,
+      type: 'AAAA',
+      data: { address: '::::' }
+    });
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
+  it('rejects a DNS Service binding to another Machine NIC', () => {
+    const lab = withDnsService();
+    lab.runtimeState.services['dns-server-01'].bindings[0].interfaceId = 'nic-server-02';
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
+  it('rejects TCP DNS bindings before TCP transport is implemented', () => {
+    const lab = withDnsService();
+    lab.runtimeState.services['dns-server-01'].bindings[0].transport = 'tcp';
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
+  it('rejects a primary zone without exactly one apex SOA and an apex NS record', () => {
+    const lab = withDnsService();
+    const zone = dnsZone(lab);
+    zone.records = zone.records.filter(record => record.type !== 'SOA');
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
+  it('rejects CNAME coexistence with other ordinary records at the same owner', () => {
+    const lab = withDnsService();
+    const zone = dnsZone(lab);
+    zone.records.push({
+      id: 'record-cname',
+      ownerName: 'ns1',
+      ttl: 3600,
+      type: 'CNAME',
+      data: { target: 'alias.example.test.' }
+    });
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
+  it('rejects more than one DNS Service Instance on the same host Machine', () => {
+    const lab = withDnsService();
+    lab.runtimeState.services['dns-server-02'] = {
+      ...lab.runtimeState.services['dns-server-01'],
+      id: 'dns-server-02'
+    };
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
+  it('migrates a schema v2 Lab to v3 with an empty Service Instance registry', () => {
+    const lab = structuredClone(createDefaultLab()) as unknown as Record<string, unknown>;
+    lab.schemaVersion = 2;
+    const runtimeState = lab.runtimeState as Record<string, unknown>;
+    delete runtimeState.services;
+    delete runtimeState.serviceRevision;
+    delete runtimeState.serviceEvents;
+
+    const migrated = migrateSchema2Lab(lab);
+    expect(migrated.changed).toBe(true);
+    const parsed = LabRecordSchema.parse(migrated.value);
+    expect(parsed.schemaVersion).toBe(3);
+    expect(parsed.runtimeState.services).toEqual({});
+    expect(parsed.runtimeState.serviceRevision).toBe(0);
+  });
+});

@@ -41,7 +41,14 @@
     return s;
   }
 
-  function load() {
+  function isHosted() { return !!(WS.runtime && WS.runtime.hosted); }
+
+  function load(initialState) {
+    if (isHosted()) {
+      // Hosted Runtime state is supplied by the Host. Never read a shared origin-level key.
+      WS.state = initialState ? ensure(WS.util.deepClone(initialState)) : createDefault();
+      return WS.state;
+    }
     let s = null;
     try {
       const raw = localStorage.getItem(KEY);
@@ -53,6 +60,19 @@
 
   function saveNow() {
     clearTimeout(saveTimer);
+    if (isHosted()) {
+      try {
+        const pending = WS.runtime.persistState(WS.state);
+        if (pending && typeof pending.then === 'function') {
+          return pending.then(() => { persistenceOk = true; return true; }, () => { persistenceOk = false; return false; });
+        }
+        if (pending === false) persistenceOk = false;
+        return pending !== false;
+      } catch (e) {
+        persistenceOk = false;
+        return Promise.reject(e);
+      }
+    }
     try { localStorage.setItem(KEY, JSON.stringify(WS.state)); persistenceOk = true; }
     catch (e) { persistenceOk = false; }
   }
@@ -61,8 +81,17 @@
   function changed(...topics) {
     for (const t of topics.flat()) if (t) pendingTopics.add(t);
     if (!flushTimer) flushTimer = setTimeout(flush, 0);
+    if (isHosted() && WS.runtime.markDirty) WS.runtime.markDirty([...pendingTopics]);
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 250);
+    saveTimer = setTimeout(() => {
+      const pending = saveNow();
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch(error => {
+          persistenceOk = false;
+          if (isHosted() && WS.runtime.reportError) WS.runtime.reportError(error);
+        });
+      }
+    }, 250);
   }
   function flush() {
     flushTimer = null;
@@ -73,9 +102,11 @@
   }
 
   function reset() {
-    try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+    if (!isHosted()) {
+      try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+    }
     WS.state = createDefault();
-    saveNow();
+    return saveNow();
   }
 
   function exportJSON() { return JSON.stringify(WS.state, null, 2); }
@@ -83,17 +114,20 @@
     const s = JSON.parse(text);
     if (!s || typeof s !== 'object' || !s.meta) throw new Error('Not a lab state file.');
     WS.state = ensure(s);
-    saveNow();
+    return saveNow();
   }
 
   /* ---------- checkpoints (Hyper-V style snapshots of the whole lab) ---------- */
   function listCheckpoints() {
+    if (isHosted()) return [];
     try { return JSON.parse(localStorage.getItem(CP_KEY) || '[]'); } catch (e) { return []; }
   }
   function saveCheckpoints(list) {
+    if (isHosted()) return false;
     try { localStorage.setItem(CP_KEY, JSON.stringify(list)); return true; } catch (e) { return false; }
   }
   function createCheckpoint(name) {
+    if (isHosted()) throw new Error('Checkpoints are managed by the AD Lab Host in Hosted mode.');
     const list = listCheckpoints();
     const cp = { id: WS.util.uid('cp'), name: name || ('Checkpoint ' + WS.util.fmtDateTime(new Date())), created: new Date().toISOString(), state: WS.util.deepClone(WS.state) };
     list.push(cp);
@@ -102,19 +136,24 @@
     return cp;
   }
   function applyCheckpoint(id) {
+    if (isHosted()) throw new Error('Checkpoint restore is managed by the AD Lab Host in Hosted mode.');
     const cp = listCheckpoints().find(c => c.id === id);
     if (!cp) throw new Error('Checkpoint not found.');
     WS.state = ensure(WS.util.deepClone(cp.state));
     saveNow();
   }
   /** Replace the whole lab state (a lab step snapshot); the caller restarts the VM. */
-  function applyState(st) { WS.state = ensure(WS.util.deepClone(st)); saveNow(); }
-  function deleteCheckpoint(id) { saveCheckpoints(listCheckpoints().filter(c => c.id !== id)); }
+  function applyState(st) { WS.state = ensure(WS.util.deepClone(st)); return saveNow(); }
+  function deleteCheckpoint(id) {
+    if (isHosted()) return false;
+    saveCheckpoints(listCheckpoints().filter(c => c.id !== id));
+    return true;
+  }
 
   WS.store = {
     on, off, emit, init, createDefault, ensure, load, save: saveNow, changed, reset,
     exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
-    get persistenceOk() { return persistenceOk; }
+    get persistenceOk() { return isHosted() && WS.runtime ? WS.runtime.persistenceOk : persistenceOk; }
   };
 
   /* Session info is runtime-only (not persisted). */

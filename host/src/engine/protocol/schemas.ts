@@ -1,0 +1,64 @@
+import { z } from 'zod';
+import type { DnsRecordType } from './DnsWire';
+
+const id = z.string().min(1).max(128);
+const dnsName = z.string().min(1).max(253);
+const ipv4Text = z.string().regex(/^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/);
+const ipv6Text = z.ipv6();
+const ownerName = z.string().min(1).max(253);
+const ttl = z.number().int().min(0).max(2147483647);
+
+export const DnsResolveRequestSchema = z.object({
+  name: dnsName,
+  type: z.enum(['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA']),
+  server: ipv4Text.optional()
+}).strict();
+
+export const DnsRecordInputSchema = z.discriminatedUnion('type', [
+  z.object({ ownerName, ttl, type: z.literal('A'), data: z.object({ address: ipv4Text }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('AAAA'), data: z.object({ address: ipv6Text }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('CNAME'), data: z.object({ target: dnsName }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('NS'), data: z.object({ target: dnsName }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('PTR'), data: z.object({ target: dnsName }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('MX'), data: z.object({ preference: z.number().int().min(0).max(65535), exchange: dnsName }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('SRV'), data: z.object({
+    priority: z.number().int().min(0).max(65535),
+    weight: z.number().int().min(0).max(65535),
+    port: z.number().int().min(0).max(65535),
+    target: dnsName
+  }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('TXT'), data: z.object({ strings: z.array(z.string().max(255)).min(1).max(16) }).strict() }).strict(),
+  z.object({ ownerName, ttl, type: z.literal('SOA'), data: z.object({
+    primaryServer: dnsName,
+    responsibleParty: dnsName,
+    refresh: z.number().int().min(0).max(2147483647),
+    retry: z.number().int().min(0).max(2147483647),
+    expire: z.number().int().min(0).max(2147483647),
+    minimum: z.number().int().min(0).max(2147483647)
+  }).strict() }).strict()
+]);
+
+const DnsRecordChangesSchema = z.object({
+  ownerName: ownerName.optional(),
+  ttl: ttl.optional(),
+  data: z.record(z.string(), z.unknown()).optional()
+}).strict().refine(changes => Object.keys(changes).length > 0, 'At least one record field must be changed.');
+
+export const ProtocolServiceAdminRequestSchema = z.discriminatedUnion('operation', [
+  z.object({ operation: z.literal('dns.service.sync'), installed: z.boolean(), status: z.enum(['running', 'stopped']) }).strict(),
+  z.object({ operation: z.literal('service.list') }).strict(),
+  z.object({ operation: z.literal('dns.zone.list'), serviceInstanceId: id }).strict(),
+  z.object({ operation: z.literal('dns.zone.create'), serviceInstanceId: id, name: dnsName, fileName: z.string().min(1).max(512).optional() }).strict(),
+  z.object({ operation: z.literal('dns.zone.delete'), serviceInstanceId: id, zoneId: id }).strict(),
+  z.object({ operation: z.literal('dns.zone.pause'), serviceInstanceId: id, zoneId: id }).strict(),
+  z.object({ operation: z.literal('dns.zone.resume'), serviceInstanceId: id, zoneId: id }).strict(),
+  z.object({ operation: z.literal('dns.record.list'), serviceInstanceId: id, zoneId: id, ownerName: ownerName.optional(), type: z.enum(['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA']).optional() }).strict(),
+  z.object({ operation: z.literal('dns.record.add'), serviceInstanceId: id, zoneId: id, record: DnsRecordInputSchema }).strict(),
+  z.object({ operation: z.literal('dns.record.update'), serviceInstanceId: id, zoneId: id, recordId: id, changes: DnsRecordChangesSchema }).strict(),
+  z.object({ operation: z.literal('dns.record.remove'), serviceInstanceId: id, zoneId: id, recordId: id }).strict()
+]);
+
+export type DnsResolveRequest = z.infer<typeof DnsResolveRequestSchema>;
+export type ProtocolServiceAdminRequest = z.infer<typeof ProtocolServiceAdminRequestSchema>;
+export type DnsRecordInput = z.infer<typeof DnsRecordInputSchema>;
+export type { DnsRecordType };

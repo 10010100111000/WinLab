@@ -22,7 +22,28 @@
   }
 
   /* ================================================================ adapters and IP */
+  function isHostedNetwork() {
+    return !!(WS.runtime && WS.runtime.hosted);
+  }
+  function throwSharedError(ctx, error, cls = 'NetworkEngine') {
+    const code = error && error.code ? error.code : 'NetworkEngineError';
+    ctx.throw({
+      message: error && error.message ? error.message : 'The shared Network Engine request failed.',
+      category: code === 'NotSupported' || code === 'CommandNotSupported' ? 'NotImplemented' : 'InvalidOperation',
+      targetType: cls,
+      exception: 'CimException',
+      id: code + ',' + ctx.name
+    });
+  }
   function adaptersFor(ctx, p, cls = 'MSFT_NetAdapter') {
+    if (isHostedNetwork()) {
+      ctx.throw({
+        message: 'This cmdlet has not been migrated to the shared Lab Network Engine.',
+        category: 'NotImplemented',
+        exception: 'NotSupportedException',
+        id: 'SharedNetworkEngineRequired,' + ctx.name
+      });
+    }
     const all = WS.net.adapters();
     if (p.InterfaceIndex != null) { const a = all.filter(x => toArray(p.InterfaceIndex).includes(x.ifIndex)); if (!a.length) notFound(ctx, cls, 'InterfaceIndex', p.InterfaceIndex); return a; }
     const names = p.InterfaceAlias || p.Name;
@@ -31,6 +52,63 @@
     for (const n of toArray(names)) {
       const hits = all.filter(a => wild(n, a.name));
       if (!hits.length) notFound(ctx, cls, p.InterfaceAlias ? 'InterfaceAlias' : 'Name', n);
+      out.push(...hits);
+    }
+    return out;
+  }
+  async function adaptersForCommand(ctx, p, cls = 'MSFT_NetAdapter') {
+    if (!isHostedNetwork()) return adaptersFor(ctx, p, cls);
+    let interfaceData, routeData;
+    try {
+      [interfaceData, routeData] = await Promise.all([
+        WS.net.shared.listInterfaces(),
+        WS.net.shared.listRoutes()
+      ]);
+    } catch (error) {
+      throwSharedError(ctx, error, cls);
+    }
+    const all = (interfaceData.interfaces || []).map(item => {
+      const definition = item.definition;
+      const config = item.configuration;
+      const attachment = item.attachment;
+      const defaultRoute = (routeData.routes || []).find(route =>
+        route.destination === '0.0.0.0/0'
+        && route.interface.kind === 'machine-nic'
+        && route.interface.interfaceId === definition.id
+      );
+      const addresses = config ? config.addresses : [];
+      const primary = addresses.find(address => address.origin === 'static') || addresses[0];
+      return {
+        name: definition.name,
+        ifIndex: config.interfaceIndex,
+        description: 'WinLab Virtual Ethernet Adapter',
+        mac: definition.macAddress,
+        enabled: !!config && config.adminState === 'up',
+        connected: !!attachment && attachment.enabled,
+        linkSpeed: '1 Gbps',
+        dhcp: !!config && config.dhcp.enabled,
+        ip: primary ? primary.address : null,
+        prefix: primary ? primary.prefixLength : 24,
+        gateway: defaultRoute ? (defaultRoute.nextHop || null) : null,
+        dnsServers: config ? config.dnsServers.slice() : [],
+        dnsSuffix: config && config.searchSuffixes.length ? config.searchSuffixes[0] : '',
+        ipv6: false,
+        bindings: {},
+        addresses,
+        sharedInterfaceId: definition.id
+      };
+    });
+    if (p.InterfaceIndex != null) {
+      const selected = all.filter(adapter => toArray(p.InterfaceIndex).includes(adapter.ifIndex));
+      if (!selected.length) notFound(ctx, cls, 'InterfaceIndex', p.InterfaceIndex);
+      return selected;
+    }
+    const names = p.InterfaceAlias || p.Name;
+    if (names == null) return all;
+    const out = [];
+    for (const name of toArray(names)) {
+      const hits = all.filter(adapter => wild(name, adapter.name));
+      if (!hits.length) notFound(ctx, cls, p.InterfaceAlias ? 'InterfaceAlias' : 'Name', name);
       out.push(...hits);
     }
     return out;
@@ -44,7 +122,13 @@
     }, { str: ip });
     if (a.enabled && WS.net.status(a) !== 'Disconnected') {
       if (WS.net.bound(a, 'ms_tcpip6')) out.push(mk(a.linkLocal6.replace(/%\d+$/, ''), 'IPv6', 64, 'WellKnown', 'Preferred', a.name, a.ifIndex));
-      if (a.ip && a.ip !== '0.0.0.0' && WS.net.bound(a, 'ms_tcpip')) out.push(mk(a.ip, 'IPv4', a.prefix, /^169\.254/.test(a.ip) ? 'WellKnown' : a.dhcp ? 'Dhcp' : 'Manual', WS.net.status(a) === 'Duplicate' ? 'Duplicate' : 'Preferred', a.name, a.ifIndex));
+      if (WS.net.bound(a, 'ms_tcpip')) {
+        const addresses = a.addresses || (a.ip ? [{ address: a.ip, prefixLength: a.prefix, origin: a.dhcp ? 'dhcp' : 'static' }] : []);
+        for (const assignment of addresses) {
+          const origin = assignment.origin === 'dhcp' ? 'Dhcp' : /^169\\.254\\./.test(assignment.address) ? 'WellKnown' : 'Manual';
+          out.push(mk(assignment.address, 'IPv4', assignment.prefixLength, origin, WS.net.status(a) === 'Duplicate' ? 'Duplicate' : 'Preferred', a.name, a.ifIndex));
+        }
+      }
     }
     return out;
   }
@@ -52,13 +136,13 @@
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPAddress', { list: ipList });
   cmdlet({ name: 'Get-NetIPAddress', module: 'NetTCPIP', synopsis: 'Gets the IP address configuration.',
     params: { IPAddress: { type: 'string[]', pos: 0 }, InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum[]', values: ['IPv4', 'IPv6'], enumType: 'AddressFamily' }, PrefixOrigin: { type: 'string[]' } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const loop = [
         psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPAddress', { IPAddress: '::1', InterfaceIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: 'IPv6', Type: 'Unicast', PrefixLength: 128, PrefixOrigin: 'WellKnown', SuffixOrigin: 'WellKnown', AddressState: 'Preferred', ValidLifetime: 'Infinite ([TimeSpan]::MaxValue)', PreferredLifetime: 'Infinite ([TimeSpan]::MaxValue)', SkipAsSource: false, PolicyStore: 'ActiveStore' }, { str: '::1' }),
         psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPAddress', { IPAddress: '127.0.0.1', InterfaceIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: 'IPv4', Type: 'Unicast', PrefixLength: 8, PrefixOrigin: 'WellKnown', SuffixOrigin: 'WellKnown', AddressState: 'Preferred', ValidLifetime: 'Infinite ([TimeSpan]::MaxValue)', PreferredLifetime: 'Infinite ([TimeSpan]::MaxValue)', SkipAsSource: false, PolicyStore: 'ActiveStore' }, { str: '127.0.0.1' })
       ];
       let all = [];
-      const adapters = p.InterfaceAlias || p.InterfaceIndex ? adaptersFor(ctx, p, 'MSFT_NetIPAddress') : WS.net.adapters();
+      const adapters = await adaptersForCommand(ctx, p, 'MSFT_NetIPAddress');
       for (const a of adapters) all.push(...ipObjs(a));
       if (!p.InterfaceAlias && !p.InterfaceIndex) all.push(...loop);
       if (p.InterfaceAlias && p.InterfaceAlias.some(n => wild(n, LOOP.name))) all.push(...loop);
@@ -75,27 +159,95 @@
     params: { IPAddress: { pos: 0, mandatory: true, alias: ['LocalAddress'] }, InterfaceAlias: { alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int', alias: ['ifIndex'], pipe: 'name' }, PrefixLength: { type: 'int', alias: ['Length'] }, DefaultGateway: {}, AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'], enumType: 'AddressFamily' }, Type: {}, PolicyStore: {}, SkipAsSource: { type: 'bool' }, ValidLifetime: {}, PreferredLifetime: {} },
     async process(ctx, p) {
       if (p.InterfaceAlias == null && p.InterfaceIndex == null) ctx.throw({ message: 'Parameter set cannot be resolved using the specified named parameters.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'AmbiguousParameterSet,New-NetIPAddress' });
-      const a = adaptersFor(ctx, p, 'MSFT_NetIPInterface')[0];
+      const a = (await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface'))[0];
       if (!a) return;
-      if (!U.isValidIp(p.IPAddress)) return cimError(ctx, `The parameter is incorrect.\n`, { cls: 'MSFT_NetIPAddress', code: 87 });
+      if (!U.isValidIp(p.IPAddress)) return cimError(ctx, 'The parameter is incorrect.\\n', { cls: 'MSFT_NetIPAddress', code: 87 });
+      const prefix = p.PrefixLength || 24;
+      if (isHostedNetwork()) {
+        if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
+        let previousDefault = null;
+        try {
+          await WS.net.shared.addAddress(a.sharedInterfaceId, p.IPAddress, prefix);
+          if (p.DefaultGateway) {
+            const routes = await WS.net.shared.listRoutes();
+            previousDefault = (routes.routes || []).find(route => route.id === 'default-' + a.sharedInterfaceId) || null;
+            if (previousDefault) await WS.net.shared.removeRoute(previousDefault.id);
+            try {
+              await WS.net.shared.addRoute({
+                id: 'default-' + a.sharedInterfaceId,
+                destination: '0.0.0.0/0',
+                nextHop: p.DefaultGateway,
+                interface: { kind: 'machine-nic', interfaceId: a.sharedInterfaceId },
+                metric: 15
+              });
+            } catch (routeError) {
+              if (previousDefault) await WS.net.shared.addRoute(previousDefault);
+              await WS.net.shared.removeAddress(a.sharedInterfaceId, p.IPAddress);
+              throw routeError;
+            }
+          }
+          const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
+          const objects = ipObjs(updated).filter(item => item.AddressFamily === 'IPv4' && item.IPAddress === p.IPAddress);
+          for (const store of ['ActiveStore', 'PersistentStore']) {
+            for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetIPAddress', code: 87 });
+        }
+        return;
+      }
+
       if (!a.dhcp && a.ip === p.IPAddress) return cimError(ctx, 'Instance MSFT_NetIPAddress already exists', { cls: 'MSFT_NetIPAddress', code: 5010, category: 'ResourceExists' });
       if (!a.dhcp && a.gateway && p.DefaultGateway) return cimError(ctx, 'Instance DefaultGateway already exists', { cls: 'MSFT_NetRoute', code: 1, category: 'InvalidArgument' });
-      if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${p.PrefixLength || 24} -InterfaceIndex ${a.ifIndex}`))) return;
-      const r = WS.net.setStatic(a.name, { ip: p.IPAddress, prefix: p.PrefixLength || 24, gateway: p.DefaultGateway || (a.dhcp ? null : a.gateway) });
-      if (!r.ok) return cimError(ctx, r.error, { cls: 'MSFT_NetIPAddress', code: 87 });
-      const objs = ipObjs(WS.net.adapter(a.name)).filter(x => x.AddressFamily === 'IPv4');
-      for (const store of ['ActiveStore', 'PersistentStore']) for (const o of objs) ctx.out(psobj(PS.typeName(o), { ...o, PolicyStore: store }, { str: o.IPAddress }));
+      if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
+      const result = WS.net.setStatic(a.name, { ip: p.IPAddress, prefix, gateway: p.DefaultGateway || (a.dhcp ? null : a.gateway) });
+      if (!result.ok) return cimError(ctx, result.error, { cls: 'MSFT_NetIPAddress', code: 87 });
+      const objects = ipObjs(WS.net.adapter(a.name)).filter(item => item.AddressFamily === 'IPv4');
+      for (const store of ['ActiveStore', 'PersistentStore']) for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
     } });
   cmdlet({ name: 'Remove-NetIPAddress', module: 'NetTCPIP', shouldProcess: true, impact: 'High', synopsis: 'Removes an IP address and its configuration.',
     params: { IPAddress: { type: 'string[]', pos: 0, pipe: 'name' }, InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: {}, PrefixLength: { type: 'int' }, DefaultGateway: {}, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      const adapters = p.InterfaceAlias || p.InterfaceIndex ? adaptersFor(ctx, p, 'MSFT_NetIPAddress') : WS.net.adapters();
+      const adapters = await adaptersForCommand(ctx, p, 'MSFT_NetIPAddress');
       for (const a of adapters) {
-        if (!a.ip || (p.IPAddress && !p.IPAddress.includes(a.ip))) { if (p.IPAddress) notFound(ctx, 'MSFT_NetIPAddress', 'IPAddress', p.IPAddress.join(',')); continue; }
+        const addresses = a.addresses || (a.ip ? [{ address: a.ip, prefixLength: a.prefix, origin: a.dhcp ? 'dhcp' : 'static' }] : []);
+        const selected = addresses.filter(item => !p.IPAddress || p.IPAddress.includes(item.address));
+        if (!selected.length) {
+          if (p.IPAddress) notFound(ctx, 'MSFT_NetIPAddress', 'IPAddress', p.IPAddress.join(','));
+          continue;
+        }
         if (p.AddressFamily && /6/.test(p.AddressFamily)) continue;
-        if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${a.ip} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
-        a.ip = null; if (p.DefaultGateway) a.gateway = null;
-        WS.store.changed('network');
+        if (isHostedNetwork()) {
+          for (const assignment of selected) {
+            if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
+            try {
+              await WS.net.shared.removeAddress(a.sharedInterfaceId, assignment.address);
+              if (p.DefaultGateway) {
+                const routes = await WS.net.shared.listRoutes();
+                const matching = (routes.routes || []).filter(route =>
+                  route.destination === '0.0.0.0/0'
+                  && route.interface.kind === 'machine-nic'
+                  && route.interface.interfaceId === a.sharedInterfaceId
+                  && (!p.DefaultGateway || route.nextHop === p.DefaultGateway)
+                );
+                for (const route of matching) await WS.net.shared.removeRoute(route.id);
+              }
+              if (p.PassThru) {
+                const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
+                ctx.outMany(ipObjs(updated).filter(object => object.AddressFamily === 'IPv4'));
+              }
+            } catch (error) {
+              cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetIPAddress', code: 87 });
+            }
+          }
+          continue;
+        }
+        for (const assignment of selected) {
+          if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
+          a.ip = null;
+          if (p.DefaultGateway) a.gateway = null;
+          WS.store.changed('network');
+        }
       }
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', { table: { columns: [
@@ -103,16 +255,24 @@
     { label: 'NlMtu(Bytes)', width: 12, align: 'right', value: 'NlMtu' }, { label: 'InterfaceMetric', width: 15, align: 'right', value: 'InterfaceMetric' }, { label: 'Dhcp', width: 8, value: 'Dhcp' },
     { label: 'ConnectionState', width: 15, value: 'ConnectionState' }, { label: 'PolicyStore', value: 'PolicyStore' }] } });
   cmdlet({ name: 'Get-NetIPInterface', module: 'NetTCPIP', params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const rows = [];
-      for (const a of adaptersFor(ctx, p, 'MSFT_NetIPInterface')) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : fam === 'IPv6' ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
-      if (!p.InterfaceAlias && !p.InterfaceIndex) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: fam, NlMtu: 4294967295, InterfaceMetric: 75, Dhcp: 'Disabled', ConnectionState: 'Connected', PolicyStore: 'ActiveStore' });
-      for (const r of rows) if (!p.AddressFamily || p.AddressFamily === r.AddressFamily) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', r));
+      for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) for (const fam of ['IPv6', 'IPv4']) {
+        if (isHostedNetwork() && fam === 'IPv6') continue;
+        rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
+      }
+      if (!isHostedNetwork() && !p.InterfaceAlias && !p.InterfaceIndex) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: fam, NlMtu: 4294967295, InterfaceMetric: 75, Dhcp: 'Disabled', ConnectionState: 'Connected', PolicyStore: 'ActiveStore' });
+      for (const row of rows) if (!p.AddressFamily || p.AddressFamily === row.AddressFamily) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', row));
     } });
   cmdlet({ name: 'Set-NetIPInterface', module: 'NetTCPIP', shouldProcess: true, params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'], pipe: 'name' }, AddressFamily: {}, Dhcp: { type: 'enum', values: ['Enabled', 'Disabled'], enumType: 'Dhcp' }, InterfaceMetric: { type: 'int' }, NlMtuBytes: { type: 'int' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of adaptersFor(ctx, p, 'MSFT_NetIPInterface')) {
+      for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!(await ctx.confirm('Set', `NetIPInterface -InterfaceIndex ${a.ifIndex} -Store Active`))) continue;
+        if (isHostedNetwork()) {
+          if (p.Dhcp === 'Enabled') ctx.throw({ message: 'DHCP Client configuration is not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
+          if (p.InterfaceMetric != null || p.NlMtuBytes != null) ctx.throw({ message: 'Interface metrics and MTU configuration are not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
+          continue;
+        }
         if (p.Dhcp === 'Enabled') WS.net.setDhcp(a.name);
         if (p.Dhcp === 'Disabled' && a.dhcp) { if (a.ip && !/^169\.254/.test(a.ip)) WS.net.setStatic(a.name, { ip: a.ip, prefix: a.prefix, gateway: a.gateway }); else { a.dhcp = false; WS.store.changed('network'); } }
       }
@@ -120,12 +280,12 @@
   view('NetIPConfiguration', { list: ['InterfaceAlias', 'InterfaceIndex', 'InterfaceDescription', 'NetProfile.Name', 'IPv4Address', 'IPv6DefaultGateway', 'IPv4DefaultGateway', 'DNSServer'] });
   cmdlet({ name: 'Get-NetIPConfiguration', module: 'NetTCPIP', synopsis: 'Gets IP network configuration.', aliases: ['gip'],
     params: { InterfaceAlias: { pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int', alias: ['ifIndex'] }, Detailed: { type: 'switch' }, All: { type: 'switch' } },
-    process(ctx, p) {
-      for (const a of adaptersFor(ctx, p, 'MSFT_NetIPInterface')) {
+    async process(ctx, p) {
+      for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!a.enabled) continue;
         const o = {
           InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, InterfaceDescription: a.description, 'NetProfile.Name': WS.sys.isDC() ? WS.state.system.domain : 'Network',
-          IPv4Address: a.ip || '', IPv6DefaultGateway: '', IPv4DefaultGateway: a.gateway || '', DNSServer: (a.dnsServers.length ? a.dnsServers : ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']).join('\n')
+          IPv4Address: (a.addresses || []).map(address => address.address).join('\n') || a.ip || '', IPv6DefaultGateway: '', IPv4DefaultGateway: a.gateway || '', DNSServer: (a.dnsServers.length ? a.dnsServers : []).join('\n')
         };
         if (p.Detailed) Object.assign(o, { ComputerName: WS.sys.name, 'NetAdapter.LinkLayerAddress': a.mac, 'NetAdapter.Status': WS.net.status(a), 'NetProfile.NetworkCategory': WS.fw.activeProfile() === 'Domain' ? 'DomainAuthenticated' : WS.fw.activeProfile(), 'NetIPv4Interface.DHCP': a.dhcp ? 'Enabled' : 'Disabled' });
         ctx.out(psobj('NetIPConfiguration', o));
@@ -136,14 +296,31 @@
     { label: 'Status', width: 12, value: 'Status' }, { label: 'MacAddress', width: 21, value: 'MacAddress' }, { label: 'LinkSpeed', align: 'right', value: 'LinkSpeed' }] } });
   const adapterObj = a => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetAdapter', { Name: a.name, InterfaceDescription: a.description, ifIndex: a.ifIndex, Status: a.enabled ? (WS.net.status(a) === 'Disconnected' ? 'Disconnected' : 'Up') : 'Disabled', MacAddress: a.mac, LinkSpeed: a.enabled ? a.linkSpeed : '0 bps', MediaConnectionState: a.connected ? 'Connected' : 'Disconnected', AdminStatus: a.enabled ? 'Up' : 'Down', InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, DriverDescription: a.description }, { str: a.name });
   cmdlet({ name: 'Get-NetAdapter', module: 'NetAdapter', version: '2.0.0.0', synopsis: 'Gets the basic network adapter properties.', params: { Name: { type: 'string[]', pos: 0, alias: ['ifAlias', 'InterfaceAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, Physical: { type: 'switch' } },
-    process(ctx, p) { adaptersFor(ctx, p).forEach(a => ctx.out(adapterObj(a))); } });
+    async process(ctx, p) { (await adaptersForCommand(ctx, p)).forEach(a => ctx.out(adapterObj(a))); } });
   const adapterSet = (name, fn, verb) => cmdlet({ name, module: 'NetAdapter', version: '2.0.0.0', shouldProcess: true, impact: verb === 'Disable' ? 'High' : 'Medium', params: { Name: { type: 'string[]', pos: 0, pipe: 'name', alias: ['ifAlias', 'InterfaceAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, NewName: { pos: 1 }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of adaptersFor(ctx, p)) {
+      for (const a of await adaptersForCommand(ctx, p)) {
         if (!(await ctx.confirm(verb, `${verb}-NetAdapter '${a.name}'`, { impact: verb === 'Disable' ? 'High' : 'Medium' }))) continue;
-        const r = fn(a, p);
-        if (r && !r.ok) cimError(ctx, r.error, { cls: 'MSFT_NetAdapter', code: 183 });
-        else if (p.PassThru) ctx.out(adapterObj(WS.net.adapter(p.NewName || a.name)));
+        try {
+          if (isHostedNetwork()) {
+            if (verb === 'Disable' || verb === 'Enable') {
+              await WS.net.shared.setAdminState(a.sharedInterfaceId, verb === 'Enable' ? 'up' : 'down');
+            } else {
+              ctx.throw({ message: verb + '-NetAdapter is not implemented for shared Lab NICs.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,' + name });
+            }
+          } else {
+            const result = fn(a, p);
+            if (result && !result.ok) cimError(ctx, result.error, { cls: 'MSFT_NetAdapter', code: 183 });
+          }
+          if (p.PassThru) {
+            const updated = isHostedNetwork()
+              ? (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }))[0]
+              : WS.net.adapter(p.NewName || a.name);
+            if (updated) ctx.out(adapterObj(updated));
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetAdapter', code: 183 });
+        }
       }
     } });
   adapterSet('Rename-NetAdapter', (a, p) => WS.net.rename(a.name, p.NewName), 'Rename');
@@ -184,15 +361,37 @@
     { label: 'InterfaceAlias', width: 28, value: 'InterfaceAlias' }, { label: 'Interface\nIndex', width: 9, align: 'right', value: 'InterfaceIndex' }, { label: 'ConnectionSpecificSuffix', width: 24, value: 'ConnectionSpecificSuffix' },
     { label: 'ConnectionSpecificSuffix\nSearchList', width: 24, value: () => '{}' }, { label: 'RegisterThis\nConn.sAddress', width: 13, value: o => (o.RegisterThisConnectionsAddress ? 'True' : 'False') }, { label: 'UseSuffixWhen\nRegistering', value: o => (o.UseSuffixWhenRegistering ? 'True' : 'False') }] } });
   const dnsClientSel = { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] } };
-  const dnsClientAdapters = (ctx, p) => adaptersFor(ctx, { Name: p.InterfaceAlias || (p.InterfaceIndex ? p.InterfaceIndex.map(i => (WS.net.adapter(i) || {}).name || String(i)) : null) });
-  cmdlet({ name: 'Get-DnsClient', module: 'DnsClient', params: dnsClientSel, process(ctx, p) { dnsClientAdapters(ctx, p).forEach(a => ctx.out(dnsClientObj(a))); } });
+  const dnsClientAdapters = async (ctx, p) => adaptersForCommand(ctx, {
+    InterfaceAlias: p.InterfaceAlias,
+    InterfaceIndex: p.InterfaceIndex
+  }, 'MSFT_DNSClient');
+  cmdlet({ name: 'Get-DnsClient', module: 'DnsClient', params: dnsClientSel, async process(ctx, p) {
+    (await dnsClientAdapters(ctx, p)).forEach(adapter => ctx.out(dnsClientObj(adapter)));
+  } });
   cmdlet({ name: 'Set-DnsClient', module: 'DnsClient', shouldProcess: true, params: { ...dnsClientSel, ConnectionSpecificSuffix: {}, RegisterThisConnectionsAddress: { type: 'bool' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of dnsClientAdapters(ctx, p)) {
-        if (!(await ctx.confirm('Set', a.name))) continue;
-        const r = WS.net.setDnsClient(a.name, { ...(p.ConnectionSpecificSuffix != null ? { suffix: p.ConnectionSpecificSuffix } : {}), ...(p.RegisterThisConnectionsAddress != null ? { register: p.RegisterThisConnectionsAddress } : {}) });
-        if (!r.ok) cimError(ctx, r.error, { cls: 'MSFT_DNSClient', code: 87 });
-        else if (p.PassThru) ctx.out(dnsClientObj(a));
+      for (const adapter of await dnsClientAdapters(ctx, p)) {
+        if (!(await ctx.confirm('Set', adapter.name))) continue;
+        try {
+          if (isHostedNetwork()) {
+            if (p.RegisterThisConnectionsAddress != null) ctx.throw({ message: 'Dynamic DNS registration is not implemented until the DNS Service Engine is available.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClient' });
+            if (p.ConnectionSpecificSuffix != null) {
+              await WS.net.shared.setDns(adapter.sharedInterfaceId, {
+                searchSuffixes: p.ConnectionSpecificSuffix ? [p.ConnectionSpecificSuffix] : []
+              });
+            }
+            if (p.PassThru) {
+              const updated = (await dnsClientAdapters(ctx, { InterfaceAlias: [adapter.name] }))[0];
+              if (updated) ctx.out(dnsClientObj(updated));
+            }
+          } else {
+            const result = WS.net.setDnsClient(adapter.name, { ...(p.ConnectionSpecificSuffix != null ? { suffix: p.ConnectionSpecificSuffix } : {}), ...(p.RegisterThisConnectionsAddress != null ? { register: p.RegisterThisConnectionsAddress } : {}) });
+            if (!result.ok) cimError(ctx, result.error, { cls: 'MSFT_DNSClient', code: 87 });
+            else if (p.PassThru) ctx.out(dnsClientObj(adapter));
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClient', code: 87 });
+        }
       }
     } });
 
@@ -201,23 +400,35 @@
     { label: 'InterfaceAlias', width: 28, value: 'InterfaceAlias' }, { label: 'Interface\nIndex', width: 9, align: 'right', value: 'InterfaceIndex' },
     { label: 'Address\nFamily', width: 7, value: o => (o.AddressFamily === 2 ? 'IPv4' : 'IPv6') }, { label: 'ServerAddresses', value: 'ServerAddresses' }] } });
   cmdlet({ name: 'Get-DnsClientServerAddress', module: 'DnsClient', synopsis: 'Gets DNS server IP addresses from the TCP/IP properties on an interface.', params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum[]', values: ['IPv4', 'IPv6'] } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const mk = (alias, idx, fam, servers) => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_DNSClientServerAddress', { InterfaceAlias: alias, InterfaceIndex: idx, AddressFamily: fam === 'IPv4' ? 2 : 23, ServerAddresses: servers });
       const rows = [];
-      for (const a of adaptersFor(ctx, p, 'MSFT_DNSClientServerAddress')) { rows.push(mk(a.name, a.ifIndex, 'IPv4', a.dnsServers.slice()), mk(a.name, a.ifIndex, 'IPv6', [])); }
-      if (!p.InterfaceAlias && !p.InterfaceIndex) rows.push(mk(LOOP.name, 1, 'IPv4', []), mk(LOOP.name, 1, 'IPv6', ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']));
-      ctx.outMany(rows.filter(r => !p.AddressFamily || p.AddressFamily.includes(r.AddressFamily === 2 ? 'IPv4' : 'IPv6')));
+      for (const adapter of await adaptersForCommand(ctx, p, 'MSFT_DNSClientServerAddress')) {
+        rows.push(mk(adapter.name, adapter.ifIndex, 'IPv4', adapter.dnsServers.slice()));
+        if (!isHostedNetwork()) rows.push(mk(adapter.name, adapter.ifIndex, 'IPv6', []));
+      }
+      if (!isHostedNetwork() && !p.InterfaceAlias && !p.InterfaceIndex) rows.push(mk(LOOP.name, 1, 'IPv4', []), mk(LOOP.name, 1, 'IPv6', ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']));
+      ctx.outMany(rows.filter(row => !p.AddressFamily || p.AddressFamily.includes(row.AddressFamily === 2 ? 'IPv4' : 'IPv6')));
     } });
   cmdlet({ name: 'Set-DnsClientServerAddress', module: 'DnsClient', shouldProcess: true, synopsis: 'Sets DNS server addresses associated with the TCP/IP properties on an interface.',
     params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'], pipe: 'name' }, ServerAddresses: { type: 'string[]', alias: ['Addresses'] }, ResetServerAddresses: { type: 'switch' }, Validate: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       if (!p.ServerAddresses && !p.ResetServerAddresses) ctx.throw({ message: 'Parameter set cannot be resolved using the specified named parameters.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'AmbiguousParameterSet,Set-DnsClientServerAddress' });
-      for (const a of adaptersFor(ctx, p, 'MSFT_DNSClientServerAddress')) {
-        if (!(await ctx.confirm('Set', `DNSClientServerAddress ${a.name}`))) continue;
-        const bad = (p.ServerAddresses || []).find(x => !U.isValidIp(x));
-        if (bad) { cimError(ctx, `The parameter is incorrect.`, { cls: 'MSFT_DNSClientServerAddress', code: 87 }); continue; }
-        const r = WS.net.setDnsServers(a.name, p.ResetServerAddresses ? null : p.ServerAddresses);
-        if (!r.ok) cimError(ctx, r.error, { cls: 'MSFT_DNSClientServerAddress', code: 87 });
+      for (const adapter of await adaptersForCommand(ctx, p, 'MSFT_DNSClientServerAddress')) {
+        if (!(await ctx.confirm('Set', `DNSClientServerAddress ${adapter.name}`))) continue;
+        const bad = (p.ServerAddresses || []).find(address => !U.isValidIp(address));
+        if (bad) { cimError(ctx, 'The parameter is incorrect.', { cls: 'MSFT_DNSClientServerAddress', code: 87 }); continue; }
+        try {
+          if (isHostedNetwork()) {
+            if (p.ResetServerAddresses) ctx.throw({ message: 'Resetting DNS servers from DHCP is not supported until the DHCP Engine is implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClientServerAddress' });
+            await WS.net.shared.setDns(adapter.sharedInterfaceId, { dnsServers: p.ServerAddresses });
+          } else {
+            const result = WS.net.setDnsServers(adapter.name, p.ResetServerAddresses ? null : p.ServerAddresses);
+            if (!result.ok) cimError(ctx, result.error, { cls: 'MSFT_DNSClientServerAddress', code: 87 });
+          }
+        } catch (error) {
+          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClientServerAddress', code: 87 });
+        }
       }
     } });
   cmdlet({ name: 'Clear-DnsClientCache', module: 'DnsClient', process() {} });
@@ -231,13 +442,87 @@
   view('Microsoft.DnsClient.Commands.DnsRecord_MX', dnsRecView([{ label: 'NameExchange', value: 'NameExchange' }, { label: 'Preference', value: 'Preference' }]));
   view('Microsoft.DnsClient.Commands.DnsRecord_SRV', dnsRecView([{ label: 'NameTarget', value: 'NameTarget' }, { label: 'Priority', value: 'Priority' }, { label: 'Weight', value: 'Weight' }, { label: 'Port', value: 'Port' }]));
   view('Microsoft.DnsClient.Commands.DnsRecord_SOA', { list: ['Name', 'Type', 'TTL', 'Section', 'PrimaryServer', 'NameAdministrator', 'SerialNumber'] });
+  view('Microsoft.DnsClient.Commands.DnsRecord_AAAA', dnsRecView([{ label: 'IPAddress', value: 'IPAddress' }]));
+  view('Microsoft.DnsClient.Commands.DnsRecord_TXT', dnsRecView([{ label: 'Strings', value: 'Strings' }]));
   cmdlet({ name: 'Resolve-DnsName', module: 'DnsClient', synopsis: 'Performs a DNS name query resolution for the specified name.',
     params: { Name: { pos: 0, mandatory: true, pipe: 'both' }, Type: { pos: 1, type: 'enum', values: ['A', 'AAAA', 'ANY', 'CNAME', 'MX', 'NS', 'PTR', 'SOA', 'SRV', 'TXT', 'A_AAAA'] }, Server: { type: 'string[]' }, DnsOnly: { type: 'switch' }, NoHostsFile: { type: 'switch' } },
-    process(ctx, p) {
+    async process(ctx, p) {
       let type = p.Type || 'A_AAAA';
       let name = p.Name.replace(/\.$/, '');
       if (U.isValidIp(name)) { name = name.split('.').reverse().join('.') + '.in-addr.arpa'; type = 'PTR'; }
-      const fail = (msg, code) => ctx.error({ message: `${p.Name} : ${msg}`, category: msg === 'DNS name does not exist' ? 'ResourceUnavailable' : 'OperationTimeout', target: p.Name, exception: 'Win32Exception', id: `${code},Microsoft.DnsClient.Commands.ResolveDnsName` });
+      const fail = (msg, code) => ctx.error({ message: p.Name + ' : ' + msg, category: msg === 'DNS name does not exist' ? 'ResourceUnavailable' : 'OperationTimeout', target: p.Name, exception: 'Win32Exception', id: code + ',Microsoft.DnsClient.Commands.ResolveDnsName' });
+      if (isHostedNetwork()) {
+        if (type === 'ANY') return fail('The ANY query type is not supported by DNS v1.', 'DNS_NOT_SUPPORTED');
+        if (p.Server && p.Server[0] && !U.isValidIp(p.Server[0])) return fail('The Server parameter must be an IPv4 address.', 'DNS_INVALID_NAME');
+        const queryTypes = type === 'A_AAAA' ? ['A', 'AAAA'] : [type];
+        const suffixes = [WS.state.system.domain].filter(Boolean);
+        const candidates = name.includes('.') ? [name] : [...suffixes.map(suffix => name + '.' + suffix), name];
+        for (const candidate of candidates) {
+          const answers = [];
+          const authority = [];
+          let nxdomain = false;
+          for (const queryType of queryTypes) {
+            let response;
+            try {
+              response = await WS.protocol.dns.resolve(candidate, queryType, p.Server && p.Server[0]);
+            } catch (cause) {
+              const failure = cause instanceof Error ? cause : new Error(String(cause));
+              return fail(failure.message, failure.code || 'DNS_SERVER_FAILURE');
+            }
+            if (response.responseCode === 3) {
+              nxdomain = true;
+              authority.push(...(response.authority || []));
+              break;
+            }
+            if (response.responseCode === 5) return fail('The DNS server refused the query.', 'DNS_ERROR_RCODE_REFUSED');
+            if (response.responseCode !== 0) return fail('The DNS server returned response code ' + response.responseCode + '.', 'DNS_ERROR_RCODE_SERVER_FAILURE');
+            answers.push(...response.answers);
+            authority.push(...(response.authority || []));
+          }
+          if (nxdomain) continue;
+          const seen = new Set();
+          for (const record of [...answers, ...authority]) {
+            const key = record.type + ':' + record.name + ':' + JSON.stringify(record.data);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const data = record.data;
+            const base = { Name: record.name.replace(/\.$/, ''), Type: record.type, TTL: record.ttl, Section: answers.includes(record) ? 'Answer' : 'Authority' };
+            let extra = {};
+            switch (record.type) {
+              case 'A':
+              case 'AAAA':
+                extra = { IPAddress: data.address };
+                break;
+              case 'CNAME':
+              case 'NS':
+              case 'PTR':
+                extra = { NameHost: data.target.replace(/\.$/, '') };
+                break;
+              case 'MX':
+                extra = { NameExchange: data.exchange.replace(/\.$/, ''), Preference: data.preference };
+                break;
+              case 'SRV':
+                extra = { NameTarget: data.target.replace(/\.$/, ''), Priority: data.priority, Weight: data.weight, Port: data.port };
+                break;
+              case 'TXT':
+                extra = { Strings: data.strings };
+                break;
+              case 'SOA':
+                extra = {
+                  PrimaryServer: data.primaryServer.replace(/\.$/, ''),
+                  NameAdministrator: data.responsibleParty.replace(/\.$/, ''),
+                  SerialNumber: data.serial
+                };
+                break;
+            }
+            ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_' + record.type, { ...base, ...extra }));
+          }
+          if (!answers.length && !authority.length) return fail('DNS query returned no records', 'DNS_NO_DATA');
+          return;
+        }
+        return fail('DNS name does not exist', 'DNS_ERROR_RCODE_NAME_ERROR');
+      }
+
       if ((type === 'A' || type === 'A_AAAA') && !p.Server && !p.DnsOnly) {
         const r = WS.net.resolve(name);
         if (!r.ok) return fail(r.error === 'timeout' ? 'This operation returned because the timeout period expired' : 'DNS name does not exist', r.error === 'timeout' ? 'ERROR_TIMEOUT' : 'DNS_ERROR_RCODE_NAME_ERROR');
@@ -261,12 +546,482 @@
       }
     } });
 
+
+  /* ================================================================ Hosted DNS Server administration */
+  const DNS_SERVER_ZONE_CIM = 'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerZone';
+  const DNS_SERVER_RECORD_CIM = 'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerResourceRecord';
+  view(DNS_SERVER_ZONE_CIM, { table: { columns: [
+    { label: 'ZoneName', width: 34, value: 'ZoneName' },
+    { label: 'ZoneType', width: 12, value: 'ZoneType' },
+    { label: 'IsDsIntegrated', width: 15, value: 'IsDsIntegrated' },
+    { label: 'IsPaused', value: 'IsPaused' }
+  ] } });
+  view(DNS_SERVER_RECORD_CIM, { table: { columns: [
+    { label: 'HostName', width: 34, value: 'HostName' },
+    { label: 'RecordType', width: 12, value: 'RecordType' },
+    { label: 'RecordData', width: 34, value: 'RecordData' },
+    { label: 'TimeToLive', value: 'TimeToLive' }
+  ] } });
+
+  async function hostedDnsServer(ctx) {
+    if (!isHostedNetwork()) {
+      ctx.throw({
+        message: 'DnsServer administration cmdlets currently require the Hosted Protocol Service Engine.',
+        category: 'NotImplemented',
+        exception: 'NotSupportedException',
+        id: 'HostedDnsRequired,' + ctx.name
+      });
+    }
+    let services;
+    try {
+      services = await WS.protocol.dns.listServices();
+    } catch (error) {
+      throwSharedError(ctx, error, 'DnsServer');
+    }
+    const service = (services || []).find(item => item.serviceType === 'dns');
+    if (!service) {
+      ctx.throw({
+        message: 'The DNS Server role has no registered Protocol Service Instance on this Machine.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVER_NOT_CONFIGURED,' + ctx.name
+      });
+    }
+    if (service.status !== 'running') {
+      ctx.throw({
+        message: 'The DNS Server service is not running.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVICE_STOPPED,' + ctx.name
+      });
+    }
+    return service;
+  }
+
+  async function hostedDnsZone(ctx, service, zoneName) {
+    let zones;
+    try {
+      zones = await WS.protocol.dns.listZones(service.id);
+    } catch (error) {
+      throwSharedError(ctx, error, 'DnsServerZone');
+    }
+    const requestedName = String(zoneName || '').toLowerCase().replace(/\.$/, '');
+    const zone = (zones || []).find(item => item.name.toLowerCase().replace(/\.$/, '') === requestedName);
+    if (!zone) {
+      ctx.throw({
+        message: `No DnsServerZone objects found with property 'ZoneName' equal to '${zoneName}'. Verify the value of the property and retry.`,
+        category: 'ObjectNotFound',
+        target: zoneName,
+        exception: 'CimJobException',
+        id: 'CmdletizationQuery_NotFound_ZoneName,' + ctx.name
+      });
+    }
+    return zone;
+  }
+
+  function dnsServerZoneObject(zone) {
+    return psobj(DNS_SERVER_ZONE_CIM, {
+      ZoneName: zone.name.replace(/\.$/, ''),
+      ZoneType: 'Primary',
+      IsDsIntegrated: false,
+      IsPaused: !!zone.paused,
+      IsReverseLookupZone: /^\\d+\\.in-addr\\.arpa\\.$/i.test(zone.name),
+      ZoneFile: zone.fileName,
+      DynamicUpdate: 'None',
+      SerialNumber: zone.serial,
+      RecordCount: zone.recordCount
+    }, { str: zone.name.replace(/\.$/, ''), hidden: { __dnsZoneId: zone.id } });
+  }
+
+  function dnsServerRecordObject(record) {
+    const data = record.data || {};
+    let recordData = '';
+    const extra = {};
+    switch (record.type) {
+      case 'A':
+      case 'AAAA':
+        recordData = data.address;
+        extra.IPv4Address = record.type === 'A' ? data.address : undefined;
+        extra.IPv6Address = record.type === 'AAAA' ? data.address : undefined;
+        break;
+      case 'CNAME':
+        recordData = data.target;
+        extra.HostNameAlias = data.target;
+        break;
+      case 'NS':
+      case 'PTR':
+        recordData = data.target;
+        extra.NameServer = record.type === 'NS' ? data.target : undefined;
+        extra.PtrDomainName = record.type === 'PTR' ? data.target : undefined;
+        break;
+      case 'MX':
+        recordData = data.exchange + ' preference=' + data.preference;
+        extra.MailExchange = data.exchange;
+        extra.Preference = data.preference;
+        break;
+      case 'SRV':
+        recordData = data.target + ':' + data.port;
+        Object.assign(extra, { DomainName: data.target, Port: data.port, Priority: data.priority, Weight: data.weight });
+        break;
+      case 'TXT':
+        recordData = data.strings.join(' ');
+        extra.DescriptiveText = data.strings;
+        break;
+      case 'SOA':
+        recordData = data.primaryServer;
+        Object.assign(extra, { PrimaryServer: data.primaryServer, ResponsibleParty: data.responsibleParty });
+        break;
+    }
+    return psobj(DNS_SERVER_RECORD_CIM, {
+      HostName: record.fqdn.replace(/\.$/, ''),
+      RecordType: record.type,
+      RecordData: recordData,
+      TimeToLive: record.ttl,
+      RecordId: record.id,
+      ...extra
+    }, { str: record.fqdn.replace(/\.$/, ''), hidden: { __dnsRecordId: record.id, __dnsRecordType: record.type } });
+  }
+
+  cmdlet({ name: 'Get-DnsServerZone', module: 'DnsServer', synopsis: 'Gets zones hosted by the local DNS Server.',
+    params: { Name: { type: 'string[]', pos: 0 } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      let zones;
+      try { zones = await WS.protocol.dns.listZones(service.id); }
+      catch (error) { throwSharedError(ctx, error, 'DnsServerZone'); }
+      const names = p.Name ? toArray(p.Name) : null;
+      for (const zone of zones || []) {
+        if (names && !names.some(name => wild(name, zone.name.replace(/\.$/, '')))) continue;
+        ctx.out(dnsServerZoneObject(zone));
+      }
+    } });
+
+  cmdlet({ name: 'Add-DnsServerPrimaryZone', module: 'DnsServer', synopsis: 'Creates a standard file-backed primary DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneFile: { type: 'string' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      if (!(await ctx.confirm('Create', 'DNS primary zone ' + p.Name))) return;
+      try {
+        const zone = await WS.protocol.dns.createZone(service.id, p.Name, p.ZoneFile);
+        if (p.PassThru) ctx.out(dnsServerZoneObject(zone));
+      } catch (error) {
+        if (error && error.code === 'DNS_ZONE_EXISTS') {
+          cimError(ctx, error.message, { cls: 'DnsServerZone', code: 9609 });
+          return;
+        }
+        throwSharedError(ctx, error, 'DnsServerZone');
+      }
+    } });
+
+  cmdlet({ name: 'Remove-DnsServerZone', module: 'DnsServer', synopsis: 'Removes a DNS zone from the local DNS Server.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      const zone = await hostedDnsZone(ctx, service, p.Name);
+      if (!p.Force && !(await ctx.confirm('Remove', 'DNS zone ' + zone.name))) return;
+      try { await WS.protocol.dns.deleteZone(service.id, zone.id); }
+      catch (error) { throwSharedError(ctx, error, 'DnsServerZone'); }
+    } });
+
+  cmdlet({ name: 'Get-DnsServerResourceRecord', module: 'DnsServer', synopsis: 'Gets resource records from a DNS zone.',
+    params: {
+      ZoneName: { type: 'string', mandatory: true },
+      Name: { type: 'string' },
+      RRType: { type: 'enum', values: ['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA'] }
+    },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+      let records;
+      try {
+        records = await WS.protocol.dns.listRecords(service.id, zone.id, {
+          ...(p.Name != null ? { ownerName: p.Name } : {}),
+          ...(p.RRType ? { type: p.RRType } : {})
+        });
+      } catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      for (const record of records || []) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  async function addHostedDnsRecord(ctx, p, type, data) {
+    const service = await hostedDnsServer(ctx);
+    const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+    if (!(await ctx.confirm('Create', type + ' record ' + p.Name + ' in ' + zone.name))) return null;
+    try {
+      return await WS.protocol.dns.addRecord(service.id, zone.id, {
+        ownerName: p.Name,
+        ttl: p.TimeToLive == null ? 3600 : p.TimeToLive,
+        type,
+        data
+      });
+    } catch (error) {
+      if (error && error.code === 'DNS_RECORD_EXISTS') {
+        cimError(ctx, error.message, { cls: 'DnsServerResourceRecord', code: 9701 });
+        return null;
+      }
+      throwSharedError(ctx, error, 'DnsServerResourceRecord');
+    }
+  }
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordA', module: 'DnsServer', synopsis: 'Adds an IPv4 host record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, IPv4Address: { type: 'string', mandatory: true }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'A', { address: p.IPv4Address });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordCName', module: 'DnsServer', synopsis: 'Adds a canonical-name record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, HostNameAlias: { type: 'string', mandatory: true }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'CNAME', { target: p.HostNameAlias });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordSrv', module: 'DnsServer', synopsis: 'Adds a service-location record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, DomainName: { type: 'string', mandatory: true }, Port: { type: 'int', mandatory: true }, Priority: { type: 'int' }, Weight: { type: 'int' }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'SRV', {
+        target: p.DomainName,
+        port: p.Port,
+        priority: p.Priority == null ? 0 : p.Priority,
+        weight: p.Weight == null ? 0 : p.Weight
+      });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordTxt', module: 'DnsServer', synopsis: 'Adds a text record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, DescriptiveText: { type: 'string[]', mandatory: true }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'TXT', { strings: toArray(p.DescriptiveText).map(String) });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Remove-DnsServerResourceRecord', module: 'DnsServer', synopsis: 'Removes resource records from a DNS zone.',
+    shouldProcess: true,
+    params: { ZoneName: { type: 'string', mandatory: true }, Name: { type: 'string', mandatory: true }, RRType: { type: 'enum', values: ['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA'] }, RecordId: { type: 'string' }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+      let records;
+      try {
+        records = p.RecordId
+          ? await WS.protocol.dns.listRecords(service.id, zone.id)
+          : await WS.protocol.dns.listRecords(service.id, zone.id, { ownerName: p.Name, ...(p.RRType ? { type: p.RRType } : {}) });
+      } catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      const requestedOwner = String(p.Name).toLowerCase().replace(/\.$/, '');
+      const zoneName = zone.name.toLowerCase().replace(/\.$/, '');
+      const requestedFqdn = requestedOwner === zoneName
+        ? zoneName
+        : (requestedOwner.endsWith('.' + zoneName) ? requestedOwner : requestedOwner + '.' + zoneName);
+      records = (records || []).filter(record =>
+        record.fqdn.toLowerCase().replace(/\.$/, '') === requestedFqdn
+        || record.ownerName.toLowerCase() === requestedOwner);
+      if (p.RecordId) records = records.filter(record => record.id === p.RecordId);
+      if (!records.length) {
+        notFound(ctx, 'DnsServerResourceRecord', 'Name', p.Name);
+        return;
+      }
+      if (!p.Force && !(await ctx.confirm('Remove', records.length + ' DNS resource record(s) from ' + zone.name))) return;
+      for (const record of records) {
+        try { await WS.protocol.dns.removeRecord(service.id, zone.id, record.id); }
+        catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      }
+    } });
+
+  /* ================================================================ shared IPv4 routes */
+  const ROUTE_CIM = 'Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetRoute';
+  const routeObj = (route, adapter) => psobj(ROUTE_CIM, {
+    DestinationPrefix: route.destination,
+    InterfaceIndex: adapter.ifIndex,
+    InterfaceAlias: adapter.name,
+    NextHop: route.nextHop || '0.0.0.0',
+    RouteMetric: route.metric,
+    Protocol: route.origin === 'static' ? 'NetMgmt' : 'Local',
+    State: 'Alive',
+    PolicyStore: route.origin === 'static' ? 'PersistentStore' : 'ActiveStore',
+    Publish: 'No',
+    AddressFamily: 'IPv4'
+  }, { str: route.destination, hidden: { __route: route } });
+  view(ROUTE_CIM, { table: { columns: [
+    { label: 'DestinationPrefix', width: 25, value: 'DestinationPrefix' },
+    { label: 'NextHop', width: 16, value: 'NextHop' },
+    { label: 'InterfaceIndex', width: 14, align: 'right', value: 'InterfaceIndex' },
+    { label: 'InterfaceAlias', width: 18, value: 'InterfaceAlias' },
+    { label: 'RouteMetric', width: 11, align: 'right', value: 'RouteMetric' },
+    { label: 'Protocol', width: 10, value: 'Protocol' },
+    { label: 'State', value: 'State' }
+  ] } });
+  function validIPv4Prefix(value) {
+    const match = String(value || '').match(/^(.+)\/(\d{1,2})$/);
+    return !!match && U.isValidIp(match[1]) && Number(match[2]) >= 0 && Number(match[2]) <= 32;
+  }
+  async function sharedRoutesForCommand(ctx, p) {
+    if (!isHostedNetwork()) {
+      ctx.throw({ message: 'NetRoute cmdlets require the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,' + ctx.name });
+    }
+    try {
+      const results = await Promise.all([
+        adaptersForCommand(ctx, p, 'MSFT_NetRoute'),
+        WS.net.shared.listRoutes()
+      ]);
+      const adapters = results[0], data = results[1];
+      const byId = new Map(adapters.map(adapter => [adapter.sharedInterfaceId, adapter]));
+      return { adapters, byId, routes: data.routes || [] };
+    } catch (error) {
+      throwSharedError(ctx, error, 'MSFT_NetRoute');
+    }
+  }
+  const routeSelect = {
+    DestinationPrefix: { type: 'string[]', pos: 0 },
+    InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] },
+    InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] },
+    NextHop: { type: 'string[]' },
+    RouteMetric: { type: 'int[]' },
+    AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] }
+  };
+  cmdlet({ name: 'Get-NetRoute', module: 'NetTCPIP', synopsis: 'Gets the IP route table.',
+    params: routeSelect,
+    async process(ctx, p) {
+      if (p.AddressFamily === 'IPv6') ctx.throw({ message: 'IPv6 routes are not supported by Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Get-NetRoute' });
+      const result = await sharedRoutesForCommand(ctx, p);
+      const rows = result.routes.filter(route => route.interface.kind === 'machine-nic').filter(route => {
+        const adapter = result.byId.get(route.interface.interfaceId);
+        if (!adapter) return false;
+        if (p.AddressFamily === 'IPv6') return false;
+        if (p.DestinationPrefix && !p.DestinationPrefix.some(value => wild(value, route.destination))) return false;
+        if (p.NextHop && !p.NextHop.some(value => wild(value, route.nextHop || '0.0.0.0'))) return false;
+        if (p.RouteMetric && !p.RouteMetric.includes(route.metric)) return false;
+        return true;
+      });
+      ctx.outMany(rows.map(route => routeObj(route, result.byId.get(route.interface.interfaceId))));
+    } });
+  cmdlet({ name: 'New-NetRoute', module: 'NetTCPIP', synopsis: 'Creates an IP route.',
+    shouldProcess: true,
+    params: {
+      DestinationPrefix: { type: 'string', pos: 0, mandatory: true },
+      InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] },
+      InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] },
+      NextHop: {},
+      RouteMetric: { type: 'int', alias: ['Metric'] },
+      AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] },
+      PassThru: { type: 'switch' }
+    },
+    async process(ctx, p) {
+      if (!isHostedNetwork()) ctx.throw({ message: 'New-NetRoute requires the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,New-NetRoute' });
+      if (p.AddressFamily === 'IPv6') ctx.throw({ message: 'IPv6 routes are not supported by Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,New-NetRoute' });
+      if (!validIPv4Prefix(p.DestinationPrefix)) return cimError(ctx, 'The destination prefix is not a valid IPv4 CIDR prefix.', { cls: 'MSFT_NetRoute', code: 87 });
+      if (p.InterfaceAlias == null && p.InterfaceIndex == null) {
+        ctx.throw({ message: 'Specify InterfaceAlias or InterfaceIndex for the route.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'AmbiguousParameterSet,New-NetRoute' });
+      }
+      if (p.NextHop && p.NextHop !== '0.0.0.0' && !U.isValidIp(p.NextHop)) return cimError(ctx, 'The next hop is not a valid IPv4 address.', { cls: 'MSFT_NetRoute', code: 87 });
+      const metric = p.RouteMetric == null ? 256 : p.RouteMetric;
+      if (!Number.isInteger(metric) || metric < 0 || metric > 999999) return cimError(ctx, 'The route metric is outside the supported range.', { cls: 'MSFT_NetRoute', code: 87 });
+      const adapters = await adaptersForCommand(ctx, p, 'MSFT_NetRoute');
+      for (const adapter of adapters) {
+        const routeId = WS.util.uid('route');
+        const nextHop = p.NextHop && p.NextHop !== '0.0.0.0' ? p.NextHop : undefined;
+        if (!(await ctx.confirm('New', 'NetRoute ' + p.DestinationPrefix + ' on ' + adapter.name))) continue;
+        try {
+          await WS.net.shared.addRoute({
+            id: routeId,
+            destination: p.DestinationPrefix,
+            ...(nextHop ? { nextHop } : {}),
+            interface: { kind: 'machine-nic', interfaceId: adapter.sharedInterfaceId },
+            metric
+          });
+          if (p.PassThru) {
+            const data = await WS.net.shared.listRoutes();
+            const route = (data.routes || []).find(item => item.id === routeId);
+            if (route) ctx.out(routeObj(route, adapter));
+          }
+        } catch (error) {
+          throwSharedError(ctx, error, 'MSFT_NetRoute');
+        }
+      }
+    } });
+  cmdlet({ name: 'Remove-NetRoute', module: 'NetTCPIP', synopsis: 'Removes an IP route.',
+    shouldProcess: true,
+    params: {
+      DestinationPrefix: { type: 'string[]', pos: 0 },
+      InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] },
+      InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] },
+      NextHop: { type: 'string[]' },
+      RouteMetric: { type: 'int[]' },
+      PassThru: { type: 'switch' }
+    },
+    async process(ctx, p) {
+      if (!isHostedNetwork()) ctx.throw({ message: 'Remove-NetRoute requires the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,Remove-NetRoute' });
+      if (!p.DestinationPrefix) {
+        ctx.throw({ message: 'Specify DestinationPrefix to remove a static route.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDestinationPrefix,Remove-NetRoute' });
+      }
+      const result = await sharedRoutesForCommand(ctx, p);
+      const matches = result.routes.filter(route => route.origin === 'static' && route.interface.kind === 'machine-nic').filter(route => {
+        if (!result.byId.has(route.interface.interfaceId)) return false;
+        if (!p.DestinationPrefix.some(value => wild(value, route.destination))) return false;
+        if (p.NextHop && !p.NextHop.some(value => wild(value, route.nextHop || '0.0.0.0'))) return false;
+        if (p.RouteMetric && !p.RouteMetric.includes(route.metric)) return false;
+        return true;
+      });
+      if (!matches.length) {
+        notFound(ctx, 'MSFT_NetRoute', 'DestinationPrefix', p.DestinationPrefix.join(','));
+        return;
+      }
+      for (const route of matches) {
+        const adapter = result.byId.get(route.interface.interfaceId);
+        if (!(await ctx.confirm('Remove', 'NetRoute ' + route.destination + ' via ' + (route.nextHop || 'On-link')))) continue;
+        try {
+          await WS.net.shared.removeRoute(route.id);
+          if (p.PassThru && adapter) ctx.out(routeObj(route, adapter));
+        } catch (error) {
+          throwSharedError(ctx, error, 'MSFT_NetRoute');
+        }
+      }
+    } });
+
   /* ================================================================ connectivity tests */
   view('System.Management.ManagementObject#root\\cimv2\\Win32_PingStatus', { table: { columns: [{ label: 'Source', width: 13, value: 'PSComputerName' }, { label: 'Destination', width: 15, value: 'Address' }, { label: 'IPV4Address', width: 16, value: 'IPV4Address' }, { label: 'IPV6Address', width: 40, value: 'IPV6Address' }, { label: 'Bytes', width: 8, value: 'BufferSize' }, { label: 'Time(ms)', value: 'ResponseTime' }] } });
   cmdlet({ name: 'Test-Connection', module: 'Microsoft.PowerShell.Management', synopsis: 'Sends ICMP echo request packets, or pings, to one or more computers.',
     params: { ComputerName: { type: 'string[]', pos: 0, mandatory: true, alias: ['CN', 'IPAddress', '__SERVER', 'Server', 'Destination'], pipe: 'both' }, Count: { type: 'int' }, Quiet: { type: 'switch' }, BufferSize: { type: 'int', alias: ['Size', 'Bytes', 'BS'] }, Delay: { type: 'int' }, Source: { type: 'string[]' } },
     async process(ctx, p) {
       for (const target of p.ComputerName) {
+        if (isHostedNetwork()) {
+          if (!U.isValidIp(target)) {
+            if (p.Quiet) { ctx.out(false); continue; }
+            ctx.error({ message: `DNS resolution for '${target}' is not available in Network Engine v1; specify an IPv4 address.`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'NetworkNameResolutionNotSupported,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+            continue;
+          }
+          let okCount = 0;
+          try {
+            for (let i = 0; i < (p.Count || 4); i++) {
+              if (i) await ctx.sleep(Math.min(5000, (p.Delay || 1) * 1000));
+              const result = await WS.net.shared.ping(target, 1);
+              const reply = result.replies && result.replies[0];
+              if (reply) {
+                okCount++;
+                if (!p.Quiet) ctx.out(psobj('System.Management.ManagementObject#root\\cimv2\\Win32_PingStatus', {
+                  PSComputerName: WS.sys.name,
+                  Address: target,
+                  IPV4Address: reply.address,
+                  IPV6Address: '',
+                  BufferSize: p.BufferSize || 32,
+                  ResponseTime: reply.timeMs,
+                  StatusCode: 0
+                }));
+              }
+            }
+          } catch (error) {
+            if (!p.Quiet) ctx.error({ message: `Testing connection to computer '${target}' failed: ${error instanceof Error ? error.message : String(error)}`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+          }
+          if (p.Quiet) ctx.out(okCount > 0);
+          else if (!okCount) ctx.error({ message: `Testing connection to computer '${target}' failed: No Echo Reply was received`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+          continue;
+        }
+
         const first = WS.net.ping(target, 1);
         if (first.error) {
           if (p.Quiet) { ctx.out(false); continue; }
@@ -306,6 +1061,37 @@
   cmdlet({ name: 'Test-NetConnection', module: 'NetTCPIP', synopsis: 'Displays diagnostic information for a connection.', aliases: ['TNC'],
     params: { ComputerName: { pos: 0, alias: ['RemoteAddress', 'cn'] }, Port: { type: 'int', alias: ['RemotePort'] }, CommonTCPPort: { type: 'enum', values: ['HTTP', 'RDP', 'SMB', 'WINRM'] }, InformationLevel: { type: 'enum', values: ['Quiet', 'Detailed'] }, TraceRoute: { type: 'switch' } },
     async process(ctx, p) {
+      if (isHostedNetwork()) {
+        const target = p.ComputerName;
+        if (!target || !U.isValidIp(target)) ctx.throw({ message: 'Network Engine v1 requires an IPv4 destination; DNS resolution is not implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+        if (p.Port || p.CommonTCPPort) ctx.throw({ message: 'TCP connection testing is not implemented in Network Engine v1; only ICMPv4 Echo is supported.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+        if (p.TraceRoute) ctx.throw({ message: 'Traceroute requires routed network forwarding, which is not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+        try {
+          const result = await WS.net.shared.ping(target, 1);
+          const reply = result.replies && result.replies[0];
+          if (p.InformationLevel === 'Quiet') { ctx.out(!!reply); return; }
+          ctx.out(psobj('TestNetConnectionResult', {
+            ComputerName: target,
+            RemoteAddress: target,
+            InterfaceAlias: result.interfaceId,
+            SourceAddress: result.sourceAddress,
+            PingSucceeded: !!reply,
+            'PingReplyDetails (RTT)': reply ? reply.timeMs + ' ms' : '0 ms'
+          }));
+        } catch (error) {
+          if (p.InformationLevel === 'Quiet') { ctx.out(false); return; }
+          ctx.warn(error instanceof Error ? error.message : String(error));
+          ctx.out(psobj('TestNetConnectionResult', {
+            ComputerName: target,
+            RemoteAddress: target,
+            InterfaceAlias: '',
+            SourceAddress: '',
+            PingSucceeded: false,
+            'PingReplyDetails (RTT)': '0 ms'
+          }));
+        }
+        return;
+      }
       const target = p.ComputerName || 'internetbeacon.msedge.net';
       const port = p.Port || (p.CommonTCPPort ? COMMON_PORTS[p.CommonTCPPort] : null);
       ctx.progress({ activity: `Test-NetConnection - ${target}`, status: port ? 'Attempting TCP connect' : 'Ping/ICMP test', percent: 40 });

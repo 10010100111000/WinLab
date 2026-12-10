@@ -537,4 +537,94 @@
     setUseRootHints(v) { D().useRootHints = !!v; changed(); return { ok: true }; },
     reverseCovers, ptrName
   };
+
+  /* Hosted DNS client bridge. Standalone DNS continues to use WS.dns above. */
+  WS.protocol = Object.assign(WS.protocol || {}, {
+    dns: {
+      resolve(name, type = 'A', server) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('The Lab DNS Protocol Service Engine is available only in Hosted mode.'));
+        }
+        const identity = WS.runtime.initPayload;
+        if (!identity || !identity.machineId) {
+          return Promise.reject(new Error('The Hosted Runtime has no bound Machine identity.'));
+        }
+        return WS.runtime.requestEngine({
+          engine: 'protocol',
+          operation: 'dns.resolve',
+          target: { machineId: identity.machineId },
+          arguments: { name, type: String(type).toUpperCase(), ...(server ? { server } : {}) }
+        });
+      },
+      admin(operation, serviceInstanceId, args = {}) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('DNS administration through the Lab Protocol Service Engine is available only in Hosted mode.'));
+        }
+        const identity = WS.runtime.initPayload;
+        if (!identity || !identity.machineId) {
+          return Promise.reject(new Error('The Hosted Runtime has no bound Machine identity.'));
+        }
+        return WS.runtime.requestEngine({
+          engine: 'protocol',
+          operation,
+          target: { machineId: identity.machineId, ...(serviceInstanceId ? { serviceInstanceId } : {}) },
+          arguments: args
+        });
+      },
+      syncService() {
+        const installed = WS.features.isInstalled('DNS');
+        const status = WS.svc.isRunning('DNS') ? 'running' : 'stopped';
+        return this.admin('dns.service.sync', undefined, { installed, status });
+      },
+      listServices() {
+        return this.admin('service.list');
+      },
+      listZones(serviceInstanceId) {
+        return this.admin('dns.zone.list', serviceInstanceId);
+      },
+      createZone(serviceInstanceId, name, fileName) {
+        return this.admin('dns.zone.create', serviceInstanceId, { name, ...(fileName ? { fileName } : {}) });
+      },
+      deleteZone(serviceInstanceId, zoneId) {
+        return this.admin('dns.zone.delete', serviceInstanceId, { zoneId });
+      },
+      pauseZone(serviceInstanceId, zoneId) {
+        return this.admin('dns.zone.pause', serviceInstanceId, { zoneId });
+      },
+      resumeZone(serviceInstanceId, zoneId) {
+        return this.admin('dns.zone.resume', serviceInstanceId, { zoneId });
+      },
+      listRecords(serviceInstanceId, zoneId, filters = {}) {
+        return this.admin('dns.record.list', serviceInstanceId, { zoneId, ...filters });
+      },
+      addRecord(serviceInstanceId, zoneId, record) {
+        return this.admin('dns.record.add', serviceInstanceId, { zoneId, record });
+      },
+      updateRecord(serviceInstanceId, zoneId, recordId, changes) {
+        return this.admin('dns.record.update', serviceInstanceId, { zoneId, recordId, changes });
+      },
+      removeRecord(serviceInstanceId, zoneId, recordId) {
+        return this.admin('dns.record.remove', serviceInstanceId, { zoneId, recordId });
+      }
+    }
+  });
+
+  function syncHostedDnsService() {
+    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine
+      && ['ready', 'dirty'].includes(WS.runtime.status))) return;
+    WS.protocol.dns.syncService().catch(error => {
+      console.error('Hosted DNS Service synchronization failed:', error);
+    });
+  }
+
+  WS.features.on('install', featureId => {
+    if (featureId === 'DNS') syncHostedDnsService();
+  });
+  WS.features.on('uninstall', featureId => {
+    if (featureId === 'DNS') syncHostedDnsService();
+  });
+  WS.svc.on('status', serviceName => {
+    if (serviceName === 'DNS') syncHostedDnsService();
+  });
+  WS.sys.on('boot', syncHostedDnsService);
 })();

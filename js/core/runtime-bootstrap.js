@@ -1,0 +1,458 @@
+/* Hosted Runtime bootstrap.
+ * Standalone WinLab remains unchanged. Hosted mode waits for a trusted Host handshake
+ * before loading Machine state, then exchanges versioned messages over MessageChannel.
+ */
+(function () {
+  'use strict';
+  const WS = window.WS = window.WS || {};
+  const params = new URLSearchParams(window.location.search);
+  const hosted = params.get('hosted') === '1';
+  const PROTOCOL_VERSION = 1;
+  const SNAPSHOT_SCHEMA_VERSION = 1;
+  const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  const config = window.WS_RUNTIME_CONFIG || {};
+  const handshakeTimeoutMs = config.handshakeTimeoutMs || 15000;
+  const requestTimeoutMs = config.requestTimeoutMs || 15000;
+
+  if (!hosted) {
+    WS.runtime = { hosted: false };
+    return;
+  }
+
+  const labId = params.get('labId') || '';
+  const machineId = params.get('machineId') || '';
+  const runtimeId = params.get('runtimeId') || '';
+  const testHosted = window.location.protocol === 'file:' && params.get('testHosted') === '1';
+  const hostOrigins = new Set();
+  (Array.isArray(config.hostOrigins) ? config.hostOrigins : []).forEach(value => {
+    try {
+      const url = new URL(value);
+      const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+      if (url.origin === value && (url.protocol === 'https:' || localHttp)) hostOrigins.add(url.origin);
+    } catch (e) { /* invalid deployment origin: fail closed */ }
+  });
+  if (testHosted) hostOrigins.add('null');
+
+  let port = null;
+  let initPayload = null;
+  let startPromise = null;
+  let resolveStart = null;
+  let rejectStart = null;
+  let connectTimer = null;
+  let outSequence = 0;
+  let inSequence = 0;
+  let snapshotRevision = 0;
+  let lastPersistedRevision = 0;
+  let attached = false;
+  let disposed = false;
+  let runtimeStatus = 'unmounted';
+  const pendingSnapshots = new Map();
+  const pendingRequests = new Map();
+
+  const makeId = prefix => prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const fail = (code, message, retryable = false) => {
+    const error = new Error(message);
+    error.code = code;
+    error.retryable = retryable;
+    return error;
+  };
+  const cloneJson = value => JSON.parse(JSON.stringify(value));
+
+  function validSnapshot(snapshot) {
+    return isObject(snapshot)
+      && snapshot.machineId === machineId
+      && snapshot.providerId === 'winlab'
+      && snapshot.schemaVersion === SNAPSHOT_SCHEMA_VERSION
+      && Number.isInteger(snapshot.revision)
+      && snapshot.revision >= 0
+      && typeof snapshot.capturedAt === 'number'
+      && isObject(snapshot.data)
+      && isObject(snapshot.data.meta);
+  }
+
+  function validateInit(payload) {
+    if (!isObject(payload)) throw fail('InvalidMessage', 'Runtime init payload must be an object.');
+    if (payload.protocolVersion !== PROTOCOL_VERSION) throw fail('ProtocolVersionMismatch', 'The Host uses an unsupported Runtime protocol version.');
+    if (payload.labId !== labId || payload.machineId !== machineId || payload.runtimeId !== runtimeId) {
+      throw fail('InvalidMessage', 'Runtime init identifiers do not match this iframe.');
+    }
+    if (!isObject(payload.osProfile) || payload.osProfile.provider !== 'winlab') {
+      throw fail('InvalidMessage', 'The selected OS profile is not supported by this Runtime.');
+    }
+    if (payload.ownershipMode !== 'legacy-isolated') {
+      throw fail('CommandNotSupported', 'This WinLab Runtime currently supports only legacy-isolated Machine state.');
+    }
+    if (!['stopped', 'running'].includes(payload.machinePowerState)) {
+      throw fail('InvalidMessage', 'Invalid Machine Power State.');
+    }
+    if (!['first-boot', 'locked', 'powered-off'].includes(payload.startupMode)) {
+      throw fail('CommandNotSupported', 'This startup mode is not implemented by the current WinLab Runtime.');
+    }
+    if (payload.startupMode === 'locked' && payload.machinePowerState !== 'running') {
+      throw fail('InvalidState', 'A locked startup requires a running Machine.');
+    }
+    if (payload.startupMode === 'powered-off' && payload.machinePowerState !== 'stopped') {
+      throw fail('InvalidState', 'A powered-off startup requires a stopped Machine.');
+    }
+    if (payload.startupMode === 'first-boot' && payload.machinePowerState !== 'stopped') {
+      throw fail('InvalidState', 'First Boot requires a stopped Machine.');
+    }
+    if (payload.providerSnapshot != null && !validSnapshot(payload.providerSnapshot)) {
+      throw fail('SnapshotInvalid', 'The Provider Snapshot is invalid or belongs to another Machine.');
+    }
+    if (payload.providerSnapshot && payload.providerSnapshot.revision < 0) {
+      throw fail('SnapshotInvalid', 'The Provider Snapshot revision is invalid.');
+    }
+    if (!Array.isArray(payload.capabilities)) throw fail('InvalidMessage', 'Runtime capabilities must be an array.');
+    return payload;
+  }
+
+  function envelope(type, payload, requestId, correlationId) {
+    const message = {
+      protocolVersion: PROTOCOL_VERSION,
+      messageId: makeId('msg'),
+      labId,
+      machineId,
+      runtimeId,
+      sequence: ++outSequence,
+      type,
+      payload: payload == null ? {} : payload
+    };
+    if (requestId) message.requestId = requestId;
+    if (correlationId) message.correlationId = correlationId;
+    return message;
+  }
+
+  function send(type, payload, requestId, correlationId) {
+    if (!port || disposed) throw fail('RuntimeUnavailable', 'The Host MessagePort is not available.', true);
+    port.postMessage(envelope(type, payload, requestId, correlationId));
+  }
+
+  function sendError(error, requestId) {
+    try {
+      send('runtime.error', {
+        code: error && error.code || 'RuntimeError',
+        message: error && error.message || String(error),
+        retryable: !!(error && error.retryable),
+        requestId: requestId || undefined
+      }, requestId);
+    } catch (e) { /* channel may already be closed */ }
+  }
+
+  function clearPending(error) {
+    for (const [revision, pending] of pendingSnapshots) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      pendingSnapshots.delete(revision);
+    }
+    for (const [requestId, pending] of pendingRequests) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      pendingRequests.delete(requestId);
+    }
+  }
+
+  function handlePersisted(payload) {
+    if (!isObject(payload) || !Number.isInteger(payload.revision)) return;
+    const pending = pendingSnapshots.get(payload.revision);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingSnapshots.delete(payload.revision);
+    if (payload.ok === false) {
+      pending.reject(fail('PersistenceFailed',
+        payload.error && payload.error.message || 'The Host rejected the Runtime snapshot.', true));
+      return;
+    }
+    lastPersistedRevision = Math.max(lastPersistedRevision, payload.revision);
+    pending.resolve(payload.revision);
+  }
+
+  function handleEngineResponse(message) {
+    const pending = message.requestId && pendingRequests.get(message.requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingRequests.delete(message.requestId);
+    if (message.payload && message.payload.ok === false) {
+      pending.reject(fail(message.payload.error && message.payload.error.code || 'EngineUnavailable',
+        message.payload.error && message.payload.error.message || 'The shared Engine request failed.',
+        !!(message.payload.error && message.payload.error.retryable)));
+    } else {
+      pending.resolve(message.payload && Object.prototype.hasOwnProperty.call(message.payload, 'result')
+        ? message.payload.result : message.payload);
+    }
+  }
+
+  async function handleControl(message) {
+    const payload = message.payload || {};
+    const operation = payload.operation;
+    try {
+      if (!attached || !WS.store || !WS.shell) throw fail('RuntimeNotReady', 'The Windows Runtime is not ready.', true);
+      switch (operation) {
+        case 'flush': {
+          const saved = await WS.store.save();
+          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the latest Machine state.', true);
+          break;
+        }
+        case 'lock':
+          WS.shell.lockSession ? WS.shell.lockSession() : WS.shell.lock();
+          break;
+        case 'boot':
+          await WS.shell.boot();
+          break;
+        case 'shutdown':
+          await WS.shell.shutdown();
+          break;
+        case 'restart':
+          await WS.shell.restart();
+          break;
+        case 'dispose': {
+          const saved = await WS.store.save();
+          if (saved === false) throw fail('PersistenceFailed', 'The Host did not persist the Machine before Runtime disposal.', true);
+          send('runtime.ack', { ok: true, operation }, message.requestId);
+          // The Host owns the MessagePort and closes it after receiving this acknowledgement.
+          disposed = true;
+          runtimeStatus = 'unmounted';
+          clearPending(fail('RuntimeUnavailable', 'The Runtime was disposed.', true));
+          if (port) {
+            port.onmessage = null;
+            port.onmessageerror = null;
+          }
+          return;
+        }
+        default:
+          throw fail('CommandNotSupported', 'Unsupported Runtime control operation: ' + String(operation));
+      }
+      send('runtime.ack', { ok: true, operation }, message.requestId);
+    } catch (error) {
+      sendError(error, message.requestId);
+    }
+  }
+
+  async function handleRestore(message) {
+    try {
+      const snapshot = message.payload && message.payload.providerSnapshot;
+      if (!validSnapshot(snapshot)) throw fail('SnapshotInvalid', 'The restore snapshot is invalid.');
+      if (!attached || !WS.store) throw fail('RuntimeNotReady', 'Runtime state cannot be restored before initialization.');
+      if (snapshot.revision < snapshotRevision) throw fail('RevisionConflict', 'The restore snapshot is older than the current Runtime state.');
+      snapshotRevision = snapshot.revision;
+      const persisted = await WS.store.applyState(snapshot.data);
+      if (persisted === false) throw fail('PersistenceFailed', 'The Host did not persist the restored Runtime state.', true);
+      send('runtime.ack', { ok: true, operation: 'restore', revision: snapshotRevision }, message.requestId);
+    } catch (error) {
+      sendError(error, message.requestId);
+    }
+  }
+
+  function handlePortMessage(message) {
+    if (disposed) return;
+    if (!isObject(message) || message.protocolVersion !== PROTOCOL_VERSION
+      || message.labId !== labId || message.machineId !== machineId || message.runtimeId !== runtimeId
+      || !Number.isInteger(message.sequence) || message.sequence <= inSequence
+      || typeof message.type !== 'string' || typeof message.messageId !== 'string') {
+      sendError(fail('InvalidMessage', 'A Host message failed protocol validation.'), message && message.requestId);
+      return;
+    }
+    inSequence = message.sequence;
+    switch (message.type) {
+      case 'runtime.init':
+        if (initPayload) { sendError(fail('InvalidState', 'Runtime has already been initialized.'), message.requestId); return; }
+        try {
+          initPayload = validateInit(message.payload);
+          snapshotRevision = initPayload.providerSnapshot ? initPayload.providerSnapshot.revision : 0;
+          if (resolveStart) resolveStart(initPayload);
+        } catch (error) {
+          if (rejectStart) rejectStart(error);
+          sendError(error, message.requestId);
+        }
+        break;
+      case 'runtime.state.persisted':
+        handlePersisted(message.payload);
+        break;
+      case 'runtime.engine.response':
+        handleEngineResponse(message);
+        break;
+      case 'runtime.control':
+        handleControl(message);
+        break;
+      case 'runtime.state.restore':
+        handleRestore(message);
+        break;
+      case 'runtime.config.update':
+        sendError(fail('CommandNotSupported', 'Runtime configuration updates are not implemented yet.'), message.requestId);
+        break;
+      default:
+        sendError(fail('InvalidMessage', 'Unknown Host message type: ' + message.type), message.requestId);
+    }
+  }
+
+  function onWindowMessage(event) {
+    if (event.source !== window.parent || !hostOrigins.has(event.origin)) return;
+    const message = event.data;
+    if (!isObject(message) || message.type !== 'runtime.connect' || message.protocolVersion !== PROTOCOL_VERSION) return;
+    if (message.labId !== labId || message.machineId !== machineId || message.runtimeId !== runtimeId) return;
+    const transferredPort = event.ports && event.ports[0];
+    if (!transferredPort || port) return;
+
+    window.removeEventListener('message', onWindowMessage);
+    clearTimeout(connectTimer);
+    port = transferredPort;
+    port.onmessage = event => handlePortMessage(event.data);
+    port.onmessageerror = () => sendError(fail('InvalidMessage', 'A MessagePort payload could not be decoded.'));
+    if (port.start) port.start();
+    runtimeStatus = 'awaiting-init';
+    send('runtime.ack', { ok: true, phase: 'connected' }, message.requestId);
+  }
+
+  function start() {
+    if (!hosted) return Promise.resolve(null);
+    if (startPromise) return startPromise;
+    if (window.parent === window) return Promise.reject(fail('InvalidState', 'Hosted Runtime must be embedded by the AD Lab Host.'));
+    if (![labId, machineId, runtimeId].every(value => ID_RE.test(value))) {
+      return Promise.reject(fail('InvalidMessage', 'Hosted Runtime requires valid labId, machineId and runtimeId values.'));
+    }
+    if (!hostOrigins.size) return Promise.reject(fail('InvalidState', 'No trusted Host origin is configured for this WinLab Runtime.'));
+    startPromise = new Promise((resolve, reject) => {
+      resolveStart = resolve;
+      rejectStart = reject;
+      runtimeStatus = 'awaiting-init';
+      connectTimer = setTimeout(() => {
+        window.removeEventListener('message', onWindowMessage);
+        reject(fail('RequestTimeout', 'Timed out waiting for the AD Lab Host handshake.', true));
+      }, handshakeTimeoutMs);
+      window.addEventListener('message', onWindowMessage);
+      // This message contains only opaque IDs and the protocol version; the Host must verify source and origin.
+      window.parent.postMessage({
+        type: 'runtime.hello',
+        protocolVersion: PROTOCOL_VERSION,
+        providerId: 'winlab',
+        labId,
+        machineId,
+        runtimeId
+      }, '*');
+    });
+    return startPromise;
+  }
+
+  function attachStore(state) {
+    if (!initPayload || !port) return Promise.reject(fail('RuntimeNotReady', 'Runtime initialization has not completed.'));
+    if (attached) return Promise.reject(fail('InvalidState', 'Runtime state has already been attached.'));
+    if (!isObject(state) || !isObject(state.meta)) return Promise.reject(fail('SnapshotInvalid', 'WinLab produced an invalid initial state.'));
+    attached = true;
+    runtimeStatus = 'ready';
+    send('runtime.initialized', {
+      ownershipMode: initPayload.ownershipMode,
+      startupMode: initPayload.startupMode,
+      machinePowerState: initPayload.machinePowerState,
+      providerSnapshotRevision: snapshotRevision,
+      capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
+    });
+    return persistState(state);
+  }
+
+  function persistState(state) {
+    if (!hosted) return Promise.resolve(false);
+    if (!attached || !port || disposed) return Promise.reject(fail('RuntimeNotReady', 'Cannot persist before the Runtime is ready.', true));
+    let data;
+    try { data = cloneJson(state); }
+    catch (error) { return Promise.reject(fail('SnapshotInvalid', 'WinLab state is not JSON serializable.')); }
+    const revision = ++snapshotRevision;
+    const snapshot = {
+      machineId,
+      providerId: 'winlab',
+      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      revision,
+      capturedAt: Date.now(),
+      data
+    };
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingSnapshots.delete(revision);
+        reject(fail('PersistenceFailed', 'The Host did not acknowledge Runtime snapshot revision ' + revision + '.', true));
+      }, requestTimeoutMs);
+      pendingSnapshots.set(revision, { resolve, reject, timer });
+      try {
+        send('runtime.state.snapshot', { providerSnapshot: snapshot });
+      } catch (error) {
+        clearTimeout(timer);
+        pendingSnapshots.delete(revision);
+        reject(error);
+      }
+    });
+  }
+
+  function markDirty(topics) {
+    if (!attached || disposed) return;
+    try { send('runtime.state.dirty', { topics: Array.isArray(topics) ? topics : [] }); }
+    catch (e) { /* next explicit Save / Flush will report the connection failure */ }
+  }
+
+  function publishLifecycle(event) {
+    if (!attached || disposed) return;
+    send('runtime.lifecycle', event || {});
+  }
+
+  function publishSnapshot(reason) {
+    if (!WS.state) return Promise.reject(fail('RuntimeNotReady', 'WinLab state is not available.'));
+    return persistState(WS.state).then(revision => ({ revision, reason: reason || 'manual' }));
+  }
+
+  function requestEngine(request) {
+    if (!attached || disposed) return Promise.reject(fail('RuntimeNotReady', 'The Runtime is not ready.', true));
+    if (!isObject(request) || !['network', 'directory', 'protocol'].includes(request.engine)
+      || typeof request.operation !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(request.operation)
+      || (request.arguments != null && !isObject(request.arguments))) {
+      return Promise.reject(fail('InvalidMessage', 'The shared Engine request is not a valid operation envelope.'));
+    }
+    const requestId = makeId('req');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingRequests.delete(requestId);
+        reject(fail('RequestTimeout', 'The shared Engine request timed out.', true));
+      }, requestTimeoutMs);
+      pendingRequests.set(requestId, { resolve, reject, timer });
+      try { send('runtime.engine.request', request, requestId); }
+      catch (error) {
+        clearTimeout(timer);
+        pendingRequests.delete(requestId);
+        reject(error);
+      }
+    });
+  }
+
+  function disposePort() {
+    disposed = true;
+    runtimeStatus = 'unmounted';
+    clearPending(fail('RuntimeUnavailable', 'The Runtime was disposed.', true));
+    if (port) {
+      port.onmessage = null;
+      port.onmessageerror = null;
+      try { port.close(); } catch (e) { /* ignore */ }
+      port = null;
+    }
+  }
+
+  async function dispose() {
+    if (disposed) return;
+    if (attached) await persistState(WS.state);
+    disposePort();
+  }
+
+  WS.runtime = {
+    hosted: true,
+    start,
+    attachStore,
+    persistState,
+    publishSnapshot,
+    publishLifecycle,
+    markDirty,
+    requestEngine,
+    dispose,
+    reportError: sendError,
+    get status() { return runtimeStatus; },
+    get persistenceOk() { return pendingSnapshots.size === 0 && lastPersistedRevision >= snapshotRevision; },
+    get lastPersistedRevision() { return lastPersistedRevision; },
+    get snapshotRevision() { return snapshotRevision; },
+    get initPayload() { return initPayload; }
+  };
+})();

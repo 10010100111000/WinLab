@@ -1,0 +1,66 @@
+name: AD Lab Host Build
+
+on:
+  push:
+    branches:
+      - feat/hosted-runtime-bootstrap
+    paths:
+      - ".github/workflows/host-build.yml"
+      - "host/**"
+      - "css/**"
+      - "index.html"
+      - "js/**"
+      - "labs/**"
+      - "tests/**"
+  pull_request:
+    branches:
+      - docs/ad-lab-architecture-baseline
+      - main
+    paths:
+      - ".github/workflows/host-build.yml"
+      - "host/**"
+      - "css/**"
+      - "index.html"
+      - "js/**"
+      - "labs/**"
+      - "tests/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ad-lab-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: host/package.json
+      - name: Install dependencies
+        working-directory: host
+        run: npm install
+      - name: Syntax check WinLab Runtime modules
+        run: |
+          node --check js/model/network.js
+          node --check js/model/dns.js
+          for file in js/term/*.js; do node --check "$file"; done
+      - name: Build Host
+        working-directory: host
+        run: npm run build
+      - name: Run Host engine and storage unit tests
+        working-directory: host
+        run: npm run test:unit
+      - name: Install Playwright Chromium
+        working-directory: host
+        run: npx playwright install --with-deps chromium
+      - name: Run Standalone and Hosted browser integration tests
+        working-directory: host
+        run: npm run test:e2e

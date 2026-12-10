@@ -1,0 +1,97 @@
+import { z } from 'zod';
+
+export const RuntimeEnvelopeSchema = z.object({
+  protocolVersion: z.literal(1),
+  messageId: z.string().min(1),
+  requestId: z.string().optional(),
+  correlationId: z.string().optional(),
+  labId: z.string().min(1),
+  machineId: z.string().min(1),
+  runtimeId: z.string().min(1),
+  sequence: z.number().int().positive(),
+  type: z.string().min(1),
+  payload: z.unknown()
+});
+
+export type RuntimeEnvelope = z.infer<typeof RuntimeEnvelopeSchema>;
+
+export const RuntimeHelloSchema = z.object({
+  type: z.literal('runtime.hello'),
+  protocolVersion: z.literal(1),
+  providerId: z.literal('winlab'),
+  labId: z.string().min(1),
+  machineId: z.string().min(1),
+  runtimeId: z.string().min(1)
+});
+
+export const RuntimeProviderSnapshotSchema = z.object({
+  machineId: z.string().min(1),
+  providerId: z.literal('winlab'),
+  schemaVersion: z.literal(1),
+  revision: z.number().int().nonnegative(),
+  capturedAt: z.number().finite(),
+  data: z.record(z.string(), z.unknown()).refine(
+    data => !!data.meta && typeof data.meta === 'object' && !Array.isArray(data.meta),
+    'WinLab state snapshot must contain a meta object'
+  )
+});
+
+export type RuntimeProviderSnapshot = z.infer<typeof RuntimeProviderSnapshotSchema>;
+
+export const RuntimeInitPayloadSchema = z.object({
+  protocolVersion: z.literal(1),
+  labId: z.string().min(1),
+  machineId: z.string().min(1),
+  runtimeId: z.string().min(1),
+  osProfile: z.object({
+    profileId: z.string().min(1),
+    version: z.string().min(1),
+    provider: z.literal('winlab')
+  }),
+  machinePowerState: z.enum(['stopped', 'running']),
+  ownershipMode: z.literal('legacy-isolated'),
+  startupMode: z.enum(['first-boot', 'locked', 'powered-off']),
+  providerSnapshot: RuntimeProviderSnapshotSchema.optional(),
+  capabilities: z.array(z.string())
+});
+
+export type RuntimeInitPayload = z.infer<typeof RuntimeInitPayloadSchema>;
+
+export const RuntimeLifecycleEventSchema = z.object({
+  runtimeStatus: z.enum(['unmounted', 'mounting', 'awaiting-init', 'restoring', 'ready', 'flushing', 'unmounting', 'failed']),
+  machinePowerState: z.enum(['stopped', 'starting', 'running', 'stopping', 'error']),
+  bootState: z.enum(['off', 'booting', 'ready', 'restarting', 'failed']).optional(),
+  reason: z.string().optional(),
+  stateRevision: z.number().int().nonnegative()
+});
+
+export type RuntimeLifecycleEvent = z.infer<typeof RuntimeLifecycleEventSchema>;
+
+export const RuntimeEngineRequestSchema = z.object({
+  engine: z.enum(['network', 'directory', 'protocol']),
+  operation: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/),
+  target: z.object({
+    machineId: z.string().optional(),
+    serviceInstanceId: z.string().optional(),
+    domainId: z.string().optional()
+  }).optional(),
+  arguments: z.record(z.string(), z.unknown())
+});
+
+export function createRuntimeEnvelope(
+  identity: { labId: string; machineId: string; runtimeId: string },
+  sequence: number,
+  type: string,
+  payload: unknown,
+  requestId?: string
+): RuntimeEnvelope {
+  return {
+    protocolVersion: 1,
+    messageId: crypto.randomUUID(),
+    ...identity,
+    sequence,
+    type,
+    payload,
+    ...(requestId ? { requestId } : {})
+  };
+}
