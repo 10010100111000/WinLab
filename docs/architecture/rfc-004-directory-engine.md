@@ -1,0 +1,906 @@
+# RFC 004 — Active Directory Directory Engine
+
+> 状态：Draft  
+> 版本：0.1  
+> 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
+
+## 1. 目的
+
+本 RFC 定义 Host-owned Directory Engine，作为 Lab 内 Active Directory 数据、目录操作和目录安全语义的唯一权威实现。
+
+Directory Engine 负责：
+
+- Forest、Domain、Naming Context、Directory Partition 和 Domain Controller 的结构化状态。
+- 每台 Domain Controller 对其承载 Partition 的独立 Directory Replica。
+- Directory Object、Schema Attribute、DN、SID、GUID 和对象生命周期。
+- User、Group、Computer、OU、Container 等目录对象及其关系。
+- Group Membership、Primary Group 和嵌套组查询。
+- Security Descriptor、DACL、SACL、ACE、继承和访问检查。
+- GPC、GPT、SYSVOL、GPO Link 的权威归属和查询投影。
+- Trust、FSMO、AD Site 等目录结构及其派生索引。
+- 目录事件、Revision、引用完整性和持久化迁移。
+
+本 RFC 不把 LDAP 或 Kerberos 协议实现塞进 Directory Engine。Directory Engine 提供受控的目录命令与查询 API；LDAP、Kerberos 等网络端点由 RFC 005 定义，并通过 Network Engine 和 Protocol Service Registry 访问目录。
+
+**核心目标：目录对象有唯一权威来源，DC 副本有独立身份，GUI、PowerShell 和协议服务共享同一套目录语义。**
+
+## 2. 范围与非目标
+
+### 2.1 本 RFC 的第一阶段
+
+第一阶段实现一个可运行、可持久化、可验证的单域目录：
+
+- 一个 Forest。
+- 一个 Forest Root Domain。
+- 一台 Windows Server Domain Controller。
+- Schema、Configuration、Domain Naming Context，以及为后续应用服务预留的 Application Partition。
+- 每个 Partition 在该 DC 上有独立 Directory Replica。
+- 默认目录容器、内置用户和组。
+- User、Group、Computer、OU、Container 的创建、查询、更新、移动、重命名和删除。
+- 基础 Group Membership、Primary Group 和嵌套组语义。
+- 类型化 Security Descriptor 和第一版 ACL 检查。
+- GPC / GPT / GPO Link 的正确数据归属。
+- Hosted Runtime 到 Host Directory Engine 的受控请求边界。
+
+### 2.2 明确暂缓
+
+以下能力不得通过本 RFC 的数据模型被误认为已经实现：
+
+- 多 DC 之间的实际复制、冲突解决、复制拓扑和复制调度。
+- RODC、GC Partial Attribute Set 和跨站点复制。
+- 完整 LDAP Server、LDAP Bind、LDAP Search Filter 全部语法和 LDAP Extended Operation。
+- 完整 Kerberos KDC、AS/TGS、PAC、跨域票据和委派认证流程。
+- 多 Forest / External / Realm Trust 的完整认证和 SID Filtering。
+- 完整 AD Schema Extension、Schema Master 操作和任意 classSchema / attributeSchema 修改。
+- AD CS、AD LDS、AD FS、AD RMS。
+- 完整 Windows Workstation Runtime。当前 WinLab Server Runtime 不得被宣传为 Windows 11 Workstation。
+- 完整 Group Policy Client-side Extension 和真实 Windows GPO 处理。
+
+未实现能力必须返回结构化 NotSupported，不得返回伪造成功。
+
+## 3. 架构决策
+
+1. **Lab 是 Directory 数据的持久化边界。** 不允许目录状态散落在多个 Runtime 的 localStorage。
+2. **Directory Engine 由 Host 持有。** Runtime 只能通过 RFC 002 的 Engine Request 调用。
+3. **Directory Replica 是目录对象的权威存储单元。** 每个 DC / Partition 组合有独立 Replica，不允许多台 DC 共用一个可变对象 Map。
+4. **Directory Object 与 Machine 是不同实体。** Computer Object 可以先于 Machine 创建；Machine 也可以处于 Workgroup 状态而没有 Computer Object。
+5. **结构化记录与 AD 对象属性不得双写。** Forest / Domain / DC / FSMO / Trust / Site 的查询结构必须明确哪些字段是目录属性的投影，哪些是模拟器集成元数据。
+6. **反向关系必须派生。** 不持久化 memberOf、domainControllerIds、replicaIds 等重复数组。
+7. **Linked Attribute 有专门的规范化存储。** member 和 GPO Link 等关系不得同时保存为多份可独立修改的正向 / 反向列表。
+8. **ACL 是有序 ACE 集合。** 不得把权限简化为字符串数组或单一 isAdmin 布尔值。
+9. **GPC 与 GPT 分离。** GPC 属于 Directory Replica；GPT 文件属于每台 DC 的 SYSVOL Replica。
+10. **凭据只通过 SecretRef 引用。** 明文密码不得进入 Directory Object Attribute Bag、事件、日志或普通 Lab 导出。
+11. **所有写入通过 Directory Command API。** ADUC、ADAC、PowerShell 和 LDAP Service Adapter 不得各自直接修改对象。
+12. **所有跨机器访问都经过 Host。** Directory Engine 不得读取另一个 Machine 的 WS.state、Provider Snapshot 或 iframe 内部对象。
+13. **所有持久化状态必须有 Schema、Revision、Migration 和 Reference Validation。**
+
+## 4. 数据所有权与运行边界
+
+### 4.1 Lab Runtime State
+
+RFC 001 §15 定义的目录资源在本 RFC 中正式解释为：
+
+~~~typescript
+interface DirectoryRuntimeState {
+  forests: Record<ForestId, ForestState>;
+  domains: Record<DomainId, DomainState>;
+  directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
+  domainControllers: Record<DomainControllerId, DomainControllerState>;
+  directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
+  sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
+  revision: number;
+  events: DirectoryEvent[];
+  eventSequence: number;
+}
+~~~
+
+上述字段在 LabRuntimeState 中展开或通过 directory 子对象组织，最终 TypeScript / Zod 结构必须只选一种形式，不得同时保存两份。
+
+建议实现使用 runtimeState.directory 聚合目录字段；若为了与 RFC 001 v0.4 兼容而保留顶层字段，则顶层字段是唯一存储形式，禁止再添加镜像 directory 副本。
+
+### 4.2 权威来源
+
+| 数据 | 权威来源 | 非权威投影 |
+|---|---|---|
+| User / Group / Computer / OU 属性 | 对应 Directory Replica 的 Directory Object | ADUC 列表、PowerShell 对象、拓扑关系图 |
+| Group Membership | Replica 的 Linked Value | memberOf、递归成员列表 |
+| Security Descriptor | Replica 的 Security Descriptor Map | Effective Access、继承 ACL 视图 |
+| Forest / Domain 名称、SID、GUID | Naming Context 根对象的系统属性 | ForestState / DomainState 查询视图 |
+| DC 与 Machine 的关联 | DomainControllerState 的 MachineId 集成映射 + DC 目录对象 | Server 列表、DC Locator 结果 |
+| FSMO Owner | 命名上下文根对象的 fSMORoleOwner 属性 | FsmoRoleAssignment |
+| Trust | trustedDomain 目录对象 | TrustRelationship |
+| AD Site / Subnet | Configuration Partition 对象 | AdSiteState / AdSiteSubnetMapping |
+| GPC 元数据 | Domain Partition 中的 GPC 对象 | GroupPolicyDefinition |
+| GPT 文件 | 每台 DC 的 SYSVOL Replica | GPO 文件浏览视图 |
+| GPO Link | Domain / OU / Site 对象的 gPLink 语义 | GroupPolicyLink |
+| DNS AD-integrated Zone | 对应 Application Partition 的 Directory Replica | DNS Service 查询结果 |
+
+### 4.3 Hosted / Standalone 边界
+
+- Standalone WinLab 继续使用现有 WS.ad / WS.gpo 模型，不在本 RFC 中重写。
+- Hosted WinLab 的 Directory Engine 不读取或修改 WS.state.ad。
+- Hosted PowerShell / GUI 在接入 Directory Engine 后必须使用 Host API；不允许在 Host API 失败时回退到本地 AD 数据。
+- 旧版 WS.state.ad 仍存在于历史 Provider Snapshot 时，不自动导入 Directory Engine。显式迁移需要单独的审计、SecretRef 转换、引用校验和用户确认。
+- Provider Snapshot 中的 AD 数据不是共享目录副本，不能成为跨 Machine 的目录查询来源。
+
+## 5. 结构化目录模型
+
+### 5.1 Forest、Domain 与 Partition
+
+RFC 001 中的 ForestState、DomainState 和 DirectoryPartitionState 保留稳定 ID 和结构关系，但重复的 AD 属性必须从 Naming Context 根对象派生。
+
+~~~typescript
+interface ForestState {
+  id: ForestId;
+  rootDomainId: DomainId;
+  schemaPartitionId: DirectoryPartitionId;
+  configurationPartitionId: DirectoryPartitionId;
+  functionalLevel?: string;
+}
+
+interface DomainState {
+  id: DomainId;
+  forestId: ForestId;
+  namingContextPartitionId: DirectoryPartitionId;
+  rootObjectId: DirectoryObjectId;
+  ridAllocation: RidAllocationState;
+}
+
+interface DirectoryPartitionState {
+  id: DirectoryPartitionId;
+  forestId: ForestId;
+  kind: "domain" | "schema" | "configuration" | "application";
+  namingContextDn: string;
+  rootObjectId: DirectoryObjectId;
+  domainId?: DomainId;
+}
+
+interface RidAllocationState {
+  nextRid: number;
+  poolStart?: number;
+  poolEnd?: number;
+  ridMasterDcId?: DomainControllerId;
+}
+~~~
+
+规则：
+
+- ForestState.dnsRoot、DomainState.dnsName、netbiosName、domainSid、domainGuid 是根对象属性的查询投影，不允许作为独立可写副本。
+- DirectoryPartitionState.namingContextDn 是 Partition Root Object 的规范 DN 投影。
+- DomainState.ridAllocation 是模拟器的 RID 分配器状态，不代替 AD 对象的 objectSid。
+- 第一阶段只有一个 Domain 和一个 DC，RID 由单一 Host 事务分配；不能通过随机 SID 规避唯一性校验。
+- Schema / Configuration / Domain Partition 必须有独立 ID 和 Replica。Application Partition 可先建立空 Replica，供后续 AD-integrated DNS 使用。
+
+### 5.2 Domain Controller
+
+~~~typescript
+interface DomainControllerState {
+  id: DomainControllerId;
+  machineId: MachineId;
+  domainId: DomainId;
+  serverObjectId: DirectoryObjectId;
+  ntdsSettingsObjectId: DirectoryObjectId;
+  siteId?: AdSiteId;
+  isGlobalCatalog: boolean;
+  ntdsServiceState: "running" | "stopped" | "failed";
+}
+~~~
+
+- machineId 是模拟器把 DC 映射到 Machine 的集成关系。
+- serverObjectId 对应 Configuration Partition 中的 Server Object。
+- ntdsSettingsObjectId 对应其 NTDS Settings / nTDSDSA 对象。
+- siteId、isGlobalCatalog 是目录对象属性的投影。
+- ntdsServiceState 必须与 Machine Runtime 的 NTDS 服务生命周期同步；不能出现两个独立可写状态。
+- DC 必须关联运行中的 Windows Server Profile、已安装 AD DS 角色和有效的本地 Machine Runtime。
+- 第一阶段不支持 RODC；isGlobalCatalog 仅作为配置字段，GC Partial Attribute Set 查询行为暂不实现。
+
+### 5.3 Directory Replica
+
+~~~typescript
+type ReplicaMode = "writable" | "read-only" | "partial";
+
+interface DirectoryReplicaState {
+  id: DirectoryReplicaId;
+  partitionId: DirectoryPartitionId;
+  domainControllerId: DomainControllerId;
+  mode: ReplicaMode;
+  objects: Record<DirectoryObjectId, DirectoryObjectRecord>;
+  securityDescriptors: Record<SecurityDescriptorId, SecurityDescriptor>;
+  linkedValues: Record<DirectoryLinkedValueId, DirectoryLinkedValue>;
+  invocationId: string;
+  highestCommittedUsn: number;
+  upToDatenessVector: Record<string, number>;
+  attributeReplicationMetadata: Record<string, AttributeReplicationMetadata>;
+  revision: number;
+}
+~~~
+
+- Replica 的对象、ACL 和 Linked Value 不能被其他 DC 直接共享引用。
+- 不同 DC 的 Replica 即使初始内容相同，也必须是独立持久化副本。
+- 第一阶段每个 Partition 只有一个 writable Replica；不实现真实复制队列。
+- invocationId 在该 DC 的 NTDS 数据库生命周期内稳定；重建数据库时必须生成新的 Invocation ID。
+- highestCommittedUsn 由 Directory Engine 在成功事务提交时递增。
+- attributeReplicationMetadata 至少记录对象、属性、版本、起源 Invocation ID、起源 USN、本地 USN 和起源变更时间。
+- DirectoryIndexes 是可重建内存索引，不写入 Lab Package。
+
+### 5.4 Directory Object
+
+~~~typescript
+type DirectoryAttributeValue =
+  | { type: "string"; value: string }
+  | { type: "integer"; value: number }
+  | { type: "boolean"; value: boolean }
+  | { type: "guid"; value: string }
+  | { type: "sid"; value: string }
+  | { type: "dn"; value: string }
+  | { type: "binary-base64"; value: string };
+
+interface DirectoryObjectRecord {
+  id: DirectoryObjectId;
+  objectGuid: string;
+  partitionId: DirectoryPartitionId;
+  objectClasses: string[];
+  rdnAttribute: string;
+  rdnValue: string;
+  distinguishedName: string;
+  parentId?: DirectoryObjectId;
+  attributes: Record<string, DirectoryAttributeValue[]>;
+  securityDescriptorId?: SecurityDescriptorId;
+  lifecycle: "live" | "deleted";
+  createdAt: number;
+  modifiedAt: number;
+  usnCreated: number;
+  usnChanged: number;
+}
+~~~
+
+字段规则：
+
+- id 是 Lab 内稳定引用；objectGuid 是 AD 对外暴露的 GUID。两者不可混用。
+- objectSid、objectGUID、objectClass、name、distinguishedName 等系统属性通过类型化字段 / 投影提供，不允许在 attributes 中再写入第二份可变副本。
+- distinguishedName 是由 parentId + rdnAttribute + rdnValue 计算并持久化的查询索引；每次 Rename / Move 必须在同一事务中更新对象及全部后代的 DN。
+- parentId 只能引用同一 Partition 中允许作为容器的对象。Naming Context Root 没有 parent。
+- objectClasses 保留继承顺序，查询时根据 Schema Catalog 计算对象可用属性。
+- attributes 中多值属性始终是数组；属性大小写按 LDAP Display Name 规范化。
+- lifecycle=deleted 表示 Tombstone，不等于物理删除。删除、恢复和回收策略由对象生命周期命令控制。
+- 未知但合法的扩展属性必须保留原始类型和值；不认识的对象类不得被静默降级为普通用户对象。
+
+### 5.5 Schema Catalog 与属性校验
+
+Schema Catalog 是随 Engine 版本发布的只读定义，第一阶段不支持在线 Schema Extension。
+
+~~~typescript
+interface DirectoryAttributeDefinition {
+  ldapDisplayName: string;
+  attributeSyntax: "string" | "integer" | "boolean" | "guid" | "sid" | "dn" | "binary";
+  singleValued: boolean;
+  systemOnly: boolean;
+  indexed: boolean;
+  namingAllowed: boolean;
+  linkKind?: "forward" | "backlink";
+  confidential?: boolean;
+}
+
+interface DirectoryClassDefinition {
+  ldapDisplayName: string;
+  parentClasses: string[];
+  mustContain: string[];
+  mayContain: string[];
+  systemPossSuperiors: string[];
+  category: "structural" | "abstract" | "auxiliary";
+}
+~~~
+
+第一阶段至少包含以下对象类：
+
+- top
+- person
+- organizationalPerson
+- user
+- computer
+- group
+- organizationalUnit
+- container
+- domainDNS
+- builtinDomain
+- foreignSecurityPrincipal
+- groupPolicyContainer
+- trustedDomain
+- server
+- nTDSDSA
+- site
+- subnet
+- crossRef
+
+第一阶段至少定义这些常用属性的类型、基数和约束：
+
+- cn、ou、name、distinguishedName
+- objectClass、objectCategory、objectGUID、objectSid
+- sAMAccountName、userPrincipalName
+- displayName、description、givenName、sn
+- userAccountControl、primaryGroupID
+- member、memberOf
+- manager
+- dNSHostName、servicePrincipalName
+- gPLink、gPOptions
+- fSMORoleOwner
+- gPCFileSysPath、versionNumber、flags
+
+Schema 校验必须检查：
+
+- 必填属性、属性语法、单值 / 多值和最大长度。
+- Object Class 的继承和允许父容器。
+- RDN Attribute 必须允许用于命名。
+- sAMAccountName 在 Domain 内唯一，且符合对应对象类约束。
+- userPrincipalName 在 Forest 范围内唯一。
+- objectGUID 在 Forest 范围内唯一。
+- 安全主体的 objectSid 在 Forest 范围内唯一。
+- DN 在对应 Naming Context 内唯一，比较时忽略大小写但保留显示大小写。
+- DN / SID / GUID 引用必须能解析，或明确标记为外部 Security Principal。
+
+### 5.6 Distinguished Name 与 Identity
+
+Directory Engine 必须提供统一的 DN Parser / Normalizer，不得在 UI、PowerShell 和 LDAP Adapter 中各写一套字符串拼接逻辑。
+
+- 第一阶段支持常用 RFC 4514 单值 RDN、转义字符、逗号分隔和反向层级。
+- 多值 RDN、复杂 Schema Matching Rule 和完整 LDAP Filter 语法暂缓；遇到不支持的形式必须返回 NotSupported 或 InvalidDn。
+- DN 比较采用规范化后的大小写不敏感比较；原始显示值保留。
+- Identity Resolver 至少支持 DirectoryObjectId、objectGUID、DN、SID、sAMAccountName 和 UPN。
+- sAMAccountName 的 DOMAIN\\name 前缀必须先验证 Domain，不得忽略错误 Domain 前缀。
+- 对象类型不匹配时返回类型错误，不得退化为同名对象。
+
+## 6. 目录关系模型
+
+### 6.1 Linked Values
+
+Group Membership 和 GPO Link 使用 Replica 内的规范化 Linked Value，不保存反向列表。
+
+~~~typescript
+type DirectoryLinkedValueKind = "member" | "gpo-link";
+
+interface DirectoryLinkedValue {
+  id: DirectoryLinkedValueId;
+  partitionId: DirectoryPartitionId;
+  sourceObjectId: DirectoryObjectId;
+  targetObjectId: DirectoryObjectId;
+  kind: DirectoryLinkedValueKind;
+  order?: number;
+  options?: number;
+  version: number;
+  originatingInvocationId: string;
+  originatingUsn: number;
+}
+~~~
+
+- member：source 是 Group，target 是 User / Group / Computer / Foreign Security Principal。
+- memberOf：只读反向投影，由 member Linked Value 查询得到。
+- gpo-link：source 是 Domain / OU / Site，target 是 GPC Object；order 和 options 表示链接顺序、Enforced、Disabled 等位标志。
+- 删除对象时，必须在同一事务清理或转换所有引用该对象的 Linked Value。
+- 多 DC 复制阶段必须支持 Linked Value Replication Metadata；第一阶段只保存本地版本和起源元数据。
+
+### 6.2 Group Membership
+
+Group 对象必须有类型化属性：
+
+- groupType / Security Enabled。
+- sAMAccountName。
+- objectSid。
+- member Linked Values。
+- primaryGroupToken 对应的 RID / primaryGroupID 语义。
+
+第一阶段单域组范围约束：
+
+- Global Group 可包含同一 Domain 的 User、Computer 和允许的 Global Group。
+- Universal Group 可包含 Forest 范围内允许的 Security Principal；跨域对象在 Trust 未实现前返回 NotSupported。
+- Domain Local Group 可包含本域对象；跨域成员规则在 Trust v1 之后实现。
+- Distribution Group 不参与 Security Token。
+- 禁止环形嵌套组；查询必须有 visited 集合和深度上限。
+- primaryGroupID 不创建 member Linked Value；Get-ADGroupMember / Token Expansion 必须单独计算 Primary Group 成员。
+- Builtin SID、Domain RID 和 objectSid 必须保持真实的 Authority / SubAuthority 结构，不得用显示名称推断 SID。
+
+### 6.3 Trust
+
+Trust 的权威数据是 Domain Naming Context 中的 trustedDomain Directory Object。
+
+TrustRelationship 是只读投影，至少包含：
+
+- sourceDomainId / targetDomainId
+- direction
+- trustType
+- transitive
+- attributes
+- state
+- trustedDomainObjectId
+- SecretRef（如需要共享密钥）
+
+第一阶段可以保存单域 Forest 结构，但不实现跨 Forest / 跨 Domain 认证。不得仅凭创建 TrustRelationship 就宣称 SID Filtering、Kerberos Referral 或跨域访问已经可用。
+
+## 7. Security Descriptor 与 ACL
+
+### 7.1 持久化结构
+
+Security Descriptor 由 Replica 的 securityDescriptors Map 持有。Directory Object 只保存 securityDescriptorId。
+
+~~~typescript
+interface SecurityDescriptor {
+  id: SecurityDescriptorId;
+  revision: number;
+  ownerSid?: string;
+  groupSid?: string;
+  controlFlags: string[];
+  dacl: AccessControlEntry[];
+  sacl: AccessControlEntry[];
+}
+
+interface AccessControlEntry {
+  aceType: "allow" | "deny" | "audit";
+  trusteeSid: string;
+  accessMask: number;
+  objectTypeGuid?: string;
+  inheritedObjectTypeGuid?: string;
+  inheritanceFlags: string[];
+  propagationFlags: string[];
+  inherited: boolean;
+}
+~~~
+
+规则：
+
+- ACE 顺序必须保留；禁止将 DACL 转成无序 Map。
+- accessMask 是 32-bit 位掩码；Generic Rights 必须按对象类型映射。
+- Object-specific ACE 的 GUID 必须保留。
+- DACL 和 SACL 分开处理。
+- 显式 ACE 是持久化权威数据；Inherited ACE 是从祖先 Security Descriptor 计算出的只读视图，不得被用户当成显式 ACE 修改。
+- DACL_PROTECTED 等 Control Flag 决定是否继承。
+- ACL 修改必须递增 Security Descriptor Revision，并产生 Directory Event。
+
+### 7.2 Access Check v1
+
+Access Check 输入：
+
+- 目标 Directory Object。
+- Requested Access Mask。
+- Object Type GUID（可选）。
+- Host 派生的 Authenticated Principal Token。
+
+Token 至少包含：
+
+- 当前 User / Computer SID。
+- Enabled Security Group SID。
+- 嵌套组展开结果。
+- Primary Group SID。
+- 适用的 Well-known SID。
+
+第一阶段规则：
+
+1. Token 由 Host Authentication Context 生成；Runtime 请求不得自行提交 principalSid 或任意 tokenSids。
+2. 按对象祖先链计算适用的 Inherited ACE。
+3. 保留显式与继承 ACE 的原始顺序。
+4. 按 ACE 的 Trustee SID、Access Mask、Object GUID 和继承标志计算 Allow / Deny。
+5. 只有所需权限全部满足时才允许操作；未满足的权限不能通过 UI 层绕过。
+6. Owner、Creator Owner、SELF 等特殊 SID 必须有明确语义；未实现的特殊 ACE 返回 NotSupported，不得按普通 Allow 处理。
+7. SACL Audit 只产生审计事件，不参与 Allow / Deny 决策。
+
+### 7.3 权限操作
+
+第一阶段至少支持：
+
+- 读取 / 设置对象 Security Descriptor。
+- 添加 / 删除 ACE。
+- 查询有效权限。
+- 计算对象继承 ACL。
+- 检查当前主体是否有 Create Child、Delete Child、Write Property、Extended Right 等基础权限。
+
+Object-specific Extended Right、属性级访问控制和完整 Windows AccessCheck 细节可分阶段扩展，但不得退化成“Domain Admin 自动拥有所有权限”的硬编码捷径。
+
+## 8. Forest Bootstrap 与默认目录
+
+### 8.1 Bootstrap 前置条件
+
+directory.forest.bootstrap 必须验证：
+
+- Machine 存在且 Profile 支持 AD DS。
+- Machine 正在运行，Boot State 为 Ready。
+- AD DS Role 已安装，且没有待处理重启。
+- Machine 尚未是 DC。
+- Machine 有可用的静态网络配置；DNS Server 配置和 DNS Service 状态满足所选部署方式。
+- Domain DNS Name、NetBIOS Name 和 Forest / Domain Functional Level 合法。
+- DSRM 凭据通过 SecretRef 提供，不传入事件或日志。
+- Directory Partition、Domain、DC 和 Replica 引用均属于同一 Lab。
+
+Bootstrap 不得仅修改 Machine.domainMembership 或 WS.state.ad 就返回成功。
+
+### 8.2 Bootstrap 结果
+
+单 DC Forest Bootstrap 必须在 Host 事务中创建：
+
+1. Forest State。
+2. Root Domain State 和 Domain Naming Context。
+3. Schema Partition。
+4. Configuration Partition。
+5. Domain Partition。
+6. 可选 Application Partition 的结构记录。
+7. 每个 Partition 在首台 DC 上的独立 writable Replica。
+8. Domain Root Object、Schema / Configuration Root Object。
+9. Domain Controllers OU、Users、Computers、Builtin、ForeignSecurityPrincipals、System、Managed Service Accounts 等默认容器。
+10. Administrator、Guest、krbtgt 等默认 User Object。
+11. Domain Users、Domain Admins、Domain Computers、Domain Controllers、Enterprise Admins、Schema Admins 等默认 Group Object。
+12. 首台 DC 的 Computer Object、Server Object 和 nTDSDSA Object。
+13. 默认 Security Descriptor 和继承规则。
+14. 默认 GPO 的 GPC 对象及对应 SYSVOL GPT 目录。
+15. RID 分配器初始状态。
+16. Directory Event 和 Revision。
+
+Bootstrap 必须幂等。重复请求必须返回已有结果或明确 ForestAlreadyExists，不能生成第二个 Root Domain。
+
+### 8.3 FSMO
+
+FSMO Owner 的权威属性为相应 Naming Context Root Object 的 fSMORoleOwner。
+
+FsmoRoleAssignment 是查询投影。第一阶段五个 FSMO 角色都指向唯一 DC；角色转移命令在多 DC 阶段实现。不得同时维护一份独立可写 fsmoAssignments 与 Root Object 属性。
+
+## 9. GPO 与 SYSVOL
+
+GPO 必须分成四个概念：
+
+1. **GPC**：Directory Partition 中的 groupPolicyContainer Object。
+2. **GPT**：每台 DC 的 SYSVOL Replica 中的文件内容。
+3. **GPO Link**：Domain / OU / Site 对象的 gPLink 语义，由 Linked Value 表示。
+4. **Applied Policy State**：客户端 Machine Runtime 处理策略后的本地结果。
+
+规则：
+
+- GPC Object 至少保存 GUID、Display Name、文件路径、Version Number、Flags、Extension GUID 等属性。
+- GPT 内容只保存在 SYSVOL Replica，不复制到 Directory Object。
+- GPO Link 的顺序、Enforced、Disabled 状态以目录链接属性为准。
+- gPOptions 表示 Block Inheritance 等容器策略。
+- GroupPolicyDefinition / GroupPolicyLink 是只读 Join Projection，不是第二份可写状态。
+- GPO 版本变更必须同步更新 GPC Version Number 与 GPT.INI Version。
+- 第一阶段实现 GPC / GPT / Link 的创建、查询和持久化；完整 GPO Client-side Extension 和策略应用另行验收。
+
+## 10. AD Sites、Subnet 与 DNS Application Partition
+
+### 10.1 AD Sites
+
+- site 对象位于 Configuration Partition。
+- subnet 对象引用 Network Subnet 的 CIDR / Prefix。
+- Site / Subnet Mapping 是 Configuration Partition 对象的投影。
+- AD Site Subnet 不等于 Network Segment；一个 AD Site 可以映射多个 Network Subnet。
+- 第一阶段可保存 Site / Subnet 结构，站点感知 DC Locator 和复制拓扑暂缓。
+
+### 10.2 AD-integrated DNS
+
+- AD-integrated DNS Zone 的对象和记录位于 DomainDnsZones / ForestDnsZones 等 Application Partition。
+- DNS Service 读取对应 Directory Replica，不得在 DNS Service Runtime Data 中再维护第二份可写 Zone / Record Map。
+- File-backed DNS Zone 仍归 RFC 005 的 DNS Service Instance 所有。
+- 动态安全更新需要 Kerberos 身份和 Directory ACL 检查；在 RFC 005 认证与访问检查未实现前必须返回 NotSupported。
+
+## 11. Domain Join 与 Machine Membership
+
+Machine 与 Computer Object 是不同资源。
+
+MachineRuntimeState.system.domainMembership 保存 Machine 侧的 Join 状态和关联 ID；Directory Engine 保存 Computer Object。
+
+Join 成功至少需要：
+
+- DNS Locator 能定位 DC。
+- Network Engine 能到达目标 DC 的必要服务端点。
+- 目标 Domain 和 DC 有可用 Directory Replica。
+- 凭据验证成功。
+- Computer Object 被创建或安全复用。
+- Secure Channel 状态建立。
+- Machine Membership 与 Computer Object 关联在 Host 事务中一致提交。
+
+仅创建 Computer Object 不代表 Machine 已加入域。仅修改 domainMembership.kind = "joined" 也不代表 Join 成功。
+
+第一阶段先实现对象与 Membership 数据模型；完整 Domain Join 依赖 RFC 005 的 DNS / Kerberos / LDAP 服务链路，未完成前返回 NotSupported。
+
+## 12. 凭据与 SecretRef
+
+- Directory Object Attribute Bag 不存储明文密码。
+- unicodePwd、dBCSPwd、NT Hash、Kerberos Key 等敏感材料只能通过受控 Secret Store / SecretRef 访问。
+- DSRM Secret 属于 DC 的 Machine-local Security State，不是域用户密码。
+- 事件、错误、PowerShell Transcript 和常规 Lab Export 不得包含明文或可直接复用的认证材料。
+- 默认 Lab Export 不包含 Secret；完整导出必须单独提示并获得确认。
+- 浏览器 IndexedDB 是本地模拟数据存储，不得宣传为加密保险箱。
+- Password Change / Reset 必须验证 Domain Password Policy，并产生审计事件。
+- Kerberos Key 派生、NTLM 兼容材料和密码散列展示由后续认证 RFC 定义；Directory Engine 只持有 SecretRef。
+
+## 13. Directory Command API
+
+### 13.1 请求边界
+
+所有请求使用 RFC 002 runtime.engine.request Envelope：
+
+~~~typescript
+interface DirectoryEngineRequest {
+  engine: "directory";
+  operation: string;
+  target?: {
+    machineId?: MachineId;
+    domainId?: DomainId;
+    directoryReplicaId?: DirectoryReplicaId;
+  };
+  arguments: Record<string, unknown>;
+}
+~~~
+
+Host 从 Runtime Adapter 身份中取得 caller MachineId。请求体中的 machineId 不能覆盖调用者身份。Runtime 不得指定其他 Machine 作为 caller。
+
+Host Authentication Context 由 Host / Runtime Session 派生：
+
+~~~typescript
+interface DirectoryAuthContext {
+  labId: string;
+  callerMachineId: MachineId;
+  domainControllerId?: DomainControllerId;
+  principalSid?: string;
+  tokenSids: string[];
+  authenticationType: "local" | "kerberos" | "system";
+  correlationId: string;
+}
+~~~
+
+DirectoryAuthContext 不是 Runtime 可提交的参数。tokenSids 和 principalSid 由 Host 的认证流程生成。
+
+### 13.2 第一阶段操作
+
+| Operation | 用途 |
+|---|---|
+| forest.bootstrap | 创建单 Forest / Domain / 首台 DC |
+| forest.get | 查询 Forest |
+| domain.get | 查询 Domain |
+| partition.list | 列出 Naming Context |
+| dc.list | 列出 Domain Controller |
+| replica.list | 列出 DC 承载的 Replica |
+| object.get | 按 ID / GUID / DN / SID 查询对象 |
+| object.search | 使用受限结构化过滤器搜索对象 |
+| object.create | 创建受 Schema 约束的对象 |
+| object.update | 修改允许写入的属性 |
+| object.rename | 修改 RDN 并更新后代 DN |
+| object.move | 修改 Parent 并更新后代 DN |
+| object.delete | 删除 / Tombstone 对象 |
+| group.member.add | 添加成员 Linked Value |
+| group.member.remove | 删除成员 Linked Value |
+| group.member.list | 查询直接 / 递归成员 |
+| group.primary.set | 修改 User / Computer Primary Group |
+| acl.get | 读取 Security Descriptor / Effective ACL |
+| acl.set | 修改显式 ACE |
+| acl.check | 对当前 Auth Context 执行 Access Check |
+
+domain.join、dc.promote、dc.demote、Trust、FSMO Transfer、GPO Client Processing 和 Replication 操作在后续阶段实现。它们可以预留操作名，但未实现前必须返回 NotSupported。
+
+### 13.3 Search Filter
+
+Directory Engine 不接受任意 JavaScript、对象路径、Cypher 或无界 LDAP Filter 字符串。
+
+第一阶段使用受限 Filter AST：
+
+~~~typescript
+type DirectoryFilter =
+  | { op: "and" | "or"; filters: DirectoryFilter[] }
+  | { op: "not"; filter: DirectoryFilter }
+  | { op: "eq"; attribute: string; value: DirectoryAttributeValue }
+  | { op: "present"; attribute: string }
+  | { op: "prefix"; attribute: string; value: string };
+~~~
+
+限制：
+
+- 最大深度 8。
+- 最大条件数 64。
+- 默认分页，最大 Page Size 500。
+- 属性名必须存在于 Schema Catalog 或明确允许的扩展属性。
+- Filter 必须经过类型校验；不得把字符串直接拼接到查询表达式。
+- LDAP Adapter 将来负责把 LDAP Filter Parser 的结果转换为 AST。
+
+### 13.4 事务与并发
+
+- 每个写操作必须有 commandId、correlationId 和 expectedRevision。
+- Directory Engine 在一个 Lab Repository Mutation 中完成对象、Linked Value、Security Descriptor、USN、事件和 Revision 更新。
+- DN 冲突、SAM / UPN / SID / GUID 冲突必须在提交前检测。
+- Move / Rename 必须原子更新子树 DN、父子关系和索引。
+- Group Membership 更新必须同时验证范围、循环和引用。
+- Persistence 失败不得返回成功。
+- 并发 Revision 不匹配返回 DIRECTORY_REVISION_CONFLICT。
+
+## 14. 事件与错误
+
+Directory Event 至少包含：
+
+~~~typescript
+interface DirectoryEvent {
+  id: string;
+  labId: string;
+  partitionId?: DirectoryPartitionId;
+  replicaId?: DirectoryReplicaId;
+  domainControllerId?: DomainControllerId;
+  actorSid?: string;
+  correlationId: string;
+  sequence: number;
+  simulatedAt: number;
+  recordedAt: number;
+  type: string;
+  payload: Record<string, unknown>;
+}
+~~~
+
+事件 Payload 只能包含必要的对象 ID、属性名、操作类型和结果摘要。禁止包含密码、Secret 内容、NT Hash、Kerberos Key 或完整认证 Token。
+
+错误码至少包括：
+
+- DIRECTORY_NOT_FOUND
+- DIRECTORY_INVALID_DN
+- DIRECTORY_SCHEMA_VIOLATION
+- DIRECTORY_OBJECT_EXISTS
+- DIRECTORY_SAM_EXISTS
+- DIRECTORY_UPN_EXISTS
+- DIRECTORY_SID_EXISTS
+- DIRECTORY_ACCESS_DENIED
+- DIRECTORY_AUTHENTICATION_REQUIRED
+- DIRECTORY_REPLICA_UNAVAILABLE
+- DIRECTORY_PARTITION_NOT_FOUND
+- DIRECTORY_GROUP_SCOPE_VIOLATION
+- DIRECTORY_GROUP_CYCLE
+- DIRECTORY_OBJECT_PROTECTED
+- DIRECTORY_REVISION_CONFLICT
+- DIRECTORY_NOT_SUPPORTED
+- DIRECTORY_PERSISTENCE_FAILED
+
+失败操作不得产生部分对象写入；若失败本身需要审计，应写入不含 Secret 的失败事件。
+
+## 15. Schema Migration 与 Legacy 兼容
+
+当前 Host Lab Package 使用 schemaVersion = 3，RFC 004 实现后升级为 v4。
+
+v3 → v4 Migration：
+
+1. 保留 Blueprint、Machine Runtime、Network、Protocol Service 和 Provider Snapshot 原样。
+2. 初始化空 Forest / Domain / Partition / DC / Replica / SYSVOL Registry。
+3. 初始化 directoryRevision = 0、空 Directory Event List 和 Event Sequence。
+4. 通过完整 Zod Schema 和引用校验后原子提交。
+5. 迁移失败时保留 v3 原记录，不允许部分覆盖。
+6. IndexedDB 如新增 Secret Store Object Store，数据库版本同步升级；仅修改 LabRecord Schema 时不应无理由增加 IndexedDB Object Store。
+
+Legacy AD 处理：
+
+- 不自动把任一 Machine Provider Snapshot 的 WS.state.ad 当作 Lab Directory。
+- 旧模型可能包含明文密码、单机对象 ID、GPO 状态和本地文件路径；必须经过显式迁移器。
+- 显式迁移必须选择权威 DC、转换对象 ID / SID / DN / SecretRef、重建 Replica、验证 GPO / SYSVOL 和引用完整性，并输出迁移报告。
+- 迁移成功后必须清除 Provider Snapshot 中共享目录的可写副本，或将 Machine 保持在明确的兼容模式；不能两边同时可写。
+- Standalone 模式不受影响，原有 WS.ad / WS.gpo 回归测试必须通过。
+
+## 16. 安全与隔离
+
+- Host 是 Directory Engine 的唯一执行入口。
+- Runtime MessagePort 的身份必须与 Runtime Adapter 已绑定的 LabId / MachineId / RuntimeId 一致。
+- Caller Machine、Principal SID、Token SID 和 Domain Controller 不能由 Runtime 请求参数伪造。
+- Directory Engine 不允许 Runtime 读取任意 Replica Map 或 Secret Store。
+- 远程对象查询必须通过 Directory Engine 的授权 API；不能直接跨 Machine 读取 Provider Snapshot。
+- 对象属性写入必须通过 Schema 和 ACL 检查。
+- 管理员权限必须由实际 SID / Group Membership / ACL 计算得出，不允许只判断 isAdmin。
+- 未实现的 LDAP / Kerberos / Trust / Replication 能力必须显式拒绝。
+
+## 17. 测试与验收
+
+### 17.1 Schema / Migration
+
+- v3 Lab 能迁移到 v4，旧 Network / DNS / Provider Snapshot 数据不变。
+- Directory Object、Partition、Replica、Security Descriptor 和 Linked Value 均通过 Schema 校验。
+- 所有资源引用必须指向同一 Lab 的存在对象。
+- DN、GUID、SID、SAM 和 UPN 唯一性规则有正反测试。
+- Migration 中断不得损坏原始 Lab。
+
+### 17.2 Forest Bootstrap
+
+- 在支持 AD DS 的 Server Machine 上创建单 Forest / Domain / 首台 DC。
+- 生成 Schema、Configuration、Domain Partition 及其独立 Replica。
+- 生成默认容器、默认 User / Group、DC Computer Object、Server Object 和 nTDSDSA Object。
+- 生成默认 GPC / GPT。
+- 重复 Bootstrap 不产生重复 Forest 或对象。
+- Machine 停机、AD DS Role 缺失、无效 DNS Name 或无效 SecretRef 时失败且不留下半成品。
+
+### 17.3 Directory Object
+
+- 按 DirectoryObjectId、GUID、DN、SID、SAM 和 UPN 查询。
+- 创建、修改、重命名、移动、删除和恢复对象。
+- Rename / Move 后整棵子树 DN 正确更新。
+- 同级 RDN、SAM、UPN、SID、GUID 冲突被拒绝。
+- 不允许跨 Partition 任意移动；不支持的操作明确返回 NotSupported。
+
+### 17.4 Group / ACL
+
+- Global / Universal / DomainLocal 的单域范围规则。
+- 嵌套组展开、Primary Group、循环检测和 memberOf 派生。
+- Explicit Allow / Deny、对象类型 ACE、继承、DACL Protected。
+- ACL 不匹配时写操作返回 AccessDenied。
+- Runtime 不得提交伪造 Principal Token。
+
+### 17.5 GPO / SYSVOL
+
+- GPC 和 GPT 分别持久化。
+- GPO Link 从目标对象属性派生。
+- Link 顺序、Enforced、Disabled 和 Block Inheritance 正确。
+- GPT.INI 与 GPC Version Number 保持一致。
+- SYSVOL 不复制到 Directory Object Attribute Bag。
+
+### 17.6 Hosted / Standalone
+
+- 两台 Hosted Machine 看到同一个 Host Directory Engine 目录，而不是两份本地 WS.state.ad。
+- 任一 Runtime 不能读取另一台 Machine 的 Provider Snapshot。
+- Host Reload 后 Forest、Partition、Replica、Object、ACL 和 GPO 状态恢复。
+- Hosted AD Cmdlet 不回退到 Standalone WS.ad。
+- Standalone 的 ADUC、ADAC、PowerShell、GPO 和 Lab Tests 保持通过。
+
+## 18. 实施顺序
+
+### Phase 0 — RFC / Type Contract
+- 接受 RFC 004。
+- 定义 Directory Types、Schema Catalog、Zod Schema 和错误契约。
+- 明确 RFC 001 v0.4 的投影字段和权威来源。
+
+### Phase 1 — Persistence / Single DC Bootstrap
+- LabRecord v4 Migration。
+- Directory Repository helpers。
+- Forest / Domain / Partition / DC / Replica。
+- 单 DC Forest Bootstrap 和默认目录对象。
+
+### Phase 2 — Directory Object Engine
+- DN Parser / Identity Resolver。
+- Object CRUD / Search / Rename / Move / Tombstone。
+- Schema Validation / Uniqueness / Reference Validation。
+- Linked Value 和 Group Membership。
+
+### Phase 3 — Security
+- Security Descriptor / ACE。
+- ACL Inheritance。
+- Host-derived Auth Context。
+- Access Check 和审计事件。
+
+### Phase 4 — GPO / SYSVOL / Projection
+- GPC / GPT / GPO Link。
+- FSMO / Trust / Site 查询投影。
+- 与现有 GPO 模型的显式迁移策略。
+
+### Phase 5 — Runtime / UI Integration
+- Runtime Adapter 的 directory Engine Dispatch。
+- Hosted PowerShell AD Cmdlets。
+- ADUC / ADAC 使用统一 Directory Command API。
+- Standalone 回归。
+
+### Phase 6 — Protocol Integration
+- RFC 005 LDAP / Kerberos Service Adapter。
+- DNS Locator、Kerberos Authentication、Domain Join。
+- 多 DC Replication Engine 单独 RFC / 实施阶段。
+
+## 19. 验收边界
+
+完成 Phase 1–3 后，可以宣称：
+
+- Host 拥有可持久化的单 Forest / 单 Domain / 单 DC Directory Engine。
+- Directory Object、Group Membership 和基础 ACL 有统一权威模型。
+- 多台 Runtime 可以通过 Host 访问同一个目录服务边界。
+- 状态可保存、重载、校验和迁移。
+
+在 RFC 005 的 LDAP / Kerberos / DNS Locator 与后续 Replication 实现前，不得宣称：
+
+- 完整 Domain Join。
+- 完整 LDAP / Kerberos。
+- 多 DC 复制一致性。
+- 跨 Forest Trust 认证。
+- 完整 GPO Client Processing。
+- Windows 11 Workstation 域成员支持。
+
+## 20. 开放问题
+
+以下问题需要在进入对应实现阶段前通过测试和源码审查确认：
+
+1. Zod v4 Schema 中如何表达大整数 / LargeInteger 与 Windows FILETIME，避免 JavaScript Number 精度损失。
+2. Directory Object Tombstone、Recycle Bin 和物理回收的保留期与引用处理。
+3. ACL 的 Generic Rights 映射表、Property Set GUID 和 Extended Right GUID 的版本化来源。
+4. LDAP Attribute Matching Rule、排序规则和 Unicode Normalization 的支持范围。
+5. 单 DC 初始默认 ACL、Builtin SID 和 Default GPO 的权威 Fixture 来源。
+6. GPO GPT 内容与 Virtual File System 的引用 / 快照 / 导出策略。
+7. 从旧 WS.state.ad 导入时，如何安全处理明文密码并避免把旧 Machine-local 数据误认为 Forest-wide 数据。
+
+任何开放问题不得通过在多个模块中复制状态来绕过。
