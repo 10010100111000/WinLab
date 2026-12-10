@@ -211,6 +211,7 @@ interface DomainControllerState {
   dsrmSecretRef: SecretRef;
   siteId?: AdSiteId;
   isGlobalCatalog: boolean;
+  promotionState: "provisioning" | "active" | "failed";
   ntdsServiceState: "running" | "stopped" | "failed";
 }
 ~~~
@@ -219,7 +220,8 @@ interface DomainControllerState {
 - serverObjectId 对应 Configuration Partition 中的 Server Object。
 - ntdsSettingsObjectId 对应其 NTDS Settings / nTDSDSA 对象。
 - siteId、isGlobalCatalog 是目录对象属性的投影。
-- ntdsServiceState 必须与最新 MachineCapabilitySnapshot 中的 NTDS 服务状态同步；不能出现两个独立可写状态。Promotion 前可为 stopped / absent，Promotion 成功后应为 running。
+- promotionState 区分 provisioning / active / failed。Forest Bootstrap 先创建 provisioning DC；Runtime 完成本地 Promotion 并发布 NTDS=running 的 Capability Snapshot 后，Host 才能执行 dc.activate。
+- ntdsServiceState 必须与最新 MachineCapabilitySnapshot 中的 NTDS 服务状态同步；不能出现两个独立可写状态。Promotion 前可为 stopped / absent，Activation 成功后应为 running。
 - DC 必须关联运行中的 Windows Server Profile、已安装 AD DS 角色和有效的本地 Machine Runtime。
 - 第一阶段不支持 RODC；isGlobalCatalog 仅作为配置字段，GC Partial Attribute Set 查询行为暂不实现。
 

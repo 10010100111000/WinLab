@@ -395,6 +395,7 @@ export interface DomainControllerState {
   dsrmSecretRef: SecretRef;
   siteId?: AdSiteId;
   isGlobalCatalog: boolean;
+  promotionState: 'provisioning' | 'active' | 'failed';
   ntdsServiceState: 'running' | 'stopped' | 'failed';
 }
 

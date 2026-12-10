@@ -299,6 +299,7 @@ const DomainControllerStateSchema = z.object({
   dsrmSecretRef: SecretRefSchema,
   siteId: id.optional(),
   isGlobalCatalog: z.boolean(),
+  promotionState: z.enum(['provisioning', 'active', 'failed']),
   ntdsServiceState: z.enum(['running', 'stopped', 'failed'])
 });
 const SysvolFileStateSchema = z.object({
@@ -647,6 +648,9 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     if (!runtimeState.domains[dc.domainId]) issue(['runtimeState', 'domainControllers', dcId, 'domainId'], 'Domain Controller references a missing Domain.');
     if (dc.ntdsServiceState === 'running' && runtimeState.machines[dc.machineId]?.powerState !== 'running') {
       issue(['runtimeState', 'domainControllers', dcId, 'ntdsServiceState'], 'NTDS cannot be running while its Machine is not running.');
+    }
+    if (dc.ntdsServiceState === 'running' && dc.promotionState !== 'active') {
+      issue(['runtimeState', 'domainControllers', dcId, 'promotionState'], 'An active NTDS Service requires an active DC promotion state.');
     }
   }
 
