@@ -543,7 +543,8 @@ directory.forest.bootstrap 必须验证：
 - Machine 存在且 Profile 支持 AD DS。
 - Machine 正在运行，Boot State 为 Ready。
 - Host 已收到该 Machine 的最新 MachineCapabilitySnapshot。
-- Capability Snapshot 显示 AD DS Role 已安装，且没有待处理重启。
+- Capability Snapshot 显示 AD DS Role 已安装。
+- 当前 MachineCapabilitySnapshot 尚未包含 PendingReboot 投影，因此本阶段不能声称已验证“无待处理重启”；该字段必须在完整 Promotion 流程前补齐。
 - NTDS Service 在提升为 DC 前不要求处于 Running；Promotion 完成后必须发布新的 Capability Snapshot，并将 NTDS 状态同步到 DomainControllerState。
 - Machine 尚未是 DC。
 - Machine 有可用的静态网络配置；DNS Server 配置和 DNS Service 状态满足所选部署方式。
