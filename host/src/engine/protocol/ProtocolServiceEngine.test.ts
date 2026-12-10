@@ -75,6 +75,12 @@ class MemoryLabRepository {
   }
 }
 
+function getDnsService(repository: MemoryLabRepository) {
+  const service = repository.lab.runtimeState.services['dns-server-02'];
+  if (service.serviceType !== 'dns') throw new Error('Expected DNS Service Instance.');
+  return service;
+}
+
 describe('Protocol Service Engine DNS v1', () => {
   let repository: MemoryLabRepository;
   let network: NetworkEngine;
@@ -234,9 +240,9 @@ describe('Protocol Service Engine DNS v1', () => {
       fileName: 'C:\\Windows\\System32\\dns\\corp.example.dns',
       paused: false
     });
-    expect(created.result.records.map((record: { type: string; ownerName: string }) => [record.ownerName, record.type]))
+    expect((created.result as any).records.map((record: { type: string; ownerName: string }) => [record.ownerName, record.type]))
       .toEqual([['@', 'SOA'], ['@', 'NS'], ['ns1', 'A']]);
-    expect(repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones[created.result.id]).toBeDefined();
+    expect(getDnsService(repository).runtimeData.zones[(created.result as any).id]).toBeDefined();
     expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.created');
 
     const duplicate = await engine.manageDns(
@@ -262,8 +268,8 @@ describe('Protocol Service Engine DNS v1', () => {
     );
     expect(paused.ok).toBe(true);
     if (!paused.ok) return;
-    expect(paused.result.paused).toBe(true);
-    expect(paused.result.serial).toBe(2026121002);
+    expect((paused.result as any).paused).toBe(true);
+    expect((paused.result as any).serial).toBe(2026121002);
 
     const resumed = await engine.manageDns(
       labId, 'server-02', 'dns.zone.resume', 'dns-server-02',
@@ -271,8 +277,8 @@ describe('Protocol Service Engine DNS v1', () => {
     );
     expect(resumed.ok).toBe(true);
     if (!resumed.ok) return;
-    expect(resumed.result.paused).toBe(false);
-    expect(resumed.result.serial).toBe(2026121003);
+    expect((resumed.result as any).paused).toBe(false);
+    expect((resumed.result as any).serial).toBe(2026121003);
     expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.paused');
     expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.resumed');
   });
@@ -318,7 +324,7 @@ describe('Protocol Service Engine DNS v1', () => {
       labId, 'server-02', 'dns.record.update', 'dns-server-02',
       {
         zoneId: 'zone-example-test',
-        recordId: added.result.id,
+        recordId: (added.result as any).id,
         changes: { ttl: 600, data: { address: '192.0.2.21' } }
       }, 'corr-dns-record-update'
     );
@@ -333,15 +339,15 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     expect(listed.result).toHaveLength(1);
-    expect(listed.result[0]).toMatchObject({ id: added.result.id, fqdn: 'portal.example.test.' });
+    expect((listed.result as any)[0]).toMatchObject({ id: (added.result as any).id, fqdn: 'portal.example.test.' });
 
     const removed = await engine.manageDns(
       labId, 'server-02', 'dns.record.remove', 'dns-server-02',
-      { zoneId: 'zone-example-test', recordId: added.result.id }, 'corr-dns-record-remove'
+      { zoneId: 'zone-example-test', recordId: (added.result as any).id }, 'corr-dns-record-remove'
     );
     expect(removed.ok).toBe(true);
-    expect(repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones['zone-example-test'].records)
-      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: added.result.id })]));
+    expect(getDnsService(repository).runtimeData.zones['zone-example-test'].records)
+      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: (added.result as any).id })]));
     const events = repository.lab.runtimeState.serviceEvents.map(event => event.type);
     expect(events).toContain('protocol.dns.record.added');
     expect(events).toContain('protocol.dns.record.updated');
@@ -373,10 +379,10 @@ describe('Protocol Service Engine DNS v1', () => {
     if (!created.ok) return;
     const deleted = await engine.manageDns(
       labId, 'server-02', 'dns.zone.delete', 'dns-server-02',
-      { zoneId: created.result.id }, 'corr-dns-zone-delete'
+      { zoneId: (created.result as any).id }, 'corr-dns-zone-delete'
     );
     expect(deleted.ok).toBe(true);
-    expect(repository.lab.runtimeState.services['dns-server-02'].runtimeData.zones[created.result.id]).toBeUndefined();
+    expect(getDnsService(repository).runtimeData.zones[(created.result as any).id]).toBeUndefined();
     expect(repository.lab.runtimeState.serviceEvents.map(event => event.type)).toContain('protocol.dns.zone.deleted');
   });
 
