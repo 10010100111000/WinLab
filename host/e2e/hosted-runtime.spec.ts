@@ -346,6 +346,41 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
   await expectNoLegacySharedStorage(runtime);
 
+  const dnsAdmin = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const services = await ws.protocol.dns.listServices();
+    const zones = await ws.protocol.dns.listZones('dns-server-02');
+    const createdZone = await ws.protocol.dns.createZone('dns-server-02', 'managed.example');
+    const addedRecord = await ws.protocol.dns.addRecord('dns-server-02', createdZone.id, {
+      ownerName: 'portal',
+      ttl: 300,
+      type: 'A',
+      data: { address: '192.0.2.44' }
+    });
+    const records = await ws.protocol.dns.listRecords('dns-server-02', createdZone.id, { ownerName: 'portal', type: 'A' });
+    return { services, zones, createdZone, addedRecord, records };
+  });
+  expect(dnsAdmin.services).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'dns-server-02', serviceType: 'dns', status: 'running' })
+  ]));
+  expect(dnsAdmin.zones).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'zone-example-test', name: 'example.test.' })
+  ]));
+  expect(dnsAdmin.createdZone).toMatchObject({
+    name: 'managed.example.',
+    kind: 'primary',
+    paused: false
+  });
+  expect(dnsAdmin.addedRecord).toMatchObject({
+    ownerName: 'portal',
+    fqdn: 'portal.managed.example.',
+    type: 'A',
+    data: { address: '192.0.2.44' }
+  });
+  expect(dnsAdmin.records).toEqual([
+    expect.objectContaining({ fqdn: 'portal.managed.example.', type: 'A', data: { address: '192.0.2.44' } })
+  ]);
+
   // Network mutations must survive a second Host reload, not only the WinLab Provider Snapshots.
   await page.reload();
   runtime = await getRuntimeFrame(page, 'server-01');
@@ -363,6 +398,21 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
   expect(dnsAfterReload.answers).toEqual([
     expect.objectContaining({ type: 'A', data: { address: '192.0.2.10' } })
+  ]);
+
+  const managedDnsAfterReload = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('portal.managed.example', 'A');
+  });
+  expect(managedDnsAfterReload).toMatchObject({
+    serverMachineId: 'server-02',
+    serviceInstanceId: 'dns-server-02',
+    question: { name: 'portal.managed.example.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(managedDnsAfterReload.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.44' } })
   ]);
 
   const persistedNetwork = await getPersistedNetworkState(page);
@@ -390,6 +440,14 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     serviceType: 'dns',
     status: 'running'
   });
+  expect(Object.values(persistedNetwork.dnsService.runtimeData.zones).map((zone: any) => zone.name))
+    .toContain('managed.example.');
+  const managedZone = Object.values(persistedNetwork.dnsService.runtimeData.zones).find((zone: any) => zone.name === 'managed.example.') as any;
+  expect(managedZone.records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ownerName: 'portal', type: 'A', data: { address: '192.0.2.44' } })
+  ]));
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.zone.created');
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.record.added');
   expect(persistedNetwork.dnsService.runtimeData.zones['zone-example-test'].records).toEqual(expect.arrayContaining([
     expect.objectContaining({ ownerName: 'www', type: 'A', data: { address: '192.0.2.10' } })
   ]));
