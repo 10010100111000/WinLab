@@ -355,15 +355,13 @@
   }
 
   function collectMachineFacts() {
-    const installedRoles = WS.features && typeof WS.features.installedRoles === 'function'
-      ? WS.features.installedRoles().map(role => role.id)
-      : [];
+    const roleIds = ['AD-Domain-Services', 'DNS', 'DHCP', 'Web-Server', 'File-Services', 'Hyper-V'];
+    const installedRoles = roleIds.filter(id => WS.features && WS.features.isInstalled(id));
     const windowsServices = {};
-    if (WS.svc && typeof WS.svc.list === 'function') {
-      for (const service of WS.svc.list()) {
-        const status = String(service.status || 'Stopped').toLowerCase();
-        windowsServices[service.name] = status === 'running' ? 'running' : status === 'failed' ? 'failed' : 'stopped';
-      }
+    const serviceIds = ['NTDS', 'DNS', 'Netlogon', 'Kdc', 'ADWS'];
+    for (const id of serviceIds) {
+      if (!WS.svc || !WS.svc.get || !WS.svc.get(id)) continue;
+      windowsServices[id] = WS.svc.isRunning(id) ? 'running' : 'stopped';
     }
     return {
       providerId: 'winlab',
