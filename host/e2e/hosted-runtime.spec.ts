@@ -80,7 +80,11 @@ async function getPersistedNetworkState(page: import('@playwright/test').Page): 
       secondArp: record?.runtimeState?.machineNetworks?.['server-02']?.arpCache || [],
       firstRoutes: record?.runtimeState?.machineNetworks?.['server-01']?.routes || [],
       secondRoutes: record?.runtimeState?.machineNetworks?.['server-02']?.routes || [],
-      eventTypes: (record?.runtimeState?.networkEvents || []).map((event: { type: string }) => event.type)
+      eventTypes: (record?.runtimeState?.networkEvents || []).map((event: { type: string }) => event.type),
+      networkEventPayloads: (record?.runtimeState?.networkEvents || []).map((event: { payload: Record<string, unknown> }) => event.payload),
+      dnsService: record?.runtimeState?.services?.['dns-server-02'] || null,
+      serviceEventTypes: (record?.runtimeState?.serviceEvents || []).map((event: { type: string }) => event.type),
+      serviceEventPayloads: (record?.runtimeState?.serviceEvents || []).map((event: { payload: Record<string, unknown> }) => event.payload)
     };
   });
 }
@@ -346,6 +350,21 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   await page.reload();
   runtime = await getRuntimeFrame(page, 'server-01');
   await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();
+  const dnsAfterReload = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.dns.resolve('www.example.test', 'A');
+  });
+  expect(dnsAfterReload).toMatchObject({
+    serverMachineId: 'server-02',
+    serviceInstanceId: 'dns-server-02',
+    question: { name: 'www.example.test.', type: 'A' },
+    responseCode: 0,
+    authoritative: true
+  });
+  expect(dnsAfterReload.answers).toEqual([
+    expect.objectContaining({ type: 'A', data: { address: '192.0.2.10' } })
+  ]);
+
   const persistedNetwork = await getPersistedNetworkState(page);
   expect(persistedNetwork.networkRevision).toBeGreaterThan(0);
   expect(persistedNetwork.firstArp).toEqual(expect.arrayContaining([
@@ -364,5 +383,23 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(persistedNetwork.firstRoutes.find((route: { destination: string }) => route.destination === '10.20.0.0/24')?.nextHop).toBeUndefined();
   expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.request');
   expect(persistedNetwork.eventTypes).toContain('network.icmp.echo.reply');
+  expect(persistedNetwork.eventTypes).toContain('network.udp.datagram.delivered');
+  expect(persistedNetwork.dnsService).toMatchObject({
+    id: 'dns-server-02',
+    hostMachineId: 'server-02',
+    serviceType: 'dns',
+    status: 'running'
+  });
+  expect(persistedNetwork.dnsService.runtimeData.zones['zone-example-test'].records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ownerName: 'www', type: 'A', data: { address: '192.0.2.10' } })
+  ]));
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.query.received');
+  expect(persistedNetwork.serviceEventTypes).toContain('protocol.dns.query.answered');
+  expect(persistedNetwork.networkEventPayloads.every((payload: Record<string, unknown>) =>
+    !Object.prototype.hasOwnProperty.call(payload, 'payload')
+    && !Object.prototype.hasOwnProperty.call(payload, 'packet'))).toBe(true);
+  expect(persistedNetwork.serviceEventPayloads.every((payload: Record<string, unknown>) =>
+    !Object.prototype.hasOwnProperty.call(payload, 'payload')
+    && !Object.prototype.hasOwnProperty.call(payload, 'packet'))).toBe(true);
   await expectNoLegacySharedStorage(runtime);
 });
