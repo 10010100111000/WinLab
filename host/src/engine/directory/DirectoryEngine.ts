@@ -476,6 +476,8 @@ function createForest(
     forestId,
     namingContextPartitionId: domainPartitionId,
     rootObjectId: domainRoot.id,
+    domainSid,
+    domainGuid: domainRoot.objectGuid,
     ridAllocation: {
       nextRid: 1001,
       poolStart: 1000,
