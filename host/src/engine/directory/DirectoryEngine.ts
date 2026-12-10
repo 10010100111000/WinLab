@@ -627,6 +627,8 @@ export class DirectoryEngine {
           if (dc.machineId !== callerMachineId) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Only the Domain Controller Machine can activate its own NTDS Service.'), changed: false };
           const facts = current.runtimeState.machineCapabilities[callerMachineId];
           if (!facts || facts.runtimeId !== runtimeId) return { value: failure('DIRECTORY_RUNTIME_MISMATCH', 'The latest Machine Capability Snapshot belongs to another Runtime.'), changed: false };
+          if (!facts.installedRoles.includes('AD-Domain-Services')) return { value: failure('DIRECTORY_ADDS_ROLE_NOT_INSTALLED', 'The Active Directory Domain Services role is no longer installed.'), changed: false };
+          if (current.runtimeState.machines[callerMachineId]?.powerState !== 'running') return { value: failure('DIRECTORY_MACHINE_NOT_READY', 'The Domain Controller Machine must remain powered on during activation.'), changed: false };
           if (facts.windowsServices.NTDS !== 'running') return { value: failure('DIRECTORY_NTDS_NOT_RUNNING', 'The Runtime has not reported the NTDS Service as running.'), changed: false };
           if (dc.promotionState === 'active' && dc.ntdsServiceState === 'running') {
             return { value: { ok: true, result: dc, directoryRevision: current.runtimeState.directoryRevision }, changed: false };
