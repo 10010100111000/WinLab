@@ -17,7 +17,7 @@ const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('integer'), value: z.number().int() }),
   z.object({ type: z.literal('boolean'), value: z.boolean() }),
   z.object({ type: z.literal('guid'), value: z.string().uuid() }),
-  z.object({ type: z.literal('sid'), value: z.string().regex(/^S-1-(?:\\d+-)*\\d+$/i) }),
+  z.object({ type: z.literal('sid'), value: z.string().regex(/^S-1-(?:\d+-)*\d+$/i) }),
   z.object({ type: z.literal('dn'), value: z.string().min(1).max(2048) }),
   z.object({ type: z.literal('binary-base64'), value: z.string().max(1_000_000) })
 ]);
@@ -54,7 +54,7 @@ const ObjectLookupArgumentsSchema = z.object({
   partitionId: id.optional(),
   objectId: id.optional(),
   objectGuid: z.string().uuid().optional(),
-  objectSid: z.string().regex(/^S-1-(?:\\d+-)*\\d+$/i).optional(),
+  objectSid: z.string().regex(/^S-1-(?:\d+-)*\d+$/i).optional(),
   distinguishedName: z.string().min(1).max(2048).optional()
 }).strict().superRefine((value, context) => {
   const identifiers = [value.objectId, value.objectGuid, value.objectSid, value.distinguishedName].filter(Boolean);

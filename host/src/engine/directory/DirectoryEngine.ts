@@ -630,7 +630,7 @@ function parentDistinguishedName(dn: string): string | null {
   for (let index = 0; index < dn.length; index += 1) {
     const character = dn[index];
     if (escaped) { escaped = false; continue; }
-    if (character === '\\\\') { escaped = true; continue; }
+    if (character === '\\') { escaped = true; continue; }
     if (character === ',') return dn.slice(index + 1);
   }
   return null;
