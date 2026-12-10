@@ -371,6 +371,43 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
+    if (parsed.data.engine === 'protocol' && (
+      parsed.data.operation === 'service.list'
+      || parsed.data.operation.startsWith('dns.zone.')
+      || parsed.data.operation.startsWith('dns.record.')
+    )) {
+      if (parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'DNS administration cannot target a Directory Domain.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.protocolServiceEngine.manageDns(
+          this.identity.labId,
+          this.identity.machineId,
+          parsed.data.operation,
+          parsed.data.target?.serviceInstanceId,
+          parsed.data.arguments,
+          requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'DNS_SERVER_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The DNS administration request failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
     this.send('runtime.engine.response', {
       ok: false,
       error: { code: 'NotSupported', message: 'The requested Protocol or Directory Engine operation is not implemented.', retryable: false }
