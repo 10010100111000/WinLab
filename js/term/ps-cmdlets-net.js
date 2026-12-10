@@ -605,8 +605,8 @@
     } catch (error) {
       throwSharedError(ctx, error, 'DnsServerZone');
     }
-    const zone = (zones || []).find(item => item.name.toLowerCase() === String(zoneName || '').toLowerCase().replace(/\.$/, '') + '.'
-      || item.name.toLowerCase() === String(zoneName || '').toLowerCase());
+    const requestedName = String(zoneName || '').toLowerCase().replace(/\.$/, '');
+    const zone = (zones || []).find(item => item.name.toLowerCase().replace(/\.$/, '') === requestedName);
     if (!zone) {
       ctx.throw({
         message: `No DnsServerZone objects found with property 'ZoneName' equal to '${zoneName}'. Verify the value of the property and retry.`,
@@ -708,6 +708,7 @@
       } catch (error) {
         if (error && error.code === 'DNS_ZONE_EXISTS') {
           cimError(ctx, error.message, { cls: 'DnsServerZone', code: 9609 });
+          return;
         }
         throwSharedError(ctx, error, 'DnsServerZone');
       }
@@ -757,6 +758,7 @@
     } catch (error) {
       if (error && error.code === 'DNS_RECORD_EXISTS') {
         cimError(ctx, error.message, { cls: 'DnsServerResourceRecord', code: 9701 });
+        return null;
       }
       throwSharedError(ctx, error, 'DnsServerResourceRecord');
     }
@@ -811,9 +813,14 @@
           ? await WS.protocol.dns.listRecords(service.id, zone.id)
           : await WS.protocol.dns.listRecords(service.id, zone.id, { ownerName: p.Name, ...(p.RRType ? { type: p.RRType } : {}) });
       } catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      const requestedOwner = String(p.Name).toLowerCase().replace(/\.$/, '');
+      const zoneName = zone.name.toLowerCase().replace(/\.$/, '');
+      const requestedFqdn = requestedOwner === zoneName
+        ? zoneName
+        : (requestedOwner.endsWith('.' + zoneName) ? requestedOwner : requestedOwner + '.' + zoneName);
       records = (records || []).filter(record =>
-        record.fqdn.toLowerCase() === (p.Name.toLowerCase().endsWith(zone.name.toLowerCase()) ? p.Name.toLowerCase() : (p.Name.toLowerCase() + '.' + zone.name.toLowerCase().replace(/\.$/, '') + '.'))
-        || record.ownerName.toLowerCase() === p.Name.toLowerCase());
+        record.fqdn.toLowerCase().replace(/\.$/, '') === requestedFqdn
+        || record.ownerName.toLowerCase() === requestedOwner);
       if (p.RecordId) records = records.filter(record => record.id === p.RecordId);
       if (!records.length) {
         notFound(ctx, 'DnsServerResourceRecord', 'Name', p.Name);
