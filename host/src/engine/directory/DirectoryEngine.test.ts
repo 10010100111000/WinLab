@@ -92,6 +92,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(Object.values(repository.lab.runtimeState.directoryPartitions).map(partition => partition.kind).sort())
       .toEqual(['configuration', 'domain', 'schema']);
     expect(Object.values(repository.lab.runtimeState.directoryReplicas)).toHaveLength(3);
+    const replicas = Object.values(repository.lab.runtimeState.directoryReplicas);
+    const committedUsns = replicas.flatMap(replica => [
+      ...Object.values(replica.objects).map(object => object.usnCreated),
+      ...Object.values(replica.linkedValues).map(link => link.originatingUsn)
+    ]);
+    expect(new Set(committedUsns).size).toBe(committedUsns.length);
+    expect(new Set(replicas.map(replica => replica.highestCommittedUsn)).size).toBe(1);
     expect(Object.keys(repository.lab.runtimeState.sysvolReplicas)).toEqual(['dc-server-02']);
     expect(repository.lab.runtimeState.directoryEvents.map(event => event.type)).toEqual([
       'directory.forest.created',
