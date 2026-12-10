@@ -43,6 +43,7 @@
   let inSequence = 0;
   let snapshotRevision = 0;
   let lastPersistedRevision = 0;
+  let machineFactsRevision = 0;
   let attached = false;
   let disposed = false;
   let runtimeStatus = 'unmounted';
@@ -347,7 +348,41 @@
       providerSnapshotRevision: snapshotRevision,
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
     });
-    return persistState(state);
+    return persistState(state).then(result => {
+      publishMachineFacts();
+      return result;
+    });
+  }
+
+  function collectMachineFacts() {
+    const installedRoles = WS.features && typeof WS.features.installedRoles === 'function'
+      ? WS.features.installedRoles().map(role => role.id)
+      : [];
+    const windowsServices = {};
+    if (WS.svc && typeof WS.svc.list === 'function') {
+      for (const service of WS.svc.list()) {
+        const status = String(service.status || 'Stopped').toLowerCase();
+        windowsServices[service.name] = status === 'running' ? 'running' : status === 'failed' ? 'failed' : 'stopped';
+      }
+    }
+    return {
+      providerId: 'winlab',
+      schemaVersion: 1,
+      revision: ++machineFactsRevision,
+      capturedAt: Date.now(),
+      installedRoles,
+      windowsServices
+    };
+  }
+
+  function publishMachineFacts() {
+    if (!hosted || !attached || !port || disposed) return false;
+    try {
+      send('runtime.machine-facts', collectMachineFacts());
+      return true;
+    } catch (error) {
+      return false;
+    }
   }
 
   function persistState(state) {
@@ -447,6 +482,7 @@
     publishLifecycle,
     markDirty,
     requestEngine,
+    publishMachineFacts,
     dispose,
     reportError: sendError,
     get status() { return runtimeStatus; },

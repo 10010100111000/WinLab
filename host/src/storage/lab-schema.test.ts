@@ -91,6 +91,7 @@ describe('Protocol Service Lab schema', () => {
     expect(lab.runtimeState.domainControllers).toEqual({});
     expect(lab.runtimeState.directoryReplicas).toEqual({});
     expect(lab.runtimeState.sysvolReplicas).toEqual({});
+    expect(lab.runtimeState.machineCapabilities).toEqual({});
     expect(lab.runtimeState.directoryRevision).toBe(0);
     expect(lab.runtimeState.directoryEvents).toEqual([]);
     expect(lab.runtimeState.directoryEventSequence).toBe(0);

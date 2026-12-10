@@ -98,6 +98,7 @@
     if (needsReboot) WS.sys.requireReboot('features');
     WS.store.changed('features');
     for (const n of nodes) if (!n.reboot) fire('install', n.id);
+    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: 'The Windows Modules Installer service entered the running state.' });
     if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
     return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: nodes };
@@ -135,6 +136,7 @@
     st().postTasks = st().postTasks.filter(t => !set.has(t.feature));
     if (needsReboot) WS.sys.requireReboot('features');
     WS.store.changed('features');
+    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
     if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
     return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: [...set].map(id => C.get(id)) };
   }
@@ -147,6 +149,7 @@
       else { delete st().installed[id]; fire('uninstall', id); }
     }
     WS.store.changed('features');
+    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
   });
 
   WS.features = {
