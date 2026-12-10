@@ -162,6 +162,25 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(result.result.answers).toEqual([]);
   });
 
+  it('selects a DNS Service Instance by the destination NIC binding, not insertion order', async () => {
+    const first = repository.lab.runtimeState.services['dns-server-02'];
+    if (first.serviceType !== 'dns') throw new Error('Expected DNS Service Instance.');
+    first.bindings[0].interfaceId = 'nic-server-01';
+    repository.lab.runtimeState.services['dns-server-02-secondary'] = {
+      ...structuredClone(first),
+      id: 'dns-server-02-secondary',
+      bindings: [{ interfaceId: 'nic-server-02', address: '192.168.10.11', port: 53, transport: 'udp' }]
+    };
+
+    const result = await engine.resolveDns(
+      labId, 'server-01', { name: 'www.example.test', type: 'A' }, 'corr-dns-binding-select'
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result.serviceInstanceId).toBe('dns-server-02-secondary');
+    expect(result.result.answers[0]).toMatchObject({ type: 'A', data: { address: '192.0.2.10' } });
+  });
+
   it('returns DNS_SERVICE_STOPPED when the endpoint is installed but stopped', async () => {
     repository.lab.runtimeState.services['dns-server-02'].status = 'stopped';
     const result = await engine.resolveDns(labId, 'server-01', { name: 'www.example.test', type: 'A' }, 'corr-dns-stopped');

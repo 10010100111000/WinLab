@@ -359,10 +359,10 @@ export class ProtocolServiceEngine {
           ? current.runtimeState.clock.simulatedNow
           : this.now();
         const recordedAt = this.now();
-        const service = Object.values(current.runtimeState.services).find((candidate): candidate is DnsServiceInstanceState =>
+        const hostServices = Object.values(current.runtimeState.services).filter((candidate): candidate is DnsServiceInstanceState =>
           candidate.hostMachineId === path.destinationMachineId && candidate.serviceType === 'dns');
 
-        if (!service) {
+        if (!hostServices.length) {
           return {
             changed: true,
             value: serviceFailure(
@@ -372,32 +372,50 @@ export class ProtocolServiceEngine {
             )
           };
         }
+
+        const matchingServices = hostServices.filter(candidate => candidate.bindings.some(item =>
+          item.interfaceId === path.destinationInterfaceId
+          && item.port === 53
+          && item.transport === 'udp'
+          && (!item.address || item.address === path.destinationAddress)));
+
+        if (!matchingServices.length) {
+          return {
+            changed: true,
+            value: serviceFailure(
+              current, path.destinationMachineId, hostServices[0].id, correlationId, simulatedAt, recordedAt,
+              error('DNS_PORT_UNREACHABLE', 'No DNS UDP 53 binding matches the destination NIC and address.', {
+                serviceInstanceIds: hostServices.map(candidate => candidate.id),
+                interfaceId: path.destinationInterfaceId,
+                address: path.destinationAddress
+              }),
+              queryName, parsed.data.type
+            )
+          };
+        }
+
+        if (matchingServices.length > 1) {
+          return {
+            changed: true,
+            value: serviceFailure(
+              current, path.destinationMachineId, undefined, correlationId, simulatedAt, recordedAt,
+              error('DNS_SERVER_UNAVAILABLE', 'Multiple DNS Service Instances claim the same destination endpoint.', {
+                serviceInstanceIds: matchingServices.map(candidate => candidate.id),
+                interfaceId: path.destinationInterfaceId,
+                address: path.destinationAddress
+              }),
+              queryName, parsed.data.type
+            )
+          };
+        }
+
+        const service = matchingServices[0];
         if (service.status !== 'running') {
           return {
             changed: true,
             value: serviceFailure(
               current, path.destinationMachineId, service.id, correlationId, simulatedAt, recordedAt,
               error('DNS_SERVICE_STOPPED', 'The destination DNS Service Instance is not running.', { serviceInstanceId: service.id }),
-              queryName, parsed.data.type
-            )
-          };
-        }
-
-        const binding = service.bindings.find(item =>
-          item.interfaceId === path.destinationInterfaceId
-          && item.port === 53
-          && item.transport === 'udp'
-          && (!item.address || item.address === path.destinationAddress));
-        if (!binding) {
-          return {
-            changed: true,
-            value: serviceFailure(
-              current, path.destinationMachineId, service.id, correlationId, simulatedAt, recordedAt,
-              error('DNS_PORT_UNREACHABLE', 'No running DNS UDP 53 binding matches the destination NIC and address.', {
-                serviceInstanceId: service.id,
-                interfaceId: path.destinationInterfaceId,
-                address: path.destinationAddress
-              }),
               queryName, parsed.data.type
             )
           };
