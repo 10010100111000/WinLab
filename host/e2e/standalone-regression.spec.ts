@@ -22,12 +22,12 @@ for (const suite of suites) {
     });
 
     await expect.poll(
-      () => output.find(line => /^RESULT \\d+ passed, \\d+ failed$/.test(line)) || null,
+      () => output.find(line => /^RESULT \d+ passed, \d+ failed$/.test(line)) || null,
       { timeout: 300_000, message: `The Standalone ${suite} suite did not publish its result.` }
     ).not.toBeNull();
 
-    const result = output.find(line => /^RESULT \\d+ passed, \\d+ failed$/.test(line));
-    expect(result).toMatch(/^RESULT \\d+ passed, 0 failed$/);
+    const result = output.find(line => /^RESULT \d+ passed, \d+ failed$/.test(line));
+    expect(result).toMatch(/^RESULT \d+ passed, 0 failed$/);
     expect(failures).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
