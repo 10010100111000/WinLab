@@ -373,6 +373,7 @@ export class WinLabRuntimeAdapter {
 
     if (parsed.data.engine === 'protocol' && (
       parsed.data.operation === 'service.list'
+      || parsed.data.operation.startsWith('dns.service.')
       || parsed.data.operation.startsWith('dns.zone.')
       || parsed.data.operation.startsWith('dns.record.')
     )) {
