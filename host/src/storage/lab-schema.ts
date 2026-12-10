@@ -620,6 +620,12 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
   }
 
   for (const [domainId, domain] of Object.entries(runtimeState.domains)) {
+    const domainRoot = Object.values(runtimeState.directoryReplicas)
+      .flatMap(replica => Object.values(replica.objects))
+      .find(object => object.id === domain.rootObjectId);
+    if (domainRoot && (domainRoot.objectSid !== domain.domainSid || domainRoot.objectGuid !== domain.domainGuid)) {
+      issue(['runtimeState', 'domains', domainId], 'Domain SID and GUID must match the root naming-context object.');
+    }
     if (domain.id !== domainId) issue(['runtimeState', 'domains', domainId, 'id'], 'Domain record key must equal Domain.id.');
     if (!runtimeState.forests[domain.forestId]) issue(['runtimeState', 'domains', domainId, 'forestId'], 'Domain references a missing Forest.');
     const partition = runtimeState.directoryPartitions[domain.namingContextPartitionId];
