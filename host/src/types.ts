@@ -387,6 +387,7 @@ export interface DirectoryObjectRecord {
   objectClasses: string[];
   rdnAttribute: string;
   rdnValue: string;
+  namingContextRoot: boolean;
   distinguishedName: string;
   parentId?: DirectoryObjectId;
   attributes: Record<string, DirectoryAttributeValue[]>;

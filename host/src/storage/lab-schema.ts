@@ -174,6 +174,7 @@ const DirectoryObjectRecordSchema = z.object({
   objectClasses: z.array(z.string().min(1).max(128)).min(1).max(32),
   rdnAttribute: z.string().min(1).max(128),
   rdnValue: z.string().min(1).max(1024),
+  namingContextRoot: z.boolean(),
   distinguishedName: z.string().min(1).max(2048),
   parentId: id.optional(),
   attributes: z.record(z.string().min(1).max(128), z.array(DirectoryAttributeValueSchema).max(1000)),
@@ -603,9 +604,14 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     if (partition.id !== partitionId) issue(['runtimeState', 'directoryPartitions', partitionId, 'id'], 'Directory Partition record key must equal Partition.id.');
     if (!runtimeState.forests[partition.forestId]) issue(['runtimeState', 'directoryPartitions', partitionId, 'forestId'], 'Directory Partition references a missing Forest.');
     if (partition.domainId && !runtimeState.domains[partition.domainId]) issue(['runtimeState', 'directoryPartitions', partitionId, 'domainId'], 'Directory Partition references a missing Domain.');
-    const rootExists = Object.values(runtimeState.directoryReplicas).some(replica =>
-      replica.partitionId === partitionId && !!replica.objects[partition.rootObjectId]);
-    if (!rootExists) issue(['runtimeState', 'directoryPartitions', partitionId, 'rootObjectId'], 'Partition Root Object must exist in a replica of that Partition.');
+    const rootObjects = Object.values(runtimeState.directoryReplicas)
+      .filter(replica => replica.partitionId === partitionId)
+      .map(replica => replica.objects[partition.rootObjectId])
+      .filter((object): object is NonNullable<typeof object> => !!object);
+    if (!rootObjects.length) issue(['runtimeState', 'directoryPartitions', partitionId, 'rootObjectId'], 'Partition Root Object must exist in a replica of that Partition.');
+    if (rootObjects.some(object => !object.namingContextRoot)) {
+      issue(['runtimeState', 'directoryPartitions', partitionId, 'rootObjectId'], 'Partition Root Object must be marked as a Naming Context Root.');
+    }
   }
 
   for (const [dcId, dc] of Object.entries(runtimeState.domainControllers)) {
@@ -632,6 +638,12 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       const dn = object.distinguishedName.toLowerCase();
       if (distinguishedNames.has(dn)) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'distinguishedName'], 'DN must be unique within a Directory Partition.');
       distinguishedNames.add(dn);
+      if (object.namingContextRoot && object.parentId) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'parentId'], 'A Naming Context Root cannot have a parent object.');
+      }
+      if (!object.namingContextRoot && !object.parentId) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'parentId'], 'A non-root Directory Object must reference its parent object.');
+      }
       if (object.parentId) {
         const parent = replica.objects[object.parentId];
         if (!parent || parent.partitionId !== object.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'parentId'], 'Directory Object parent must exist in the same Partition Replica.');

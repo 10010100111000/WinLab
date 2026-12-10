@@ -246,6 +246,7 @@ interface DirectoryObjectRecord {
   objectClasses: string[];
   rdnAttribute: string;
   rdnValue: string;
+  namingContextRoot: boolean;
   distinguishedName: string;
   parentId?: DirectoryObjectId;
   attributes: Record<string, DirectoryAttributeValue[]>;
@@ -262,7 +263,8 @@ interface DirectoryObjectRecord {
 
 - id 是 Lab 内稳定引用；objectGuid 是 AD 对外暴露的 GUID。两者不可混用。
 - objectSid、objectGUID、objectClass、name、distinguishedName 等系统属性通过类型化字段 / 投影提供，不允许在 attributes 中再写入第二份可变副本。
-- distinguishedName 是由 parentId + rdnAttribute + rdnValue 计算并持久化的查询索引；每次 Rename / Move 必须在同一事务中更新对象及全部后代的 DN。
+- 对普通对象，distinguishedName 是由 parentId + rdnAttribute + rdnValue 计算并持久化的查询索引；每次 Rename / Move 必须在同一事务中更新对象及全部后代的 DN。
+- Naming Context Root 使用 namingContextRoot=true 且 parentId 为空；它的 DN 是完整 Naming Context DN（例如 DC=example,DC=test 或 CN=Configuration,DC=example,DC=test），不能假设其完整 DN 只由单个 RDN 拼接得到。
 - parentId 只能引用同一 Partition 中允许作为容器的对象。Naming Context Root 没有 parent。
 - objectClasses 保留继承顺序，查询时根据 Schema Catalog 计算对象可用属性。
 - attributes 中多值属性始终是数组；属性大小写按 LDAP Display Name 规范化。
