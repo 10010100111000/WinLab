@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/hosted-runtime-bootstrap
+      - feat/directory-engine-rfc004
     paths:
       - ".github/workflows/host-build.yml"
       - "host/**"
@@ -15,6 +16,7 @@ on:
   pull_request:
     branches:
       - docs/ad-lab-architecture-baseline
+      - feat/hosted-runtime-bootstrap
       - main
     paths:
       - ".github/workflows/host-build.yml"
