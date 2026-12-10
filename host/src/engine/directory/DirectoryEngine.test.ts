@@ -328,6 +328,17 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(staffOu.ok).toBe(true);
     if (!staffOu.ok) return;
     const staff = staffOu.result as DirectoryObjectRecord;
+    const engineeringOu = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: staff.id,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Engineering',
+      attributes: {},
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-create-engineering');
+    expect(engineeringOu.ok).toBe(true);
+    if (!engineeringOu.ok) return;
+    const engineering = engineeringOu.result as DirectoryObjectRecord;
 
     const renamed = await engine.execute(labId, 'server-02', runtimeId, 'object.rename', {
       objectId: createdObject.id,
@@ -347,6 +358,24 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       parentId: staff.id,
       distinguishedName: 'CN=alice-renamed,OU=Staff,DC=corp,DC=example,DC=test'
     });
+
+    const protectedDelete = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
+      objectId: staff.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-delete-nonempty-ou');
+    expect(protectedDelete.ok).toBe(false);
+    if (!protectedDelete.ok) expect(protectedDelete.error.code).toBe('DIRECTORY_OBJECT_PROTECTED');
+
+    const renamedOu = await engine.execute(labId, 'server-02', runtimeId, 'object.rename', {
+      objectId: staff.id,
+      rdnValue: 'People',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-rename-ou');
+    expect(renamedOu.ok).toBe(true);
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id].distinguishedName)
+      .toBe('CN=alice-renamed,OU=People,DC=corp,DC=example,DC=test');
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[engineering.id].distinguishedName)
+      .toBe('OU=Engineering,OU=People,DC=corp,DC=example,DC=test');
 
     const deleted = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
       objectId: createdObject.id,
