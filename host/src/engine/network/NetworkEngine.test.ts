@@ -133,6 +133,7 @@ function makeLab(): LabRecord {
       services: {},
       serviceRevision: 0,
       serviceEvents: [],
+      machineCapabilities: {},
       forests: {},
       domains: {},
       directoryPartitions: {},

@@ -126,6 +126,7 @@ Host 为 Directory Engine 提供一个受限的 MachineCapabilitySnapshot：
 ~~~typescript
 interface MachineCapabilitySnapshot {
   machineId: MachineId;
+  runtimeId: string;
   providerId: "winlab";
   revision: number;
   capturedAt: number;
