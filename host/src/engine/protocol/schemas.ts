@@ -14,7 +14,7 @@ export const DnsResolveRequestSchema = z.object({
   server: ipv4Text.optional()
 }).strict();
 
-const DnsRecordInputSchema = z.discriminatedUnion('type', [
+export const DnsRecordInputSchema = z.discriminatedUnion('type', [
   z.object({ ownerName, ttl, type: z.literal('A'), data: z.object({ address: ipv4Text }).strict() }).strict(),
   z.object({ ownerName, ttl, type: z.literal('AAAA'), data: z.object({ address: ipv6Text }).strict() }).strict(),
   z.object({ ownerName, ttl, type: z.literal('CNAME'), data: z.object({ target: dnsName }).strict() }).strict(),
