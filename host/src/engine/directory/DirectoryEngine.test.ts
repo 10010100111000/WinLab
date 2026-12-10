@@ -1,0 +1,185 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { LabRecord } from '../../types';
+import { createDefaultLab } from '../../storage/LabRepository';
+import { LabRecordSchema } from '../../storage/lab-schema';
+import {
+  SecretVault,
+  type SecretVaultRecord,
+  type SecretVaultStorage
+} from '../../storage/SecretVault';
+import { DirectoryEngine, type DirectoryEngineResult } from './DirectoryEngine';
+
+class MemorySecretVaultStorage implements SecretVaultStorage {
+  readonly records = new Map<string, SecretVaultRecord>();
+  async get(id: string): Promise<SecretVaultRecord | null> { return this.records.get(id) || null; }
+  async put(record: SecretVaultRecord): Promise<void> { this.records.set(record.id, structuredClone(record)); }
+  async delete(id: string): Promise<void> { this.records.delete(id); }
+}
+
+class MemoryLabRepository {
+  lab: LabRecord;
+  constructor() {
+    this.lab = createDefaultLab();
+    const machine = this.lab.runtimeState.machines['server-02'];
+    machine.powerState = 'running';
+    machine.bootState = 'ready';
+    this.lab.runtimeState.machineCapabilities['server-02'] = {
+      machineId: 'server-02',
+      runtimeId: 'runtime-server-02',
+      providerId: 'winlab',
+      revision: 1,
+      capturedAt: 1_800_000_000_000,
+      installedRoles: ['AD-Domain-Services'],
+      windowsServices: {}
+    };
+  }
+  async getLab(labId: string): Promise<LabRecord> {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
+    return structuredClone(this.lab);
+  }
+  async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
+    const draft = structuredClone(this.lab);
+    const result = mutate(draft);
+    if (result.changed) this.lab = LabRecordSchema.parse(draft);
+    return result.value;
+  }
+}
+
+describe('Directory Engine v1 Forest bootstrap', () => {
+  const labId = 'ad-lab-default';
+  const runtimeId = 'runtime-server-02';
+  const now = 1_800_000_000_000;
+  let repository: MemoryLabRepository;
+  let secretStorage: MemorySecretVaultStorage;
+  let secretVault: SecretVault;
+  let engine: DirectoryEngine;
+
+  beforeEach(() => {
+    repository = new MemoryLabRepository();
+    secretStorage = new MemorySecretVaultStorage();
+    secretVault = new SecretVault(secretStorage, globalThis.crypto, () => now);
+    engine = new DirectoryEngine(repository as any, secretVault, () => now);
+  });
+
+  async function bootstrap(): Promise<DirectoryEngineResult<unknown>> {
+    return engine.execute(labId, 'server-02', runtimeId, 'forest.bootstrap', {
+      domainDnsName: 'corp.example.test',
+      netbiosName: 'CORP',
+      dsrmPassword: 'DSRM-Lab-Pass!2026'
+    }, 'corr-directory-bootstrap');
+  }
+
+  it('creates a persisted single-domain Forest, three Naming Context replicas and default AD objects', async () => {
+    const result = await bootstrap();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.result).toMatchObject({
+      forest: { functionalLevel: 'WindowsServer2025' },
+      domain: { functionalLevel: 'WindowsServer2025', ridAllocation: { nextRid: 1001 } },
+      domainController: {
+        machineId: 'server-02',
+        promotionState: 'provisioning',
+        ntdsServiceState: 'stopped',
+        isGlobalCatalog: true,
+        dsrmSecretRef: { purpose: 'dsrm-password', format: 'pbkdf2-sha256' }
+      }
+    });
+
+    expect(Object.keys(repository.lab.runtimeState.forests)).toHaveLength(1);
+    expect(Object.keys(repository.lab.runtimeState.domains)).toHaveLength(1);
+    expect(Object.values(repository.lab.runtimeState.directoryPartitions).map(partition => partition.kind).sort())
+      .toEqual(['configuration', 'domain', 'schema']);
+    expect(Object.values(repository.lab.runtimeState.directoryReplicas)).toHaveLength(3);
+    expect(Object.keys(repository.lab.runtimeState.sysvolReplicas)).toEqual(['dc-server-02']);
+    expect(repository.lab.runtimeState.directoryEvents.map(event => event.type)).toEqual([
+      'directory.forest.created',
+      'directory.domain.created',
+      'directory.dc.provisioning'
+    ]);
+
+    const domainReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(replica => repository.lab.runtimeState.directoryPartitions[replica.partitionId].kind === 'domain')!;
+    const names = Object.values(domainReplica.objects).map(object => object.distinguishedName);
+    expect(names).toContain('CN=Administrator,CN=Users,DC=corp,DC=example,DC=test');
+    expect(names).toContain('OU=Domain Controllers,DC=corp,DC=example,DC=test');
+    expect(Object.values(domainReplica.linkedValues).filter(link => link.kind === 'member').length).toBeGreaterThan(0);
+    expect(Object.values(domainReplica.linkedValues).filter(link => link.kind === 'gpo-link')).toHaveLength(2);
+
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'DSRM-Lab-Pass!2026')).toBe(true);
+    expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'wrong-password')).toBe(false);
+    expect(JSON.stringify(repository.lab)).not.toContain('DSRM-Lab-Pass!2026');
+  });
+
+  it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
+    repository.lab.runtimeState.machineCapabilities['server-02'].runtimeId = 'another-runtime';
+    const result = await bootstrap();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('DIRECTORY_RUNTIME_MISMATCH');
+    expect(Object.keys(repository.lab.runtimeState.forests)).toHaveLength(0);
+    expect(secretStorage.records.size).toBe(0);
+  });
+
+  it('refuses promotion when AD DS is not installed', async () => {
+    repository.lab.runtimeState.machineCapabilities['server-02'].installedRoles = [];
+    const result = await bootstrap();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('DIRECTORY_ADDS_ROLE_NOT_INSTALLED');
+    expect(secretStorage.records.size).toBe(0);
+  });
+
+  it('refuses a second Forest and removes the unused DSRM verifier', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const result = await bootstrap();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('DIRECTORY_FOREST_EXISTS');
+    expect(secretStorage.records.size).toBe(1);
+  });
+
+  it('activates a provisioning DC only after the Runtime reports NTDS running', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+
+    const premature = await engine.execute(labId, 'server-02', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-directory-activate-premature');
+    expect(premature.ok).toBe(false);
+    if (!premature.ok) expect(premature.error.code).toBe('DIRECTORY_NTDS_NOT_RUNNING');
+
+    const facts = repository.lab.runtimeState.machineCapabilities['server-02'];
+    facts.revision += 1;
+    facts.capturedAt = now;
+    facts.windowsServices.NTDS = 'running';
+
+    const activated = await engine.execute(labId, 'server-02', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-directory-activate');
+    expect(activated.ok).toBe(true);
+    expect(repository.lab.runtimeState.domainControllers[dc.id]).toMatchObject({
+      promotionState: 'active',
+      ntdsServiceState: 'running'
+    });
+    expect(repository.lab.runtimeState.directoryEvents.map(event => event.type)).toContain('directory.dc.activated');
+  });
+
+  it('lists Forest, Domain, Partitions, DCs and replica summaries through read operations', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const forest = await engine.execute(labId, 'server-02', runtimeId, 'forest.get', {}, 'corr-directory-forest-get');
+    const domain = await engine.execute(labId, 'server-02', runtimeId, 'domain.get', {}, 'corr-directory-domain-get');
+    const partitions = await engine.execute(labId, 'server-02', runtimeId, 'partition.list', {}, 'corr-directory-partitions');
+    const dcs = await engine.execute(labId, 'server-02', runtimeId, 'dc.list', {}, 'corr-directory-dcs');
+    const replicas = await engine.execute(labId, 'server-02', runtimeId, 'replica.list', {}, 'corr-directory-replicas');
+
+    expect(forest.ok).toBe(true);
+    expect(domain.ok).toBe(true);
+    expect(partitions.ok && partitions.result).toHaveLength(3);
+    expect(dcs.ok && dcs.result).toHaveLength(1);
+    expect(replicas.ok && replicas.result).toHaveLength(3);
+  });
+});
