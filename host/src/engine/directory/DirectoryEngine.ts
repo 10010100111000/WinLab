@@ -343,7 +343,7 @@ function createForest(
   const invocationId = crypto.randomUUID();
   const domainSid = createDomainSid();
   const usnAllocator = { value: 0 };
-  const functionalLevel = request.functionalLevel || 'WindowsServer2025';
+  const functionalLevel = (request.functionalLevel || 'WindowsServer2025') as ForestState['functionalLevel'];
 
   const schemaReplica = createReplica(makeId('directory-replica'), schemaPartitionId, domainControllerId, invocationId);
   const configurationReplica = createReplica(makeId('directory-replica'), configurationPartitionId, domainControllerId, invocationId);
@@ -494,7 +494,7 @@ function createForest(
       poolEnd: 2000,
       ridMasterDcId: domainControllerId
     },
-    functionalLevel
+    functionalLevel: functionalLevel as DomainState['functionalLevel']
   };
   const domainController: DomainControllerState = {
     id: domainControllerId,
