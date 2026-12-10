@@ -15,7 +15,7 @@ import type {
 } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { SecretVault } from '../../storage/SecretVault';
-import { DirectoryEngineRequestSchema } from './schemas';
+import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
 
 export type DirectoryEngineErrorCode =
   | 'DIRECTORY_INVALID_REQUEST'
@@ -310,7 +310,7 @@ function createForest(
   lab: LabRecord,
   callerMachineId: string,
   runtimeId: string,
-  request: Extract<ReturnType<typeof DirectoryEngineRequestSchema.parse>, { operation: 'forest.bootstrap' }>['arguments'],
+  request: Extract<DirectoryEngineRequest, { operation: 'forest.bootstrap' }>['arguments'],
   dsrmSecretRef: SecretRef,
   now: number,
   correlationId: string

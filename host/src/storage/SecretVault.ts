@@ -48,12 +48,17 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
 export class IndexedDbSecretVaultStorage implements SecretVaultStorage {
   private database: Promise<IDBDatabase> | null = null;
 
-  constructor(private readonly factory: IDBFactory = indexedDB) {}
+  constructor(private readonly factory?: IDBFactory) {}
 
   private open(): Promise<IDBDatabase> {
     if (this.database) return this.database;
     this.database = new Promise((resolve, reject) => {
-      const request = this.factory.open(DATABASE_NAME, DATABASE_VERSION);
+      const factory = this.factory || globalThis.indexedDB;
+      if (!factory) {
+        reject(new Error('IndexedDB is unavailable in this environment.'));
+        return;
+      }
+      const request = factory.open(DATABASE_NAME, DATABASE_VERSION);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains(STORE_NAME)) {
