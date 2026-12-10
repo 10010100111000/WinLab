@@ -274,6 +274,10 @@ const DomainStateSchema = z.object({
   forestId: id,
   namingContextPartitionId: id,
   rootObjectId: id,
+  netbiosName: z.string().min(1).max(15),
+  dnsName: z.string().min(1).max(253),
+  domainGuid: z.string().uuid(),
+  domainSid: z.string().min(1).max(128),
   ridAllocation: RidAllocationStateSchema,
   functionalLevel: z.string().min(1).max(64).optional()
 });

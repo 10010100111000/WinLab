@@ -170,6 +170,10 @@ interface DomainState {
   forestId: ForestId;
   namingContextPartitionId: DirectoryPartitionId;
   rootObjectId: DirectoryObjectId;
+  netbiosName: string;
+  dnsName: string;
+  domainGuid: string;
+  domainSid: string;
   ridAllocation: RidAllocationState;
   functionalLevel?: string;
 }

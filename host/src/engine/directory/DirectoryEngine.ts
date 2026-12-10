@@ -486,6 +486,8 @@ function createForest(
     rootObjectId: domainRoot.id,
     domainSid,
     domainGuid: domainRoot.objectGuid,
+    dnsName: domainDnsName,
+    netbiosName,
     ridAllocation: {
       nextRid: 1001,
       poolStart: 1000,
