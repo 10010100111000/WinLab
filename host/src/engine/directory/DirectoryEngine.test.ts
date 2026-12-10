@@ -235,8 +235,15 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(first.result).toMatchObject({ total: 1, offset: 0, pageSize: 1, nextOffset: null });
-    expect(first.result.objects[0]).toMatchObject({ rdnValue: 'Administrator' });
+    const page = first.result as {
+      objects: Array<{ rdnValue: string }>;
+      total: number;
+      offset: number;
+      pageSize: number;
+      nextOffset: number | null;
+    };
+    expect(page).toMatchObject({ total: 1, offset: 0, pageSize: 1, nextOffset: null });
+    expect(page.objects[0]).toMatchObject({ rdnValue: 'Administrator' });
 
     const invalid = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
       filter: { op: 'present', attribute: 'notARealAttribute' }

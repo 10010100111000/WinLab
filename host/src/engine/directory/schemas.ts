@@ -44,7 +44,10 @@ function validateFilterLimits(filter: DirectoryFilter, depth = 1, counter = { co
   if (depth > 8 || counter.count > 64) return false;
   if (filter.op === 'and' || filter.op === 'or') return filter.filters.every(child => validateFilterLimits(child, depth + 1, counter));
   if (filter.op === 'not') return validateFilterLimits(filter.filter, depth + 1, counter);
-  return directoryFilterAttributes.has(filter.attribute.toLowerCase());
+  if (filter.op === 'eq' || filter.op === 'present' || filter.op === 'prefix') {
+    return directoryFilterAttributes.has(filter.attribute.toLowerCase());
+  }
+  return false;
 }
 
 const ObjectLookupArgumentsSchema = z.object({
