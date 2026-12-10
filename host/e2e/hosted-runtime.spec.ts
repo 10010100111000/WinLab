@@ -229,7 +229,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   // Seed a persisted authoritative DNS Service Instance on SERVER02.
   await page.evaluate(async () => {
     const openDatabase = () => new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('ad-lab-host-v1');
+      const request = indexedDB.open('adlab-host-v1');
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error || new Error('Could not open the Lab database.'));
     });
