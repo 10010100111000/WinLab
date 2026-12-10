@@ -380,19 +380,19 @@ function createForest(
   });
 
   const users = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Users', domainRoot, {});
-  const computers = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Computers', domainRoot, {});
+  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Computers', domainRoot, {});
   const domainControllersOu = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'organizationalUnit'], 'OU', 'Domain Controllers', domainRoot, {
     ou: stringValue('Domain Controllers')
   });
   const builtin = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'builtinDomain'], 'CN', 'Builtin', domainRoot, {});
-  const foreignSecurityPrincipals = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'ForeignSecurityPrincipals', domainRoot, {});
+  addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'ForeignSecurityPrincipals', domainRoot, {});
   const system = addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'System', domainRoot, {});
   addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Managed Service Accounts', domainRoot, {});
   addObject(domainReplica, domainPartitionId, domainSid, now, ['top', 'container'], 'CN', 'Keys', domainRoot, {});
 
   const domainAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Admins', 512, 'global');
-  const domainUsers = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Users', 513, 'global');
-  const domainGuests = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Guests', 514, 'global');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Users', 513, 'global');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Guests', 514, 'global');
   addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Computers', 515, 'global');
   const domainControllers = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Domain Controllers', 516, 'global');
   const schemaAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, users, 'Schema Admins', 518, 'universal');
