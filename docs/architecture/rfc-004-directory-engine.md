@@ -78,25 +78,13 @@ Directory Engine 负责：
 
 ### 4.1 Lab Runtime State
 
-RFC 001 §15 定义的目录资源在本 RFC 中正式解释为：
+RFC 001 §15 已将 Forest、Domain、Partition、DC、Replica 和 SYSVOL 放在 LabRuntimeState。RFC 004 对该结构作如下明确约束：
 
-~~~typescript
-interface DirectoryRuntimeState {
-  forests: Record<ForestId, ForestState>;
-  domains: Record<DomainId, DomainState>;
-  directoryPartitions: Record<DirectoryPartitionId, DirectoryPartitionState>;
-  domainControllers: Record<DomainControllerId, DomainControllerState>;
-  directoryReplicas: Record<DirectoryReplicaId, DirectoryReplicaState>;
-  sysvolReplicas: Record<DomainControllerId, SysvolReplicaState>;
-  revision: number;
-  events: DirectoryEvent[];
-  eventSequence: number;
-}
-~~~
-
-上述字段在 LabRuntimeState 中展开或通过 directory 子对象组织，最终 TypeScript / Zod 结构必须只选一种形式，不得同时保存两份。
-
-建议实现使用 runtimeState.directory 聚合目录字段；若为了与 RFC 001 v0.4 兼容而保留顶层字段，则顶层字段是唯一存储形式，禁止再添加镜像 directory 副本。
+- 继续使用 RFC 001 §15 的顶层字段：forests、domains、directoryPartitions、domainControllers、directoryReplicas、sysvolReplicas。
+- 新增 directoryRevision、directoryEvents、directoryEventSequence。
+- 不新增 runtimeState.directory 镜像对象，也不把同一批 Map 同时放在顶层和子对象中。
+- Network / Protocol / Directory 各自拥有独立 Revision 和 Event Sequence；Lab runtimeRevision 仍作为整个 Lab 的提交版本。
+- DirectoryIndexes 只存在于 Engine 内存，不写入 Lab Package。
 
 ### 4.2 权威来源
 
@@ -144,6 +132,7 @@ interface DomainState {
   namingContextPartitionId: DirectoryPartitionId;
   rootObjectId: DirectoryObjectId;
   ridAllocation: RidAllocationState;
+  functionalLevel?: string;
 }
 
 interface DirectoryPartitionState {
@@ -165,7 +154,7 @@ interface RidAllocationState {
 
 规则：
 
-- ForestState.dnsRoot、DomainState.dnsName、netbiosName、domainSid、domainGuid 是根对象属性的查询投影，不允许作为独立可写副本。
+- ForestState.dnsRoot、DomainState.dnsName、netbiosName、domainSid、domainGuid 和 functionalLevel 是根对象属性的查询投影，不允许作为独立可写副本。
 - DirectoryPartitionState.namingContextDn 是 Partition Root Object 的规范 DN 投影。
 - DomainState.ridAllocation 是模拟器的 RID 分配器状态，不代替 AD 对象的 objectSid。
 - 第一阶段只有一个 Domain 和一个 DC，RID 由单一 Host 事务分配；不能通过随机 SID 规避唯一性校验。
@@ -238,6 +227,7 @@ type DirectoryAttributeValue =
 interface DirectoryObjectRecord {
   id: DirectoryObjectId;
   objectGuid: string;
+  objectSid?: string;
   partitionId: DirectoryPartitionId;
   objectClasses: string[];
   rdnAttribute: string;
@@ -356,6 +346,7 @@ Directory Engine 必须提供统一的 DN Parser / Normalizer，不得在 UI、P
 Group Membership 和 GPO Link 使用 Replica 内的规范化 Linked Value，不保存反向列表。
 
 ~~~typescript
+type DirectoryLinkedValueId = string;
 type DirectoryLinkedValueKind = "member" | "gpo-link";
 
 interface DirectoryLinkedValue {
@@ -374,7 +365,7 @@ interface DirectoryLinkedValue {
 
 - member：source 是 Group，target 是 User / Group / Computer / Foreign Security Principal。
 - memberOf：只读反向投影，由 member Linked Value 查询得到。
-- gpo-link：source 是 Domain / OU / Site，target 是 GPC Object；order 和 options 表示链接顺序、Enforced、Disabled 等位标志。
+- gpo-link：source 是 Domain / OU / Site，target 是 GPC Object；order 使用从 1 开始的链接顺序（1 优先级最高），options 使用 AD gPLink 位标志：0x1 = Disabled，0x2 = Enforced。
 - 删除对象时，必须在同一事务清理或转换所有引用该对象的 Linked Value。
 - 多 DC 复制阶段必须支持 Linked Value Replication Metadata；第一阶段只保存本地版本和起源元数据。
 
@@ -390,9 +381,10 @@ Group 对象必须有类型化属性：
 
 第一阶段单域组范围约束：
 
-- Global Group 可包含同一 Domain 的 User、Computer 和允许的 Global Group。
-- Universal Group 可包含 Forest 范围内允许的 Security Principal；跨域对象在 Trust 未实现前返回 NotSupported。
-- Domain Local Group 可包含本域对象；跨域成员规则在 Trust v1 之后实现。
+- Global Group 可包含同一 Domain 的 User、Computer 和 Global Group。
+- Universal Group 可包含同一 Forest 中的 User、Computer、Global Group 和 Universal Group；不得包含 Domain Local Group。
+- Domain Local Group 可包含同一 Domain 的 User、Computer、Global Group、Universal Group 和 Domain Local Group。
+- 跨 Domain / Forest 成员在 Trust 和跨域语义实现前返回 NotSupported。
 - Distribution Group 不参与 Security Token。
 - 禁止环形嵌套组；查询必须有 visited 集合和深度上限。
 - primaryGroupID 不创建 member Linked Value；Get-ADGroupMember / Token Expansion 必须单独计算 Primary Group 成员。
@@ -474,12 +466,13 @@ Token 至少包含：
 第一阶段规则：
 
 1. Token 由 Host Authentication Context 生成；Runtime 请求不得自行提交 principalSid 或任意 tokenSids。
-2. 按对象祖先链计算适用的 Inherited ACE。
-3. 保留显式与继承 ACE 的原始顺序。
-4. 按 ACE 的 Trustee SID、Access Mask、Object GUID 和继承标志计算 Allow / Deny。
-5. 只有所需权限全部满足时才允许操作；未满足的权限不能通过 UI 层绕过。
-6. Owner、Creator Owner、SELF 等特殊 SID 必须有明确语义；未实现的特殊 ACE 返回 NotSupported，不得按普通 Allow 处理。
-7. SACL Audit 只产生审计事件，不参与 Allow / Deny 决策。
+2. 按对象祖先链计算适用的 Inherited ACE；Container-Inherit、Object-Inherit、No-Propagate、Inherit-Only 必须有独立语义。
+3. 显式 ACE 顺序必须原样保留；继承 ACE 按继承来源和对象类型计算，不得在持久化时覆盖显式 ACE。
+4. 从 Requested Access Mask 建立 Remaining Mask，按有效 DACL 顺序遍历匹配的 ACE：匹配 Deny ACE 与 Remaining Mask 相交时拒绝；匹配 Allow ACE 时从 Remaining Mask 移除已授权位；Remaining Mask 归零才允许。
+5. Object-specific ACE 必须同时匹配 Object Type GUID / Inherited Object Type GUID；不匹配的 ACE 不参与本次检查。
+6. 只有所需权限全部满足时才允许操作；未满足的权限不能通过 UI 层绕过。
+7. Owner、Creator Owner、SELF 等特殊 SID 必须有明确语义；未实现的特殊 ACE 返回 NotSupported，不得按普通 Allow 处理。
+8. SACL Audit 只产生审计事件，不参与 Allow / Deny 决策。
 
 ### 7.3 权限操作
 
@@ -660,6 +653,7 @@ DirectoryAuthContext 不是 Runtime 可提交的参数。tokenSids 和 principal
 | object.rename | 修改 RDN 并更新后代 DN |
 | object.move | 修改 Parent 并更新后代 DN |
 | object.delete | 删除 / Tombstone 对象 |
+| object.restore | 从 Tombstone 恢复对象（受保留期和引用校验约束） |
 | group.member.add | 添加成员 Linked Value |
 | group.member.remove | 删除成员 Linked Value |
 | group.member.list | 查询直接 / 递归成员 |
