@@ -475,7 +475,7 @@
   }
   defineNative('dnscmd', (argv, io) => {
     if (WS.runtime && WS.runtime.hosted) {
-      io.writeLine('DNS Server administration commands are not implemented in Hosted mode yet; DNS client queries use the Lab Protocol Service Engine.');
+      io.writeLine('dnscmd is not yet connected to the Hosted DNS Service Registry. Use the DnsServer PowerShell cmdlets for zone and record administration.');
       return 1;
     }
     const D = WS.dns;
