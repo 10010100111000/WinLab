@@ -243,18 +243,22 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 
     const console = new ws.term.TextConsole();
     const ps = new ws.ps.Session({ console });
-    await ps.execute('Add-DnsServerPrimaryZone -Name example.test -PassThru');
+    await ps.execute('Add-DnsServerPrimaryZone -Name example.test -PassThru -Confirm:$false');
     const zoneCreate = console.text();
+    const zoneCreateErrors = ps.errors.map(item => item.message);
     console.clear();
-    await ps.execute('Add-DnsServerResourceRecordA -Name www -ZoneName example.test -IPv4Address 192.0.2.10 -PassThru');
+    await ps.execute('Get-DnsServerZone');
+    const zonesAfterCreate = console.text();
+    console.clear();
+    await ps.execute('Add-DnsServerResourceRecordA -Name www -ZoneName example.test -IPv4Address 192.0.2.10 -PassThru -Confirm:$false');
     const wwwRecord = console.text();
     console.clear();
-    await ps.execute('Add-DnsServerResourceRecordA -Name dc -ZoneName example.test -IPv4Address 192.168.10.11 -PassThru');
+    await ps.execute('Add-DnsServerResourceRecordA -Name dc -ZoneName example.test -IPv4Address 192.168.10.11 -PassThru -Confirm:$false');
     const dcRecord = console.text();
     console.clear();
-    await ps.execute('Add-DnsServerResourceRecordSrv -Name _ldap._tcp -ZoneName example.test -DomainName dc.example.test -Port 389 -Priority 0 -Weight 100 -PassThru');
+    await ps.execute('Add-DnsServerResourceRecordSrv -Name _ldap._tcp -ZoneName example.test -DomainName dc.example.test -Port 389 -Priority 0 -Weight 100 -PassThru -Confirm:$false');
     const srvRecord = console.text();
-    return { role, service, sync, zoneCreate, wwwRecord, dcRecord, srvRecord, errors: ps.errors.map(item => item.message) };
+    return { role, service, sync, zoneCreate, zoneCreateErrors, zonesAfterCreate, wwwRecord, dcRecord, srvRecord, errors: ps.errors.map(item => item.message) };
   });
   expect(dnsRoleSetup.role.ok).toBe(true);
   expect(dnsRoleSetup.service.ok).toBe(true);
