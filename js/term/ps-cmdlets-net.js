@@ -546,6 +546,275 @@
       }
     } });
 
+
+  /* ================================================================ Hosted DNS Server administration */
+  const DNS_SERVER_ZONE_CIM = 'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerZone';
+  const DNS_SERVER_RECORD_CIM = 'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerResourceRecord';
+  view(DNS_SERVER_ZONE_CIM, { table: { columns: [
+    { label: 'ZoneName', width: 34, value: 'ZoneName' },
+    { label: 'ZoneType', width: 12, value: 'ZoneType' },
+    { label: 'IsDsIntegrated', width: 15, value: 'IsDsIntegrated' },
+    { label: 'IsPaused', value: 'IsPaused' }
+  ] } });
+  view(DNS_SERVER_RECORD_CIM, { table: { columns: [
+    { label: 'HostName', width: 34, value: 'HostName' },
+    { label: 'RecordType', width: 12, value: 'RecordType' },
+    { label: 'RecordData', width: 34, value: 'RecordData' },
+    { label: 'TimeToLive', value: 'TimeToLive' }
+  ] } });
+
+  async function hostedDnsServer(ctx) {
+    if (!isHostedNetwork()) {
+      ctx.throw({
+        message: 'DnsServer administration cmdlets currently require the Hosted Protocol Service Engine.',
+        category: 'NotImplemented',
+        exception: 'NotSupportedException',
+        id: 'HostedDnsRequired,' + ctx.name
+      });
+    }
+    let services;
+    try {
+      services = await WS.protocol.dns.listServices();
+    } catch (error) {
+      throwSharedError(ctx, error, 'DnsServer');
+    }
+    const service = (services || []).find(item => item.serviceType === 'dns');
+    if (!service) {
+      ctx.throw({
+        message: 'The DNS Server role has no registered Protocol Service Instance on this Machine.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVER_NOT_CONFIGURED,' + ctx.name
+      });
+    }
+    if (service.status !== 'running') {
+      ctx.throw({
+        message: 'The DNS Server service is not running.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVICE_STOPPED,' + ctx.name
+      });
+    }
+    return service;
+  }
+
+  async function hostedDnsZone(ctx, service, zoneName) {
+    let zones;
+    try {
+      zones = await WS.protocol.dns.listZones(service.id);
+    } catch (error) {
+      throwSharedError(ctx, error, 'DnsServerZone');
+    }
+    const zone = (zones || []).find(item => item.name.toLowerCase() === String(zoneName || '').toLowerCase().replace(/\.$/, '') + '.'
+      || item.name.toLowerCase() === String(zoneName || '').toLowerCase());
+    if (!zone) notFound(ctx, 'DnsServerZone', 'ZoneName', zoneName);
+    return zone;
+  }
+
+  function dnsServerZoneObject(zone) {
+    return psobj(DNS_SERVER_ZONE_CIM, {
+      ZoneName: zone.name.replace(/\.$/, ''),
+      ZoneType: 'Primary',
+      IsDsIntegrated: false,
+      IsPaused: !!zone.paused,
+      IsReverseLookupZone: /^\\d+\\.in-addr\\.arpa\\.$/i.test(zone.name),
+      ZoneFile: zone.fileName,
+      DynamicUpdate: 'None',
+      SerialNumber: zone.serial,
+      RecordCount: zone.recordCount
+    }, { str: zone.name.replace(/\.$/, ''), hidden: { __dnsZoneId: zone.id } });
+  }
+
+  function dnsServerRecordObject(record) {
+    const data = record.data || {};
+    let recordData = '';
+    const extra = {};
+    switch (record.type) {
+      case 'A':
+      case 'AAAA':
+        recordData = data.address;
+        extra.IPv4Address = record.type === 'A' ? data.address : undefined;
+        extra.IPv6Address = record.type === 'AAAA' ? data.address : undefined;
+        break;
+      case 'CNAME':
+        recordData = data.target;
+        extra.HostNameAlias = data.target;
+        break;
+      case 'NS':
+      case 'PTR':
+        recordData = data.target;
+        extra.NameServer = record.type === 'NS' ? data.target : undefined;
+        extra.PtrDomainName = record.type === 'PTR' ? data.target : undefined;
+        break;
+      case 'MX':
+        recordData = data.exchange + ' preference=' + data.preference;
+        extra.MailExchange = data.exchange;
+        extra.Preference = data.preference;
+        break;
+      case 'SRV':
+        recordData = data.target + ':' + data.port;
+        Object.assign(extra, { DomainName: data.target, Port: data.port, Priority: data.priority, Weight: data.weight });
+        break;
+      case 'TXT':
+        recordData = data.strings.join(' ');
+        extra.DescriptiveText = data.strings;
+        break;
+      case 'SOA':
+        recordData = data.primaryServer;
+        Object.assign(extra, { PrimaryServer: data.primaryServer, ResponsibleParty: data.responsibleParty });
+        break;
+    }
+    return psobj(DNS_SERVER_RECORD_CIM, {
+      HostName: record.fqdn.replace(/\.$/, ''),
+      RecordType: record.type,
+      RecordData: recordData,
+      TimeToLive: record.ttl,
+      RecordId: record.id,
+      ...extra
+    }, { str: record.fqdn.replace(/\.$/, ''), hidden: { __dnsRecordId: record.id, __dnsRecordType: record.type } });
+  }
+
+  cmdlet({ name: 'Get-DnsServerZone', module: 'DnsServer', synopsis: 'Gets zones hosted by the local DNS Server.',
+    params: { Name: { type: 'string[]', pos: 0 } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      let zones;
+      try { zones = await WS.protocol.dns.listZones(service.id); }
+      catch (error) { throwSharedError(ctx, error, 'DnsServerZone'); }
+      const names = p.Name ? toArray(p.Name) : null;
+      for (const zone of zones || []) {
+        if (names && !names.some(name => wild(name, zone.name.replace(/\.$/, '')))) continue;
+        ctx.out(dnsServerZoneObject(zone));
+      }
+    } });
+
+  cmdlet({ name: 'Add-DnsServerPrimaryZone', module: 'DnsServer', synopsis: 'Creates a standard file-backed primary DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneFile: { type: 'string' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      if (!(await ctx.confirm('Create', 'DNS primary zone ' + p.Name))) return;
+      try {
+        const zone = await WS.protocol.dns.createZone(service.id, p.Name, p.ZoneFile);
+        if (p.PassThru) ctx.out(dnsServerZoneObject(zone));
+      } catch (error) {
+        if (error && error.code === 'DNS_ZONE_EXISTS') {
+          cimError(ctx, error.message, { cls: 'DnsServerZone', code: 9609 });
+        }
+        throwSharedError(ctx, error, 'DnsServerZone');
+      }
+    } });
+
+  cmdlet({ name: 'Remove-DnsServerZone', module: 'DnsServer', synopsis: 'Removes a DNS zone from the local DNS Server.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      const zone = await hostedDnsZone(ctx, service, p.Name);
+      if (!p.Force && !(await ctx.confirm('Remove', 'DNS zone ' + zone.name))) return;
+      try { await WS.protocol.dns.deleteZone(service.id, zone.id); }
+      catch (error) { throwSharedError(ctx, error, 'DnsServerZone'); }
+    } });
+
+  cmdlet({ name: 'Get-DnsServerResourceRecord', module: 'DnsServer', synopsis: 'Gets resource records from a DNS zone.',
+    params: {
+      ZoneName: { type: 'string', mandatory: true },
+      Name: { type: 'string' },
+      RRType: { type: 'enum', values: ['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA'] }
+    },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+      let records;
+      try {
+        records = await WS.protocol.dns.listRecords(service.id, zone.id, {
+          ...(p.Name != null ? { ownerName: p.Name } : {}),
+          ...(p.RRType ? { type: p.RRType } : {})
+        });
+      } catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      for (const record of records || []) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  async function addHostedDnsRecord(ctx, p, type, data) {
+    const service = await hostedDnsServer(ctx);
+    const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+    if (!(await ctx.confirm('Create', type + ' record ' + p.Name + ' in ' + zone.name))) return null;
+    try {
+      return await WS.protocol.dns.addRecord(service.id, zone.id, {
+        ownerName: p.Name,
+        ttl: p.TimeToLive == null ? 3600 : p.TimeToLive,
+        type,
+        data
+      });
+    } catch (error) {
+      if (error && error.code === 'DNS_RECORD_EXISTS') {
+        cimError(ctx, error.message, { cls: 'DnsServerResourceRecord', code: 9701 });
+      }
+      throwSharedError(ctx, error, 'DnsServerResourceRecord');
+    }
+  }
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordA', module: 'DnsServer', synopsis: 'Adds an IPv4 host record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, IPv4Address: { type: 'string', mandatory: true }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'A', { address: p.IPv4Address });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordCName', module: 'DnsServer', synopsis: 'Adds a canonical-name record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, HostNameAlias: { type: 'string', mandatory: true }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'CNAME', { target: p.HostNameAlias });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordSrv', module: 'DnsServer', synopsis: 'Adds a service-location record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, DomainName: { type: 'string', mandatory: true }, Port: { type: 'int', mandatory: true }, Priority: { type: 'int' }, Weight: { type: 'int' }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'SRV', {
+        target: p.DomainName,
+        port: p.Port,
+        priority: p.Priority == null ? 0 : p.Priority,
+        weight: p.Weight == null ? 0 : p.Weight
+      });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Add-DnsServerResourceRecordTxt', module: 'DnsServer', synopsis: 'Adds a text record to a DNS zone.',
+    shouldProcess: true,
+    params: { Name: { type: 'string', mandatory: true }, ZoneName: { type: 'string', mandatory: true }, DescriptiveText: { type: 'string[]', mandatory: true }, TimeToLive: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const record = await addHostedDnsRecord(ctx, p, 'TXT', { strings: toArray(p.DescriptiveText).map(String) });
+      if (p.PassThru && record) ctx.out(dnsServerRecordObject(record));
+    } });
+
+  cmdlet({ name: 'Remove-DnsServerResourceRecord', module: 'DnsServer', synopsis: 'Removes resource records from a DNS zone.',
+    shouldProcess: true,
+    params: { ZoneName: { type: 'string', mandatory: true }, Name: { type: 'string', mandatory: true }, RRType: { type: 'enum', values: ['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA'] }, RecordId: { type: 'string' }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await hostedDnsServer(ctx);
+      const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+      let records;
+      try {
+        records = p.RecordId
+          ? await WS.protocol.dns.listRecords(service.id, zone.id)
+          : await WS.protocol.dns.listRecords(service.id, zone.id, { ownerName: p.Name, ...(p.RRType ? { type: p.RRType } : {}) });
+      } catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      records = (records || []).filter(record =>
+        record.fqdn.toLowerCase() === (p.Name.toLowerCase().endsWith(zone.name.toLowerCase()) ? p.Name.toLowerCase() : (p.Name.toLowerCase() + '.' + zone.name.toLowerCase().replace(/\.$/, '') + '.'))
+        || record.ownerName.toLowerCase() === p.Name.toLowerCase());
+      if (p.RecordId) records = records.filter(record => record.id === p.RecordId);
+      if (!records.length) notFound(ctx, 'DnsServerResourceRecord', 'Name', p.Name);
+      if (!p.Force && !(await ctx.confirm('Remove', records.length + ' DNS resource record(s) from ' + zone.name))) return;
+      for (const record of records) {
+        try { await WS.protocol.dns.removeRecord(service.id, zone.id, record.id); }
+        catch (error) { throwSharedError(ctx, error, 'DnsServerResourceRecord'); }
+      }
+    } });
+
   /* ================================================================ shared IPv4 routes */
   const ROUTE_CIM = 'Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetRoute';
   const routeObj = (route, adapter) => psobj(ROUTE_CIM, {
