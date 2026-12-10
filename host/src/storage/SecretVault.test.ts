@@ -73,7 +73,7 @@ describe('SecretVault', () => {
     const storage = new MemorySecretVaultStorage();
     const vault = new SecretVault(storage, globalThis.crypto);
 
-    await expect(vault.create('lab-one', 'dsrm-password', 'short')).rejects.toThrow(/8 and 1024/);
+    await expect(vault.create('lab-one', 'dsrm-password', 'short', 'server-01')).rejects.toThrow(/8 and 1024/);
     expect(storage.records.size).toBe(0);
   });
 });
