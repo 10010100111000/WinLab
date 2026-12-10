@@ -92,6 +92,30 @@ describe('Protocol Service Lab schema', () => {
     expect(parsed.runtimeState.services['dns-server-01'].serviceType).toBe('dns');
   });
 
+  it('accepts valid compressed IPv6 AAAA records in persisted zones', () => {
+    const lab = withDnsService();
+    dnsZone(lab).records.push({
+      id: 'record-aaaa',
+      ownerName: 'ipv6',
+      ttl: 300,
+      type: 'AAAA',
+      data: { address: '2001:db8::10' }
+    });
+    expect(LabRecordSchema.safeParse(lab).success).toBe(true);
+  });
+
+  it('rejects malformed IPv6 AAAA records in persisted zones', () => {
+    const lab = withDnsService();
+    dnsZone(lab).records.push({
+      id: 'record-invalid-aaaa',
+      ownerName: 'invalid-ipv6',
+      ttl: 300,
+      type: 'AAAA',
+      data: { address: '::::' }
+    });
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+  });
+
   it('rejects a DNS Service binding to another Machine NIC', () => {
     const lab = withDnsService();
     lab.runtimeState.services['dns-server-01'].bindings[0].interfaceId = 'nic-server-02';

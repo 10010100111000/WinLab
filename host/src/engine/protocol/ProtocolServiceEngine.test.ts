@@ -382,6 +382,27 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(events).toContain('protocol.dns.record.removed');
   });
 
+  it('accepts valid IPv6 AAAA records and rejects malformed addresses', async () => {
+    const valid = await engine.manageDns(
+      labId, 'server-02', 'dns.record.add', 'dns-server-02',
+      {
+        zoneId: 'zone-example-test',
+        record: { ownerName: 'ipv6', ttl: 300, type: 'AAAA', data: { address: '2001:db8::10' } }
+      }, 'corr-dns-record-aaaa-valid'
+    );
+    expect(valid.ok).toBe(true);
+
+    const invalid = await engine.manageDns(
+      labId, 'server-02', 'dns.record.add', 'dns-server-02',
+      {
+        zoneId: 'zone-example-test',
+        record: { ownerName: 'invalid-ipv6', ttl: 300, type: 'AAAA', data: { address: '::::' } }
+      }, 'corr-dns-record-aaaa-invalid'
+    );
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) expect(invalid.error.code).toBe('DNS_INVALID_RECORD');
+  });
+
   it('protects primary zone apex SOA and the last NS record from deletion', async () => {
     const soa = await engine.manageDns(
       labId, 'server-02', 'dns.record.remove', 'dns-server-02',

@@ -76,7 +76,7 @@ const DnsRecordBaseSchema = z.object({
   ownerName: z.string().min(1).max(253),
   ttl: z.number().int().min(0).max(2147483647)
 });
-const ipv6Text = z.string().min(2).max(45).regex(/^[0-9a-f:]+$/i).refine(value => value.includes(':'));
+const ipv6Text = z.ipv6();
 const DnsResourceRecordSchema = z.discriminatedUnion('type', [
   DnsRecordBaseSchema.extend({ type: z.literal('A'), data: z.object({ address: ipv4Text }) }),
   DnsRecordBaseSchema.extend({ type: z.literal('AAAA'), data: z.object({ address: ipv6Text }) }),

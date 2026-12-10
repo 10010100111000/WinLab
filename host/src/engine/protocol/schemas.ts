@@ -4,7 +4,7 @@ import type { DnsRecordType } from './DnsWire';
 const id = z.string().min(1).max(128);
 const dnsName = z.string().min(1).max(253);
 const ipv4Text = z.string().regex(/^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/);
-const ipv6Text = z.string().min(2).max(45).regex(/^[0-9a-f:]+$/i).refine(value => value.includes(':'));
+const ipv6Text = z.ipv6();
 const ownerName = z.string().min(1).max(253);
 const ttl = z.number().int().min(0).max(2147483647);
 
