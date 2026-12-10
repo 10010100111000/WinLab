@@ -321,8 +321,8 @@ function createForest(
 ): DirectoryEngineResult<unknown> {
   const preflight = preflightFailure(lab, callerMachineId, runtimeId, now);
   if (preflight) return { ok: false, error: preflight };
-  if (Object.keys(lab.runtimeState.forests).length) {
-    return failure('DIRECTORY_FOREST_EXISTS', 'This Lab already contains a Forest. Multi-Forest bootstrap is not implemented in Directory Engine v1.');
+  if (Object.keys(lab.runtimeState.forests).length || Object.keys(lab.runtimeState.domainControllers).length) {
+    return failure('DIRECTORY_FOREST_EXISTS', 'This Lab already contains Forest or Domain Controller state. Multi-Forest bootstrap is not implemented in Directory Engine v1.');
   }
 
   const domainDnsName = normalizeDomainDnsName(request.domainDnsName);
