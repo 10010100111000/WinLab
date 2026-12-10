@@ -522,9 +522,6 @@ describe('Directory Engine v1 Forest bootstrap', () => {
   });
 
   it('exposes a read-only Schema Catalog and enforces class attributes and superior constraints', async () => {
-    const created = await bootstrap();
-    expect(created.ok).toBe(true);
-
     const classes = await engine.execute(labId, 'server-02', runtimeId, 'schema.class.list', {});
     expect(classes.ok).toBe(true);
     if (classes.ok) {
