@@ -7,11 +7,11 @@ on:
     paths:
       - ".github/workflows/host-build.yml"
       - "host/**"
+      - "css/**"
       - "index.html"
-      - "js/core/**"
-      - "js/model/network.js"
-      - "js/model/dns.js"
-      - "js/term/**"
+      - "js/**"
+      - "labs/**"
+      - "tests/**"
   pull_request:
     branches:
       - docs/ad-lab-architecture-baseline
@@ -19,11 +19,11 @@ on:
     paths:
       - ".github/workflows/host-build.yml"
       - "host/**"
+      - "css/**"
       - "index.html"
-      - "js/core/**"
-      - "js/model/network.js"
-      - "js/model/dns.js"
-      - "js/term/**"
+      - "js/**"
+      - "labs/**"
+      - "tests/**"
 
 permissions:
   contents: read
@@ -50,24 +50,17 @@ jobs:
       - name: Syntax check WinLab Runtime modules
         run: |
           node --check js/model/network.js
+          node --check js/model/dns.js
           for file in js/term/*.js; do node --check "$file"; done
       - name: Build Host
         working-directory: host
         run: npm run build
-      - name: Run Network Engine unit tests
+      - name: Run Host engine and storage unit tests
         working-directory: host
         run: npm run test:unit
-      - name: Install Playwright browsers
+      - name: Install Playwright Chromium
         working-directory: host
-        run: npx playwright install --with-deps chromium firefox
-      - name: Run Standalone regression suites
-        run: |
-          FIREFOX="$(find "$HOME/.cache/ms-playwright" -type f -path '*/firefox/firefox' -print -quit)"
-          if [ -z "$FIREFOX" ]; then
-            echo "Playwright Firefox executable was not found."
-            exit 1
-          fi
-          FIREFOX="$FIREFOX" node tests/run-headless.mjs term model dns net --jobs 2
-      - name: Run two-machine browser integration test
+        run: npx playwright install --with-deps chromium
+      - name: Run Standalone and Hosted browser integration tests
         working-directory: host
         run: npm run test:e2e
