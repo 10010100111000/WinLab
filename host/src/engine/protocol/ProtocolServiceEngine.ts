@@ -1,10 +1,8 @@
 import type {
   DnsResourceRecord,
-  DnsResourceRecord,
   DnsServiceInstanceState,
   DnsZoneState,
-  LabRecord,
-  ServiceInstanceState
+  LabRecord
 } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine, type HostUdpDeliveryPath } from '../network/NetworkEngine';
