@@ -240,14 +240,14 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     const service = ws.svc.isRunning('DNS') ? { ok: true, alreadyRunning: true } : ws.svc.start('DNS');
     if (!service.ok) return { role, service, sync: null, errors: ['DNS service failed to start'] };
     const sync = await ws.protocol.dns.syncService();
-    const zones = await ws.protocol.dns.listZones(sync.serviceInstanceId);
-    const exampleZone = zones.find((zone: { name: string }) => zone.name === 'example.test.');
 
     const console = new ws.term.TextConsole();
     const ps = new ws.ps.Session({ console });
     await ps.execute('Add-DnsServerPrimaryZone -Name example.test -PassThru -Confirm:$false');
     const zoneCreate = console.text();
     const zoneCreateErrors = ps.errors.map(item => item.message);
+    const zones = await ws.protocol.dns.listZones(sync.serviceInstanceId);
+    const exampleZone = zones.find((zone: { name: string }) => zone.name === 'example.test.');
     console.clear();
     await ps.execute('Get-DnsServerZone');
     const zonesAfterCreate = console.text();
