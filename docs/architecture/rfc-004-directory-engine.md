@@ -218,7 +218,7 @@ interface DomainControllerState {
 - serverObjectId 对应 Configuration Partition 中的 Server Object。
 - ntdsSettingsObjectId 对应其 NTDS Settings / nTDSDSA 对象。
 - siteId、isGlobalCatalog 是目录对象属性的投影。
-- ntdsServiceState 必须与 Machine Runtime 的 NTDS 服务生命周期同步；不能出现两个独立可写状态。
+- ntdsServiceState 必须与最新 MachineCapabilitySnapshot 中的 NTDS 服务状态同步；不能出现两个独立可写状态。Promotion 前可为 stopped / absent，Promotion 成功后应为 running。
 - DC 必须关联运行中的 Windows Server Profile、已安装 AD DS 角色和有效的本地 Machine Runtime。
 - 第一阶段不支持 RODC；isGlobalCatalog 仅作为配置字段，GC Partial Attribute Set 查询行为暂不实现。
 
@@ -536,8 +536,8 @@ directory.forest.bootstrap 必须验证：
 - Machine 存在且 Profile 支持 AD DS。
 - Machine 正在运行，Boot State 为 Ready。
 - Host 已收到该 Machine 的最新 MachineCapabilitySnapshot。
-- Capability Snapshot 显示 AD DS Role 已安装，且 NTDS Service 正在运行。
-- AD DS Role 已安装，且没有待处理重启。
+- Capability Snapshot 显示 AD DS Role 已安装，且没有待处理重启。
+- NTDS Service 在提升为 DC 前不要求处于 Running；Promotion 完成后必须发布新的 Capability Snapshot，并将 NTDS 状态同步到 DomainControllerState。
 - Machine 尚未是 DC。
 - Machine 有可用的静态网络配置；DNS Server 配置和 DNS Service 状态满足所选部署方式。
 - Domain DNS Name、NetBIOS Name 和 Forest / Domain Functional Level 合法。
