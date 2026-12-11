@@ -1817,8 +1817,8 @@ export class DirectoryEngine {
             eventPayload = { objectId, section: args.section, index, aceType: args.ace.aceType, trusteeSid: args.ace.trusteeSid };
           } else if (aclRequest.operation === 'security-descriptor.ace.remove') {
             const args = aclRequest.arguments;
-            if (args.section === 'sacl' && !authContext?.tokenSids.includes('S-1-5-32-544')
-              && authContext?.principalSid !== 'S-1-5-18') {
+            if (args.section === 'sacl' && authContext && !authContext.tokenSids.includes('S-1-5-32-544')
+              && authContext.principalSid !== 'S-1-5-18') {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'SACL modification requires the Host token to hold SeSecurityPrivilege.'), changed: false };
             }
             const entries = args.section === 'dacl' ? descriptor.dacl : descriptor.sacl;
