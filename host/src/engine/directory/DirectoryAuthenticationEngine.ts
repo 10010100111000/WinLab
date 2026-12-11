@@ -25,9 +25,11 @@ export interface DirectoryAuthSession {
   expiresAt: number;
 }
 
-export type DirectoryAuthenticationResult =
-  | { ok: true; session: DirectoryAuthSession }
-  | { ok: false; code: string; message: string };
+export type DirectoryAuthenticationFailure = { ok: false; code: string; message: string };
+export type DirectoryAuthenticationResult = { ok: true; session: DirectoryAuthSession } | DirectoryAuthenticationFailure;
+export type DirectoryPasswordProvisionResult =
+  | { ok: true; result: { userObjectId: string; credentialRef: SecretRef } }
+  | DirectoryAuthenticationFailure;
 
 const ACCOUNT_DISABLED = 0x0002;
 const SECURITY_ENABLED = 0x80000000;
@@ -114,7 +116,7 @@ export class DirectoryAuthenticationEngine {
     labId: string, callerMachineId: string, runtimeId: string,
     userObjectId: string, password: string, expectedRevision: number,
     correlationId: string = crypto.randomUUID()
-  ): Promise<DirectoryAuthenticationResult> {
+  ): Promise<DirectoryPasswordProvisionResult> {
     let secretRef: SecretRef;
     try {
       secretRef = await this.secretVault.create(labId, 'directory-user-password', password);
@@ -122,7 +124,7 @@ export class DirectoryAuthenticationEngine {
       return { ok: false, code: 'SECRET_STORE_FAILED', message: cause instanceof Error ? cause.message : 'The password verifier could not be stored.' };
     }
     try {
-      const result = await this.repository.mutateLab<DirectoryAuthenticationResult>(labId, lab => {
+      const result = await this.repository.mutateLab<DirectoryPasswordProvisionResult>(labId, lab => {
         if (lab.runtimeState.directoryRevision !== expectedRevision) {
           return { value: { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The Directory changed since the caller loaded it.' }, changed: false };
         }
@@ -168,7 +170,7 @@ export class DirectoryAuthenticationEngine {
           payload: { userObjectId: user.id, secretPurpose: secretRef.purpose, credentialFormat: secretRef.format }
         };
         lab.runtimeState.directoryEvents.push(event);
-        return { value: { ok: true, session: { sessionId: '', principalSid: user.objectSid || '', principalName: stringAttribute(user, 'sAMAccountName') || user.rdnValue, domainDnsName: domain.dnsName, expiresAt: 0 } }, changed: true };
+        return { value: { ok: true, result: { userObjectId: user.id, credentialRef: secretRef } }, changed: true };
       });
       if (!result.ok) await this.secretVault.delete(labId, secretRef);
       return result;
