@@ -1830,6 +1830,11 @@ export class DirectoryEngine {
             eventPayload = { objectId, section: args.section, index: args.index, aceType: ace.aceType, trusteeSid: ace.trusteeSid };
           } else {
             const args = aclRequest.arguments;
+            if ((args.controlFlags.includes('SACL_PRESENT') || args.controlFlags.includes('SACL_PROTECTED'))
+              && authContext && !authContext.tokenSids.includes('S-1-5-32-544')
+              && authContext.principalSid !== 'S-1-5-18') {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Changing SACL control flags requires SeSecurityPrivilege.'), changed: false };
+            }
             if (!args.controlFlags.includes('DACL_PRESENT')) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'DACL_PRESENT is required; a null DACL is not supported.'), changed: false };
             }
@@ -1973,6 +1978,10 @@ export class DirectoryEngine {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Only a tombstoned Directory Object can be restored.'), changed: false };
             }
             const parent = object.parentId ? replica.objects[object.parentId] : null;
+            const restorePermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild) : { granted: false };
+            if (!restorePermission.granted) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Restoring an object requires Create Child permission on its original parent.'), changed: false };
+            }
             if (object.parentId && (!parent || parent.lifecycle !== 'live')) {
               return { value: failure('DIRECTORY_NOT_FOUND', 'The original parent container is no longer available.'), changed: false };
             }
