@@ -146,6 +146,9 @@ export class DirectoryAuthenticationEngine {
         if (!domain || !replica || !user || user.lifecycle !== 'live' || !user.objectClasses.includes('user') || user.objectClasses.includes('computer')) {
           return { value: { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target User does not exist in this Domain.' }, changed: false };
         }
+        if (user.objectSid !== domain.domainSid + '-500' || user.credentialRef) {
+          return { value: { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Unauthenticated password provisioning is limited to the one-time initial Administrator credential setup.' }, changed: false };
+        }
         user.credentialRef = secretRef;
         user.modifiedAt = this.now();
         const nextUsn = Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas)
