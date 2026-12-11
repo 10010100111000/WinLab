@@ -432,7 +432,7 @@
 
   function requestEngine(request) {
     if (!attached || disposed) return Promise.reject(fail('RuntimeNotReady', 'The Runtime is not ready.', true));
-    if (!isObject(request) || !['network', 'directory', 'protocol'].includes(request.engine)
+    if (!isObject(request) || !['network', 'directory', 'protocol', 'auth'].includes(request.engine)
       || typeof request.operation !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(request.operation)
       || (request.arguments != null && !isObject(request.arguments))) {
       return Promise.reject(fail('InvalidMessage', 'The shared Engine request is not a valid operation envelope.'));
