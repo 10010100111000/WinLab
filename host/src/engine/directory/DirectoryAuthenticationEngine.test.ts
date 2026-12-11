@@ -206,4 +206,444 @@ describe('Directory Authentication Engine', () => {
     expect(await auth.setPassword(labId, 'server-01', 'other-runtime', user.id, 'Another-Strong!2026', repository.lab.runtimeState.directoryRevision))
       .toMatchObject({ ok: false, code: 'RUNTIME_NOT_AUTHORIZED' });
   });
+  it('enforces class-specific create, move and delete rights plus property-specific group delegation', async () => {
+    const { domain, user: alice } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const usersContainer = Object.values(replica.objects).find(item =>
+      item.rdnValue === 'Users' && item.objectClasses.includes('container')
+    )!;
+    const domainRoot = Object.values(replica.objects).find(item =>
+      item.namingContextRoot && item.objectClasses.includes('domainDNS')
+    )!;
+    const userClassGuid = 'bf967aba-0de6-11d0-a285-00aa003049e2';
+    const displayNameGuid = 'bf967953-0de6-11d0-a285-00aa003049e2';
+
+    const adminPassword = 'Strong-Password!2026';
+    const provisioned = await auth.setPassword(
+      labId, machineId, runtimeId, administrator.id, adminPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(provisioned.ok).toBe(true);
+    const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
+    expect(adminLogin.ok).toBe(true);
+    if (!adminLogin.ok) return;
+    const adminContext = auth.getContext(adminLogin.session.sessionId, labId, machineId, runtimeId);
+    expect(adminContext).not.toBeNull();
+    if (!adminContext) return;
+
+    const createObject = async (
+      objectClass: 'user' | 'group' | 'organizationalUnit',
+      rdnValue: string,
+      parentObjectId: string,
+      attributes: Record<string, unknown>,
+      context: any
+    ) => directory.execute(
+      labId, machineId, runtimeId, 'object.create',
+      {
+        partitionId: domain.namingContextPartitionId,
+        parentObjectId,
+        objectClass,
+        rdnValue,
+        attributes,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-create-' + rdnValue,
+      context
+    );
+
+    const addAce = async (objectId: string, ace: Record<string, unknown>, context: any) => {
+      const result = await directory.execute(
+        labId, machineId, runtimeId, 'security-descriptor.ace.add',
+        {
+          objectId, section: 'dacl', ace,
+          expectedRevision: repository.lab.runtimeState.directoryRevision
+        },
+        'corr-acl-ace-' + objectId + '-' + repository.lab.runtimeState.directoryRevision,
+        context
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+    };
+
+    const bobResult = await createObject('user', 'bob', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'bob' }]
+    }, adminContext);
+    expect(bobResult.ok).toBe(true);
+    if (!bobResult.ok) return;
+    const bob = bobResult.result as DirectoryObjectRecord;
+
+    const helpdeskResult = await createObject('group', 'Helpdesk', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'Helpdesk' }]
+    }, adminContext);
+    expect(helpdeskResult.ok).toBe(true);
+    if (!helpdeskResult.ok) return;
+    const helpdesk = helpdeskResult.result as DirectoryObjectRecord;
+
+    const membership = await directory.execute(
+      labId, machineId, runtimeId, 'group.member.add',
+      {
+        groupId: helpdesk.id, memberId: alice.id,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-helpdesk-membership',
+      adminContext
+    );
+    expect(membership.ok).toBe(true);
+
+    const seedUserPassword = async (userId: string, password: string) => {
+      const credentialRef = await vault.create(labId, 'directory-user-password', password);
+      await repository.mutateLab(labId, lab => {
+        const userReplica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[userId]);
+        if (!userReplica) throw new Error('The test User was not found.');
+        userReplica.objects[userId].credentialRef = credentialRef;
+        return { value: true, changed: true };
+      });
+    };
+    await seedUserPassword(alice.id, 'Alice-Password!2026');
+    await seedUserPassword(bob.id, 'Bob-Password!2026');
+
+    const aliceLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Alice-Password!2026');
+    const bobLogin = await auth.authenticate(labId, machineId, runtimeId, 'bob', 'Bob-Password!2026');
+    expect(aliceLogin.ok).toBe(true);
+    expect(bobLogin.ok).toBe(true);
+    if (!aliceLogin.ok || !bobLogin.ok) return;
+    const aliceContext = auth.getContext(aliceLogin.session.sessionId, labId, machineId, runtimeId);
+    const bobContext = auth.getContext(bobLogin.session.sessionId, labId, machineId, runtimeId);
+    expect(aliceContext).not.toBeNull();
+    expect(bobContext).not.toBeNull();
+    if (!aliceContext || !bobContext) return;
+
+    expect(adminContext.tokenSids).toContain(domain.domainSid + '-512');
+    expect(aliceContext.tokenSids).toContain(domain.domainSid + '-513');
+    expect(aliceContext.tokenSids).toContain(helpdesk.objectSid);
+    expect(bobContext.tokenSids).toContain(domain.domainSid + '-513');
+    expect(bobContext.tokenSids).not.toContain(helpdesk.objectSid);
+
+    await addAce(usersContainer.id, {
+      aceType: 'allow', trusteeSid: domain.domainSid + '-513',
+      accessMask: DirectoryAccessMask.CreateChild, objectTypeGuid: userClassGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+
+    const aliceCreated = await createObject('user', 'alice-created', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'alice-created' }]
+    }, aliceContext);
+    expect(aliceCreated.ok).toBe(true);
+    if (!aliceCreated.ok) return;
+    const aliceCreatedObject = aliceCreated.result as DirectoryObjectRecord;
+    const aliceCreatedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => !!item.objects[aliceCreatedObject.id])!;
+    const aliceCreatedDescriptor = aliceCreatedReplica.securityDescriptors[aliceCreatedObject.securityDescriptorId!];
+    expect(aliceCreatedDescriptor.ownerSid).toBe(alice.objectSid);
+
+    const aliceGroupCreate = await createObject('group', 'alice-group-denied', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'alice-group-denied' }]
+    }, aliceContext);
+    expect(aliceGroupCreate.ok).toBe(false);
+    if (!aliceGroupCreate.ok) expect(aliceGroupCreate.error.code).toBe('DIRECTORY_NOT_AUTHORIZED');
+
+    const targetResult = await createObject('user', 'acl-target', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'acl-target' }]
+    }, adminContext);
+    expect(targetResult.ok).toBe(true);
+    if (!targetResult.ok) return;
+    const target = targetResult.result as DirectoryObjectRecord;
+
+    await addAce(target.id, {
+      aceType: 'allow', trusteeSid: helpdesk.objectSid!,
+      accessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid: displayNameGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+
+    const aliceUpdate = await directory.execute(
+      labId, machineId, runtimeId, 'object.update',
+      {
+        objectId: target.id,
+        attributes: { displayName: [{ type: 'string', value: 'Updated by Helpdesk' }] },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-helpdesk-display-name',
+      aliceContext
+    );
+    expect(aliceUpdate.ok).toBe(true);
+
+    const beforeMixedUpdate = repository.lab.runtimeState.directoryRevision;
+    const mixedUpdate = await directory.execute(
+      labId, machineId, runtimeId, 'object.update',
+      {
+        objectId: target.id,
+        attributes: {
+          displayName: [{ type: 'string', value: 'Must not be committed' }],
+          description: [{ type: 'string', value: 'Not delegated' }]
+        },
+        expectedRevision: beforeMixedUpdate
+      },
+      'corr-acl-mixed-attribute-denied',
+      aliceContext
+    );
+    expect(mixedUpdate).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab.runtimeState.directoryRevision).toBe(beforeMixedUpdate);
+    const unchanged = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => !!item.objects[target.id])!.objects[target.id];
+    expect(unchanged.attributes.displayName).toEqual([{ type: 'string', value: 'Updated by Helpdesk' }]);
+    expect(unchanged.attributes.description).toBeUndefined();
+
+    const bobUpdate = await directory.execute(
+      labId, machineId, runtimeId, 'object.update',
+      {
+        objectId: target.id,
+        attributes: { displayName: [{ type: 'string', value: 'Unauthorized update' }] },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-bob-display-name-denied',
+      bobContext
+    );
+    expect(bobUpdate.ok).toBe(false);
+    if (!bobUpdate.ok) expect(bobUpdate.error.code).toBe('DIRECTORY_NOT_AUTHORIZED');
+
+    const adminUpdate = await directory.execute(
+      labId, machineId, runtimeId, 'object.update',
+      {
+        objectId: target.id,
+        attributes: { description: [{ type: 'string', value: 'Updated by Domain Admins' }] },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-domain-admin-description',
+      adminContext
+    );
+    expect(adminUpdate.ok).toBe(true);
+
+    const engineeringResult = await createObject('organizationalUnit', 'Engineering', domainRoot.id, {}, adminContext);
+    expect(engineeringResult.ok).toBe(true);
+    if (!engineeringResult.ok) return;
+    const engineering = engineeringResult.result as DirectoryObjectRecord;
+
+    await addAce(usersContainer.id, {
+      aceType: 'allow', trusteeSid: domain.domainSid + '-513',
+      accessMask: DirectoryAccessMask.DeleteChild, objectTypeGuid: userClassGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+    await addAce(engineering.id, {
+      aceType: 'allow', trusteeSid: domain.domainSid + '-513',
+      accessMask: DirectoryAccessMask.CreateChild, objectTypeGuid: userClassGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+    await addAce(engineering.id, {
+      aceType: 'allow', trusteeSid: domain.domainSid + '-513',
+      accessMask: DirectoryAccessMask.DeleteChild, objectTypeGuid: userClassGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+
+    const moved = await directory.execute(
+      labId, machineId, runtimeId, 'object.move',
+      {
+        objectId: target.id, newParentId: engineering.id,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-domain-users-move',
+      aliceContext
+    );
+    expect(moved.ok).toBe(true);
+
+    const deleted = await directory.execute(
+      labId, machineId, runtimeId, 'object.delete',
+      {
+        objectId: target.id,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-acl-domain-users-delete',
+      aliceContext
+    );
+    expect(deleted.ok).toBe(true);
+  });
+
+  it('applies inherited ACEs, Creator Owner, Creator Group, Owner Rights and Principal Self', async () => {
+    const { domain, user: alice } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const usersContainer = Object.values(replica.objects).find(item =>
+      item.rdnValue === 'Users' && item.objectClasses.includes('container')
+    )!;
+    const domainRoot = Object.values(replica.objects).find(item =>
+      item.namingContextRoot && item.objectClasses.includes('domainDNS')
+    )!;
+
+    const userClassGuid = 'bf967aba-0de6-11d0-a285-00aa003049e2';
+    const displayNameGuid = 'bf967953-0de6-11d0-a285-00aa003049e2';
+    const descriptionGuid = 'bf967950-0de6-11d0-a285-00aa003049e2';
+    const givenNameGuid = 'f0f8ff8e-1191-11d0-a060-00aa006c33ed';
+
+    const adminPassword = 'Strong-Password!2026';
+    const provisioned = await auth.setPassword(
+      labId, machineId, runtimeId, administrator.id, adminPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(provisioned.ok).toBe(true);
+    const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
+    expect(adminLogin.ok).toBe(true);
+    if (!adminLogin.ok) return;
+    const adminContext = auth.getContext(adminLogin.session.sessionId, labId, machineId, runtimeId);
+    expect(adminContext).not.toBeNull();
+    if (!adminContext) return;
+
+    const createObject = async (
+      objectClass: 'user' | 'group',
+      rdnValue: string,
+      parentObjectId: string,
+      attributes: Record<string, unknown>,
+      context: any
+    ) => directory.execute(
+      labId, machineId, runtimeId, 'object.create',
+      {
+        partitionId: domain.namingContextPartitionId,
+        parentObjectId,
+        objectClass,
+        rdnValue,
+        attributes,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-special-sid-create-' + rdnValue,
+      context
+    );
+
+    const addAce = async (objectId: string, ace: Record<string, unknown>, context: any) => {
+      const result = await directory.execute(
+        labId, machineId, runtimeId, 'security-descriptor.ace.add',
+        {
+          objectId, section: 'dacl', ace,
+          expectedRevision: repository.lab.runtimeState.directoryRevision
+        },
+        'corr-special-sid-ace-' + objectId + '-' + repository.lab.runtimeState.directoryRevision,
+        context
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+    };
+
+    const bobResult = await createObject('user', 'bob-special', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'bob-special' }]
+    }, adminContext);
+    expect(bobResult.ok).toBe(true);
+    if (!bobResult.ok) return;
+    const bob = bobResult.result as DirectoryObjectRecord;
+
+    const seedUserPassword = async (userId: string, password: string) => {
+      const credentialRef = await vault.create(labId, 'directory-user-password', password);
+      await repository.mutateLab(labId, lab => {
+        const userReplica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[userId]);
+        if (!userReplica) throw new Error('The test User was not found.');
+        userReplica.objects[userId].credentialRef = credentialRef;
+        return { value: true, changed: true };
+      });
+    };
+    await seedUserPassword(alice.id, 'Alice-Password!2026');
+    await seedUserPassword(bob.id, 'Bob-Password!2026');
+
+    const aliceLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Alice-Password!2026');
+    const bobLogin = await auth.authenticate(labId, machineId, runtimeId, 'bob-special', 'Bob-Password!2026');
+    expect(aliceLogin.ok).toBe(true);
+    expect(bobLogin.ok).toBe(true);
+    if (!aliceLogin.ok || !bobLogin.ok) return;
+    const aliceContext = auth.getContext(aliceLogin.session.sessionId, labId, machineId, runtimeId);
+    const bobContext = auth.getContext(bobLogin.session.sessionId, labId, machineId, runtimeId);
+    expect(aliceContext).not.toBeNull();
+    expect(bobContext).not.toBeNull();
+    if (!aliceContext || !bobContext) return;
+
+    const domainUsersSid = domain.domainSid + '-513';
+    await addAce(usersContainer.id, {
+      aceType: 'allow', trusteeSid: domainUsersSid,
+      accessMask: DirectoryAccessMask.CreateChild, objectTypeGuid: userClassGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+    await addAce(usersContainer.id, {
+      aceType: 'allow', trusteeSid: 'S-1-3-0',
+      accessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid: displayNameGuid,
+      inheritedObjectTypeGuid: userClassGuid,
+      inheritanceFlags: ['object-inherit'], propagationFlags: [], inherited: false
+    }, adminContext);
+    await addAce(usersContainer.id, {
+      aceType: 'allow', trusteeSid: 'S-1-3-1',
+      accessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid: givenNameGuid,
+      inheritedObjectTypeGuid: userClassGuid,
+      inheritanceFlags: ['object-inherit'], propagationFlags: [], inherited: false
+    }, adminContext);
+    await addAce(domainRoot.id, {
+      aceType: 'allow', trusteeSid: domainUsersSid,
+      accessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid: descriptionGuid,
+      inheritedObjectTypeGuid: userClassGuid,
+      inheritanceFlags: ['object-inherit'], propagationFlags: [], inherited: false
+    }, adminContext);
+    await addAce(usersContainer.id, {
+      aceType: 'deny', trusteeSid: domainUsersSid,
+      accessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid: descriptionGuid,
+      inheritedObjectTypeGuid: userClassGuid,
+      inheritanceFlags: ['object-inherit'], propagationFlags: [], inherited: false
+    }, adminContext);
+
+    const aliceOwnedResult = await createObject('user', 'alice-owned', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'alice-owned' }]
+    }, aliceContext);
+    expect(aliceOwnedResult.ok).toBe(true);
+    if (!aliceOwnedResult.ok) return;
+    const aliceOwned = aliceOwnedResult.result as DirectoryObjectRecord;
+
+    const groupResult = await createObject('group', 'special-group', usersContainer.id, {
+      sAMAccountName: [{ type: 'string', value: 'special-group' }]
+    }, adminContext);
+    expect(groupResult.ok).toBe(true);
+    if (!groupResult.ok) return;
+    const specialGroup = groupResult.result as DirectoryObjectRecord;
+
+    const checkAccess = async (objectId: string, requestedAccessMask: number, objectTypeGuid: string, context: any) => {
+      const result = await directory.execute(
+        labId, machineId, runtimeId, 'security-descriptor.access-check',
+        { objectId, requestedAccessMask, objectTypeGuid },
+        'corr-special-sid-check-' + objectId + '-' + objectTypeGuid,
+        context
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.result as { granted: boolean; remainingAccessMask: number };
+    };
+
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteProperty, displayNameGuid, aliceContext)).granted).toBe(true);
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteProperty, displayNameGuid, bobContext)).granted).toBe(false);
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteProperty, givenNameGuid, bobContext)).granted).toBe(true);
+
+    // The nearest parent Deny is inherited before the grandparent Allow.
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteProperty, descriptionGuid, aliceContext)).granted).toBe(false);
+    // The inheritedObjectTypeGuid restricts the Creator Group ACE to User descendants.
+    expect((await checkAccess(specialGroup.id, DirectoryAccessMask.WriteProperty, givenNameGuid, aliceContext)).granted).toBe(false);
+
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteDacl, displayNameGuid, aliceContext)).granted).toBe(true);
+    await addAce(aliceOwned.id, {
+      aceType: 'deny', trusteeSid: 'S-1-3-4',
+      accessMask: DirectoryAccessMask.WriteDacl,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteDacl, displayNameGuid, aliceContext)).granted).toBe(false);
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteOwner, displayNameGuid, aliceContext)).granted).toBe(true);
+
+    await addAce(bob.id, {
+      aceType: 'allow', trusteeSid: 'S-1-5-10',
+      accessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid: displayNameGuid,
+      inheritanceFlags: [], propagationFlags: [], inherited: false
+    }, adminContext);
+    const selfUpdate = await directory.execute(
+      labId, machineId, runtimeId, 'object.update',
+      {
+        objectId: bob.id,
+        attributes: { displayName: [{ type: 'string', value: 'Bob can update his own display name' }] },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      },
+      'corr-principal-self-update',
+      bobContext
+    );
+    expect(selfUpdate.ok).toBe(true);
+  });
+
 });

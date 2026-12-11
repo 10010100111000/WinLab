@@ -21,6 +21,10 @@ export const DirectoryAccessMask = {
   GenericRead: 0x80000000
 } as const;
 
+const GENERIC_BITS = 0xf0000000;
+const OWNER_RIGHTS_SID = 'S-1-3-4';
+const PRINCIPAL_SELF_SID = 'S-1-5-10';
+
 export interface AccessCheckInput {
   descriptor: SecurityDescriptor;
   object: DirectoryObjectRecord;
@@ -28,6 +32,7 @@ export interface AccessCheckInput {
   tokenSids: string[];
   requestedAccessMask: number;
   objectTypeGuid?: string;
+  objectTypePath?: string[];
   inheritedAces?: AccessControlEntry[];
 }
 
@@ -38,87 +43,144 @@ export interface AccessCheckResult {
   grantedAccessMask: number;
   matchedAceIndexes: number[];
   deniedByAceIndex?: number;
-  reason: 'granted' | 'denied' | 'null-dacl-unsupported' | 'owner-rights';
+  reason: 'granted' | 'denied' | 'owner-rights' | 'null-dacl-unsupported';
 }
 
-const GENERIC_BITS = 0xf0000000;
-const GENERIC_ALL = 0x000f01ff;
-const GENERIC_READ = 0x00020094;
-const GENERIC_WRITE = 0x00020028;
-const GENERIC_EXECUTE = 0x00020004;
-
-function mapGenericRights(mask: number): number {
-  let mapped = mask & ~GENERIC_BITS;
-  if (mask & DirectoryAccessMask.GenericAll) mapped |= GENERIC_ALL;
-  if (mask & DirectoryAccessMask.GenericRead) mapped |= GENERIC_READ;
-  if (mask & DirectoryAccessMask.GenericWrite) mapped |= GENERIC_WRITE;
-  if (mask & DirectoryAccessMask.GenericExecute) mapped |= GENERIC_EXECUTE;
+export function mapGenericRights(mask: number): number {
+  const generic = mask >>> 0;
+  let mapped = generic & ~GENERIC_BITS;
+  if (generic & DirectoryAccessMask.GenericRead) {
+    mapped |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.ListChildren
+      | DirectoryAccessMask.ReadProperty | DirectoryAccessMask.ListObject;
+  }
+  if (generic & DirectoryAccessMask.GenericWrite) {
+    mapped |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.Self | DirectoryAccessMask.WriteProperty;
+  }
+  if (generic & DirectoryAccessMask.GenericExecute) {
+    mapped |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.ListChildren;
+  }
+  if (generic & DirectoryAccessMask.GenericAll) {
+    mapped |= 0x000f01ff;
+  }
   return mapped >>> 0;
 }
 
-function aceMatches(ace: AccessControlEntry, token: Set<string>, objectTypeGuid?: string): boolean {
-  if (!token.has(ace.trusteeSid)) return false;
-  if (ace.objectTypeGuid && (!objectTypeGuid || ace.objectTypeGuid.toLowerCase() !== objectTypeGuid.toLowerCase())) return false;
-  return true;
+function normalizeSid(value: string): string {
+  return value.trim().toUpperCase();
 }
 
+function normalizeGuid(value: string): string {
+  return value.trim().replace(/^\{|\}$/g, '').toLowerCase();
+}
+
+function aceMatches(
+  ace: AccessControlEntry,
+  token: Set<string>,
+  object: DirectoryObjectRecord,
+  isOwner: boolean,
+  objectTypeGuids: Set<string>
+): boolean {
+  const trusteeSid = normalizeSid(ace.trusteeSid);
+  const trusteeMatches = trusteeSid === OWNER_RIGHTS_SID
+    ? isOwner
+    : trusteeSid === PRINCIPAL_SELF_SID
+      ? !!object.objectSid && token.has(normalizeSid(object.objectSid))
+      : token.has(trusteeSid);
+  if (!trusteeMatches) return false;
+  if (!ace.objectTypeGuid) return true;
+  return objectTypeGuids.has(normalizeGuid(ace.objectTypeGuid));
+}
+
+/**
+ * Implements the ordered grant/deny accumulation used by the AD DS AccessCheck
+ * rules. A deny only records bits not already granted; a later allow cannot
+ * grant bits already denied. Property checks supply the class/property-set/
+ * attribute GUID path so object-specific ACEs apply at the correct tree node.
+ */
 export function evaluateDirectoryAccess(input: AccessCheckInput): AccessCheckResult {
-  const requested = mapGenericRights(input.requestedAccessMask >>> 0);
-  const descriptor = input.descriptor;
-  if (!descriptor.controlFlags.includes('DACL_PRESENT')) {
+  const requested = mapGenericRights(input.requestedAccessMask);
+  const matchedAceIndexes: number[] = [];
+
+  // WinLab v1 requires a present DACL and cannot represent a valid NULL
+  // DACL separately from an invalid descriptor. Keep that boundary fail-closed.
+  if (!input.descriptor.controlFlags.includes('DACL_PRESENT')) {
     return {
-      granted: false, requestedAccessMask: requested, remainingAccessMask: requested,
-      grantedAccessMask: 0, matchedAceIndexes: [], reason: 'null-dacl-unsupported'
+      granted: false,
+      requestedAccessMask: requested,
+      remainingAccessMask: requested,
+      grantedAccessMask: 0,
+      matchedAceIndexes,
+      reason: 'null-dacl-unsupported'
     };
   }
 
-  const token = new Set(input.tokenSids);
-  token.add(input.principalSid);
-  let remaining = requested;
-  const matched: number[] = [];
-  const aces = [...descriptor.dacl, ...(input.inheritedAces || [])];
+  const token = new Set(input.tokenSids.map(normalizeSid));
+  token.add(normalizeSid(input.principalSid));
+  const ownerSid = input.descriptor.ownerSid ? normalizeSid(input.descriptor.ownerSid) : undefined;
+  const isOwner = !!ownerSid && token.has(ownerSid);
+  const objectTypeGuids = new Set(
+    [...(input.objectTypePath || []), ...(input.objectTypeGuid ? [input.objectTypeGuid] : [])]
+      .map(normalizeGuid)
+  );
+  const aces = [...input.descriptor.dacl, ...(input.inheritedAces || [])];
 
-  // The owner receives the standard implicit READ_CONTROL and WRITE_DAC rights.
-  if (descriptor.ownerSid && descriptor.ownerSid === input.principalSid) {
-    const ownerRights = DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl;
-    const granted = remaining & ownerRights;
-    remaining &= ~granted;
-    if (remaining === 0) {
-      return {
-        granted: true, requestedAccessMask: requested, remainingAccessMask: 0,
-        grantedAccessMask: requested, matchedAceIndexes: [], reason: 'owner-rights'
-      };
+  // OWNER RIGHTS replaces the implicit READ_CONTROL and WRITE_DAC grants.
+  // WRITE_OWNER remains an implicit owner right under the AD DS access check.
+  const ownerRightsAcePresent = aces.some(ace =>
+    ace.aceType !== 'audit'
+    && normalizeSid(ace.trusteeSid) === OWNER_RIGHTS_SID
+    && !ace.propagationFlags.includes('inherit-only')
+  );
+  let ownerImplicitMask = 0;
+  if (isOwner) {
+    ownerImplicitMask = DirectoryAccessMask.WriteOwner;
+    if (!ownerRightsAcePresent) {
+      ownerImplicitMask |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl;
     }
   }
 
-  for (let index = 0; index < aces.length && remaining !== 0; index += 1) {
+  let granted = requested & ownerImplicitMask;
+  let denied = 0;
+  let deniedByAceIndex: number | undefined;
+
+  for (let index = 0; index < aces.length; index += 1) {
     const ace = aces[index];
     if (ace.aceType === 'audit' || ace.propagationFlags.includes('inherit-only')) continue;
-    if (!aceMatches(ace, token, input.objectTypeGuid)) continue;
-    const mask = mapGenericRights(ace.accessMask >>> 0);
-    const intersection = remaining & mask;
-    if (intersection === 0) continue;
-    matched.push(index);
+    if (!aceMatches(ace, token, input.object, isOwner, objectTypeGuids)) continue;
+
+    const aceMask = mapGenericRights(ace.accessMask);
+    const relevant = requested & aceMask;
+    if (!relevant) continue;
+
     if (ace.aceType === 'deny') {
-      return {
-        granted: false,
-        requestedAccessMask: requested,
-        remainingAccessMask: remaining,
-        grantedAccessMask: requested & ~remaining,
-        matchedAceIndexes: matched,
-        deniedByAceIndex: index,
-        reason: 'denied'
-      };
+      const newlyDenied = relevant & ~granted & ~denied;
+      if (newlyDenied) {
+        denied |= newlyDenied;
+        matchedAceIndexes.push(index);
+        if (deniedByAceIndex === undefined) deniedByAceIndex = index;
+      }
+      continue;
     }
-    remaining &= ~intersection;
+
+    const newlyGranted = relevant & ~denied & ~granted;
+    if (newlyGranted) {
+      granted |= newlyGranted;
+      matchedAceIndexes.push(index);
+    }
   }
 
+  const grantedAccessMask = (requested & granted) >>> 0;
+  const remainingAccessMask = (requested & ~granted) >>> 0;
+  const isGranted = remainingAccessMask === 0;
+  const ownerGrantedEntireRequest = isOwner && requested !== 0 && (requested & ownerImplicitMask) === requested;
+
   return {
-    granted: remaining === 0,
+    granted: isGranted,
     requestedAccessMask: requested,
-    remainingAccessMask: remaining >>> 0,
-    grantedAccessMask: (requested & ~remaining) >>> 0,
-    matchedAceIndexes: matched,
-    reason: remaining === 0 ? 'granted' : 'denied'
+    remainingAccessMask,
+    grantedAccessMask,
+    matchedAceIndexes,
+    ...(deniedByAceIndex !== undefined ? { deniedByAceIndex } : {}),
+    reason: isGranted ? (ownerGrantedEntireRequest ? 'owner-rights' : 'granted') : 'denied'
   };
 }

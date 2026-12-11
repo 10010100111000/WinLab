@@ -34,6 +34,7 @@ describe('Directory AccessCheck', () => {
     });
     expect(denied.granted).toBe(false);
     expect(denied.deniedByAceIndex).toBe(0);
+    expect(denied.remainingAccessMask).toBe(DirectoryAccessMask.WriteProperty);
 
     const allowedByEarlierAce = evaluateDirectoryAccess({
       descriptor: descriptor([
@@ -43,6 +44,22 @@ describe('Directory AccessCheck', () => {
       object, principalSid, tokenSids, requestedAccessMask: DirectoryAccessMask.WriteProperty
     });
     expect(allowedByEarlierAce.granted).toBe(true);
+  });
+
+  it('continues after a partial deny and reports the remaining access mask', () => {
+    const result = evaluateDirectoryAccess({
+      descriptor: descriptor([
+        ace('deny', groupSid, DirectoryAccessMask.WriteProperty),
+        ace('allow', 'S-1-5-11', DirectoryAccessMask.ReadProperty)
+      ]),
+      object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.ReadProperty | DirectoryAccessMask.WriteProperty
+    });
+    expect(result.granted).toBe(false);
+    expect(result.grantedAccessMask).toBe(DirectoryAccessMask.ReadProperty);
+    expect(result.remainingAccessMask).toBe(DirectoryAccessMask.WriteProperty);
+    expect(result.deniedByAceIndex).toBe(0);
+    expect(result.matchedAceIndexes).toEqual([0, 1]);
   });
 
   it('requires every requested bit to be granted and ignores unrelated ACEs', () => {
@@ -55,28 +72,36 @@ describe('Directory AccessCheck', () => {
     expect(result.remainingAccessMask).toBe(DirectoryAccessMask.WriteProperty);
   });
 
-  it('maps GenericAll and supports Object Type GUID matching', () => {
-    const objectTypeGuid = '22222222-2222-4222-8222-222222222222';
-    const noMatch = evaluateDirectoryAccess({
-      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.GenericAll, { objectTypeGuid })]),
-      object, principalSid, tokenSids, requestedAccessMask: DirectoryAccessMask.WriteProperty
-    });
-    expect(noMatch.granted).toBe(false);
-
-    const match = evaluateDirectoryAccess({
-      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.GenericAll, { objectTypeGuid })]),
+  it('maps GenericAll and matches object-type GUIDs on the requested property path', () => {
+    const classGuid = 'bf967aba-0de6-11d0-a285-00aa003049e2';
+    const propertySetGuid = '59ba2f42-79a2-11d0-9020-00c04fc2d3cf';
+    const attributeGuid = 'bf967953-0de6-11d0-a285-00aa003049e2';
+    const unrelatedAttributeGuid = 'bf967950-0de6-11d0-a285-00aa003049e2';
+    const propertySetGrant = evaluateDirectoryAccess({
+      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.GenericAll, { objectTypeGuid: propertySetGuid })]),
       object, principalSid, tokenSids,
-      requestedAccessMask: DirectoryAccessMask.WriteProperty, objectTypeGuid
+      requestedAccessMask: DirectoryAccessMask.WriteProperty,
+      objectTypePath: [classGuid, propertySetGuid, attributeGuid]
     });
-    expect(match.granted).toBe(true);
+    expect(propertySetGrant.granted).toBe(true);
+
+    const attributeMismatch = evaluateDirectoryAccess({
+      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.GenericAll, { objectTypeGuid: attributeGuid })]),
+      object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.WriteProperty,
+      objectTypePath: [classGuid, propertySetGuid, unrelatedAttributeGuid]
+    });
+    expect(attributeMismatch.granted).toBe(false);
   });
 
-  it('applies owner implicit READ_CONTROL and WRITE_DAC but not unrelated rights', () => {
+  it('applies owner implicit READ_CONTROL, WRITE_DAC and WRITE_OWNER but not unrelated rights', () => {
     const ownerRead = evaluateDirectoryAccess({
       descriptor: descriptor([], principalSid), object, principalSid, tokenSids,
-      requestedAccessMask: DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl
+      requestedAccessMask: DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl | DirectoryAccessMask.WriteOwner
     });
     expect(ownerRead.granted).toBe(true);
+    expect(ownerRead.reason).toBe('owner-rights');
+
     const ownerWrite = evaluateDirectoryAccess({
       descriptor: descriptor([], principalSid), object, principalSid, tokenSids,
       requestedAccessMask: DirectoryAccessMask.WriteProperty
@@ -84,13 +109,56 @@ describe('Directory AccessCheck', () => {
     expect(ownerWrite.granted).toBe(false);
   });
 
-  it('does not treat an absent DACL as an unrestricted null DACL', () => {
+  it('recognizes an owner SID that is a group in the access token', () => {
     const result = evaluateDirectoryAccess({
+      descriptor: descriptor([], groupSid), object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.WriteDacl
+    });
+    expect(result.granted).toBe(true);
+    expect(result.reason).toBe('owner-rights');
+  });
+
+  it('lets an OWNER RIGHTS ACE replace the implicit READ_CONTROL and WRITE_DAC grants', () => {
+    const result = evaluateDirectoryAccess({
+      descriptor: descriptor([
+        ace('deny', 'S-1-3-4', DirectoryAccessMask.WriteDacl)
+      ], principalSid),
+      object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl | DirectoryAccessMask.WriteOwner
+    });
+    expect(result.granted).toBe(false);
+    expect(result.grantedAccessMask).toBe(DirectoryAccessMask.WriteOwner);
+    expect(result.remainingAccessMask).toBe(DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl);
+    expect(result.deniedByAceIndex).toBe(0);
+  });
+
+  it('resolves PRINCIPAL SELF to the object SID', () => {
+    const selfObject = { ...object, objectSid: principalSid };
+    const result = evaluateDirectoryAccess({
+      descriptor: descriptor([
+        ace('allow', 'S-1-5-10', DirectoryAccessMask.WriteProperty)
+      ]),
+      object: selfObject, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.WriteProperty
+    });
+    expect(result.granted).toBe(true);
+  });
+
+  it('fails closed on an unsupported absent DACL and denies a non-owner on an empty DACL', () => {
+    const nullDacl = evaluateDirectoryAccess({
       descriptor: { ...descriptor([]), controlFlags: [] },
       object, principalSid, tokenSids, requestedAccessMask: DirectoryAccessMask.ReadProperty
     });
-    expect(result.granted).toBe(false);
-    expect(result.reason).toBe('null-dacl-unsupported');
+    expect(nullDacl.granted).toBe(false);
+    expect(nullDacl.remainingAccessMask).toBe(DirectoryAccessMask.ReadProperty);
+    expect(nullDacl.reason).toBe('null-dacl-unsupported');
+
+    const emptyDacl = evaluateDirectoryAccess({
+      descriptor: descriptor([]),
+      object, principalSid, tokenSids, requestedAccessMask: DirectoryAccessMask.ReadProperty
+    });
+    expect(emptyDacl.granted).toBe(false);
+    expect(emptyDacl.remainingAccessMask).toBe(DirectoryAccessMask.ReadProperty);
   });
 
   it('does not let SACL audit ACEs grant access', () => {

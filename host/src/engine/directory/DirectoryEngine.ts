@@ -138,15 +138,15 @@ function addObject(
   rdnValue: string,
   parent: DirectoryObjectRecord | null,
   attributes: DirectoryObjectRecord['attributes'] = {},
-  options: { rootDn?: string; objectGuid?: string; objectSid?: string } = {}
+  options: { rootDn?: string; objectGuid?: string; objectSid?: string; ownerSid?: string; groupSid?: string } = {}
 ): DirectoryObjectRecord {
   const objectId = makeId('directory-object');
   const descriptorId = makeId('security-descriptor');
   const descriptor: SecurityDescriptor = {
     id: descriptorId,
     revision: 1,
-    ownerSid: domainSid + '-512',
-    groupSid: domainSid + '-512',
+    ownerSid: options.ownerSid || domainSid + '-512',
+    groupSid: options.groupSid || domainSid + '-512',
     controlFlags: ['DACL_PRESENT', 'SACL_PRESENT'],
     dacl: defaultDacl(domainSid),
     sacl: []
@@ -680,12 +680,15 @@ interface DirectoryAttributeDefinition {
   singleValued: boolean;
   systemOnly: boolean;
   maxLength?: number;
+  schemaIdGuid: string;
+  attributeSecurityGuid?: string;
   writePolicy: 'normal' | 'create-only' | 'dedicated-operation';
 }
 
 interface DirectoryObjectClassDefinition {
   ldapDisplayName: DirectoryObjectClassName;
   category: 'structural';
+  schemaIdGuid: string;
   objectClasses: string[];
   rdnAttribute: 'CN' | 'OU';
   mustContain: string[];
@@ -694,56 +697,87 @@ interface DirectoryObjectClassDefinition {
 }
 
 const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefinition> = {
-  sAMAccountName: { ldapDisplayName: 'sAMAccountName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 20, writePolicy: 'normal' },
-  userPrincipalName: { ldapDisplayName: 'userPrincipalName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, writePolicy: 'normal' },
-  displayName: { ldapDisplayName: 'displayName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, writePolicy: 'normal' },
-  description: { ldapDisplayName: 'description', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 1024, writePolicy: 'normal' },
-  givenName: { ldapDisplayName: 'givenName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, writePolicy: 'normal' },
-  sn: { ldapDisplayName: 'sn', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, writePolicy: 'normal' },
-  userAccountControl: { ldapDisplayName: 'userAccountControl', attributeSyntax: 'integer', singleValued: true, systemOnly: false, writePolicy: 'normal' },
-  primaryGroupID: { ldapDisplayName: 'primaryGroupID', attributeSyntax: 'integer', singleValued: true, systemOnly: false, writePolicy: 'dedicated-operation' },
-  groupType: { ldapDisplayName: 'groupType', attributeSyntax: 'integer', singleValued: true, systemOnly: false, writePolicy: 'create-only' },
-  dNSHostName: { ldapDisplayName: 'dNSHostName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 253, writePolicy: 'normal' },
-  servicePrincipalName: { ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, writePolicy: 'normal' }
+  sAMAccountName: { ldapDisplayName: 'sAMAccountName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 20, schemaIdGuid: '3e0abfd0-126a-11d0-a060-00aa006c33ed', attributeSecurityGuid: '59ba2f42-79a2-11d0-9020-00c04fc2d3cf', writePolicy: 'normal' },
+  userPrincipalName: { ldapDisplayName: 'userPrincipalName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, schemaIdGuid: '28630ebb-41d5-11d1-a9c1-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  displayName: { ldapDisplayName: 'displayName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, schemaIdGuid: 'bf967953-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '59ba2f42-79a2-11d0-9020-00c04fc2d3cf', writePolicy: 'normal' },
+  description: { ldapDisplayName: 'description', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 1024, schemaIdGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  givenName: { ldapDisplayName: 'givenName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, schemaIdGuid: 'f0f8ff8e-1191-11d0-a060-00aa006c33ed', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  sn: { ldapDisplayName: 'sn', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, schemaIdGuid: 'bf967a41-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  userAccountControl: { ldapDisplayName: 'userAccountControl', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: 'bf967a68-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '4c164200-20c0-11d0-a768-00aa006e0529', writePolicy: 'normal' },
+  primaryGroupID: { ldapDisplayName: 'primaryGroupID', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: 'bf967a00-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '59ba2f42-79a2-11d0-9020-00c04fc2d3cf', writePolicy: 'dedicated-operation' },
+  groupType: { ldapDisplayName: 'groupType', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: '9a9a021e-4a5b-11d1-a9c3-0000f80367c1', writePolicy: 'create-only' },
+  dNSHostName: { ldapDisplayName: 'dNSHostName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 253, schemaIdGuid: '72e39547-7b18-11d1-adef-00c04fd8d5cd', attributeSecurityGuid: '72e39547-7b18-11d1-adef-00c04fd8d5cd', writePolicy: 'normal' },
+  servicePrincipalName: { ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: 'f3a64788-5306-11d1-a9c5-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' }
 };
 
 const DIRECTORY_CLASS_CATALOG: Record<DirectoryObjectClassName, DirectoryObjectClassDefinition> = {
   user: {
-    ldapDisplayName: 'user', category: 'structural',
+    ldapDisplayName: 'user', category: 'structural', schemaIdGuid: 'bf967aba-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'person', 'organizationalPerson', 'user'],
     rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
     mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'servicePrincipalName'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
   },
   group: {
-    ldapDisplayName: 'group', category: 'structural',
+    ldapDisplayName: 'group', category: 'structural', schemaIdGuid: 'bf967a9c-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'group'],
     rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
     mayContain: ['sAMAccountName', 'description', 'groupType'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container', 'builtinDomain']
   },
   computer: {
-    ldapDisplayName: 'computer', category: 'structural',
+    ldapDisplayName: 'computer', category: 'structural', schemaIdGuid: 'bf967a86-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
     rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
     mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'userAccountControl', 'primaryGroupID', 'dNSHostName', 'servicePrincipalName'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
   },
   organizationalUnit: {
-    ldapDisplayName: 'organizationalUnit', category: 'structural',
+    ldapDisplayName: 'organizationalUnit', category: 'structural', schemaIdGuid: 'bf967aa5-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'organizationalUnit'],
     rdnAttribute: 'OU', mustContain: [],
     mayContain: ['description'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit']
   },
   container: {
-    ldapDisplayName: 'container', category: 'structural',
+    ldapDisplayName: 'container', category: 'structural', schemaIdGuid: 'bf967a8b-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'container'],
     rdnAttribute: 'CN', mustContain: [],
     mayContain: ['description'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
   }
 };
+
+const DIRECTORY_SCHEMA_CLASS_GUIDS: Record<string, string> = {
+  top: 'bf967ab7-0de6-11d0-a285-00aa003049e2',
+  person: 'bf967aa7-0de6-11d0-a285-00aa003049e2',
+  organizationalperson: 'bf967aa4-0de6-11d0-a285-00aa003049e2',
+  user: DIRECTORY_CLASS_CATALOG.user.schemaIdGuid,
+  group: DIRECTORY_CLASS_CATALOG.group.schemaIdGuid,
+  computer: DIRECTORY_CLASS_CATALOG.computer.schemaIdGuid,
+  organizationalunit: DIRECTORY_CLASS_CATALOG.organizationalUnit.schemaIdGuid,
+  container: DIRECTORY_CLASS_CATALOG.container.schemaIdGuid
+};
+
+function getDirectoryObjectClassGuidPath(objectClasses: string[]): string[] {
+  return objectClasses
+    .map(name => DIRECTORY_SCHEMA_CLASS_GUIDS[name.toLowerCase()])
+    .filter((guid): guid is string => !!guid);
+}
+
+function getDirectoryObjectClassGuids(object: DirectoryObjectRecord): Set<string> {
+  return new Set(getDirectoryObjectClassGuidPath(object.objectClasses).map(guid => guid.toLowerCase()));
+}
+
+function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attributeName: string): string[] {
+  const catalogEntry = Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
+    .find(attribute => attribute.ldapDisplayName.toLowerCase() === attributeName.toLowerCase());
+  if (!catalogEntry) return [];
+  const structuralClass = getStructuralDirectoryClass(object);
+  const classGuid = structuralClass ? DIRECTORY_CLASS_CATALOG[structuralClass].schemaIdGuid : undefined;
+  return [classGuid, catalogEntry.attributeSecurityGuid, catalogEntry.schemaIdGuid]
+    .filter((guid): guid is string => !!guid);
+}
 
 function validateDirectoryClassAttributeChanges(
   objectClass: DirectoryObjectClassName,
@@ -950,8 +984,11 @@ function computeInheritedAces(
   ancestors.reverse();
 
   const targetIsContainer = isDirectoryContainer(object);
+  const targetClassGuids = getDirectoryObjectClassGuids(object);
   const inherited: InheritedAceView[] = [];
-  for (let ancestorIndex = 0; ancestorIndex < ancestors.length; ancestorIndex += 1) {
+  // Windows places ACEs inherited from the direct parent before ACEs inherited
+  // from the grandparent and more distant ancestors.
+  for (let ancestorIndex = ancestors.length - 1; ancestorIndex >= 0; ancestorIndex -= 1) {
     const ancestor = ancestors[ancestorIndex];
     const ancestorDescriptor = ancestor.securityDescriptorId
       ? replica.securityDescriptors[ancestor.securityDescriptorId]
@@ -969,9 +1006,8 @@ function computeInheritedAces(
     const distance = ancestors.length - ancestorIndex;
     for (const ace of ancestorDescriptor[section]) {
       if (ace.inherited || ace.inheritanceFlags.length === 0) continue;
-      if (ace.inheritedObjectTypeGuid) {
-        return { ok: false, message: 'Inherited Object Type GUID matching is not implemented by the current Schema Catalog.' };
-      }
+      if (ace.inheritedObjectTypeGuid
+        && !targetClassGuids.has(ace.inheritedObjectTypeGuid.replace(/[{}]/g, '').toLowerCase())) continue;
 
       const noPropagate = ace.propagationFlags.includes('no-propagate');
       if (noPropagate && distance > 1) continue;
@@ -993,8 +1029,15 @@ function computeInheritedAces(
         propagationFlags = [];
       }
 
+      const creatorSid = ace.trusteeSid.toUpperCase();
+      const inheritedTrusteeSid = creatorSid === 'S-1-3-0'
+        ? targetDescriptor.ownerSid || ace.trusteeSid
+        : creatorSid === 'S-1-3-1'
+          ? targetDescriptor.groupSid || ace.trusteeSid
+          : ace.trusteeSid;
       inherited.push({
         ...ace,
+        trusteeSid: inheritedTrusteeSid,
         inheritanceFlags,
         propagationFlags,
         inherited: true,
@@ -1300,8 +1343,12 @@ export class DirectoryEngine {
       replica: DirectoryReplicaState,
       object: DirectoryObjectRecord,
       requestedAccessMask: number,
-      objectTypeGuid?: string
+      objectTypeGuid?: string,
+      objectTypePath?: string[]
     ): { granted: boolean; result?: ReturnType<typeof evaluateDirectoryAccess> } => {
+      // Calls without an Auth Context are reserved for trusted Host bootstrap/
+      // provisioning code. WinLabRuntimeAdapter requires a live context for
+      // every user-originated Directory mutation.
       if (!authContext) return { granted: true };
       if (authContext.labId !== labId || authContext.callerMachineId !== callerMachineId
         || authContext.runtimeId !== runtimeId || authContext.expiresAt <= this.now()) {
@@ -1317,6 +1364,7 @@ export class DirectoryEngine {
         tokenSids: authContext.tokenSids,
         requestedAccessMask,
         objectTypeGuid,
+        objectTypePath,
         inheritedAces: inherited.aces
       });
       return { granted: result.granted, result };
@@ -1343,12 +1391,21 @@ export class DirectoryEngine {
         if (!descriptor) return failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.');
         const inherited = computeInheritedAces(located.replica, located.object, 'dacl');
         if (!inherited.ok) return failure('DIRECTORY_NOT_SUPPORTED', inherited.message);
+        const attributeDefinition = accessArguments.objectTypeGuid
+          ? Object.values(DIRECTORY_ATTRIBUTE_CATALOG).find(attribute =>
+              attribute.schemaIdGuid.toLowerCase() === accessArguments.objectTypeGuid?.toLowerCase())
+          : undefined;
+        const propertyOnly = (accessArguments.requestedAccessMask
+          & ~(DirectoryAccessMask.ReadProperty | DirectoryAccessMask.WriteProperty)) === 0;
         const result = evaluateDirectoryAccess({
           descriptor, object: located.object,
           principalSid: authContext.principalSid,
           tokenSids: authContext.tokenSids,
           requestedAccessMask: accessArguments.requestedAccessMask,
           objectTypeGuid: accessArguments.objectTypeGuid,
+          ...(propertyOnly && attributeDefinition
+            ? { objectTypePath: getDirectoryAttributeObjectTypePath(located.object, attributeDefinition.ldapDisplayName) }
+            : {}),
           inheritedAces: inherited.aces
         });
         return { ok: true, result: { ...result, objectId: located.object.id, principalSid: authContext.principalSid }, directoryRevision: lab.runtimeState.directoryRevision };
@@ -1375,7 +1432,7 @@ export class DirectoryEngine {
           if (!parent || parent.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The parent Directory Object does not exist or is deleted.'), changed: false };
           }
-          const createPermission = checkAccess(current, writer.replica, parent, DirectoryAccessMask.CreateChild);
+          const createPermission = checkAccess(current, writer.replica, parent, DirectoryAccessMask.CreateChild, classDefinition.schemaIdGuid);
           if (!createPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Create Child permission on the parent object.', createPermission.result as unknown as Record<string, unknown>), changed: false };
           }
@@ -1426,6 +1483,11 @@ export class DirectoryEngine {
           }
           if (objectClass === 'user' || objectClass === 'computer') {
             const primaryGroupValue = systemAttributes.primaryGroupID?.find(value => value.type === 'integer');
+            const defaultPrimaryGroupRid = objectClass === 'user' ? 513 : 515;
+            if (authContext && primaryGroupValue?.type === 'integer'
+              && primaryGroupValue.value !== defaultPrimaryGroupRid) {
+              return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Authenticated object creation currently supports only the default primary group.'), changed: false };
+            }
             const primaryGroup = primaryGroupValue?.type === 'integer'
               ? findPrimaryGroupByRid(writer.replica, writer.domain.domainSid, primaryGroupValue.value)
               : null;
@@ -1458,7 +1520,19 @@ export class DirectoryEngine {
             rdnValue,
             parent,
             systemAttributes,
-            objectSid ? { objectSid } : {}
+            {
+              ...(objectSid ? { objectSid } : {}),
+              ...(authContext?.principalSid ? {
+                ownerSid: authContext.tokenSids.some(sid => sid.toUpperCase() === (writer.domain.domainSid + '-512').toUpperCase())
+                  ? writer.domain.domainSid + '-512'
+                  : authContext.principalSid
+              } : {}),
+              ...(authContext?.principalObjectId && writer.replica.objects[authContext.principalObjectId]
+                ? {
+                  groupSid: writer.domain.domainSid + '-' + (primaryGroupIdOf(writer.replica.objects[authContext.principalObjectId]) ?? 512)
+                }
+                : {})
+            }
           );
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
           current.runtimeState.directoryRevision += 1;
@@ -1500,10 +1574,6 @@ export class DirectoryEngine {
           if (object.lifecycle !== 'live' || object.namingContextRoot) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Deleted objects and Naming Context roots cannot be updated through object.update.'), changed: false };
           }
-          const updatePermission = checkAccess(current, located.replica, object, DirectoryAccessMask.WriteProperty);
-          if (!updatePermission.granted) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on this object.', updatePermission.result as unknown as Record<string, unknown>), changed: false };
-          }
           const attributesResult = normalizeWritableAttributes(updateArguments.attributes);
           if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
           const attributes = attributesResult.attributes;
@@ -1520,6 +1590,23 @@ export class DirectoryEngine {
           }
           if (Object.prototype.hasOwnProperty.call(attributes, 'groupType')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Changing group scope is not supported by object.update; create a Group with its intended scope.'), changed: false };
+          }
+          for (const attributeName of Object.keys(attributes)) {
+            const attributePermission = checkAccess(
+              current,
+              located.replica,
+              object,
+              DirectoryAccessMask.WriteProperty,
+              undefined,
+              getDirectoryAttributeObjectTypePath(object, attributeName)
+            );
+            if (!attributePermission.granted) {
+              return { value: failure(
+                'DIRECTORY_NOT_AUTHORIZED',
+                'The authenticated principal lacks Write Property permission on attribute ' + attributeName + '.',
+                { attributeName, accessCheck: attributePermission.result }
+              ), changed: false };
+            }
           }
           const uniqueError = validateUniqueDirectoryAttributes(current, object.partitionId, attributes, object.id);
           if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
@@ -1907,11 +1994,13 @@ export class DirectoryEngine {
             .filter(item => item.domainControllerId === writer.dc.id)
             .map(item => item.highestCommittedUsn)) };
           const now = this.now();
+          const structuralClass = getStructuralDirectoryClass(object);
+          const objectClassGuid = structuralClass ? DIRECTORY_CLASS_CATALOG[structuralClass].schemaIdGuid : undefined;
 
           if (mutation.operation === 'object.rename') {
             const permissionParent = object.parentId ? replica.objects[object.parentId] : undefined;
-            const deletePermission = permissionParent ? checkAccess(current, replica, permissionParent, DirectoryAccessMask.DeleteChild) : { granted: false };
-            const createPermission = permissionParent ? checkAccess(current, replica, permissionParent, DirectoryAccessMask.CreateChild) : { granted: false };
+            const deletePermission = permissionParent ? checkAccess(current, replica, permissionParent, DirectoryAccessMask.DeleteChild, objectClassGuid) : { granted: false };
+            const createPermission = permissionParent ? checkAccess(current, replica, permissionParent, DirectoryAccessMask.CreateChild, objectClassGuid) : { granted: false };
             if (!deletePermission.granted || !createPermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Renaming requires Delete Child and Create Child permissions on the parent object.'), changed: false };
             }
@@ -1928,16 +2017,15 @@ export class DirectoryEngine {
             updateDirectorySubtreeDns(replica, subtree, object, parent, rdnValue, allocator, now);
           } else if (mutation.operation === 'object.move') {
             const oldParent = object.parentId ? replica.objects[object.parentId] : undefined;
-            const oldParentPermission = oldParent ? checkAccess(current, replica, oldParent, DirectoryAccessMask.DeleteChild) : { granted: false };
+            const oldParentPermission = oldParent ? checkAccess(current, replica, oldParent, DirectoryAccessMask.DeleteChild, objectClassGuid) : { granted: false };
             const parent = replica.objects[mutation.arguments.newParentId];
-            const newParentPermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild) : { granted: false };
+            const newParentPermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild, objectClassGuid) : { granted: false };
             if (!oldParentPermission.granted || !newParentPermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Moving an object requires Delete Child on its current parent and Create Child on its destination.'), changed: false };
             }
             if (!parent || parent.lifecycle !== 'live' || !isDirectoryContainer(parent)) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination must be a live container in the same Naming Context.'), changed: false };
             }
-            const structuralClass = getStructuralDirectoryClass(object);
             if (!structuralClass) {
               return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Move is not implemented for this Directory Object class.'), changed: false };
             }
@@ -1954,7 +2042,7 @@ export class DirectoryEngine {
             updateDirectorySubtreeDns(replica, subtree, object, parent, null, allocator, now);
           } else if (mutation.operation === 'object.delete') {
             const parent = object.parentId ? replica.objects[object.parentId] : undefined;
-            const deleteChild = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild) : { granted: false };
+            const deleteChild = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild, objectClassGuid) : { granted: false };
             const deleteObject = checkAccess(current, replica, object, DirectoryAccessMask.Delete);
             if (!deleteChild.granted && !deleteObject.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Deleting an object requires Delete Child on its parent or Delete permission on the object.'), changed: false };
@@ -1978,7 +2066,7 @@ export class DirectoryEngine {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Only a tombstoned Directory Object can be restored.'), changed: false };
             }
             const parent = object.parentId ? replica.objects[object.parentId] : null;
-            const restorePermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild) : { granted: false };
+            const restorePermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild, objectClassGuid) : { granted: false };
             if (!restorePermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Restoring an object requires Create Child permission on its original parent.'), changed: false };
             }
