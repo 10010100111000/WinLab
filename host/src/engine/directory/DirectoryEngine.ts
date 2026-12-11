@@ -1904,9 +1904,9 @@ export class DirectoryEngine {
           const now = this.now();
 
           if (mutation.operation === 'object.rename') {
-            const parent = object.parentId ? replica.objects[object.parentId] : undefined;
-            const deletePermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild) : { granted: false };
-            const createPermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild) : { granted: false };
+            const permissionParent = object.parentId ? replica.objects[object.parentId] : undefined;
+            const deletePermission = permissionParent ? checkAccess(current, replica, permissionParent, DirectoryAccessMask.DeleteChild) : { granted: false };
+            const createPermission = permissionParent ? checkAccess(current, replica, permissionParent, DirectoryAccessMask.CreateChild) : { granted: false };
             if (!deletePermission.granted || !createPermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Renaming requires Delete Child and Create Child permissions on the parent object.'), changed: false };
             }
