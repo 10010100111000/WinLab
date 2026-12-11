@@ -415,6 +415,7 @@ export interface DirectoryObjectRecord {
   distinguishedName: string;
   parentId?: DirectoryObjectId;
   attributes: Record<string, DirectoryAttributeValue[]>;
+  credentialRef?: SecretRef;
   securityDescriptorId?: SecurityDescriptorId;
   lifecycle: 'live' | 'deleted';
   createdAt: number;
