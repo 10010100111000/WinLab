@@ -1,4 +1,5 @@
 import { DirectoryEngine } from '../engine/directory/DirectoryEngine';
+import { DirectoryAuthenticationEngine } from '../engine/directory/DirectoryAuthenticationEngine';
 import { SecretVault } from '../storage/SecretVault';
 import {
   createRuntimeEnvelope,
@@ -59,6 +60,9 @@ const HANDSHAKE_TIMEOUT_MS = 20000;
 
 export class WinLabRuntimeAdapter {
   private readonly directoryEngine: DirectoryEngine;
+  private readonly secretVault: SecretVault;
+  private readonly authenticationEngine: DirectoryAuthenticationEngine;
+  private authSessionId: string | null = null;
   private iframe: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
   private identity: RuntimeIdentity | null = null;
@@ -81,7 +85,9 @@ export class WinLabRuntimeAdapter {
     private readonly repository: LabRepository,
     private readonly callbacks: RuntimeAdapterCallbacks = {}
   ) {
-    this.directoryEngine = new DirectoryEngine(this.repository, new SecretVault());
+    this.secretVault = new SecretVault();
+    this.directoryEngine = new DirectoryEngine(this.repository, this.secretVault);
+    this.authenticationEngine = new DirectoryAuthenticationEngine(this.repository, this.secretVault);
     this.networkEngine = new NetworkEngine(repository);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
   }
@@ -358,6 +364,73 @@ export class WinLabRuntimeAdapter {
     }
 
     const requestCorrelationId = correlationId || requestId || crypto.randomUUID();
+    if (parsed.data.engine === 'auth') {
+      if (parsed.data.operation === 'authenticate') {
+        const username = parsed.data.arguments.username;
+        const password = parsed.data.arguments.password;
+        if (typeof username !== 'string' || typeof password !== 'string') {
+          this.send('runtime.engine.response', {
+            ok: false,
+            error: { code: 'InvalidCredentials', message: 'Username and password are required.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.authenticationEngine.authenticate(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId, username, password
+        );
+        if (!result.ok) {
+          this.send('runtime.engine.response', {
+            ok: false,
+            error: { code: result.code, message: result.message, retryable: false }
+          }, requestId);
+          return;
+        }
+        this.authSessionId = result.session.sessionId;
+        this.send('runtime.engine.response', {
+          ok: true,
+          result: {
+            authenticated: true,
+            principalSid: result.session.principalSid,
+            principalName: result.session.principalName,
+            domainDnsName: result.session.domainDnsName,
+            expiresAt: result.session.expiresAt
+          }
+        }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'logout') {
+        if (this.authSessionId) {
+          this.authenticationEngine.revoke(
+            this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+          );
+          this.authSessionId = null;
+        }
+        this.send('runtime.engine.response', { ok: true, result: { authenticated: false } }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'session.get') {
+        const context = this.authSessionId
+          ? this.authenticationEngine.getContext(
+              this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+            )
+          : null;
+        if (!context) this.authSessionId = null;
+        this.send('runtime.engine.response', {
+          ok: true,
+          result: context ? {
+            authenticated: true,
+            principalSid: context.principalSid,
+            expiresAt: context.expiresAt
+          } : { authenticated: false }
+        }, requestId);
+        return;
+      }
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'NotSupported', message: 'The requested Authentication Engine operation is not supported.', retryable: false }
+      }, requestId);
+      return;
+    }
     if (parsed.data.engine === 'network') {
       const result = await this.networkEngine.execute(
         this.identity.labId,
@@ -569,6 +642,15 @@ export class WinLabRuntimeAdapter {
       }
     }
 
+    if (this.identity) {
+      if (this.authSessionId) {
+        this.authenticationEngine.revoke(
+          this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+        );
+        this.authSessionId = null;
+      }
+      this.authenticationEngine.revokeRuntime(this.identity.labId, this.identity.machineId, this.identity.runtimeId);
+    }
     this.disposed = true;
     this.runtimeInitialized = false;
     if (this.handshakeTimer != null) window.clearTimeout(this.handshakeTimer);
