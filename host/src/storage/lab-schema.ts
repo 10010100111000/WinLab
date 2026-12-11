@@ -178,6 +178,7 @@ const DirectoryObjectRecordSchema = z.object({
   distinguishedName: z.string().min(1).max(2048),
   parentId: id.optional(),
   attributes: z.record(z.string().min(1).max(128), z.array(DirectoryAttributeValueSchema).max(1000)),
+  credentialRef: SecretRefSchema.optional(),
   securityDescriptorId: id.optional(),
   lifecycle: z.enum(['live', 'deleted']),
   createdAt: z.number().finite(),
