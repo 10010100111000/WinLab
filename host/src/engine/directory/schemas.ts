@@ -7,7 +7,7 @@ const functionalLevel = z.string().min(1).max(64);
 
 const SecurityDescriptorAceInputSchema = z.object({
   aceType: z.enum(['allow', 'deny', 'audit']),
-  trusteeSid: z.string().regex(/^S-1-(?:\\d+-)*\\d+$/i),
+  trusteeSid: z.string().regex(/^S-1-(?:\d+-)*\d+$/i),
   accessMask: z.number().int().min(0).max(0xffffffff),
   objectTypeGuid: z.string().uuid().optional(),
   inheritedObjectTypeGuid: z.string().uuid().optional(),
