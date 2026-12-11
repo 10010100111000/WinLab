@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.6  
+> 版本：0.7  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -541,38 +541,40 @@ Token 至少包含：
 1. Token 由 Host Authentication Context 生成；Runtime 请求不得自行提交 principalSid 或任意 tokenSids。
 2. 按对象祖先链计算适用的 Inherited ACE；Container-Inherit、Object-Inherit、No-Propagate、Inherit-Only 必须有独立语义。
 3. 显式 ACE 顺序必须原样保留；继承 ACE 按继承来源和对象类型计算，不得在持久化时覆盖显式 ACE。
-4. 从 Requested Access Mask 建立 Remaining Mask，按有效 DACL 顺序遍历匹配的 ACE：匹配 Deny ACE 与 Remaining Mask 相交时拒绝；匹配 Allow ACE 时从 Remaining Mask 移除已授权位；Remaining Mask 归零才允许。
-5. Object-specific ACE 必须同时匹配 Object Type GUID / Inherited Object Type GUID；不匹配的 ACE 不参与本次检查。
+4. 按有效 DACL 的顺序累计 Granted / Denied Mask。Deny 不撤销已经授权的位；Allow 不覆盖已经拒绝的位。遍历后根据请求掩码计算 Remaining Access Mask；只有全部请求位满足才允许操作。
+5. Object Type GUID 限定本次访问的对象类、属性或属性集；Inherited Object Type GUID 限定继承的目标对象类。两者分别在访问检查和继承计算阶段处理。
 6. 只有所需权限全部满足时才允许操作；未满足的权限不能通过 UI 层绕过。
 7. Owner、Creator Owner、SELF 等特殊 SID 必须有明确语义；未实现的特殊 ACE 返回 NotSupported，不得按普通 Allow 处理。
-8. SACL Audit 只产生审计事件，不参与 Allow / Deny 决策。
+8. SACL Audit 不参与 Allow / Deny 决策。完整的访问审计事件生成尚未实现。
 
 ### 7.3 权限操作
 
-当前可执行子集支持 Security Descriptor 读取、显式 DACL / SACL ACE 添加与删除、Control Flag 更新、继承 ACL 投影，以及 `security-descriptor.access-check`。AccessCheck 以 Host Authentication Context 为输入，按 ACE 顺序维护 Remaining Access Mask；Deny 只拒绝当前仍未满足的请求位，Allow 消耗其授权位，全部请求位满足后才返回 Granted。Object-specific ACE 仅在请求提供匹配的 Object Type GUID 时参与判断。继承 ACE 由现有继承计算器提供，按显式 ACE 之后的顺序参与检查。
+当前可执行子集支持 Security Descriptor 读取、显式 DACL / SACL ACE 添加与删除、Control Flag 更新、继承 ACL 投影，以及 `security-descriptor.access-check`。
 
-对象写操作的权限映射：
+实现采用 Host 生成的 Authentication Context，不接受 Runtime 指定 Principal SID 或 Token SID。显式 ACE 保持原有顺序，继承 ACE 按最近祖先优先排列。计算结果提供 Granted / Remaining Access Mask 与匹配 ACE 索引。Schema Catalog 提供当前受支持对象类的 schemaIDGUID，以及受支持属性的 schemaIDGUID / attributeSecurityGUID 映射。
+
+对象写操作的当前权限映射：
 
 | 操作 | 所需权限 |
 |---|---|
-| object.create | 父对象 Create Child |
-| object.update | 对象 Write Property |
-| object.rename | 父对象 Delete Child + Create Child |
-| object.move | 原父对象 Delete Child + 目标父对象 Create Child |
-| object.delete | 父对象 Delete Child 或对象 Delete |
-| object.restore | 原父对象 Create Child |
-| group.member.add / remove | Group Write Property |
-| object.primary-group.set | User / Computer Write Property |
+| object.create | 父对象 Create Child，限定目标 Class GUID |
+| object.update | 对每项待修改属性分别检查 Write Property，使用 Class / Property Set / Attribute GUID 路径；全部通过后方可写入 |
+| object.rename | 父对象 Delete Child + Create Child，限定目标 Class GUID（当前简化模型） |
+| object.move | 原父对象 Delete Child + 目标父对象 Create Child，限定目标 Class GUID（当前简化模型） |
+| object.delete | 父对象 Delete Child（目标 Class GUID）或对象 Delete |
+| object.restore | 原父对象 Create Child，限定目标 Class GUID（当前简化模型） |
+| group.member.add / remove | Group Write Property（仍为对象级） |
+| object.primary-group.set | User / Computer Write Property（仍为对象级） |
 | Security Descriptor 修改 | 对象 Write DACL |
 | SACL 修改 | Write DACL + 模拟 SeSecurityPrivilege |
 
-当前 `object.update` 使用对象级 Write Property，不代表已实现每个属性的 Object Type GUID / Property Set 授权。包含 `inheritedObjectTypeGuid` 的 ACE 暂返回 NotSupported，因为当前 Schema Catalog 尚未提供 Object Class GUID 匹配表。读取类操作的 Read Control / Read Property 检查也尚未统一接入。
+当前还支持 Owner 隐式标准权限、OWNER RIGHTS ACE、Principal Self 和 Creator Owner / Creator Group 的继承投影。普通身份创建对象时记录其 Owner SID；Domain Admins 创建对象仍使用当前模拟器的默认管理组 Owner。DACL_PRESENT 缺失时拒绝访问：WinLab v1 不支持 Null DACL，这是有意保留的 fail-closed 限制，并非 Windows 对有效 Null DACL 的原生行为。
 
-**Access Check v1 已实现基础子集。** Host 使用 Authentication Context 派生的 Principal SID 与 Token SID 执行 DACL 检查；Runtime 不得提交 principalSid 或 tokenSids。检查按持久化 ACE 顺序处理 Remaining Access Mask，支持 Allow / Deny、Generic Rights 映射、Object Type GUID 匹配、Owner 的 READ_CONTROL / WRITE_DAC 隐式权限，以及继承 ACE 投影。DACL 不存在或未设置 DACL_PRESENT 时按拒绝处理，不将其解释为开放的 Null DACL。
+未经认证的 Runtime 不能执行目录写入；Host 内部初始化调用与 Runtime 请求的边界仍需保持独立。认证后的新建 User / Computer 暂限默认 Primary Group。首次设置密码仍仅支持一次性初始化内置 Administrator（RID 500），普通账户的凭据由测试 Fixture 准备，不表示已支持完整的用户密码管理。
 
-当前对象操作已接入粗粒度权限：Create Child、Write Property、Delete Child、Delete、Write DACL；Move / Rename 分别校验源父对象和目标父对象权限；Restore 校验原父对象 Create Child。SACL 修改另外要求 Host Token 持有 Builtin Administrators（模拟 SeSecurityPrivilege）或 SYSTEM。未认证 Runtime 不能调用目录写操作；首次设置密码仅允许一次性初始化内置 Administrator（RID 500）。
+**实现边界：** 这不是完整的 Windows Authz 或 AD DS 授权实现。逐属性路径检查不等同于完整对象类型树计算；Schema GUID 与 Property Set 映射需要继续以官方 Schema 数据验证。对象读取授权、Extended Right、Validated Write、组成员属性级授权、完整 Owner / Privilege 规则、完整继承边界、真实审计策略、ModifyDN 和 Restore 的完整 AD 语义均尚未实现。不得将当前结果解释为 Windows ACL 的完全兼容实现。
 
-此实现不是完整 Windows AccessCheck：尚未覆盖属性级 GUID / Extended Right、OWNER RIGHTS ACE、Creator Owner / SELF、Object Type GUID 的 Schema 自动推导、读取操作的 Read Control / Read Property 授权、完整权限继承细节、Privileges 与审计策略。对这些尚未实现的语义不得假装已授权。
+参考规范：[MS-ADTS 5.1.3.2 Access Rights](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/990fb975-ab31-4bc1-8b75-5da132cd4584)、[5.1.3.3 Checking Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/dc1b0dbc-cee1-4661-aa87-810b3c6759ab)、[5.1.3.3.2 Checking Simple Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/c55e113e-25a2-45eb-abba-bf5a9e521a8f)、[5.1.3.3.3 Checking Object-Specific Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/3da5080d-de25-4ac8-9f2b-982709253dfb)。
 
 Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 时撤销。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
 
@@ -582,9 +584,9 @@ Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount �
 - 添加 / 删除 ACE。
 - 查询有效权限。
 - 计算对象继承 ACL。
-- 检查当前主体是否有 Create Child、Delete Child、Write Property、Extended Right 等基础权限。
+- 检查当前主体是否有 Create Child、Delete Child、Write Property 等受支持的基础权限；Extended Right 的具体业务操作仍待实现。
 
-Object-specific Extended Right、属性级访问控制和完整 Windows AccessCheck 细节可分阶段扩展，但不得退化成“Domain Admin 自动拥有所有权限”的硬编码捷径。
+Object-specific Extended Right、完整属性类型树及 Windows AccessCheck 细节可分阶段扩展，但不得退化成“Domain Admin 自动拥有所有权限”的硬编码捷径。
 
 ## 8. Forest Bootstrap 与默认目录
 
@@ -923,7 +925,9 @@ Legacy AD 处理：
 - Global / Universal / DomainLocal 的单域范围规则。
 - 嵌套组展开、Primary Group、循环检测和 memberOf 派生。
 - Explicit Allow / Deny、对象类型 ACE、继承、DACL Protected。
-- ACL 不匹配时写操作返回 AccessDenied。
+- ACL 不匹配时写操作返回 DIRECTORY_NOT_AUTHORIZED；被拒绝的事务不得改变对象、Replica、Revision 或目录事件。
+- 覆盖 Domain Users、Domain Admins、自定义安全组与非成员身份，以及按 Class / Attribute GUID 限定的写入和拒绝行为。
+- 混合属性更新必须全量授权，不允许部分提交；Move 必须通过源与目标检查。
 - Runtime 不得提交伪造 Principal Token。
 
 ### 17.5 GPO / SYSVOL

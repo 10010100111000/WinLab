@@ -420,11 +420,35 @@ describe('Directory Authentication Engine', () => {
     if (!engineeringResult.ok) return;
     const engineering = engineeringResult.result as DirectoryObjectRecord;
 
+    // Denied writes must leave the entire persisted directory state unchanged.
+    const beforeDeniedDelete = structuredClone(repository.lab);
+    const deniedDelete = await directory.execute(
+      labId, machineId, runtimeId, 'object.delete',
+      { objectId: target.id, expectedRevision: beforeDeniedDelete.runtimeState.directoryRevision },
+      'corr-acl-delete-without-permission',
+      aliceContext
+    );
+    expect(deniedDelete).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeDeniedDelete);
+
     await addAce(usersContainer.id, {
       aceType: 'allow', trusteeSid: domain.domainSid + '-513',
       accessMask: DirectoryAccessMask.DeleteChild, objectTypeGuid: userClassGuid,
       inheritanceFlags: [], propagationFlags: [], inherited: false
     }, adminContext);
+    const beforeDeniedMove = structuredClone(repository.lab);
+    const deniedMove = await directory.execute(
+      labId, machineId, runtimeId, 'object.move',
+      {
+        objectId: target.id, newParentId: engineering.id,
+        expectedRevision: beforeDeniedMove.runtimeState.directoryRevision
+      },
+      'corr-acl-move-without-destination-permission',
+      aliceContext
+    );
+    expect(deniedMove).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeDeniedMove);
+
     await addAce(engineering.id, {
       aceType: 'allow', trusteeSid: domain.domainSid + '-513',
       accessMask: DirectoryAccessMask.CreateChild, objectTypeGuid: userClassGuid,
