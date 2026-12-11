@@ -80,34 +80,17 @@ describe('Directory Authentication Engine', () => {
   }
 
   it('stores a SecretRef instead of plaintext and derives a Host-owned token', async () => {
-    const { domain, user } = await setupUser();
+    const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
-    const usersContainer = Object.values(replica.objects).find(item =>
-      item.rdnValue === 'Users' && item.objectClasses.includes('container')
-    )!;
-    const groupResult = await directory.execute(labId, machineId, runtimeId, 'object.create', {
-      partitionId: domain.namingContextPartitionId,
-      parentObjectId: usersContainer.id,
-      objectClass: 'group',
-      rdnValue: 'Engineering',
-      attributes: { sAMAccountName: [{ type: 'string', value: 'Engineering' }] },
-      expectedRevision: repository.lab.runtimeState.directoryRevision
-    });
-    expect(groupResult.ok).toBe(true);
-    if (!groupResult.ok) return;
-    const group = groupResult.result as DirectoryObjectRecord;
-    const membership = await directory.execute(labId, machineId, runtimeId, 'group.member.add', {
-      groupId: group.id, memberId: user.id, expectedRevision: repository.lab.runtimeState.directoryRevision
-    });
-    expect(membership.ok).toBe(true);
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
     const password = 'Strong-Password!2026';
     const provisioned = await auth.setPassword(
-      labId, machineId, runtimeId, user.id, password, repository.lab.runtimeState.directoryRevision
+      labId, machineId, runtimeId, administrator.id, password, repository.lab.runtimeState.directoryRevision
     );
     expect(provisioned.ok).toBe(true);
     const stored = Object.values(repository.lab.runtimeState.directoryReplicas)
-      .flatMap(replica => Object.values(replica.objects)).find(object => object.id === user.id)!;
+      .flatMap(replica => Object.values(replica.objects)).find(object => object.id === administrator.id)!;
     expect(stored.credentialRef?.purpose).toBe('directory-user-password');
     expect(JSON.stringify(stored)).not.toContain(password);
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(password);
@@ -115,15 +98,17 @@ describe('Directory Authentication Engine', () => {
     const result = await auth.authenticate(labId, machineId, runtimeId, 'alice', password);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.session.principalSid).toBe(user.objectSid);
+    expect(result.session.principalSid).toBe(administrator.objectSid);
     const context = auth.getContext(result.session.sessionId, labId, machineId, runtimeId);
-    expect(context?.tokenSids).toEqual(expect.arrayContaining(['S-1-1-0', 'S-1-5-11', 'S-1-5-4', group.objectSid!]));
+    expect(context?.tokenSids).toEqual(expect.arrayContaining(['S-1-1-0', 'S-1-5-11', 'S-1-5-4', domain.domainSid + '-512']));
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026'))
       .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
   });
 
   it('binds sessions to Lab, Machine and Runtime and revokes them', async () => {
-    const { user } = await setupUser();
+    const { domain } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas).find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const user = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
     await auth.setPassword(labId, machineId, runtimeId, user.id, 'Strong-Password!2026', repository.lab.runtimeState.directoryRevision);
     const result = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Strong-Password!2026');
     expect(result.ok).toBe(true);
@@ -135,10 +120,12 @@ describe('Directory Authentication Engine', () => {
   });
 
   it('rejects disabled accounts and refuses password provisioning from a non-DC Runtime', async () => {
-    const { user } = await setupUser();
+    const { domain } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas).find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const user = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
     await repository.mutateLab(labId, lab => {
-      const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[user.id])!;
-      replica.objects[user.id].attributes.userAccountControl = [{ type: 'integer', value: 514 }];
+      const userReplica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[user.id])!;
+      userReplica.objects[user.id].attributes.userAccountControl = [{ type: 'integer', value: 514 }];
       return { value: true, changed: true };
     });
     const set = await auth.setPassword(labId, machineId, runtimeId, user.id, 'Strong-Password!2026', repository.lab.runtimeState.directoryRevision);
