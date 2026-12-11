@@ -176,6 +176,122 @@ describe('Directory Authentication Engine', () => {
     if (!createDenied.ok) expect(createDenied.error.code).toBe('DIRECTORY_NOT_AUTHORIZED');
   });
 
+  it('authorizes directory reads, filters, membership projections and Security Descriptor views', async () => {
+    const { domain, user: alice } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const users = Object.values(replica.objects).find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const domainUsers = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-513')!;
+    const deniedPrincipalSid = alice.objectSid!;
+    const password = 'Strong-Password!2026';
+    const provision = await auth.setPassword(labId, machineId, runtimeId, undefined, password, repository.lab.runtimeState.directoryRevision);
+    expect(provision.ok).toBe(true);
+    if (!provision.ok) throw new Error(JSON.stringify(provision));
+    expect(provision.result.userObjectId).toBe(administrator.id);
+    const repeated = await auth.setPassword(labId, machineId, runtimeId, undefined, password, repository.lab.runtimeState.directoryRevision);
+    expect(repeated).toMatchObject({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' });
+    const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', password);
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+    const adminContext = auth.getContext(adminLogin.session.sessionId, labId, machineId, runtimeId);
+    if (!adminContext) throw new Error('Administrator session missing');
+
+    const alicePassword = 'Alice-Read-Test!2026';
+    const credentialRef = await vault.create(labId, 'directory-user-password', alicePassword);
+    await repository.mutateLab(labId, lab => {
+      const draftReplica = lab.runtimeState.directoryReplicas[replica.id];
+      draftReplica.objects[alice.id].credentialRef = credentialRef;
+      return { value: true, changed: true };
+    });
+    const login = await auth.authenticate(labId, machineId, runtimeId, 'alice', alicePassword);
+    if (!login.ok) throw new Error(JSON.stringify(login));
+    const aliceContext = auth.getContext(login.session.sessionId, labId, machineId, runtimeId);
+    if (!aliceContext) throw new Error('Alice session missing');
+
+    const create = await directory.execute(labId, machineId, runtimeId, 'object.create', {
+      partitionId: replica.partitionId, parentObjectId: users.id, objectClass: 'user', rdnValue: 'read-target',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'read-target' }],
+        description: [{ type: 'string', value: 'Private description' }],
+        displayName: [{ type: 'string', value: 'Visible display name' }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-read-create', adminContext);
+    if (!create.ok) throw new Error(JSON.stringify(create));
+    const target = create.result as DirectoryObjectRecord;
+    const invoke = (operation: string, args: unknown, context = aliceContext) =>
+      directory.execute(labId, machineId, runtimeId, operation, args, 'corr-read-' + operation, context);
+    const get = (context = aliceContext) => invoke('object.get', { objectId: target.id }, context);
+
+    const read = await get();
+    expect(read).toMatchObject({ ok: true, result: { attributes: { description: [{ type: 'string', value: 'Private description' }] } } });
+    const aliceRecord = await invoke('object.get', { objectId: alice.id });
+    expect(aliceRecord.ok).toBe(true);
+    if (aliceRecord.ok) expect(aliceRecord.result).not.toHaveProperty('credentialRef');
+
+    const addAce = async (objectId: string, ace: Record<string, unknown>, section = 'dacl') => {
+      const result = await invoke('security-descriptor.ace.add', {
+        objectId, section, index: 0, ace: { inheritanceFlags: [], propagationFlags: [], inherited: false, ...ace },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      }, adminContext);
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+    };
+
+    await addAce(target.id, {
+      aceType: 'deny', trusteeSid: deniedPrincipalSid,
+      accessMask: DirectoryAccessMask.ReadProperty, objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2'
+    });
+    const projected = await get();
+    expect(projected.ok).toBe(true);
+    if (!projected.ok) throw new Error(JSON.stringify(projected));
+    expect((projected.result as DirectoryObjectRecord).attributes.description).toBeUndefined();
+    expect((projected.result as DirectoryObjectRecord).attributes.displayName).toEqual([{ type: 'string', value: 'Visible display name' }]);
+    expect(await get(adminContext)).toMatchObject({ ok: true, result: { attributes: { description: [{ type: 'string', value: 'Private description' }] } } });
+
+    const searchArgs = { partitionId: replica.partitionId, baseDn: target.distinguishedName, scope: 'base', pageSize: 1 };
+    expect(await invoke('object.search', { ...searchArgs, filter: { op: 'present', attribute: 'displayName' } }))
+      .toMatchObject({ ok: true, result: { total: 1 } });
+    for (const filter of [
+      { op: 'present', attribute: 'description' },
+      { op: 'not', filter: { op: 'present', attribute: 'description' } },
+      { op: 'or', filters: [{ op: 'present', attribute: 'displayName' }, { op: 'present', attribute: 'description' }] }
+    ]) {
+      expect(await invoke('object.search', { ...searchArgs, filter }))
+        .toMatchObject({ ok: true, result: { total: 0, objects: [], nextOffset: null } });
+    }
+
+    await addAce(target.id, {
+      aceType: 'audit', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ReadProperty
+    }, 'sacl');
+    expect(await invoke('security-descriptor.get', { objectId: target.id }))
+      .toMatchObject({ ok: true, result: { saclReadable: false, sacl: [] } });
+    const adminDescriptor = await invoke('security-descriptor.get', { objectId: target.id }, adminContext);
+    expect(adminDescriptor).toMatchObject({ ok: true, result: { saclReadable: true, sacl: [{ aceType: 'audit' }] } });
+    expect(await invoke('security-descriptor.effective.get', { objectId: target.id }))
+      .toMatchObject({ ok: true, result: { saclReadable: false, inherited: { sacl: [] }, effective: { sacl: [] } } });
+
+    await addAce(target.id, { aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ReadControl });
+    expect(await invoke('security-descriptor.get', { objectId: target.id }))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(await invoke('security-descriptor.effective.get', { objectId: target.id }))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+
+    const memberList = await invoke('group.members.list', { groupId: domainUsers.id, recursive: false });
+    expect(memberList.ok).toBe(true);
+    await addAce(domainUsers.id, {
+      aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ReadProperty,
+      objectTypeGuid: 'bf9679c0-0de6-11d0-a285-00aa003049e2'
+    });
+    expect(await invoke('group.members.list', { groupId: domainUsers.id, recursive: false }))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+
+    await addAce(users.id, { aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ListChildren });
+    expect(await get()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_FOUND' } });
+    expect(await invoke('object.search', searchArgs)).toMatchObject({ ok: true, result: { objects: [], total: 0, nextOffset: null } });
+    expect((await get(adminContext)).ok).toBe(true);
+  });
+
   it('binds sessions to Lab, Machine and Runtime and revokes them', async () => {
     const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas).find(item => item.partitionId === domain.namingContextPartitionId)!;

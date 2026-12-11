@@ -63,7 +63,7 @@ function stripHostOnlyDirectoryFields(value: unknown): unknown {
   if (!value || typeof value !== 'object') return value;
   const output: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'credentialRef') continue;
+    if (key === 'credentialRef' || key === 'dsrmSecretRef') continue;
     output[key] = stripHostOnlyDirectoryFields(child);
   }
   return output;
@@ -380,17 +380,17 @@ export class WinLabRuntimeAdapter {
         const userObjectId = parsed.data.arguments.userObjectId;
         const password = parsed.data.arguments.password;
         const expectedRevision = parsed.data.arguments.expectedRevision;
-        if (typeof userObjectId !== 'string' || typeof password !== 'string'
+        if ((userObjectId !== undefined && typeof userObjectId !== 'string') || typeof password !== 'string'
           || typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision)) {
           this.send('runtime.engine.response', {
             ok: false,
-            error: { code: 'InvalidMessage', message: 'userObjectId, password and expectedRevision are required.', retryable: false }
+            error: { code: 'InvalidMessage', message: 'password and expectedRevision are required; userObjectId is optional for initial Administrator setup.', retryable: false }
           }, requestId);
           return;
         }
         const result = await this.authenticationEngine.setPassword(
           this.identity.labId, this.identity.machineId, this.identity.runtimeId,
-          userObjectId, password, expectedRevision, requestCorrelationId
+          typeof userObjectId === 'string' ? userObjectId : undefined, password, expectedRevision, requestCorrelationId
         );
         this.send('runtime.engine.response', result.ok
           ? { ok: true, result: { configured: true, userObjectId: result.result.userObjectId } }
@@ -555,15 +555,17 @@ export class WinLabRuntimeAdapter {
           )
         : null;
       if (!authContext) this.authSessionId = null;
-      const mutationOperations = new Set([
-        'object.create', 'object.update', 'object.rename', 'object.move', 'object.delete', 'object.restore',
-        'group.member.add', 'group.member.remove', 'object.primary-group.set',
-        'security-descriptor.ace.add', 'security-descriptor.ace.remove', 'security-descriptor.control-flags.set'
+      // Only the bootstrap and topology metadata operations are available
+      // without a domain session. Directory records and ACLs require a token.
+      const publicBootstrapOperations = new Set([
+        'forest.bootstrap', 'forest.get', 'domain.get', 'partition.list', 'dc.list',
+        'replica.list', 'dc.activate', 'schema.class.list', 'schema.class.get',
+        'schema.attribute.list', 'schema.attribute.get'
       ]);
-      if (mutationOperations.has(parsed.data.operation) && !authContext) {
+      if (!publicBootstrapOperations.has(parsed.data.operation) && !authContext) {
         this.send('runtime.engine.response', {
           ok: false,
-          error: { code: 'AuthenticationRequired', message: 'Sign in with a Domain account before modifying Directory objects.', retryable: false }
+          error: { code: 'AuthenticationRequired', message: 'Sign in with a Domain account before reading or modifying Directory objects.', retryable: false }
         }, requestId);
         return;
       }

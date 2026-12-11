@@ -114,7 +114,7 @@ export class DirectoryAuthenticationEngine {
 
   async setPassword(
     labId: string, callerMachineId: string, runtimeId: string,
-    userObjectId: string, password: string, expectedRevision: number,
+    userObjectId: string | undefined, password: string, expectedRevision: number,
     correlationId: string = crypto.randomUUID()
   ): Promise<DirectoryPasswordProvisionResult> {
     let secretRef: SecretRef;
@@ -142,7 +142,9 @@ export class DirectoryAuthenticationEngine {
         const replica = domain && Object.values(lab.runtimeState.directoryReplicas).find(item =>
           item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable'
         );
-        const user = replica?.objects[userObjectId];
+        const user = userObjectId !== undefined
+          ? replica?.objects[userObjectId]
+          : domain && replica && Object.values(replica.objects).find(object => object.objectSid === domain.domainSid + '-500');
         if (!domain || !replica || !user || user.lifecycle !== 'live' || !user.objectClasses.includes('user') || user.objectClasses.includes('computer')) {
           return { value: { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target User does not exist in this Domain.' }, changed: false };
         }

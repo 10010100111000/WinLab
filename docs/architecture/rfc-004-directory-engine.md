@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.7  
+> 版本：0.8  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -572,9 +572,22 @@ Token 至少包含：
 
 未经认证的 Runtime 不能执行目录写入；Host 内部初始化调用与 Runtime 请求的边界仍需保持独立。认证后的新建 User / Computer 暂限默认 Primary Group。首次设置密码仍仅支持一次性初始化内置 Administrator（RID 500），普通账户的凭据由测试 Fixture 准备，不表示已支持完整的用户密码管理。
 
-**实现边界：** 这不是完整的 Windows Authz 或 AD DS 授权实现。逐属性路径检查不等同于完整对象类型树计算；Schema GUID 与 Property Set 映射需要继续以官方 Schema 数据验证。对象读取授权、Extended Right、Validated Write、组成员属性级授权、完整 Owner / Privilege 规则、完整继承边界、真实审计策略、ModifyDN 和 Restore 的完整 AD 语义均尚未实现。不得将当前结果解释为 Windows ACL 的完全兼容实现。
+**实现边界：** 这不是完整的 Windows Authz 或 AD DS 授权实现。逐属性路径检查不等同于完整对象类型树计算；Schema GUID 与 Property Set 映射需要继续以官方 Schema 数据验证。完整 Windows List Object Mode、Extended Right、Validated Write、组成员属性级写入授权、完整 Owner / Privilege 规则、完整继承边界、真实审计策略、ModifyDN 和 Restore 的完整 AD 语义均尚未实现。不得将当前结果解释为 Windows ACL 的完全兼容实现。
 
 参考规范：[MS-ADTS 5.1.3.2 Access Rights](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/990fb975-ab31-4bc1-8b75-5da132cd4584)、[5.1.3.3 Checking Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/dc1b0dbc-cee1-4661-aa87-810b3c6759ab)、[5.1.3.3.2 Checking Simple Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/c55e113e-25a2-45eb-abba-bf5a9e521a8f)、[5.1.3.3.3 Checking Object-Specific Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/3da5080d-de25-4ac8-9f2b-982709253dfb)。
+
+### 7.4 Directory Read Authorization v1
+
+Hosted Runtime 中的目录记录查询、成员关系查询和 ACL 查询均要求 Host Authentication Context；预认证仅保留 Bootstrap、拓扑元数据和静态 Schema 查询。可信 Host 内部调用不经 Runtime 的匿名权限路径。初始 Administrator 密码设置可省略 userObjectId，由 Host 仅解析当前活动 DC 所属域的 RID 500，仍然只能初始化一次。
+
+- 对象可见性采用保守模型：祖先容器均需 List Children；目标对象需具备未限定属性的 Read Property。当前不模拟可选 List Object Mode，也不支持仅凭属性级 Allow 发现整个对象。
+- 返回最小对象身份信息及已授权的 Schema Catalog 属性。身份字段属于可见性保护下的模拟器元数据；尚未映射的属性不返回，CredentialRef 不返回。此投影不是完整 LDAP Attribute Selection。
+- 搜索先授权所有 Filter 叶节点，再计算过滤表达式、结果数量和分页；无法读取任一过滤属性时排除该候选对象，未支持的 Filter 属性返回 NotSupported。
+- Security Descriptor 和 AccessCheck 诊断需要 READ_CONTROL；SACL 仅对具有当前模拟 SeSecurityPrivilege 的主体可读。返回 saclReadable 标志区分无权限和空 SACL。
+- 成员关系查询要求 member / memberOf 的 Read Property，验证返回对象及相关路径的读取权限；涉及 Primary Group 的投影还检查 primaryGroupID。不能完整读取时返回拒绝，不返回部分成员图。
+- 成功的写操作也使用读取投影；无法读取完整目标时仅返回 ID 与 redacted 标志，不能借写操作返回值获得隐藏属性。
+
+member / memberOf GUID 来源：[MS-ADA2 member](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/763d0861-f4f6-4251-847e-7e8dedcfe73f) · [MS-ADA2 memberOf](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/cc24555b-61c7-49a2-9748-167b8ce5a512)。完整 LDAP 查询、属性安全 GUID 数据验证和 Windows 原生目录可见性仍属于后续工作。
 
 Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 时撤销。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
 

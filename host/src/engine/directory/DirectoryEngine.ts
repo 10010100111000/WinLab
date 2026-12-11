@@ -779,6 +779,22 @@ function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attr
     .filter((guid): guid is string => !!guid);
 }
 
+// Identity metadata is a separate, minimal projection in the simulator.
+// Only cataloged attributes are exposed through the authenticated attribute bag.
+const DIRECTORY_IDENTITY_READ_FIELDS = new Set([
+  'name', 'cn', 'ou', 'dc', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid'
+]);
+const DIRECTORY_MEMBERSHIP_READ_GUIDS: Record<string, string[]> = {
+  member: ['bc0ac240-79a9-11d0-9020-00c04fc2d4cf', 'bf9679c0-0de6-11d0-a285-00aa003049e2'],
+  memberof: ['bc0ac240-79a9-11d0-9020-00c04fc2d4cf', 'bf967991-0de6-11d0-a285-00aa003049e2']
+};
+
+function directoryFilterAttributeNames(filter: Parameters<typeof matchesDirectoryFilter>[1]): string[] {
+  if (filter.op === 'and' || filter.op === 'or') return (filter.filters || []).flatMap(directoryFilterAttributeNames);
+  if (filter.op === 'not') return filter.filter ? directoryFilterAttributeNames(filter.filter) : [];
+  return [String(filter.attribute || '').toLowerCase()];
+}
+
 function validateDirectoryClassAttributeChanges(
   objectClass: DirectoryObjectClassName,
   changes: Record<string, DirectoryAttributeValue[]>,
@@ -1370,6 +1386,76 @@ export class DirectoryEngine {
       return { granted: result.granted, result };
     };
 
+    // Hosted Runtime requires a live Host Auth Context for directory data
+    // reads. Calls without a context here remain trusted Host-internal calls.
+    // This deliberately conservative v1 visibility model requires ListChildren
+    // on the ancestor chain, rather than simulating optional AD List Object mode.
+    const isReadableIdentity = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): boolean => {
+      if (!authContext) return true;
+      if (object.lifecycle !== 'live' || replica.domainControllerId !== authContext.domainControllerId) return false;
+      const visited = new Set<string>([object.id]);
+      let parentId = object.parentId;
+      while (parentId) {
+        if (visited.has(parentId) || visited.size > 256) return false;
+        visited.add(parentId);
+        const parent = replica.objects[parentId];
+        if (!parent || parent.lifecycle !== 'live'
+          || !checkAccess(lab, replica, parent, DirectoryAccessMask.ListChildren).granted) return false;
+        parentId = parent.parentId;
+      }
+      return true;
+    };
+
+    const canReadAttribute = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord, attribute: string): boolean => {
+      if (!authContext) return true;
+      const name = attribute.toLowerCase();
+      if (DIRECTORY_IDENTITY_READ_FIELDS.has(name)) return true;
+      const path = getDirectoryAttributeObjectTypePath(object, attribute);
+      if (!path.length) return false;
+      return checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty, undefined, path).granted;
+    };
+
+    const projectReadableObject = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): DirectoryObjectRecord | null => {
+      if (!authContext) return object;
+      if (!isReadableIdentity(lab, replica, object)
+        || !checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty).granted) return null;
+      const { credentialRef: _credentialRef, ...record } = object;
+      const attributes: DirectoryObjectRecord['attributes'] = {};
+      for (const [name, values] of Object.entries(object.attributes)) {
+        // Identity fields are derived below, never copied from arbitrary
+        // stored attributes. Unknown attribute GUIDs are withheld in v1.
+        if (DIRECTORY_IDENTITY_READ_FIELDS.has(name.toLowerCase())) continue;
+        if (canReadAttribute(lab, replica, object, name)) attributes[name] = values;
+      }
+      attributes.name = stringValue(object.rdnValue);
+      attributes[object.rdnAttribute.toLowerCase()] = stringValue(object.rdnValue);
+      return { ...record, attributes };
+    };
+
+    const mutationObjectResult = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord) =>
+      projectReadableObject(lab, replica, object) || { id: object.id, redacted: true };
+
+    const canReadDescriptor = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): boolean =>
+      !authContext || (isReadableIdentity(lab, replica, object)
+        && checkAccess(lab, replica, object, DirectoryAccessMask.ReadControl).granted);
+
+    const canReadSacl = (): boolean => !authContext
+      || authContext.principalSid === 'S-1-5-18'
+      || authContext.tokenSids.includes('S-1-5-32-544');
+
+    const visibleDescriptor = (descriptor: SecurityDescriptor) => !authContext ? descriptor : {
+      ...descriptor,
+      sacl: canReadSacl() ? descriptor.sacl : [],
+      saclReadable: canReadSacl()
+    };
+
+    const canReadMembership = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord, attribute: 'member' | 'memberof'): boolean => {
+      if (!authContext) return true;
+      const path = [...getDirectoryObjectClassGuidPath(object.objectClasses).slice(-1), ...DIRECTORY_MEMBERSHIP_READ_GUIDS[attribute]];
+      return !!projectReadableObject(lab, replica, object)
+        && checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty, undefined, path).granted;
+    };
+
     if (parsed.data.operation === 'security-descriptor.access-check') {
       const accessArguments = parsed.data.arguments;
       if (!authContext) return failure('DIRECTORY_NOT_AUTHORIZED', 'An authenticated Host Principal Context is required for AccessCheck.');
@@ -1384,6 +1470,9 @@ export class DirectoryEngine {
           .find(item => !!item.object);
         if (!located || !located.object || located.object.lifecycle !== 'live') {
           return failure('DIRECTORY_NOT_FOUND', 'The target Directory Object does not exist.');
+        }
+        if (!canReadDescriptor(lab, located.replica, located.object)) {
+          return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading AccessCheck diagnostics requires READ_CONTROL on the object.');
         }
         const descriptor = located.object.securityDescriptorId
           ? located.replica.securityDescriptors[located.object.securityDescriptorId]
@@ -1544,7 +1633,7 @@ export class DirectoryEngine {
             distinguishedName: object.distinguishedName
           }, writer.dc.id);
           return {
-            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            value: { ok: true, result: mutationObjectResult(current, writer.replica, object), directoryRevision: current.runtimeState.directoryRevision },
             changed: true
           };
         });
@@ -1647,7 +1736,7 @@ export class DirectoryEngine {
             attributes: Object.keys(attributes)
           }, writer.dc.id);
           return {
-            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            value: { ok: true, result: mutationObjectResult(current, located.replica, object), directoryRevision: current.runtimeState.directoryRevision },
             changed: true
           };
         });
@@ -1806,7 +1895,7 @@ export class DirectoryEngine {
           }
           const previousPrimaryGroupId = primaryGroupIdOf(object);
           if (previousPrimaryGroupId === groupRid) {
-            return { value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+            return { value: { ok: true, result: mutationObjectResult(current, objectReplica, object), directoryRevision: current.runtimeState.directoryRevision }, changed: false };
           }
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
@@ -1834,7 +1923,7 @@ export class DirectoryEngine {
             objectId: object.id, previousPrimaryGroupId, primaryGroupId: groupRid, groupId: group.id
           }, writer.dc.id);
           return {
-            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            value: { ok: true, result: mutationObjectResult(current, objectReplica, object), directoryRevision: current.runtimeState.directoryRevision },
             changed: true
           };
         });
@@ -1953,7 +2042,8 @@ export class DirectoryEngine {
             securityDescriptorRevision: descriptor.revision
           }, writer.dc.id);
           return {
-            value: { ok: true, result: descriptor, directoryRevision: current.runtimeState.directoryRevision },
+            value: { ok: true, result: canReadDescriptor(current, replica, object)
+              ? visibleDescriptor(descriptor) : { id: descriptor.id, redacted: true }, directoryRevision: current.runtimeState.directoryRevision },
             changed: true
           };
         });
@@ -2094,7 +2184,7 @@ export class DirectoryEngine {
             affectedObjectIds: subtree.map(item => item.id)
           }, writer.dc.id);
           return {
-            value: { ok: true, result: object, directoryRevision: current.runtimeState.directoryRevision },
+            value: { ok: true, result: mutationObjectResult(current, replica, object), directoryRevision: current.runtimeState.directoryRevision },
             changed: true
           };
         });
@@ -2184,9 +2274,10 @@ export class DirectoryEngine {
           const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
           const object = replica?.objects[objectId];
           if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
+          if (!canReadDescriptor(lab, replica, object)) return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading a Security Descriptor requires READ_CONTROL.');
           const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
           return descriptor
-            ? { ok: true, result: descriptor, directoryRevision: lab.runtimeState.directoryRevision }
+            ? { ok: true, result: visibleDescriptor(descriptor), directoryRevision: lab.runtimeState.directoryRevision }
             : failure('DIRECTORY_NOT_FOUND', 'The requested object has no Security Descriptor.');
         }
         case 'security-descriptor.effective.get': {
@@ -2196,21 +2287,23 @@ export class DirectoryEngine {
           if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
           const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
           if (!descriptor) return failure('DIRECTORY_NOT_FOUND', 'The requested object has no Security Descriptor.');
+          if (!canReadDescriptor(lab, replica, object)) return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading a Security Descriptor requires READ_CONTROL.');
           const inheritedDacl = computeInheritedAces(replica, object, 'dacl');
           if (!inheritedDacl.ok) return failure('DIRECTORY_NOT_SUPPORTED', inheritedDacl.message);
-          const inheritedSacl = computeInheritedAces(replica, object, 'sacl');
+          const inheritedSacl = canReadSacl() ? computeInheritedAces(replica, object, 'sacl') : { ok: true as const, aces: [] };
           if (!inheritedSacl.ok) return failure('DIRECTORY_NOT_SUPPORTED', inheritedSacl.message);
           return {
             ok: true,
             result: {
               objectId,
-              explicit: descriptor,
+              explicit: visibleDescriptor(descriptor),
               inherited: { dacl: inheritedDacl.aces, sacl: inheritedSacl.aces },
               effective: {
-                ...descriptor,
+                ...visibleDescriptor(descriptor),
                 dacl: [...descriptor.dacl, ...inheritedDacl.aces],
-                sacl: [...descriptor.sacl, ...inheritedSacl.aces]
-              }
+                sacl: canReadSacl() ? [...descriptor.sacl, ...inheritedSacl.aces] : []
+              },
+              ...(authContext ? { saclReadable: canReadSacl() } : {})
             },
             directoryRevision: lab.runtimeState.directoryRevision
           };
@@ -2243,8 +2336,22 @@ export class DirectoryEngine {
           if (!group.objectClasses.includes('group')) return failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected Directory Object is not a Group.');
           const domain = Object.values(lab.runtimeState.domains).find(item => item.namingContextPartitionId === replica.partitionId);
           if (!domain) return failure('DIRECTORY_NOT_SUPPORTED', 'Group membership projections are currently available only for Domain Naming Contexts.');
+          if (!canReadMembership(lab, replica, group, 'member')) return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading Group membership requires Read Property on member.');
           const members = listGroupMembers(replica, group, domain.domainSid, request.arguments.recursive);
-          return { ok: true, result: { groupId, recursive: request.arguments.recursive, members }, directoryRevision: lab.runtimeState.directoryRevision };
+          const visibleMembers: GroupMemberProjection[] = [];
+          for (const member of members) {
+            const projected = projectReadableObject(lab, replica, member.object);
+            const pathsReadable = member.viaGroupIds.every(id => {
+              const source = replica.objects[id];
+              return !!source && canReadMembership(lab, replica, source, 'member');
+            });
+            if (!projected || !pathsReadable || (member.membershipTypes.includes('primary-group')
+              && !canReadAttribute(lab, replica, member.object, 'primaryGroupID'))) {
+              return failure('DIRECTORY_NOT_AUTHORIZED', 'The membership projection is not fully readable in this context.');
+            }
+            visibleMembers.push({ ...member, object: projected });
+          }
+          return { ok: true, result: { groupId, recursive: request.arguments.recursive, members: visibleMembers }, directoryRevision: lab.runtimeState.directoryRevision };
         }
         case 'object.memberOf.list': {
           const objectId = request.arguments.objectId;
@@ -2253,19 +2360,37 @@ export class DirectoryEngine {
           if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
           const domain = Object.values(lab.runtimeState.domains).find(item => item.namingContextPartitionId === replica.partitionId);
           if (!domain) return failure('DIRECTORY_NOT_SUPPORTED', 'Membership projections are currently available only for Domain Naming Contexts.');
+          if (!canReadMembership(lab, replica, object, 'memberof')) return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading reverse membership requires Read Property on memberOf.');
           const groups = listObjectMemberOfGroups(replica, object, domain.domainSid, request.arguments.recursive);
-          return { ok: true, result: { objectId, recursive: request.arguments.recursive, groups }, directoryRevision: lab.runtimeState.directoryRevision };
+          const visibleGroups: MemberOfProjection[] = [];
+          for (const membership of groups) {
+            const projected = projectReadableObject(lab, replica, membership.group);
+            const pathsReadable = membership.viaObjectIds.every(id => {
+              const source = replica.objects[id];
+              return !!source && canReadMembership(lab, replica, source, 'memberof')
+                && (!membership.membershipTypes.includes('primary-group') || !isUserOrComputer(source)
+                  || canReadAttribute(lab, replica, source, 'primaryGroupID'));
+            });
+            if (!projected || !pathsReadable || !canReadMembership(lab, replica, membership.group, 'member')) {
+              return failure('DIRECTORY_NOT_AUTHORIZED', 'The membership projection is not fully readable in this context.');
+            }
+            visibleGroups.push({ ...membership, group: projected });
+          }
+          return { ok: true, result: { objectId, recursive: request.arguments.recursive, groups: visibleGroups }, directoryRevision: lab.runtimeState.directoryRevision };
         }
         case 'object.get': {
           const lookup = request.arguments;
           const replicas = Object.values(lab.runtimeState.directoryReplicas)
             .filter(replica => !lookup.partitionId || replica.partitionId === lookup.partitionId);
-          const matches = replicas.flatMap(replica => Object.values(replica.objects).filter(object => {
-            if (lookup.objectId) return object.id === lookup.objectId;
-            if (lookup.objectGuid) return object.objectGuid.toLowerCase() === lookup.objectGuid.toLowerCase();
-            if (lookup.objectSid) return object.objectSid?.toLowerCase() === lookup.objectSid.toLowerCase();
-            return object.distinguishedName.toLowerCase() === lookup.distinguishedName?.toLowerCase();
-          }));
+          const matches = replicas.flatMap(replica => Object.values(replica.objects)
+            .filter(object => {
+              if (lookup.objectId) return object.id === lookup.objectId;
+              if (lookup.objectGuid) return object.objectGuid.toLowerCase() === lookup.objectGuid.toLowerCase();
+              if (lookup.objectSid) return object.objectSid?.toLowerCase() === lookup.objectSid.toLowerCase();
+              return object.distinguishedName.toLowerCase() === lookup.distinguishedName?.toLowerCase();
+            })
+            .map(object => projectReadableObject(lab, replica, object))
+            .filter((object): object is DirectoryObjectRecord => object !== null));
           if (!matches.length) return failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.');
           if (matches.length > 1) return failure('DIRECTORY_NOT_FOUND', 'The Directory Object identifier is ambiguous across Naming Contexts.');
           return { ok: true, result: matches[0], directoryRevision: lab.runtimeState.directoryRevision };
@@ -2287,11 +2412,20 @@ export class DirectoryEngine {
             })();
             if (unsupportedAttribute) return failure('DIRECTORY_FILTER_INVALID', 'The filter uses an attribute that is not supported by the Directory Schema Catalog.', { attribute: unsupportedAttribute });
           }
+          const filterAttributes = search.filter ? directoryFilterAttributeNames(search.filter) : [];
+          if (authContext && filterAttributes.some(name => !DIRECTORY_IDENTITY_READ_FIELDS.has(name)
+            && !Object.values(DIRECTORY_ATTRIBUTE_CATALOG).some(attribute => attribute.ldapDisplayName.toLowerCase() === name))) {
+            return failure('DIRECTORY_NOT_SUPPORTED', 'Authenticated search supports identity fields and cataloged attributes only.');
+          }
           const candidates = Object.values(lab.runtimeState.directoryReplicas)
             .filter(replica => !search.partitionId || replica.partitionId === search.partitionId)
-            .flatMap(replica => Object.values(replica.objects))
-            .filter(object => object.lifecycle === 'live')
-            .filter(object => objectMatchesSearchScope(object, search.baseDn, search.scope))
+            .flatMap(replica => Object.values(replica.objects)
+              .filter(object => object.lifecycle === 'live' && objectMatchesSearchScope(object, search.baseDn, search.scope))
+              // Check all filter leaves before evaluating the expression, including
+              // negation and disjunction, so hidden attributes are not searchable.
+              .filter(object => filterAttributes.every(name => canReadAttribute(lab, replica, object, name)))
+              .map(object => projectReadableObject(lab, replica, object))
+              .filter((object): object is DirectoryObjectRecord => object !== null))
             .filter(object => !search.filter || matchesDirectoryFilter(object, search.filter))
             .sort((left, right) => left.distinguishedName.localeCompare(right.distinguishedName));
           const total = candidates.length;
