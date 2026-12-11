@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { DirectoryObjectRecord, LabRecord } from '../../types';
+import type { AccessControlEntry, DirectoryObjectRecord, LabRecord, SecurityDescriptor } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import {
