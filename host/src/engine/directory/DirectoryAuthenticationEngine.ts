@@ -164,7 +164,7 @@ export class DirectoryAuthenticationEngine {
         lab.metadata.runtimeRevision += 1;
         const event: DirectoryEvent = {
           id: crypto.randomUUID(), labId, partitionId: replica.partitionId, replicaId: replica.id,
-          domainControllerId: dc.id, actorSid: domain.domainSid + '-512', correlationId,
+          domainControllerId: dc.id, correlationId,
           sequence: ++lab.runtimeState.directoryEventSequence, simulatedAt: this.now(), recordedAt: Date.now(),
           type: 'directory.authentication.password-provisioned',
           payload: { userObjectId: user.id, secretPurpose: secretRef.purpose, credentialFormat: secretRef.format }
