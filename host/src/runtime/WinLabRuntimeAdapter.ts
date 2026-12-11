@@ -376,6 +376,27 @@ export class WinLabRuntimeAdapter {
 
     const requestCorrelationId = correlationId || requestId || crypto.randomUUID();
     if (parsed.data.engine === 'auth') {
+      if (parsed.data.operation === 'password.set') {
+        const userObjectId = parsed.data.arguments.userObjectId;
+        const password = parsed.data.arguments.password;
+        const expectedRevision = parsed.data.arguments.expectedRevision;
+        if (typeof userObjectId !== 'string' || typeof password !== 'string'
+          || typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision)) {
+          this.send('runtime.engine.response', {
+            ok: false,
+            error: { code: 'InvalidMessage', message: 'userObjectId, password and expectedRevision are required.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.authenticationEngine.setPassword(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+          userObjectId, password, expectedRevision, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: { configured: true, userObjectId: result.result.userObjectId } }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
+        return;
+      }
       if (parsed.data.operation === 'authenticate') {
         const username = parsed.data.arguments.username;
         const password = parsed.data.arguments.password;
@@ -471,7 +492,8 @@ export class WinLabRuntimeAdapter {
           this.identity.labId,
           this.identity.machineId,
           parsed.data.arguments,
-          requestCorrelationId
+          requestCorrelationId,
+          authContext || undefined
         );
         this.send('runtime.engine.response', result.ok
           ? { ok: true, result: stripHostOnlyDirectoryFields(result.result) }
@@ -528,6 +550,24 @@ export class WinLabRuntimeAdapter {
     }
 
     if (parsed.data.engine === 'directory') {
+      const authContext = this.authSessionId
+        ? this.authenticationEngine.getContext(
+            this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+          )
+        : null;
+      if (!authContext) this.authSessionId = null;
+      const mutationOperations = new Set([
+        'object.create', 'object.update', 'object.rename', 'object.move', 'object.delete', 'object.restore',
+        'group.member.add', 'group.member.remove', 'object.primary-group.set',
+        'security-descriptor.ace.add', 'security-descriptor.ace.remove', 'security-descriptor.control-flags.set'
+      ]);
+      if (mutationOperations.has(parsed.data.operation) && !authContext) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'AuthenticationRequired', message: 'Sign in with a Domain account before modifying Directory objects.', retryable: false }
+        }, requestId);
+        return;
+      }
       try {
         const result = await this.directoryEngine.execute(
           this.identity.labId,
