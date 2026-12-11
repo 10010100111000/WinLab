@@ -492,11 +492,10 @@ export class WinLabRuntimeAdapter {
           this.identity.labId,
           this.identity.machineId,
           parsed.data.arguments,
-          requestCorrelationId,
-          authContext || undefined
+          requestCorrelationId
         );
         this.send('runtime.engine.response', result.ok
-          ? { ok: true, result: stripHostOnlyDirectoryFields(result.result) }
+          ? { ok: true, result: result.result }
           : { ok: false, error: result.error }, requestId);
       } catch (cause) {
         this.send('runtime.engine.response', {
@@ -575,10 +574,11 @@ export class WinLabRuntimeAdapter {
           this.identity.runtimeId,
           parsed.data.operation,
           parsed.data.arguments,
-          requestCorrelationId
+          requestCorrelationId,
+          authContext || undefined
         );
         this.send('runtime.engine.response', result.ok
-          ? { ok: true, result: result.result }
+          ? { ok: true, result: stripHostOnlyDirectoryFields(result.result) }
           : { ok: false, error: result.error }, requestId);
       } catch (cause) {
         this.send('runtime.engine.response', {
