@@ -193,6 +193,9 @@ export class DirectoryAuthenticationEngine {
     const resolved = resolveUser(lab, identity);
     if (!resolved) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     const { domain, user, dc } = resolved;
+    if (dc.machineId !== callerMachineId) {
+      return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'Directory Authentication v1 accepts logons only through the active Domain Controller Runtime.' };
+    }
     const uac = integerAttribute(user, 'userAccountControl') ?? 512;
     if ((uac & ACCOUNT_DISABLED) !== 0) return { ok: false, code: 'ACCOUNT_DISABLED', message: 'The account is disabled.' };
     if (!user.credentialRef || user.credentialRef.purpose !== 'directory-user-password') {
