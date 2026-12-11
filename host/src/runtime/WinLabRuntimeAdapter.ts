@@ -397,6 +397,39 @@ export class WinLabRuntimeAdapter {
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
         return;
       }
+      if (parsed.data.operation === 'password.reset' || parsed.data.operation === 'password.change') {
+        const args = parsed.data.arguments;
+        const reset = parsed.data.operation === 'password.reset';
+        if (!this.authSessionId) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'AuthenticationRequired', message: 'Sign in before managing credentials.', retryable: false }
+          }, requestId);
+          return;
+        }
+        if (typeof args.password !== 'string' || typeof args.expectedRevision !== 'number'
+          || !Number.isInteger(args.expectedRevision) || args.expectedRevision < 0
+          || (reset ? typeof args.userObjectId !== 'string' : typeof args.oldPassword !== 'string')) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'InvalidMessage', message: 'Invalid password management arguments.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const sessionId = this.authSessionId;
+        const result = reset
+          ? await this.authenticationEngine.resetPassword(
+              this.identity.labId, this.identity.machineId, this.identity.runtimeId, sessionId,
+              args.userObjectId as string, args.password, args.expectedRevision, requestCorrelationId)
+          : await this.authenticationEngine.changePassword(
+              this.identity.labId, this.identity.machineId, this.identity.runtimeId, sessionId,
+              args.oldPassword as string, args.password, args.expectedRevision, requestCorrelationId);
+        const context = await this.authenticationEngine.getValidatedContext(
+          sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId);
+        if (!context && this.authSessionId === sessionId) this.authSessionId = null;
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: { configured: true, userObjectId: result.result.userObjectId, reauthenticationRequired: !context } }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
+        return;
+      }
       if (parsed.data.operation === 'authenticate') {
         const username = parsed.data.arguments.username;
         const password = parsed.data.arguments.password;
@@ -417,6 +450,8 @@ export class WinLabRuntimeAdapter {
           }, requestId);
           return;
         }
+        if (this.authSessionId) this.authenticationEngine.revoke(
+          this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId);
         this.authSessionId = result.session.sessionId;
         this.send('runtime.engine.response', {
           ok: true,
@@ -441,12 +476,13 @@ export class WinLabRuntimeAdapter {
         return;
       }
       if (parsed.data.operation === 'session.get') {
-        const context = this.authSessionId
-          ? this.authenticationEngine.getContext(
-              this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
-            )
+        const sessionId = this.authSessionId;
+        const validated = sessionId
+          ? await this.authenticationEngine.getValidatedContext(
+              sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId)
           : null;
-        if (!context) this.authSessionId = null;
+        const context = this.authSessionId === sessionId ? validated : null;
+        if (!context && this.authSessionId === sessionId) this.authSessionId = null;
         this.send('runtime.engine.response', {
           ok: true,
           result: context ? {
@@ -549,12 +585,13 @@ export class WinLabRuntimeAdapter {
     }
 
     if (parsed.data.engine === 'directory') {
-      const authContext = this.authSessionId
-        ? this.authenticationEngine.getContext(
-            this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
-          )
+      const sessionId = this.authSessionId;
+      const validated = sessionId
+        ? await this.authenticationEngine.getValidatedContext(
+            sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId)
         : null;
-      if (!authContext) this.authSessionId = null;
+      const authContext = this.authSessionId === sessionId ? validated : null;
+      if (!authContext && this.authSessionId === sessionId) this.authSessionId = null;
       // Only the bootstrap and topology metadata operations are available
       // without a domain session. Directory records and ACLs require a token.
       const publicBootstrapOperations = new Set([

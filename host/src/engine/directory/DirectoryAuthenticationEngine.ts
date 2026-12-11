@@ -1,6 +1,9 @@
-import type { DirectoryEvent, DirectoryObjectRecord, LabRecord, SecretRef } from '../../types';
+import type { DirectoryEvent, DirectoryObjectRecord, DirectoryReplicaState, DomainState, DomainControllerState, LabRecord, SecretRef } from '../../types';
 import { SecretVault } from '../../storage/SecretVault';
 import type { LabRepository } from '../../storage/LabRepository';
+import { checkDirectoryObjectAccess, synchronizeDirectoryUsn } from './DirectoryEngine';
+import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
+import { accountControlVersion, isDirectoryAuthContextCurrent } from './session-validation';
 
 export interface DirectoryAuthContext {
   labId: string;
@@ -12,6 +15,9 @@ export interface DirectoryAuthContext {
   principalSid: string;
   tokenSids: string[];
   authenticationType: 'password';
+  // Host-private, never serialized to the Runtime.
+  credentialRefId: string;
+  accountControlVersion: number;
   sessionId: string;
   issuedAt: number;
   expiresAt: number;
@@ -30,6 +36,9 @@ export type DirectoryAuthenticationResult = { ok: true; session: DirectoryAuthSe
 export type DirectoryPasswordProvisionResult =
   | { ok: true; result: { userObjectId: string; credentialRef: SecretRef } }
   | DirectoryAuthenticationFailure;
+
+type PasswordOperation = 'bootstrap' | 'reset' | 'change';
+type PasswordTarget = { ok: true; domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState; user: DirectoryObjectRecord };
 
 const ACCOUNT_DISABLED = 0x0002;
 const SECURITY_ENABLED = 0x80000000;
@@ -117,49 +126,122 @@ export class DirectoryAuthenticationEngine {
     userObjectId: string | undefined, password: string, expectedRevision: number,
     correlationId: string = crypto.randomUUID()
   ): Promise<DirectoryPasswordProvisionResult> {
+    return this.writePassword('bootstrap', labId, callerMachineId, runtimeId, userObjectId,
+      password, expectedRevision, correlationId);
+  }
+
+  async resetPassword(
+    labId: string, callerMachineId: string, runtimeId: string, sessionId: string,
+    userObjectId: string, password: string, expectedRevision: number,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<DirectoryPasswordProvisionResult> {
+    return this.writePassword('reset', labId, callerMachineId, runtimeId, userObjectId,
+      password, expectedRevision, correlationId, sessionId);
+  }
+
+  async changePassword(
+    labId: string, callerMachineId: string, runtimeId: string, sessionId: string,
+    oldPassword: string, password: string, expectedRevision: number,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<DirectoryPasswordProvisionResult> {
+    return this.writePassword('change', labId, callerMachineId, runtimeId, undefined,
+      password, expectedRevision, correlationId, sessionId, oldPassword);
+  }
+
+  private async writePassword(
+    operation: PasswordOperation, labId: string, callerMachineId: string, runtimeId: string,
+    userObjectId: string | undefined, password: string, expectedRevision: number, correlationId: string,
+    sessionId?: string, oldPassword?: string
+  ): Promise<DirectoryPasswordProvisionResult> {
+    if (typeof password !== 'string' || password.length < 8 || password.length > 1024) {
+      return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: 'The password must contain between 8 and 1024 characters.' };
+    }
+    const validate = (lab: LabRecord): PasswordTarget | DirectoryAuthenticationFailure => {
+      if (lab.runtimeState.directoryRevision !== expectedRevision) {
+        return { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The Directory changed since the caller loaded it.' };
+      }
+      const dc = Object.values(lab.runtimeState.domainControllers).find(item =>
+        item.machineId === callerMachineId && item.promotionState === 'active' && item.ntdsServiceState === 'running');
+      const machine = lab.runtimeState.machines[callerMachineId];
+      const facts = lab.runtimeState.machineCapabilities[callerMachineId];
+      if (!dc || machine?.powerState !== 'running' || machine.bootState !== 'ready'
+        || !facts || facts.runtimeId !== runtimeId || facts.windowsServices.NTDS !== 'running'
+        || !facts.installedRoles.includes('AD-Domain-Services')) {
+        return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'Password management requires the active Domain Controller Runtime.' };
+      }
+      const domain = lab.runtimeState.domains[dc.domainId];
+      const replica = domain && Object.values(lab.runtimeState.directoryReplicas).find(item =>
+        item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
+      if (!domain || !replica) {
+        return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The writable Domain Replica does not exist.' };
+      }
+      const context = sessionId ? this.getContext(sessionId, labId, callerMachineId, runtimeId) : null;
+      if (operation !== 'bootstrap' && (!context || !isDirectoryAuthContextCurrent(lab, context, callerMachineId, runtimeId, this.now()))) {
+        return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'A current authenticated Host session is required.' };
+      }
+      const targetId = operation === 'change' ? context?.principalObjectId : userObjectId;
+      const user = targetId !== undefined ? replica.objects[targetId]
+        : operation === 'bootstrap' ? Object.values(replica.objects).find(object => object.objectSid === domain.domainSid + '-500') : undefined;
+      if (!user || user.lifecycle !== 'live' || !user.objectSid || !user.objectClasses.includes('user') || user.objectClasses.includes('computer')) {
+        return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target User does not exist in this Domain.' };
+      }
+      if (operation === 'bootstrap') {
+        if (user.objectSid !== domain.domainSid + '-500' || user.credentialRef) {
+          return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Unauthenticated provisioning is limited to initial Administrator setup.' };
+        }
+      } else if (operation === 'reset') {
+        // Restrict v1 administrative recovery to current Domain Admins
+        // membership and the target's effective password-reset permission.
+        const principal = context && replica.objects[context.principalObjectId];
+        const adminSid = domain.domainSid + '-512';
+        if (!context || !principal || !context.tokenSids.includes(adminSid)
+          || !buildTokenSids(lab, principal, domain.domainSid).includes(adminSid)
+          || !checkDirectoryObjectAccess(replica, user, context, DirectoryAccessMask.ControlAccess, DirectoryPasswordRight.Reset).granted) {
+          return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Administrative password reset is not authorized.' };
+        }
+      } else {
+        if (!context || user.id !== context.principalObjectId || !user.credentialRef
+          || !checkDirectoryObjectAccess(replica, user, context, DirectoryAccessMask.ControlAccess, DirectoryPasswordRight.Change).granted) {
+          return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Changing the current account password is not authorized.' };
+        }
+      }
+      return { ok: true, domain, dc, replica, user };
+    };
+
+    let previousRef: SecretRef | undefined;
     let secretRef: SecretRef;
     try {
+      const initial = validate(await this.repository.getLab(labId));
+      if (!initial.ok) return initial;
+      previousRef = initial.user.credentialRef;
+      if (operation === 'change' && (!previousRef || typeof oldPassword !== 'string'
+        || oldPassword.length > 1024 || !await this.secretVault.verify(labId, previousRef, oldPassword))) {
+        return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The current password is incorrect.' };
+      }
       secretRef = await this.secretVault.create(labId, 'directory-user-password', password);
-    } catch (cause) {
-      return { ok: false, code: 'SECRET_STORE_FAILED', message: cause instanceof Error ? cause.message : 'The password verifier could not be stored.' };
+    } catch {
+      return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier could not be prepared.' };
     }
+
+    let result: DirectoryPasswordProvisionResult;
     try {
-      const result = await this.repository.mutateLab<DirectoryPasswordProvisionResult>(labId, lab => {
-        if (lab.runtimeState.directoryRevision !== expectedRevision) {
-          return { value: { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The Directory changed since the caller loaded it.' }, changed: false };
-        }
-        const dc = Object.values(lab.runtimeState.domainControllers).find(item =>
-          item.machineId === callerMachineId && item.promotionState === 'active' && item.ntdsServiceState === 'running'
-        );
-        const machine = lab.runtimeState.machines[callerMachineId];
-        const facts = lab.runtimeState.machineCapabilities[callerMachineId];
-        if (!dc || machine?.powerState !== 'running' || machine.bootState !== 'ready'
-          || !facts || facts.runtimeId !== runtimeId || facts.windowsServices.NTDS !== 'running'
-          || !facts.installedRoles.includes('AD-Domain-Services')) {
-          return { value: { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'Password provisioning requires the active Domain Controller Runtime.' }, changed: false };
-        }
-        const domain = lab.runtimeState.domains[dc.domainId];
-        const replica = domain && Object.values(lab.runtimeState.directoryReplicas).find(item =>
-          item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable'
-        );
-        const user = userObjectId !== undefined
-          ? replica?.objects[userObjectId]
-          : domain && replica && Object.values(replica.objects).find(object => object.objectSid === domain.domainSid + '-500');
-        if (!domain || !replica || !user || user.lifecycle !== 'live' || !user.objectClasses.includes('user') || user.objectClasses.includes('computer')) {
-          return { value: { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target User does not exist in this Domain.' }, changed: false };
-        }
-        if (user.objectSid !== domain.domainSid + '-500' || user.credentialRef) {
-          return { value: { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Unauthenticated password provisioning is limited to the one-time initial Administrator credential setup.' }, changed: false };
+      result = await this.repository.mutateLab<DirectoryPasswordProvisionResult>(labId, lab => {
+        const target = validate(lab);
+        if (!target.ok) return { value: target, changed: false };
+        const { dc, replica, user } = target;
+        if (user.credentialRef?.id !== previousRef?.id) {
+          return { value: { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The credential changed before commit.' }, changed: false };
         }
         user.credentialRef = secretRef;
         user.modifiedAt = this.now();
         const nextUsn = Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas)
           .filter(item => item.domainControllerId === dc.id).map(item => item.highestCommittedUsn)) + 1;
         user.usnChanged = nextUsn;
-        replica.highestCommittedUsn = nextUsn;
         replica.revision += 1;
-        const metadataKey = user.id + ':unicodePwd';
-        const previous = replica.attributeReplicationMetadata[metadataKey];
+        synchronizeDirectoryUsn(lab, dc.id, { value: nextUsn });
+        const metadataKey = user.id + ':unicodepwd';
+        const previous = replica.attributeReplicationMetadata[metadataKey] || replica.attributeReplicationMetadata[user.id + ':unicodePwd'];
+        delete replica.attributeReplicationMetadata[user.id + ':unicodePwd'];
         replica.attributeReplicationMetadata[metadataKey] = {
           objectId: user.id, attributeName: 'unicodePwd', version: (previous?.version || 0) + 1,
           originatingChangeTime: this.now(), originatingInvocationId: replica.invocationId,
@@ -171,21 +253,32 @@ export class DirectoryAuthenticationEngine {
           id: crypto.randomUUID(), labId, partitionId: replica.partitionId, replicaId: replica.id,
           domainControllerId: dc.id, correlationId,
           sequence: ++lab.runtimeState.directoryEventSequence, simulatedAt: this.now(), recordedAt: Date.now(),
-          type: 'directory.authentication.password-provisioned',
+          type: operation === 'bootstrap' ? 'directory.authentication.password-provisioned'
+            : operation === 'reset' ? 'directory.authentication.password-reset' : 'directory.authentication.password-changed',
           payload: { userObjectId: user.id, secretPurpose: secretRef.purpose, credentialFormat: secretRef.format }
         };
         lab.runtimeState.directoryEvents.push(event);
         return { value: { ok: true, result: { userObjectId: user.id, credentialRef: secretRef } }, changed: true };
       });
-      if (!result.ok) await this.secretVault.delete(labId, secretRef);
-      return result;
-    } catch (cause) {
-      await this.secretVault.delete(labId, secretRef);
-      return { ok: false, code: 'DIRECTORY_PERSISTENCE_FAILED', message: cause instanceof Error ? cause.message : 'The credential reference could not be committed.' };
+    } catch {
+      await this.secretVault.delete(labId, secretRef).catch(() => {});
+      return { ok: false, code: 'DIRECTORY_PERSISTENCE_FAILED', message: 'The credential reference could not be committed.' };
     }
+    if (!result.ok) {
+      await this.secretVault.delete(labId, secretRef).catch(() => {});
+      return result;
+    }
+    for (const [id, context] of this.sessions) {
+      if (context.labId === labId && context.principalObjectId === result.result.userObjectId) this.sessions.delete(id);
+    }
+    if (previousRef) await this.secretVault.delete(labId, previousRef).catch(() => {});
+    return result;
   }
 
   async authenticate(labId: string, callerMachineId: string, runtimeId: string, identity: string, password: string): Promise<DirectoryAuthenticationResult> {
+    if (typeof password !== 'string' || password.length > 1024) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    }
     const lab = await this.repository.getLab(labId);
     const machine = lab.runtimeState.machines[callerMachineId];
     const facts = lab.runtimeState.machineCapabilities[callerMachineId];
@@ -194,13 +287,13 @@ export class DirectoryAuthenticationEngine {
     }
     const resolved = resolveUser(lab, identity);
     if (!resolved) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
-    const { domain, user, dc } = resolved;
+    const { domain, user, dc, replica } = resolved;
     if (dc.machineId !== callerMachineId) {
       return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'Directory Authentication v1 accepts logons only through the active Domain Controller Runtime.' };
     }
     const uac = integerAttribute(user, 'userAccountControl') ?? 512;
     if ((uac & ACCOUNT_DISABLED) !== 0) return { ok: false, code: 'ACCOUNT_DISABLED', message: 'The account is disabled.' };
-    if (!user.credentialRef || user.credentialRef.purpose !== 'directory-user-password') {
+    if (!user.objectSid || !user.credentialRef || user.credentialRef.purpose !== 'directory-user-password') {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     }
     const valid = await this.secretVault.verify(labId, user.credentialRef, password);
@@ -211,8 +304,18 @@ export class DirectoryAuthenticationEngine {
       labId, callerMachineId, runtimeId, domainControllerId: dc.id, domainId: domain.id,
       principalObjectId: user.id, principalSid: user.objectSid || '',
       tokenSids: buildTokenSids(lab, user, domain.domainSid),
-      authenticationType: 'password', sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
+      authenticationType: 'password', credentialRefId: user.credentialRef.id,
+      accountControlVersion: accountControlVersion(replica, user),
+      sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
     };
+    // Recheck the account after the asynchronous password verification.
+    const current = await this.repository.getLab(labId);
+    if (!isDirectoryAuthContextCurrent(current, context, callerMachineId, runtimeId, this.now())) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account changed during authentication.' };
+    }
+    const currentPrincipal = current.runtimeState.directoryReplicas[replica.id]?.objects[user.id];
+    if (!currentPrincipal) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account is unavailable.' };
+    context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid);
     this.sessions.set(sessionId, context);
     return { ok: true, session: {
       sessionId, principalSid: context.principalSid,
@@ -226,6 +329,17 @@ export class DirectoryAuthenticationEngine {
     if (!context || context.labId !== labId || context.callerMachineId !== machineId || context.runtimeId !== runtimeId) return null;
     if (context.expiresAt <= this.now()) { this.sessions.delete(sessionId); return null; }
     return structuredClone(context);
+  }
+
+  async getValidatedContext(sessionId: string, labId: string, machineId: string, runtimeId: string): Promise<DirectoryAuthContext | null> {
+    const context = this.getContext(sessionId, labId, machineId, runtimeId);
+    if (!context) return null;
+    try {
+      const lab = await this.repository.getLab(labId);
+      if (this.sessions.has(sessionId) && isDirectoryAuthContextCurrent(lab, context, machineId, runtimeId, this.now())) return context;
+    } catch { /* A failed persistent-state check must not authorize access. */ }
+    this.sessions.delete(sessionId);
+    return null;
   }
 
   revoke(sessionId: string, labId: string, machineId: string, runtimeId: string): boolean {

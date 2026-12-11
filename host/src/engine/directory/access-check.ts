@@ -21,6 +21,12 @@ export const DirectoryAccessMask = {
   GenericRead: 0x80000000
 } as const;
 
+// Microsoft AD schema rights used by credential management.
+export const DirectoryPasswordRight = {
+  Change: 'ab721a53-1e2f-11d0-9819-00aa0040529b',
+  Reset: '00299570-246d-11d0-a768-00aa006e0529'
+} as const;
+
 const GENERIC_BITS = 0xf0000000;
 const OWNER_RIGHTS_SID = 'S-1-3-4';
 const PRINCIPAL_SELF_SID = 'S-1-5-10';

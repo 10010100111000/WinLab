@@ -18,7 +18,8 @@ import type { LabRepository } from '../../storage/LabRepository';
 import { SecretVault } from '../../storage/SecretVault';
 import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
 import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
-import { DirectoryAccessMask, evaluateDirectoryAccess } from './access-check';
+import { DirectoryAccessMask, DirectoryPasswordRight, evaluateDirectoryAccess } from './access-check';
+import { isDirectoryAuthContextCurrent } from './session-validation';
 
 export type DirectoryEngineErrorCode =
   | 'DIRECTORY_INVALID_REQUEST'
@@ -148,7 +149,14 @@ function addObject(
     ownerSid: options.ownerSid || domainSid + '-512',
     groupSid: options.groupSid || domainSid + '-512',
     controlFlags: ['DACL_PRESENT', 'SACL_PRESENT'],
-    dacl: defaultDacl(domainSid),
+    dacl: [
+      ...defaultDacl(domainSid),
+      ...(objectClasses.includes('user') && !objectClasses.includes('computer') ? [{
+        aceType: 'allow' as const, trusteeSid: 'S-1-5-10', accessMask: DirectoryAccessMask.ControlAccess,
+        objectTypeGuid: DirectoryPasswordRight.Change,
+        inheritanceFlags: [], propagationFlags: [], inherited: false
+      }] : [])
+    ],
     sacl: []
   };
   replica.securityDescriptors[descriptorId] = descriptor;
@@ -1065,6 +1073,22 @@ function computeInheritedAces(
   return { ok: true, aces: inherited };
 }
 
+// Use the same effective DACL for directory and credential operations.
+export function checkDirectoryObjectAccess(
+  replica: DirectoryReplicaState, object: DirectoryObjectRecord, context: DirectoryAuthContext,
+  requestedAccessMask: number, objectTypeGuid?: string, objectTypePath?: string[]
+): { granted: boolean; result?: ReturnType<typeof evaluateDirectoryAccess> } {
+  const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
+  if (!descriptor) return { granted: false };
+  const inherited = computeInheritedAces(replica, object, 'dacl');
+  if (!inherited.ok) return { granted: false };
+  const result = evaluateDirectoryAccess({
+    descriptor, object, principalSid: context.principalSid, tokenSids: context.tokenSids,
+    requestedAccessMask, objectTypeGuid, objectTypePath, inheritedAces: inherited.aces
+  });
+  return { granted: result.granted, result };
+}
+
 function hasInvalidRdnControlCharacters(value: string): boolean {
   return Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 }
@@ -1102,7 +1126,7 @@ function updateDirectorySubtreeDns(
   replica.revision += 1;
 }
 
-function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator: { value: number }): void {
+export function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator: { value: number }): void {
   for (const replica of Object.values(lab.runtimeState.directoryReplicas)) {
     if (replica.domainControllerId !== dcId) continue;
     replica.highestCommittedUsn = Math.max(replica.highestCommittedUsn, allocator.value);
@@ -1366,24 +1390,8 @@ export class DirectoryEngine {
       // provisioning code. WinLabRuntimeAdapter requires a live context for
       // every user-originated Directory mutation.
       if (!authContext) return { granted: true };
-      if (authContext.labId !== labId || authContext.callerMachineId !== callerMachineId
-        || authContext.runtimeId !== runtimeId || authContext.expiresAt <= this.now()) {
-        return { granted: false };
-      }
-      const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
-      if (!descriptor) return { granted: false };
-      const inherited = computeInheritedAces(replica, object, 'dacl');
-      if (!inherited.ok) return { granted: false };
-      const result = evaluateDirectoryAccess({
-        descriptor, object,
-        principalSid: authContext.principalSid,
-        tokenSids: authContext.tokenSids,
-        requestedAccessMask,
-        objectTypeGuid,
-        objectTypePath,
-        inheritedAces: inherited.aces
-      });
-      return { granted: result.granted, result };
+      if (!isDirectoryAuthContextCurrent(lab, authContext, callerMachineId, runtimeId, this.now())) return { granted: false };
+      return checkDirectoryObjectAccess(replica, object, authContext, requestedAccessMask, objectTypeGuid, objectTypePath);
     };
 
     // Hosted Runtime requires a live Host Auth Context for directory data
@@ -1461,8 +1469,7 @@ export class DirectoryEngine {
       if (!authContext) return failure('DIRECTORY_NOT_AUTHORIZED', 'An authenticated Host Principal Context is required for AccessCheck.');
       try {
         const lab = await this.repository.getLab(labId);
-        if (authContext.labId !== labId || authContext.callerMachineId !== callerMachineId
-          || authContext.runtimeId !== runtimeId || authContext.expiresAt <= this.now()) {
+        if (!isDirectoryAuthContextCurrent(lab, authContext, callerMachineId, runtimeId, this.now())) {
           return failure('DIRECTORY_NOT_AUTHORIZED', 'The Host Authentication Context is invalid or expired.');
         }
         const located = Object.values(lab.runtimeState.directoryReplicas)
@@ -2229,6 +2236,9 @@ export class DirectoryEngine {
     try {
       const lab = await this.repository.getLab(labId);
       if (!lab.blueprint.machines[callerMachineId]) return failure('DIRECTORY_MACHINE_NOT_FOUND', 'The caller Machine does not exist in this Lab.');
+      if (authContext && !isDirectoryAuthContextCurrent(lab, authContext, callerMachineId, runtimeId, this.now())) {
+        return failure('DIRECTORY_NOT_AUTHORIZED', 'The Host Authentication Context is invalid or expired.');
+      }
       const request = parsed.data;
       switch (request.operation) {
         case 'forest.get': {

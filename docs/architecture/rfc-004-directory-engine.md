@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.8  
+> 版本：0.9  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -570,9 +570,9 @@ Token 至少包含：
 
 当前还支持 Owner 隐式标准权限、OWNER RIGHTS ACE、Principal Self 和 Creator Owner / Creator Group 的继承投影。普通身份创建对象时记录其 Owner SID；Domain Admins 创建对象仍使用当前模拟器的默认管理组 Owner。DACL_PRESENT 缺失时拒绝访问：WinLab v1 不支持 Null DACL，这是有意保留的 fail-closed 限制，并非 Windows 对有效 Null DACL 的原生行为。
 
-未经认证的 Runtime 不能执行目录写入；Host 内部初始化调用与 Runtime 请求的边界仍需保持独立。认证后的新建 User / Computer 暂限默认 Primary Group。首次设置密码仍仅支持一次性初始化内置 Administrator（RID 500），普通账户的凭据由测试 Fixture 准备，不表示已支持完整的用户密码管理。
+未经认证的 Runtime 不能执行目录写入；Host 内部初始化调用与 Runtime 请求的边界仍需保持独立。认证后的新建 User / Computer 暂限默认 Primary Group。首次匿名设置密码仍仅支持一次性初始化内置 Administrator（RID 500）。普通账户的初始密码、重置与本人修改由 §12 的凭据操作管理。
 
-**实现边界：** 这不是完整的 Windows Authz 或 AD DS 授权实现。逐属性路径检查不等同于完整对象类型树计算；Schema GUID 与 Property Set 映射需要继续以官方 Schema 数据验证。完整 Windows List Object Mode、Extended Right、Validated Write、组成员属性级写入授权、完整 Owner / Privilege 规则、完整继承边界、真实审计策略、ModifyDN 和 Restore 的完整 AD 语义均尚未实现。不得将当前结果解释为 Windows ACL 的完全兼容实现。
+**实现边界：** 这不是完整的 Windows Authz 或 AD DS 授权实现。逐属性路径检查不等同于完整对象类型树计算；Schema GUID 与 Property Set 映射需要继续以官方 Schema 数据验证。完整 Windows List Object Mode、通用 Extended Right、Validated Write、组成员属性级写入授权、完整 Owner / Privilege 规则、完整继承边界、真实审计策略、ModifyDN 和 Restore 的完整 AD 语义均尚未实现。不得将当前结果解释为 Windows ACL 的完全兼容实现。
 
 参考规范：[MS-ADTS 5.1.3.2 Access Rights](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/990fb975-ab31-4bc1-8b75-5da132cd4584)、[5.1.3.3 Checking Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/dc1b0dbc-cee1-4661-aa87-810b3c6759ab)、[5.1.3.3.2 Checking Simple Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/c55e113e-25a2-45eb-abba-bf5a9e521a8f)、[5.1.3.3.3 Checking Object-Specific Access](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/3da5080d-de25-4ac8-9f2b-982709253dfb)。
 
@@ -589,7 +589,7 @@ Hosted Runtime 中的目录记录查询、成员关系查询和 ACL 查询均要
 
 member / memberOf GUID 来源：[MS-ADA2 member](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/763d0861-f4f6-4251-847e-7e8dedcfe73f) · [MS-ADA2 memberOf](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/cc24555b-61c7-49a2-9748-167b8ce5a512)。完整 LDAP 查询、属性安全 GUID 数据验证和 Windows 原生目录可见性仍属于后续工作。
 
-Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 时撤销。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
+Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 或成功切换身份时撤销。每次 Runtime 目录请求重新校验账户状态与凭据引用，密码替换或 userAccountControl 版本变化使旧会话失效；Token 的组成员关系仍是认证时快照。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
 
 第一阶段至少支持：
 
@@ -712,22 +712,36 @@ Join 成功至少需要：
 - unicodePwd、dBCSPwd、NT Hash、Kerberos Key 等敏感材料只能通过受控 Secret Store / SecretRef 访问。
 - DSRM Secret 属于 DC 的 Machine-local Security State，不是域用户密码；DomainControllerState 只保存 SecretRef，不保存 Secret 内容。
 - SecretVault 使用独立 IndexedDB 数据库保存 PBKDF2-SHA256 verifier；DSRM SecretRecord 同时绑定 LabId 与 owning MachineId。明文只在创建 / 验证请求期间存在于内存，不进入 LabRecord、Provider Snapshot、事件或日志。
-- SecretVault 当前只提供 DSRM 凭据验证所需的 verifier；NTLM / Kerberos 派生材料由后续认证阶段单独定义。
+- SecretVault 当前提供 DSRM 与域用户密码验证所需的 PBKDF2-SHA256 verifier；NTLM / Kerberos 派生材料由后续认证阶段单独定义。
 - 事件、错误、PowerShell Transcript 和常规 Lab Export 不得包含明文或可直接复用的认证材料。
 - 默认 Lab Export 不包含 Secret；完整导出必须单独提示并获得确认。
 - 浏览器 IndexedDB 是本地模拟数据存储，不得宣传为加密保险箱。
-- Password Change / Reset 必须验证 Domain Password Policy，并产生审计事件。
+- Password Change / Reset 必须执行当前支持的密码策略与权限检查，并产生不含敏感材料的目录事件；当前仅校验长度（8–1024 字符），不是完整 Domain Password Policy。
 - Kerberos Key 派生、NTLM 兼容材料和密码散列展示由后续认证 RFC 定义；Directory Engine 只持有 SecretRef。
+
+### 12.1 Credential Lifecycle v1
+
+| 操作 | 输入与授权 |
+|---|---|
+| auth.password.set | password、expectedRevision、可选 userObjectId；仅活动 DC 上的首次 Administrator 初始化 |
+| auth.password.reset | userObjectId、password、expectedRevision；有效 Host Session、当前 Domain Admins 成员身份和目标的 Reset Password 权限 |
+| auth.password.change | oldPassword、password、expectedRevision；有效 Host Session、目标固定为本人、验证原密码以及 Change Password 权限 |
+
+两个密码权限采用微软公开的 [User-Force-Change-Password](https://learn.microsoft.com/en-us/windows/win32/adschema/r-user-force-change-password) 和 [User-Change-Password](https://learn.microsoft.com/en-us/windows/win32/adschema/r-user-change-password) 定义。新建 User 的默认 DACL 包含本人修改密码的限定权限；已有 Lab 的持久化 DACL 不会自动改写。普通用户重置他人密码的通用委派不在当前实现范围内。
+
+凭据写入先校验权限和当前 Revision，再准备新的 verifier，在持久化事务内重新校验并替换 SecretRef；提交成功后撤销该账户的本地 Session，并尽力清理旧 verifier。其他 Runtime 在使用 Session 前比较持久化凭据引用与账户控制版本。Password Reset / Change 不会自行启用禁用的账户，启用/禁用仍通过受授权的 userAccountControl 写入。Revision 冲突、权限拒绝与旧密码错误不得改变目录状态。
+
+当前为单 DC / 本地密码模拟，尚不支持密码历史、复杂度、期限、首次登录必须改密、真实域策略或完整 Kerberos 会话失效语义。
 
 ## 13. Directory Command API
 
 ### 13.1 Host Authentication Context（第一阶段）
 
 - User 凭据只保存为 Secret Vault 的 PBKDF2-SHA256 SecretRef；SecretRef 位于 Directory Object 的受保护 Host 字段，不进入 LDAP Attribute Bag、Runtime Snapshot 或 Directory Event。
-- 密码 Provisioning 只能由 Host 可信调用方触发，并要求 active Domain Controller Runtime 与 expected Directory Revision；不能由普通 Runtime 直接调用。
+- 凭据操作必须通过 Host Authentication Engine；活动 DC Runtime 与 expected Directory Revision 是必要条件，但不是充分授权。首次内置 Administrator 初始化和认证后管理分开检查。
 - Runtime 的 `auth.authenticate` 只接受 username / password；Host 根据 Lab、Machine、Runtime 绑定验证用户凭据。
 - 成功后 Host 在内存中创建短期 Session，绑定 LabId、MachineId、RuntimeId、DomainControllerId、Principal ObjectId、Principal SID 和 Host 派生的 Token SID 集合。
-- Runtime logout / unmount 会撤销 Session；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合。
+- Runtime logout / unmount、成功身份切换、凭据变更与账户控制版本变化撤销或使 Session 失效；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合或内部凭据引用。
 - Security Token 当前展开 User SID、Everyone、Authenticated Users、Interactive、Primary Group 和嵌套 Security-enabled Group；Distribution Group 不进入 Token。
 - 此阶段不实现 Kerberos 网络票据、NTLM、跨域 Trust、MFA、账户锁定策略或 Domain Password Policy 继承；认证类型为本地密码验证，不得宣称为真实 Kerberos 协议实现。
 

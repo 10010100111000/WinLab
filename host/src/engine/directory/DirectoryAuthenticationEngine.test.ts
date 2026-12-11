@@ -5,7 +5,7 @@ import { LabRecordSchema } from '../../storage/lab-schema';
 import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
 import { DirectoryEngine } from './DirectoryEngine';
 import { DirectoryAuthenticationEngine } from './DirectoryAuthenticationEngine';
-import { DirectoryAccessMask } from './access-check';
+import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 
 class MemorySecretStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -290,6 +290,117 @@ describe('Directory Authentication Engine', () => {
     expect(await get()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_FOUND' } });
     expect(await invoke('object.search', searchArgs)).toMatchObject({ ok: true, result: { objects: [], total: 0, nextOffset: null } });
     expect((await get(adminContext)).ok).toBe(true);
+  });
+
+  it('manages ordinary user credentials, enforces authorization, and invalidates stale sessions', async () => {
+    const { domain, user: alice } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const admin = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const revision = () => repository.lab.runtimeState.directoryRevision;
+    const adminPassword = 'Admin-Credential-Test!2026';
+    const firstPassword = 'Alice-Credential-First!2026';
+    const nextPassword = 'Alice-Credential-Next!2026';
+    const finalPassword = 'Alice-Credential-Final!2026';
+    const initial = await auth.setPassword(labId, machineId, runtimeId, admin.id, adminPassword, revision());
+    expect(initial.ok).toBe(true);
+    const signIn = async (identity: string, password: string, engine = auth) => {
+      const result = await engine.authenticate(labId, machineId, runtimeId, identity, password);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.session.sessionId;
+    };
+    const adminSession = await signIn('Administrator', adminPassword);
+    const adminContext = auth.getContext(adminSession, labId, machineId, runtimeId)!;
+    const denyRight = async (trusteeSid: string, objectTypeGuid: string) => {
+      const added = await directory.execute(labId, machineId, runtimeId, 'security-descriptor.ace.add', {
+        objectId: alice.id, section: 'dacl', index: 0,
+        ace: { aceType: 'deny', trusteeSid, accessMask: DirectoryAccessMask.ControlAccess,
+          objectTypeGuid, inheritanceFlags: [], propagationFlags: [], inherited: false },
+        expectedRevision: revision()
+      }, 'corr-password-deny', adminContext);
+      expect(added.ok).toBe(true);
+    };
+    const clearDeny = async () => {
+      const removed = await directory.execute(labId, machineId, runtimeId, 'security-descriptor.ace.remove', {
+        objectId: alice.id, section: 'dacl', index: 0, expectedRevision: revision()
+      }, 'corr-password-remove-deny', adminContext);
+      expect(removed.ok).toBe(true);
+    };
+    expect(await auth.setPassword(labId, machineId, runtimeId, alice.id, firstPassword, revision()))
+      .toMatchObject({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' });
+    await denyRight(admin.objectSid!, DirectoryPasswordRight.Reset);
+    const beforeDeniedReset = structuredClone(repository.lab);
+    expect(await auth.resetPassword(labId, machineId, runtimeId, adminSession, alice.id, firstPassword, revision()))
+      .toMatchObject({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' });
+    expect(repository.lab).toEqual(beforeDeniedReset);
+    await clearDeny();
+    const initialReset = await auth.resetPassword(labId, machineId, runtimeId, adminSession, alice.id, firstPassword, revision());
+    expect(initialReset.ok).toBe(true);
+    if (!initialReset.ok) throw new Error(JSON.stringify(initialReset));
+    const aliceSession = await signIn('alice', firstPassword);
+    const context = auth.getContext(aliceSession, labId, machineId, runtimeId)!;
+    expect(context.tokenSids).toContain(domain.domainSid + '-513');
+    const separateEngine = new DirectoryAuthenticationEngine(repository as any, vault, () => fixedNow);
+    const separateSession = await signIn('alice', firstPassword, separateEngine);
+    await denyRight(alice.objectSid!, DirectoryPasswordRight.Change);
+    const beforeDeniedChange = structuredClone(repository.lab);
+    expect(await auth.changePassword(labId, machineId, runtimeId, aliceSession, firstPassword, nextPassword, revision()))
+      .toMatchObject({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' });
+    expect(repository.lab).toEqual(beforeDeniedChange);
+    await clearDeny();
+
+    const beforeDenied = structuredClone(repository.lab);
+    const beforeSecretCount = secretStorage.records.size;
+    expect(await auth.resetPassword(labId, machineId, runtimeId, aliceSession, admin.id, nextPassword, revision()))
+      .toMatchObject({ ok: false, code: 'DIRECTORY_NOT_AUTHORIZED' });
+    expect(await auth.changePassword(labId, machineId, runtimeId, aliceSession, 'Incorrect-password', nextPassword, revision()))
+      .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+    expect(await auth.changePassword(labId, machineId, runtimeId, aliceSession, firstPassword, 'short', revision()))
+      .toMatchObject({ ok: false, code: 'PASSWORD_POLICY_VIOLATION' });
+    expect(await auth.changePassword(labId, machineId, runtimeId, aliceSession, firstPassword, nextPassword, revision() - 1))
+      .toMatchObject({ ok: false, code: 'DIRECTORY_REVISION_CONFLICT' });
+    expect(repository.lab).toEqual(beforeDenied);
+    expect(secretStorage.records.size).toBe(beforeSecretCount);
+
+    const change = await auth.changePassword(labId, machineId, runtimeId, aliceSession, firstPassword, nextPassword, revision());
+    expect(change.ok).toBe(true);
+    if (!change.ok) throw new Error(JSON.stringify(change));
+    expect(auth.getContext(aliceSession, labId, machineId, runtimeId)).toBeNull();
+    expect(await separateEngine.getValidatedContext(separateSession, labId, machineId, runtimeId)).toBeNull();
+    expect(await directory.execute(labId, machineId, runtimeId, 'object.get', { objectId: alice.id },
+      'corr-stale-session', context)).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(secretStorage.records.has(initialReset.result.credentialRef.id)).toBe(false);
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', firstPassword))
+      .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+    const currentAlice = await signIn('alice', nextPassword);
+
+    const setAccountControl = async (value: number) => {
+      const result = await directory.execute(labId, machineId, runtimeId, 'object.update', {
+        objectId: alice.id, attributes: { userAccountControl: [{ type: 'integer', value }] }, expectedRevision: revision()
+      }, 'corr-account-control', adminContext);
+      expect(result.ok).toBe(true);
+    };
+    await setAccountControl(514);
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', nextPassword))
+      .toMatchObject({ ok: false, code: 'ACCOUNT_DISABLED' });
+    await setAccountControl(512);
+    expect(await auth.getValidatedContext(currentAlice, labId, machineId, runtimeId)).toBeNull();
+    const beforeResetSession = await signIn('alice', nextPassword);
+    const reset = await auth.resetPassword(labId, machineId, runtimeId, adminSession, alice.id, finalPassword, revision());
+    expect(reset.ok).toBe(true);
+    expect(auth.getContext(beforeResetSession, labId, machineId, runtimeId)).toBeNull();
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', nextPassword))
+      .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', finalPassword)).toMatchObject({ ok: true });
+    expect(secretStorage.records.has(change.result.credentialRef.id)).toBe(false);
+    const persisted = repository.lab.runtimeState.directoryReplicas[replica.id];
+    expect(persisted.attributeReplicationMetadata[alice.id + ':unicodepwd'].version).toBe(3);
+    expect(repository.lab.runtimeState.directoryEvents.map(event => event.type)).toEqual(expect.arrayContaining([
+      'directory.authentication.password-reset', 'directory.authentication.password-changed'
+    ]));
+    for (const value of [adminPassword, firstPassword, nextPassword, finalPassword]) {
+      expect(JSON.stringify(repository.lab)).not.toContain(value);
+    }
   });
 
   it('binds sessions to Lab, Machine and Runtime and revokes them', async () => {
