@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.4  
+> 版本：0.5  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -551,7 +551,9 @@ Token 至少包含：
 
 当前可执行子集支持 Security Descriptor 读取、显式 DACL / SACL ACE 添加与删除、Control Flag 更新，以及 `security-descriptor.effective.get` 的继承 ACL 投影。继承计算处理 Container-Inherit、Object-Inherit、No-Propagate、Inherit-Only、DACL_PROTECTED 和 SACL_PROTECTED，并保留继承来源。包含 `inheritedObjectTypeGuid` 的 ACE 暂返回 NotSupported，因为当前 Schema Catalog 尚未提供 Object Class GUID 匹配表。
 
-**Access Check 尚未启用。** Runtime 请求目前没有 Host 派生的 Authenticated Principal Token；在该上下文建立前，不接受 Runtime 提交的 principalSid / tokenSids，也不以 Domain Admin 名称或 SID 硬编码放行。有效权限计算必须等 Host Authentication Context 与 Group Token Expansion 接入后再实现。
+**Access Check 尚未启用。** 第一阶段已加入 Host Authentication Engine：User 密码以 Secret Vault PBKDF2-SHA256 SecretRef 保存；SecretRef 作为 Directory Object 的受保护 Host 字段保存，不进入 LDAP Attribute Bag。Runtime 只能提交用户名和密码，Host 自行验证并创建绑定 Lab / Machine / Runtime 的短期 Authentication Context。Runtime 不得提交 principalSid 或 tokenSids。Access Check 仍需下一阶段接入此 Context，并实现完整 DACL 评估。
+
+Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 时撤销。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
 
 第一阶段至少支持：
 
@@ -682,6 +684,16 @@ Join 成功至少需要：
 - Kerberos Key 派生、NTLM 兼容材料和密码散列展示由后续认证 RFC 定义；Directory Engine 只持有 SecretRef。
 
 ## 13. Directory Command API
+
+### 13.1 Host Authentication Context（第一阶段）
+
+- User 凭据只保存为 Secret Vault 的 PBKDF2-SHA256 SecretRef；SecretRef 位于 Directory Object 的受保护 Host 字段，不进入 LDAP Attribute Bag、Runtime Snapshot 或 Directory Event。
+- 密码 Provisioning 只能由 Host 可信调用方触发，并要求 active Domain Controller Runtime 与 expected Directory Revision；不能由普通 Runtime 直接调用。
+- Runtime 的 `auth.authenticate` 只接受 username / password；Host 根据 Lab、Machine、Runtime 绑定验证用户凭据。
+- 成功后 Host 在内存中创建短期 Session，绑定 LabId、MachineId、RuntimeId、DomainControllerId、Principal ObjectId、Principal SID 和 Host 派生的 Token SID 集合。
+- Runtime logout / unmount 会撤销 Session；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合。
+- Security Token 当前展开 User SID、Everyone、Authenticated Users、Interactive、Primary Group 和嵌套 Security-enabled Group；Distribution Group 不进入 Token。
+- 此阶段不实现 Kerberos 网络票据、NTLM、跨域 Trust、MFA、账户锁定策略或 Domain Password Policy 继承；认证类型为本地密码验证，不得宣称为真实 Kerberos 协议实现。
 
 ### 13.1 请求边界
 
