@@ -17,6 +17,8 @@ import type {
 import type { LabRepository } from '../../storage/LabRepository';
 import { SecretVault } from '../../storage/SecretVault';
 import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
+import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
+import { DirectoryAccessMask, evaluateDirectoryAccess } from './access-check';
 
 export type DirectoryEngineErrorCode =
   | 'DIRECTORY_INVALID_REQUEST'
@@ -1259,7 +1261,8 @@ export class DirectoryEngine {
     runtimeId: string,
     operation: string,
     argumentsValue: unknown,
-    correlationId: string = crypto.randomUUID()
+    correlationId: string = crypto.randomUUID(),
+    authContext?: DirectoryAuthContext
   ): Promise<DirectoryEngineResult<unknown>> {
     const args = argumentsValue && typeof argumentsValue === 'object' && !Array.isArray(argumentsValue)
       ? argumentsValue as Record<string, unknown>
@@ -1292,6 +1295,68 @@ export class DirectoryEngine {
       }
     }
 
+    const checkAccess = (
+      lab: LabRecord,
+      replica: DirectoryReplicaState,
+      object: DirectoryObjectRecord,
+      requestedAccessMask: number,
+      objectTypeGuid?: string
+    ): { granted: boolean; result?: ReturnType<typeof evaluateDirectoryAccess> } => {
+      if (!authContext) return { granted: true };
+      if (authContext.labId !== labId || authContext.callerMachineId !== callerMachineId
+        || authContext.runtimeId !== runtimeId || authContext.expiresAt <= this.now()) {
+        return { granted: false };
+      }
+      const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
+      if (!descriptor) return { granted: false };
+      const inherited = computeInheritedAces(replica, object, 'dacl');
+      if (!inherited.ok) return { granted: false };
+      const result = evaluateDirectoryAccess({
+        descriptor, object,
+        principalSid: authContext.principalSid,
+        tokenSids: authContext.tokenSids,
+        requestedAccessMask,
+        objectTypeGuid,
+        inheritedAces: inherited.aces
+      });
+      return { granted: result.granted, result };
+    };
+
+    if (parsed.data.operation === 'security-descriptor.access-check') {
+      const accessArguments = parsed.data.arguments;
+      if (!authContext) return failure('DIRECTORY_NOT_AUTHORIZED', 'An authenticated Host Principal Context is required for AccessCheck.');
+      try {
+        const lab = await this.repository.getLab(labId);
+        if (authContext.labId !== labId || authContext.callerMachineId !== callerMachineId
+          || authContext.runtimeId !== runtimeId || authContext.expiresAt <= this.now()) {
+          return failure('DIRECTORY_NOT_AUTHORIZED', 'The Host Authentication Context is invalid or expired.');
+        }
+        const located = Object.values(lab.runtimeState.directoryReplicas)
+          .map(replica => ({ replica, object: replica.objects[accessArguments.objectId] }))
+          .find(item => !!item.object);
+        if (!located || !located.object || located.object.lifecycle !== 'live') {
+          return failure('DIRECTORY_NOT_FOUND', 'The target Directory Object does not exist.');
+        }
+        const descriptor = located.object.securityDescriptorId
+          ? located.replica.securityDescriptors[located.object.securityDescriptorId]
+          : undefined;
+        if (!descriptor) return failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.');
+        const inherited = computeInheritedAces(located.replica, located.object, 'dacl');
+        if (!inherited.ok) return failure('DIRECTORY_NOT_SUPPORTED', inherited.message);
+        const result = evaluateDirectoryAccess({
+          descriptor, object: located.object,
+          principalSid: authContext.principalSid,
+          tokenSids: authContext.tokenSids,
+          requestedAccessMask: accessArguments.requestedAccessMask,
+          objectTypeGuid: accessArguments.objectTypeGuid,
+          inheritedAces: inherited.aces
+        });
+        return { ok: true, result: { ...result, objectId: located.object.id, principalSid: authContext.principalSid }, directoryRevision: lab.runtimeState.directoryRevision };
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'AccessCheck could not be completed.');
+      }
+    }
+
     if (parsed.data.operation === 'object.create') {
       const createArguments = parsed.data.arguments;
       try {
@@ -1309,6 +1374,10 @@ export class DirectoryEngine {
           const parent = writer.replica.objects[createArguments.parentObjectId];
           if (!parent || parent.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The parent Directory Object does not exist or is deleted.'), changed: false };
+          }
+          const createPermission = checkAccess(current, writer.replica, parent, DirectoryAccessMask.CreateChild);
+          if (!createPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Create Child permission on the parent object.', createPermission.result as unknown as Record<string, unknown>), changed: false };
           }
           if (!classDefinition.systemPossSuperiors.some(superior => parent.objectClasses.includes(superior))) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected parent object is not an allowed superior for the ' + objectClass + ' object class.'), changed: false };
@@ -1431,6 +1500,10 @@ export class DirectoryEngine {
           if (object.lifecycle !== 'live' || object.namingContextRoot) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Deleted objects and Naming Context roots cannot be updated through object.update.'), changed: false };
           }
+          const updatePermission = checkAccess(current, located.replica, object, DirectoryAccessMask.WriteProperty);
+          if (!updatePermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on this object.', updatePermission.result as unknown as Record<string, unknown>), changed: false };
+          }
           const attributesResult = normalizeWritableAttributes(updateArguments.attributes);
           if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
           const attributes = attributesResult.attributes;
@@ -1524,6 +1597,10 @@ export class DirectoryEngine {
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
           if (writer.replica.id !== groupReplica.id) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
+          }
+          const membershipPermission = checkAccess(current, groupReplica, group, DirectoryAccessMask.WriteProperty);
+          if (!membershipPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the Group.', membershipPermission.result as unknown as Record<string, unknown>), changed: false };
           }
           const parentGroupType = groupTypeInfo(group);
           if (!parentGroupType) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The Group has an invalid or unsupported groupType.'), changed: false };
@@ -1631,6 +1708,10 @@ export class DirectoryEngine {
           if (writer.replica.id !== objectReplica.id) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
           }
+          const primaryGroupPermission = checkAccess(current, objectReplica, object, DirectoryAccessMask.WriteProperty);
+          if (!primaryGroupPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the User or Computer.', primaryGroupPermission.result as unknown as Record<string, unknown>), changed: false };
+          }
           const groupType = groupTypeInfo(group);
           const groupRid = groupRidForDomain(group, writer.domain.domainSid);
           if (!groupType || groupType.scope !== 'global' || !groupType.securityEnabled || groupRid == null) {
@@ -1704,6 +1785,10 @@ export class DirectoryEngine {
             ? replica.securityDescriptors[object.securityDescriptorId]
             : undefined;
           if (!descriptor) return { value: failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.'), changed: false };
+          const aclPermission = checkAccess(current, replica, object, DirectoryAccessMask.WriteDacl);
+          if (!aclPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks WRITE_DAC permission on this object.', aclPermission.result as unknown as Record<string, unknown>), changed: false };
+          }
 
           let eventType: string;
           let eventPayload: Record<string, unknown>;
@@ -1811,6 +1896,12 @@ export class DirectoryEngine {
           const now = this.now();
 
           if (mutation.operation === 'object.rename') {
+            const parent = object.parentId ? replica.objects[object.parentId] : undefined;
+            const deletePermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild) : { granted: false };
+            const createPermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild) : { granted: false };
+            if (!deletePermission.granted || !createPermission.granted) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Renaming requires Delete Child and Create Child permissions on the parent object.'), changed: false };
+            }
             const rdnValue = mutation.arguments.rdnValue.trim();
             if (!rdnValue || hasInvalidRdnControlCharacters(rdnValue)) {
               return { value: failure('DIRECTORY_INVALID_DN', 'The new RDN contains invalid control characters.'), changed: false };
@@ -1823,7 +1914,13 @@ export class DirectoryEngine {
             const parent = object.parentId ? replica.objects[object.parentId] : null;
             updateDirectorySubtreeDns(replica, subtree, object, parent, rdnValue, allocator, now);
           } else if (mutation.operation === 'object.move') {
+            const oldParent = object.parentId ? replica.objects[object.parentId] : undefined;
+            const oldParentPermission = oldParent ? checkAccess(current, replica, oldParent, DirectoryAccessMask.DeleteChild) : { granted: false };
             const parent = replica.objects[mutation.arguments.newParentId];
+            const newParentPermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild) : { granted: false };
+            if (!oldParentPermission.granted || !newParentPermission.granted) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Moving an object requires Delete Child on its current parent and Create Child on its destination.'), changed: false };
+            }
             if (!parent || parent.lifecycle !== 'live' || !isDirectoryContainer(parent)) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination must be a live container in the same Naming Context.'), changed: false };
             }
@@ -1843,6 +1940,12 @@ export class DirectoryEngine {
             }
             updateDirectorySubtreeDns(replica, subtree, object, parent, null, allocator, now);
           } else if (mutation.operation === 'object.delete') {
+            const parent = object.parentId ? replica.objects[object.parentId] : undefined;
+            const deleteChild = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild) : { granted: false };
+            const deleteObject = checkAccess(current, replica, object, DirectoryAccessMask.Delete);
+            if (!deleteChild.granted && !deleteObject.granted) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Deleting an object requires Delete Child on its parent or Delete permission on the object.'), changed: false };
+            }
             if (subtree.length > 1) {
               return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'A container with live child objects cannot be tombstoned until its children are moved or deleted.'), changed: false };
             }
