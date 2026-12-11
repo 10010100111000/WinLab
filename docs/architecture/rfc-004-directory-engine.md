@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.5  
+> 版本：0.6  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -549,9 +549,30 @@ Token 至少包含：
 
 ### 7.3 权限操作
 
-当前可执行子集支持 Security Descriptor 读取、显式 DACL / SACL ACE 添加与删除、Control Flag 更新，以及 `security-descriptor.effective.get` 的继承 ACL 投影。继承计算处理 Container-Inherit、Object-Inherit、No-Propagate、Inherit-Only、DACL_PROTECTED 和 SACL_PROTECTED，并保留继承来源。包含 `inheritedObjectTypeGuid` 的 ACE 暂返回 NotSupported，因为当前 Schema Catalog 尚未提供 Object Class GUID 匹配表。
+当前可执行子集支持 Security Descriptor 读取、显式 DACL / SACL ACE 添加与删除、Control Flag 更新、继承 ACL 投影，以及 `security-descriptor.access-check`。AccessCheck 以 Host Authentication Context 为输入，按 ACE 顺序维护 Remaining Access Mask；Deny 只拒绝当前仍未满足的请求位，Allow 消耗其授权位，全部请求位满足后才返回 Granted。Object-specific ACE 仅在请求提供匹配的 Object Type GUID 时参与判断。继承 ACE 由现有继承计算器提供，按显式 ACE 之后的顺序参与检查。
 
-**Access Check 尚未启用。** 第一阶段已加入 Host Authentication Engine：User 密码以 Secret Vault PBKDF2-SHA256 SecretRef 保存；SecretRef 作为 Directory Object 的受保护 Host 字段保存，不进入 LDAP Attribute Bag。Runtime 只能提交用户名和密码，Host 自行验证并创建绑定 Lab / Machine / Runtime 的短期 Authentication Context。Runtime 不得提交 principalSid 或 tokenSids。Access Check 仍需下一阶段接入此 Context，并实现完整 DACL 评估。
+对象写操作的权限映射：
+
+| 操作 | 所需权限 |
+|---|---|
+| object.create | 父对象 Create Child |
+| object.update | 对象 Write Property |
+| object.rename | 父对象 Delete Child + Create Child |
+| object.move | 原父对象 Delete Child + 目标父对象 Create Child |
+| object.delete | 父对象 Delete Child 或对象 Delete |
+| object.restore | 原父对象 Create Child |
+| group.member.add / remove | Group Write Property |
+| object.primary-group.set | User / Computer Write Property |
+| Security Descriptor 修改 | 对象 Write DACL |
+| SACL 修改 | Write DACL + 模拟 SeSecurityPrivilege |
+
+当前 `object.update` 使用对象级 Write Property，不代表已实现每个属性的 Object Type GUID / Property Set 授权。包含 `inheritedObjectTypeGuid` 的 ACE 暂返回 NotSupported，因为当前 Schema Catalog 尚未提供 Object Class GUID 匹配表。读取类操作的 Read Control / Read Property 检查也尚未统一接入。
+
+**Access Check v1 已实现基础子集。** Host 使用 Authentication Context 派生的 Principal SID 与 Token SID 执行 DACL 检查；Runtime 不得提交 principalSid 或 tokenSids。检查按持久化 ACE 顺序处理 Remaining Access Mask，支持 Allow / Deny、Generic Rights 映射、Object Type GUID 匹配、Owner 的 READ_CONTROL / WRITE_DAC 隐式权限，以及继承 ACE 投影。DACL 不存在或未设置 DACL_PRESENT 时按拒绝处理，不将其解释为开放的 Null DACL。
+
+当前对象操作已接入粗粒度权限：Create Child、Write Property、Delete Child、Delete、Write DACL；Move / Rename 分别校验源父对象和目标父对象权限；Restore 校验原父对象 Create Child。SACL 修改另外要求 Host Token 持有 Builtin Administrators（模拟 SeSecurityPrivilege）或 SYSTEM。未认证 Runtime 不能调用目录写操作；首次设置密码仅允许一次性初始化内置 Administrator（RID 500）。
+
+此实现不是完整 Windows AccessCheck：尚未覆盖属性级 GUID / Extended Right、OWNER RIGHTS ACE、Creator Owner / SELF、Object Type GUID 的 Schema 自动推导、读取操作的 Read Control / Read Property 授权、完整权限继承细节、Privileges 与审计策略。对这些尚未实现的语义不得假装已授权。
 
 Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 时撤销。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
 
@@ -748,6 +769,7 @@ DirectoryAuthContext 不是 Runtime 可提交的参数。tokenSids 和 principal
 | object.move | 修改 Parent 并更新后代 DN |
 | object.delete | 删除 / Tombstone 对象 |
 | object.restore | 从 Tombstone 恢复对象（受保留期和引用校验约束） |
+| security-descriptor.access-check | 使用 Host Authentication Context 执行 DACL AccessCheck |
 | group.member.add | 添加成员 Linked Value |
 | group.member.remove | 删除成员 Linked Value |
 | group.member.list | 查询直接 / 递归成员 |
