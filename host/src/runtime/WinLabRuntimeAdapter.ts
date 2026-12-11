@@ -58,6 +58,17 @@ const PROTOCOL_VERSION = 1;
 const REQUEST_TIMEOUT_MS = 15000;
 const HANDSHAKE_TIMEOUT_MS = 20000;
 
+function stripHostOnlyDirectoryFields(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripHostOnlyDirectoryFields);
+  if (!value || typeof value !== 'object') return value;
+  const output: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (key === 'credentialRef') continue;
+    output[key] = stripHostOnlyDirectoryFields(child);
+  }
+  return output;
+}
+
 export class WinLabRuntimeAdapter {
   private readonly directoryEngine: DirectoryEngine;
   private readonly secretVault: SecretVault;
@@ -463,7 +474,7 @@ export class WinLabRuntimeAdapter {
           requestCorrelationId
         );
         this.send('runtime.engine.response', result.ok
-          ? { ok: true, result: result.result }
+          ? { ok: true, result: stripHostOnlyDirectoryFields(result.result) }
           : { ok: false, error: result.error }, requestId);
       } catch (cause) {
         this.send('runtime.engine.response', {
