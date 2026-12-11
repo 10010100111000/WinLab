@@ -80,7 +80,27 @@ describe('Directory Authentication Engine', () => {
   }
 
   it('stores a SecretRef instead of plaintext and derives a Host-owned token', async () => {
-    const { user } = await setupUser();
+    const { domain, user } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const usersContainer = Object.values(replica.objects).find(item =>
+      item.rdnValue === 'Users' && item.objectClasses.includes('container')
+    )!;
+    const groupResult = await directory.execute(labId, machineId, runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: usersContainer.id,
+      objectClass: 'group',
+      rdnValue: 'Engineering',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'Engineering' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(groupResult.ok).toBe(true);
+    if (!groupResult.ok) return;
+    const group = groupResult.result as DirectoryObjectRecord;
+    const membership = await directory.execute(labId, machineId, runtimeId, 'group.member.add', {
+      groupId: group.id, memberId: user.id, expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(membership.ok).toBe(true);
     const password = 'Strong-Password!2026';
     const provisioned = await auth.setPassword(
       labId, machineId, runtimeId, user.id, password, repository.lab.runtimeState.directoryRevision
@@ -97,7 +117,7 @@ describe('Directory Authentication Engine', () => {
     if (!result.ok) return;
     expect(result.session.principalSid).toBe(user.objectSid);
     const context = auth.getContext(result.session.sessionId, labId, machineId, runtimeId);
-    expect(context?.tokenSids).toEqual(expect.arrayContaining(['S-1-1-0', 'S-1-5-11', 'S-1-5-4']));
+    expect(context?.tokenSids).toEqual(expect.arrayContaining(['S-1-1-0', 'S-1-5-11', 'S-1-5-4', group.objectSid!]));
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026'))
       .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
   });
