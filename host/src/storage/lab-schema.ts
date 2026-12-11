@@ -166,6 +166,11 @@ const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dn'), value: z.string().min(1).max(2048) }),
   z.object({ type: z.literal('binary-base64'), value: z.string().max(1_000_000) })
 ]);
+const SecretRefSchema = z.object({
+  id,
+  purpose: z.enum(['dsrm-password', 'directory-user-password', 'trust-secret']),
+  format: z.literal('pbkdf2-sha256')
+});
 const DirectoryObjectRecordSchema = z.object({
   id,
   objectGuid: directoryGuid,
@@ -289,11 +294,6 @@ const DirectoryPartitionStateSchema = z.object({
   namingContextDn: z.string().min(1).max(2048),
   rootObjectId: id,
   domainId: id.optional()
-});
-const SecretRefSchema = z.object({
-  id,
-  purpose: z.enum(['dsrm-password', 'directory-user-password', 'trust-secret']),
-  format: z.literal('pbkdf2-sha256')
 });
 const DomainControllerStateSchema = z.object({
   id,
