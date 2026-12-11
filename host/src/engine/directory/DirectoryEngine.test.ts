@@ -673,7 +673,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         ldapDisplayName: 'primaryGroupID',
         attributeSyntax: 'integer',
         singleValued: true,
-        writePolicy: 'dedicated-operation'
+        writePolicy: 'dedicated-operation',
+        adSchema: { attributeId: '1.2.840.113556.1.4.98', attributeSyntaxOid: '2.5.5.9', omSyntax: 2, isSingleValued: true }
       });
     }
 

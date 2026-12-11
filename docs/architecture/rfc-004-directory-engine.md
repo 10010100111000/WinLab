@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.9  
+> 版本：0.10  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -305,7 +305,14 @@ interface DirectoryObjectRecord {
 
 ### 5.5 Schema Catalog 与属性校验
 
-Schema Catalog 是随 Engine 版本发布的只读定义，第一阶段不支持在线 Schema Extension。
+Schema Catalog 是随 Engine 版本发布的只读定义，第一阶段不支持在线 Schema Extension。当前定义集中维护于 `host/src/engine/directory/schema-catalog.ts`，Directory Engine 和 ACL 检查共享相同的标识符，不再各自维护成员关系属性的 GUID。
+
+Catalog 明确区分两层数据：
+
+- 原生 Schema 元数据（`adSchema`）：微软公布的 Attribute OID、Syntax OID、oMSyntax、原生基数和范围；Class OID、父类及 RDN 属性；附有官方来源。
+- WinLab 操作约束：当前受支持的属性类型、长度、基数、创建/更新策略、允许父容器。原生 Schema 元数据不是自动扩展写入权限的依据。
+
+例如 description 的原生 isSingleValued 为 false，但当前模拟器保留单值操作约束；sAMAccountName、userPrincipalName、dNSHostName 的 Schema 范围与本地输入限制也分别记录。member/memberOf 继续通过 Linked Value 存储及成员关系 API 管理，不进入普通属性写入入口。当前已支持的 GUID 核对未发现需要修改的值。sn 的 Schema-ID-GUID 与范围通过 [Win32 AD Schema](https://learn.microsoft.com/en-us/windows/win32/adschema/a-sn) 核对，其语法和属性集同时参考 MS-ADLS；尚未完整验证所有未实现对象类和属性。
 
 当前可执行目录包含 User、Group、Computer、Organizational Unit 和 Container 五种结构类，并通过 `schema.class.list/get` 与 `schema.attribute.list/get` 提供只读查询。创建和更新命令使用同一份 Class / Attribute Catalog 校验属性语法、基数、允许属性、必填属性、RDN 属性和 System Poss-Superiors。此目录是 RFC 004 第一阶段的明确子集，不代表完整 Windows AD Schema。
 

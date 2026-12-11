@@ -19,6 +19,13 @@ import { SecretVault } from '../../storage/SecretVault';
 import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
 import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
 import { DirectoryAccessMask, DirectoryPasswordRight, evaluateDirectoryAccess } from './access-check';
+import {
+  DIRECTORY_ATTRIBUTE_CATALOG,
+  DIRECTORY_CLASS_CATALOG,
+  DIRECTORY_SCHEMA_CLASS_GUIDS,
+  DIRECTORY_MEMBERSHIP_READ_GUIDS,
+  type DirectoryObjectClassName
+} from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
 
 export type DirectoryEngineErrorCode =
@@ -679,94 +686,6 @@ function objectMatchesSearchScope(object: DirectoryObjectRecord, baseDn: string 
   return isWithinDistinguishedName(object.distinguishedName, baseDn);
 }
 
-type DirectoryObjectClassName = 'user' | 'group' | 'computer' | 'organizationalUnit' | 'container';
-type DirectoryAttributeSyntax = 'string' | 'integer';
-
-interface DirectoryAttributeDefinition {
-  ldapDisplayName: string;
-  attributeSyntax: DirectoryAttributeSyntax;
-  singleValued: boolean;
-  systemOnly: boolean;
-  maxLength?: number;
-  schemaIdGuid: string;
-  attributeSecurityGuid?: string;
-  writePolicy: 'normal' | 'create-only' | 'dedicated-operation';
-}
-
-interface DirectoryObjectClassDefinition {
-  ldapDisplayName: DirectoryObjectClassName;
-  category: 'structural';
-  schemaIdGuid: string;
-  objectClasses: string[];
-  rdnAttribute: 'CN' | 'OU';
-  mustContain: string[];
-  mayContain: string[];
-  systemPossSuperiors: string[];
-}
-
-const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefinition> = {
-  sAMAccountName: { ldapDisplayName: 'sAMAccountName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 20, schemaIdGuid: '3e0abfd0-126a-11d0-a060-00aa006c33ed', attributeSecurityGuid: '59ba2f42-79a2-11d0-9020-00c04fc2d3cf', writePolicy: 'normal' },
-  userPrincipalName: { ldapDisplayName: 'userPrincipalName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, schemaIdGuid: '28630ebb-41d5-11d1-a9c1-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
-  displayName: { ldapDisplayName: 'displayName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 256, schemaIdGuid: 'bf967953-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '59ba2f42-79a2-11d0-9020-00c04fc2d3cf', writePolicy: 'normal' },
-  description: { ldapDisplayName: 'description', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 1024, schemaIdGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
-  givenName: { ldapDisplayName: 'givenName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, schemaIdGuid: 'f0f8ff8e-1191-11d0-a060-00aa006c33ed', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
-  sn: { ldapDisplayName: 'sn', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 64, schemaIdGuid: 'bf967a41-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
-  userAccountControl: { ldapDisplayName: 'userAccountControl', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: 'bf967a68-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '4c164200-20c0-11d0-a768-00aa006e0529', writePolicy: 'normal' },
-  primaryGroupID: { ldapDisplayName: 'primaryGroupID', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: 'bf967a00-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '59ba2f42-79a2-11d0-9020-00c04fc2d3cf', writePolicy: 'dedicated-operation' },
-  groupType: { ldapDisplayName: 'groupType', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: '9a9a021e-4a5b-11d1-a9c3-0000f80367c1', writePolicy: 'create-only' },
-  dNSHostName: { ldapDisplayName: 'dNSHostName', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 253, schemaIdGuid: '72e39547-7b18-11d1-adef-00c04fd8d5cd', attributeSecurityGuid: '72e39547-7b18-11d1-adef-00c04fd8d5cd', writePolicy: 'normal' },
-  servicePrincipalName: { ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: 'f3a64788-5306-11d1-a9c5-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' }
-};
-
-const DIRECTORY_CLASS_CATALOG: Record<DirectoryObjectClassName, DirectoryObjectClassDefinition> = {
-  user: {
-    ldapDisplayName: 'user', category: 'structural', schemaIdGuid: 'bf967aba-0de6-11d0-a285-00aa003049e2',
-    objectClasses: ['top', 'person', 'organizationalPerson', 'user'],
-    rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
-    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'servicePrincipalName'],
-    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
-  },
-  group: {
-    ldapDisplayName: 'group', category: 'structural', schemaIdGuid: 'bf967a9c-0de6-11d0-a285-00aa003049e2',
-    objectClasses: ['top', 'group'],
-    rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
-    mayContain: ['sAMAccountName', 'description', 'groupType'],
-    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container', 'builtinDomain']
-  },
-  computer: {
-    ldapDisplayName: 'computer', category: 'structural', schemaIdGuid: 'bf967a86-0de6-11d0-a285-00aa003049e2',
-    objectClasses: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
-    rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
-    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'userAccountControl', 'primaryGroupID', 'dNSHostName', 'servicePrincipalName'],
-    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
-  },
-  organizationalUnit: {
-    ldapDisplayName: 'organizationalUnit', category: 'structural', schemaIdGuid: 'bf967aa5-0de6-11d0-a285-00aa003049e2',
-    objectClasses: ['top', 'organizationalUnit'],
-    rdnAttribute: 'OU', mustContain: [],
-    mayContain: ['description'],
-    systemPossSuperiors: ['domainDNS', 'organizationalUnit']
-  },
-  container: {
-    ldapDisplayName: 'container', category: 'structural', schemaIdGuid: 'bf967a8b-0de6-11d0-a285-00aa003049e2',
-    objectClasses: ['top', 'container'],
-    rdnAttribute: 'CN', mustContain: [],
-    mayContain: ['description'],
-    systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
-  }
-};
-
-const DIRECTORY_SCHEMA_CLASS_GUIDS: Record<string, string> = {
-  top: 'bf967ab7-0de6-11d0-a285-00aa003049e2',
-  person: 'bf967aa7-0de6-11d0-a285-00aa003049e2',
-  organizationalperson: 'bf967aa4-0de6-11d0-a285-00aa003049e2',
-  user: DIRECTORY_CLASS_CATALOG.user.schemaIdGuid,
-  group: DIRECTORY_CLASS_CATALOG.group.schemaIdGuid,
-  computer: DIRECTORY_CLASS_CATALOG.computer.schemaIdGuid,
-  organizationalunit: DIRECTORY_CLASS_CATALOG.organizationalUnit.schemaIdGuid,
-  container: DIRECTORY_CLASS_CATALOG.container.schemaIdGuid
-};
-
 function getDirectoryObjectClassGuidPath(objectClasses: string[]): string[] {
   return objectClasses
     .map(name => DIRECTORY_SCHEMA_CLASS_GUIDS[name.toLowerCase()])
@@ -792,10 +711,7 @@ function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attr
 const DIRECTORY_IDENTITY_READ_FIELDS = new Set([
   'name', 'cn', 'ou', 'dc', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid'
 ]);
-const DIRECTORY_MEMBERSHIP_READ_GUIDS: Record<string, string[]> = {
-  member: ['bc0ac240-79a9-11d0-9020-00c04fc2d4cf', 'bf9679c0-0de6-11d0-a285-00aa003049e2'],
-  memberof: ['bc0ac240-79a9-11d0-9020-00c04fc2d4cf', 'bf967991-0de6-11d0-a285-00aa003049e2']
-};
+
 
 function directoryFilterAttributeNames(filter: Parameters<typeof matchesDirectoryFilter>[1]): string[] {
   if (filter.op === 'and' || filter.op === 'or') return (filter.filters || []).flatMap(directoryFilterAttributeNames);
