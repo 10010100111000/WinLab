@@ -211,6 +211,9 @@
     kerberos: {
       exchangeAs(serverAddress, requestPayload, transport = 'udp') {
         return request('protocol', 'kerberos.as', { serverAddress, requestPayload, transport }).then(response => response.result);
+      },
+      exchangeTgs(serverAddress, requestPayload, transport = 'udp') {
+        return request('protocol', 'kerberos.tgs', { serverAddress, requestPayload, transport }).then(response => response.result);
       }
     },
     ldap: {
