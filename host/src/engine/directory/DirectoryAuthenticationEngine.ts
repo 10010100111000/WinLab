@@ -112,6 +112,45 @@ function buildTokenSids(lab: LabRecord, user: DirectoryObjectRecord, domainSid: 
   return [...sids].filter(Boolean).sort();
 }
 
+// One-shot Host-private credential proof. Never a client logon session.
+export interface JoinCredentialProof {
+  principalObjectId: string;
+  principalSid: string;
+  tokenSids: string[];
+  credentialRefId: string;
+  controlVersion: number;
+}
+export function resolveJoinPrincipal(lab: LabRecord, domainId: string, dcId: string, identity: string): {
+  proof: JoinCredentialProof; reference: SecretRef
+} | null {
+  const domain = lab.runtimeState.domains[domainId];
+  const dc = lab.runtimeState.domainControllers[dcId];
+  if (!domain || !dc || dc.domainId !== domainId) return null;
+  const replica = Object.values(lab.runtimeState.directoryReplicas).find(r =>
+    r.domainControllerId === dcId && r.partitionId === domain.namingContextPartitionId && r.mode === 'writable');
+  if (!replica) return null;
+  let normalized = identity.trim().toLowerCase();
+  const slash = normalized.indexOf('\\');
+  if (slash !== -1) {
+    if (normalized.slice(0, slash) !== domain.netbiosName.toLowerCase()) return null;
+    normalized = normalized.slice(slash + 1);
+  }
+  if (!normalized) return null;
+  const users = Object.values(replica.objects).filter(o =>
+    o.lifecycle === 'live' && o.objectClasses.includes('user') && !o.objectClasses.includes('computer') &&
+    [stringAttribute(o, 'sAMAccountName'), stringAttribute(o, 'userPrincipalName'), o.distinguishedName]
+      .some(value => value?.toLowerCase() === normalized));
+  if (users.length !== 1) return null;
+  const user = users[0];
+  const uac = integerAttribute(user, 'userAccountControl');
+  if (uac === null || (uac & ACCOUNT_DISABLED) !== 0 || !user.objectSid || user.credentialRef?.purpose !== 'directory-user-password') return null;
+  return { reference: user.credentialRef, proof: {
+    principalObjectId: user.id, principalSid: user.objectSid,
+    tokenSids: buildTokenSids(lab, user, domain.domainSid), credentialRefId: user.credentialRef.id,
+    controlVersion: accountControlVersion(replica, user)
+  } };
+}
+
 export class DirectoryAuthenticationEngine {
   private readonly sessions = new Map<string, DirectoryAuthContext>();
   constructor(
@@ -120,6 +159,14 @@ export class DirectoryAuthenticationEngine {
     private readonly now: () => number = () => Date.now(),
     private readonly sessionTtlMs: number = DEFAULT_SESSION_TTL
   ) {}
+
+  // Preparation only: not LDAP bind, Kerberos, or remote domain logon.
+  async verifyJoinCredentials(lab: LabRecord, domainId: string, dcId: string, identity: string, password: string): Promise<JoinCredentialProof | null> {
+    if (typeof password !== 'string' || !password.length || password.length > 1024) return null;
+    const principal = resolveJoinPrincipal(lab, domainId, dcId, identity);
+    if (!principal || !await this.secretVault.verify(lab.metadata.id, principal.reference, password)) return null;
+    return principal.proof;
+  }
 
   async setPassword(
     labId: string, callerMachineId: string, runtimeId: string,

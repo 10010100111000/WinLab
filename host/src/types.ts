@@ -45,7 +45,17 @@ export interface MachineDefinition {
   tags: string[];
 }
 
+// Host-owned preparation, not an established domain membership.
+export interface DomainMembershipPreparation {
+  kind: 'account-provisioned';
+  domainId: DomainId;
+  domainControllerId: DomainControllerId;
+  computerObjectId: DirectoryObjectId;
+  preparedAt: number;
+}
+
 export interface MachineRuntimeStateBase {
+  domainMembership?: DomainMembershipPreparation;
   machineId: MachineId;
   revision: number;
   powerState: MachinePowerState;

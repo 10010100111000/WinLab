@@ -955,4 +955,18 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     selected: { dnsHostName: 'server01.integration.example.test', address: '192.168.10.10', port: 389, dcSiteName: 'Default-First-Site-Name' } });
   expect(discovered.validated.selected.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
   expect(discovered.legacyDirectory).toBeNull();
+  const preparation = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const preflight = await ws.directory.joinPreflight({ domainDnsName: 'integration.example.test' });
+    const result = await ws.directory.prepareJoin({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    return { preflight, result, status: await ws.directory.joinStatus(), session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+  });
+  expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', joined: false, trustEstablished: false, secureChannel: 'not-implemented' });
+  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.session.authenticated).toBe(false);
+  expect(preparation.legacyDirectory).toBeNull();
 });

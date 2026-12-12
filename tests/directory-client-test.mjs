@@ -145,3 +145,19 @@ test('validated DC Locator uses a separate protocol operation with the calling M
   assert.equal(result.trustEstablished, false);
   assert.deepEqual(requests[0].request, { engine: 'protocol', operation: 'dc.validate', target: { machineId: 'server-01' }, arguments: args });
 });
+
+test('domain account preparation uses the caller-bound protocol API without creating a session', async () => {
+  const { client, requests } = createClient(() => ({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false } }));
+  const args = { domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff',
+    expectedRevision: 2, username: 'Administrator', password: 'Fixture-Only!2026' };
+  await client.joinPreflight({ domainDnsName: args.domainDnsName });
+  const prepared = await client.prepareJoin(args);
+  await client.joinStatus();
+  assert.equal(prepared.joined, false);
+  assert.deepEqual(requests.map(r => r.request.operation), ['domain.join.preflight', 'domain.join.prepare', 'domain.join.status']);
+  for (const { request } of requests) {
+    assert.equal(request.engine, 'protocol');
+    assert.deepEqual(request.target, { machineId: 'server-01' });
+  }
+  assert.deepEqual(requests[1].request.arguments, args);
+});

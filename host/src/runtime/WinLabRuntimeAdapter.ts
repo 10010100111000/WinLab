@@ -20,6 +20,7 @@ import { NetworkEngine } from '../engine/network/NetworkEngine';
 import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
 import { DcLocatorEngine } from '../engine/protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../engine/protocol/CldapEngine';
+import { DomainJoinEngine } from '../engine/directory/DomainJoinEngine';
 
 export type RuntimeAdapterStatus =
   | 'unmounted'
@@ -94,6 +95,7 @@ export class WinLabRuntimeAdapter {
   private readonly protocolServiceEngine: ProtocolServiceEngine;
   private readonly dcLocatorEngine: DcLocatorEngine;
   private readonly cldapLocator: CldapDcLocator;
+  private readonly domainJoinEngine: DomainJoinEngine;
 
   constructor(
     private readonly runtimeUrl: string,
@@ -107,6 +109,7 @@ export class WinLabRuntimeAdapter {
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
     this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
+    this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.secretVault);
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -526,6 +529,27 @@ export class WinLabRuntimeAdapter {
       this.send('runtime.engine.response', result.ok
         ? { ok: true, result: result.result, networkRevision: result.networkRevision }
         : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && ['domain.join.preflight', 'domain.join.prepare', 'domain.join.status', 'domain.join'].includes(parsed.data.operation)) {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', { ok: false, error: { code: 'InvalidReference', message: 'Join preparation uses the calling Machine and selected network DC.', retryable: false } }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'domain.join') {
+        this.send('runtime.engine.response', { ok: false, error: { code: 'NotSupported', message: 'Domain Join requires authenticated directory protocols and a Netlogon secure channel. Only account preparation is implemented.', retryable: false } }, requestId);
+        return;
+      }
+      try {
+        const args = [this.identity.labId, this.identity.machineId, this.identity.runtimeId, parsed.data.arguments] as const;
+        const result = parsed.data.operation === 'domain.join.preflight' ? await this.domainJoinEngine.preflight(...args, requestCorrelationId)
+          : parsed.data.operation === 'domain.join.prepare' ? await this.domainJoinEngine.prepare(...args, requestCorrelationId)
+          : await this.domainJoinEngine.status(...args);
+        this.send('runtime.engine.response', result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error }, requestId);
+      } catch {
+        this.send('runtime.engine.response', { ok: false, error: { code: 'DOMAIN_JOIN_PREPARATION_FAILED', message: 'The Host could not complete join preparation.', retryable: true } }, requestId);
+      }
       return;
     }
 

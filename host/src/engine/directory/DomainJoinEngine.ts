@@ -1,0 +1,186 @@
+import { z } from 'zod';
+import type { LabRecord, DomainState, DomainControllerState, DirectoryReplicaState, DirectoryObjectRecord, SecretRef } from '../../types';
+import type { LabRepository } from '../../storage/LabRepository';
+import type { SecretVault } from '../../storage/SecretVault';
+import type { CldapDcLocator, DcValidation } from '../protocol/CldapEngine';
+import { DC_FLAGS, DOMAIN_GUID_PATTERN } from '../protocol/CldapWire';
+import { resolveJoinPrincipal, type DirectoryAuthenticationEngine, type JoinCredentialProof } from './DirectoryAuthenticationEngine';
+import { checkDirectoryObjectAccess, stageDomainJoinAccount } from './DirectoryEngine';
+import { DirectoryAccessMask } from './access-check';
+import { DIRECTORY_CLASS_CATALOG } from './schema-catalog';
+
+type JoinError = { code: string; message: string; details?: Record<string, unknown> };
+type Result<T> = { ok: true; result: T } | { ok: false; error: JoinError };
+const fail = (code: string, message: string): Result<never> => ({ ok: false, error: { code, message } });
+const requestSchema = z.object({
+  domainDnsName: z.string().min(1).max(253),
+  siteName: z.string().min(1).max(63).optional()
+}).strict();
+const prepareSchema = requestSchema.extend({
+  expectedDomainGuid: z.string().regex(DOMAIN_GUID_PATTERN),
+  expectedRevision: z.number().int().nonnegative(),
+  username: z.string().trim().min(1).max(2048),
+  password: z.string().min(1).max(1024)
+}).strict();
+type Target = { domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState; parent: DirectoryObjectRecord };
+const mask = DC_FLAGS.DS | DC_FLAGS.LDAP | DC_FLAGS.WRITABLE | DC_FLAGS.KDC;
+
+function checkCaller(lab: LabRecord, machineId: string, runtimeId: string): Result<string> {
+  const state = lab.runtimeState;
+  const machine = state.machines[machineId];
+  const definition = lab.blueprint.machines[machineId];
+  if (!machine || !definition || definition.kind === 'linux-host' || machine.powerState !== 'running'
+    || machine.bootState !== 'ready' || state.machineCapabilities[machineId]?.runtimeId !== runtimeId) {
+    return fail('DOMAIN_JOIN_CALLER_NOT_READY', 'A running Windows Machine with a current Runtime is required.');
+  }
+  if (Object.values(state.domainControllers).some(d => d.machineId === machineId)) {
+    return fail('DOMAIN_JOIN_NOT_SUPPORTED', 'Domain Controller promotion is not member Machine join.');
+  }
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(definition.displayName) || /^\d+$/.test(definition.displayName)) {
+    return fail('DOMAIN_JOIN_INVALID_MACHINE_NAME', 'Machine requires a valid 1 to 15 character Windows computer name.');
+  }
+  return { ok: true, result: definition.displayName.toUpperCase() };
+}
+// The selection is Host-private and freshly produced by CLDAP, never a
+// Runtime-supplied DC ID or caller-chosen principal SID.
+function inspectTarget(lab: LabRecord, machineId: string, runtimeId: string, selected: DcValidation['selected']): Result<Target> {
+  const caller = checkCaller(lab, machineId, runtimeId);
+  if (!caller.ok) return caller;
+  const state = lab.runtimeState;
+  if (state.machines[machineId].domainMembership) return fail('DOMAIN_JOIN_ALREADY_PREPARED', 'Machine already has a pending domain account.');
+  if ((selected.flags & mask) !== mask) return fail('DOMAIN_JOIN_DC_CAPABILITY', 'The selected DC must advertise DS, LDAP, writable and KDC capabilities.');
+  const domains = Object.values(state.domains).filter(d =>
+    d.domainGuid.toLowerCase() === selected.domainGuid.toLowerCase() && d.dnsName.toLowerCase() === selected.dnsDomainName.toLowerCase());
+  const domain = domains[0];
+  const controllers = Object.values(state.domainControllers).filter(d => d.domainId === domain?.id &&
+    d.promotionState === 'active' && d.ntdsServiceState === 'running');
+  const dc = controllers[0];
+  if (domains.length !== 1 || controllers.length !== 1 || Object.keys(state.domainControllers).length !== 1
+    || !domain || !dc || dc.machineId === machineId) return fail('DOMAIN_JOIN_DC_UNAVAILABLE', 'Selected Domain and DC no longer match the initial writable Domain.');
+  const facts = state.machineCapabilities[dc.machineId];
+  const dcMachine = state.machines[dc.machineId];
+  const endpoint = Object.values(state.machineNetworks[dc.machineId]?.interfaces || {}).some(nic =>
+    nic.adminState === 'up' && nic.addresses.some(a => a.address === selected.address));
+  const forest = state.forests[domain.forestId];
+  const config = forest && Object.values(state.directoryReplicas).find(r => r.domainControllerId === dc.id && r.partitionId === forest.configurationPartitionId);
+  const server = config?.objects[dc.serverObjectId];
+  if (dcMachine?.powerState !== 'running' || dcMachine.bootState !== 'ready' || !endpoint
+    || !facts?.installedRoles.includes('AD-Domain-Services') || facts.windowsServices.NTDS !== 'running'
+    || facts.windowsServices.Netlogon !== 'running' || facts.windowsServices.Kdc !== 'running'
+    || !server || server.lifecycle !== 'live' || server.rdnValue.toLowerCase() !== lab.blueprint.machines[dc.machineId]?.displayName.toLowerCase()
+    || (server.rdnValue.toLowerCase() + '.' + domain.dnsName.toLowerCase()) !== selected.dnsHostName.toLowerCase()) {
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE', 'Selected DC identity, endpoint or service state changed.');
+  }
+  const replica = Object.values(state.directoryReplicas).find(r =>
+    r.domainControllerId === dc.id && r.partitionId === domain.namingContextPartitionId && r.mode === 'writable');
+  const parent = replica && Object.values(replica.objects).find(o =>
+    o.lifecycle === 'live' && o.parentId === domain.rootObjectId && o.rdnValue.toLowerCase() === 'computers' && o.objectClasses.includes('container'));
+  if (!replica || !parent) return fail('DOMAIN_JOIN_DIRECTORY_UNAVAILABLE', 'Writable Domain NC or Computers container is missing.');
+  const sam = caller.result.toLowerCase() + '$';
+  const fqdn = caller.result.toLowerCase() + '.' + domain.dnsName.toLowerCase();
+  const spns = new Set([caller.result.toLowerCase(), fqdn].flatMap(n => ['host/' + n, 'restrictedkrbhost/' + n]));
+  if (Object.values(replica.objects).some(o => o.lifecycle === 'live' &&
+    ((o.parentId === parent.id && o.rdnValue.toLowerCase() === caller.result.toLowerCase()) ||
+    o.attributes.sAMAccountName?.some(v => v.type === 'string' && v.value.toLowerCase() === sam) ||
+    o.attributes.dNSHostName?.some(v => v.type === 'string' && v.value.toLowerCase() === fqdn) ||
+    o.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase()))))) {
+    return fail('DOMAIN_JOIN_ACCOUNT_EXISTS', 'A matching Computer identity exists; account reuse is deferred.');
+  }
+  return { ok: true, result: { domain, dc, replica, parent } };
+}
+function authorized(target: Target, proof: JoinCredentialProof): boolean {
+  return proof.tokenSids.includes(target.domain.domainSid + '-512')
+    && checkDirectoryObjectAccess(target.replica, target.parent, proof,
+      DirectoryAccessMask.CreateChild, DIRECTORY_CLASS_CATALOG.computer.schemaIdGuid).granted;
+}
+function publicMembership(lab: LabRecord, machineId: string) {
+  const pending = lab.runtimeState.machines[machineId].domainMembership;
+  return pending ? { ...pending, domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
+    joined: false as const, trustEstablished: false as const, secureChannel: 'not-implemented' as const }
+    : { kind: 'workgroup' as const, joined: false as const, trustEstablished: false as const };
+}
+export class DomainJoinEngine {
+  constructor(
+    private readonly repository: LabRepository, private readonly locator: Pick<CldapDcLocator, 'locate'>,
+    private readonly authentication: Pick<DirectoryAuthenticationEngine, 'verifyJoinCredentials'>,
+    private readonly vault: SecretVault, private readonly now: () => number = () => Date.now()
+  ) {}
+  async status(labId: string, machineId: string, runtimeId: string, request: unknown): Promise<Result<unknown>> {
+    if (!z.object({}).strict().safeParse(request).success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Status accepts no arguments.');
+    const lab = await this.repository.getLab(labId);
+    const caller = checkCaller(lab, machineId, runtimeId);
+    return caller.ok ? { ok: true, result: publicMembership(lab, machineId) } : caller;
+  }
+  async preflight(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId = crypto.randomUUID()): Promise<Result<unknown>> {
+    const parsed = requestSchema.safeParse(request);
+    if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain DNS name and optional site are required.');
+    const caller = checkCaller(await this.repository.getLab(labId), machineId, runtimeId);
+    if (!caller.ok) return caller;
+    const located = await this.locator.locate(labId, machineId, { ...parsed.data, service: 'dc' }, correlationId);
+    if (!located.ok) return located;
+    const lab = await this.repository.getLab(labId);
+    const target = inspectTarget(lab, machineId, runtimeId, located.result.selected);
+    if (!target.ok) return target;
+    return { ok: true, result: {
+      readyForPreparation: true, readyForJoin: false, trustEstablished: false, machineName: caller.result,
+      domainDnsName: target.result.domain.dnsName, domainGuid: target.result.domain.domainGuid,
+      directoryRevision: lab.runtimeState.directoryRevision, selected: located.result.selected,
+      pendingRequirements: ['authenticated-ldap-or-rpc', 'machine-shared-secret', 'netlogon-secure-channel']
+    } };
+  }
+  async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId = crypto.randomUUID()): Promise<Result<unknown>> {
+    const parsed = prepareSchema.safeParse(request);
+    if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain, expected GUID, revision and credentials are required.');
+    const { username, password, expectedRevision, expectedDomainGuid, ...dnsRequest } = parsed.data;
+    const caller = checkCaller(await this.repository.getLab(labId), machineId, runtimeId);
+    if (!caller.ok) return caller;
+    const located = await this.locator.locate(labId, machineId, { ...dnsRequest, expectedDomainGuid, service: 'dc' }, correlationId);
+    if (!located.ok) return located;
+    const selected = located.result.selected;
+    const initial = await this.repository.getLab(labId);
+    if (initial.runtimeState.directoryRevision !== expectedRevision) return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh join preflight.');
+    const target = inspectTarget(initial, machineId, runtimeId, selected);
+    if (!target.ok) return target;
+    let proof: JoinCredentialProof | null;
+    try { proof = await this.authentication.verifyJoinCredentials(initial, target.result.domain.id, target.result.dc.id, username, password); }
+    catch { return fail('DOMAIN_JOIN_CREDENTIAL_FAILURE', 'Credential verifier could not be read.'); }
+    if (!proof) return fail('INVALID_CREDENTIALS', 'The user name or password is incorrect.');
+    const verifiedProof = proof;
+    if (!authorized(target.result, verifiedProof)) return fail('DIRECTORY_NOT_AUTHORIZED', 'Preparation requires Domain Admins membership and effective Create Child permission on Computers.');
+    // Provisional password verifier ONLY: it cannot be used as a shared
+    // secret or a machine logon credential; the account stays disabled.
+    let reference: SecretRef;
+    try {
+      const random = crypto.getRandomValues(new Uint8Array(32));
+      const secret = [...random].map(b => b.toString(16).padStart(2, '0')).join('');
+      random.fill(0);
+      reference = await this.vault.create(labId, 'trust-secret', secret, machineId);
+    } catch { return fail('DOMAIN_JOIN_SECRET_FAILED', 'Provisional machine credential could not be stored.'); }
+    let result: Result<unknown>;
+    try {
+      result = await this.repository.mutateLab<Result<unknown>>(labId, current => {
+        const reject = (value: Result<never>) => ({ changed: false, value });
+        if (current.runtimeState.directoryRevision !== expectedRevision || current.runtimeState.networkRevision !== initial.runtimeState.networkRevision) {
+          return reject(fail('DIRECTORY_REVISION_CONFLICT', 'Directory or network changed before join preparation commit.'));
+        }
+        const fresh = inspectTarget(current, machineId, runtimeId, selected);
+        if (!fresh.ok) return reject(fresh);
+        const freshPrincipal = resolveJoinPrincipal(current, fresh.result.domain.id, fresh.result.dc.id, username)?.proof;
+        if (!freshPrincipal || freshPrincipal.principalObjectId !== verifiedProof.principalObjectId
+          || freshPrincipal.principalSid !== verifiedProof.principalSid || freshPrincipal.credentialRefId !== verifiedProof.credentialRefId
+          || freshPrincipal.controlVersion !== verifiedProof.controlVersion || !authorized(fresh.result, freshPrincipal)) {
+          return reject(fail('DIRECTORY_NOT_AUTHORIZED', 'Credentials or authorization changed before commit.'));
+        }
+        const { dc, domain, replica, parent } = fresh.result;
+        const staged = stageDomainJoinAccount(current, machineId, dc, domain, replica, parent, reference,
+          freshPrincipal.principalSid, correlationId, this.now());
+        if (!staged.ok) return reject(staged);
+        return { changed: true, value: { ok: true, result: {
+          ...publicMembership(current, machineId), directoryRevision: staged.directoryRevision
+        } } };
+      });
+    } catch { result = fail('DIRECTORY_PERSISTENCE_FAILED', 'Machine account preparation could not be committed.'); }
+    if (!result.ok) await this.vault.delete(labId, reference, machineId).catch(() => {});
+    return result;
+  }
+}
