@@ -42,10 +42,10 @@ describe('RFC 4120 Kerberos wire structures', () => {
     const encryptedTimestamp = encodeEncryptedData({
       etype: 18, cipher: Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28])
     });
-    const padata = derSequence(
+    const padata = derSequence(derSequence(
       derExplicit(1, derInteger(2)),
       derExplicit(2, derOctetString(encryptedTimestamp))
-    );
+    ));
     const body = derSequence(
       derExplicit(0, derBitString(new Uint8Array(4))),
       derExplicit(1, encodePrincipalName(alice)),
@@ -165,6 +165,6 @@ describe('RFC 4120 Kerberos wire structures', () => {
   });
 
   it('uses the standard Kerberos bit positions for ticket flags', () => {
-    expect(kerberosFlags(1, 8, 9, 10, 12)).toEqual(Uint8Array.of(0x40, 0xf0, 0x00, 0x00));
+    expect(kerberosFlags(1, 8, 9, 10, 12)).toEqual(Uint8Array.of(0x40, 0xe8, 0x00, 0x00));
   });
 });
