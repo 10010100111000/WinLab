@@ -34,6 +34,11 @@ export interface KerberosEncryptedData {
   cipher: Uint8Array;
 }
 
+export interface KerberosAuthorizationDataElement {
+  type: number;
+  data: Uint8Array;
+}
+
 export interface KerberosAsReq {
   pvno: 5;
   msgType: 10;
@@ -84,6 +89,7 @@ export interface KerberosEncTicketPart {
   starttime: Date;
   endtime: Date;
   renewTill?: Date;
+  authorizationData?: KerberosAuthorizationDataElement[];
 }
 
 export interface KerberosEncAsRepPart {
@@ -463,6 +469,38 @@ export function decodeKrbError(data: Uint8Array): KerberosKrbError {
   };
 }
 
+export function encodeAuthorizationData(values: KerberosAuthorizationDataElement[]): Uint8Array {
+  requireWire(Array.isArray(values) && values.length <= 64,
+    'Kerberos AuthorizationData contains too many elements.');
+  return derSequence(...values.map(value => {
+    requireWire(Number.isInteger(value.type) && value.type >= -0x80000000 && value.type <= 0x7fffffff
+      && value.data instanceof Uint8Array && value.data.length <= MAX_PADATA_VALUE,
+      'Kerberos AuthorizationData element is invalid or too large.');
+    return derSequence(
+      derExplicit(0, derInteger(value.type)),
+      derExplicit(1, derOctetString(value.data))
+    );
+  }));
+}
+
+export function decodeAuthorizationData(data: Uint8Array): KerberosAuthorizationDataElement[] {
+  const reader = new KerberosDerReader(data);
+  const sequence = reader.readSequence();
+  reader.finish();
+  const entries: KerberosAuthorizationDataElement[] = [];
+  while (!sequence.done) {
+    requireWire(entries.length < 64, 'Kerberos AuthorizationData contains too many elements.');
+    const entry = sequence.readSequence();
+    const type = readContextInteger(entry, 0);
+    const value = readContextOctets(entry, 1);
+    entry.finish();
+    requireWire(value.length <= MAX_PADATA_VALUE, 'Kerberos AuthorizationData element exceeds the supported size.');
+    entries.push({ type, data: value });
+  }
+  sequence.finish();
+  return entries;
+}
+
 function encodeEncryptionKey(value: { etype: number; value: Uint8Array }): Uint8Array {
   requireWire(Number.isInteger(value.etype) && value.value instanceof Uint8Array
     && value.value.length > 0 && value.value.length <= 32,
@@ -509,7 +547,9 @@ export function encodeEncTicketPart(value: KerberosEncTicketPart): Uint8Array {
     derExplicit(5, derGeneralizedTime(value.authtime)),
     derExplicit(6, derGeneralizedTime(value.starttime)),
     derExplicit(7, derGeneralizedTime(value.endtime)),
-    ...(value.renewTill ? [derExplicit(8, derGeneralizedTime(value.renewTill))] : [])
+    ...(value.renewTill ? [derExplicit(8, derGeneralizedTime(value.renewTill))] : []),
+    ...(value.authorizationData?.length
+      ? [derExplicit(10, encodeAuthorizationData(value.authorizationData))] : [])
   ));
 }
 
@@ -660,10 +700,26 @@ export function decodeEncTicketPart(data: Uint8Array): KerberosEncTicketPart {
   const starttime = readContextTime(sequence, 6);
   const endtime = readContextTime(sequence, 7);
   const renewTill = sequence.peekTag() === 0xa8 ? readContextTime(sequence, 8) : undefined;
+  const authorizationData = sequence.peekTag() === 0xaa
+    ? readContextSequence(sequence, 10, values => {
+        const entries: KerberosAuthorizationDataElement[] = [];
+        while (!values.done) {
+          requireWire(entries.length < 64, 'Kerberos AuthorizationData contains too many elements.');
+          const entry = values.readSequence();
+          const type = readContextInteger(entry, 0);
+          const data = readContextOctets(entry, 1);
+          entry.finish();
+          requireWire(data.length <= MAX_PADATA_VALUE, 'Kerberos AuthorizationData element exceeds the supported size.');
+          entries.push({ type, data });
+        }
+        return entries;
+      })
+    : undefined;
   sequence.finish();
   return {
     flags: flags.value, key, crealm, cname, authtime, starttime, endtime,
-    ...(renewTill ? { renewTill } : {})
+    ...(renewTill ? { renewTill } : {}),
+    ...(authorizationData ? { authorizationData } : {})
   };
 }
 
