@@ -906,9 +906,10 @@ describe('Kerberos KDC AS Exchange', () => {
   it('provisions and rotates Computer Account Kerberos keys from the machine-trust password', async () => {
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
-    const users = Object.values(replica.objects)
-      .find(item => item.rdnValue === 'Computers' && item.objectClasses.includes('container'))
-      || Object.values(replica.objects).find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const computers = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Computers' && item.objectClasses.includes('container'));
+    const users = computers || Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
     const serviceSpn = 'HOST/lab-client-02.corp.example.test';
     const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
       partitionId: domain.namingContextPartitionId,
@@ -916,16 +917,7 @@ describe('Kerberos KDC AS Exchange', () => {
       objectClass: 'computer',
       rdnValue: 'LAB-CLIENT-02',
       attributes: {
-        sAMAccountName: [{ type: 'string', value: 'LAB-CLIENT-02
-    const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
-    const result = await kdc.exchangeAs(
-      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata], 0x22334457)
-    );
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
-  });
-});
- }],
+        sAMAccountName: [{ type: 'string', value: 'LAB-CLIENT-02$' }],
         dNSHostName: [{ type: 'string', value: 'lab-client-02.corp.example.test' }],
         servicePrincipalName: [{ type: 'string', value: serviceSpn }],
         userAccountControl: [{ type: 'integer', value: 4096 }]
@@ -969,16 +961,7 @@ describe('Kerberos KDC AS Exchange', () => {
     if (!firstTicket.ok) throw new Error(firstTicket.error.code + ': ' + firstTicket.error.message);
     const computerScope: KerberosKeyScope = {
       labId, domainId: domain.id, principalSid: currentReplica.objects[computer.id].objectSid!,
-      principalName: 'LAB-CLIENT-02
-    const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
-    const result = await kdc.exchangeAs(
-      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata], 0x22334457)
-    );
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
-  });
-});
-, realm: domain.dnsName, kind: 'computer'
+      principalName: 'LAB-CLIENT-02$', realm: domain.dnsName, kind: 'computer'
     };
     const firstReference = await keyVault.referenceById(computerScope, pair.dc.id);
     expect(firstReference).not.toBeNull();
