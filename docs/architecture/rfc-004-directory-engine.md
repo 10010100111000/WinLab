@@ -835,7 +835,8 @@ type DirectoryFilter =
   | { op: "not"; filter: DirectoryFilter }
   | { op: "eq"; attribute: string; value: DirectoryAttributeValue }
   | { op: "present"; attribute: string }
-  | { op: "prefix"; attribute: string; value: string };
+  | { op: "prefix"; attribute: string; value: string }
+  | { op: "substring"; attribute: string; initial?: string; any: string[]; final?: string };
 ~~~
 
 限制：
@@ -843,9 +844,12 @@ type DirectoryFilter =
 - 最大深度 8。
 - 最大条件数 64。
 - 默认分页，最大 Page Size 500。
-- 属性名必须存在于 Schema Catalog 或明确允许的扩展属性。
+- 属性名必须存在于 Schema Catalog、Linked Attribute Schema 或明确允许的扩展属性。
 - Filter 必须经过类型校验；不得把字符串直接拼接到查询表达式。
-- LDAP Adapter 将来负责把 LDAP Filter Parser 的结果转换为 AST。
+- Authenticated Search 在计算过滤表达式前，必须逐个验证所有 Filter Leaf 的 Read Property 权限；NOT / OR 不得绕过属性读取授权。
+- member / memberOf 是 Linked Value 派生属性，不进入普通对象属性写入入口。Search 只投影直接 Linked Value；memberOf 不包含 Primary Group，也不把嵌套组展开成直接关系。
+- 读取 Linked Attribute 时必须同时检查该属性的 Read Property 权限及关联对象的可见性。无法完整投影的关联 DN 不得泄露。
+- LDAP Adapter 将受支持的 LDAP Filter 子集转换为该 AST；未支持的匹配规则和过滤器必须明确拒绝。
 
 ### 13.4 事务与并发
 
