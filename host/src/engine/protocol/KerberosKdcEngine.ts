@@ -13,7 +13,6 @@ import {
   decodePacAuthorizationData,
   decodePacClientInfo,
   decodePacRequestorSid,
-  decodeWindowsSid,
   encodePacAuthorizationData,
   encodePacClientInfo,
   encodePacLogonInfo,
@@ -22,7 +21,6 @@ import {
   PAC_BUFFER_TYPE,
   signPac,
   signPacTgt,
-  verifyPacSignatures,
   verifyPacTgtSignatures,
   type PacBuffer,
   type PacLogonInfo
@@ -810,14 +808,15 @@ export class KerberosKdcEngine {
           ...ticketPartBase,
           authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
         });
+        const serviceSignatureTypes = new Set<number>([
+          PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+          PAC_BUFFER_TYPE.KDC_CHECKSUM,
+          PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+          PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+        ]);
         const baseBuffers = decodePac(ticketPart.authorizationData
           ? (decodePacAuthorizationData(ticketPart.authorizationData) || new Uint8Array())
-          : new Uint8Array()).filter(buffer => ![
-            PAC_BUFFER_TYPE.SERVER_CHECKSUM,
-            PAC_BUFFER_TYPE.KDC_CHECKSUM,
-            PAC_BUFFER_TYPE.TICKET_CHECKSUM,
-            PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
-          ].includes(buffer.type));
+          : new Uint8Array()).filter(buffer => !serviceSignatureTypes.has(buffer.type));
         try {
           servicePac = await this.keyVault.withKeySet(serviceScope, serviceReference, serviceKeys =>
             this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, krbtgtKeys =>
