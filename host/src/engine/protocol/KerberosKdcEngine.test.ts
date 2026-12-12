@@ -490,6 +490,9 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(ticketPart.key.etype).toBe(serviceTicket.result.sessionKey.etype);
     expect(ticketPart.key.value).toEqual(serviceTicket.result.sessionKey.value);
     expect(ticketPart.endtime.getTime()).toBe(serviceTicket.result.endTime.getTime());
+    const networkEvents = JSON.stringify(repository.lab.runtimeState.networkEvents);
+    expect(networkEvents).toContain('network.tcp.pdu.delivered');
+    expect(networkEvents).toContain('"destinationPort":88');
 
     const replayPayload = await makeTgsRequest(
       tgt.result, spn, new Date(fixedNow + 3000), 333333
