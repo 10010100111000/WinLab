@@ -922,6 +922,39 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(value.groups.find(item => item.group.rdnValue === 'Domain Users')?.membershipTypes).toContain('primary-group');
     }
 
+    // LDAP-visible member / memberOf values come from linked values, not from
+    // writable object.attributes. They are direct links; primaryGroupID is
+    // deliberately not projected as memberOf.
+    const memberSearch = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      partitionId: Object.values(repository.lab.runtimeState.domains)[0].namingContextPartitionId,
+      baseDn: globalA.distinguishedName,
+      scope: 'base',
+      filter: { op: 'eq', attribute: 'member', value: { type: 'dn', value: alice.distinguishedName } }
+    });
+    expect(memberSearch).toMatchObject({
+      ok: true,
+      result: { total: 1, objects: [{ id: globalA.id, attributes: { member: [{ type: 'dn', value: alice.distinguishedName }] } }] }
+    });
+
+    const memberOfSearch = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      partitionId: Object.values(repository.lab.runtimeState.domains)[0].namingContextPartitionId,
+      baseDn: alice.distinguishedName,
+      scope: 'base',
+      filter: { op: 'eq', attribute: 'memberOf', value: { type: 'dn', value: globalA.distinguishedName } }
+    });
+    expect(memberOfSearch).toMatchObject({
+      ok: true,
+      result: { total: 1, objects: [{ id: alice.id, attributes: { memberOf: expect.arrayContaining([
+        { type: 'dn', value: globalA.distinguishedName }
+      ]) } }] }
+    });
+    if (memberOfSearch.ok) {
+      const result = memberOfSearch.result as { objects: DirectoryObjectRecord[] };
+      expect(result.objects[0].attributes.memberOf?.some(value => value.type === 'dn'
+        && value.value === Object.values(repository.lab.runtimeState.directoryReplicas)
+          .flatMap(replica => Object.values(replica.objects)).find(object => object.rdnValue === 'Domain Users')?.distinguishedName)).toBe(false);
+    }
+
     const duplicate = await add(globalA.id, alice.id);
     expect(duplicate.ok).toBe(false);
     if (!duplicate.ok) expect(duplicate.error.code).toBe('DIRECTORY_OBJECT_EXISTS');
