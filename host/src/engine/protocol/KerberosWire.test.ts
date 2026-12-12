@@ -13,11 +13,14 @@ import {
 } from './KerberosDer';
 import {
   decodeAsReq,
+  decodeAuthorizationData,
+  decodeEncTicketPart,
   decodeEncryptedData,
   decodeKrbError,
   decodeMethodData,
   decodePaEncTsEnc,
   encodeAsRep,
+  encodeAuthorizationData,
   encodeEncAsRepPart,
   encodeEncTicketPart,
   encodeEncryptedData,
@@ -162,6 +165,25 @@ describe('RFC 4120 Kerberos wire structures', () => {
       encryptedPart: { etype: 18, kvno: 1, cipher: new Uint8Array(80).fill(0x66) }
     });
     expect(decodeSingleDerElement(reply).tag).toBe(0x6b);
+  });
+
+  it('encodes AuthorizationData inside EncTicketPart and decodes nested AD-IF-RELEVANT data', () => {
+    const pac = Uint8Array.of(0x50, 0x41, 0x43, 0x01);
+    const inner = encodeAuthorizationData([{ type: 128, data: pac }]);
+    const authorizationData = [{ type: 1, data: inner }];
+    const encoded = encodeEncTicketPart({
+      flags: kerberosFlags(10, 12),
+      key: { etype: 18, value: new Uint8Array(32).fill(0x44) },
+      crealm: 'CORP.EXAMPLE.TEST',
+      cname: alice,
+      authtime: now,
+      starttime: now,
+      endtime: new Date('2026-12-13T19:00:00.000Z'),
+      authorizationData
+    });
+    const decoded = decodeEncTicketPart(encoded);
+    expect(decoded.authorizationData).toEqual(authorizationData);
+    expect(decodeAuthorizationData(decoded.authorizationData![0].data)).toEqual([{ type: 128, data: pac }]);
   });
 
   it('uses the standard Kerberos bit positions for ticket flags', () => {
