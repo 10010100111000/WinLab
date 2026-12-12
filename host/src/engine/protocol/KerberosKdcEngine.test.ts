@@ -808,6 +808,142 @@ describe('Kerberos KDC AS Exchange', () => {
     oldTgt.result.sessionKey.value.fill(0);
   });
 
+  it('rejects TGS clock skew, future and invalid TGTs, disabled clients and modified replays', async () => {
+    const spn = 'HTTP/tgs-validation.corp.example.test';
+    const service = await createUserWithPassword('svc-tgs-validation', 'TGS-Validation-Service!2026');
+    const serviceUpdated = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: service.id,
+      attributes: { servicePrincipalName: [{ type: 'string', value: spn }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(serviceUpdated.ok).toBe(true);
+
+    const tgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+
+    const skewedRequest = await makeTgsRequest(
+      tgt.result, spn, new Date(fixedNow - 6 * 60 * 1000), 101010
+    );
+    const skewed = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', skewedRequest
+    );
+    expect(skewed.ok).toBe(true);
+    if (skewed.ok) expect(decodeKrbError(skewed.result.response).errorCode).toBe(37);
+    skewedRequest.fill(0);
+
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const krbtgtObject = Object.values(replica.objects)
+      .find(object => object.objectSid === domain.domainSid + '-502')!;
+    const krbtgtScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: krbtgtObject.objectSid!,
+      principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+    };
+    const krbtgtReference = await keyVault.currentReference(krbtgtScope);
+    expect(krbtgtReference).not.toBeNull();
+
+    const originalPlaintext = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, tgt.result.ticket.encryptedPart.cipher)
+    );
+    expect(originalPlaintext).not.toBeNull();
+    if (!originalPlaintext) throw new Error('Could not decrypt the TGT test fixture.');
+    const futurePart = decodeEncTicketPart(originalPlaintext);
+    futurePart.starttime = new Date(fixedNow + 10 * 60 * 1000);
+    const futurePlaintext = encodeEncTicketPart(futurePart);
+    const futureCipher = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesEncrypt(keys.aes256, 2, futurePlaintext)
+    );
+    expect(futureCipher).not.toBeNull();
+    if (!futureCipher) throw new Error('Could not encrypt the future TGT test fixture.');
+    futurePlaintext.fill(0);
+    futurePart.key.value.fill(0);
+    originalPlaintext.fill(0);
+    const futureTgt = {
+      ...tgt.result,
+      ticket: {
+        ...tgt.result.ticket,
+        encryptedPart: { ...tgt.result.ticket.encryptedPart, cipher: futureCipher }
+      }
+    };
+    const futureRequest = await makeTgsRequest(futureTgt, spn, new Date(fixedNow + 1000), 202020);
+    const future = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', futureRequest
+    );
+    expect(future.ok).toBe(true);
+    if (future.ok) expect(decodeKrbError(future.result.response).errorCode).toBe(33);
+    futureRequest.fill(0);
+    futureTgt.ticket.encryptedPart.cipher.fill(0);
+
+    const invalidPlaintext = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, tgt.result.ticket.encryptedPart.cipher)
+    );
+    expect(invalidPlaintext).not.toBeNull();
+    if (!invalidPlaintext) throw new Error('Could not decrypt the invalid TGT test fixture.');
+    const invalidPart = decodeEncTicketPart(invalidPlaintext);
+    invalidPart.flags[0] |= 0x01; // TGT invalid flag, bit position 7.
+    const invalidTicketPlaintext = encodeEncTicketPart(invalidPart);
+    const invalidCipher = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesEncrypt(keys.aes256, 2, invalidTicketPlaintext)
+    );
+    expect(invalidCipher).not.toBeNull();
+    if (!invalidCipher) throw new Error('Could not encrypt the invalid TGT test fixture.');
+    invalidTicketPlaintext.fill(0);
+    invalidPart.key.value.fill(0);
+    invalidPlaintext.fill(0);
+    const invalidTgt = {
+      ...tgt.result,
+      ticket: {
+        ...tgt.result.ticket,
+        encryptedPart: { ...tgt.result.ticket.encryptedPart, cipher: invalidCipher }
+      }
+    };
+    const invalidRequest = await makeTgsRequest(invalidTgt, spn, new Date(fixedNow + 2000), 303030);
+    const invalid = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', invalidRequest
+    );
+    expect(invalid.ok).toBe(true);
+    if (invalid.ok) expect(decodeKrbError(invalid.result.response).errorCode).toBe(18);
+    invalidRequest.fill(0);
+    invalidTgt.ticket.encryptedPart.cipher.fill(0);
+
+    const replayTime = new Date(fixedNow + 4000);
+    const originalReplay = await makeTgsRequest(tgt.result, spn, replayTime, 404040);
+    const acceptedReplay = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', originalReplay
+    );
+    expect(acceptedReplay.ok).toBe(true);
+    if (!acceptedReplay.ok) throw new Error(acceptedReplay.error.code + ': ' + acceptedReplay.error.message);
+    expect(decodeSingleDerElement(acceptedReplay.result.response).tag).toBe(0x6d);
+    const modifiedReplay = await makeTgsRequest(
+      tgt.result, 'HTTP/other-service.corp.example.test', replayTime, 404040
+    );
+    const replayed = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', modifiedReplay
+    );
+    expect(replayed.ok).toBe(true);
+    if (replayed.ok) expect(decodeKrbError(replayed.result.response).errorCode).toBe(34);
+    originalReplay.fill(0);
+    modifiedReplay.fill(0);
+
+    const disabled = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: admin.id,
+      attributes: { userAccountControl: [{ type: 'integer', value: 514 }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(disabled.ok).toBe(true);
+    const disabledRequest = await makeTgsRequest(tgt.result, spn, new Date(fixedNow + 5000), 505050);
+    const disabledResult = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', disabledRequest
+    );
+    expect(disabledResult.ok).toBe(true);
+    if (disabledResult.ok) expect(decodeKrbError(disabledResult.result.response).errorCode).toBe(18);
+    disabledRequest.fill(0);
+    tgt.result.sessionKey.value.fill(0);
+  });
+
   it('rejects tampered TGS Authenticator checksums and unsupported PA-DATA', async () => {
     const client = new KerberosAsClient(kdc, () => fixedNow);
     const tgt = await client.requestTgt({
