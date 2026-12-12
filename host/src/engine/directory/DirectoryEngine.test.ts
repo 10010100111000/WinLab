@@ -322,7 +322,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup' } });
     const result = await prepare();
     expect(result).toMatchObject({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false,
-      secureChannel: 'not-implemented', domainId: domain.id, directoryRevision: revision + 1 } });
+      secureChannel: 'not-established', domainId: domain.id, directoryRevision: revision + 1 } });
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false } });
     const pending = state().machines['server-01'].domainMembership!;
     const replica = Object.values(state().directoryReplicas).find(r => r.partitionId === domain.namingContextPartitionId)!;
