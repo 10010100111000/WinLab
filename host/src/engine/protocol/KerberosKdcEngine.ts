@@ -5,6 +5,7 @@ import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } fr
 import {
   kerberosAesDecrypt,
   kerberosAesEncrypt,
+  kerberosAesVerifyChecksum
 } from './KerberosAesCrypto';
 import {
   decodeAsReq,
@@ -20,6 +21,16 @@ import {
   type KerberosAsReq,
   type KerberosPrincipalName
 } from './KerberosWire';
+import {
+  decodeApReq,
+  decodeAuthenticator,
+  decodeTgsReq,
+  encodeEncTgsRepPart,
+  encodeTgsRep,
+  encodeKdcReqBody,
+  type KerberosTgsReq,
+  type KerberosPrincipalName as TgsPrincipalName
+} from './KerberosTgsWire';
 
 export type KerberosTransport = 'udp' | 'tcp';
 export interface KerberosExchangeResult {
@@ -49,6 +60,7 @@ interface KerberosReplayRecord {
   response: Uint8Array;
 }
 const replayCaches = new WeakMap<object, Map<string, KerberosReplayRecord>>();
+const tgsReplayCaches = new WeakMap<object, Map<string, KerberosReplayRecord>>();
 const KDC_ERROR = {
   clientPrincipalUnknown: 6,
   servicePrincipalUnknown: 7,
@@ -58,7 +70,11 @@ const KDC_ERROR = {
   clientRevoked: 18,
   preauthFailed: 24,
   preauthRequired: 25,
+  principalNotUnique: 8,
   repeat: 34,
+  badIntegrity: 31,
+  ticketExpired: 32,
+  ticketNotYetValid: 33,
   clockSkew: 37,
   responseTooBig: 52,
   wrongRealm: 68
@@ -76,6 +92,11 @@ function stringAttribute(object: DirectoryObjectRecord, name: string): string | 
 function integerAttribute(object: DirectoryObjectRecord, name: string): number | null {
   const value = object.attributes[name]?.find(item => item.type === 'integer');
   return value?.type === 'integer' ? value.value : null;
+}
+
+function stringAttributeValues(object: DirectoryObjectRecord, name: string): string[] {
+  return (object.attributes[name] || []).filter((item): item is Extract<typeof item, { type: 'string' }> =>
+    item.type === 'string').map(item => item.value);
 }
 
 function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath, now: number): KdcTarget | null {
@@ -168,6 +189,16 @@ function principalScope(labId: string, domain: DomainState, user: DirectoryObjec
   };
 }
 
+function servicePrincipalScope(labId: string, domain: DomainState, object: DirectoryObjectRecord): KerberosKeyScope | null {
+  if (!object.objectSid || object.objectClasses.includes('computer')) return null;
+  const principalName = stringAttribute(object, 'sAMAccountName');
+  if (!principalName) return null;
+  return {
+    labId, domainId: domain.id, principalSid: object.objectSid,
+    principalName, realm: domain.dnsName, kind: 'user'
+  };
+}
+
 function krbtgtScope(labId: string, domain: DomainState, object: DirectoryObjectRecord): KerberosKeyScope | null {
   if (!object.objectSid) return null;
   return {
@@ -182,6 +213,7 @@ function principalName(value: string): KerberosPrincipalName {
 
 export class KerberosKdcEngine {
   private readonly replay: Map<string, KerberosReplayRecord>;
+  private readonly tgsReplay: Map<string, KerberosReplayRecord>;
 
   constructor(
     private readonly repository: LabRepository,
@@ -193,6 +225,8 @@ export class KerberosKdcEngine {
     const owner = repository as object;
     this.replay = replayCaches.get(owner) || new Map<string, KerberosReplayRecord>();
     replayCaches.set(owner, this.replay);
+    this.tgsReplay = tgsReplayCaches.get(owner) || new Map<string, KerberosReplayRecord>();
+    tgsReplayCaches.set(owner, this.tgsReplay);
   }
 
   async exchangeAs(
