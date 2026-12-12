@@ -638,6 +638,8 @@ describe('Kerberos KDC AS Exchange', () => {
     const expiredCipher = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
       kerberosAesEncrypt(keys.aes256, 2, expiredPlaintext)
     );
+    expect(expiredCipher).not.toBeNull();
+    if (!expiredCipher) throw new Error('Could not encrypt the expired TGT test fixture.');
     expiredPlaintext.fill(0);
     expiredPart.key.value.fill(0);
     const expiredTgt = {
