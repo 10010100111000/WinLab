@@ -716,6 +716,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(page).toMatchObject({ total: 1, offset: 0, pageSize: 1, nextOffset: null });
     expect(page.objects[0]).toMatchObject({ rdnValue: 'Administrator' });
 
+    const substring = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      partitionId: domain.namingContextPartitionId,
+      filter: { op: 'substring', attribute: 'sAMAccountName', initial: 'admin', any: [], final: 'trator' }
+    });
+    expect(substring).toMatchObject({ ok: true, result: { total: 1, objects: [{ rdnValue: 'Administrator' }] } });
+
     const invalid = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
       filter: { op: 'present', attribute: 'notARealAttribute' }
     });
