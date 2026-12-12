@@ -428,6 +428,12 @@ describe('Directory Authentication Engine', () => {
     const initialReset = await auth.resetPassword(labId, machineId, runtimeId, adminSession, alice.id, firstPassword, revision());
     expect(initialReset.ok).toBe(true);
     if (!initialReset.ok) throw new Error(JSON.stringify(initialReset));
+    const aliceKeyScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: alice.objectSid!,
+      principalName: 'alice', realm: domain.dnsName, kind: 'user'
+    };
+    const firstKeyReference = await kerberosKeyVault.referenceById(aliceKeyScope, initialReset.result.credentialRef.id);
+    expect(firstKeyReference).toMatchObject({ kvno: 1, etypes: [17, 18] });
     const aliceSession = await signIn('alice', firstPassword);
     const context = auth.getContext(aliceSession, labId, machineId, runtimeId)!;
     expect(context.tokenSids).toContain(domain.domainSid + '-513');
@@ -456,6 +462,9 @@ describe('Directory Authentication Engine', () => {
     const change = await auth.changePassword(labId, machineId, runtimeId, aliceSession, firstPassword, nextPassword, revision());
     expect(change.ok).toBe(true);
     if (!change.ok) throw new Error(JSON.stringify(change));
+    const nextKeyReference = await kerberosKeyVault.referenceById(aliceKeyScope, change.result.credentialRef.id);
+    expect(nextKeyReference?.kvno).toBe(firstKeyReference!.kvno + 1);
+    expect(await kerberosKeyVault.withKeySet(aliceKeyScope, firstKeyReference!, keys => keys.aes256.length)).toBe(32);
     expect(auth.getContext(aliceSession, labId, machineId, runtimeId)).toBeNull();
     expect(await separateEngine.getValidatedContext(separateSession, labId, machineId, runtimeId)).toBeNull();
     expect(await directory.execute(labId, machineId, runtimeId, 'object.get', { objectId: alice.id },
