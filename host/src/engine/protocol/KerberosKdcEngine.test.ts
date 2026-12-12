@@ -522,12 +522,11 @@ describe('Kerberos KDC AS Exchange', () => {
     });
     expect(tgt.ok).toBe(true);
     if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
-    const tgsClient = new KerberosTgsClient(kdc, () => fixedNow + 2000);
     const common = {
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', tgt: tgt.result
     };
-    const unknown = await tgsClient.requestServiceTicket({
+    const unknown = await new KerberosTgsClient(kdc, () => fixedNow + 2000).requestServiceTicket({
       ...common, servicePrincipalName: 'HTTP/missing.corp.example.test'
     });
     expect(unknown.ok).toBe(false);
@@ -552,7 +551,7 @@ describe('Kerberos KDC AS Exchange', () => {
       });
       expect(created.ok).toBe(true);
     }
-    const duplicate = await tgsClient.requestServiceTicket({
+    const duplicate = await new KerberosTgsClient(kdc, () => fixedNow + 3000).requestServiceTicket({
       ...common, servicePrincipalName: duplicateSpn
     });
     expect(duplicate.ok).toBe(false);
