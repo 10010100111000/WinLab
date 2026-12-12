@@ -430,6 +430,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     const enabledResolved=resolveDirectoryNetlogonAccount(repository.lab,peer);
     expect(enabledResolved).toMatchObject({computerObjectId:enabledAccount.id,enabled:true});
+    if(!enabledResolved)throw new Error('Enabled Computer account could not be resolved.');
     expect(await nrpc()).toMatchObject({ok:true,result:{mutualAuthentication:true,accountRid:resolved.accountRid}});
     expect(await status()).toMatchObject({ok:true,result:{phase:'joined',accountEnabled:true,
       secureChannelState:'established',joined:true,trustEstablished:true}});

@@ -290,7 +290,8 @@ describe('Network Engine v1', () => {
       available:()=>available}, ['SERVER02','server02.corp.example.test'], vault,
       async ctx => ctx.labId===scope.labId && ctx.path.sourceMachineId===scope.machineId ? peer : null,
       async () => ({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,computerObjectId:'fixture-object',
-        computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled,reference:pair.dc}), () => now));
+        computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled,
+         memberReference:pair.member,reference:pair.dc}), () => now));
     const rpc = new RpcEngine(engine, registry);
     const endpoint = { address:'192.168.10.11', port:49160, primaryName:'\\\\SERVER02' };
     const negotiate = () => negotiateNetlogonRpc(rpc,vault,scope,pair.member,endpoint,'SERVER01',1100,'nrpc-full',()=>now);
@@ -339,9 +340,12 @@ describe('Network Engine v1', () => {
     const vault=new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const pair=await vault.createPair(scope);
     const challengeServer=new NetlogonChallengeServer(vault,async()=>({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,
-      computerObjectId:'fixture-object',computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled:true,reference:pair.dc}),()=>now);
+      computerObjectId:'fixture-object',computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled:true,
+       memberReference:pair.member,reference:pair.dc}),()=>now);
     const binding={labId:scope.labId,memberMachineId:scope.machineId,dcMachineId:'server-02',dcAddress:'192.168.10.11',
-      port:49161,netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
+      port:49161,memberTrustReferenceId:pair.member.id,dcTrustReferenceId:pair.dc.id,
+      machineTrustPairId:pair.member.pairId,machineTrustGeneration:pair.member.generation,
+      netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
       dnsHostName:'server01.corp.example.test'};
     let time=now,valid=true,calls=0;
     const contexts=new NetlogonSecurityContexts(()=>time),registry=new RpcEndpointRegistry();
@@ -421,7 +425,8 @@ describe('Network Engine v1', () => {
     const pair=await vault.createPair(scope);
     const account={scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,computerObjectId:'fixture-object',
       computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,netbiosDomainName:'CORP',
-      dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test',enabled:true,reference:pair.dc};
+      dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test',enabled:true,
+       memberReference:pair.member,reference:pair.dc};
     const passwordSetCalls:Uint8Array[]=[];
     const registry=new RpcEndpointRegistry();
     registry.register(createNetlogonRpcEndpoint({

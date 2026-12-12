@@ -241,7 +241,7 @@ export function createNetlogonRpcEndpoint(
           const result=await securityContexts.setMachinePassword(ctx,request,
             ()=>primaryMatches(request.primaryName,serverNames),async(password,binding)=>{
               const fresh=await resolveAccount(peer);
-              if(!netlogonGrantMatchesAccount(binding,fresh))return NTSTATUS.STATUS_ACCESS_DENIED;
+              if(!fresh||!netlogonGrantMatchesAccount(binding,fresh))return NTSTATUS.STATUS_ACCESS_DENIED;
               return passwordSet2Handler?passwordSet2Handler(peer,fresh,password,ctx,binding):NTSTATUS.STATUS_NOT_IMPLEMENTED;
             });
           return result.ok?encodePasswordSet2Response({returnAuthenticator:result.result.returnAuthenticator,status:result.result.status}):fail(result.status);
