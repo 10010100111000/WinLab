@@ -847,11 +847,14 @@ function directoryAttributeValueEquals(left: DirectoryAttributeValue, right: Dir
 }
 
 function matchesDirectoryFilter(object: DirectoryObjectRecord, filter: {
-  op: 'and' | 'or' | 'not' | 'eq' | 'present' | 'prefix';
+  op: 'and' | 'or' | 'not' | 'eq' | 'present' | 'prefix' | 'substring';
   filters?: any[];
   filter?: any;
   attribute?: string;
   value?: any;
+  initial?: string;
+  any?: string[];
+  final?: string;
 }): boolean {
   if (filter.op === 'and') return (filter.filters || []).every(child => matchesDirectoryFilter(object, child));
   if (filter.op === 'or') return (filter.filters || []).some(child => matchesDirectoryFilter(object, child));
@@ -861,6 +864,24 @@ function matchesDirectoryFilter(object: DirectoryObjectRecord, filter: {
   if (filter.op === 'eq') return values.some(value => directoryAttributeValueEquals(value, filter.value));
   if (filter.op === 'prefix') {
     return values.some(value => value.type === 'string' && value.value.toLowerCase().startsWith(String(filter.value || '').toLowerCase()));
+  }
+  if (filter.op === 'substring') {
+    const initial = filter.initial?.toLowerCase();
+    const final = filter.final?.toLowerCase();
+    const any = (filter.any || []).map(part => part.toLowerCase());
+    return values.some(value => {
+      if (value.type !== 'string') return false;
+      const candidate = value.value.toLowerCase();
+      if (initial !== undefined && !candidate.startsWith(initial)) return false;
+      if (final !== undefined && !candidate.endsWith(final)) return false;
+      let cursor = initial?.length || 0;
+      for (const part of any) {
+        const found = candidate.indexOf(part, cursor);
+        if (found < 0) return false;
+        cursor = found + part.length;
+      }
+      return cursor <= candidate.length - (final?.length || 0);
+    });
   }
   return false;
 }
