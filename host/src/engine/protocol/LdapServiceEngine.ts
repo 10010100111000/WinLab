@@ -247,6 +247,7 @@ function toDirectoryFilter(filter: LdapFilter): Record<string, unknown> {
     return { op: 'eq', attribute: filter.attribute, value: { type: 'string', value: filter.value } };
   }
   if (filter.op === 'present') return { op: 'present', attribute: filter.attribute };
+  if (filter.op !== 'substring') throw new Error('Unsupported LDAP filter.');
   return {
     op: 'substring',
     attribute: filter.attribute,
@@ -595,7 +596,7 @@ export class LdapServiceEngine {
     }
 
     let nextCookie = new Uint8Array();
-    let resultCode = LDAP_RESULT.success;
+    let resultCode: number = LDAP_RESULT.success;
     if (request.sizeLimit > 0 && page.total > request.sizeLimit) {
       resultCode = LDAP_RESULT.sizeLimitExceeded;
     } else if (paged && page.nextOffset !== null) {
