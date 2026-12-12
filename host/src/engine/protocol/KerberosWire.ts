@@ -380,7 +380,7 @@ export function decodeEtypeInfo2(data: Uint8Array): KerberosEtypeInfo2Entry[] {
     entry.finish();
     requireWire(s2kparams === undefined || s2kparams.length === 4,
       'Kerberos ETYPE-INFO2 s2kparams must be four octets.');
-    entries.push({ etype, ...(salt !== undefined ? { salt } : {}), ...(s2kparams ? { s2kparams } : {}) });
+    entries.push({ etype, salt, ...(s2kparams ? { s2kparams } : {}) });
   }
   requireWire(entries.length > 0, 'Kerberos ETYPE-INFO2 must contain at least one entry.');
   sequence.finish();
