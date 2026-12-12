@@ -387,9 +387,15 @@ export class KerberosKdcEngine {
         material => new TextDecoder('utf-16le', { fatal: true }).decode(material)
       );
       if (!password) return null;
-      return await this.keyVault.createPasswordKeySet(
-        keyScope, password, 4096, dcReference.id
-      );
+      try {
+        return await this.keyVault.createPasswordKeySet(
+          keyScope, password, 4096, dcReference.id
+        );
+      } catch {
+        // Concurrent first TGS requests may race to provision the same
+        // immutable MachineTrustReference generation. Re-read the winner.
+        return await this.keyVault.referenceById(keyScope, dcReference.id);
+      }
     } catch {
       return null;
     } finally {
