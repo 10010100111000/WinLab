@@ -384,6 +384,7 @@ describe('Kerberos KDC AS Exchange', () => {
     });
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(JSON.stringify(created));
+    const serviceObject = created.result as DirectoryObjectRecord;
     const adminLogin = await authentication.authenticate(
       labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
     );
@@ -392,7 +393,7 @@ describe('Kerberos KDC AS Exchange', () => {
     const servicePassword = 'HTTP-Service-Password!2026';
     const provisioned = await authentication.resetPassword(
       labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
-      created.result.id, servicePassword, repository.lab.runtimeState.directoryRevision
+      serviceObject.id, servicePassword, repository.lab.runtimeState.directoryRevision
     );
     expect(provisioned.ok).toBe(true);
     if (!provisioned.ok) throw new Error(JSON.stringify(provisioned));
@@ -424,7 +425,7 @@ describe('Kerberos KDC AS Exchange', () => {
 
     const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
-    const serviceAccount = currentReplica.objects[created.result.id];
+    const serviceAccount = currentReplica.objects[serviceObject.id];
     const serviceScope: KerberosKeyScope = {
       labId, domainId: domain.id, principalSid: serviceAccount.objectSid!,
       principalName: 'svc-http', realm: domain.dnsName, kind: 'user'
