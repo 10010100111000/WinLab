@@ -7,6 +7,9 @@ import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
 import { DC_FLAGS } from '../protocol/CldapWire';
 import { DomainJoinEngine } from './DomainJoinEngine';
+import { RpcEngine, RpcEndpointRegistry } from '../protocol/RpcEngine';
+import { registerDirectoryNetlogonEndpoint, resolveDirectoryNetlogonAccount, negotiateNetlogonRpc } from '../protocol/NetlogonRpcEngine';
+import { NTSTATUS } from '../protocol/NetlogonWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
 import { DirectoryAuthenticationEngine } from './DirectoryAuthenticationEngine';
@@ -347,6 +350,30 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const mismatched = structuredClone(repository.lab);
     mismatched.runtimeState.machines['server-01'].domainMembership!.machineTrustRef!.generation += 1;
     expect(LabRecordSchema.safeParse(mismatched).success).toBe(false);
+    // The real writable Domain NC account is resolved by stable IDs and
+    // credential generation, but is deliberately disabled and cannot authenticate.
+    const peer = { ...scope, runtimeId: clientRuntimeId, dcRuntimeId: runtimeId };
+    const resolved = resolveDirectoryNetlogonAccount(repository.lab, peer);
+    expect(resolved).toMatchObject({ computerObjectId:account.id, accountName:'SERVER01$', enabled:false, reference:account.machineTrustRef });
+    expect(resolveDirectoryNetlogonAccount(repository.lab, {...peer,runtimeId:'stale-runtime'})).toBeNull();
+    expect(resolveDirectoryNetlogonAccount(mismatched,peer)).toBeNull();
+    if(!resolved)throw new Error('Canonical prepared account is missing.');
+    const registry=new RpcEndpointRegistry();
+    const unregister=await registerDirectoryNetlogonEndpoint(registry,repository as unknown as LabRepository,trustVault,{
+      labId,domainControllerId:dc.id,machineId:'server-02',interfaceId:'nic-server-02',address:'192.168.10.11',port:49160
+    },()=>now);
+    const rpc=new RpcEngine(network,registry);
+    const nrpc=()=>negotiateNetlogonRpc(rpc,trustVault,scope,pending.machineTrustRef!,{
+      address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
+    },'SERVER01',resolved.accountRid,'canonical-nrpc',()=>now);
+    const beforeNrpc=state().directoryRevision;
+    expect(await nrpc()).toMatchObject({ok:false,error:{code:'NRPC_CHALLENGE_REJECTED',status:NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT}});
+    expect(state().directoryRevision).toBe(beforeNrpc);
+    expect(await status()).toMatchObject({ok:true,result:{kind:'account-provisioned',joined:false,trustEstablished:false}});
+    state().machineCapabilities['server-02'].windowsServices.Netlogon='stopped';
+    expect(await nrpc()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
+    state().machineCapabilities['server-02'].windowsServices.Netlogon='running';
+    unregister();
     expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_PREPARED' } });
     expect(await join.status(labId, 'server-01', 'wrong-runtime', {})).toMatchObject({ ok: false });
     expect((await auth.authenticate(labId, 'server-01', clientRuntimeId, 'Administrator', adminPassword)).ok).toBe(false);

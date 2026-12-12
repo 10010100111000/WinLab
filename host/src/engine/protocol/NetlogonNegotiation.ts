@@ -16,6 +16,7 @@ const MAX_CHALLENGES = 256;
 export interface NetlogonPeer extends MachineTrustScope {
   runtimeId: string;
   dcRuntimeId: string;
+  associationId?: string;
 }
 export interface NetlogonAccount {
   scope: MachineTrustScope;
@@ -49,7 +50,7 @@ export interface Authenticate3Response {
   accountRid: number;
 }
 function peerKey(peer: NetlogonPeer): string {
-  return JSON.stringify([peer.labId, peer.domainId, peer.domainControllerId, peer.machineId, peer.runtimeId, peer.dcRuntimeId]);
+  return JSON.stringify([peer.labId, peer.domainId, peer.domainControllerId, peer.machineId, peer.runtimeId, peer.dcRuntimeId, peer.associationId ?? null]);
 }
 function scopeMatches(a: MachineTrustScope, b: MachineTrustScope): boolean {
   return a.labId === b.labId && a.domainId === b.domainId &&
@@ -112,7 +113,13 @@ export class NetlogonChallengeServer {
     const key = peerKey(peer), entry = this.pending.get(key);
     if (entry) { clearChallenge(entry); this.pending.delete(key); }
   }
-  // NetrServerReqChallenge semantic subset; no NDR/RPC binding yet.
+  discardAssociation(associationId: string): void {
+    for (const [key, entry] of this.pending) {
+      const parts = JSON.parse(key) as unknown[];
+      if (parts[6] === associationId) { clearChallenge(entry); this.pending.delete(key); }
+    }
+  }
+  // NetrServerReqChallenge semantic subset; transport binding is external.
   async netrServerReqChallenge(peer: NetlogonPeer, computerName: string, clientChallenge: Uint8Array): Promise<Result<Uint8Array>> {
     if (!validClientChallenge(clientChallenge)) return deny('STATUS_INVALID_PARAMETER');
     const client = clientChallenge.slice();

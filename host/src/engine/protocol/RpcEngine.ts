@@ -5,13 +5,14 @@ import { decodeRpc, encodeRpc, NDR32, NULL_SYNTAX, RPC_MAX_FRAGMENT, sameSyntax,
 // Host-only connection-oriented association layer. No generic Runtime
 // socket/RPC capability. A trusted service installs explicit interfaces
 // and an availability predicate; an IP/port alone cannot create a service.
-export type RpcCallContext = Readonly<{ labId: string; path: HostUdpDeliveryPath; correlationId: string }>;
+export type RpcCallContext = Readonly<{ labId: string; path: HostUdpDeliveryPath; correlationId: string; associationId: string }>;
 export type RpcOperation = (stub: Uint8Array, context: RpcCallContext) => Uint8Array | Promise<Uint8Array>;
 export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<number, RpcOperation> }
 export interface RpcEndpoint {
   labId: string; machineId: string; address: string; port: number;
   interfaces: readonly RpcInterface[];
   available: (context: RpcCallContext) => boolean | Promise<boolean>;
+  onClose?: (associationId: string) => void;
 }
 const key = (labId:string,machineId:string,address:string,port:number) => JSON.stringify([labId,machineId,address,port]);
 export class RpcEndpointRegistry {
@@ -94,8 +95,15 @@ class AssociationLink {
   private endpoint?:RpcEndpoint;
   private server?:ServerAssociation;
   private closed=false;
+  private readonly associationId=crypto.randomUUID();
   constructor(private readonly network:Network,private readonly registry:RpcEndpointRegistry,private readonly route:Route){}
-  close(){this.closed=true;this.server=undefined;this.endpoint=undefined;this.path=undefined;}
+  close(){
+    if(this.closed)return;
+    this.closed=true;
+    const endpoint=this.endpoint;
+    this.server=undefined;this.endpoint=undefined;this.path=undefined;
+    try{endpoint?.onClose?.(this.associationId);}catch{/* cleanup must not reopen a link */}
+  }
   async exchange(payload:Uint8Array,correlationId:string):Promise<Result<Uint8Array>>{
     if(this.closed)return fail('RPC_ASSOCIATION_CLOSED','RPC association is closed.');
     const bad=(code:string,message:string)=>{this.close();return fail(code,message);};
@@ -108,14 +116,17 @@ class AssociationLink {
       if(path.sourceMachineId!==r.callerMachineId||path.sourcePort!==r.sourcePort||path.destinationAddress!==r.address||
         path.destinationPort!==r.port||path.payloadLength!==payload.length||(this.path&&!samePath(this.path,path)))return bad('RPC_ENDPOINT_CHANGED','RPC transport endpoint changed.');
       const endpoint=this.registry.resolve(r.labId,path);
-      const ctx={labId:r.labId,path,correlationId};
+      const ctx={labId:r.labId,path,correlationId,associationId:this.associationId};
       if(!endpoint||(this.endpoint&&endpoint!==this.endpoint)||!await endpoint.available(ctx))return bad('RPC_ENDPOINT_UNAVAILABLE','No active registered RPC endpoint.');
+      if(this.closed)return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');
       if(!this.server){this.path={...path};this.endpoint=endpoint;this.server=new ServerAssociation(endpoint);}
       const response=await this.server.receive(payload.slice(),ctx);
+      if(this.closed){endpoint.onClose?.(this.associationId);return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');}
       if(this.registry.resolve(r.labId,path)!==endpoint||!await endpoint.available(ctx))return bad('RPC_ENDPOINT_UNAVAILABLE','RPC endpoint became unavailable after dispatch.');
       const rev=await this.network.deliverTcpPdu(r.labId,{sourceMachineId:path.destinationMachineId,sourcePort:path.destinationPort,
         destinationAddress:path.sourceAddress,destinationPort:path.sourcePort,payload:response,correlationId});
       if(!rev.ok)return bad('RPC_TRANSPORT_FAILURE',rev.error.message);
+      if(this.closed)return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');
       if(!reversed(path,rev.result)||rev.result.payloadLength!==response.length)return bad('RPC_ENDPOINT_CHANGED','RPC response endpoint mismatch.');
       return {ok:true,result:response.slice()};
     }catch{return bad('RPC_PROTOCOL_ERROR','RPC exchange could not be completed.');}

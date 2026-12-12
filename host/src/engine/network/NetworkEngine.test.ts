@@ -6,6 +6,13 @@ import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from './NetworkEngine';
 import { RpcEngine, RpcEndpointRegistry, RPC_FAULT } from '../protocol/RpcEngine';
 import { NdrReader, NdrWriter } from '../protocol/RpcWire';
+import { IDBFactory } from 'fake-indexeddb';
+import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
+import { createNetlogonRpcEndpoint, negotiateNetlogonRpc } from '../protocol/NetlogonRpcEngine';
+import { prepareNetlogonAuthenticate3 } from '../protocol/NetlogonNegotiation';
+import { randomClientChallenge } from '../protocol/NetlogonCrypto';
+import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, encodeReqChallenge, decodeReqChallengeResponse,
+  encodeAuthenticate3, decodeAuthenticate3Response } from '../protocol/NetlogonWire';
 import { NetworkEngineRequestSchema } from './schemas';
 
 function makeMachine(id: string, displayName: string) {
@@ -268,6 +275,60 @@ describe('Network Engine v1', () => {
     expect(await bound.result.call(0,w.finish())).toMatchObject({ok:false,error:{code:'RPC_ASSOCIATION_CLOSED'}});
     expect(calls).toBe(1); remove();
     expect(await connect()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
+  });
+
+  it('performs NRPC mutual verification through real Network Engine paths using an enabled test-only account', async () => {
+    const scope = { labId:'lab-test', domainId:'domain-fixture', domainControllerId:'dc-fixture', machineId:'server-01' };
+    const peer = { ...scope, runtimeId:'fixture-member-runtime', dcRuntimeId:'fixture-dc-runtime' };
+    const vault = new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
+    const pair = await vault.createPair(scope);
+    const registry = new RpcEndpointRegistry();
+    let enabled = true, available = true;
+    registry.register(createNetlogonRpcEndpoint({labId:scope.labId,machineId:'server-02',address:'192.168.10.11',port:49160,
+      available:()=>available}, ['SERVER02','server02.corp.example.test'], vault,
+      async ctx => ctx.labId===scope.labId && ctx.path.sourceMachineId===scope.machineId ? peer : null,
+      async () => ({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,computerObjectId:'fixture-object',
+        computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled,reference:pair.dc}), () => now));
+    const rpc = new RpcEngine(engine, registry);
+    const endpoint = { address:'192.168.10.11', port:49160, primaryName:'\\\\SERVER02' };
+    const negotiate = () => negotiateNetlogonRpc(rpc,vault,scope,pair.member,endpoint,'SERVER01',1100,'nrpc-full',()=>now);
+    expect(await negotiate()).toMatchObject({ok:true,result:{phase:'nrpc-mutual-authentication',mutualAuthentication:true,
+      accountRid:1100,secureChannel:'not-established',joined:false}});
+    const events=repository.lab.runtimeState.networkEvents.filter(e=>e.type==='network.tcp.pdu.delivered'&&e.correlationId==='nrpc-full');
+    expect(events).toHaveLength(6);
+    expect(events.map(e=>e.payload.sourceMachineId)).toEqual(['server-01','server-02','server-01','server-02','server-01','server-02']);
+    expect(JSON.stringify(events)).not.toContain(pair.member.id);
+
+    // A valid challenge/credential from one association cannot be transferred.
+    const a=await rpc.connect(scope.labId,scope.machineId,endpoint.address,endpoint.port,NETLOGON_INTERFACE);
+    const b=await rpc.connect(scope.labId,scope.machineId,endpoint.address,endpoint.port,NETLOGON_INTERFACE);
+    if(!a.ok||!b.ok)throw new Error('RPC fixture bind failed.');
+    const cc=randomClientChallenge();
+    const challenge=await a.result.call(NETLOGON_OPNUM.REQ_CHALLENGE,encodeReqChallenge({
+      primaryName:endpoint.primaryName,computerName:'SERVER01',clientChallenge:cc}));
+    if(!challenge.ok)throw new Error('NRPC fixture challenge failed.');
+    const sc=decodeReqChallengeResponse(challenge.result);
+    expect(sc.status).toBe(0);
+    const prepared=await prepareNetlogonAuthenticate3(vault,scope,pair.member,'SERVER01',1100,cc,sc.serverChallenge,()=>now);
+    if(!prepared.ok)throw new Error('NRPC fixture preparation failed.');
+    const stub=encodeAuthenticate3({...prepared.result.request,primaryName:endpoint.primaryName});
+    const cross=await b.result.call(NETLOGON_OPNUM.AUTHENTICATE3,stub);
+    if(!cross.ok)throw new Error('Expected an NRPC status, not RPC fault.');
+    expect(decodeAuthenticate3Response(cross.result).status).toBe(NTSTATUS.STATUS_ACCESS_DENIED);
+    const response=await a.result.call(NETLOGON_OPNUM.AUTHENTICATE3,stub);
+    if(!response.ok)throw new Error('NRPC fixture authentication failed.');
+    const verified=prepared.result.attempt.finish(decodeAuthenticate3Response(response.result));
+    expect(verified.ok).toBe(true);
+    if(verified.ok)verified.result.dispose();
+    const replay=await a.result.call(NETLOGON_OPNUM.AUTHENTICATE3,stub);
+    if(!replay.ok)throw new Error('Expected replay rejection status.');
+    expect(decodeAuthenticate3Response(replay.result).status).toBe(NTSTATUS.STATUS_ACCESS_DENIED);
+    a.result.close();b.result.close();
+
+    enabled=false;
+    expect(await negotiate()).toMatchObject({ok:false,error:{code:'NRPC_CHALLENGE_REJECTED',status:NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT}});
+    available=false;
+    expect(await negotiate()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
   });
 
   it('fails RPC bind when the destination is isolated and rejects oversized TCP PDUs', async () => {
