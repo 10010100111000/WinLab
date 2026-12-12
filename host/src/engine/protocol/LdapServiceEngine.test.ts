@@ -105,6 +105,33 @@ describe('LDAP Service Engine', () => {
     }
   });
 
+  it('serves an anonymous RootDSE base search through the active DC network endpoint', async () => {
+    const result = await ldap.searchRootDse(labId, clientMachineId, clientRuntimeId, {
+      serverAddress: '192.168.10.10',
+      attributes: [
+        'defaultNamingContext', 'rootDomainNamingContext', 'configurationNamingContext',
+        'schemaNamingContext', 'namingContexts', 'supportedLDAPVersion', 'supportedControl',
+        'supportedCapabilities', 'dnsHostName', 'dsServiceName', 'serverName', 'isGlobalCatalogReady'
+      ]
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({ resultCode: 0, total: 1, nextCookie: null });
+    expect(result.result.entries).toHaveLength(1);
+    const entry = result.result.entries[0];
+    expect(entry.dn).toBe('');
+    expect(entry.attributes.defaultNamingContext).toEqual(['DC=corp,DC=example,DC=test']);
+    expect(entry.attributes.rootDomainNamingContext).toEqual(['DC=corp,DC=example,DC=test']);
+    expect(entry.attributes.supportedLDAPVersion).toEqual(['3']);
+    expect(entry.attributes.supportedControl).toContain('1.2.840.113556.1.4.319');
+    expect(entry.attributes.supportedCapabilities).toContain('1.2.840.113556.1.4.800');
+    expect(entry.attributes.namingContexts).toHaveLength(3);
+    expect(entry.attributes.dnsHostName[0]).toContain('.corp.example.test');
+    expect(entry.attributes.dsServiceName[0]).toContain('CN=NTDS Settings,');
+    expect(entry.attributes.serverName[0]).toContain('CN=SERVER-01,');
+    expect(entry.attributes.isGlobalCatalogReady).toEqual(['TRUE']);
+  });
+
   it('binds a member Runtime to a remote DC and executes ACL-projected paged Search over the Network Engine', async () => {
     const bound = await ldap.bind(labId, clientMachineId, clientRuntimeId, {
       serverAddress: '192.168.10.10',
