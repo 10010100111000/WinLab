@@ -4,6 +4,7 @@ import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
 import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
+import { MachineTrustVault, type MachineTrustPair, type MachineTrustRecord, type MachineTrustScope, type MachineTrustStorage } from '../../storage/MachineTrustVault';
 import { decodeSingleDerElement } from './KerberosDer';
 import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
@@ -33,6 +34,26 @@ class MemorySecretStorage implements SecretVaultStorage {
   async get(id: string) { return this.records.get(id) || null; }
   async put(record: SecretVaultRecord) { this.records.set(record.id, structuredClone(record)); }
   async delete(id: string) { this.records.delete(id); }
+}
+
+class MemoryMachineTrustStorage implements MachineTrustStorage {
+  readonly records = new Map<string, MachineTrustRecord>();
+  async get(pairId: string) { return this.records.get(pairId) || null; }
+  async add(record: MachineTrustRecord) {
+    if (this.records.has(record.pairId)) throw new Error('Duplicate machine trust pair.');
+    this.records.set(record.pairId, record);
+  }
+  async delete(pairId: string) { this.records.delete(pairId); }
+}
+
+function encodeUtf16Le(value: string): Uint8Array {
+  const result = new Uint8Array(value.length * 2);
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    result[index * 2] = code & 0xff;
+    result[index * 2 + 1] = code >>> 8;
+  }
+  return result;
 }
 
 class MemoryRepository {
@@ -80,6 +101,7 @@ describe('Kerberos KDC AS Exchange', () => {
   let secretStorage: MemorySecretStorage;
   let secretVault: SecretVault;
   let keyVault: KerberosKeyVault;
+  let machineTrustVault: MachineTrustVault;
   let directory: DirectoryEngine;
   let authentication: DirectoryAuthenticationEngine;
   let network: NetworkEngine;
@@ -92,10 +114,11 @@ describe('Kerberos KDC AS Exchange', () => {
     secretStorage = new MemorySecretStorage();
     secretVault = new SecretVault(secretStorage, globalThis.crypto, () => fixedNow);
     keyVault = new KerberosKeyVault(new MemoryKerberosKeyVaultStorage(), globalThis.crypto, () => fixedNow);
+    machineTrustVault = new MachineTrustVault(new MemoryMachineTrustStorage(), globalThis.crypto, () => fixedNow);
     directory = new DirectoryEngine(repository as any, secretVault, () => fixedNow);
     authentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => fixedNow, undefined, keyVault);
     network = new NetworkEngine(repository as any, () => fixedNow);
-    kdc = new KerberosKdcEngine(repository as any, network, keyVault, () => fixedNow);
+    kdc = new KerberosKdcEngine(repository as any, network, keyVault, () => fixedNow, globalThis.crypto, machineTrustVault);
 
     const bootstrap = await directory.execute(labId, dcMachineId, dcRuntimeId, 'forest.bootstrap', {
       domainDnsName: 'corp.example.test', netbiosName: 'CORP', dsrmPassword: 'DSRM-Lab-Pass!2026'
@@ -878,6 +901,117 @@ describe('Kerberos KDC AS Exchange', () => {
     if (!expired.ok) expect(expired.error.kerberosErrorCode).toBe(32);
     tgt.result.sessionKey.value.fill(0);
     wrongKvnoTgt.sessionKey.value.fill(0);
+  });
+
+  it('provisions and rotates Computer Account Kerberos keys from the machine-trust password', async () => {
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Computers' && item.objectClasses.includes('container'))
+      || Object.values(replica.objects).find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const serviceSpn = 'HOST/lab-client-02.corp.example.test';
+    const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'computer',
+      rdnValue: 'LAB-CLIENT-02',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'LAB-CLIENT-02
+    const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata], 0x22334457)
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+  });
+});
+ }],
+        dNSHostName: [{ type: 'string', value: 'lab-client-02.corp.example.test' }],
+        servicePrincipalName: [{ type: 'string', value: serviceSpn }],
+        userAccountControl: [{ type: 'integer', value: 4096 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const computer = created.result as DirectoryObjectRecord;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const trustScope: MachineTrustScope = {
+      labId, domainId: domain.id, domainControllerId: dc.id, machineId: clientMachineId
+    };
+    const pair: MachineTrustPair = await machineTrustVault.createPair(trustScope);
+    const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    currentReplica.objects[computer.id].machineTrustRef = pair.dc;
+    repository.lab.runtimeState.machines[clientMachineId].domainMembership = {
+      kind: 'account-provisioned',
+      phase: 'joined',
+      secureChannelState: 'established',
+      domainId: domain.id,
+      domainControllerId: dc.id,
+      computerObjectId: computer.id,
+      preparedAt: fixedNow,
+      machineTrustRef: pair.member
+    };
+
+    const tgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+
+    const firstTicket = await new KerberosTgsClient(kdc, () => fixedNow + 1000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
+    });
+    expect(firstTicket.ok).toBe(true);
+    if (!firstTicket.ok) throw new Error(firstTicket.error.code + ': ' + firstTicket.error.message);
+    const computerScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: currentReplica.objects[computer.id].objectSid!,
+      principalName: 'LAB-CLIENT-02
+    const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata], 0x22334457)
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+  });
+});
+, realm: domain.dnsName, kind: 'computer'
+    };
+    const firstReference = await keyVault.referenceById(computerScope, pair.dc.id);
+    expect(firstReference).not.toBeNull();
+    expect(firstReference?.kvno).toBe(1);
+    expect(firstReference?.salt).toBe('CORP.EXAMPLE.TESThostlab-client-02.corp.example.test');
+    expect(firstTicket.result.ticket.encryptedPart.kvno).toBe(firstReference?.kvno);
+    const firstKey = await keyVault.withKeySet(computerScope, firstReference!, keys => keys.aes256.slice());
+    expect(firstKey).not.toBeNull();
+
+    const nextPassword = encodeUtf16Le('Next-Machine-Trust-Password!2026');
+    const nextPair = await machineTrustVault.rotatePair(trustScope, pair, nextPassword);
+    nextPassword.fill(0);
+    currentReplica.objects[computer.id].machineTrustRef = nextPair.dc;
+    repository.lab.runtimeState.machines[clientMachineId].domainMembership!.machineTrustRef = nextPair.member;
+
+    const rotatedTicket = await new KerberosTgsClient(kdc, () => fixedNow + 3000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
+    });
+    expect(rotatedTicket.ok).toBe(true);
+    if (!rotatedTicket.ok) throw new Error(rotatedTicket.error.code + ': ' + rotatedTicket.error.message);
+    const nextReference = await keyVault.referenceById(computerScope, nextPair.dc.id);
+    expect(nextReference).not.toBeNull();
+    expect(nextReference?.kvno).toBe(2);
+    expect(rotatedTicket.result.ticket.encryptedPart.kvno).toBe(nextReference?.kvno);
+    const nextKey = await keyVault.withKeySet(computerScope, nextReference!, keys => keys.aes256.slice());
+    expect(nextKey).not.toBeNull();
+    expect(nextKey).not.toEqual(firstKey);
+    expect(await keyVault.referenceById(computerScope, pair.dc.id)).not.toBeNull();
+
+    firstKey?.fill(0);
+    nextKey?.fill(0);
+    tgt.result.sessionKey.value.fill(0);
   });
 
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
