@@ -39,6 +39,7 @@ const MAX_TCP_PDU = 4280;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_TICKET_LIFETIME_MS = 10 * 60 * 60 * 1000;
 const MAX_RENEWABLE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_REPLAY_ENTRIES = 2048;
 const SUPPORTED_ETYPES = [18, 17] as const;
 interface KerberosReplayRecord {
   expiresAt: number;
@@ -488,6 +489,17 @@ export class KerberosKdcEngine {
         },
         encryptedPart: { etype, kvno: clientReference.kvno, cipher: replyCipher }
       });
+      if (this.replay.size >= MAX_REPLAY_ENTRIES) {
+        let oldestKey: string | null = null;
+        let oldestExpiry = Number.POSITIVE_INFINITY;
+        for (const [key, record] of this.replay) {
+          if (record.expiresAt < oldestExpiry) {
+            oldestKey = key;
+            oldestExpiry = record.expiresAt;
+          }
+        }
+        if (oldestKey) this.replay.delete(oldestKey);
+      }
       this.replay.set(replayKey, {
         expiresAt: now + MAX_CLOCK_SKEW_MS,
         sourceMachineId: path.sourceMachineId,
