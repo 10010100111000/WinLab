@@ -127,12 +127,14 @@ export class WinLabRuntimeAdapter {
     this.authenticationEngine = new DirectoryAuthenticationEngine(
       this.repository, this.secretVault, undefined, undefined, this.kerberosKeyVault
     );
-    this.kerberosKdcEngine = new KerberosKdcEngine(repository, this.networkEngine, this.kerberosKeyVault);
+    this.machineTrustVault = new MachineTrustVault();
+    this.kerberosKdcEngine = new KerberosKdcEngine(
+      repository, this.networkEngine, this.kerberosKeyVault, undefined, undefined, this.machineTrustVault
+    );
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.ldapServiceEngine = new LdapServiceEngine(repository, this.networkEngine, this.directoryEngine, this.authenticationEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
     this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
-    this.machineTrustVault = new MachineTrustVault();
     this.rpcEndpointRegistry = new RpcEndpointRegistry();
     this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcEndpointRegistry);
     this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
