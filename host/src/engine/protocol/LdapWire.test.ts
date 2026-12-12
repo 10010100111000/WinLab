@@ -66,6 +66,9 @@ describe('LDAPv3 BER wire codec', () => {
       }
     });
     expect(decodeOffsetCookie(encodeOffsetCookie(200))).toBe(200);
+    const unpaged = encodeSearchRequest({ messageId: 13, baseDn: 'DC=corp,DC=example,DC=test',
+      scope: 'subtree', filter: { op: 'present', attribute: 'objectClass' } });
+    expect(decodeLdapRequest(unpaged)).toMatchObject({ kind: 'search', messageId: 13, pageSize: 0, cookie: new Uint8Array() });
   });
 
   it('encodes and decodes SearchResultEntry and SearchResultDone', () => {
