@@ -3,6 +3,7 @@ import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
+import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { DirectoryEngine } from './DirectoryEngine';
 import { DirectoryAuthenticationEngine } from './DirectoryAuthenticationEngine';
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
@@ -51,6 +52,7 @@ describe('Directory Authentication Engine', () => {
   let repository: MemoryRepository;
   let secretStorage: MemorySecretStorage;
   let vault: SecretVault;
+  let kerberosKeyVault: KerberosKeyVault;
   let directory: DirectoryEngine;
   let auth: DirectoryAuthenticationEngine;
 
@@ -58,8 +60,9 @@ describe('Directory Authentication Engine', () => {
     repository = new MemoryRepository();
     secretStorage = new MemorySecretStorage();
     vault = new SecretVault(secretStorage, globalThis.crypto, () => fixedNow);
+    kerberosKeyVault = new KerberosKeyVault(new MemoryKerberosKeyVaultStorage(), globalThis.crypto, () => fixedNow);
     directory = new DirectoryEngine(repository as any, vault, () => fixedNow);
-    auth = new DirectoryAuthenticationEngine(repository as any, vault, () => fixedNow);
+    auth = new DirectoryAuthenticationEngine(repository as any, vault, () => fixedNow, undefined, kerberosKeyVault);
   });
 
   async function setupUser() {
@@ -101,6 +104,17 @@ describe('Directory Authentication Engine', () => {
     expect(stored.credentialRef?.purpose).toBe('directory-user-password');
     expect(JSON.stringify(stored)).not.toContain(password);
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(password);
+
+    const keyScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: administrator.objectSid!,
+      principalName: 'Administrator', realm: domain.dnsName, kind: 'user'
+    };
+    const keyReference = await kerberosKeyVault.referenceById(keyScope, stored.credentialRef!.id);
+    expect(keyReference).toMatchObject({ kvno: 1, etypes: [17, 18], salt: 'CORP.EXAMPLE.TESTAdministrator' });
+    const keyLengths = await kerberosKeyVault.withKeySet(keyScope, keyReference!, keys => ({
+      aes128: keys.aes128.length, aes256: keys.aes256.length
+    }));
+    expect(keyLengths).toEqual({ aes128: 16, aes256: 32 });
 
     const result = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', password);
     expect(result.ok).toBe(true);
