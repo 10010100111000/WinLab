@@ -195,6 +195,74 @@ describe('LDAP Service Engine', () => {
     expect(await authentication.getValidatedContext(connection.sessionId, labId, clientMachineId, clientRuntimeId)).toBeNull();
   });
 
+  it('searches direct member and memberOf linked attributes through LDAP with Directory ACL projection', async () => {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects).find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const alice = Object.values(replica.objects).find(item => item.rdnValue === 'ldap-alice')!;
+    const group = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'group',
+      rdnValue: 'LDAP-Readers',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'LDAP-Readers' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(group.ok).toBe(true);
+    if (!group.ok) return;
+    const groupObject = group.result as { id: string; distinguishedName: string };
+    const linked = await directory.execute(labId, dcMachineId, dcRuntimeId, 'group.member.add', {
+      groupId: groupObject.id,
+      memberId: alice.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(linked.ok).toBe(true);
+
+    const bound = await ldap.bind(labId, clientMachineId, clientRuntimeId, {
+      serverAddress: '192.168.10.10',
+      identity: 'CORP\\Administrator',
+      password: 'LDAP-Admin-Password!2026'
+    });
+    expect(bound.ok).toBe(true);
+    if (!bound.ok || !bound.result.connection) return;
+    const connection = bound.result.connection;
+    const context = await authentication.getValidatedContext(connection.sessionId, labId, clientMachineId, clientRuntimeId);
+    expect(context).not.toBeNull();
+    if (!context) return;
+
+    const members = await ldap.search(labId, clientMachineId, clientRuntimeId, connection, context, {
+      baseDn: groupObject.distinguishedName,
+      scope: 'base',
+      filter: { op: 'eq', attribute: 'member', value: alice.distinguishedName },
+      attributes: ['cn', 'member'],
+      pageSize: 10
+    });
+    expect(members).toMatchObject({
+      ok: true,
+      result: { resultCode: 0, total: 1, entries: [{
+        dn: groupObject.distinguishedName,
+        attributes: { member: [alice.distinguishedName] }
+      }] }
+    });
+
+    const memberOf = await ldap.search(labId, clientMachineId, clientRuntimeId, connection, context, {
+      baseDn: alice.distinguishedName,
+      scope: 'base',
+      filter: { op: 'eq', attribute: 'memberOf', value: groupObject.distinguishedName },
+      attributes: ['cn', 'memberOf'],
+      pageSize: 10
+    });
+    expect(memberOf).toMatchObject({
+      ok: true,
+      result: { resultCode: 0, total: 1, entries: [{
+        dn: alice.distinguishedName,
+        attributes: { memberOf: [groupObject.distinguishedName] }
+      }] }
+    });
+    await ldap.unbind(labId, clientMachineId, clientRuntimeId, connection);
+  });
+
   it('returns LDAP invalidCredentials for a bad password and rejects a stopped DC endpoint', async () => {
     const invalid = await ldap.bind(labId, clientMachineId, clientRuntimeId, {
       serverAddress: '192.168.10.10',
