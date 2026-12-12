@@ -795,8 +795,12 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 
   for (const [eventIndex, event] of runtimeState.serviceEvents.entries()) {
     if (event.labId !== labId) issue(['runtimeState', 'serviceEvents', eventIndex, 'labId'], 'Protocol Service event must belong to this Lab.');
-    if (event.serviceInstanceId && !runtimeState.services[event.serviceInstanceId]) {
-      issue(['runtimeState', 'serviceEvents', eventIndex, 'serviceInstanceId'], 'Protocol Service event references a missing Service Instance.');
+    // Event IDs are historical references, not live foreign keys. A DNS
+    // role can be uninstalled without destroying its audit history. When a
+    // referenced service still exists, its host must agree with the event.
+    const service = event.serviceInstanceId ? runtimeState.services[event.serviceInstanceId] : undefined;
+    if (service && event.hostMachineId && service.hostMachineId !== event.hostMachineId) {
+      issue(['runtimeState', 'serviceEvents', eventIndex, 'hostMachineId'], 'Protocol Service event host does not match the referenced Service Instance.');
     }
     if (event.hostMachineId && !blueprint.machines[event.hostMachineId]) {
       issue(['runtimeState', 'serviceEvents', eventIndex, 'hostMachineId'], 'Protocol Service event references a missing host Machine.');

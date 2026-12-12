@@ -103,6 +103,23 @@ describe('Protocol Service Lab schema', () => {
     expect(parsed.runtimeState.services['dns-server-01'].serviceType).toBe('dns');
   });
 
+  it('retains historical service events across uninstall and rejects inconsistent live ownership', () => {
+    const lab = withDnsService();
+    lab.runtimeState.serviceEvents.push({
+      id: 'historical-dns-event', labId: lab.metadata.id, hostMachineId: 'server-01',
+      serviceInstanceId: 'dns-server-01', correlationId: 'dns-uninstall', sequence: 1,
+      simulatedAt: 1_800_000_000_000, recordedAt: 1_800_000_000_000,
+      type: 'protocol.dns.service.removed', payload: { reason: 'dns-role-uninstalled' }
+    });
+    expect(LabRecordSchema.safeParse(lab).success).toBe(true);
+    lab.runtimeState.serviceEvents[0].hostMachineId = 'server-02';
+    expect(LabRecordSchema.safeParse(lab).success).toBe(false);
+    lab.runtimeState.serviceEvents[0].hostMachineId = 'server-01';
+    delete lab.runtimeState.services['dns-server-01'];
+    const restored = LabRecordSchema.parse(lab);
+    expect(restored.runtimeState.serviceEvents).toEqual(lab.runtimeState.serviceEvents);
+  });
+
   it('accepts valid compressed IPv6 AAAA records in persisted zones', () => {
     const lab = withDnsService();
     dnsZone(lab).records.push({
