@@ -740,7 +740,7 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
-    if (parsed.data.engine === 'protocol' && ['ldap.bind', 'ldap.search', 'ldap.unbind'].includes(parsed.data.operation)) {
+    if (parsed.data.engine === 'protocol' && ['ldap.bind', 'ldap.search', 'ldap.unbind', 'ldap.rootdse'].includes(parsed.data.operation)) {
       if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', {
           ok: false,
@@ -749,6 +749,16 @@ export class WinLabRuntimeAdapter {
         return;
       }
       try {
+        if (parsed.data.operation === 'ldap.rootdse') {
+          const result = await this.ldapServiceEngine.searchRootDse(
+            this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+            parsed.data.arguments, requestCorrelationId
+          );
+          this.send('runtime.engine.response', result.ok
+            ? { ok: true, result: result.result }
+            : { ok: false, error: result.error }, requestId);
+          return;
+        }
         if (parsed.data.operation === 'ldap.bind') {
           await this.clearLdapConnection();
           const result = await this.ldapServiceEngine.bind(
