@@ -506,6 +506,13 @@ export function encodeEncTicketPart(value: KerberosEncTicketPart): Uint8Array {
   ));
 }
 
+export function decodeTicket(data: Uint8Array): KerberosTicket {
+  const message = new KerberosDerReader(data);
+  const ticket = readTicket(message);
+  message.finish();
+  return ticket;
+}
+
 export function encodeTicket(value: KerberosTicket): Uint8Array {
   return derApplication(1, derSequence(
     derExplicit(0, derInteger(5)),
