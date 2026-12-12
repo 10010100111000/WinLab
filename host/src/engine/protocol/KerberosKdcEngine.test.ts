@@ -122,8 +122,6 @@ describe('Kerberos KDC AS Exchange', () => {
   }
 
   async function timestampPadata(password: string, time = new Date(fixedNow), microseconds = 123456): Promise<KerberosPaData> {
-    // Password-derived Kerberos key scope is owned by the Directory Authentication Engine.
-    };
     const key = await kerberosAesStringToKey(password, 'CORP.EXAMPLE.TESTAdministrator', 32);
     const plaintext = encodePaEncTsEnc(time, microseconds);
     try {
