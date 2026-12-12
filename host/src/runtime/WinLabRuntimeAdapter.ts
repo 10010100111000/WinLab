@@ -24,6 +24,7 @@ import { DomainJoinEngine } from '../engine/directory/DomainJoinEngine';
 import { MachineTrustVault } from '../storage/MachineTrustVault';
 import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRpcEngine';
+import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/LdapServiceEngine';
 
 const NETLOGON_RPC_PORT = 49160;
 
@@ -81,7 +82,9 @@ export class WinLabRuntimeAdapter {
   private readonly directoryEngine: DirectoryEngine;
   private readonly secretVault: SecretVault;
   private readonly authenticationEngine: DirectoryAuthenticationEngine;
+  private readonly ldapServiceEngine: LdapServiceEngine;
   private authSessionId: string | null = null;
+  private ldapConnection: LdapBoundConnection | null = null;
   private iframe: HTMLIFrameElement | null = null;
   private port: MessagePort | null = null;
   private identity: RuntimeIdentity | null = null;
@@ -117,6 +120,7 @@ export class WinLabRuntimeAdapter {
     this.authenticationEngine = new DirectoryAuthenticationEngine(this.repository, this.secretVault);
     this.networkEngine = new NetworkEngine(repository);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
+    this.ldapServiceEngine = new LdapServiceEngine(repository, this.networkEngine, this.directoryEngine, this.authenticationEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
     this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
     this.machineTrustVault = new MachineTrustVault();
@@ -316,6 +320,21 @@ export class WinLabRuntimeAdapter {
     }
   }
 
+  private async clearLdapConnection(): Promise<void> {
+    const connection = this.ldapConnection;
+    this.ldapConnection = null;
+    if (!connection || !this.identity) return;
+    try {
+      await this.ldapServiceEngine.unbind(
+        this.identity.labId, this.identity.machineId, this.identity.runtimeId, connection
+      );
+    } catch {
+      this.authenticationEngine.revoke(
+        connection.sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+      );
+    }
+  }
+
   private async ensureNetlogonEndpoints(): Promise<void> {
     if (!this.identity) throw new Error('A Runtime identity is required before registering Netlogon.');
     const lab = await this.repository.getLab(this.identity.labId);
@@ -333,6 +352,7 @@ export class WinLabRuntimeAdapter {
     if (!endpoints.length) throw new Error('The Domain Controller has no active Netlogon network endpoint.');
     const key = JSON.stringify([dc.id, runtimeId, endpoints, NETLOGON_RPC_PORT]);
     if (key === this.netlogonEndpointKey) return;
+    await this.clearLdapConnection();
     for (const unregister of this.netlogonEndpointUnregister) unregister();
     this.netlogonEndpointUnregister = [];
     this.netlogonEndpointKey = null;
@@ -498,6 +518,7 @@ export class WinLabRuntimeAdapter {
         const context = await this.authenticationEngine.getValidatedContext(
           sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId);
         if (!context && this.authSessionId === sessionId) this.authSessionId = null;
+        if (!context && this.ldapConnection?.sessionId === sessionId) await this.clearLdapConnection();
         this.send('runtime.engine.response', result.ok
           ? { ok: true, result: { configured: true, userObjectId: result.result.userObjectId, reauthenticationRequired: !context } }
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
@@ -513,6 +534,7 @@ export class WinLabRuntimeAdapter {
           }, requestId);
           return;
         }
+        await this.clearLdapConnection();
         const result = await this.authenticationEngine.authenticate(
           this.identity.labId, this.identity.machineId, this.identity.runtimeId, username, password
         );
@@ -539,6 +561,7 @@ export class WinLabRuntimeAdapter {
         return;
       }
       if (parsed.data.operation === 'logout') {
+        await this.clearLdapConnection();
         if (this.authSessionId) {
           this.authenticationEngine.revoke(
             this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
@@ -711,6 +734,75 @@ export class WinLabRuntimeAdapter {
           error: {
             code: 'DNS_SERVER_UNAVAILABLE',
             message: cause instanceof Error ? cause.message : 'The DNS administration request failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && ['ldap.bind', 'ldap.search', 'ldap.unbind'].includes(parsed.data.operation)) {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'LDAP client operations select the server through the network endpoint, not a Service Instance or Domain ID.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        if (parsed.data.operation === 'ldap.bind') {
+          await this.clearLdapConnection();
+          const result = await this.ldapServiceEngine.bind(
+            this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+            parsed.data.arguments, requestCorrelationId
+          );
+          if (!result.ok) {
+            this.send('runtime.engine.response', { ok: false, error: result.error }, requestId);
+            return;
+          }
+          this.ldapConnection = result.result.connection || null;
+          this.send('runtime.engine.response', { ok: true, result: result.result.response }, requestId);
+          return;
+        }
+        if (parsed.data.operation === 'ldap.unbind') {
+          const connection = this.ldapConnection;
+          await this.clearLdapConnection();
+          this.send('runtime.engine.response', {
+            ok: true, result: { unbound: !!connection }
+          }, requestId);
+          return;
+        }
+        const connection = this.ldapConnection;
+        if (!connection) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'AuthenticationRequired', message: 'Complete an LDAP Bind before issuing a Search request.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const authContext = await this.authenticationEngine.getValidatedContext(
+          connection.sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+        );
+        if (!authContext) {
+          await this.clearLdapConnection();
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'AuthenticationRequired', message: 'The LDAP Bind session has expired or its Domain Controller is unavailable.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.ldapServiceEngine.search(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+          connection, authContext, parsed.data.arguments, requestCorrelationId
+        );
+        if (!result.ok && result.error.code === 'LDAP_SESSION_INVALID') await this.clearLdapConnection();
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'LDAP_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The LDAP Protocol Service failed.',
             retryable: true
           }
         }, requestId);
