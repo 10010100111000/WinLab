@@ -101,6 +101,12 @@ The following are not implemented by DNS v1 or LDAP v0.3:
 - DNS over TCP, TCP fallback for truncated responses, EDNS0 and DNSSEC.
 - LLMNR and NetBIOS name resolution.
 - IPv6 network transport. AAAA records may be stored and returned over IPv4 DNS transport, but IPv6 reachability is not implied.
+- LDAP SASL / GSSAPI / NTLM Bind, StartTLS, LDAPS and certificate validation.
+- LDAP Add / Modify / Delete / ModifyDN, referrals, extended operations and server-side paging state beyond the bounded Host cursor.
+- Full RFC 4511 filter matching rules, extensible match, approximate match, ordering rules, rootDSE / subschema discovery and all LDAP controls.
+- Native Windows LDAP client interoperability and live Windows Server packet-capture conformance.
+- Kerberos KDC AS-REQ / TGS-REQ, PAC issuance, NTLM and cross-domain authentication.
+- TCP stream state, handshake, retransmission, segmentation and TLS. LDAP uses bounded Network Engine application-PDU delivery only.
 
 ## 4. Service Instance Ownership
 
