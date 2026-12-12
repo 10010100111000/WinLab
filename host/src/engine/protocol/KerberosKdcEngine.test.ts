@@ -303,6 +303,13 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(invalidOptions.ok).toBe(true);
     if (invalidOptions.ok) expect(decodeKrbError(invalidOptions.result.response).errorCode).toBe(13);
+
+    const pacRequested = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp',
+      asRequest([{ type: 128, value: Uint8Array.of(0x30, 0x00) }], 0x12345680)
+    );
+    expect(pacRequested.ok).toBe(true);
+    if (pacRequested.ok) expect(decodeKrbError(pacRequested.result.response).errorCode).toBe(16);
   });
 
   it('returns RESPONSE_TOO_BIG over UDP and accepts the identical request over TCP', async () => {
