@@ -343,7 +343,8 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(tgt.result.endTime.getTime()).toBeGreaterThan(fixedNow);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
 
-    const rejected = await client.requestTgt({
+    const wrongPasswordClient = new KerberosAsClient(kdc, () => fixedNow + 1000);
+    const rejected = await wrongPasswordClient.requestTgt({
       labId,
       callerMachineId: clientMachineId,
       runtimeId: clientRuntimeId,
