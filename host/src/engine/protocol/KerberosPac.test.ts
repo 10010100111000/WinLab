@@ -3,10 +3,14 @@ import {
   decodePac,
   decodePacSignatureData,
   decodeWindowsSid,
+  decodePacClientInfo,
+  decodePacRequestorSid,
   encodePac,
   buildPacForTicket,
   verifyPacForTicket,
   signPac,
+  signPacTgt,
+  verifyPacTgtSignatures,
   verifyPacSignatures,
   encodePacAuthorizationData,
   decodePacAuthorizationData,
@@ -87,6 +91,14 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     ];
     expect(pointers.every(value => value !== 0)).toBe(true);
     expect(new Set(pointers).size).toBe(pointers.length);
+    // KERB_VALIDATION_INFO has one Reserved3 ULONG followed by SidCount
+    // and its pointer; ResourceGroupDomainSid / ResourceGroupIds are null.
+    expect(view.getUint32(212, true)).toBe(0);
+    expect(view.getUint32(216, true)).toBe(1);
+    expect(view.getUint32(220, true)).not.toBe(0);
+    expect(view.getUint32(224, true)).toBe(0);
+    expect(view.getUint32(228, true)).toBe(0);
+    expect(view.getUint32(232, true)).toBe(0);
     expect(encoded.length).toBeLessThan(16_384);
   });
 
@@ -96,7 +108,9 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(view.getBigUint64(0, true)).toBe(fileTimeFromDate(now));
     expect(view.getUint16(8, true)).toBe(10);
     expect(new TextDecoder('utf-16le').decode(client.slice(10))).toBe('alice');
+    expect(decodePacClientInfo(client)).toEqual({ clientId: fileTimeFromDate(now), accountName: 'alice' });
     expect(encodePacRequestorSid(sid)).toEqual(encodeWindowsSid(sid));
+    expect(decodePacRequestorSid(encodePacRequestorSid(sid))).toBe(sid);
   });
 
   it('packs PAC_INFO_BUFFER entries at 8-byte aligned offsets and round-trips them', () => {
@@ -191,6 +205,38 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     tampered[clientOffset + 10] ^= 0x01;
     expect(await verifyPacSignatures(tampered, { serviceKey, krbtgtKey }, ticketChecksumInput)).toBe(false);
     serviceKey.fill(0);
+    krbtgtKey.fill(0);
+  });
+
+  it('signs and verifies a TGT PAC with only the krbtgt server and KDC checksums', async () => {
+    const krbtgtKey = new Uint8Array(32).fill(0x5a);
+    const baseBuffers = [
+      { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(logonInfo) },
+      { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), 'alice') },
+      { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(sid) }
+    ];
+    const pac = await signPacTgt(baseBuffers, krbtgtKey);
+    expect(decodePac(pac).map(buffer => buffer.type)).toEqual([
+      PAC_BUFFER_TYPE.LOGON_INFO,
+      PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+      PAC_BUFFER_TYPE.KDC_CHECKSUM,
+      PAC_BUFFER_TYPE.CLIENT_INFO,
+      PAC_BUFFER_TYPE.REQUESTOR_SID
+    ]);
+    expect(await verifyPacTgtSignatures(pac, krbtgtKey)).toBe(true);
+    const tampered = pac.slice();
+    const clientOffset = decodePac(tampered).find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO);
+    expect(clientOffset).toBeDefined();
+    if (clientOffset) {
+      const view = new DataView(tampered.buffer, tampered.byteOffset, tampered.byteLength);
+      for (let index = 0; index < view.getUint32(0, true); index += 1) {
+        const entry = 8 + index * 16;
+        if (view.getUint32(entry, true) === PAC_BUFFER_TYPE.CLIENT_INFO) {
+          tampered[Number(view.getBigUint64(entry + 8, true)) + 10] ^= 0x01;
+        }
+      }
+    }
+    expect(await verifyPacTgtSignatures(tampered, krbtgtKey)).toBe(false);
     krbtgtKey.fill(0);
   });
 
