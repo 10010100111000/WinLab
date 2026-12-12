@@ -118,7 +118,7 @@ export class KerberosAsClient {
       nonce,
       etypes: [...SUPPORTED_ETYPES]
     };
-    let initial;
+    let initial: Awaited<ReturnType<KerberosAsExchangeTransport['exchangeAs']>>;
     try {
       initial = await this.transport.exchangeAs(
         args.labId, args.callerMachineId, args.runtimeId, args.serverAddress,
@@ -169,7 +169,7 @@ export class KerberosAsClient {
     }
 
     let timestampPlaintext: Uint8Array | null = null;
-    let requestPayload: Uint8Array | null = null;
+    let requestPayload: Uint8Array;
     try {
       const timestamp = encodePaEncTsEnc(requestTime, randomMicroseconds(this.cryptoProvider));
       timestampPlaintext = timestamp;
@@ -215,7 +215,12 @@ export class KerberosAsClient {
       if (asRep.crealm.toUpperCase() !== realm
         || asRep.cname.nameString.length !== 1
         || asRep.cname.nameString[0].toLowerCase() !== principal.toLowerCase()
-        || asRep.encryptedPart.etype !== selectedEtype) {
+        || asRep.encryptedPart.etype !== selectedEtype
+        || asRep.ticket.realm.toUpperCase() !== realm
+        || asRep.ticket.sname.nameString.length !== 2
+        || asRep.ticket.sname.nameString[0].toLowerCase() !== 'krbtgt'
+        || asRep.ticket.sname.nameString[1].toUpperCase() !== realm
+        || asRep.ticket.encryptedPart.etype !== selectedEtype) {
         return failure('KRB_CLIENT_AS_REP_MISMATCH', 'The AS-REP identity or encryption type does not match the request.');
       }
       const plaintext = await kerberosAesDecrypt(clientKey, 3, asRep.encryptedPart.cipher, this.cryptoProvider);
@@ -250,7 +255,7 @@ export class KerberosAsClient {
       return failure('KRB_CLIENT_AS_REPLY_INVALID', cause instanceof Error ? cause.message : 'The AS-REP could not be verified.');
     } finally {
       clientKey.fill(0);
-      requestPayload?.fill(0);
+      requestPayload.fill(0);
     }
   }
 }
