@@ -85,7 +85,7 @@ export function sameNetlogonAccountGeneration(
     established.netbiosDomainName?.toLowerCase()===current.netbiosDomainName?.toLowerCase() &&
     established.dnsDomainName?.toLowerCase()===current.dnsDomainName?.toLowerCase() &&
     established.dnsHostName?.toLowerCase()===current.dnsHostName?.toLowerCase() &&
-    left.endpoint==='member' && right.endpoint==='member' &&
+    left.endpoint==='dc' && right.endpoint==='dc' &&
     left.id===right.id && left.pairId===right.pairId &&
     left.generation===right.generation && left.format===right.format;
 }
