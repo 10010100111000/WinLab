@@ -72,6 +72,7 @@ const KDC_ERROR = {
   preauthRequired: 25,
   principalNotUnique: 8,
   padataTypeNotSupported: 16,
+  mustUseUserToUser: 69,
   serviceUnavailable: 29,
   repeat: 34,
   badIntegrity: 31,
@@ -581,7 +582,8 @@ export class KerberosKdcEngine {
         && stringAttributeValues(object, 'servicePrincipalName')
           .some(value => value.toLowerCase() === requestedSpn));
       if (serviceMatches.length === 0) {
-        return this.error(target.domain, KDC_ERROR.servicePrincipalUnknown, 'No Directory account registers the requested servicePrincipalName.');
+        return this.error(target.domain, KDC_ERROR.mustUseUserToUser,
+          'No Directory account registers the requested servicePrincipalName; user-to-user authentication is required.');
       }
       if (serviceMatches.length > 1) {
         return this.error(target.domain, KDC_ERROR.principalNotUnique, 'The requested servicePrincipalName is registered on multiple Directory accounts.');
