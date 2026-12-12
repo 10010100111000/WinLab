@@ -7,6 +7,7 @@ import { RPC_MAX_FRAGMENT } from './RpcWire';
 export type NetlogonProtection = 'integrity' | 'privacy';
 export type NetlogonRole = 'client' | 'server';
 export interface ProtectedMessage { data: Uint8Array; token: Uint8Array }
+export interface NetlogonRpcHeaderProtection { pduHeader:Uint8Array; secTrailer:Uint8Array }
 const MAX_SEQUENCE = (1n << 63n) - 1n;
 const buffer = (v: Uint8Array): ArrayBuffer => Uint8Array.from(v).buffer;
 function check(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
@@ -48,8 +49,12 @@ async function cfb8(keyBytes:Uint8Array,iv:Uint8Array,data:Uint8Array,decrypt:bo
   }catch(e){out.fill(0);throw e;}
   finally{register.fill(0);}
 }
-async function checksum(key:Uint8Array,header:Uint8Array,conf:Uint8Array,data:Uint8Array,provider:Crypto):Promise<Uint8Array>{
-  const input=join(header,conf,data);
+async function checksum(key:Uint8Array,header:Uint8Array,conf:Uint8Array,data:Uint8Array,provider:Crypto,
+  rpcProtection?:NetlogonRpcHeaderProtection):Promise<Uint8Array>{
+  if(rpcProtection)check(rpcProtection.pduHeader.length===24&&rpcProtection.secTrailer.length===8,'Invalid RPC header-signing input.');
+  const input=rpcProtection
+    ?join(header,conf,rpcProtection.pduHeader,data,rpcProtection.secTrailer)
+    :join(header,conf,data);
   let digest:Uint8Array|undefined;
   try{
     const hmac=await provider.subtle.importKey('raw',buffer(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
@@ -102,15 +107,18 @@ export class NetlogonSspContext {
     }
     this.#busy=true;
   }
-  async protect(associationId:string,message:Uint8Array):Promise<ProtectedMessage>{
+  async protect(associationId:string,message:Uint8Array,rpcProtection?:NetlogonRpcHeaderProtection):Promise<ProtectedMessage>{
     this.begin(associationId,true,message.length);
     const plain=message.slice(),key=this.#key.slice();
+    const protectedHeader=rpcProtection?.pduHeader.slice(),protectedTrailer=rpcProtection?.secTrailer.slice();
+    const protection=protectedHeader&&protectedTrailer?{pduHeader:protectedHeader,secTrailer:protectedTrailer}:undefined;
     const header=signatureHeader(this.#mode),seq=seqBytes(this.#sequence,this.#role);
     const privacy=this.#mode==='privacy';
     const conf=privacy?this.#provider.getRandomValues(new Uint8Array(8)):new Uint8Array();
     let sealed:Uint8Array|undefined,sealKey:Uint8Array|undefined,combined:Uint8Array|undefined;
     try{
-      const mac=await checksum(key,header,conf,plain,this.#provider);
+      if(rpcProtection)check(protectedHeader?.length===24&&protectedTrailer?.length===8,'Invalid RPC header-signing input.');
+      const mac=await checksum(key,header,conf,plain,this.#provider,protection);
       const encryptedSeq=await cfb8(key,join(mac,mac),seq,false,this.#provider);
       if(privacy){
         sealKey=key.map(b=>b^0xf0);combined=join(conf,plain);
@@ -121,14 +129,19 @@ export class NetlogonSspContext {
       this.#sequence+=1n;
       return {data:sealed?sealed.slice(8):plain.slice(),token};
     }catch(e){this.dispose();throw e;}
-    finally{plain.fill(0);key.fill(0);conf.fill(0);seq.fill(0);sealKey?.fill(0);combined?.fill(0);sealed?.fill(0);this.#busy=false;}
+    finally{plain.fill(0);key.fill(0);conf.fill(0);seq.fill(0);sealKey?.fill(0);combined?.fill(0);sealed?.fill(0);
+      protectedHeader?.fill(0);protectedTrailer?.fill(0);this.#busy=false;}
   }
-  async unprotect(associationId:string,message:Uint8Array,signature:Uint8Array):Promise<Uint8Array>{
+  async unprotect(associationId:string,message:Uint8Array,signature:Uint8Array,
+    rpcProtection?:NetlogonRpcHeaderProtection):Promise<Uint8Array>{
     this.begin(associationId,false,message.length);
     const data=message.slice(),token=signature.slice(),key=this.#key.slice();
+    const protectedHeader=rpcProtection?.pduHeader.slice(),protectedTrailer=rpcProtection?.secTrailer.slice();
+    const protection=protectedHeader&&protectedTrailer?{pduHeader:protectedHeader,secTrailer:protectedTrailer}:undefined;
     let plain:Uint8Array|undefined,conf:Uint8Array|undefined,combined:Uint8Array|undefined,sealKey:Uint8Array|undefined,seq:Uint8Array|undefined;
     try{
       const mode=this.#mode,privacy=mode==='privacy',header=signatureHeader(mode);
+      if(rpcProtection)check(protectedHeader?.length===24&&protectedTrailer?.length===8,'Invalid RPC header-signing input.');
       check(token.length===netlogonSignatureLength(mode)&&equal(token.slice(0,6),header.slice(0,6)),'Invalid Netlogon signature header.');
       // Flags and reserved bytes are ignored on receipt per MS-NRPC.
       const mac=token.slice(16,24);
@@ -138,13 +151,14 @@ export class NetlogonSspContext {
         sealKey=key.map(b=>b^0xf0);combined=await cfb8(sealKey,join(seq,seq),join(token.slice(24,32),data),true,this.#provider);
         conf=combined.slice(0,8);plain=combined.slice(8);
       }else{conf=new Uint8Array();plain=data.slice();}
-      const expected=await checksum(key,token.slice(0,8),conf,plain,this.#provider);
+      const expected=await checksum(key,token.slice(0,8),conf,plain,this.#provider,protection);
       check(equal(expected,mac),'Netlogon checksum mismatch.');
       check(!this.#disposed,'Context closed during message verification.');
       this.#sequence+=1n;
       // No plaintext is returned until the sequence and checksum both match.
       return plain.slice();
     }catch(e){this.dispose();throw e;}
-    finally{data.fill(0);token.fill(0);key.fill(0);plain?.fill(0);conf?.fill(0);combined?.fill(0);sealKey?.fill(0);seq?.fill(0);this.#busy=false;}
+    finally{data.fill(0);token.fill(0);key.fill(0);plain?.fill(0);conf?.fill(0);combined?.fill(0);sealKey?.fill(0);seq?.fill(0);
+      protectedHeader?.fill(0);protectedTrailer?.fill(0);this.#busy=false;}
   }
 }

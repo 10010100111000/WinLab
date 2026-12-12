@@ -125,6 +125,7 @@ export function createNetlogonRpcEndpoint(
     ...endpoint,
     onClose: id => { server.discardAssociation(id); securityContexts.close(id); },
     security: {
+      supportsHeaderSigning: true,
       protectedOpnum: NETLOGON_OPNUM.GET_CAPABILITIES,
       unprotectedOpnums: [NETLOGON_OPNUM.REQ_CHALLENGE, NETLOGON_OPNUM.AUTHENTICATE3],
       accept: (ctx, authContextId, token) => securityContexts.accept(ctx, authContextId, token),

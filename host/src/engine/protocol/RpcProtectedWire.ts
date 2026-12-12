@@ -1,11 +1,9 @@
 import { decodeRpc, encodeRpc, RPC_MAX_FRAGMENT, type RpcPdu } from './RpcWire';
 import { NetlogonSspContext, netlogonSignatureLength } from './NetlogonSsp';
 
-// MS-RPCE sec_trailer and the AES Netlogon signature token. No SSP Bind
-// handshake yet. Only single-fragment Request/Response are supported.
-// This is the non-header-signing profile: protect the stub + auth padding;
-// the unprotected routing header is separately checked against expected
-// association/call metadata. Do not claim cryptographic header integrity.
+// MS-RPCE single-fragment Request/Response protection with negotiated
+// PFC_SUPPORT_HEADER_SIGN. Netlogon signs the complete 24-byte PDU header,
+// encrypted stub and sec_trailer; Privacy seals the stub and auth padding.
 export const RPC_C_AUTHN_NETLOGON=0x44;
 export const RPC_AUTH_LEVEL={integrity:5,privacy:6} as const;
 export type ProtectedRpcPdu=Extract<RpcPdu,{type:'request'|'response'}>;
@@ -22,15 +20,31 @@ export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:NetlogonSsp
     const trailerOffset=plain.length+pad,tokenLength=netlogonSignatureLength(context.protection);
     const length=trailerOffset+8+tokenLength;
     check(length<=RPC_MAX_FRAGMENT,'Protected RPC fragment exceeds limit.');
-    const padded=new Uint8Array(pdu.stub.length+pad);padded.set(pdu.stub);
+    const out=new Uint8Array(length);
+    out.set(plain.subarray(0,HEADER_LENGTH));
+    const h=view(out);
+    h.setUint16(8,length,true);
+    h.setUint16(10,tokenLength,true);
+    const secTrailer=new Uint8Array(8);
+    secTrailer.set([RPC_C_AUTHN_NETLOGON,RPC_AUTH_LEVEL[context.protection],pad,0]);
+    view(secTrailer).setUint32(4,context.contextId,true);
+    out.set(secTrailer,trailerOffset);
+    const pduHeader=out.slice(0,HEADER_LENGTH);
+    const padded=new Uint8Array(pdu.stub.length+pad);
+    padded.set(pdu.stub);
     let protectedMessage;
-    try{protectedMessage=await context.protect(associationId,padded);}finally{padded.fill(0);}
-    const out=new Uint8Array(length);out.set(plain.slice(0,HEADER_LENGTH));
-    const h=view(out);h.setUint16(8,length,true);h.setUint16(10,tokenLength,true);
+    try{
+      protectedMessage=await context.protect(associationId,padded,{pduHeader,secTrailer});
+    }finally{
+      padded.fill(0);
+      plain.fill(0);
+      pduHeader.fill(0);
+      secTrailer.fill(0);
+    }
     out.set(protectedMessage.data,HEADER_LENGTH);
-    out.set([RPC_C_AUTHN_NETLOGON,RPC_AUTH_LEVEL[context.protection],pad,0],trailerOffset);
-    h.setUint32(trailerOffset+4,context.contextId,true);
     out.set(protectedMessage.token,trailerOffset+8);
+    protectedMessage.data.fill(0);
+    protectedMessage.token.fill(0);
     return out;
   }catch(e){context.dispose();throw e;}
 }
@@ -51,12 +65,24 @@ export async function decodeProtectedRpc(payload:Uint8Array,context:NetlogonSspC
       pad<=15&&offset-HEADER_LENGTH>=pad&&h.getUint32(offset+4,true)===context.contextId,'RPC authentication context mismatch.');
     const stubLength=offset-HEADER_LENGTH-pad;
     check(h.getUint32(16,true)===stubLength,'Invalid RPC allocation hint.');
-    const decoded=await context.unprotect(associationId,packet.slice(HEADER_LENGTH,offset),packet.slice(offset+8));
+    const pduHeader=packet.slice(0,HEADER_LENGTH),secTrailer=packet.slice(offset,offset+8);
+    let decoded:Uint8Array;
+    try{
+      decoded=await context.unprotect(associationId,packet.slice(HEADER_LENGTH,offset),packet.slice(offset+8),{pduHeader,secTrailer});
+    }finally{
+      pduHeader.fill(0);
+      secTrailer.fill(0);
+    }
     try{
       check(decoded.length===stubLength+pad,'Invalid RPC plaintext length.');
-      const plain=new Uint8Array(HEADER_LENGTH+stubLength);plain.set(packet.slice(0,HEADER_LENGTH));plain.set(decoded.slice(0,stubLength),HEADER_LENGTH);
-      const ph=view(plain);ph.setUint16(8,plain.length,true);ph.setUint16(10,0,true);
-      const p=decodeRpc(plain);check(p.type==='request'||p.type==='response','Unexpected protected PDU.');
+      const plain=new Uint8Array(HEADER_LENGTH+stubLength);
+      plain.set(packet.subarray(0,HEADER_LENGTH));
+      plain.set(decoded.subarray(0,stubLength),HEADER_LENGTH);
+      const ph=view(plain);
+      ph.setUint16(8,plain.length,true);
+      ph.setUint16(10,0,true);
+      const p=decodeRpc(plain);
+      check(p.type==='request'||p.type==='response','Unexpected protected PDU.');
       return p;
     }finally{decoded.fill(0);}
   }catch(e){context.dispose();throw e;}

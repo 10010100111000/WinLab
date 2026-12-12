@@ -50,13 +50,15 @@ describe('Netlogon AES message protection',()=>{
       expect(await decodeProtectedRpc(reply,client,association,{type:'response',callId:2,contextId:0})).toEqual(response);
     });
     it('rejects changed message, signature or authentication context and closes '+mode+' state',async()=>{
-      for(const field of ['data','sequence','checksum','context','level','call','padding'] as const){
+      for(const field of ['data','sequence','checksum','context','level','call','padding','header-signature','trailer-signature'] as const){
         const {client,server}=await pair(mode);
         const p=await encodeProtectedRpc({type:'request',callId:2,contextId:0,opnum:29,stub:message},client,association);
         const v=new DataView(p.buffer),offset=p.length-v.getUint16(10,true)-8;
-        const index={data:24,sequence:offset+16,checksum:offset+24,context:offset+4,level:offset+1,call:12,padding:offset+2}[field];
+        const index={data:24,sequence:offset+16,checksum:offset+24,context:offset+4,level:offset+1,call:12,padding:offset+2,
+          'header-signature':12,'trailer-signature':offset+3}[field];
         p[index]^=1;
-        await expect(decodeProtectedRpc(p,server,association,{type:'request',callId:2,contextId:0,opnum:29})).rejects.toThrow();
+        const expectedCallId=field==='header-signature'?3:2;
+        await expect(decodeProtectedRpc(p,server,association,{type:'request',callId:expectedCallId,contextId:0,opnum:29})).rejects.toThrow();
         expect(server.disposed).toBe(true);
         await expect(server.unprotect(association,message,new Uint8Array(56))).rejects.toThrow();
       }

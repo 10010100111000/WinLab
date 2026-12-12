@@ -341,12 +341,13 @@ describe('Network Engine v1', () => {
     const challengeServer=new NetlogonChallengeServer(vault,async()=>({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,
       computerObjectId:'fixture-object',computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled:true,reference:pair.dc}),()=>now);
     const binding={labId:scope.labId,memberMachineId:scope.machineId,dcMachineId:'server-02',dcAddress:'192.168.10.11',
-      port:49161,netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test'};
+      port:49161,netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
+      dnsHostName:'server01.corp.example.test'};
     let time=now,valid=true,calls=0;
     const contexts=new NetlogonSecurityContexts(()=>time),registry=new RpcEndpointRegistry();
     const syntax={uuid:'12345678-abcd-4000-8000-123456789abc',major:1,minor:0};
     registry.register({labId:binding.labId,machineId:binding.dcMachineId,address:binding.dcAddress,port:binding.port,
-      available:()=>true,security:{protectedOpnum:0,unprotectedOpnums:[],accept:(ctx,id,token)=>contexts.accept(ctx,id,token),
+      available:()=>true,security:{supportsHeaderSigning:true,protectedOpnum:0,unprotectedOpnums:[],accept:(ctx,id,token)=>contexts.accept(ctx,id,token),
         validate:ctx=>contexts.validate(ctx),close:id=>contexts.close(id)},
       interfaces:[{syntax,operations:new Map([[0,(stub:Uint8Array)=>{
         calls++;const reader=new NdrReader(stub);const n=reader.u32();reader.finish();

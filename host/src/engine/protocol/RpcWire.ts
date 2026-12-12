@@ -70,13 +70,14 @@ export interface RpcContextResult { result: 0|2; reason: number; transfer: RpcSy
 interface Common { callId: number }
 interface FragmentLimits { maxXmit: number; maxRecv: number; associationGroup: number }
 export type RpcPdu =
-  | (Common & FragmentLimits & { type:'bind'; contexts:RpcContext[] })
-  | (Common & FragmentLimits & { type:'bind_ack'; secondaryAddress:string; results:RpcContextResult[] })
+  | (Common & FragmentLimits & { type:'bind'; contexts:RpcContext[]; supportsHeaderSigning?:boolean })
+  | (Common & FragmentLimits & { type:'bind_ack'; secondaryAddress:string; results:RpcContextResult[]; supportsHeaderSigning?:boolean })
   | (Common & { type:'bind_nak'; reason:number })
   | (Common & { type:'request'; contextId:number; opnum:number; stub:Uint8Array })
   | (Common & { type:'response'; contextId:number; stub:Uint8Array })
   | (Common & { type:'fault'; contextId:number; status:number });
 const tags = { request:0, response:2, fault:3, bind:11, bind_ack:12, bind_nak:13 } as const;
+export const RPC_PFC_SUPPORT_HEADER_SIGN=0x04;
 export const NULL_SYNTAX:RpcSyntax={uuid:'00000000-0000-0000-0000-000000000000',major:0,minor:0};
 function limits(w:NdrWriter,p:FragmentLimits) {
   assert(p.maxXmit>=RPC_MIN_FRAGMENT && p.maxXmit<=RPC_MAX_FRAGMENT && p.maxRecv>=RPC_MIN_FRAGMENT && p.maxRecv<=RPC_MAX_FRAGMENT,'Unsupported RPC fragment limits.');
@@ -112,12 +113,16 @@ export function encodeRpc(p:RpcPdu):Uint8Array {
     case 'fault':w.u32(0);w.u16(p.contextId);w.u8(0);w.u8(0);w.u32(p.status);w.u32(0);break;
   }
   const body=w.finish();assert(body.length+16<=RPC_MAX_FRAGMENT,'RPC fragment too large.');
-  const header=new NdrWriter();header.bytes(Uint8Array.of(5,0,tags[p.type],3,0x10,0,0,0));
+  const headerFlags=(p.type==='bind'||p.type==='bind_ack')&&p.supportsHeaderSigning?3|RPC_PFC_SUPPORT_HEADER_SIGN:3;
+  const header=new NdrWriter();header.bytes(Uint8Array.of(5,0,tags[p.type],headerFlags,0x10,0,0,0));
   header.u16(body.length+16);header.u16(0);header.u32(p.callId);header.bytes(body);return header.finish();
 }
 export function decodeRpc(data:Uint8Array):RpcPdu {
   const h=new NdrReader(data);assert(h.u8()===5&&h.u8()===0,'Unsupported RPC version.');
-  const tag=h.u8();assert(h.u8()===3&&h.u32()===0x10,'Unsupported RPC flags or data representation.');
+  const tag=h.u8(),flags=h.u8();
+  assert((flags&3)===3&&((tag===11||tag===12)?(flags&~7)===0:flags===3)&&h.u32()===0x10,
+    'Unsupported RPC flags or data representation.');
+  const supportsHeaderSigning=(tag===11||tag===12)&&(flags&RPC_PFC_SUPPORT_HEADER_SIGN)!==0;
   assert(h.u16()===data.length&&h.u16()===0,'Invalid fragment length or unsupported RPC authentication trailer.');
   const callId=h.u32(),r=new NdrReader(h.bytes(h.remaining));let result:RpcPdu;
   switch(tag){
@@ -128,7 +133,7 @@ export function decodeRpc(data:Uint8Array):RpcPdu {
         const abstract=r.syntax(),transfers:RpcSyntax[]=[];for(let j=0;j<num;j++)transfers.push(r.syntax());
         contexts.push({id,abstract,transfers});
       }
-      result={type:'bind',callId,...l,contexts};break;
+      result={type:'bind',callId,...l,contexts,...(supportsHeaderSigning?{supportsHeaderSigning:true}:{})};break;
     }
     case 12:{
       const l=readLimits(r),length=r.u16();assert(length>=2&&length<=6,'Invalid secondary address length.');
@@ -137,7 +142,7 @@ export function decodeRpc(data:Uint8Array):RpcPdu {
       const n=readCount(r),results:RpcContextResult[]=[];
       for(let i=0;i<n;i++){const code=r.u16(),reason=r.u16(),transfer=r.syntax();assert(code===0||code===2,'Unsupported RPC context result.');
         results.push({result:code,reason,transfer});}
-      result={type:'bind_ack',callId,...l,secondaryAddress,results};break;
+      result={type:'bind_ack',callId,...l,secondaryAddress,results,...(supportsHeaderSigning?{supportsHeaderSigning:true}:{})};break;
     }
     case 13:result={type:'bind_nak',callId,reason:r.u16()};break;
     case 0:{const n=r.u32(),contextId=r.u16(),opnum=r.u16();assert(n===r.remaining,'Invalid RPC allocation hint.');result={type:'request',callId,contextId,opnum,stub:r.bytes(n)};break;}

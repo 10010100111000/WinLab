@@ -20,7 +20,7 @@ describe('Netlogon SSP bind tokens',()=>{
     expect(decodeNlAuthRequest(token)).toEqual(names);
     const domainStart=18,domainLength=19,hostLength=24;
     const prefix=token.slice(0,domainStart+domainLength);
-    const compressedHost=Uint8Array.of(4,0x70,0x63,0x30,0x31,0xc0,domainStart+5);
+    const compressedHost=Uint8Array.of(4,0x70,0x63,0x30,0x31,0xc0,domainStart);
     const suffix=token.slice(domainStart+domainLength+hostLength);
     const compressed=new Uint8Array(prefix.length+compressedHost.length+suffix.length);
     compressed.set(prefix);compressed.set(compressedHost,prefix.length);compressed.set(suffix,prefix.length+compressedHost.length);

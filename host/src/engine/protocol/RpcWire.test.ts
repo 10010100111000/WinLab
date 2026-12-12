@@ -9,6 +9,22 @@ describe('DCE/RPC bounded CO PDU codec',()=>{
     const expected='05000b03100000004800000001000000'+'b810b8100000000001000000'+'00000100'+'785634123412cdabef0001234567cffb01000000'+'045d888aeb1cc9119fe808002b10486002000000';
     expect(hex(encodeRpc(p))).toBe(expected);expect(decodeRpc(fromHex(expected))).toEqual(p);
   });
+  it('negotiates header signing only on Bind and Bind Ack',()=>{
+    const bind:RpcPdu={type:'bind',callId:1,maxXmit:4280,maxRecv:4280,associationGroup:0,
+      supportsHeaderSigning:true,contexts:[{id:0,abstract:nrpc,transfers:[NDR32]}]};
+    const encodedBind=encodeRpc(bind);
+    expect(encodedBind[3]).toBe(7);
+    expect(decodeRpc(encodedBind)).toEqual(bind);
+    const ack:RpcPdu={type:'bind_ack',callId:1,maxXmit:4280,maxRecv:4280,associationGroup:1,
+      secondaryAddress:'49152',supportsHeaderSigning:true,results:[{result:0,reason:0,transfer:NDR32}]};
+    const encodedAck=encodeRpc(ack);
+    expect(encodedAck[3]).toBe(7);
+    expect(decodeRpc(encodedAck)).toEqual(ack);
+    const request=encodeRpc({type:'request',callId:2,contextId:0,opnum:4,stub:new Uint8Array()});
+    expect(request[3]).toBe(3);
+    const pendingCancel=request.slice();pendingCancel[3]=7;
+    expect(()=>decodeRpc(pendingCancel)).toThrow();
+  });
   it('roundtrips ack, nak, request, response and fault',()=>{
     const cases:RpcPdu[]=[
       {type:'bind_ack',callId:1,maxXmit:4280,maxRecv:4280,associationGroup:1,secondaryAddress:'49152',results:[{result:0,reason:0,transfer:NDR32}]},
