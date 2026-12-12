@@ -533,7 +533,7 @@ describe('Kerberos KDC AS Exchange', () => {
       ...common, servicePrincipalName: 'HTTP/missing.corp.example.test'
     });
     expect(unknown.ok).toBe(false);
-    if (!unknown.ok) expect(unknown.error.kerberosErrorCode).toBe(7);
+    if (!unknown.ok) expect(unknown.error.kerberosErrorCode).toBe(69);
 
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
