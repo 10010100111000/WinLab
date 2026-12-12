@@ -102,6 +102,28 @@ describe('LDAPv3 BER wire codec', () => {
     expect(new DataView(sid.buffer).getUint32(24, true)).toBe(1104);
   });
 
+  it('rejects deeply nested, cyclic and oversized filters before BER encoding', () => {
+    let nested: any = { op: 'present', attribute: 'cn' };
+    for (let index = 0; index < 10; index += 1) nested = { op: 'not', filter: nested };
+    expect(() => encodeSearchRequest({
+      messageId: 21, baseDn: 'DC=corp,DC=example,DC=test', scope: 'subtree',
+      filter: nested, pageSize: 0
+    })).toThrow(LdapWireError);
+
+    const cyclic: any = { op: 'not' };
+    cyclic.filter = cyclic;
+    expect(() => encodeSearchRequest({
+      messageId: 22, baseDn: 'DC=corp,DC=example,DC=test', scope: 'subtree',
+      filter: cyclic, pageSize: 0
+    })).toThrow(LdapWireError);
+
+    expect(() => encodeSearchRequest({
+      messageId: 23, baseDn: 'DC=corp,DC=example,DC=test', scope: 'subtree',
+      filter: { op: 'or', filters: Array.from({ length: 17 }, () => ({ op: 'present', attribute: 'cn' })) },
+      pageSize: 0
+    })).toThrow(LdapWireError);
+  });
+
   it('rejects unsupported LDAP authentication and critical controls', () => {
     const sasl = Uint8Array.from([
       0x30, 0x0f, 0x02, 0x01, 0x01, 0x60, 0x0a, 0x02, 0x01, 0x03,
