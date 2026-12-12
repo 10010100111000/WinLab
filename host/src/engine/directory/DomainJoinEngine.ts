@@ -300,7 +300,7 @@ export class DomainJoinEngine {
       netbiosDomainName:domain.netbiosName,netbiosComputerName:caller.result,
       dnsDomainName:domain.dnsName,dnsHostName
     },caller.result,accountRid,correlationId,this.now,async()=>{
-      const committed=await this.repository.mutateLab(labId,current=>{
+      const committed=await this.repository.mutateLab<Result<{computerObjectId:string}>>(labId,current=>{
         const previousRevision=current.runtimeState.directoryRevision;
         const fresh=inspectPendingTarget(current,machineId,runtimeId,selected);
         if(!fresh.ok)return {changed:false,value:fail(fresh.error.code,fresh.error.message)};
@@ -311,7 +311,8 @@ export class DomainJoinEngine {
           !['account-enabled','joined'].includes(fresh.result.membership.phase??'account-provisioned'))
           return {changed:false,value:fail('DIRECTORY_REVISION_CONFLICT','The Computer account or machine-trust generation changed during secure-channel establishment.')};
         const marked=markDomainJoinSecureChannelEstablished(current,machineId,reference,correlationId,this.now());
-        return {changed:marked.ok&&marked.directoryRevision!==previousRevision,value:marked};
+        if(!marked.ok)return {changed:false,value:fail(marked.error.code,marked.error.message)};
+        return {changed:marked.directoryRevision!==previousRevision,value:{ok:true,result:marked.result}};
       });
       if(!committed.ok)throw new Error(JSON.stringify(committed));
     });
