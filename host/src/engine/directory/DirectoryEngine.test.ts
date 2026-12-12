@@ -8,7 +8,8 @@ import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
 import { DC_FLAGS } from '../protocol/CldapWire';
 import { DomainJoinEngine } from './DomainJoinEngine';
 import { RpcEngine, RpcEndpointRegistry } from '../protocol/RpcEngine';
-import { registerDirectoryNetlogonEndpoint, resolveDirectoryNetlogonAccount, negotiateNetlogonRpc } from '../protocol/NetlogonRpcEngine';
+import { registerDirectoryNetlogonEndpoint, resolveDirectoryNetlogonAccount, negotiateNetlogonRpc,
+  establishNetlogonSecureChannel } from '../protocol/NetlogonRpcEngine';
 import { NTSTATUS } from '../protocol/NetlogonWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
@@ -373,6 +374,41 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     state().machineCapabilities['server-02'].windowsServices.Netlogon='stopped';
     expect(await nrpc()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
     state().machineCapabilities['server-02'].windowsServices.Netlogon='running';
+    // Simulate the separately authorized account-enable stage. The secure
+    // channel itself is then established and used to rotate the paired secret.
+    const preparedMembership=state().machines['server-01'].domainMembership!;
+    const preparedReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
+    preparedReplica.objects[preparedMembership.computerObjectId].attributes.userAccountControl=[{type:'integer',value:4096}];
+    preparedMembership.phase='account-enabled';
+    preparedMembership.secureChannelState='not-established';
+    repository.lab=LabRecordSchema.parse(repository.lab);
+    const enabledMembership=state().machines['server-01'].domainMembership!;
+    const oldMemberRef=enabledMembership.machineTrustRef!;
+    const channelResult=await establishNetlogonSecureChannel(rpc,trustVault,scope,oldMemberRef,{
+      address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
+    },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
+      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-channel',()=>now);
+    if(!channelResult.ok)throw new Error(JSON.stringify(channelResult));
+    const newPassword=new Uint8Array(128);for(let i=0;i<64;i++)newPassword[i*2]=0x64;
+    await channelResult.result.setMachinePassword(newPassword,'\\\\SERVER02','password-rotation-e2e');
+    const rotatedMembership=state().machines['server-01'].domainMembership!;
+    const rotatedReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
+    const rotatedAccount=rotatedReplica.objects[rotatedMembership.computerObjectId];
+    expect(rotatedMembership.machineTrustRef).toMatchObject({endpoint:'member',generation:2});
+    expect(rotatedMembership.phase).toBe('account-enabled');
+    expect(rotatedMembership.secureChannelState).toBe('not-established');
+    expect(rotatedAccount.machineTrustRef).toMatchObject({endpoint:'dc',generation:2});
+    expect(await trustVault.withPassword(scope,'member',rotatedMembership.machineTrustRef!,value=>[...value].join(',')))
+      .toBe([...newPassword].join(','));
+    expect(await trustVault.withPassword(scope,'member',oldMemberRef,value=>value.length)).toBeNull();
+    const rebuilt=await establishNetlogonSecureChannel(rpc,trustVault,scope,rotatedMembership.machineTrustRef!,{
+      address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
+    },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
+      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-rebuild',()=>now);
+    if(!rebuilt.ok)throw new Error(JSON.stringify(rebuilt));
+    await rebuilt.result.getCapabilities(1,'password-rotation-rebuilt-query');
+    rebuilt.result.close();
+    newPassword.fill(0);
     unregister();
     expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_PREPARED' } });
     expect(await join.status(labId, 'server-01', 'wrong-runtime', {})).toMatchObject({ ok: false });

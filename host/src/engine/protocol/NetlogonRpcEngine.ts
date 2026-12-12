@@ -1,6 +1,7 @@
 import type { LabRepository } from '../../storage/LabRepository';
 import type { LabRecord, DirectoryObjectRecord } from '../../types';
-import type { MachineTrustReference, MachineTrustVault, MachineTrustScope } from '../../storage/MachineTrustVault';
+import type { MachineTrustReference, MachineTrustVault, MachineTrustScope, MachineTrustPair } from '../../storage/MachineTrustVault';
+import { rotateDomainJoinMachineTrust } from '../directory/DirectoryEngine';
 import { NetlogonSecurityContexts, type NetlogonGrantBinding } from './NetlogonSecurityContexts';
 import { NetlogonAuthenticatorChain } from './NetlogonAuthenticator';
 import { encodeGetCapabilitiesRequest, decodeGetCapabilitiesResponse, decodeGetCapabilitiesRequest, encodeGetCapabilitiesResponse } from './NetlogonCapabilitiesWire';
@@ -16,8 +17,8 @@ import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, decodeReqChallenge, encod
   encodeAuthenticate3, decodeAuthenticate3Response, decodePasswordSet2Request, encodePasswordSet2Response,
   createClearNewPassword, encodePasswordSet2Request, decodePasswordSet2Response } from './NetlogonWire';
 
-type Reader = Pick<LabRepository, 'getLab'>;
-type Vault = Pick<MachineTrustVault, 'withPassword'>;
+type Reader = Pick<LabRepository, 'getLab'|'mutateLab'>;
+type Vault = Pick<MachineTrustVault, 'withPassword'|'rotatePair'|'deletePair'>;
 export interface NetlogonBinding {
   labId: string;
   domainControllerId: string;
@@ -28,7 +29,7 @@ export interface NetlogonBinding {
 }
 type PeerResolver = (ctx: RpcCallContext) => Promise<NetlogonPeer | null>;
 type AccountResolver = (peer: NetlogonPeer) => Promise<NetlogonAccount | null>;
-type PasswordSet2Handler = (peer:NetlogonPeer,account:NetlogonAccount,password:Uint8Array)=>Promise<number>;
+type PasswordSet2Handler = (peer:NetlogonPeer,account:NetlogonAccount,password:Uint8Array,ctx:RpcCallContext)=>Promise<number>;
 
 function ready(lab: LabRecord, machineId: string): boolean {
   const machine = lab.runtimeState.machines[machineId];
@@ -106,7 +107,7 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
     computerName: name.toUpperCase(), accountName: sam, accountRid: rid,
     netbiosDomainName: domain.netbiosName, dnsDomainName: domain.dnsName.toLowerCase(), dnsHostName: dns.toLowerCase(),
     // No production account is enabled by the current preparation milestone.
-    enabled: (uac & 2) === 0, reference: account.machineTrustRef! };
+    enabled: (uac & 2) === 0, objectSid:account.objectSid, reference: account.machineTrustRef! };
 }
 
 function primaryMatches(value: string | null, serverNames: readonly string[]): boolean {
@@ -179,8 +180,7 @@ export function createNetlogonRpcEndpoint(
             const sameAccount = (fresh: NetlogonAccount | null) => !!fresh && fresh.enabled &&
               fresh.computerObjectId === account.computerObjectId && fresh.accountRid === account.accountRid &&
               fresh.accountName.toLowerCase() === account.accountName.toLowerCase() &&
-              fresh.reference.id === account.reference.id && fresh.reference.pairId === account.reference.pairId &&
-              fresh.reference.generation === account.reference.generation &&
+              fresh.objectSid===account.objectSid &&
               fresh.netbiosDomainName?.toLowerCase() === account.netbiosDomainName!.toLowerCase() &&
               fresh.dnsDomainName?.toLowerCase() === account.dnsDomainName!.toLowerCase() &&
               fresh.dnsHostName?.toLowerCase() === account.dnsHostName?.toLowerCase();
@@ -198,16 +198,12 @@ export function createNetlogonRpcEndpoint(
           const fail=(status:number)=>encodePasswordSet2Response({returnAuthenticator:zeroAuthenticator(),status});
           const peer=await resolvePeer(ctx);
           if(!peer)return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
-          const account=await resolveAccount(peer);
-          if(!account?.enabled)return fail(NTSTATUS.STATUS_ACCESS_DENIED);
-          const result=await securityContexts.setMachinePassword(ctx,request,async password=>{
-            if(!primaryMatches(request.primaryName,serverNames))return NTSTATUS.STATUS_INVALID_PARAMETER;
-            const fresh=await resolveAccount(peer);
-            if(!fresh?.enabled||fresh.computerObjectId!==account.computerObjectId||
-              fresh.reference.id!==account.reference.id||fresh.reference.generation!==account.reference.generation)
-              return NTSTATUS.STATUS_ACCESS_DENIED;
-            return passwordSet2Handler?passwordSet2Handler(peer,fresh,password):NTSTATUS.STATUS_NOT_IMPLEMENTED;
-          });
+          const result=await securityContexts.setMachinePassword(ctx,request,
+            ()=>primaryMatches(request.primaryName,serverNames),async password=>{
+              const fresh=await resolveAccount(peer);
+              if(!fresh?.enabled)return NTSTATUS.STATUS_ACCESS_DENIED;
+              return passwordSet2Handler?passwordSet2Handler(peer,fresh,password,ctx):NTSTATUS.STATUS_NOT_IMPLEMENTED;
+            });
           return result.ok?encodePasswordSet2Response({returnAuthenticator:result.result.returnAuthenticator,status:result.result.status}):fail(result.status);
         }],
         [NETLOGON_OPNUM.GET_CAPABILITIES, async (stub: Uint8Array, ctx: RpcCallContext) => {
@@ -243,6 +239,35 @@ export async function registerDirectoryNetlogonEndpoint(registry: RpcEndpointReg
   const dcName = initial.blueprint.machines[dc.machineId].displayName;
   const active = (lab: LabRecord) => dcAvailable(lab, pinned) &&
     lab.runtimeState.machineCapabilities[pinned.machineId].runtimeId === dcRuntimeId;
+
+  const applyPasswordSet2:PasswordSet2Handler=passwordSet2Handler??(async(peer,account,password,ctx)=>{
+    const lab=await repository.getLab(peer.labId);
+    const membership=lab.runtimeState.machines[peer.machineId]?.domainMembership;
+    if(!membership?.machineTrustRef)return NTSTATUS.STATUS_ACCESS_DENIED;
+    const scope:MachineTrustScope={labId:peer.labId,domainId:membership.domainId,
+      domainControllerId:membership.domainControllerId,machineId:peer.machineId};
+    const currentPair:MachineTrustPair={member:membership.machineTrustRef,dc:account.reference};
+    let nextPair:MachineTrustPair;
+    try{nextPair=await vault.rotatePair(scope,currentPair,password);}
+    catch{return NTSTATUS.STATUS_ACCESS_DENIED;}
+    let result;
+    try{
+      result=await repository.mutateLab(peer.labId,current=>{
+        const rotated=rotateDomainJoinMachineTrust(current,peer.machineId,currentPair,nextPair,
+          account.objectSid??'S-1-5-18',ctx.correlationId,now());
+        return {changed:rotated.ok,value:rotated};
+      });
+    }catch{
+      await vault.deletePair(scope,nextPair).catch(()=>{});
+      return NTSTATUS.STATUS_ACCESS_DENIED;
+    }
+    if(!result.ok){
+      await vault.deletePair(scope,nextPair).catch(()=>{});
+      return NTSTATUS.STATUS_ACCESS_DENIED;
+    }
+    await vault.deletePair(scope,currentPair).catch(()=>{});
+    return NTSTATUS.STATUS_SUCCESS;
+  });
   const available = async (ctx: RpcCallContext) => ctx.labId === pinned.labId &&
     ctx.path.destinationMachineId === pinned.machineId && ctx.path.destinationInterfaceId === pinned.interfaceId &&
     ctx.path.destinationAddress === pinned.address && ctx.path.destinationPort === pinned.port &&
@@ -263,7 +288,7 @@ export async function registerDirectoryNetlogonEndpoint(registry: RpcEndpointReg
   }, [dcName, dcName + '.' + domain.dnsName], vault, resolvePeer, async peer => {
     const lab = await repository.getLab(pinned.labId);
     return active(lab) ? resolveDirectoryNetlogonAccount(lab, peer) : null;
-  }, now,undefined,passwordSet2Handler));
+  }, now,undefined,applyPasswordSet2));
 }
 
 type ProbeResult = { ok: true; result: { phase: 'nrpc-mutual-authentication'; mutualAuthentication: true;

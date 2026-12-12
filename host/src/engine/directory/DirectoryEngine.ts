@@ -17,7 +17,7 @@ import type {
   SysvolReplicaState
 } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
-import type { MachineTrustPair } from '../../storage/MachineTrustVault';
+import type { MachineTrustPair, MachineTrustReference } from '../../storage/MachineTrustVault';
 import { SecretVault } from '../../storage/SecretVault';
 import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
 import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
@@ -1495,7 +1495,8 @@ export function stageDomainJoinAccount(
     originatingChangeTime: now, originatingInvocationId: replica.invocationId,
     originatingUsn: object.usnChanged, localUsn: object.usnChanged
   };
-  machine.domainMembership = { kind: 'account-provisioned', domainId: domain.id,
+  machine.domainMembership = { kind: 'account-provisioned', phase:'account-provisioned',
+    secureChannelState:'not-established',domainId: domain.id,
     domainControllerId: dc.id, computerObjectId: object.id, preparedAt: now, machineTrustRef: credential.member };
   machine.revision += 1;
   synchronizeDirectoryUsn(lab, dc.id, allocator);
@@ -1506,6 +1507,75 @@ export function stageDomainJoinAccount(
   event.actorSid = actorSid;
   return { ok: true, result: { computerObjectId: object.id }, directoryRevision: lab.runtimeState.directoryRevision };
 }
+function sameMachineTrustReference(a:MachineTrustReference|undefined,b:MachineTrustReference|undefined):boolean{
+  return !!a&&!!b&&a.id===b.id&&a.pairId===b.pairId&&a.generation===b.generation&&
+    a.endpoint===b.endpoint&&a.format===b.format;
+}
+
+// Internal transaction helper. The caller must have authenticated the existing
+// secure channel and atomically rotated the encrypted member/DC vault pair.
+export function rotateDomainJoinMachineTrust(
+  lab:LabRecord,machineId:string,currentPair:MachineTrustPair,nextPair:MachineTrustPair,
+  actorSid:string,correlationId:string,now:number
+):DirectoryEngineResult<{computerObjectId:string}>{
+  const machine=lab.runtimeState.machines[machineId],membership=machine?.domainMembership;
+  if(!machine||!membership?.machineTrustRef)
+    return failure('DIRECTORY_NOT_FOUND','The machine has no paired domain-join credential.');
+  if((membership.phase??'account-provisioned')==='account-provisioned')
+    return failure('DIRECTORY_NOT_AUTHORIZED','The Computer account must be enabled before its machine password can rotate.');
+  if(currentPair.member.endpoint!=='member'||currentPair.dc.endpoint!=='dc'||
+    currentPair.member.pairId!==currentPair.dc.pairId||
+    currentPair.member.generation!==currentPair.dc.generation||
+    !sameMachineTrustReference(membership.machineTrustRef,currentPair.member))
+    return failure('DIRECTORY_REVISION_CONFLICT','The member machine-trust reference changed before password rotation.');
+  if(nextPair.member.endpoint!=='member'||nextPair.dc.endpoint!=='dc'||
+    nextPair.member.pairId!==nextPair.dc.pairId||nextPair.member.generation!==nextPair.dc.generation||
+    nextPair.member.pairId===currentPair.member.pairId||
+    nextPair.member.generation!==currentPair.member.generation+1||
+    nextPair.dc.generation!==currentPair.dc.generation+1||
+    nextPair.member.format!=='utf16le-machine-password'||nextPair.dc.format!=='utf16le-machine-password')
+    return failure('DIRECTORY_SCHEMA_VIOLATION','The replacement machine-trust generation is invalid.');
+  const domain=lab.runtimeState.domains[membership.domainId];
+  const dc=lab.runtimeState.domainControllers[membership.domainControllerId];
+  const replica=domain&&dc&&dc.domainId===domain.id?Object.values(lab.runtimeState.directoryReplicas).find(r=>
+    r.domainControllerId===dc.id&&r.partitionId===domain.namingContextPartitionId&&r.mode==='writable'):undefined;
+  const account=replica?.objects[membership.computerObjectId];
+  if(!domain||!dc||!replica||!account||account.lifecycle!=='live'||!account.objectClasses.includes('computer'))
+    return failure('DIRECTORY_NOT_FOUND','The prepared Computer account or writable Domain NC is unavailable.');
+  if(!sameMachineTrustReference(account.machineTrustRef,currentPair.dc))
+    return failure('DIRECTORY_REVISION_CONFLICT','The DC machine-trust reference changed before password rotation.');
+  const uac=account.attributes.userAccountControl?.find(value=>value.type==='integer');
+  if(!uac||uac.type!=='integer'||(uac.value&2)!==0)
+    return failure('DIRECTORY_NOT_AUTHORIZED','The Computer account must be enabled before its machine password can rotate.');
+  const metadataKey=account.id+':unicodepwd';
+  const metadata=replica.attributeReplicationMetadata[metadataKey];
+  if(!metadata)return failure('DIRECTORY_SCHEMA_VIOLATION','The unicodePwd replication metadata is missing.');
+  const allocator={value:Math.max(0,...Object.values(lab.runtimeState.directoryReplicas)
+    .filter(value=>value.domainControllerId===dc.id).map(value=>value.highestCommittedUsn))};
+  const usn=++allocator.value;
+  account.machineTrustRef=nextPair.dc;
+  membership.machineTrustRef=nextPair.member;
+  membership.secureChannelState='not-established';
+  account.modifiedAt=now;
+  account.usnChanged=usn;
+  metadata.version+=1;
+  metadata.originatingChangeTime=now;
+  metadata.originatingInvocationId=replica.invocationId;
+  metadata.originatingUsn=usn;
+  metadata.localUsn=usn;
+  replica.highestCommittedUsn=usn;
+  replica.revision+=1;
+  synchronizeDirectoryUsn(lab,dc.id,allocator);
+  machine.revision+=1;
+  lab.runtimeState.directoryRevision+=1;
+  lab.metadata.runtimeRevision+=1;
+  const event=appendDirectoryEvent(lab,machineId,correlationId,now,'directory.domain-join.machine-password-rotated',{
+    machineId,domainId:domain.id,computerObjectId:account.id,trustGeneration:nextPair.dc.generation
+  },dc.id);
+  event.actorSid=actorSid;
+  return {ok:true,result:{computerObjectId:account.id},directoryRevision:lab.runtimeState.directoryRevision};
+}
+
 function isPendingJoinAccount(lab: LabRecord, objectId: string): boolean {
   return Object.values(lab.runtimeState.machines).some(m => m.domainMembership?.computerObjectId === objectId);
 }

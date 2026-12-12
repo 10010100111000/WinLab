@@ -34,7 +34,10 @@ const MachineTrustReferenceSchema = z.object({
 
 const MachineRuntimeBaseSchema = z.object({
   domainMembership: z.object({
-    kind: z.literal('account-provisioned'), domainId: id, domainControllerId: id,
+    kind: z.literal('account-provisioned'),
+    phase: z.enum(['account-provisioned','account-enabled','joined']).optional(),
+    secureChannelState: z.enum(['not-established','established']).optional(),
+    domainId: id, domainControllerId: id,
     computerObjectId: id, preparedAt: z.number().finite(),
     machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('member') }).optional()
   }).strict().optional(),
@@ -681,8 +684,8 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     }
   }
 
-  // A pending membership is a one-to-one relation with a disabled computer
-  // in the selected DC's writable Domain NC, never an established trust.
+  // A membership preparation is a one-to-one relation with a Computer in the
+  // selected DC's writable Domain NC. Its UAC must match the explicit phase.
   const preparedAccounts = new Set<string>();
   const trustPairIds = new Set<string>();
   const trustReferenceIds = new Set<string>();
@@ -713,14 +716,18 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       trustPairIds.add(memberRef.pairId);
       trustReferenceIds.add(memberRef.id); trustReferenceIds.add(dcRef.id);
     }
+    const phase=pending.phase??'account-provisioned';
+    const expectedUac=phase==='account-provisioned'?4098:4096;
+    const channelState=pending.secureChannelState??'not-established';
     if (!domain || !dc || dc.domainId !== domain.id || !name ||
       blueprint.machines[machineId]?.kind === 'linux-host' ||
       Object.values(runtimeState.domainControllers).some(d => d.machineId === machineId) ||
       !account || account.lifecycle !== 'live' || !account.objectClasses.includes('computer') ||
       !account.objectSid?.startsWith(domain.domainSid + '-') || (!paired && !legacy) ||
       sam?.value.toLowerCase() !== name + '$' || dns?.value.toLowerCase() !== name + '.' + domain.dnsName.toLowerCase() ||
-      uac?.value !== 4098 || primary?.value !== 515 || preparedAccounts.has(pending.computerObjectId)) {
-      issue(path, 'Pending membership requires a unique disabled Computer in the matching writable Domain Replica.');
+      uac?.value !== expectedUac || (channelState==='established'&&phase!=='joined') ||
+      primary?.value !== 515 || preparedAccounts.has(pending.computerObjectId)) {
+      issue(path, 'Membership requires a unique Computer whose UAC matches its recorded lifecycle phase in the writable Domain Replica.');
     }
     preparedAccounts.add(pending.computerObjectId);
   }

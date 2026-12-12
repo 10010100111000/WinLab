@@ -50,6 +50,8 @@ export interface MachineDefinition {
 // Host-owned preparation, not an established domain membership.
 export interface DomainMembershipPreparation {
   kind: 'account-provisioned';
+  phase?: 'account-provisioned' | 'account-enabled' | 'joined';
+  secureChannelState?: 'not-established' | 'established';
   domainId: DomainId;
   domainControllerId: DomainControllerId;
   computerObjectId: DirectoryObjectId;

@@ -25,6 +25,7 @@ export interface NetlogonAccount {
   runtimeId: string;
   dcRuntimeId: string;
   computerObjectId: string;
+  objectSid?:string;
   computerName: string;
   accountName: string;
   accountRid: number;

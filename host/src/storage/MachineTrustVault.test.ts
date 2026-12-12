@@ -52,6 +52,34 @@ describe('MachineTrustVault', () => {
     await expect(vault.withPassword(scope, 'member', pair.member, () => { used = true; })).rejects.toThrow();
     expect(used).toBe(false);
   });
+  it('rotates both endpoint envelopes as one immutable generation', async () => {
+    const storage = new MemoryStorage(), vault = new MachineTrustVault(storage);
+    const current = await vault.createPair(scope);
+    const password = Uint8Array.from({ length: 96 }, (_, i) => i % 2 === 0 ? 0x72 : 0);
+    const next = await vault.rotatePair(scope, current, password);
+    expect(next.member.generation).toBe(current.member.generation + 1);
+    expect(next.dc.generation).toBe(current.dc.generation + 1);
+    expect(next.member.pairId).toBe(next.dc.pairId);
+    expect(next.member.pairId).not.toBe(current.member.pairId);
+    const read = (value: Uint8Array) => hex(value);
+    expect(await vault.withPassword(scope, 'member', next.member, read)).toBe(read(password));
+    expect(await vault.withPassword(scope, 'dc', next.dc, read)).toBe(read(password));
+    expect(await vault.withPassword(scope, 'member', current.member, read)).not.toBeNull();
+    expect(await vault.deletePair(scope, current)).toBe(true);
+    expect(await vault.withPassword(scope, 'member', current.member, read)).toBeNull();
+    expect(await vault.withPassword(scope, 'member', next.member, read)).toBe(read(password));
+    password.fill(0);
+  });
+  it('rejects stale pairs and malformed machine-password material during rotation', async () => {
+    const storage = new MemoryStorage(), vault = new MachineTrustVault(storage);
+    const current = await vault.createPair(scope);
+    await expect(vault.rotatePair(scope, current, new Uint8Array(3))).rejects.toThrow();
+    await expect(vault.rotatePair({ ...scope, machineId: 'other' }, current, new Uint8Array(128))).rejects.toThrow();
+    const next = await vault.rotatePair(scope, current, new Uint8Array(128));
+    expect(await vault.deletePair(scope, current)).toBe(true);
+    await expect(vault.rotatePair(scope, current, new Uint8Array(128))).rejects.toThrow();
+    expect(await vault.withPassword(scope, 'dc', next.dc, value => hex(value))).not.toBeNull();
+  });
   it('persists separate endpoint material across IndexedDB storage instances', async () => {
     const factory = new IDBFactory();
     const vault = new MachineTrustVault(new IndexedDbMachineTrustStorage(factory));

@@ -112,6 +112,9 @@ function binding(scope: MachineTrustScope, ref: MachineTrustReference): Uint8Arr
     scope.domainControllerId, scope.machineId, ref.pairId, ref.id, ref.generation, ref.endpoint, ref.format]));
 }
 const buffer = (value: Uint8Array): ArrayBuffer => Uint8Array.from(value).buffer;
+function validMachinePassword(value: Uint8Array): boolean {
+  return value instanceof Uint8Array && value.length >= 2 && value.length <= 512 && value.length % 2 === 0;
+}
 function generatePassword(cryptoProvider: Crypto): Uint8Array {
   const random = cryptoProvider.getRandomValues(new Uint8Array(32));
   // 256 bits of entropy, encoded as 64 hexadecimal UTF-16LE characters.
@@ -159,6 +162,35 @@ export class MachineTrustVault {
       return { member, dc };
     } finally { material.fill(0); }
   }
+  // Create a new immutable credential generation from the password accepted
+  // by NetrServerPasswordSet2. Keep the old pair until the Lab transaction
+  // switches both endpoint references.
+  async rotatePair(scope: MachineTrustScope, current: MachineTrustPair, password: Uint8Array): Promise<MachineTrustPair> {
+    if (!validScope(scope) || !validMachinePassword(password) ||
+      current.member.endpoint !== 'member' || current.dc.endpoint !== 'dc' ||
+      current.member.pairId !== current.dc.pairId || current.member.generation !== current.dc.generation ||
+      current.member.format !== 'utf16le-machine-password' || current.dc.format !== 'utf16le-machine-password') {
+      throw new Error('Invalid machine trust rotation binding.');
+    }
+    const previous = await this.storage.get(current.member.pairId);
+    if (!previous || !sameScope(previous.scope, scope) ||
+      !sameReference(previous.member.reference, current.member) || !sameReference(previous.dc.reference, current.dc)) {
+      throw new Error('Current machine trust generation is stale.');
+    }
+    const generation = current.member.generation + 1;
+    if (!Number.isSafeInteger(generation) || generation < 1) throw new Error('Machine trust generation exhausted.');
+    const pairId = this.cryptoProvider.randomUUID();
+    const reference = (endpoint: MachineTrustEndpoint): MachineTrustReference => ({
+      id: this.cryptoProvider.randomUUID(), pairId, generation, endpoint, format: 'utf16le-machine-password'
+    });
+    const member = reference('member'), dc = reference('dc'), material = password.slice();
+    try {
+      const memberEnvelope = await this.seal({ ...scope }, member, material);
+      const dcEnvelope = await this.seal({ ...scope }, dc, material);
+      await this.storage.add({ pairId, scope: { ...scope }, createdAt: this.now(), member: memberEnvelope, dc: dcEnvelope });
+      return { member, dc };
+    } finally { material.fill(0); }
+  }
   // Host-only callback API. Never expose a reference, raw password, derived
   // key or callback return containing secret material through Runtime.
   // Future member/DC NRPC engines must resolve their own references from the
@@ -174,7 +206,7 @@ export class MachineTrustVault {
       name: 'AES-GCM', iv: buffer(envelope.iv), additionalData: buffer(binding(scope, ref)), tagLength: 128
     }, envelope.key, buffer(envelope.ciphertext)));
     try {
-      if (material.byteLength !== 128) throw new Error('Invalid machine trust material.');
+      if (!validMachinePassword(material)) throw new Error('Invalid machine trust material.');
       return await consume(material);
     } finally { material.fill(0); }
   }

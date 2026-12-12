@@ -116,7 +116,7 @@ export class NetlogonSecurityContexts {
       this.close(ctx.associationId);return {ok:false,status:STATUS_ACCESS_DENIED};
     }
   }
-  async setMachinePassword(ctx:RpcCallContext,request:PasswordSet2Request,
+  async setMachinePassword(ctx:RpcCallContext,request:PasswordSet2Request,validatePrimary:()=>boolean,
     apply:(password:Uint8Array,binding:NetlogonGrantBinding)=>Promise<number>):Promise<Result<{returnAuthenticator:NetlogonAuthenticator;status:number}>>{
     const denied=(status:number=NTSTATUS.STATUS_ACCESS_DENIED):Result<{returnAuthenticator:NetlogonAuthenticator;status:number}> =>
       ({ok:false,status});
@@ -125,16 +125,18 @@ export class NetlogonSecurityContexts {
     if(!entry)return denied();
     if((entry.negotiatedFlags&NETLOGON_NEG_SUPPORTS_PASSWORD_SET2)===0)
       return {ok:true,result:{returnAuthenticator:{credential:new Uint8Array(8),timestamp:0},status:NTSTATUS.STATUS_NOT_IMPLEMENTED}};
-    if(request.secureChannelType!==WORKSTATION_SECURE_CHANNEL)
-      return {ok:true,result:{returnAuthenticator:{credential:new Uint8Array(8),timestamp:0},status:NTSTATUS.STATUS_INVALID_PARAMETER}};
-    if(request.computerName.toLowerCase()!==entry.binding.netbiosComputerName.toLowerCase()||
-      request.accountName.toLowerCase()!==(entry.binding.netbiosComputerName+'$').toLowerCase()){
+    if(request.computerName.toLowerCase()!==entry.binding.netbiosComputerName.toLowerCase()){
       this.close(ctx.associationId);return denied();
     }
     let returned:NetlogonAuthenticator;
     try{returned=await entry.authenticator.acceptRequest(ctx.associationId,request.authenticator);}
     catch{this.close(ctx.associationId);return denied();}
     if(!await this.validate(ctx))return denied();
+    if(!validatePrimary())return {ok:true,result:{returnAuthenticator:returned,status:NTSTATUS.STATUS_INVALID_COMPUTER_NAME}};
+    if(request.accountName.toLowerCase()!==(entry.binding.netbiosComputerName+'$').toLowerCase())
+      return {ok:true,result:{returnAuthenticator:returned,status:NTSTATUS.STATUS_ACCESS_DENIED}};
+    if(request.secureChannelType!==WORKSTATION_SECURE_CHANNEL)
+      return {ok:true,result:{returnAuthenticator:returned,status:NTSTATUS.STATUS_INVALID_PARAMETER}};
     let clear:Uint8Array|undefined,password:Uint8Array|undefined;
     try{
       clear=await entry.sessionMaterial.withMaterial(key=>decryptNetlogonPassword(key,request.clearNewPassword));

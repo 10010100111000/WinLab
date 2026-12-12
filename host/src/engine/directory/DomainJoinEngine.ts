@@ -95,12 +95,16 @@ function authorized(target: Target, proof: JoinCredentialProof): boolean {
 }
 function publicMembership(lab: LabRecord, machineId: string) {
   const pending = lab.runtimeState.machines[machineId].domainMembership;
-  return pending ? { kind: pending.kind, domainId: pending.domainId, domainControllerId: pending.domainControllerId,
+  const phase=pending?.phase??'account-provisioned';
+  const secureChannelState=pending?.secureChannelState??'not-established';
+  return pending ? { kind: pending.kind, phase, secureChannelState,
+    accountEnabled:phase!=='account-provisioned',
+    domainId: pending.domainId, domainControllerId: pending.domainControllerId,
     computerObjectId: pending.computerObjectId, preparedAt: pending.preparedAt,
     credentialState: pending.machineTrustRef ? 'paired' as const : 'legacy-verifier' as const,
     domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
-    joined: false as const, trustEstablished: false as const, secureChannel: 'not-implemented' as const }
-    : { kind: 'workgroup' as const, joined: false as const, trustEstablished: false as const };
+    joined: phase==='joined', trustEstablished: phase==='joined', secureChannel: secureChannelState }
+    : { kind: 'workgroup' as const, joined: false as const, trustEstablished: false as const, secureChannel:'not-established' as const };
 }
 export class DomainJoinEngine {
   constructor(
