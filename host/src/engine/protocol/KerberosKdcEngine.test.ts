@@ -543,6 +543,40 @@ describe('Kerberos KDC AS Exchange', () => {
     tgt.result.sessionKey.value.fill(0);
   });
 
+  it('rejects tampered TGS Authenticator checksums and unsupported PA-DATA', async () => {
+    const client = new KerberosAsClient(kdc, () => fixedNow);
+    const tgt = await client.requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+
+    const tampered = await makeTgsRequest(
+      tgt.result, 'HTTP/unknown.corp.example.test', new Date(fixedNow + 1000), 111111,
+      { tamperChecksum: true }
+    );
+    const badChecksum = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', tampered
+    );
+    expect(badChecksum.ok).toBe(true);
+    if (badChecksum.ok) expect(decodeKrbError(badChecksum.result.response).errorCode).toBe(31);
+
+    const unsupported = await makeTgsRequest(
+      tgt.result, 'HTTP/unknown.corp.example.test', new Date(fixedNow + 2000), 222222,
+      { extraPadata: [{ type: 128, value: Uint8Array.of(1) }] }
+    );
+    const unsupportedResult = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', unsupported
+    );
+    expect(unsupportedResult.ok).toBe(true);
+    if (unsupportedResult.ok) expect(decodeKrbError(unsupportedResult.result.response).errorCode).toBe(16);
+
+    tampered.fill(0);
+    unsupported.fill(0);
+    tgt.result.sessionKey.value.fill(0);
+  });
+
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
     const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
     const result = await kdc.exchangeAs(
