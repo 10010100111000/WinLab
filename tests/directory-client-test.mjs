@@ -166,12 +166,15 @@ test('domain account preparation uses the caller-bound protocol API without crea
 test('Hosted LDAP client routes Bind, Search and Unbind through the Protocol Engine', async () => {
   const { protocol, requests } = createClient(({ operation }) => ({
     ok: true,
-    result: operation === 'ldap.bind'
-      ? { authenticated: true, resultCode: 0 }
-      : operation === 'ldap.search'
-        ? { resultCode: 0, entries: [], total: 0, nextCookie: null }
-        : { unbound: true }
+    result: operation === 'ldap.rootdse'
+      ? { resultCode: 0, entries: [{ dn: '', attributes: { supportedLDAPVersion: ['3'] } }], total: 1, nextCookie: null }
+      : operation === 'ldap.bind'
+        ? { authenticated: true, resultCode: 0 }
+        : operation === 'ldap.search'
+          ? { resultCode: 0, entries: [], total: 0, nextCookie: null }
+          : { unbound: true }
   }));
+  const rootDse = await protocol.ldap.rootDse('192.168.10.10', ['supportedLDAPVersion']);
   const bind = await protocol.ldap.bind('192.168.10.10', 'Administrator', 'fixture-password');
   const search = await protocol.ldap.search({
     baseDn: 'DC=corp,DC=example,DC=test',
@@ -181,14 +184,16 @@ test('Hosted LDAP client routes Bind, Search and Unbind through the Protocol Eng
     pageSize: 100
   });
   const unbind = await protocol.ldap.unbind();
+  assert.equal(rootDse.entries[0].attributes.supportedLDAPVersion[0], '3');
   assert.equal(bind.authenticated, true);
   assert.equal(search.resultCode, 0);
   assert.equal(unbind.unbound, true);
-  assert.deepEqual(requests.map(item => item.request.operation), ['ldap.bind', 'ldap.search', 'ldap.unbind']);
+  assert.deepEqual(requests.map(item => item.request.operation), ['ldap.rootdse', 'ldap.bind', 'ldap.search', 'ldap.unbind']);
   assert.deepEqual(requests.map(item => item.request.target), [
-    { machineId: 'server-01' }, { machineId: 'server-01' }, { machineId: 'server-01' }
+    { machineId: 'server-01' }, { machineId: 'server-01' }, { machineId: 'server-01' }, { machineId: 'server-01' }
   ]);
-  assert.deepEqual(requests[0].request.arguments, {
+  assert.deepEqual(requests[0].request.arguments, { serverAddress: '192.168.10.10', attributes: ['supportedLDAPVersion'] });
+  assert.deepEqual(requests[1].request.arguments, {
     serverAddress: '192.168.10.10', identity: 'Administrator', password: 'fixture-password'
   });
 });
