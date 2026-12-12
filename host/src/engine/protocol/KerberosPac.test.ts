@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decodePac,
   decodePacSignatureData,
+  decodeWindowsSid,
   encodePac,
   signPac,
   verifyPacSignatures,
@@ -58,6 +59,7 @@ const logonInfo: PacLogonInfo = {
 describe('MS-PAC buffer and NDR32 serialization', () => {
   it('encodes Windows SID authority and subauthorities in their specified byte order', () => {
     const encoded = encodeWindowsSid(sid);
+    expect(decodeWindowsSid(encoded)).toBe(sid);
     expect([...encoded.slice(0, 8)]).toEqual([1, 5, 0, 0, 0, 0, 0, 5]);
     const view = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength);
     expect(view.getUint32(8, true)).toBe(21);
