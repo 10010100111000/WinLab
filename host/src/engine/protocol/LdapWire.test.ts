@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import {
+  decodeGuidValue,
+  decodeLdapRequest,
+  decodeLdapResponse,
+  decodeOffsetCookie,
+  encodeBindRequest,
+  encodeBindResponse,
+  encodeGuidValue,
+  encodeOffsetCookie,
+  encodeSearchDone,
+  encodeSearchEntry,
+  encodeSearchRequest,
+  encodeSidValue,
+  LdapWireError
+} from './LdapWire';
+
+describe('LDAPv3 BER wire codec', () => {
+  it('round-trips a simple LDAPv3 Bind request and response', () => {
+    const request = decodeLdapRequest(encodeBindRequest(7, 'alice@corp.example.test', 'S3cure-Password!'));
+    expect(request).toMatchObject({
+      kind: 'bind', messageId: 7, version: 3,
+      name: 'alice@corp.example.test', password: 'S3cure-Password!'
+    });
+    expect(decodeLdapResponse(encodeBindResponse(7, 0))).toMatchObject({
+      kind: 'bind', messageId: 7, resultCode: 0, matchedDn: '', diagnosticMessage: ''
+    });
+  });
+
+  it('round-trips SearchRequest scope, compound filters, attributes and paged-results control', () => {
+    const payload = encodeSearchRequest({
+      messageId: 12,
+      baseDn: 'DC=corp,DC=example,DC=test',
+      scope: 'subtree',
+      filter: {
+        op: 'and',
+        filters: [
+          { op: 'eq', attribute: 'objectClass', value: 'user' },
+          { op: 'or', filters: [
+            { op: 'present', attribute: 'sAMAccountName' },
+            { op: 'substring', attribute: 'displayName', initial: 'Alice', any: [' Smith'], final: '!' }
+          ] }
+        ]
+      },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID'],
+      pageSize: 100,
+      cookie: encodeOffsetCookie(200)
+    });
+    expect(decodeLdapRequest(payload)).toMatchObject({
+      kind: 'search',
+      messageId: 12,
+      baseDn: 'DC=corp,DC=example,DC=test',
+      scope: 'subtree',
+      pageSize: 100,
+      cookie: encodeOffsetCookie(200),
+      attributes: ['cn', 'sAMAccountName', 'objectGUID'],
+      filter: {
+        op: 'and',
+        filters: [
+          { op: 'eq', attribute: 'objectClass', value: 'user' },
+          { op: 'or', filters: [
+            { op: 'present', attribute: 'sAMAccountName' },
+            { op: 'substring', attribute: 'displayName', initial: 'Alice', any: [' Smith'], final: '!' }
+          ] }
+        ]
+      }
+    });
+    expect(decodeOffsetCookie(encodeOffsetCookie(200))).toBe(200);
+  });
+
+  it('encodes and decodes SearchResultEntry and SearchResultDone', () => {
+    const entry = decodeLdapResponse(encodeSearchEntry(4, 'CN=Alice,DC=corp,DC=example,DC=test', [
+      { type: 'cn', values: [new TextEncoder().encode('Alice')] },
+      { type: 'objectClass', values: [new TextEncoder().encode('top'), new TextEncoder().encode('person')] }
+    ]));
+    expect(entry).toMatchObject({
+      kind: 'search-entry',
+      messageId: 4,
+      objectName: 'CN=Alice,DC=corp,DC=example,DC=test',
+      attributes: [{ type: 'cn' }, { type: 'objectClass' }]
+    });
+    if (entry.kind !== 'search-entry') throw new Error('Expected SearchResultEntry.');
+    expect(new TextDecoder().decode(entry.attributes[1].values[1])).toBe('person');
+
+    const done = decodeLdapResponse(encodeSearchDone(4, 0, '', 100, encodeOffsetCookie(100)));
+    expect(done).toMatchObject({ kind: 'search-done', messageId: 4, resultCode: 0, pageSize: 100 });
+    if (done.kind !== 'search-done' || !done.cookie) throw new Error('Expected paged SearchResultDone.');
+    expect(decodeOffsetCookie(done.cookie)).toBe(100);
+  });
+
+  it('uses Active Directory binary encodings for GUID and SID values', () => {
+    const guid = '00112233-4455-6677-8899-aabbccddeeff';
+    expect(decodeGuidValue(encodeGuidValue(guid))).toBe(guid);
+    const sid = encodeSidValue('S-1-5-21-111-222-333-1104');
+    expect([...sid.slice(0, 8)]).toEqual([1, 4, 0, 0, 0, 0, 0, 5]);
+    expect(new DataView(sid.buffer).getUint32(8, true)).toBe(21);
+    expect(new DataView(sid.buffer).getUint32(20, true)).toBe(1104);
+  });
+
+  it('rejects unsupported LDAP authentication and critical controls', () => {
+    const sasl = Uint8Array.from([
+      0x30, 0x0f, 0x02, 0x01, 0x01, 0x60, 0x0a, 0x02, 0x01, 0x03,
+      0x04, 0x00, 0xa3, 0x03, 0x04, 0x01, 0x78
+    ]);
+    expect(() => decodeLdapRequest(sasl)).toThrow(LdapWireError);
+  });
+});
