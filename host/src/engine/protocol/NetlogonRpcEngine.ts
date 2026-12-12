@@ -198,10 +198,10 @@ export function createNetlogonRpcEndpoint(
           const fail=(status:number)=>encodePasswordSet2Response({returnAuthenticator:zeroAuthenticator(),status});
           const peer=await resolvePeer(ctx);
           if(!peer)return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
-          if(!primaryMatches(request.primaryName,serverNames))return fail(NTSTATUS.STATUS_INVALID_PARAMETER);
           const account=await resolveAccount(peer);
           if(!account?.enabled)return fail(NTSTATUS.STATUS_ACCESS_DENIED);
           const result=await securityContexts.setMachinePassword(ctx,request,async password=>{
+            if(!primaryMatches(request.primaryName,serverNames))return NTSTATUS.STATUS_INVALID_PARAMETER;
             const fresh=await resolveAccount(peer);
             if(!fresh?.enabled||fresh.computerObjectId!==account.computerObjectId||
               fresh.reference.id!==account.reference.id||fresh.reference.generation!==account.reference.generation)
@@ -363,7 +363,7 @@ export async function establishNetlogonSecureChannel(
   names: NetlogonBindNames, computerName: string, accountRid: number,
   correlationId: string = crypto.randomUUID(), now: () => number = () => Date.now()
 ): Promise<SecureChannelResult> {
-  const requestedFlags = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC;
+  const requestedFlags = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC | NETLOGON_NEG_SUPPORTS_PASSWORD_SET2;
   const bound = await rpc.connect(scope.labId, scope.machineId, endpoint.address, endpoint.port, NETLOGON_INTERFACE, correlationId);
   if (!bound.ok) return bound;
   const bootstrap = bound.result;
@@ -371,6 +371,7 @@ export async function establishNetlogonSecureChannel(
   let attempt: Awaited<ReturnType<typeof prepareNetlogonAuthenticate3>> | undefined;
   let clientMaterial: NetlogonSessionMaterial | undefined;
   let authenticatorMaterial: NetlogonSessionMaterial | undefined;
+  let passwordMaterial:NetlogonSessionMaterial|undefined;
   let association: RpcClientAssociation | undefined;
   let chain: NetlogonAuthenticatorChain | undefined;
   try {
@@ -401,7 +402,8 @@ export async function establishNetlogonSecureChannel(
     }
     authenticatorMaterial = await authenticatedMaterial.withMaterial((key, seed) => new NetlogonSessionMaterial(key, seed));
     const protectedBind = await rpc.connectProtected(scope.labId, scope.machineId, endpoint.address, endpoint.port,
-      NETLOGON_INTERFACE, names, authenticatedMaterial, NETLOGON_OPNUM.GET_CAPABILITIES, correlationId);
+      NETLOGON_INTERFACE, names, authenticatedMaterial,
+      [NETLOGON_OPNUM.GET_CAPABILITIES,NETLOGON_OPNUM.PASSWORD_SET2], correlationId);
     clientMaterial = undefined; // connectProtected consumes it on every path
     if (!protectedBind.ok) return secureFailure('NRPC_SECURE_BIND_FAILED', protectedBind.error.message, protectedBind.error.status);
     const establishedAssociation = protectedBind.result;
@@ -415,7 +417,8 @@ export async function establishNetlogonSecureChannel(
     const channel = new NetlogonSecureChannel({
       association: establishedAssociation, authenticator: establishedChain, negotiatedFlags: serverResponse.negotiateFlags,
       requestedFlags, accountRid
-    }, computerName);
+    }, computerName,passwordMaterial);
+    passwordMaterial=undefined;
     association = undefined; chain = undefined;
     const serverCapabilities = await channel.getCapabilities(1, correlationId);
     if (serverCapabilities !== serverResponse.negotiateFlags) {
@@ -502,10 +505,11 @@ export async function establishNetlogonSecureChannel(
     if (!verified.ok) return secureFailure('NRPC_SERVER_VERIFICATION_FAILED', 'Server credential or negotiated flags did not match.');
     const authenticatedMaterial = verified.result;
     clientMaterial = authenticatedMaterial;
-    const required = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC;
+    const required = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC | NETLOGON_NEG_SUPPORTS_PASSWORD_SET2;
     if ((serverResponse.negotiateFlags & required) !== required) {
       return secureFailure('NRPC_SECURE_RPC_DOWNGRADE', 'The DC did not negotiate AES and Secure RPC.');
     }
+    passwordMaterial = await authenticatedMaterial.withMaterial((key,seed)=>new NetlogonSessionMaterial(key,seed));
     passwordMaterial = await authenticatedMaterial.withMaterial((key,seed)=>new NetlogonSessionMaterial(key,seed));
     authenticatorMaterial = await authenticatedMaterial.withMaterial((key, seed) => new NetlogonSessionMaterial(key, seed));
     const protectedBind = await rpc.connectProtected(scope.labId, scope.machineId, endpoint.address, endpoint.port,
@@ -542,6 +546,6 @@ export async function establishNetlogonSecureChannel(
   } finally {
     bootstrap.close(); clientChallenge.fill(0);
     if (attempt?.ok) attempt.result.attempt.dispose();
-    clientMaterial?.dispose(); authenticatorMaterial?.dispose();passwordMaterial?.dispose();
+    clientMaterial?.dispose(); authenticatorMaterial?.dispose();passwordMaterial?.dispose();passwordMaterial?.dispose();
   }
 }
