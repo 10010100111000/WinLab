@@ -279,6 +279,28 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(unavailable.ok).toBe(false);
     if (!unavailable.ok) expect(unavailable.error.code).toBe('KDC_SERVER_UNAVAILABLE');
+
+    repository.lab.runtimeState.machineCapabilities[dcMachineId].windowsServices.Kdc = 'running';
+    repository.lab.runtimeState.machineCapabilities[dcMachineId].capturedAt = fixedNow - 6 * 60 * 1000;
+    const stale = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest()
+    );
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.code).toBe('KDC_SERVER_UNAVAILABLE');
+
+    const unsupportedOptions = new Uint8Array(4);
+    unsupportedOptions[3] = 0x10; // KDCOptions renewable-ok is not implemented in v0.1.
+    const invalidOptions = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp',
+      encodeAsReq({
+        padata: [], kdcOptions: unsupportedOptions,
+        cname: { nameType: 1, nameString: ['Administrator'] },
+        realm, sname: { nameType: 2, nameString: ['krbtgt', realm] },
+        till: new Date(fixedNow + 60 * 60 * 1000), nonce: 0x12345679, etypes: [18, 17]
+      })
+    );
+    expect(invalidOptions.ok).toBe(true);
+    if (invalidOptions.ok) expect(decodeKrbError(invalidOptions.result.response).errorCode).toBe(13);
   });
 
   it('returns RESPONSE_TOO_BIG over UDP and accepts the identical request over TCP', async () => {
