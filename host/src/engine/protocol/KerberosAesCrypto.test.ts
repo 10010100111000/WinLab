@@ -31,6 +31,27 @@ describe('Kerberos RFC 3961 / RFC 3962 AES cryptography', () => {
       .toBe('fe697b52bc0d3ce14432ba036a92e65bbb52280990a2fa27883998d72af30161');
   });
 
+  it('matches the Microsoft KILE AES128 key-creation vector', async () => {
+    const password = '\\uFFFF'.repeat(128);
+    const key = await kerberosAesStringToKey(password, 'DOMAIN.COMhostclient.domain.com', 16, 1000);
+    expect(toHex(key)).toBe('b82ee122531c2d94821ac755bccb5879');
+  });
+
+  it('matches RFC 3962 CTS ordering for a complete multi-block message', async () => {
+    const key = new TextEncoder().encode('chicken teriyaki');
+    const plaintext = hex(
+      '49 20 77 6f 75 6c 64 20 6c 69 6b 65 20 74 68 65 ' +
+      '20 47 65 6e 65 72 61 6c 20 47 61 75 27 73 20 43'
+    );
+    const expected = hex(
+      '39 31 25 23 a7 86 62 d5 be 7f cb cc 98 eb f5 a8 ' +
+      '97 68 72 68 d6 ec cc c0 c0 7b 25 e2 5e cf e5 84'
+    );
+    const encrypted = await kerberosAesCtsEncrypt(key, plaintext);
+    expect(encrypted).toEqual(expected);
+    expect(await kerberosAesCtsDecrypt(key, encrypted)).toEqual(plaintext);
+  });
+
   it('matches RFC 3962 AES CBC ciphertext-stealing vector for a partial final block', async () => {
     const key = new TextEncoder().encode('chicken teriyaki');
     const plaintext = hex('49 20 77 6f 75 6c 64 20 6c 69 6b 65 20 74 68 65 20');
