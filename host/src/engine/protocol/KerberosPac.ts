@@ -121,6 +121,23 @@ export function encodeWindowsSid(value: string): Uint8Array {
   return bytes;
 }
 
+export function decodeWindowsSid(value: Uint8Array): string {
+  requirePac(value instanceof Uint8Array && value.length >= 8 && value.length <= 68,
+    'PAC SID byte sequence is outside the supported size.');
+  const revision = value[0];
+  const count = value[1];
+  requirePac(revision === 1 && count <= 15 && value.length === 8 + count * 4,
+    'PAC SID header or subauthority count is invalid.');
+  let authority = 0n;
+  for (let index = 2; index < 8; index += 1) authority = (authority << 8n) | BigInt(value[index]);
+  const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
+  const subAuthorities: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    subAuthorities.push(view.getUint32(8 + index * 4, true));
+  }
+  return ['S', revision, authority.toString(), ...subAuthorities].join('-');
+}
+
 class Ndr32Writer {
   private readonly bytes: number[] = [];
   private readonly deferred: Array<() => void> = [];
