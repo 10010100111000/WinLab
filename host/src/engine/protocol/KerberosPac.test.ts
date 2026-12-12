@@ -4,6 +4,8 @@ import {
   decodePacSignatureData,
   decodeWindowsSid,
   encodePac,
+  buildPacForTicket,
+  verifyPacForTicket,
   signPac,
   verifyPacSignatures,
   encodePacAuthorizationData,
@@ -129,6 +131,21 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(wrapped[0].type).toBe(1);
     expect(decodePacAuthorizationData(wrapped)).toEqual(pac);
     expect(decodePacAuthorizationData([{ type: 2, data: Uint8Array.of(1) }])).toBeNull();
+  });
+
+  it('builds a signed PAC and binds its requestor SID to the ticket client', async () => {
+    const serviceKey = new Uint8Array(16).fill(0x11);
+    const krbtgtKey = new Uint8Array(32).fill(0x22);
+    const checksumInput = Uint8Array.of(0x30, 0x00);
+    const pac = await buildPacForTicket(
+      logonInfo, fileTimeFromDate(now), 'alice', sid,
+      { serviceKey, krbtgtKey }, checksumInput
+    );
+    expect(await verifyPacForTicket(pac, sid, { serviceKey, krbtgtKey }, checksumInput)).toBe(true);
+    expect(await verifyPacForTicket(pac, 'S-1-5-21-111-222-333-1105',
+      { serviceKey, krbtgtKey }, checksumInput)).toBe(false);
+    serviceKey.fill(0);
+    krbtgtKey.fill(0);
   });
 
   it('encodes and decodes AES PAC signature data', () => {
