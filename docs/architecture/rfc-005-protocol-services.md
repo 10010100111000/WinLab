@@ -154,7 +154,7 @@ The TGS endpoint uses the same bounded UDP 88 / TCP 88 Host Network Engine path.
 
 This profile deliberately rejects unsupported PA-DATA, including PA-PAC-REQUEST (KDC_ERR_PADATA_TYPE_NOSUPP, 16). Service tickets do not yet carry an AD-WIN2K-PAC authorization-data element. PAC buffers, group/SID authorization data, server/KDC PAC signatures, computer-account key provisioning, cross-realm referrals, S4U, delegation, user-to-user tickets, ticket renewal/validation, FAST, PKINIT and native Windows KDC interoperability remain deferred. A valid RFC-shaped TGS exchange without a PAC is not sufficient for native Windows service authorization; this remains a bounded learning simulator, not a complete AD KDC.
 
-**Acceptance boundary:** Host tests cover valid and malformed AP-REQ / Authenticator DER, checksum usage separation and tamper rejection, TGT kvno and lifetime validation, service-account key selection, successful AS-to-TGS issuance, service-ticket decryption, unknown and duplicate SPNs, unsupported PA-DATA, replay handling, UDP request/response size behavior and TCP retry. PAC generation and native Windows interoperability are not claimed.
+**Acceptance boundary:** Host tests cover valid and malformed AP-REQ / Authenticator DER, checksum usage separation and tamper rejection, TGT kvno and lifetime validation, service-account key selection, successful AS-to-TGS issuance, service-ticket decryption, unknown and duplicate SPNs, unsupported PA-DATA, replay handling, oversized TGS-request fallback, the shared AS UDP response-too-big path and TCP retry. PAC generation and native Windows interoperability are not claimed.
 
 ## 4. Service Instance Ownership
 
