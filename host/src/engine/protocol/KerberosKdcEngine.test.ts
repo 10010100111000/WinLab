@@ -12,7 +12,8 @@ import { KerberosKdcEngine } from './KerberosKdcEngine';
 import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
 import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
-import { encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
+import { decodeTgsRep, encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
+import { decodePac, decodePacAuthorizationData, decodePacClientInfo, decodePacRequestorSid, fileTimeFromDate, PAC_BUFFER_TYPE, verifyPacSignatures, verifyPacTgtSignatures } from './KerberosPac';
 import {
   decodeAsRep,
   decodeEncAsRepPart,
@@ -21,6 +22,7 @@ import {
   decodeMethodData,
   encodeAsReq,
   encodeEncTicketPart,
+  encodeEncTicketPartForPacChecksum,
   encodeEncryptedData,
   encodePaEncTsEnc,
   type KerberosPaData
@@ -273,6 +275,32 @@ describe('Kerberos KDC AS Exchange', () => {
       flags: Uint8Array.of(0x00, 0x68, 0x00, 0x00)
     });
     expect(ticketPart.key.value).toEqual(replyPart.key.value);
+    const tgtPac = decodePacAuthorizationData(ticketPart.authorizationData || []);
+    expect(tgtPac).not.toBeNull();
+    if (!tgtPac) throw new Error('The AS-issued TGT is missing its PAC.');
+    const tgtPacBuffers = decodePac(tgtPac);
+    expect(tgtPacBuffers.map(buffer => buffer.type)).toEqual([
+      PAC_BUFFER_TYPE.LOGON_INFO,
+      PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+      PAC_BUFFER_TYPE.KDC_CHECKSUM,
+      PAC_BUFFER_TYPE.CLIENT_INFO,
+      PAC_BUFFER_TYPE.REQUESTOR_SID
+    ]);
+    const tgtClientInfo = decodePacClientInfo(
+      tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO)!.data
+    );
+    const tgtRequestorSid = decodePacRequestorSid(
+      tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID)!.data
+    );
+    expect(tgtClientInfo.accountName).toBe('Administrator');
+    expect(tgtClientInfo.clientId).toBe(fileTimeFromDate(ticketPart.authtime));
+    expect(tgtRequestorSid).toBe(admin.objectSid);
+    const tgtPacSignatureValid = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      verifyPacTgtSignatures(tgtPac, keys.aes256)
+    );
+    expect(tgtPacSignatureValid).toBe(true);
+    tgtPac.fill(0);
+    for (const buffer of tgtPacBuffers) buffer.data.fill(0);
     replyPlaintext.fill(0);
     ticketPlaintext.fill(0);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
@@ -484,12 +512,70 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(ticketPlaintext).not.toBeNull();
     const ticketPart = decodeEncTicketPart(ticketPlaintext!);
-    ticketPlaintext!.fill(0);
     expect(ticketPart.cname).toEqual({ nameType: 1, nameString: ['Administrator'] });
     expect(ticketPart.crealm).toBe(realm);
     expect(ticketPart.key.etype).toBe(serviceTicket.result.sessionKey.etype);
     expect(ticketPart.key.value).toEqual(serviceTicket.result.sessionKey.value);
     expect(ticketPart.endtime.getTime()).toBe(serviceTicket.result.endTime.getTime());
+    const servicePac = decodePacAuthorizationData(ticketPart.authorizationData || []);
+    expect(servicePac).not.toBeNull();
+    if (!servicePac) throw new Error('The TGS-issued service ticket is missing its PAC.');
+    const servicePacBuffers = decodePac(servicePac);
+    expect(servicePacBuffers.map(buffer => buffer.type)).toEqual([
+      PAC_BUFFER_TYPE.LOGON_INFO,
+      PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+      PAC_BUFFER_TYPE.KDC_CHECKSUM,
+      PAC_BUFFER_TYPE.CLIENT_INFO,
+      PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+      PAC_BUFFER_TYPE.REQUESTOR_SID,
+      PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+    ]);
+    const krbtgtObject = Object.values(currentReplica.objects)
+      .find(object => object.objectSid === domain.domainSid + '-502')!;
+    const krbtgtScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: krbtgtObject.objectSid!,
+      principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+    };
+    const krbtgtReference = await keyVault.currentReference(krbtgtScope);
+    expect(krbtgtReference).not.toBeNull();
+    const ticketChecksumInput = encodeEncTicketPartForPacChecksum(ticketPart);
+    const servicePacSignatureValid = await keyVault.withKeySet(serviceScope, serviceReference!, serviceKeys =>
+      keyVault.withKeySet(krbtgtScope, krbtgtReference!, krbtgtKeys =>
+        verifyPacSignatures(servicePac, {
+          serviceKey: serviceKeys.aes256,
+          krbtgtKey: krbtgtKeys.aes256
+        }, ticketChecksumInput)
+      )
+    );
+    expect(servicePacSignatureValid).toBe(true);
+    const tamperedServicePac = servicePac.slice();
+    const clientInfoBuffer = servicePacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO)!;
+    const clientInfoOffset = (() => {
+      const view = new DataView(tamperedServicePac.buffer, tamperedServicePac.byteOffset, tamperedServicePac.byteLength);
+      for (let index = 0; index < view.getUint32(0, true); index += 1) {
+        const entry = 8 + index * 16;
+        if (view.getUint32(entry, true) === PAC_BUFFER_TYPE.CLIENT_INFO) {
+          return Number(view.getBigUint64(entry + 8, true));
+        }
+      }
+      return -1;
+    })();
+    expect(clientInfoOffset).toBeGreaterThan(0);
+    tamperedServicePac[clientInfoOffset + 10] ^= 0x01;
+    const tamperedValid = await keyVault.withKeySet(serviceScope, serviceReference!, serviceKeys =>
+      keyVault.withKeySet(krbtgtScope, krbtgtReference!, krbtgtKeys =>
+        verifyPacSignatures(tamperedServicePac, {
+          serviceKey: serviceKeys.aes256,
+          krbtgtKey: krbtgtKeys.aes256
+        }, ticketChecksumInput)
+      )
+    );
+    expect(tamperedValid).toBe(false);
+    ticketChecksumInput.fill(0);
+    tamperedServicePac.fill(0);
+    servicePac.fill(0);
+    for (const buffer of servicePacBuffers) buffer.data.fill(0);
+    ticketPlaintext!.fill(0);
     const networkEvents = JSON.stringify(repository.lab.runtimeState.networkEvents);
     expect(networkEvents).toContain('network.tcp.pdu.delivered');
     expect(networkEvents).toContain('"destinationPort":88');
