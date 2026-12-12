@@ -156,6 +156,24 @@ This profile deliberately rejects unsupported PA-DATA, including PA-PAC-REQUEST 
 
 **Acceptance boundary:** Host tests cover valid and malformed AP-REQ / Authenticator DER, checksum usage separation and tamper rejection, TGT kvno and lifetime validation, service-account key selection, successful AS-to-TGS issuance, service-ticket decryption, unknown and duplicate SPNs, unsupported PA-DATA, replay handling, oversized TGS-request fallback, the shared AS UDP response-too-big path and TCP retry. PAC generation and native Windows interoperability are not claimed.
 
+### 3.9 Kerberos PAC v0.1 — Authorization-data design (Draft)
+
+The TGS slice currently issues AES-protected service tickets without an AD-WIN2K-PAC authorization-data element. This is sufficient to exercise the TGT-to-TGS cryptographic exchange, but it is not sufficient for Windows service authorization or a complete AD KDC. The next protocol slice adds PAC construction and verification; it is not part of the TGS acceptance claim above.
+
+The PAC is carried in EncTicketPart.authorization-data as AD-IF-RELEVANT (ad-type 1) containing AD-WIN2K-PAC (ad-type 128). The first supported PAC profile will contain:
+
+- **PAC_LOGON_INFO (1):** NDR32 / Type Serialization 1 encoded KERB_VALIDATION_INFO, including user RID, primary group, domain group RIDs, user flags, account control, domain SID and the modeled logon attributes.
+- **PAC_CLIENT_INFO (10):** client logon FILETIME and UTF-16 account name.
+- **PAC_REQUESTOR_SID (18):** the authenticated principal SID.
+- **PAC_SERVER_CHECKSUM (6) and PAC_KDC_CHECKSUM (7):** AES HMAC-SHA1-96 signatures bound to the service key and krbtgt key respectively.
+- **PAC_TICKET_CHECKSUM (16) and PAC_EXTENDED_KDC_CHECKSUM (19):** implemented according to the applicable MS-PAC signature procedures before claiming Windows-compatible PAC signing.
+
+The PAC buffer container uses the PACTYPE header and PAC_INFO_BUFFER table, with 8-byte aligned offsets and bounded buffer counts and sizes. KERB_VALIDATION_INFO serialization must preserve NDR32 pointer/deferred-referent order, conformant arrays, RPC_UNICODE_STRING lengths, SID wire layout, and the Type Serialization 1 headers. A hand-written flat structure or JSON substitute is not accepted.
+
+PAC contents are derived from the canonical Directory objects and security-enabled group membership, not from Runtime-supplied claims. Group RIDs and ExtraSids are derived from the same Host-owned identity and nested-group resolution used for the access token. The PAC_REQUESTOR_SID must match the TGT client principal. The TGS KDC will validate the TGT PAC identity before issuing a service ticket, then add the service-key and KDC-key signatures for that ticket.
+
+Implementation and acceptance must include Microsoft MS-PAC reference vectors for KERB_VALIDATION_INFO and signature buffers; buffer-offset/alignment and bounds tests; SID, group and nested-group tests; PAC signature tamper rejection; PAC inclusion in both TGT and service tickets; and end-to-end decryption with the correct service and krbtgt key versions. Until those tests pass, PAC support and native Windows authorization interoperability remain unimplemented.
+
 ## 4. Service Instance Ownership
 
 ### 4.1 Generic Service Instance
