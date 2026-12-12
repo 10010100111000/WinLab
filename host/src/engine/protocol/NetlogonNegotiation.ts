@@ -7,6 +7,7 @@ import { computeAesCredential, deriveAesSessionKey, equalCredential, validClient
 // Pending disabled accounts are explicitly ineligible for negotiation.
 export const NETLOGON_NEG_SUPPORTS_AES = 0x01000000;
 export const NETLOGON_NEG_SUPPORTS_SECURE_RPC = 0x40000000;
+export const NETLOGON_NEG_SUPPORTS_PASSWORD_SET2 = 0x00020000;
 export const WORKSTATION_SECURE_CHANNEL = 2;
 type Failure = { ok: false; status: 'STATUS_ACCESS_DENIED' | 'STATUS_INVALID_PARAMETER' | 'STATUS_DOWNGRADE_DETECTED' | 'STATUS_NO_TRUST_SAM_ACCOUNT' };
 type Result<T> = { ok: true; result: T } | Failure;
@@ -106,7 +107,8 @@ export class NetlogonSessionMaterial {
 export class NetlogonChallengeServer {
   private readonly pending = new Map<string, Challenge>();
   constructor(private readonly vault: PasswordReader, private readonly resolveAccount: AccountResolver,
-    private readonly now: () => number = () => Date.now(), private readonly cryptoProvider: Crypto = globalThis.crypto) {}
+    private readonly now: () => number = () => Date.now(), private readonly cryptoProvider: Crypto = globalThis.crypto,
+    private readonly supportedFlags: number = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC) {}
 
   private purge(): void {
     for (const [key, entry] of this.pending) {
@@ -171,8 +173,10 @@ export class NetlogonChallengeServer {
       if (entry.expiresAt <= this.now() || !validAccount(peer, fresh) || fingerprint(fresh) !== entry.fingerprint) {
         response.fill(0); return deny();
       }
+      const negotiatedFlags=request.negotiateFlags&this.supportedFlags;
+      if((negotiatedFlags&NETLOGON_NEG_SUPPORTS_AES)===0){response.fill(0);return deny('STATUS_DOWNGRADE_DETECTED');}
       return { ok: true, result: {
-        response: { serverCredential: response, negotiateFlags: NETLOGON_NEG_SUPPORTS_AES | (request.negotiateFlags & NETLOGON_NEG_SUPPORTS_SECURE_RPC), accountRid: fresh.accountRid },
+        response: { serverCredential: response, negotiateFlags: negotiatedFlags, accountRid: fresh.accountRid },
         material: new NetlogonSessionMaterial(sessionKey, expected), requestedFlags: request.negotiateFlags
       } };
     } catch { return deny(); }
@@ -230,7 +234,7 @@ export async function prepareNetlogonAuthenticate3(vault: PasswordReader, scope:
       request: { computerName, accountName: computerName + '$', secureChannelType: WORKSTATION_SECURE_CHANNEL,
         clientCredential: seed.slice(), negotiateFlags: requestedFlags },
       attempt: new NetlogonClientAttempt(sessionKey, seed, expected, accountRid, expiresAt, now,
-        NETLOGON_NEG_SUPPORTS_AES | (requestedFlags & NETLOGON_NEG_SUPPORTS_SECURE_RPC))
+        NETLOGON_NEG_SUPPORTS_AES | (requestedFlags & (NETLOGON_NEG_SUPPORTS_SECURE_RPC | NETLOGON_NEG_SUPPORTS_PASSWORD_SET2)))
     } };
   } catch { return deny(); }
   finally { cc.fill(0); sc.fill(0); sessionKey?.fill(0); seed?.fill(0); expected?.fill(0); }

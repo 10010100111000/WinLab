@@ -49,6 +49,16 @@ async function cfb8(keyBytes:Uint8Array,iv:Uint8Array,data:Uint8Array,decrypt:bo
   }catch(e){out.fill(0);throw e;}
   finally{register.fill(0);}
 }
+export async function encryptNetlogonPassword(sessionKey:Uint8Array,plaintext:Uint8Array,provider:Crypto=globalThis.crypto):Promise<Uint8Array>{
+  check(sessionKey.length===16&&plaintext.length<=RPC_MAX_FRAGMENT+8,'Invalid Netlogon password encryption input.');
+  const key=sessionKey.slice(),iv=new Uint8Array(16);
+  try{return await cfb8(key,iv,plaintext,false,provider);}finally{key.fill(0);iv.fill(0);}
+}
+export async function decryptNetlogonPassword(sessionKey:Uint8Array,ciphertext:Uint8Array,provider:Crypto=globalThis.crypto):Promise<Uint8Array>{
+  check(sessionKey.length===16&&ciphertext.length<=RPC_MAX_FRAGMENT+8,'Invalid Netlogon password decryption input.');
+  const key=sessionKey.slice(),iv=new Uint8Array(16);
+  try{return await cfb8(key,iv,ciphertext,true,provider);}finally{key.fill(0);iv.fill(0);}
+}
 async function checksum(key:Uint8Array,header:Uint8Array,conf:Uint8Array,data:Uint8Array,provider:Crypto,
   rpcProtection?:NetlogonRpcHeaderProtection):Promise<Uint8Array>{
   if(rpcProtection)check(rpcProtection.pduHeader.length===24&&rpcProtection.secTrailer.length===8,'Invalid RPC header-signing input.');

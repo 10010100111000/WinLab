@@ -1,6 +1,8 @@
 import type { RpcCallContext } from './RpcEngine';
 import { NetlogonSessionMaterial } from './NetlogonNegotiation';
-import { NetlogonSspContext } from './NetlogonSsp';
+import { NetlogonSspContext, decryptNetlogonPassword } from './NetlogonSsp';
+import { NETLOGON_NEG_SUPPORTS_PASSWORD_SET2, WORKSTATION_SECURE_CHANNEL } from './NetlogonNegotiation';
+import { NTSTATUS, type PasswordSet2Request } from './NetlogonWire';
 import { NetlogonAuthenticatorChain, type NetlogonAuthenticator } from './NetlogonAuthenticator';
 import { decodeNlAuthRequest, type NetlogonBindNames } from './NetlogonBindWire';
 
@@ -22,6 +24,7 @@ interface Active {
   binding:NetlogonGrantBinding;
   security:NetlogonSspContext;
   authenticator:NetlogonAuthenticatorChain;
+  sessionMaterial:NetlogonSessionMaterial;
   requestedFlags:number;
   negotiatedFlags:number;
   expiresAt:number;
@@ -44,7 +47,7 @@ export class NetlogonSecurityContexts {
     const now=this.now();
     for(const [id,e] of this.#pending)if(e.expiresAt<=now){this.#pending.delete(id);e.material.dispose();}
     for(const [id,e] of this.#active)if(e.expiresAt<=now||e.security.disposed||e.authenticator.closed){
-      this.#active.delete(id);e.security.dispose();e.authenticator.dispose();
+      this.#active.delete(id);e.security.dispose();e.authenticator.dispose();e.sessionMaterial.dispose();
     }
   }
   // Ownership of material transfers to this table, even when staging fails.
@@ -69,17 +72,21 @@ export class NetlogonSecurityContexts {
     // Consume before asynchronous validation; failed binds cannot retry the
     // same session key at sequence zero.
     this.#pending.delete(id);
-    let security:NetlogonSspContext|undefined,authenticator:NetlogonAuthenticatorChain|undefined;
+    let security:NetlogonSspContext|undefined,authenticator:NetlogonAuthenticatorChain|undefined,
+      sessionMaterial:NetlogonSessionMaterial|undefined;
     try{
       if(!await entry.valid()||entry.expiresAt<=this.now()||this.#active.size>=MAX)return null;
       security=await NetlogonSspContext.fromNegotiatedMaterial(entry.material,ctx.associationId,authContextId,'server','privacy');
       authenticator=await NetlogonAuthenticatorChain.fromNegotiatedMaterial(entry.material,ctx.associationId,'server',this.now);
-      if(entry.expiresAt<=this.now()||!await entry.valid()){security.dispose();authenticator.dispose();return null;}
-      this.#active.set(ctx.associationId,{binding:entry.binding,security,authenticator,
+      sessionMaterial=await entry.material.withMaterial((key,seed)=>new NetlogonSessionMaterial(key,seed));
+      if(entry.expiresAt<=this.now()||!await entry.valid()){
+        security.dispose();authenticator.dispose();sessionMaterial.dispose();return null;
+      }
+      this.#active.set(ctx.associationId,{binding:entry.binding,security,authenticator,sessionMaterial,
         requestedFlags:entry.requestedFlags,negotiatedFlags:entry.negotiatedFlags,
         valid:entry.valid,expiresAt:this.now()+TTL});
       return security;
-    }catch{security?.dispose();authenticator?.dispose();return null;}
+    }catch{security?.dispose();authenticator?.dispose();sessionMaterial?.dispose();return null;}
     finally{entry.material.dispose();}
   }
   async validate(ctx:RpcCallContext):Promise<boolean>{
@@ -109,13 +116,60 @@ export class NetlogonSecurityContexts {
       this.close(ctx.associationId);return {ok:false,status:STATUS_ACCESS_DENIED};
     }
   }
-  close(associationId:string):void{
+  async setMachinePassword(ctx:RpcCallContext,request:PasswordSet2Request,
+    apply:(password:Uint8Array,binding:NetlogonGrantBinding)=>Promise<number>):Promise<Result<{returnAuthenticator:NetlogonAuthenticator;status:number}>>{
+    const denied=(status:number=NTSTATUS.STATUS_ACCESS_DENIED):Result<{returnAuthenticator:NetlogonAuthenticator;status:number}> =>
+      ({ok:false,status});
+    if(!await this.validate(ctx))return denied();
+    const entry=this.#active.get(ctx.associationId);
+    if(!entry)return denied();
+    if((entry.negotiatedFlags&NETLOGON_NEG_SUPPORTS_PASSWORD_SET2)===0)
+      return {ok:true,result:{returnAuthenticator:{credential:new Uint8Array(8),timestamp:0},status:NTSTATUS.STATUS_NOT_IMPLEMENTED}};
+    if(request.secureChannelType!==WORKSTATION_SECURE_CHANNEL)
+      return {ok:true,result:{returnAuthenticator:{credential:new Uint8Array(8),timestamp:0},status:NTSTATUS.STATUS_INVALID_PARAMETER}};
+    if(request.computerName.toLowerCase()!==entry.binding.netbiosComputerName.toLowerCase()||
+      request.accountName.toLowerCase()!==(entry.binding.netbiosComputerName+'
     const entry=this.#active.get(associationId);this.#active.delete(associationId);
-    entry?.security.dispose();entry?.authenticator.dispose();
+    entry?.security.dispose();entry?.authenticator.dispose();entry?.sessionMaterial.dispose();
   }
   dispose():void{
     for(const entry of this.#pending.values())entry.material.dispose();
-    for(const entry of this.#active.values()){entry.security.dispose();entry.authenticator.dispose();}
+    for(const entry of this.#active.values()){entry.security.dispose();entry.authenticator.dispose();entry.sessionMaterial.dispose();}
+    this.#pending.clear();this.#active.clear();
+  }
+}
+).toLowerCase()){
+      this.close(ctx.associationId);return denied();
+    }
+    let returned:NetlogonAuthenticator;
+    try{returned=await entry.authenticator.acceptRequest(ctx.associationId,request.authenticator);}
+    catch{this.close(ctx.associationId);return denied();}
+    if(!await this.validate(ctx))return denied();
+    let clear:Uint8Array|undefined,password:Uint8Array|undefined;
+    try{
+      clear=await entry.sessionMaterial.withMaterial(key=>decryptNetlogonPassword(key,request.clearNewPassword));
+      if(clear.length!==516)return {ok:true,result:{returnAuthenticator:returned,status:NTSTATUS.STATUS_INVALID_PARAMETER}};
+      const length=new DataView(clear.buffer,clear.byteOffset,clear.byteLength).getUint32(512,true);
+      if(length===0||length>512||length%2!==0)
+        return {ok:true,result:{returnAuthenticator:returned,status:NTSTATUS.STATUS_INVALID_PARAMETER}};
+      password=clear.slice(512-length,512);
+      let status:number;
+      try{status=await apply(password,entry.binding);}
+      catch{status=NTSTATUS.STATUS_ACCESS_DENIED;}
+      if(!Number.isInteger(status)||status<0||status>0xffffffff)status=NTSTATUS.STATUS_ACCESS_DENIED;
+      if(!await this.validate(ctx))return denied();
+      return {ok:true,result:{returnAuthenticator:returned,status}};
+    }catch{
+      this.close(ctx.associationId);return denied();
+    }finally{clear?.fill(0);password?.fill(0);}
+  }
+  close(associationId:string):void{
+    const entry=this.#active.get(associationId);this.#active.delete(associationId);
+    entry?.security.dispose();entry?.authenticator.dispose();entry?.sessionMaterial.dispose();
+  }
+  dispose():void{
+    for(const entry of this.#pending.values())entry.material.dispose();
+    for(const entry of this.#active.values()){entry.security.dispose();entry.authenticator.dispose();entry.sessionMaterial.dispose();}
     this.#pending.clear();this.#active.clear();
   }
 }
