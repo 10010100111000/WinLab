@@ -490,6 +490,23 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(ticketPart.key.etype).toBe(serviceTicket.result.sessionKey.etype);
     expect(ticketPart.key.value).toEqual(serviceTicket.result.sessionKey.value);
     expect(ticketPart.endtime.getTime()).toBe(serviceTicket.result.endTime.getTime());
+
+    const replayPayload = await makeTgsRequest(
+      tgt.result, spn, new Date(fixedNow + 3000), 333333
+    );
+    const firstDelivery = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', replayPayload
+    );
+    expect(firstDelivery.ok).toBe(true);
+    if (!firstDelivery.ok) throw new Error(firstDelivery.error.code + ': ' + firstDelivery.error.message);
+    const retransmission = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', replayPayload
+    );
+    expect(retransmission.ok).toBe(true);
+    if (!retransmission.ok) throw new Error(retransmission.error.code + ': ' + retransmission.error.message);
+    expect(retransmission.result.response).toEqual(firstDelivery.result.response);
+    replayPayload.fill(0);
+
     ticketPart.key.value.fill(0);
     serviceTicket.result.sessionKey.value.fill(0);
     tgt.result.sessionKey.value.fill(0);
