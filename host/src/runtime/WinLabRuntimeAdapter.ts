@@ -604,7 +604,7 @@ export class WinLabRuntimeAdapter {
       // without a domain session. Directory records and ACLs require a token.
       const publicBootstrapOperations = new Set([
         'forest.preflight', 'forest.bootstrap', 'forest.get', 'domain.get', 'partition.list', 'dc.list',
-        'replica.list', 'dc.activate', 'schema.class.list', 'schema.class.get',
+        'replica.list', 'dc.activate', 'dc.dns.register', 'schema.class.list', 'schema.class.get',
         'schema.attribute.list', 'schema.attribute.get'
       ]);
       if (!publicBootstrapOperations.has(parsed.data.operation) && !authContext) {

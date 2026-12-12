@@ -279,6 +279,15 @@ export interface DnsZoneState {
   records: DnsResourceRecord[];
 }
 
+// Directory-backed zones are held by a Directory Application Partition
+// replica, never copied into the DNS Service Instance's file-zone map.
+export interface DirectoryDnsZoneState extends Omit<DnsZoneState, 'storage' | 'fileName'> {
+  storage: 'directory';
+  partitionId: DirectoryPartitionId;
+  replicationScope: 'domain' | 'forest';
+}
+export type AuthoritativeDnsZone = DnsZoneState | DirectoryDnsZoneState;
+
 export interface DnsServiceConfiguration {
   recursionEnabled: false;
   allowZoneTransfers: false;
@@ -484,6 +493,7 @@ export interface DirectoryReplicaState {
   highestCommittedUsn: number;
   upToDatenessVector: Record<string, number>;
   attributeReplicationMetadata: Record<string, AttributeReplicationMetadata>;
+  dnsZones?: Record<DnsZoneId, DirectoryDnsZoneState>;
   revision: number;
 }
 

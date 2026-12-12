@@ -1,7 +1,7 @@
 # RFC 005 — Protocol Services (DNS First Slice)
 
 > Status: Draft
-> Version: 0.2
+> Version: 0.3
 > Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md)
 
 ## 1. Purpose
@@ -376,3 +376,12 @@ Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and 
 DNS query v1 transport acceptance is met by the two-Machine browser test: a client Machine queries a separate running DNS Service Instance through its configured NIC DNS server list, Network Engine ARP/UDP delivery and a persisted authoritative zone, then repeats the query after Host reload. The initial zone/record administration slice is also exercised through the Runtime bridge and DnsServer PowerShell cmdlets. The overall RFC remains Draft until the canonical role/service lifecycle adapter and DNS Manager administration bridge are complete. A local in-memory lookup or direct read of another Machine's Runtime Snapshot does not satisfy acceptance.
 
 DHCP, AD-integrated DNS, secure dynamic updates, LDAP, Kerberos, SMB, RPC and general recursive Internet DNS remain separate implementation milestones.
+
+
+### DNS v1.1 — Directory Application Partition zones
+
+RFC 004 v0.18 introduces Directory-owned DNS zones for the first root-domain DC. DomainDnsZones hosts the domain zone; ForestDnsZones hosts _msdcs.<forest-root>. Both are attached to the owning DC's Application NC Replica. The DNS Service reads the union of its file-backed zones and the active local DC's application-replica zones at query time, using the existing longest-suffix authoritative lookup, DNS wire codec and UDP transport. No copy is persisted in the Service Instance. Removing or restarting the DNS role does not delete the Directory's zones. With NTDS unavailable the directory-backed zone is unavailable (no cached independent replica is simulated).
+
+The initial generated records include SOA, NS, DC/domain A, _msdcs delegation, LDAP/Kerberos/password-change SRV, site-specific DC records, PDC/GC locator records, domain GUID SRV and NTDS Settings GUID CNAME. The DNS server's own address derives from its canonical static bound NIC, and FQDN from Directory DC identity. These are discovery metadata, not proof that the advertised LDAP or Kerberos port implements the corresponding protocol.
+
+Local DNS administration lists integrated zones with storage=directory, partitionId and replicationScope; Get-DnsServerZone exposes IsDsIntegrated and scope. File-backed zones retain their existing CRUD. Manual changes to directory-backed zones and same-name file zones are rejected; authenticated DNS updates, full dnsNode/dnsRecord serialization, additional-record glue, secure dynamic updates, automatic re-registration and multi-DC replication are deferred. First-DC registration and query tests include file-zone conflict, idempotence, authoritative negative response, network delivery, service stop and role removal/re-registration.

@@ -1,4 +1,6 @@
 import type {
+  AuthoritativeDnsZone,
+  DirectoryDnsZoneState,
   DnsResourceRecord,
   DnsServiceInstanceState,
   DnsZoneState,
@@ -96,6 +98,21 @@ function mapNetworkError(code: string, message: string, details?: Record<string,
   return error('DNS_SERVER_UNAVAILABLE', message, details);
 }
 
+// DNS reads the destination DC's application NC replicas. No service-owned
+// copy is created. Role removal preserves Directory data. This slice has no
+// independent DNS cache or cross-DC replication.
+function directoryZones(lab: LabRecord, machineId: string, requireNtds = true): DirectoryDnsZoneState[] {
+  const dc = Object.values(lab.runtimeState.domainControllers).find(candidate => candidate.machineId === machineId);
+  if (!dc || (requireNtds && (dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running'))) return [];
+  return Object.values(lab.runtimeState.directoryReplicas)
+    .filter(replica => replica.domainControllerId === dc.id && lab.runtimeState.directoryPartitions[replica.partitionId]?.kind === 'application')
+    .flatMap(replica => Object.values(replica.dnsZones || {}));
+}
+
+function serviceZones(lab: LabRecord, service: DnsServiceInstanceState): AuthoritativeDnsZone[] {
+  return [...Object.values(service.runtimeData.zones), ...directoryZones(lab, service.hostMachineId)];
+}
+
 function absoluteOwner(ownerName: string, zoneName: string): string {
   const zone = canonicalizeDnsName(zoneName);
   if (ownerName === '@') return zone;
@@ -107,7 +124,7 @@ function absoluteOwner(ownerName: string, zoneName: string): string {
   return canonicalizeDnsName(owner + '.' + zoneWithoutRoot);
 }
 
-function toWireRecord(record: DnsResourceRecord, zone: DnsZoneState): DnsWireResourceRecord {
+function toWireRecord(record: DnsResourceRecord, zone: AuthoritativeDnsZone): DnsWireResourceRecord {
   const base = { name: absoluteOwner(record.ownerName, zone.name), ttl: record.ttl };
   switch (record.type) {
     case 'A':
@@ -152,7 +169,7 @@ function toWireRecord(record: DnsResourceRecord, zone: DnsZoneState): DnsWireRes
   }
 }
 
-function selectZone(zones: DnsZoneState[], name: string): DnsZoneState | null {
+function selectZone(zones: AuthoritativeDnsZone[], name: string): AuthoritativeDnsZone | null {
   return zones
     .filter(zone => !zone.paused)
     .filter(zone => {
@@ -162,14 +179,13 @@ function selectZone(zones: DnsZoneState[], name: string): DnsZoneState | null {
     .sort((a, b) => canonicalizeDnsName(b.name).length - canonicalizeDnsName(a.name).length)[0] || null;
 }
 
-function soaAuthority(zone: DnsZoneState): DnsWireResourceRecord[] {
+function soaAuthority(zone: AuthoritativeDnsZone): DnsWireResourceRecord[] {
   const soa = zone.records.find(record => record.type === 'SOA' && record.ownerName === '@');
   return soa ? [toWireRecord(soa, zone)] : [];
 }
 
-function resolveAuthoritativeQuery(service: DnsServiceInstanceState, query: DnsWireQuery): DnsWireResponse {
+function resolveAuthoritativeQuery(zones: AuthoritativeDnsZone[], query: DnsWireQuery): DnsWireResponse {
   const questionName = canonicalizeDnsName(query.question.name);
-  const zones = Object.values(service.runtimeData.zones);
   const initialZone = selectZone(zones, questionName);
   if (!initialZone) {
     return {
@@ -357,7 +373,7 @@ function createDnsZoneSerial(now: number): number {
   return value > 0 && value <= 0xffffffff ? value : 1;
 }
 
-function recordWithFqdn(record: DnsResourceRecord, zone: DnsZoneState): DnsResourceRecord & { fqdn: string } {
+function recordWithFqdn(record: DnsResourceRecord, zone: AuthoritativeDnsZone): DnsResourceRecord & { fqdn: string } {
   return { ...structuredClone(record), fqdn: absoluteOwner(record.ownerName, zone.name) };
 }
 
@@ -457,7 +473,7 @@ export class ProtocolServiceEngine {
           status: service.status,
           bindings: structuredClone(service.bindings),
           revision: service.revision,
-          zoneCount: service.serviceType === 'dns' ? Object.keys(service.runtimeData.zones).length : 0
+          zoneCount: service.serviceType === 'dns' ? serviceZones(lab, service).length : 0
         }));
       return { ok: true, result: services };
     }
@@ -658,16 +674,23 @@ export class ProtocolServiceEngine {
           value: { ok: false, error: failure } as ProtocolServiceResult<unknown>
         });
 
+        // Directory-backed records are currently read-only via DNS administration.
+        // A future authenticated dynamic-update path must use Directory ACLs.
+        const managedZones = directoryZones(current, callerMachineId, false);
+        if ('zoneId' in request && request.operation !== 'dns.record.list'
+          && managedZones.some(zone => zone.id === request.zoneId)) {
+          return failResult(error('DNS_NOT_SUPPORTED', 'Directory-backed DNS zones are system-managed in this release. Manual changes require a future authorized Directory DNS operation.'));
+        }
         switch (request.operation) {
           case 'dns.zone.list': {
-            const zones = Object.values(service.runtimeData.zones)
+            const zones = serviceZones(current, service)
               .sort((a, b) => a.name.localeCompare(b.name))
               .map(zone => ({
                 id: zone.id,
                 name: zone.name,
                 kind: zone.kind,
                 storage: zone.storage,
-                fileName: zone.fileName,
+                ...(zone.storage === 'file' ? { fileName: zone.fileName } : { partitionId: zone.partitionId, replicationScope: zone.replicationScope }),
                 paused: zone.paused,
                 serial: zone.serial,
                 recordCount: zone.records.length
@@ -687,7 +710,7 @@ export class ProtocolServiceEngine {
             } catch (cause) {
               return failResult(error('DNS_INVALID_NAME', cause instanceof Error ? cause.message : 'The DNS zone name is invalid.'));
             }
-            const existing = Object.values(service.runtimeData.zones).find(zone => canonicalizeDnsName(zone.name) === name);
+            const existing = [...Object.values(service.runtimeData.zones), ...managedZones].find(zone => canonicalizeDnsName(zone.name) === name);
             if (existing) return failResult(error('DNS_ZONE_EXISTS', 'A DNS zone with this name already exists.', { zoneId: existing.id, name }));
             const serial = createDnsZoneSerial(simulatedAt);
             const zoneId = 'zone-' + crypto.randomUUID();
@@ -755,7 +778,7 @@ export class ProtocolServiceEngine {
             );
           }
           case 'dns.record.list': {
-            const zone = zoneForId(request.zoneId);
+            const zone = serviceZones(current, service).find(candidate => candidate.id === request.zoneId);
             if (!zone) return failResult(error('DNS_ZONE_NOT_FOUND', 'The selected DNS zone does not exist.', { zoneId: request.zoneId }));
             const ownerFilter = request.ownerName
               ? normalizeOwnerNameForZone(request.ownerName, zone.name)
@@ -981,7 +1004,7 @@ export class ProtocolServiceEngine {
 
         try {
           const query = decodeDnsQuery(queryPayload);
-          const response = resolveAuthoritativeQuery(service, query);
+          const response = resolveAuthoritativeQuery(serviceZones(current, service), query);
           const responsePayload = encodeDnsResponse(response);
           const responseView = new DataView(responsePayload.buffer, responsePayload.byteOffset, responsePayload.byteLength);
           const answerCount = responseView.getUint16(6, false);

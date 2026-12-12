@@ -623,10 +623,11 @@
     return psobj(DNS_SERVER_ZONE_CIM, {
       ZoneName: zone.name.replace(/\.$/, ''),
       ZoneType: 'Primary',
-      IsDsIntegrated: false,
+      IsDsIntegrated: zone.storage === 'directory',
       IsPaused: !!zone.paused,
       IsReverseLookupZone: /^\\d+\\.in-addr\\.arpa\\.$/i.test(zone.name),
-      ZoneFile: zone.fileName,
+      ZoneFile: zone.fileName || null,
+      ReplicationScope: zone.replicationScope === 'domain' ? 'Domain' : zone.replicationScope === 'forest' ? 'Forest' : null,
       DynamicUpdate: 'None',
       SerialNumber: zone.serial,
       RecordCount: zone.recordCount

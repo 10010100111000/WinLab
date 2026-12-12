@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AccessControlEntry, DirectoryObjectRecord, LabRecord, SecurityDescriptor } from '../../types';
-import { createDefaultLab } from '../../storage/LabRepository';
+import { createDefaultLab, type LabRepository } from '../../storage/LabRepository';
+import { NetworkEngine } from '../network/NetworkEngine';
+import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import {
   SecretVault,
@@ -112,6 +114,108 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!activated.ok) throw new Error(JSON.stringify(activated));
     return { domainSid: Object.values(repository.lab.runtimeState.domains)[0].domainSid };
   }
+
+  it('registers first-DC DNS zones in application NC replicas and serves them via real Host UDP DNS', async () => {
+    await activateDirectoryWriter();
+    const state = () => repository.lab.runtimeState;
+    const dc = Object.values(state().domainControllers)[0];
+    const domain = state().domains[dc.domainId];
+    const config = Object.values(state().directoryReplicas).find(r => r.objects[dc.ntdsSettingsObjectId])!;
+    const dsaGuid = config.objects[dc.ntdsSettingsObjectId].objectGuid;
+    const register = (revision = state().directoryRevision, machine = 'server-02') => engine.execute(
+      labId, machine, runtimeId, 'dc.dns.register', { domainControllerId: dc.id, expectedRevision: revision }, 'corr-dns-register');
+    const before = structuredClone(repository.lab);
+    expect(await register()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_DNS_NOT_READY' } });
+    expect(repository.lab).toEqual(before);
+    const facts = state().machineCapabilities['server-02'];
+    facts.installedRoles.push('DNS');
+    facts.windowsServices = { NTDS: 'running', DNS: 'running', Netlogon: 'running', Kdc: 'running' };
+    const network = new NetworkEngine(repository as unknown as LabRepository, () => now);
+    const protocol = new ProtocolServiceEngine(repository as unknown as LabRepository, network, () => now);
+    const sync = await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'running' });
+    expect(sync.ok).toBe(true);
+    const serviceId = 'dns-server-02';
+    const manage = (operation: string, args: unknown) => protocol.manageDns(labId, 'server-02', operation, serviceId, args);
+    const collision = await manage('dns.zone.create', { name: domain.dnsName });
+    expect(collision.ok).toBe(true);
+    if (!collision.ok) throw new Error('Expected file-backed collision fixture.');
+    const beforeConflict = structuredClone(repository.lab);
+    expect(await register()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_DNS_ZONE_CONFLICT' } });
+    expect(repository.lab).toEqual(beforeConflict);
+    expect(await manage('dns.zone.delete', { zoneId: (collision.result as { id: string }).id })).toMatchObject({ ok: true });
+    const revision = state().directoryRevision;
+    expect(await register(revision - 1)).toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
+    const registration = await register();
+    expect(registration).toMatchObject({ ok: true, directoryRevision: revision + 1, result: {
+      fqdn: 'server02.corp.example.test.', endpoints: [{ interfaceId: 'nic-server-02', address: '192.168.10.11' }]
+    } });
+    const partitions = Object.values(state().directoryPartitions).filter(p => p.kind === 'application');
+    expect(partitions.map(p => p.namingContextDn).sort()).toEqual([
+      'DC=DomainDnsZones,DC=corp,DC=example,DC=test',
+      'DC=ForestDnsZones,DC=corp,DC=example,DC=test'
+    ]);
+    const zones = Object.values(state().directoryReplicas).flatMap(r => Object.values(r.dnsZones || {}));
+    expect(zones).toHaveLength(2);
+    for (const zone of zones) {
+      const replica = Object.values(state().directoryReplicas).find(r => r.partitionId === zone.partitionId)!;
+      expect(replica.objects[zone.id]).toMatchObject({ objectClasses: ['top', 'dnsZone'], lifecycle: 'live' });
+      expect(zone.storage).toBe('directory');
+    }
+    const dns = state().services[serviceId];
+    if (dns.serviceType !== 'dns') throw new Error('Expected DNS service.');
+    expect(dns.runtimeData.zones).toEqual({});
+    const stable = structuredClone(repository.lab);
+    expect(await register()).toMatchObject({ ok: true, directoryRevision: revision + 1 });
+    expect(repository.lab).toEqual(stable);
+    const zoneList = await manage('dns.zone.list', {});
+    expect(zoneList).toMatchObject({ ok: true, result: expect.arrayContaining([
+      expect.objectContaining({ name: 'corp.example.test.', storage: 'directory', replicationScope: 'domain' }),
+      expect.objectContaining({ name: '_msdcs.corp.example.test.', storage: 'directory', replicationScope: 'forest' })
+    ]) });
+    const forestZone = zones.find(z => z.replicationScope === 'forest')!;
+    expect(await manage('dns.zone.delete', { zoneId: forestZone.id })).toMatchObject({ ok: false, error: { code: 'DNS_NOT_SUPPORTED' } });
+    expect(await manage('dns.zone.create', { name: domain.dnsName })).toMatchObject({ ok: false, error: { code: 'DNS_ZONE_EXISTS' } });
+    expect(await manage('dns.record.list', { zoneId: forestZone.id, ownerName: '_ldap._tcp.dc', type: 'SRV' }))
+      .toMatchObject({ ok: true, result: [expect.objectContaining({ type: 'SRV', data: { port: 389, target: 'server02.corp.example.test.', priority: 0, weight: 100 } })] });
+    expect(await manage('dns.record.add', { zoneId: forestZone.id, record: { ownerName: 'manual', ttl: 600, type: 'A', data: { address: '192.168.10.20' } } }))
+      .toMatchObject({ ok: false, error: { code: 'DNS_NOT_SUPPORTED' } });
+
+    // A second Machine uses the existing NetworkEngine request/response path.
+    state().machines['server-01'].powerState = 'running';
+    state().machines['server-01'].bootState = 'ready';
+    const nic = state().machineNetworks['server-01'].interfaces['nic-server-01'];
+    nic.adminState = 'up';
+    nic.addresses = [{ address: '192.168.10.10', prefixLength: 24, origin: 'static' }];
+    nic.dnsServers = ['192.168.10.11'];
+    for (const [name, port] of [
+      ['_ldap._tcp.dc._msdcs.corp.example.test', 389],
+      ['_kerberos._tcp.corp.example.test', 88],
+      ['_ldap._tcp.default-first-site-name._sites.dc._msdcs.corp.example.test', 389],
+      ['_ldap._tcp.' + domain.domainGuid + '.domains._msdcs.corp.example.test', 389],
+      ['_ldap._tcp.gc._msdcs.corp.example.test', 3268]
+    ] as const) {
+      expect(await protocol.resolveDns(labId, 'server-01', { name, type: 'SRV' }))
+        .toMatchObject({ ok: true, result: { serverMachineId: 'server-02', responseCode: 0, authoritative: true,
+          answers: [expect.objectContaining({ type: 'SRV', data: expect.objectContaining({ port, target: 'server02.corp.example.test.' }) })] } });
+    }
+    expect(await protocol.resolveDns(labId, 'server-01', { name: dsaGuid + '._msdcs.corp.example.test', type: 'A' }))
+      .toMatchObject({ ok: true, result: { responseCode: 0, answers: [
+        expect.objectContaining({ type: 'CNAME', data: { target: 'server02.corp.example.test.' } }),
+        expect.objectContaining({ type: 'A', data: { address: '192.168.10.11' } })
+      ] } });
+    expect(await protocol.resolveDns(labId, 'server-01', { name: 'unknown._msdcs.corp.example.test', type: 'A' }))
+      .toMatchObject({ ok: true, result: { responseCode: 3, answers: [] } });
+    const directoryBeforeStop = structuredClone(state().directoryReplicas);
+    expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'stopped' })).toMatchObject({ ok: true });
+    expect(await protocol.resolveDns(labId, 'server-01', { name: 'corp.example.test', type: 'A' }))
+      .toMatchObject({ ok: false, error: { code: 'DNS_SERVICE_STOPPED' } });
+    expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: false, status: 'stopped' })).toMatchObject({ ok: true });
+    expect(state().directoryReplicas).toEqual(directoryBeforeStop);
+    expect(LabRecordSchema.safeParse(repository.lab).success).toBe(true);
+    expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'running' })).toMatchObject({ ok: true });
+    expect(await protocol.resolveDns(labId, 'server-01', { name: 'server02.corp.example.test', type: 'A' }))
+      .toMatchObject({ ok: true, result: { answers: [expect.objectContaining({ data: { address: '192.168.10.11' } })] } });
+  });
 
   async function createDirectoryObject(
     objectClass: 'user' | 'group' | 'computer',

@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.17  
+> 版本：0.18  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1135,3 +1135,12 @@ Hosted Provider Snapshot schema 和 Runtime 均拒绝任何非 null 的 `data.ad
 Standalone Lab Guide 的开始练习、步骤回退、机器内的导入与整个 Lab 重置在 Hosted 下拒绝执行；相关功能应由 Host 提供完整的跨引擎事务。Local Group Policy Editor 与 Standalone 保留；GPMC、域 GPO 编辑器、GroupPolicy cmdlets，以及 Hosted DC 上依赖旧 AD 的 whoami、net user/group/localgroup/accounts、gpupdate/gpresult 和 dcdiag/dcgpofix 明确提示未实现。Hosted /domain 参数和未迁移的 Win32_UserAccount 域或远程查询不回退为本地结果。这里的拒绝不是完整命令迁移，也不表示真实域诊断、域交互登录或域 GPO 功能已实现。
 
 验收要求：完整 Host 单元测试、Runtime transport 与 client 测试、Standalone 浏览器回归、Hosted ADUC / PowerShell / ACL 交互测试，以及对遗留入口无目录写入、无伪成功的测试。后续工作仍包含 AD-integrated DNS、域成员机器与 Windows interactive logon、LDAP/Kerberos、目录复制、GPO/SYSVOL、完整 Schema / Privilege / Extended Rights 和 Host 实验管理；不得将 RFC 004 的阶段性验收解释为真实 Windows AD 的全部语义完成。
+
+
+### Directory-backed DNS registration v1
+
+首台根域 DC 的 DNS 注册由 `dc.dns.register` 完成。该操作只接受 DC ID 与 expectedRevision，校验本机 Runtime、NTDS / Netlogon / Kdc / DNS 服务状态、DNS Server role、活动静态 IPv4 及 Host DNS binding，不接收客户端指定的记录或地址。它建立 DomainDnsZones 与 ForestDnsZones Application Naming Context、各自 Replica、MicrosoftDNS 容器和 dnsZone 对象；类型化 DNS 记录保存在对应 Replica 的 dnsZones map（key 为 dnsZone object ID），不复制到 DNS Service Instance 或 Provider Snapshot。此表示不是原生 LDAP dnsNode/dnsRecord 二进制编码，也不等价于已实现 DRS Replication。
+
+域区与 _msdcs 林区由 Host 原子创建；已存在同名 file-backed zone 或不匹配的 NC 则拒绝注册，不自动转换。重复注册相同记录不产生新 Revision；明确重新注册可更新受管理的记录集，当前不自动处理地址或 DC 名称变化。首次 Hosted promotion 的 Install DNS 选项在 DC 激活后执行注册，再通过 Network Engine 设置本机首个合格 DNS NIC 的服务器地址，随后初始化 Administrator；不安装 DNS 时保留原来三分区路径。已有完成的域可通过系统注册入口补齐 DNS（当前无专用 GUI）。DNS 区由 Directory 事务持久化，USN / Directory Revision 与事件同步更新。
+
+参考微软 [MS-ADTS §6.3.2.3 SRV Records](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/c1987d42-1847-4cc9-acf7-aab2136d6952) 与 [DC locator DNS records](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/problems-with-dc-ad-integrated-dns-zones)。本阶段仅实现第一台 DC 的 DNS 记录注册及 DNS 查询，不表示 CLDAP ping、LDAP bind、Kerberos KDC、Domain Join 或其他协议已实现。

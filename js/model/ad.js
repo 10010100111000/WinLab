@@ -143,7 +143,7 @@
     }
     if (o.safeModePassword !== undefined && String(o.safeModePassword).length > 1024) errors.push('The DSRM password is too long.');
     if (String(WS.state.system.adminPassword || '').length < 8) errors.push('The initial Administrator password must contain at least eight characters.');
-    if (o.installDns !== false) warnings.push('Hosted promotion configures the DNS Server role and service. AD-integrated zones and DC locator records are not yet provisioned by the Host DNS Engine.');
+    if (o.installDns !== false) warnings.push('Hosted promotion registers the first DC in Directory-backed DNS zones. Secure dynamic updates and actual LDAP/Kerberos protocol services are not implemented yet.');
     if (errors.length) return check;
     const request = {
       domainDnsName: String(o.domainName).trim().replace(/\.$/, '').toLowerCase(),
@@ -219,10 +219,19 @@
       if (await WS.store.save() === false) throw new Error('The Host could not persist the pending Machine configuration.');
       await WS.runtime.publishMachineFactsAndWait();
       const activation = await D.activate(dc.id);
+      let directoryRevision = activation.directoryRevision;
+      if (o.installDns !== false) {
+        const registration = await D.registerDns(dc.id, directoryRevision);
+        directoryRevision = registration.directoryRevision;
+        // Set the DC's own DNS client to its registered static address using
+        // the canonical Network Engine, never the standalone DNS model.
+        const endpoint = registration.result.endpoints[0];
+        await WS.net.shared.setDns(endpoint.interfaceId, { dnsServers: [endpoint.address] });
+      }
       try {
         // Match the existing standalone simulator's initial Administrator
         // behavior without creating a local copy of the Host directory.
-        await D.initializeAdministrator(sys.adminPassword, activation.directoryRevision);
+        await D.initializeAdministrator(sys.adminPassword, directoryRevision);
       } catch (cause) {
         if (!resuming || cause.code !== 'DIRECTORY_NOT_AUTHORIZED') throw cause;
         // A previous attempt may have committed the initial verifier but lost

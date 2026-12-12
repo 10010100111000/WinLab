@@ -161,6 +161,7 @@
     preflight: args => read('forest.preflight', args),
     bootstrap: args => read('forest.bootstrap', args),
     activate: domainControllerId => read('dc.activate', { domainControllerId }),
+    registerDns: (domainControllerId, expectedRevision) => mutate('dc.dns.register', { domainControllerId }, expectedRevision),
     session: () => auth('session.get'),
     signIn: (username, password) => auth('authenticate', { username, password }),
     signOut: () => auth('logout'),

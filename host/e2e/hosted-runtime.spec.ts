@@ -542,7 +542,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const options = {
       domainName: 'integration.example.test', netbios: 'INTEGRATION',
       safeModePassword: 'Hosted-Test-DSRM!2026',
-      forestMode: 'Win2025', domainMode: 'Win2025', installDns: false, noReboot: true
+      forestMode: 'Win2025', domainMode: 'Win2025', installDns: true, noReboot: true
     };
     const prerequisite = await ws.ad.checkForestPrerequisites(options);
     if (prerequisite.errors.length) throw new Error(prerequisite.errors.join('; '));
@@ -557,6 +557,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       domain: domain.result, revision: domain.directoryRevision, dc,
       legacyDirectory: ws.state.ad,
       promotion: ws.state.system.hostedPromotion,
+      dnsZones: await ws.protocol.dns.listZones('dns-server-01'),
+      dnsInterfaces: await ws.net.shared.listInterfaces(),
       preflightDomain, duplicate, restartNeeded: ws.sys.restartPending()
     };
   });
@@ -568,6 +570,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInfo.dc).toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
   expect(domainInfo.promotion).toMatchObject({ status: 'complete', domainId: domainInfo.domain.id, domainControllerId: domainInfo.dc.id });
   expect(domainInfo.restartNeeded).toBe(true);
+  expect(domainInfo.dnsZones).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'integration.example.test.', storage: 'directory', replicationScope: 'domain' }),
+    expect.objectContaining({ name: '_msdcs.integration.example.test.', storage: 'directory', replicationScope: 'forest' })
+  ]));
 
   // A normal simulated restart must preserve the Host-created Forest.
   await runtime.evaluate(async () => {
@@ -589,6 +595,24 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await login.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(login).toHaveCount(0);
   await expect(runtime.locator('#taskbar')).toBeVisible();
+
+  // Re-query the persisted DNS application partitions after a real restart.
+  const registeredZones = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const zones = await ws.protocol.dns.listZones('dns-server-01');
+    const zone = zones.find((item: any) => item.replicationScope === 'forest');
+    const records = await ws.protocol.dns.listRecords('dns-server-01', zone.id, { ownerName: '_ldap._tcp.dc', type: 'SRV' });
+    const con = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: con });
+    await ps.execute('Get-DnsServerZone');
+    return { zones, records, output: con.text(), errors: ps.errors.map((item: any) => item.message) };
+  });
+  expect(registeredZones.zones).toEqual(domainInfo.dnsZones);
+  expect(registeredZones.records).toEqual([expect.objectContaining({
+    type: 'SRV', data: { target: 'server01.integration.example.test.', port: 389, priority: 0, weight: 100 }
+  })]);
+  expect(registeredZones.errors).toEqual([]);
+  expect(registeredZones.output).toContain('integration.example.test');
 
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;

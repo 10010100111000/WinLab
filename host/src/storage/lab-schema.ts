@@ -110,6 +110,11 @@ const DnsZoneStateSchema = z.object({
   serial: z.number().int().min(1).max(4294967295),
   records: z.array(DnsResourceRecordSchema).max(10000)
 });
+const DirectoryDnsZoneStateSchema = DnsZoneStateSchema.omit({ fileName: true, storage: true }).extend({
+  storage: z.literal('directory'),
+  partitionId: id,
+  replicationScope: z.enum(['domain', 'forest'])
+}).strict();
 const DnsServiceConfigurationSchema = z.object({
   recursionEnabled: z.literal(false),
   allowZoneTransfers: z.literal(false),
@@ -250,6 +255,7 @@ const DirectoryReplicaStateSchema = z.object({
   highestCommittedUsn: z.number().int().nonnegative(),
   upToDatenessVector: z.record(z.string(), z.number().int().nonnegative()),
   attributeReplicationMetadata: z.record(z.string(), AttributeReplicationMetadataSchema),
+  dnsZones: z.record(z.string(), DirectoryDnsZoneStateSchema).optional(),
   revision: z.number().int().nonnegative()
 });
 const MachineCapabilitySnapshotSchema = z.object({
@@ -671,6 +677,52 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     const pair = replica.domainControllerId + ':' + replica.partitionId;
     if (replicaPairs.has(pair)) issue(['runtimeState', 'directoryReplicas', replicaId], 'A DC may host only one Replica for a given Partition.');
     replicaPairs.add(pair);
+
+    const partition = runtimeState.directoryPartitions[replica.partitionId];
+    const dc = runtimeState.domainControllers[replica.domainControllerId];
+    const domain = dc && runtimeState.domains[dc.domainId];
+    const forest = domain && runtimeState.forests[domain.forestId];
+    const forestRoot = forest && runtimeState.domains[forest.rootDomainId];
+    for (const [zoneId, zone] of Object.entries(replica.dnsZones || {})) {
+      const path = ['runtimeState', 'directoryReplicas', replicaId, 'dnsZones', zoneId];
+      const zoneObject = replica.objects[zoneId];
+      const container = zoneObject?.parentId ? replica.objects[zoneObject.parentId] : undefined;
+      const scopeDomain = zone.replicationScope === 'domain' ? domain : forestRoot;
+      const expectedName = scopeDomain && (zone.replicationScope === 'forest' ? '_msdcs.' : '') + scopeDomain.dnsName;
+      const expectedDn = scopeDomain && 'DC=' + (zone.replicationScope === 'domain' ? 'DomainDnsZones' : 'ForestDnsZones') + ','
+        + scopeDomain.dnsName.split('.').map(label => 'DC=' + label).join(',');
+      if (zone.id !== zoneId || zone.partitionId !== replica.partitionId || partition?.kind !== 'application'
+        || !domain || !forest || partition.forestId !== forest.id || !expectedName || !expectedDn
+        || (zone.replicationScope === 'domain' ? partition.domainId !== domain.id : partition.domainId !== undefined)
+        || partition.namingContextDn.toLowerCase() !== expectedDn.toLowerCase()
+        || zone.name.toLowerCase().replace(/\.$/, '') !== expectedName.toLowerCase()
+        || !zoneObject || zoneObject.lifecycle !== 'live' || !zoneObject.objectClasses.includes('dnsZone')
+        || zoneObject.rdnValue.toLowerCase() !== expectedName.toLowerCase()
+        || !container || container.lifecycle !== 'live' || container.rdnValue.toLowerCase() !== 'microsoftdns'
+        || container.parentId !== partition.rootObjectId) {
+        issue(path, 'Directory DNS zone must belong to its matching DNS Application Partition and live dnsZone object.');
+      }
+      const ids = new Set<string>();
+      const owners = new Map<string, string[]>();
+      for (const record of zone.records) {
+        if (ids.has(record.id)) issue(path, 'DNS Record IDs must be unique within a Zone.');
+        ids.add(record.id);
+        const owner = record.ownerName.toLowerCase();
+        owners.set(owner, [...(owners.get(owner) || []), record.type]);
+      }
+      if (zone.records.filter(record => record.type === 'SOA' && record.ownerName === '@').length !== 1
+        || !zone.records.some(record => record.type === 'NS' && record.ownerName === '@')) {
+        issue(path, 'A primary DNS Zone must have exactly one apex SOA and at least one apex NS record.');
+      }
+      for (const types of owners.values()) if (types.includes('CNAME') && types.length > 1) issue(path, 'A CNAME owner cannot contain other ordinary record types.');
+      for (const service of Object.values(runtimeState.services)) {
+        if (dc && service.hostMachineId === dc.machineId && service.serviceType === 'dns'
+          && Object.values(service.runtimeData.zones).some(fileZone =>
+            fileZone.name.toLowerCase().replace(/\.$/, '') === zone.name.toLowerCase().replace(/\.$/, ''))) {
+          issue(path, 'File-backed zones cannot shadow a Directory DNS zone on its DC.');
+        }
+      }
+    }
 
     const distinguishedNames = new Set<string>();
     for (const [objectId, object] of Object.entries(replica.objects)) {
