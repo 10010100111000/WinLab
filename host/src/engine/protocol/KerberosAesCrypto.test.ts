@@ -32,7 +32,7 @@ describe('Kerberos RFC 3961 / RFC 3962 AES cryptography', () => {
   });
 
   it('matches the Microsoft KILE AES128 key-creation vector', async () => {
-    const password = '\\uFFFF'.repeat(128);
+    const password = '\uFFFF'.repeat(128);
     const key = await kerberosAesStringToKey(password, 'DOMAIN.COMhostclient.domain.com', 16, 1000);
     expect(toHex(key)).toBe('b82ee122531c2d94821ac755bccb5879');
   });
