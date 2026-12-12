@@ -36,19 +36,8 @@ describe('Netlogon bounded NDR32 stubs', () => {
     expect(clear).toHaveLength(516);
     expect(new DataView(clear.buffer).getUint32(512,true)).toBe(128);
     expect(extractClearNewPassword(clear)).toEqual(password);
-    const request={primaryName:'\\\\DC01',accountName:'PC01
-    const wire=encodeReqChallenge({primaryName:null,computerName:'PC',clientChallenge:new Uint8Array(8)});
-    expect(()=>decodeReqChallenge(wire.slice(0,-1))).toThrow();
-    expect(()=>decodeReqChallenge(Uint8Array.of(...wire,0))).toThrow();
-    const bad=wire.slice();bad.set(bytes('ffffffff'),4);
-    expect(()=>decodeReqChallenge(bad)).toThrow();
-    expect(()=>encodeReqChallenge({primaryName:null,computerName:'P\0C',clientChallenge:new Uint8Array(8)})).toThrow();
-    expect(()=>encodeReqChallenge({primaryName:null,computerName:'PC',clientChallenge:new Uint8Array(7)})).toThrow();
-  });
-});
-,secureChannelType:2,computerName:'PC01',
-      authenticator:{credential:bytes('0102030405060708'),timestamp:1234},
-      returnAuthenticator:{credential:bytes('1122334455667788'),timestamp:0},clearNewPassword:clear};
+    const request={primaryName:'\\\\DC01',accountName:'PC01$',secureChannelType:2,computerName:'PC01',
+      authenticator:{credential:bytes('0102030405060708'),timestamp:1234},clearNewPassword:clear};
     expect(decodePasswordSet2Request(encodePasswordSet2Request(request))).toEqual(request);
     const response={returnAuthenticator:{credential:bytes('aabbccddeeff0011'),timestamp:0},status:NTSTATUS.STATUS_WRONG_PASSWORD};
     expect(decodePasswordSet2Response(encodePasswordSet2Response(response))).toEqual(response);

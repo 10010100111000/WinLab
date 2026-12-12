@@ -340,14 +340,40 @@ export class NetlogonSecureChannel {
   async setMachinePassword(password:Uint8Array,primaryName:string|null,
     correlationId:string=crypto.randomUUID()):Promise<void>{
     if(this.closed)throw new Error('Netlogon Secure Channel is closed.');
+    if((this.state.negotiatedFlags&NETLOGON_NEG_SUPPORTS_PASSWORD_SET2)===0)
+      throw new NetlogonStatusError(NTSTATUS.STATUS_NOT_IMPLEMENTED,'NetrServerPasswordSet2');
     let clear:Uint8Array|undefined,encrypted:Uint8Array|undefined;
     const id=this.state.association.associationId;
     try{
       clear=createClearNewPassword(password);
       encrypted=await this.passwordMaterial.withMaterial(key=>encryptNetlogonPassword(key,clear!));
       const authenticator=await this.state.authenticator.createRequest(id);
-      const stub=encodePasswordSet2Request({primaryName,accountName:this.computerName+'
+      const stub=encodePasswordSet2Request({primaryName,accountName:this.computerName+'$',
+        secureChannelType:WORKSTATION_SECURE_CHANNEL,computerName:this.computerName,authenticator,clearNewPassword:encrypted});
+      const response=await this.state.association.call(NETLOGON_OPNUM.PASSWORD_SET2,stub,correlationId);
+      if(!response.ok){this.close();throw new Error(response.error.message);}
+      const decoded=decodePasswordSet2Response(response.result);
+      try{await this.state.authenticator.verifyResponse(id,decoded.returnAuthenticator);}
+      catch{this.close();throw new Error('Netlogon password-set return authenticator verification failed.');}
+      if(decoded.status!==NTSTATUS.STATUS_SUCCESS){
+        const error=new NetlogonStatusError(decoded.status,'NetrServerPasswordSet2');
+        if(decoded.status===NTSTATUS.STATUS_ACCESS_DENIED)this.close();
+        throw error;
+      }
+      // The Host transaction updates both member and DC references. Retire
+      // this channel so subsequent calls must bind with the new secret.
+      this.close();
+    }catch(error){
+      if(!(error instanceof NetlogonStatusError)&&!this.closed)this.close();
+      throw error;
+    }finally{clear?.fill(0);encrypted?.fill(0);}
+  }
+  close(): void {
+    if (this.closed) return;
+    this.closed = true; this.passwordMaterial.dispose(); this.state.authenticator.dispose(); this.state.association.close();
+  }
 }
+
 export type SecureChannelResult =
   | { ok: true; result: NetlogonSecureChannel }
   | { ok: false; error: { code: string; message: string; status?: number } };

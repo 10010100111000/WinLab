@@ -1,6 +1,6 @@
 // MS-NRPC 2.1, 3.5.4.4.1 and 3.5.4.4.2. Bounded NDR32 subset.
 // Top-level unique PrimaryName pointer (null or immediate string referent),
-// reference strings and credential structs, 16-bit NDR enum, ULONG/NTSTATUS.
+// reference strings and credential structs, NDR32 enum, ULONG/NTSTATUS.
 // RPC bind/association headers are handled separately by RpcWire.
 import { NdrReader, NdrWriter, type RpcSyntax } from './RpcWire';
 import type { Authenticate3Request, Authenticate3Response } from './NetlogonNegotiation';
@@ -25,7 +25,7 @@ export interface Authenticate3WireRequest extends Authenticate3Request { primary
 export interface Authenticate3WireResponse extends Authenticate3Response { status: number }
 export interface PasswordSet2Request {
   primaryName: PrimaryName; accountName: string; secureChannelType: number; computerName: string;
-  authenticator: NetlogonAuthenticator; returnAuthenticator: NetlogonAuthenticator; clearNewPassword: Uint8Array;
+  authenticator: NetlogonAuthenticator; clearNewPassword: Uint8Array;
 }
 export interface PasswordSet2Response { returnAuthenticator: NetlogonAuthenticator; status: number }
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
@@ -86,14 +86,13 @@ export function encodePasswordSet2Request(p:PasswordSet2Request):Uint8Array{
   check(Number.isInteger(p.secureChannelType)&&p.secureChannelType>=0&&p.secureChannelType<=0xffffffff,'Invalid SecureChannelType.');
   check(p.clearNewPassword.length===516,'NL_TRUST_PASSWORD must contain 512 buffer bytes and a 4-byte length.');
   const w=new NdrWriter();writePrimary(w,p.primaryName);name(w,p.accountName);w.u32(p.secureChannelType);
-  name(w,p.computerName);writeAuthenticator(w,p.authenticator);writeAuthenticator(w,p.returnAuthenticator);
+  name(w,p.computerName);writeAuthenticator(w,p.authenticator);
   w.bytes(p.clearNewPassword);return w.finish();
 }
 export function decodePasswordSet2Request(bytes:Uint8Array):PasswordSet2Request{
   const r=new NdrReader(bytes),primaryName=readPrimary(r),accountName=readName(r),secureChannelType=r.u32(),
-    computerName=readName(r),authenticator=readAuthenticator(r),returnAuthenticator=readAuthenticator(r),
-    clearNewPassword=r.bytes(516);
-  r.finish();return {primaryName,accountName,secureChannelType,computerName,authenticator,returnAuthenticator,clearNewPassword};
+    computerName=readName(r),authenticator=readAuthenticator(r),clearNewPassword=r.bytes(516);
+  r.finish();return {primaryName,accountName,secureChannelType,computerName,authenticator,clearNewPassword};
 }
 export function encodePasswordSet2Response(p:PasswordSet2Response):Uint8Array{
   check(Number.isInteger(p.status)&&p.status>=0&&p.status<=0xffffffff,'Invalid PasswordSet2 status.');

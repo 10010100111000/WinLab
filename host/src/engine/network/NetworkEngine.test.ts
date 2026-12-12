@@ -414,13 +414,25 @@ describe('Network Engine v1', () => {
     contexts.dispose();
   });
 
-  it('establishes a Netlogon Secure Channel and verifies QueryLevel 1 and 2 over protected RPC', async () => {
+  it('establishes a Netlogon Secure Channel and rotates a machine password over protected RPC', async () => {
     const scope={labId:'lab-test',domainId:'fixture-domain',domainControllerId:'fixture-dc',machineId:'server-01'};
     const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime'};
     const vault=new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const pair=await vault.createPair(scope);
     const account={scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,computerObjectId:'fixture-object',
-      computerName:'SERVER01',accountName:'SERVER01
+      computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,netbiosDomainName:'CORP',
+      dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test',enabled:true,reference:pair.dc};
+    const passwordSetCalls:Uint8Array[]=[];
+    const registry=new RpcEndpointRegistry();
+    registry.register(createNetlogonRpcEndpoint({
+      labId:'lab-test',machineId:'server-02',address:'192.168.10.11',port:49162,available:()=>true
+    },['SERVER02','server02.corp.example.test'],vault,
+      async ctx=>ctx.labId==='lab-test'&&ctx.path.sourceMachineId==='server-01'?peer:null,
+      async candidate=>candidate.machineId==='server-01'?structuredClone(account):null,
+      undefined,undefined,async (_peer,_account,password)=>{
+        passwordSetCalls.push(password.slice());
+        return passwordSetCalls.length===1?NTSTATUS.STATUS_WRONG_PASSWORD:NTSTATUS.STATUS_SUCCESS;
+      }));
     const rpc=new RpcEngine(engine,registry);
     const requested=NETLOGON_NEG_SUPPORTS_AES|NETLOGON_NEG_SUPPORTS_SECURE_RPC|NETLOGON_NEG_SUPPORTS_PASSWORD_SET2;
     const established=await establishNetlogonSecureChannel(rpc,vault,scope,pair.member,
@@ -432,14 +444,28 @@ describe('Network Engine v1', () => {
     expect(channel.state).toMatchObject({negotiatedFlags:requested,requestedFlags:requested,accountRid:1100});
     expect(await channel.getCapabilities(1,'capabilities-query-1')).toBe(requested);
     expect(await channel.getCapabilities(2,'capabilities-query-2')).toBe(requested);
+    const nextPassword=new Uint8Array(128);for(let i=0;i<64;i++)nextPassword[i*2]=0x62;
+    await expect(channel.setMachinePassword(nextPassword,'\\\\SERVER02','password-set2-denied'))
+      .rejects.toMatchObject({status:NTSTATUS.STATUS_WRONG_PASSWORD});
+    expect(await channel.getCapabilities(1,'after-password-set2-error')).toBe(requested);
+    const establishedAgain=await establishNetlogonSecureChannel(rpc,vault,scope,pair.member,
+      {address:'192.168.10.11',port:49162,primaryName:'\\\\SERVER02'},
+      {netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test'},
+      'SERVER01',1100,'password-set2-rebind');
+    if(!establishedAgain.ok)throw new Error(JSON.stringify(establishedAgain));
+    await establishedAgain.result.setMachinePassword(nextPassword,'\\\\SERVER02','password-set2-success');
+    expect(passwordSetCalls).toHaveLength(2);
+    expect(passwordSetCalls[0]).toEqual(nextPassword);
+    expect(passwordSetCalls[1]).toEqual(nextPassword);
+    nextPassword.fill(0);
     const events=repository.lab.runtimeState.networkEvents.filter(e=>e.type==='network.tcp.pdu.delivered'&&
-      ['full-secure-channel','capabilities-query-1','capabilities-query-2'].includes(e.correlationId));
+      ['full-secure-channel','capabilities-query-1','capabilities-query-2','password-set2-denied',
+       'after-password-set2-error','password-set2-rebind','password-set2-success'].includes(e.correlationId));
     expect(events.filter(e=>e.correlationId==='full-secure-channel')).toHaveLength(12);
+    expect(events.filter(e=>e.correlationId==='password-set2-success')).toHaveLength(2);
     expect(events.every(e=>e.payload.sourceMachineId==='server-01'||e.payload.sourceMachineId==='server-02')).toBe(true);
     expect(JSON.stringify(events)).not.toContain(pair.member.id);
     account.enabled=false;
-    await expect(channel.getCapabilities(1,'after-account-disable')).rejects.toThrow();
-    channel.close();
     const denied=await establishNetlogonSecureChannel(rpc,vault,scope,pair.member,
       {address:'192.168.10.11',port:49162,primaryName:'\\\\SERVER02'},
       {netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test'},

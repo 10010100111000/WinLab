@@ -13,7 +13,7 @@ import { decodeProtectedRpc, encodeProtectedRpc } from './RpcProtectedWire';
 export type RpcCallContext = Readonly<{ labId: string; path: HostUdpDeliveryPath; correlationId: string; associationId: string }>;
 export type RpcOperation = (stub: Uint8Array, context: RpcCallContext) => Uint8Array | Promise<Uint8Array>;
 export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<number, RpcOperation> }
-// Protected associations pin one protected operation. An endpoint may separately
+// Protected associations pin a fixed allow-list of protected operations. An endpoint may separately
 // expose a small unprotected bootstrap allow-list for session-key negotiation.
 // No unprotected header can select an operation outside either fixed list.
 export interface RpcEndpointSecurity {

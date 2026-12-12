@@ -128,17 +128,7 @@ export class NetlogonSecurityContexts {
     if(request.secureChannelType!==WORKSTATION_SECURE_CHANNEL)
       return {ok:true,result:{returnAuthenticator:{credential:new Uint8Array(8),timestamp:0},status:NTSTATUS.STATUS_INVALID_PARAMETER}};
     if(request.computerName.toLowerCase()!==entry.binding.netbiosComputerName.toLowerCase()||
-      request.accountName.toLowerCase()!==(entry.binding.netbiosComputerName+'
-    const entry=this.#active.get(associationId);this.#active.delete(associationId);
-    entry?.security.dispose();entry?.authenticator.dispose();entry?.sessionMaterial.dispose();
-  }
-  dispose():void{
-    for(const entry of this.#pending.values())entry.material.dispose();
-    for(const entry of this.#active.values()){entry.security.dispose();entry.authenticator.dispose();entry.sessionMaterial.dispose();}
-    this.#pending.clear();this.#active.clear();
-  }
-}
-).toLowerCase()){
+      request.accountName.toLowerCase()!==(entry.binding.netbiosComputerName+'$').toLowerCase()){
       this.close(ctx.associationId);return denied();
     }
     let returned:NetlogonAuthenticator;
@@ -157,7 +147,10 @@ export class NetlogonSecurityContexts {
       try{status=await apply(password,entry.binding);}
       catch{status=NTSTATUS.STATUS_ACCESS_DENIED;}
       if(!Number.isInteger(status)||status<0||status>0xffffffff)status=NTSTATUS.STATUS_ACCESS_DENIED;
-      if(!await this.validate(ctx))return denied();
+      if(this.#active.get(ctx.associationId)!==entry||entry.expiresAt<=this.now()||
+        entry.security.disposed||entry.authenticator.closed)return denied();
+      // The account's trust reference may have been rotated by apply(). Keep
+      // this authenticated association alive long enough to return its result.
       return {ok:true,result:{returnAuthenticator:returned,status}};
     }catch{
       this.close(ctx.associationId);return denied();
