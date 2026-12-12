@@ -1966,8 +1966,9 @@ export class DirectoryEngine {
             eventPayload = { objectId, section: args.section, index: args.index, aceType: ace.aceType, trusteeSid: ace.trusteeSid };
           } else {
             const args = aclRequest.arguments;
-            if ((args.controlFlags.includes('SACL_PRESENT') || args.controlFlags.includes('SACL_PROTECTED'))
-              && authContext && !authContext.tokenSids.includes('S-1-5-32-544')
+            const saclFlagsChanged = ['SACL_PRESENT', 'SACL_PROTECTED'].some(flag =>
+              args.controlFlags.includes(flag as typeof args.controlFlags[number]) !== descriptor.controlFlags.includes(flag));
+            if (saclFlagsChanged && authContext && !authContext.tokenSids.includes('S-1-5-32-544')
               && authContext.principalSid !== 'S-1-5-18') {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Changing SACL control flags requires SeSecurityPrivilege.'), changed: false };
             }

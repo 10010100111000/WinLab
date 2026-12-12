@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.14  
+> 版本：0.15  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1106,3 +1106,14 @@ Hosted ADUC 复用现有 `WS.mmc.create`、目录树、结果列表和 Win32 表
 - 保留 Standalone 的现有 ADUC 与本地模型。尚不支持完整 Windows ADUC 属性页、批量操作、递归删除、意外删除保护、Security / Advanced Security Settings 和完整 MMC Advanced Features；当前仅迁移窗口级菜单及对话框，其他旧应用调用入口仍待处理。
 
 浏览器测试覆盖真实 MMC 树导航、通过 GUI 创建 OU 和禁用用户、编辑属性、PowerShell 反查同一对象，以及退出登录清除目录树、属性对话框和结果。其他 GUI 写操作仍需更完整的交互测试。
+
+
+### Hosted ADUC Security v1
+
+ADUC 的对象属性对话框、Action 菜单和 MMC 工具栏可打开 Security / Advanced Security Settings。界面通过 Directory Client 的 security-descriptor.effective.get 查询原始显式 DACL 与继承投影，按原始顺序显示 ACE index、类型、SID、Access Mask、Object Type GUID、Inherited Object Type GUID 和继承标记。Owner / Primary Group 当前仅展示。
+
+高级设置支持单条显式 DACL ACE 的添加（明确指定插入索引）和删除，以及 DACL_PROTECTED 的启用/关闭。禁用继承仅移除继承投影，不将继承 ACE 转为显式 ACE。所有操作都使用打开时的 Directory Revision、Host 认证上下文和已有 WRITE_DAC 检查；继承条目不可直接编辑。SACL 若有读取权限则只读展示，不模拟完整的 Audit Success/Failure 策略。SACL 控制标记权限检查基于实际标记变化：普通 Owner 可以在保持 SACL 标记不变的前提下修改 DACL_PROTECTED，但无 SeSecurityPrivilege 不能新增或移除 SACL 控制标记。
+
+Effective Access 仅检查当前 Host 身份及其 Token，对指定 Mask 和可选 Object Type GUID 返回 Granted / Remaining Mask、匹配 ACE 索引及原因。不接受客户端提供 Token SID 或任意用户上下文；其他身份需通过正常域认证切换。尚未实现 Owner 写入、任意用户 Effective Access 推演、完整 Windows 高级属性页及批量 ACL 编辑。
+
+浏览器验收通过真实 Windows 模拟桌面交互登录进入 MMC，操作 Security/Advanced 对话框、AccessCheck、单条 ACE 添加删除、继承开关，并以 Host 读取核对结果。单元测试验证普通 Owner 的 DACL_PROTECTED 修改与 SACL 标记变化拒绝行为。

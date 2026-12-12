@@ -514,7 +514,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 
 
 test('Hosted Directory client, ADUC and PowerShell share authorized Host reads and writes', async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
   await finishOobe(runtime, 'Hosted-Test-Local!2026');
@@ -580,6 +580,15 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const state = await getPersistedNetworkState(page);
     return state.machineCapabilities['server-01']?.windowsServices?.NTDS;
   }).toBe('running');
+
+  // The separate Host Directory session does not unlock the simulated
+  // Windows desktop. Complete the ordinary interactive logon first.
+  await runtime.locator('#overlays .overlay.lock').click();
+  const login = runtime.locator('#overlays .overlay.login');
+  await login.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await login.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(login).toHaveCount(0);
+  await expect(runtime.locator('#taskbar')).toBeVisible();
 
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -768,6 +777,71 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(guiResult.errors).toEqual([]);
   expect(guiResult.output).toContain('gui-student');
   expect(guiResult.legacyDirectory).toBeNull();
+
+  // Open the security projection in the existing ADUC MMC. Use the actual
+  // permission-entry dialog and compare the resulting descriptor to Host.
+  const security = runtime.locator('.hosted-aduc-security');
+  const openSecurity = async () => {
+    await list.getByText('GUI-Student', { exact: true }).click();
+    await aduc.locator('button[title="Security settings"]').click();
+    await expect(security).toContainText('GUI-Student - Security');
+    await security.getByRole('button', { name: 'Advanced…', exact: true }).click();
+    await expect(security).toContainText('Advanced Security Settings for GUI-Student');
+  };
+  const aclFixture = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const trustee = await D.findIdentity('ps-alice', 'user', domain.namingContextPartitionId);
+    const before = await D.effectiveSecurity(user.id);
+    return { id: user.id, trusteeSid: trustee.objectSid, beforeDacl: before.result.explicit.dacl.length };
+  });
+  const readAcl = () => runtime.evaluate(async id => {
+    const D = (window as typeof window & { WS: any }).WS.directory;
+    return (await D.effectiveSecurity(id)).result;
+  }, aclFixture.id);
+
+  await openSecurity();
+  await expect(security).toContainText('Owner:');
+  await expect(security.locator('.hosted-acl-entries')).toContainText('Inherited');
+  await security.getByRole('button', { name: 'Check access', exact: true }).click();
+  await expect(security.locator('.hosted-effective-access-result')).toHaveValue(/^Granted/);
+  await security.getByRole('button', { name: 'Add…', exact: true }).click();
+  await expect(dialog).toContainText('Permission Entry for GUI-Student');
+  await dialog.getByLabel('trusteeSid', { exact: true }).fill(aclFixture.trusteeSid);
+  await dialog.getByLabel('accessMask', { exact: true }).fill('0x00000020');
+  await dialog.getByLabel('objectTypeGuid', { exact: true }).fill('bf967950-0de6-11d0-a285-00aa003049e2');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(security).toHaveCount(0);
+  const added = await readAcl();
+  expect(added.explicit.dacl).toHaveLength(aclFixture.beforeDacl + 1);
+  expect(added.explicit.dacl.at(-1)).toMatchObject({
+    trusteeSid: aclFixture.trusteeSid, aceType: 'allow', accessMask: 32,
+    objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', inherited: false
+  });
+
+  await openSecurity();
+  await security.locator('[data-id="dacl:explicit:' + aclFixture.beforeDacl + '"]').click();
+  await security.getByRole('button', { name: 'Remove…', exact: true }).click();
+  await expect(dialog).toContainText('Remove Permission Entry');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.dacl).toHaveLength(aclFixture.beforeDacl);
+
+  await openSecurity();
+  await security.getByRole('button', { name: 'Disable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  const protectedAcl = await readAcl();
+  expect(protectedAcl.explicit.controlFlags).toContain('DACL_PROTECTED');
+  expect(protectedAcl.inherited.dacl).toEqual([]);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Enable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).inherited.dacl.length).toBeGreaterThan(0);
 
   // An open property dialog must not survive a sign-out or keep the old
   // identity's writable fields visible.

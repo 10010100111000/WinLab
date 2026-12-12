@@ -399,7 +399,8 @@
           F.row('Distinguished name:', F.value(o.distinguishedName)), F.row('Object GUID:', F.value(o.objectGuid)),
           o.objectSid ? F.row('SID:', F.value(o.objectSid)) : null,
           ...inputs.map(f => F.row(f.label + ':', f.input)), F.sep(),
-          F.note('Readable attributes (Host projection):'), F.textarea({ value: info.join('\n'), rows: 8, readOnly: true })),
+          F.note('Readable attributes (Host projection):'), F.textarea({ value: info.join('\n'), rows: 8, readOnly: true }),
+          F.button('Security…', () => security(o))),
         submit: revision => {
           const changes = {};
           for (const f of inputs) if (f.input.value !== (f.values[0] || '')) changes[f.name] = f.input.value ? str(f.input.value) : [];
@@ -466,6 +467,205 @@
           return (add.value ? D.addMember : D.removeMember)(...ids, r);
         } });
     });
+    // Ordered ACL projection: show stored ACE order and inherited entries
+    // separately. Edits are individual Host transactions, never local ACL edits.
+    const accessRights = [
+      ['Generic All', '0x10000000'], ['Generic Read', '0x80000000'],
+      ['Generic Write', '0x40000000'], ['Generic Execute', '0x20000000'],
+      ['Create Child', '0x00000001'], ['Delete Child', '0x00000002'],
+      ['List Children', '0x00000004'], ['Validated Write / Self', '0x00000008'],
+      ['Read Property', '0x00000010'], ['Write Property', '0x00000020'],
+      ['Delete Tree', '0x00000040'], ['List Object', '0x00000080'],
+      ['Control Access (Extended Right)', '0x00000100'], ['Delete', '0x00010000'],
+      ['Read Control', '0x00020000'], ['Write DACL', '0x00040000'], ['Write Owner', '0x00080000']
+    ];
+    const hex = n => '0x' + (n >>> 0).toString(16).padStart(8, '0');
+    function accessMask(value) {
+      if (!/^(?:0x[0-9a-f]{1,8}|\d{1,10})$/i.test(value.trim())) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Enter a 32-bit hexadecimal or decimal access mask.');
+      const mask = Number(value.trim());
+      if (!Number.isSafeInteger(mask) || mask < 1 || mask > 0xffffffff) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'The access mask must be between 1 and 0xffffffff.');
+      return mask;
+    }
+    function guid(value) {
+      const normalized = value.trim().replace(/^\{|\}$/g, '').toLowerCase();
+      if (normalized && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalized)) {
+        throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Enter a valid Schema GUID.');
+      }
+      return normalized || undefined;
+    }
+    function maskField(name, initial) {
+      const input = field(name, F.text({ value: initial }));
+      const preset = F.select([{ value: '', label: 'Choose a right…' }, ...accessRights.map(([label, value]) => ({ label, value }))], '');
+      preset.addEventListener('change', () => { if (preset.value) input.value = preset.value; });
+      return { input, node: h('div', preset, input) };
+    }
+    function principalLabel(sid, ctx) {
+      if (!sid) return 'Not set';
+      const special = {
+        'S-1-1-0': 'Everyone', 'S-1-5-18': 'SYSTEM', 'S-1-5-11': 'Authenticated Users',
+        'S-1-5-10': 'SELF', 'S-1-3-0': 'CREATOR OWNER', 'S-1-3-1': 'CREATOR GROUP', 'S-1-3-4': 'OWNER RIGHTS',
+        'S-1-5-32-544': 'Administrators'
+      };
+      const name = special[sid] || ctx.state.objects.find(o => o.objectSid === sid)?.rdnValue;
+      return name ? name + ' (' + sid + ')' : sid;
+    }
+    const security = action(async (o, advanced = false) => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      const response = await D.effectiveSecurity(o.id);
+      ctx.guard();
+      if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The security descriptor changed. Refresh and reopen it.');
+      const projection = response.result;
+      const descriptor = projection.explicit;
+      const saclReadable = projection.saclReadable === true;
+      const protectedDacl = descriptor.controlFlags.includes('DACL_PROTECTED');
+      const entries = [];
+      for (const section of ['dacl', ...(saclReadable && advanced ? ['sacl'] : [])]) {
+        for (const [index, ace] of descriptor[section].entries()) entries.push({ id: section + ':explicit:' + index, section, index, source: 'Explicit', ace });
+        for (const [index, ace] of projection.inherited[section].entries()) entries.push({ id: section + ':inherited:' + index, section, index, source: 'Inherited', ace });
+      }
+      const frame = WS.ui.modal({ title: advanced ? 'Advanced Security Settings for ' + o.rdnValue : o.rdnValue + ' - Security',
+        width: 780, className: 'w32-dlg hosted-aduc-security', closeValue: null });
+      frame.box.style.maxWidth = 'calc(100vw - 24px)';
+      frame.box.style.maxHeight = 'calc(100vh - 48px)';
+      frame.body.style.minHeight = '0';
+      frame.body.style.overflowY = 'auto';
+      dialogs.set(frame, ctx.identityGuard);
+      const details = F.textarea({ rows: 4, readOnly: true });
+      const select = row => {
+        details.value = row ? [
+          'Trustee SID: ' + row.ace.trusteeSid,
+          'Access mask: ' + hex(row.ace.accessMask),
+          'Object type GUID: ' + (row.ace.objectTypeGuid || 'All applicable types'),
+          'Inherited object type GUID: ' + (row.ace.inheritedObjectTypeGuid || 'All applicable classes'),
+          'Inheritance flags: ' + (row.ace.inheritanceFlags.join(', ') || 'None'),
+          'Propagation flags: ' + (row.ace.propagationFlags.join(', ') || 'None')
+        ].join('\n') : '';
+      };
+      const list = WS.ui.listView({
+        columns: [
+          { key: 'source', label: 'Source', width: 85 },
+          { key: 'section', label: 'ACL', width: 55, value: row => row.section.toUpperCase() },
+          { key: 'order', label: 'Index', width: 50, value: row => row.index },
+          { key: 'type', label: 'Type', width: 60, value: row => row.ace.aceType },
+          { key: 'principal', label: 'Principal', width: 280, value: row => principalLabel(row.ace.trusteeSid, ctx) },
+          { key: 'mask', label: 'Access mask', width: 110, value: row => hex(row.ace.accessMask) }
+        ],
+        rows: () => entries, getId: row => row.id, multi: false, sortKey: null,
+        onSelect: rows => select(rows[0]), onActivate: select
+      });
+      list.el.classList.add('hosted-acl-entries');
+      list.el.style.height = '205px';
+      list.el.style.minHeight = '100px';
+      const close = () => frame.close(null);
+      const complete = async promise => {
+        const result = await promise;
+        if (result?.ok) close();
+      };
+      const add = action(async () => {
+        ctx.guard();
+        const sid = field('trusteeSid', F.text());
+        const known = F.select([{ value: '', label: 'Choose a visible principal…' },
+          ...ctx.state.objects.filter(p => p.objectSid && principal(p)).map(p => ({ value: p.objectSid, label: p.rdnValue + ' (' + p.objectSid + ')' })),
+          { value: 'S-1-5-11', label: 'Authenticated Users' }, { value: 'S-1-1-0', label: 'Everyone' },
+          { value: 'S-1-5-10', label: 'SELF' }, { value: 'S-1-3-4', label: 'OWNER RIGHTS' },
+          { value: 'S-1-3-0', label: 'CREATOR OWNER' }, { value: 'S-1-3-1', label: 'CREATOR GROUP' }], '');
+        known.addEventListener('change', () => { if (known.value) sid.value = known.value; });
+        const aceType = field('aceType', F.select(['allow', 'deny'], 'allow'));
+        const mask = maskField('accessMask', '0x00000020');
+        const objectType = field('objectTypeGuid', F.text());
+        const inheritedType = field('inheritedObjectTypeGuid', F.text());
+        const appliesTo = field('appliesTo', F.select([
+          { value: 'this', label: 'This object only' }, { value: 'all', label: 'This object and descendants' },
+          { value: 'descendants', label: 'Descendant objects only' }], 'this'));
+        const noPropagate = field('noPropagate', F.checkbox('Apply only to immediate children', false));
+        const insertion = field('aceIndex', F.number({ value: descriptor.dacl.length, min: 0, max: descriptor.dacl.length }));
+        await complete(edit(o, ctx, {
+          title: 'Permission Entry for ' + o.rdnValue, width: 660,
+          content: h('div', F.row('Principal:', h('div', known, sid)), F.row('Type:', aceType), F.row('Access mask:', mask.node),
+            F.row('Object type GUID:', objectType), F.row('Inherited class GUID:', inheritedType),
+            F.row('Applies to:', appliesTo), noPropagate, F.row('Explicit ACE index:', insertion),
+            F.note('ACE order matters. Enter the insertion index explicitly; existing ACEs are not reordered.')),
+          submit: revision => {
+            const trusteeSid = sid.value.trim().toUpperCase();
+            const index = Number(insertion.value);
+            if (!/^S-1-(?:\d+-)*\d+$/.test(trusteeSid)) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Enter a valid trustee SID.');
+            if (!insertion.value || !Number.isInteger(index) || index < 0 || index > descriptor.dacl.length) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'The insertion index is invalid.');
+            const objectTypeGuid = guid(objectType.value), inheritedObjectTypeGuid = guid(inheritedType.value);
+            const inherits = appliesTo.value !== 'this';
+            if (!inherits && (inheritedObjectTypeGuid || noPropagate.checked)) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Inheritance settings require descendants.');
+            return D.addAce(o.id, 'dacl', {
+              aceType: aceType.value, trusteeSid, accessMask: accessMask(mask.input.value),
+              ...(objectTypeGuid ? { objectTypeGuid } : {}), ...(inheritedObjectTypeGuid ? { inheritedObjectTypeGuid } : {}),
+              inheritanceFlags: inherits ? ['container-inherit', 'object-inherit'] : [],
+              propagationFlags: [...(appliesTo.value === 'descendants' ? ['inherit-only'] : []), ...(noPropagate.checked ? ['no-propagate'] : [])],
+              inherited: false
+            }, index, revision);
+          }
+        }));
+      });
+      const remove = action(async () => {
+        ctx.guard();
+        const row = list.selected()[0];
+        if (!row || row.source !== 'Explicit' || row.section !== 'dacl') throw fail('DIRECTORY_OBJECT_PROTECTED', 'Select an explicit DACL entry. Inherited and audit entries cannot be removed here.');
+        await complete(edit(o, ctx, {
+          title: 'Remove Permission Entry', okLabel: 'Yes',
+          content: F.note('Remove explicit DACL index ' + row.index + ' for ' + principalLabel(row.ace.trusteeSid, ctx) + '?'),
+          submit: revision => D.removeAce(o.id, 'dacl', row.index, revision)
+        }));
+      });
+      const inheritance = action(async () => {
+        ctx.guard();
+        const flags = descriptor.controlFlags.filter(flag => flag !== 'DACL_PROTECTED');
+        if (!protectedDacl) flags.push('DACL_PROTECTED');
+        await complete(edit(o, ctx, {
+          title: protectedDacl ? 'Enable Inheritance' : 'Disable Inheritance', okLabel: 'Yes',
+          content: F.note(protectedDacl
+            ? 'Enable inherited DACL entries from parent objects.'
+            : 'Remove inherited DACL projections. Explicit entries are retained. Converting inherited entries to explicit entries is not supported.'),
+          submit: revision => D.setSecurityControlFlags(o.id, flags, revision)
+        }));
+      });
+      const mask = maskField('effectiveMask', '0x00000020');
+      const objectGuid = field('effectiveObjectTypeGuid', F.text());
+      const checkResult = F.textarea({ rows: 4, readOnly: true });
+      checkResult.classList.add('hosted-effective-access-result');
+      const check = action(async () => {
+        ctx.guard();
+        checkResult.value = 'Checking…';
+        try {
+          const checked = await D.checkAccess(o.id, accessMask(mask.input.value), guid(objectGuid.value));
+          ctx.guard();
+          if (!frame.shade.isConnected) return;
+          if (checked.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'Refresh the security descriptor.');
+          const r = checked.result;
+          checkResult.value = [
+            r.granted ? 'Granted' : 'Denied', 'Principal SID: ' + r.principalSid,
+            'Requested: ' + hex(r.requestedAccessMask) + ' • Granted: ' + hex(r.grantedAccessMask) + ' • Remaining: ' + hex(r.remainingAccessMask),
+            'Matched ACE indexes (effective DACL): ' + r.matchedAceIndexes.join(', ') + ' • Reason: ' + r.reason
+          ].join('\n');
+        } catch (cause) {
+          if (frame.shade.isConnected) checkResult.value = errorText(cause);
+        }
+      });
+      frame.body.appendChild(h('div.w32.aduc-form', F.note(o.distinguishedName),
+        F.row('Owner:', F.value(principalLabel(descriptor.ownerSid, ctx))),
+        F.row('Primary group:', F.value(principalLabel(descriptor.groupSid, ctx))),
+        F.note('Directory Revision ' + ctx.revision + ' • Security Descriptor Revision ' + descriptor.revision),
+        F.note(protectedDacl ? 'DACL inheritance disabled' : 'DACL inheritance enabled'),
+        list.el, details,
+        advanced ? h('div.aduc-buttons', F.button('Add…', add), F.button('Remove…', remove),
+          F.button(protectedDacl ? 'Enable inheritance…' : 'Disable inheritance…', inheritance)) : null,
+        advanced ? F.group('Effective Access — current authenticated account', F.row('Access mask:', mask.node),
+          F.row('Object type GUID:', objectGuid), F.button('Check access', check), checkResult,
+          F.note('Checks the current Host token only. This is not a prediction for another principal.')) : null,
+        advanced ? F.note(saclReadable ? 'SACL entries are displayed for reference; audit configuration is not editable here.'
+          : 'The SACL is not readable in this session.') : null));
+      if (!advanced) frame.footer.append(F.button('Advanced…', () => { close(); void security(o, true); }));
+      frame.footer.append(F.button('Close', close));
+      await frame.promise;
+      dialogs.delete(frame);
+    });
+
     const createMenu = p => canNew(p) && !loading ? [
       { label: '&User', icon: I.newUser, action: () => createObject(p, 'user') },
       { label: '&Group', icon: I.newGroup, action: () => createObject(p, 'group') },
@@ -474,6 +674,7 @@
     ].filter(Boolean) : [];
     const menu = o => !o || loading ? [] : [
       canNew(o) ? { label: '&New', items: () => createMenu(o) } : null,
+      { label: '&Security...', icon: I.key, action: () => security(o) },
       type(o) === 'user' ? { label: 'Reset &Password...', action: () => reset(o) } : null,
       account(o) ? { label: '&Enable Account', action: () => setEnabled(o, true) } : null,
       account(o) ? { label: '&Disable Account', action: () => setEnabled(o, false) } : null,
@@ -500,7 +701,8 @@
           { icon: I.newUser, title: 'Create a new user in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'user') },
           { icon: I.newGroup, title: 'Create a new group in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'group') },
           { icon: I.newOU, title: 'Create a new organizational unit in the current container', enabled: () => !loading && ['domainDNS', 'organizationalUnit'].includes(type(p)), action: () => createObject(p, 'organizationalUnit') },
-          { icon: I.adComputer, title: 'Create a new computer in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'computer') }
+          { icon: I.adComputer, title: 'Create a new computer in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'computer') },
+          { icon: I.key, title: 'Security settings', enabled: () => !loading, action: rows => security(rows[0] || p) }
         ]
       };
     }

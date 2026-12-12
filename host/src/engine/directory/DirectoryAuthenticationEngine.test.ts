@@ -871,6 +871,23 @@ describe('Directory Authentication Engine', () => {
     expect((await checkAccess(specialGroup.id, DirectoryAccessMask.WriteProperty, givenNameGuid, aliceContext)).granted).toBe(false);
 
     expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteDacl, displayNameGuid, aliceContext)).granted).toBe(true);
+    const flags = (controlFlags: string[], context = aliceContext) => directory.execute(
+      labId, machineId, runtimeId, 'security-descriptor.control-flags.set',
+      { objectId: aliceOwned.id, controlFlags, expectedRevision: repository.lab.runtimeState.directoryRevision },
+      'corr-special-sid-control-flags', context
+    );
+    const beforeSaclChange = structuredClone(repository.lab);
+    expect(await flags(['DACL_PRESENT'])).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(await flags(['DACL_PRESENT', 'SACL_PRESENT', 'SACL_PROTECTED'])).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeSaclChange);
+    expect(await flags(['DACL_PRESENT', 'SACL_PRESENT', 'DACL_PROTECTED'])).toMatchObject({
+      ok: true, result: { controlFlags: ['DACL_PRESENT', 'SACL_PRESENT', 'DACL_PROTECTED'] }
+    });
+    const protectedAcl = await directory.execute(labId, machineId, runtimeId, 'security-descriptor.effective.get',
+      { objectId: aliceOwned.id }, 'corr-protected-dacl', aliceContext);
+    expect(protectedAcl).toMatchObject({ ok: true, result: { inherited: { dacl: [] } } });
+    expect(await flags(['DACL_PRESENT', 'SACL_PRESENT'])).toMatchObject({ ok: true });
+    expect((await checkAccess(aliceOwned.id, DirectoryAccessMask.WriteProperty, displayNameGuid, aliceContext)).granted).toBe(true);
     await addAce(aliceOwned.id, {
       aceType: 'deny', trusteeSid: 'S-1-3-4',
       accessMask: DirectoryAccessMask.WriteDacl,

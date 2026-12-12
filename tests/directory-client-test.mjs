@@ -93,3 +93,23 @@ test('identity resolution preserves the source revision and rejects cross-identi
   assert.throws(guard, { code: 'AuthenticationChanged' });
   client.captureIdentityGuard()();
 });
+
+
+test('security descriptor requests retain the selected ACE index and read revision', async () => {
+  const { client, requests } = createClient(() => ({ ok: true, directoryRevision: 7, result: {} }));
+  const ace = { aceType: 'allow', trusteeSid: 'S-1-5-11', accessMask: 32, inheritanceFlags: [], propagationFlags: [], inherited: false };
+  await client.effectiveSecurity('object-1');
+  await client.checkAccess('object-1', 32, 'bf967950-0de6-11d0-a285-00aa003049e2');
+  await client.addAce('object-1', 'dacl', ace, 0, 7);
+  await client.removeAce('object-1', 'dacl', 0, 7);
+  await client.setSecurityControlFlags('object-1', ['DACL_PRESENT', 'SACL_PRESENT', 'DACL_PROTECTED'], 7);
+  assert.deepEqual(requests.map(r => r.request.operation), [
+    'security-descriptor.effective.get', 'security-descriptor.access-check',
+    'security-descriptor.ace.add', 'security-descriptor.ace.remove', 'security-descriptor.control-flags.set'
+  ]);
+  assert.equal(requests[2].request.arguments.index, 0);
+  assert.equal(requests[3].request.arguments.index, 0);
+  for (const request of requests.slice(2)) assert.equal(request.request.arguments.expectedRevision, 7);
+  await assert.rejects(client.removeAce('object-1', 'dacl', 0), { code: 'DIRECTORY_REVISION_REQUIRED' });
+  assert.equal(requests.length, 5);
+});

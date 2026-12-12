@@ -176,6 +176,16 @@
     members: (groupId, recursive = false) => read('group.members.list', { groupId, recursive }),
     memberOf: (objectId, recursive = false) => read('object.memberOf.list', { objectId, recursive }),
     addMember: (groupId, memberId, expectedRevision) => mutate('group.member.add', { groupId, memberId }, expectedRevision),
-    removeMember: (groupId, memberId, expectedRevision) => mutate('group.member.remove', { groupId, memberId }, expectedRevision)
+    removeMember: (groupId, memberId, expectedRevision) => mutate('group.member.remove', { groupId, memberId }, expectedRevision),
+    securityDescriptor: objectId => read('security-descriptor.get', { objectId }),
+    effectiveSecurity: objectId => read('security-descriptor.effective.get', { objectId }),
+    checkAccess: (objectId, requestedAccessMask, objectTypeGuid) => read('security-descriptor.access-check', {
+      objectId, requestedAccessMask, ...(objectTypeGuid ? { objectTypeGuid } : {})
+    }),
+    addAce: (objectId, section, ace, index, expectedRevision) => mutate('security-descriptor.ace.add', {
+      objectId, section, ace, ...(index !== undefined ? { index } : {})
+    }, expectedRevision),
+    removeAce: (objectId, section, index, expectedRevision) => mutate('security-descriptor.ace.remove', { objectId, section, index }, expectedRevision),
+    setSecurityControlFlags: (objectId, controlFlags, expectedRevision) => mutate('security-descriptor.control-flags.set', { objectId, controlFlags }, expectedRevision)
   };
 })();
