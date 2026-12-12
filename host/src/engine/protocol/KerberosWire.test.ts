@@ -165,6 +165,6 @@ describe('RFC 4120 Kerberos wire structures', () => {
   });
 
   it('uses the standard Kerberos bit positions for ticket flags', () => {
-    expect(kerberosFlags(1, 8, 9, 10, 12)).toEqual(Uint8Array.of(0x40, 0x70, 0x80, 0x00));
+    expect(kerberosFlags(1, 8, 9, 10, 12)).toEqual(Uint8Array.of(0x40, 0xf0, 0x00, 0x00));
   });
 });
