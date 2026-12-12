@@ -430,7 +430,7 @@ export function encodeSearchDone(
   resultCode: number,
   diagnosticMessage = '',
   pageSize = 0,
-  cookie = new Uint8Array(),
+  cookie: Uint8Array<ArrayBufferLike> = new Uint8Array(),
   matchedDn = ''
 ): Uint8Array {
   const controls = pageSize > 0 ? [encodePagedControl(pageSize, cookie)] : undefined;
