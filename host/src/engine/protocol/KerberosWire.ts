@@ -213,6 +213,33 @@ export function encodeEncryptedData(value: KerberosEncryptedData): Uint8Array {
   );
 }
 
+export function encodeAsReq(value: Omit<KerberosAsReq, 'pvno' | 'msgType'>): Uint8Array {
+  requireWire(value.kdcOptions instanceof Uint8Array && value.kdcOptions.length === 4,
+    'Kerberos KDCOptions must contain exactly 32 bits.');
+  requireWire(Number.isInteger(value.nonce) && value.nonce >= 0 && value.nonce <= 0xffffffff,
+    'Kerberos AS-REQ nonce is invalid.');
+  requireWire(value.etypes.length > 0 && value.etypes.length <= MAX_ETYPES,
+    'Kerberos AS-REQ must offer 1 to 8 encryption types.');
+  requireWire(value.padata.length <= MAX_PADATA, 'Kerberos AS-REQ contains too many PA-DATA entries.');
+  const body = derSequence(
+    derExplicit(0, derBitString(value.kdcOptions)),
+    derExplicit(1, encodePrincipalName(value.cname)),
+    derExplicit(2, derGeneralString(value.realm)),
+    ...(value.sname ? [derExplicit(3, encodePrincipalName(value.sname))] : []),
+    ...(value.from ? [derExplicit(4, derGeneralizedTime(value.from))] : []),
+    derExplicit(5, derGeneralizedTime(value.till)),
+    ...(value.rtime ? [derExplicit(6, derGeneralizedTime(value.rtime))] : []),
+    derExplicit(7, derInteger(value.nonce)),
+    derExplicit(8, derSequence(...value.etypes.map(derInteger)))
+  );
+  return derApplication(10, derSequence(
+    derExplicit(1, derInteger(5)),
+    derExplicit(2, derInteger(10)),
+    ...(value.padata.length ? [derExplicit(3, encodeMethodData(value.padata))] : []),
+    derExplicit(4, body)
+  ));
+}
+
 export function decodeAsReq(data: Uint8Array): KerberosAsReq {
   const message = new KerberosDerReader(data);
   const application = message.readApplication(10);
