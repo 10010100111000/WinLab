@@ -31,7 +31,8 @@ type DirectoryFilter =
   | { op: 'not'; filter: DirectoryFilter }
   | { op: 'eq'; attribute: string; value: { type: string; value: string | number | boolean } }
   | { op: 'present'; attribute: string }
-  | { op: 'prefix'; attribute: string; value: string };
+  | { op: 'prefix'; attribute: string; value: string }
+  | { op: 'substring'; attribute: string; initial?: string; any: string[]; final?: string };
 
 const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('string'), value: z.string().max(1_000_000) }),
@@ -49,7 +50,9 @@ const DirectoryFilterSchema: z.ZodType<DirectoryFilter> = z.lazy(() => z.union([
   z.object({ op: z.literal('not'), filter: DirectoryFilterSchema }).strict(),
   z.object({ op: z.literal('eq'), attribute: z.string().min(1).max(128), value: DirectoryAttributeValueSchema }).strict(),
   z.object({ op: z.literal('present'), attribute: z.string().min(1).max(128) }).strict(),
-  z.object({ op: z.literal('prefix'), attribute: z.string().min(1).max(128), value: z.string().max(1024) }).strict()
+  z.object({ op: z.literal('prefix'), attribute: z.string().min(1).max(128), value: z.string().max(1024) }).strict(),
+  z.object({ op: z.literal('substring'), attribute: z.string().min(1).max(128), initial: z.string().max(1024).optional(), any: z.array(z.string().max(1024)).max(16), final: z.string().max(1024).optional() })
+    .strict().refine(value => value.initial !== undefined || value.any.length > 0 || value.final !== undefined, 'Substring filter must contain at least one component.')
 ]));
 
 const directoryFilterAttributes = new Set([
@@ -65,7 +68,7 @@ function validateFilterLimits(filter: DirectoryFilter, depth = 1, counter = { co
   if (depth > 8 || counter.count > 64) return false;
   if (filter.op === 'and' || filter.op === 'or') return filter.filters.every(child => validateFilterLimits(child, depth + 1, counter));
   if (filter.op === 'not') return validateFilterLimits(filter.filter, depth + 1, counter);
-  if (filter.op === 'eq' || filter.op === 'present' || filter.op === 'prefix') {
+  if (filter.op === 'eq' || filter.op === 'present' || filter.op === 'prefix' || filter.op === 'substring') {
     return directoryFilterAttributes.has(filter.attribute.toLowerCase());
   }
   return false;
