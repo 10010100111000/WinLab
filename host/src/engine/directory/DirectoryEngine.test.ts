@@ -386,9 +386,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
     expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
     const beforeAclCheck=structuredClone(repository.lab);
+    const protectedLab=structuredClone(beforeAclCheck);
     const pendingReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
     const pendingAccount=pendingReplica.objects[state().machines['server-01'].domainMembership!.computerObjectId];
-    const protectedReplica=Object.values(beforeAclCheck.runtimeState.directoryReplicas)
+    const protectedReplica=Object.values(protectedLab.runtimeState.directoryReplicas)
       .find(r=>r.partitionId===domain.namingContextPartitionId)!;
     const protectedDescriptor=protectedReplica.securityDescriptors[pendingAccount.securityDescriptorId!];
     protectedDescriptor.dacl.unshift({
@@ -396,7 +397,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       objectTypeGuid:'bf967a68-0de6-11d0-a285-00aa003049e2',
       inheritanceFlags:[],propagationFlags:[],inherited:false
     });
-    repository.lab=LabRecordSchema.parse(beforeAclCheck);
+    repository.lab=LabRecordSchema.parse(protectedLab);
     expect(await join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-denied-by-dacl'))
       .toMatchObject({ok:false,error:{code:'DIRECTORY_NOT_AUTHORIZED'}});
     expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
