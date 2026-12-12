@@ -1,0 +1,425 @@
+const MAX_PAC_BUFFERS = 64;
+const MAX_PAC_BUFFER_SIZE = 1_048_576;
+const MAX_PAC_SIZE = 4_194_304;
+const MAX_GROUPS = 4096;
+const MAX_EXTRA_SIDS = 256;
+const MAX_UNICODE_BYTES = 0xfffe;
+const NDR_POINTER_BASE = 0x00020000;
+
+export const PAC_BUFFER_TYPE = {
+  LOGON_INFO: 1,
+  SERVER_CHECKSUM: 6,
+  KDC_CHECKSUM: 7,
+  CLIENT_INFO: 10,
+  TICKET_CHECKSUM: 16,
+  REQUESTOR_SID: 18,
+  EXTENDED_KDC_CHECKSUM: 19
+} as const;
+
+export interface PacBuffer {
+  type: number;
+  data: Uint8Array;
+}
+
+export interface PacGroupMembership {
+  relativeId: number;
+  attributes: number;
+}
+
+export interface PacSidAndAttributes {
+  sid: string;
+  attributes: number;
+}
+
+export interface PacLogonInfo {
+  logonTime: bigint;
+  logoffTime: bigint;
+  kickOffTime: bigint;
+  passwordLastSet: bigint;
+  passwordCanChange: bigint;
+  passwordMustChange: bigint;
+  effectiveName: string;
+  fullName: string;
+  logonScript: string;
+  profilePath: string;
+  homeDirectory: string;
+  homeDirectoryDrive: string;
+  logonCount: number;
+  badPasswordCount: number;
+  userId: number;
+  primaryGroupId: number;
+  groupIds: PacGroupMembership[];
+  userFlags: number;
+  userSessionKey: Uint8Array;
+  logonServer: string;
+  logonDomainName: string;
+  logonDomainId: string;
+  reserved1?: [number, number];
+  userAccountControl: number;
+  subAuthStatus: number;
+  lastSuccessfulILogon: bigint;
+  lastFailedILogon: bigint;
+  failedILogonCount: number;
+  reserved3?: number[];
+  extraSids?: PacSidAndAttributes[];
+  resourceGroupDomainSid?: string;
+  resourceGroupIds?: PacGroupMembership[];
+}
+
+export interface PacInfoBuffer {
+  type: number;
+  size: number;
+  offset: bigint;
+}
+
+function requirePac(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function uint32(value: number, field: string): number {
+  requirePac(Number.isInteger(value) && value >= 0 && value <= 0xffffffff,
+    field + ' must be an unsigned 32-bit integer.');
+  return value;
+}
+
+function uint16(value: number, field: string): number {
+  requirePac(Number.isInteger(value) && value >= 0 && value <= 0xffff,
+    field + ' must be an unsigned 16-bit integer.');
+  return value;
+}
+
+function align(value: number, boundary: number): number {
+  return (value + boundary - 1) & ~(boundary - 1);
+}
+
+export function fileTimeFromDate(value: Date): bigint {
+  requirePac(value instanceof Date && Number.isFinite(value.getTime()), 'PAC FILETIME requires a valid Date.');
+  return (BigInt(value.getTime()) + 11_644_473_600_000n) * 10_000n;
+}
+
+export function encodeWindowsSid(value: string): Uint8Array {
+  requirePac(typeof value === 'string' && value.length <= 184 && /^S-1-(?:\d+-)*\d+$/i.test(value),
+    'PAC SID text is invalid.');
+  const parts = value.split('-');
+  const revision = Number(parts[1]);
+  const authority = BigInt(parts[2]);
+  const subAuthorities = parts.slice(3).map(Number);
+  requirePac(revision === 1 && authority >= 0n && authority <= 0xffffffffffffn
+    && subAuthorities.length <= 15
+    && subAuthorities.every(item => Number.isSafeInteger(item) && item >= 0 && item <= 0xffffffff),
+    'PAC SID components exceed the supported Windows SID bounds.');
+  const bytes = new Uint8Array(8 + subAuthorities.length * 4);
+  bytes[0] = revision;
+  bytes[1] = subAuthorities.length;
+  for (let index = 0; index < 6; index += 1) {
+    bytes[7 - index] = Number((authority >> BigInt(index * 8)) & 0xffn);
+  }
+  const view = new DataView(bytes.buffer);
+  subAuthorities.forEach((item, index) => view.setUint32(8 + index * 4, item, true));
+  return bytes;
+}
+
+class Ndr32Writer {
+  private readonly bytes: number[] = [];
+  private readonly deferred: Array<() => void> = [];
+  private nextPointer = NDR_POINTER_BASE;
+
+  get length(): number {
+    return this.bytes.length;
+  }
+
+  u8(value: number): void {
+    requirePac(Number.isInteger(value) && value >= 0 && value <= 0xff, 'NDR byte is invalid.');
+    this.bytes.push(value);
+  }
+
+  u16(value: number): void {
+    uint16(value, 'NDR USHORT');
+    this.bytes.push(value & 0xff, (value >>> 8) & 0xff);
+  }
+
+  u32(value: number): void {
+    uint32(value, 'NDR ULONG');
+    this.bytes.push(value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff);
+  }
+
+  u64(value: bigint): void {
+    requirePac(typeof value === 'bigint' && value >= 0n && value <= 0xffffffffffffffffn,
+      'NDR hyper integer is invalid.');
+    for (let index = 0; index < 8; index += 1) {
+      this.bytes.push(Number((value >> BigInt(index * 8)) & 0xffn));
+    }
+  }
+
+  raw(value: Uint8Array): void {
+    requirePac(value instanceof Uint8Array, 'NDR byte sequence is invalid.');
+    for (const byte of value) this.bytes.push(byte);
+  }
+
+  align(boundary: number): void {
+    const target = align(this.bytes.length, boundary);
+    while (this.bytes.length < target) this.bytes.push(0);
+  }
+
+  uniquePointer(writeReferent?: () => void): number {
+    if (!writeReferent) {
+      this.u32(0);
+      return 0;
+    }
+    const reference = this.nextPointer;
+    this.nextPointer += 4;
+    this.u32(reference);
+    this.deferred.push(() => {
+      this.align(4);
+      writeReferent();
+    });
+    return reference;
+  }
+
+  flushDeferred(): void {
+    let index = 0;
+    while (index < this.deferred.length) {
+      this.deferred[index++]();
+      requirePac(this.bytes.length <= MAX_PAC_SIZE, 'NDR PAC logon information exceeds the supported size.');
+    }
+  }
+
+  patchU32(offset: number, value: number): void {
+    uint32(value, 'NDR patch value');
+    requirePac(offset >= 0 && offset + 4 <= this.bytes.length, 'NDR patch offset is invalid.');
+    this.bytes[offset] = value & 0xff;
+    this.bytes[offset + 1] = (value >>> 8) & 0xff;
+    this.bytes[offset + 2] = (value >>> 16) & 0xff;
+    this.bytes[offset + 3] = (value >>> 24) & 0xff;
+  }
+
+  finish(): Uint8Array {
+    this.flushDeferred();
+    return Uint8Array.from(this.bytes);
+  }
+}
+
+function encodeUtf16(value: string): Uint8Array {
+  requirePac(typeof value === 'string' && !value.includes('\0') && value.length <= 32767,
+    'PAC Unicode string is invalid or too long.');
+  const bytes = new Uint8Array(value.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let index = 0; index < value.length; index += 1) view.setUint16(index * 2, value.charCodeAt(index), true);
+  return bytes;
+}
+
+function writeUnicodeString(writer: Ndr32Writer, value: string): void {
+  const bytes = encodeUtf16(value);
+  requirePac(bytes.length <= MAX_UNICODE_BYTES, 'PAC RPC_UNICODE_STRING exceeds the USHORT byte length.');
+  writer.u16(bytes.length);
+  writer.u16(bytes.length);
+  writer.uniquePointer(bytes.length ? () => {
+    const count = bytes.length / 2;
+    writer.u32(count);
+    writer.u32(0);
+    writer.u32(count);
+    writer.raw(bytes);
+  } : undefined);
+}
+
+function writeGroupArray(writer: Ndr32Writer, values: PacGroupMembership[]): void {
+  requirePac(values.length <= MAX_GROUPS, 'PAC GroupIds exceeds the supported count.');
+  writer.u32(values.length);
+  writer.uniquePointer(values.length ? () => {
+    writer.u32(values.length);
+    for (const group of values) {
+      writer.u32(uint32(group.relativeId, 'PAC group RID'));
+      writer.u32(uint32(group.attributes, 'PAC group attributes'));
+    }
+  } : undefined);
+}
+
+function writeSid(writer: Ndr32Writer, sid: string): void {
+  writer.raw(encodeWindowsSid(sid));
+}
+
+function writeExtraSidArray(writer: Ndr32Writer, values: PacSidAndAttributes[]): void {
+  requirePac(values.length <= MAX_EXTRA_SIDS, 'PAC ExtraSids exceeds the supported count.');
+  writer.u32(values.length);
+  writer.uniquePointer(values.length ? () => {
+    writer.u32(values.length);
+    for (const entry of values) {
+      writer.uniquePointer(() => writeSid(writer, entry.sid));
+      writer.u32(uint32(entry.attributes, 'PAC extra SID attributes'));
+    }
+  } : undefined);
+}
+
+export function encodePacLogonInfo(value: PacLogonInfo): Uint8Array {
+  requirePac(value && value.userSessionKey instanceof Uint8Array && value.userSessionKey.length === 16,
+    'PAC UserSessionKey must contain exactly 16 octets.');
+  requirePac(value.groupIds.length <= MAX_GROUPS
+    && (value.extraSids || []).length <= MAX_EXTRA_SIDS
+    && (value.resourceGroupIds || []).length <= MAX_GROUPS,
+    'PAC membership arrays exceed their supported bounds.');
+  const writer = new Ndr32Writer();
+
+  // Type Serialization 1 common and private headers.
+  writer.u8(1);
+  writer.u8(0x10);
+  writer.u16(8);
+  writer.u32(0xcccccccc);
+  const objectLengthOffset = writer.length;
+  writer.u32(0);
+  writer.u32(0xcccccccc);
+
+  // Top-level unique pointer to KERB_VALIDATION_INFO. Its referent is inline.
+  writer.u32(NDR_POINTER_BASE);
+
+  writer.u64(value.logonTime);
+  writer.u64(value.logoffTime);
+  writer.u64(value.kickOffTime);
+  writer.u64(value.passwordLastSet);
+  writer.u64(value.passwordCanChange);
+  writer.u64(value.passwordMustChange);
+  writeUnicodeString(writer, value.effectiveName);
+  writeUnicodeString(writer, value.fullName);
+  writeUnicodeString(writer, value.logonScript);
+  writeUnicodeString(writer, value.profilePath);
+  writeUnicodeString(writer, value.homeDirectory);
+  writeUnicodeString(writer, value.homeDirectoryDrive);
+  writer.u16(uint16(value.logonCount, 'PAC LogonCount'));
+  writer.u16(uint16(value.badPasswordCount, 'PAC BadPasswordCount'));
+  writer.u32(uint32(value.userId, 'PAC UserId'));
+  writer.u32(uint32(value.primaryGroupId, 'PAC PrimaryGroupId'));
+  writeGroupArray(writer, value.groupIds);
+  writer.u32(uint32(value.userFlags, 'PAC UserFlags'));
+  writer.raw(value.userSessionKey);
+  writeUnicodeString(writer, value.logonServer);
+  writeUnicodeString(writer, value.logonDomainName);
+  writer.uniquePointer(() => writeSid(writer, value.logonDomainId));
+  const reserved1 = value.reserved1 || [0, 0];
+  writer.u32(uint32(reserved1[0], 'PAC Reserved1[0]'));
+  writer.u32(uint32(reserved1[1], 'PAC Reserved1[1]'));
+  writer.u32(uint32(value.userAccountControl, 'PAC UserAccountControl'));
+  writer.u32(uint32(value.subAuthStatus, 'PAC SubAuthStatus'));
+  writer.u64(value.lastSuccessfulILogon);
+  writer.u64(value.lastFailedILogon);
+  writer.u32(uint32(value.failedILogonCount, 'PAC FailedILogonCount'));
+  const reserved3 = value.reserved3 || new Array(7).fill(0);
+  requirePac(reserved3.length === 7, 'PAC Reserved3 must contain seven ULONG values.');
+  for (let index = 0; index < 7; index += 1) {
+    writer.u32(uint32(reserved3[index], 'PAC Reserved3'));
+  }
+  writeExtraSidArray(writer, value.extraSids || []);
+  writer.uniquePointer(value.resourceGroupDomainSid
+    ? () => writeSid(writer, value.resourceGroupDomainSid!)
+    : undefined);
+  writeGroupArray(writer, value.resourceGroupIds || []);
+  const result = writer.finish();
+  writer.patchU32(objectLengthOffset, result.length - 16);
+  return result;
+}
+
+export function encodePacClientInfo(clientId: bigint, accountName: string): Uint8Array {
+  const name = encodeUtf16(accountName);
+  requirePac(name.length > 0 && name.length <= MAX_UNICODE_BYTES,
+    'PAC_CLIENT_INFO account name length is invalid.');
+  const result = new Uint8Array(10 + name.length);
+  const view = new DataView(result.buffer);
+  view.setBigUint64(0, clientId, true);
+  view.setUint16(8, name.length, true);
+  result.set(name, 10);
+  return result;
+}
+
+export function encodePacRequestorSid(sid: string): Uint8Array {
+  return encodeWindowsSid(sid);
+}
+
+export function encodePacSignatureData(signatureType: number, signature: Uint8Array): Uint8Array {
+  requirePac(signature instanceof Uint8Array && signature.length === 12,
+    'AES PAC signatures must contain 12 octets.');
+  requirePac(signatureType === 15 || signatureType === 16,
+    'PAC signature type must be AES128 HMAC-SHA1-96 (15) or AES256 HMAC-SHA1-96 (16).');
+  const result = new Uint8Array(4 + signature.length);
+  new DataView(result.buffer).setInt32(0, signatureType, true);
+  result.set(signature, 4);
+  return result;
+}
+
+export function decodePacSignatureData(value: Uint8Array): { signatureType: number; signature: Uint8Array } {
+  requirePac(value instanceof Uint8Array && value.length === 16, 'PAC signature buffer length is invalid.');
+  const signatureType = new DataView(value.buffer, value.byteOffset, value.byteLength).getInt32(0, true);
+  requirePac(signatureType === 15 || signatureType === 16, 'PAC signature type is unsupported.');
+  return { signatureType, signature: value.slice(4) };
+}
+
+export function encodePac(buffers: PacBuffer[]): Uint8Array {
+  requirePac(Array.isArray(buffers) && buffers.length > 0 && buffers.length <= MAX_PAC_BUFFERS,
+    'PAC must contain between 1 and 64 buffers.');
+  const seen = new Set<number>();
+  const sorted = buffers.map(buffer => {
+    requirePac(buffer && Number.isInteger(buffer.type) && buffer.type >= 0 && buffer.type <= 0xffffffff,
+      'PAC buffer type is invalid.');
+    requirePac(buffer.data instanceof Uint8Array && buffer.data.length <= MAX_PAC_BUFFER_SIZE,
+      'PAC buffer data is invalid or exceeds the supported size.');
+    requirePac(!seen.has(buffer.type), 'PAC contains a duplicate buffer type.');
+    seen.add(buffer.type);
+    return { type: buffer.type, data: buffer.data };
+  }).sort((left, right) => left.type - right.type);
+
+  const tableEnd = 8 + sorted.length * 16;
+  let cursor = align(tableEnd, 8);
+  const entries: PacInfoBuffer[] = [];
+  for (const buffer of sorted) {
+    cursor = align(cursor, 8);
+    entries.push({ type: buffer.type, size: buffer.data.length, offset: BigInt(cursor) });
+    cursor += buffer.data.length;
+    requirePac(cursor <= MAX_PAC_SIZE, 'PAC exceeds the supported total size.');
+  }
+  const result = new Uint8Array(cursor);
+  const view = new DataView(result.buffer);
+  view.setUint32(0, sorted.length, true);
+  view.setUint32(4, 0, true);
+  for (let index = 0; index < entries.length; index += 1) {
+    const tableOffset = 8 + index * 16;
+    const entry = entries[index];
+    view.setUint32(tableOffset, entry.type, true);
+    view.setUint32(tableOffset + 4, entry.size, true);
+    view.setBigUint64(tableOffset + 8, entry.offset, true);
+    result.set(sorted[index].data, Number(entry.offset));
+  }
+  return result;
+}
+
+export function decodePac(value: Uint8Array): PacBuffer[] {
+  requirePac(value instanceof Uint8Array && value.length >= 24 && value.length <= MAX_PAC_SIZE,
+    'PAC input size is invalid.');
+  const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
+  const count = view.getUint32(0, true);
+  const version = view.getUint32(4, true);
+  requirePac(count > 0 && count <= MAX_PAC_BUFFERS && version === 0,
+    'PAC header count or version is invalid.');
+  const tableEnd = 8 + count * 16;
+  requirePac(tableEnd <= value.length, 'PAC_INFO_BUFFER table is truncated.');
+  const seen = new Set<number>();
+  const ranges: Array<{ start: number; end: number }> = [];
+  const buffers: PacBuffer[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const offset = 8 + index * 16;
+    const type = view.getUint32(offset, true);
+    const size = view.getUint32(offset + 4, true);
+    const rawOffset = view.getBigUint64(offset + 8, true);
+    requirePac(!seen.has(type), 'PAC contains a duplicate buffer type.');
+    seen.add(type);
+    requirePac(rawOffset <= BigInt(Number.MAX_SAFE_INTEGER), 'PAC buffer offset exceeds the safe integer range.');
+    const start = Number(rawOffset);
+    const end = start + size;
+    requirePac(start >= align(tableEnd, 8) && start % 8 === 0
+      && end >= start && end <= value.length && size <= MAX_PAC_BUFFER_SIZE,
+      'PAC buffer offset, alignment or size is invalid.');
+    ranges.push({ start, end });
+    buffers.push({ type, data: value.slice(start, end) });
+  }
+  ranges.sort((left, right) => left.start - right.start);
+  for (let index = 1; index < ranges.length; index += 1) {
+    requirePac(ranges[index - 1].end <= ranges[index].start, 'PAC buffers overlap.');
+  }
+  return buffers;
+}
