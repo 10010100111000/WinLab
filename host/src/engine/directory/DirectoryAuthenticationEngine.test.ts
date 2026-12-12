@@ -450,6 +450,9 @@ describe('Directory Authentication Engine', () => {
 
     await repository.mutateLab(labId, lab => {
       lab.runtimeState.machines['server-02'].powerState = 'stopped';
+      lab.runtimeState.machines['server-02'].bootState = 'off';
+      lab.runtimeState.domainControllers[dc.id].ntdsServiceState = 'stopped';
+      lab.runtimeState.machineCapabilities['server-02'].windowsServices.NTDS = 'stopped';
       return { value: true, changed: true };
     });
     expect(await auth.getValidatedContext(login.session.sessionId, labId, 'server-01', 'runtime-server-01')).toBeNull();
