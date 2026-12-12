@@ -314,6 +314,91 @@ export class KerberosKdcEngine {
     } };
   }
 
+  async exchangeTgs(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    serverAddress: string,
+    transport: KerberosTransport,
+    requestPayload: Uint8Array,
+    correlationId: string = this.cryptoProvider.randomUUID()
+  ): Promise<Result<KerberosExchangeResult>> {
+    if (transport !== 'udp' && transport !== 'tcp') return fail('KDC_INVALID_TRANSPORT', 'Kerberos supports UDP or TCP transport.');
+    if (!(requestPayload instanceof Uint8Array) || requestPayload.length < 1
+      || requestPayload.length > MAX_TCP_PDU - (transport === 'tcp' ? 4 : 0)) {
+      return fail('KDC_INVALID_REQUEST', 'Kerberos TGS request payload is empty or exceeds the supported size.');
+    }
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return fail('KDC_SERVER_UNAVAILABLE', 'The Lab state could not be read.'); }
+    const caller = lab.runtimeState.machines[callerMachineId];
+    const callerFacts = lab.runtimeState.machineCapabilities[callerMachineId];
+    if (!caller || caller.powerState !== 'running' || caller.bootState !== 'ready'
+      || !callerFacts || callerFacts.runtimeId !== runtimeId) {
+      return fail('KDC_CALLER_NOT_READY', 'The calling Machine Runtime is not active.');
+    }
+    const wireRequest = transport === 'tcp' ? encodeTcpFrame(requestPayload) : requestPayload;
+    if ((transport === 'udp' && wireRequest.length > MAX_UDP_PAYLOAD)
+      || (transport === 'tcp' && wireRequest.length > MAX_TCP_PDU)) {
+      return fail('KDC_REQUEST_TOO_BIG', 'Kerberos TGS request exceeds the selected transport limit.');
+    }
+    const sourcePort = randomSourcePort(this.cryptoProvider);
+    const delivery = transport === 'udp'
+      ? await this.network.deliverUdp(labId, {
+          sourceMachineId: callerMachineId, sourcePort, destinationAddress: serverAddress,
+          destinationPort: 88, payload: wireRequest, correlationId
+        })
+      : await this.network.deliverTcpPdu(labId, {
+          sourceMachineId: callerMachineId, sourcePort, destinationAddress: serverAddress,
+          destinationPort: 88, payload: wireRequest, correlationId
+        });
+    if (!delivery.ok) return fail('KDC_TRANSPORT_FAILURE', delivery.error.message, { causeCode: delivery.error.code });
+    const path = delivery.result;
+    if (path.sourceMachineId !== callerMachineId || path.destinationAddress !== serverAddress
+      || path.destinationPort !== 88 || path.payloadLength !== wireRequest.length) {
+      return fail('KDC_ENDPOINT_CHANGED', 'Kerberos TGS request reached an unexpected network endpoint.');
+    }
+    let message: Uint8Array;
+    try { message = transport === 'tcp' ? decodeTcpFrame(wireRequest) : wireRequest; }
+    catch (cause) { return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Invalid Kerberos TCP frame.'); }
+
+    let targetLab: LabRecord;
+    try { targetLab = await this.repository.getLab(labId); }
+    catch { return fail('KDC_SERVER_UNAVAILABLE', 'The destination Domain Controller state could not be read.'); }
+    const target = getKdcTarget(targetLab, path, this.now());
+    if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
+
+    let response: Uint8Array;
+    try { response = await this.dispatchTgs(labId, target, message, path); }
+    catch (cause) {
+      return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Kerberos TGS processing failed.');
+    }
+    if (transport === 'udp' && response.length > MAX_UDP_PAYLOAD) {
+      response = this.error(target.domain, KDC_ERROR.responseTooBig, 'Response too large for UDP; retry over TCP.');
+    }
+    if (transport === 'tcp' && response.length > MAX_TCP_PDU - 4) {
+      return fail('KDC_RESPONSE_TOO_BIG', 'Kerberos TGS response exceeds the supported TCP PDU size.');
+    }
+    const wireResponse = transport === 'tcp' ? encodeTcpFrame(response) : response;
+    const reverse = transport === 'udp'
+      ? await this.network.deliverUdp(labId, {
+          sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
+          destinationPort: path.sourcePort, payload: wireResponse, correlationId
+        })
+      : await this.network.deliverTcpPdu(labId, {
+          sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
+          destinationPort: path.sourcePort, payload: wireResponse, correlationId
+        });
+    if (!reverse.ok) return fail('KDC_RESPONSE_UNREACHABLE', reverse.error.message, { causeCode: reverse.error.code });
+    if (!sameReversePath(path, reverse.result) || reverse.result.payloadLength !== wireResponse.length) {
+      return fail('KDC_RESPONSE_ENDPOINT_CHANGED', 'Kerberos TGS response did not return to the original client endpoint.');
+    }
+    return { ok: true, result: {
+      transport, serverAddress, serverMachineId: path.destinationMachineId,
+      response, responsePayloadLength: response.length
+    } };
+  }
+
   private error(domain: DomainState, errorCode: number, text: string, eData?: Uint8Array): Uint8Array {
     const now = new Date(Math.floor(this.now() / 1000) * 1000);
     return encodeKrbError({
