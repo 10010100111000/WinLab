@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import {
+  decodePac,
+  decodePacSignatureData,
+  encodePac,
+  encodePacClientInfo,
+  encodePacLogonInfo,
+  encodePacRequestorSid,
+  encodePacSignatureData,
+  encodeWindowsSid,
+  fileTimeFromDate,
+  PAC_BUFFER_TYPE,
+  type PacLogonInfo
+} from './KerberosPac';
+
+const sid = 'S-1-5-21-111-222-333-1104';
+const domainSid = 'S-1-5-21-111-222-333';
+const now = new Date('2026-12-13T09:00:00.000Z');
+
+const logonInfo: PacLogonInfo = {
+  logonTime: fileTimeFromDate(now),
+  logoffTime: 0x7fffffffffffffffn,
+  kickOffTime: 0x7fffffffffffffffn,
+  passwordLastSet: fileTimeFromDate(new Date('2026-12-01T00:00:00.000Z')),
+  passwordCanChange: 0n,
+  passwordMustChange: 0x7fffffffffffffffn,
+  effectiveName: 'alice',
+  fullName: 'Alice Example',
+  logonScript: '',
+  profilePath: '',
+  homeDirectory: '',
+  homeDirectoryDrive: '',
+  logonCount: 4,
+  badPasswordCount: 0,
+  userId: 1104,
+  primaryGroupId: 513,
+  groupIds: [
+    { relativeId: 513, attributes: 7 },
+    { relativeId: 512, attributes: 7 }
+  ],
+  userFlags: 0x20,
+  userSessionKey: new Uint8Array(16),
+  logonServer: 'DC01',
+  logonDomainName: 'CORP',
+  logonDomainId: domainSid,
+  userAccountControl: 512,
+  subAuthStatus: 0,
+  lastSuccessfulILogon: 0n,
+  lastFailedILogon: 0n,
+  failedLogonCount: 0,
+  extraSids: [{ sid: 'S-1-18-1', attributes: 7 }]
+};
+
+describe('MS-PAC buffer and NDR32 serialization', () => {
+  it('encodes Windows SID authority and subauthorities in their specified byte order', () => {
+    const encoded = encodeWindowsSid(sid);
+    expect([...encoded.slice(0, 8)]).toEqual([1, 5, 0, 0, 0, 0, 0, 5]);
+    const view = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength);
+    expect(view.getUint32(8, true)).toBe(21);
+    expect(view.getUint32(12, true)).toBe(111);
+    expect(view.getUint32(16, true)).toBe(222);
+    expect(view.getUint32(20, true)).toBe(333);
+    expect(view.getUint32(24, true)).toBe(1104);
+  });
+
+  it('writes the Type Serialization 1 header and a bounded KERB_VALIDATION_INFO referent graph', () => {
+    const encoded = encodePacLogonInfo(logonInfo);
+    expect([...encoded.slice(0, 8)]).toEqual([1, 0x10, 8, 0, 0xcc, 0xcc, 0xcc, 0xcc]);
+    const view = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength);
+    expect(view.getUint32(8, true)).toBe(encoded.length - 16);
+    expect(view.getUint32(16, true)).toBe(0x00020000);
+
+    // Six RPC_UNICODE_STRING descriptors and the GroupIds pointer all use
+    // distinct non-null NDR referents when their values are present.
+    const pointers = [
+      view.getUint32(72, true), view.getUint32(80, true),
+      view.getUint32(132, true), view.getUint32(160, true),
+      view.getUint32(168, true), view.getUint32(172, true)
+    ];
+    expect(pointers.every(value => value !== 0)).toBe(true);
+    expect(new Set(pointers).size).toBe(pointers.length);
+    expect(encoded.length).toBeLessThan(16_384);
+  });
+
+  it('encodes PAC_CLIENT_INFO and PAC_REQUESTOR_SID', () => {
+    const client = encodePacClientInfo(fileTimeFromDate(now), 'alice');
+    const view = new DataView(client.buffer, client.byteOffset, client.byteLength);
+    expect(view.getBigUint64(0, true)).toBe(fileTimeFromDate(now));
+    expect(view.getUint16(8, true)).toBe(10);
+    expect(new TextDecoder('utf-16le').decode(client.slice(10))).toBe('alice');
+    expect(encodePacRequestorSid(sid)).toEqual(encodeWindowsSid(sid));
+  });
+
+  it('packs PAC_INFO_BUFFER entries at 8-byte aligned offsets and round-trips them', () => {
+    const buffers = [
+      { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(logonInfo) },
+      { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), 'alice') },
+      { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(sid) }
+    ];
+    const encoded = encodePac(buffers);
+    const view = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength);
+    expect(view.getUint32(0, true)).toBe(3);
+    expect(view.getUint32(4, true)).toBe(0);
+    for (let index = 0; index < 3; index += 1) {
+      expect(view.getBigUint64(8 + index * 16 + 8, true) % 8n).toBe(0n);
+    }
+    const decoded = decodePac(encoded);
+    expect(decoded.map(buffer => buffer.type)).toEqual([
+      PAC_BUFFER_TYPE.LOGON_INFO, PAC_BUFFER_TYPE.CLIENT_INFO, PAC_BUFFER_TYPE.REQUESTOR_SID
+    ]);
+    expect(decoded[0].data).toEqual(buffers[0].data);
+    expect(decoded[1].data).toEqual(buffers[1].data);
+    expect(decoded[2].data).toEqual(buffers[2].data);
+  });
+
+  it('encodes and decodes AES PAC signature data', () => {
+    const signature = new Uint8Array(12).map((_, index) => index + 1);
+    for (const signatureType of [15, 16]) {
+      const encoded = encodePacSignatureData(signatureType, signature);
+      expect(decodePacSignatureData(encoded)).toEqual({ signatureType, signature });
+    }
+  });
+
+  it('rejects duplicate buffer types, unsupported signature lengths and invalid PAC offsets', () => {
+    const buffer = { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: Uint8Array.of(1, 2, 3) };
+    expect(() => encodePac([buffer, buffer])).toThrow(/duplicate/i);
+    expect(() => encodePacSignatureData(16, new Uint8Array(16))).toThrow(/12 octets/i);
+    const encoded = encodePac([buffer, { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodeWindowsSid(sid) }]);
+    const corrupted = encoded.slice();
+    new DataView(corrupted.buffer).setBigUint64(8 + 16 + 8, 8n, true);
+    expect(() => decodePac(corrupted)).toThrow(/offset|alignment/i);
+  });
+});
