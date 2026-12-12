@@ -150,6 +150,10 @@ describe('LDAP Service Engine', () => {
       domainControllerRuntimeId: dcRuntimeId,
       serverAddress: '192.168.10.10'
     });
+    // Network events persist delivery metadata only; Simple Bind PDU bytes
+    // (including the supplied password) are never written to Lab state.
+    expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain('LDAP-Admin-Password!2026');
+    expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain('LDAP-Admin-Password!2026');
     const connection = bound.result.connection!;
     const context = await authentication.getValidatedContext(
       connection.sessionId, labId, clientMachineId, clientRuntimeId
@@ -189,6 +193,38 @@ describe('LDAP Service Engine', () => {
       { ...searchArgs, cookie: first.result.nextCookie! }
     );
     expect(replay).toMatchObject({ ok: true, result: { resultCode: 2, entries: [] } });
+
+    const mismatchedQuery = await ldap.search(
+      labId, clientMachineId, clientRuntimeId, connection, context,
+      { ...searchArgs, filter: { op: 'present', attribute: 'sAMAccountName' }, cookie: second.result.nextCookie! }
+    );
+    expect(mismatchedQuery).toMatchObject({ ok: true, result: { resultCode: 2, entries: [], nextCookie: null } });
+
+    const freshPage = await ldap.search(
+      labId, clientMachineId, clientRuntimeId, connection, context, searchArgs
+    );
+    expect(freshPage.ok && freshPage.result.nextCookie).toBeTruthy();
+    const secondBind = await ldap.bind(labId, clientMachineId, clientRuntimeId, {
+      serverAddress: '192.168.10.10',
+      identity: 'CORP\\Administrator',
+      password: 'LDAP-Admin-Password!2026'
+    });
+    expect(secondBind.ok && secondBind.result.connection).toBeTruthy();
+    if (secondBind.ok && secondBind.result.connection && freshPage.ok && freshPage.result.nextCookie) {
+      const secondConnection = secondBind.result.connection;
+      const secondContext = await authentication.getValidatedContext(
+        secondConnection.sessionId, labId, clientMachineId, clientRuntimeId
+      );
+      expect(secondContext).not.toBeNull();
+      if (secondContext) {
+        const crossSession = await ldap.search(
+          labId, clientMachineId, clientRuntimeId, secondConnection, secondContext,
+          { ...searchArgs, cookie: freshPage.result.nextCookie }
+        );
+        expect(crossSession).toMatchObject({ ok: true, result: { resultCode: 2, entries: [] } });
+      }
+      await ldap.unbind(labId, clientMachineId, clientRuntimeId, secondConnection);
+    }
 
     const unbound = await ldap.unbind(labId, clientMachineId, clientRuntimeId, connection);
     expect(unbound).toMatchObject({ ok: true, result: { unbound: true } });
