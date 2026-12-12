@@ -20,7 +20,7 @@ import {
   type SecretVaultRecord,
   type SecretVaultStorage
 } from '../../storage/SecretVault';
-import { DirectoryEngine, type DirectoryEngineResult } from './DirectoryEngine';
+import { DirectoryEngine, rotateDomainJoinMachineTrust, type DirectoryEngineResult } from './DirectoryEngine';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -446,6 +446,31 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       {...currentJoinArgs,expectedDomainGuid:wrongDomainGuid},'corr-wrong-domain-join'))
       .toMatchObject({ok:false,error:{code:'DOMAIN_JOIN_DC_UNAVAILABLE'}});
     const oldMemberRef=joinedMembership.machineTrustRef!;
+    const oldDcRef=enabledAccount.machineTrustRef!;
+    const stalePassword=new Uint8Array(128);for(let i=0;i<64;i++)stalePassword[i*2]=0x65;
+    const stalePair=await trustVault.rotatePair(scope,{member:oldMemberRef,dc:oldDcRef},stalePassword);
+    const staleMemberLab=structuredClone(repository.lab);
+    staleMemberLab.runtimeState.machines['server-01'].domainMembership!.machineTrustRef={
+      ...oldMemberRef,id:'raced-member-reference'
+    };
+    const staleMemberBefore=structuredClone(staleMemberLab);
+    expect(rotateDomainJoinMachineTrust(staleMemberLab,'server-01',
+      {member:oldMemberRef,dc:oldDcRef},stalePair,domain.domainSid+'-500','corr-stale-member-rotation',now))
+      .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
+    expect(staleMemberLab).toEqual(staleMemberBefore);
+    const staleDcLab=structuredClone(repository.lab);
+    staleDcLab.runtimeState.directoryReplicas[enabledReplica.id].objects[enabledAccount.id].machineTrustRef={
+      ...oldDcRef,id:'raced-dc-reference'
+    };
+    const staleDcBefore=structuredClone(staleDcLab);
+    expect(rotateDomainJoinMachineTrust(staleDcLab,'server-01',
+      {member:oldMemberRef,dc:oldDcRef},stalePair,domain.domainSid+'-500','corr-stale-dc-rotation',now))
+      .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
+    expect(staleDcLab).toEqual(staleDcBefore);
+    expect(await trustVault.deletePair(scope,stalePair)).toBe(true);
+    expect(await trustVault.withPassword(scope,'member',stalePair.member,()=>true)).toBeNull();
+    expect(await trustVault.withPassword(scope,'dc',stalePair.dc,()=>true)).toBeNull();
+    stalePassword.fill(0);
     const channelResult=await establishNetlogonSecureChannel(rpc,trustVault,scope,oldMemberRef,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
     },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
