@@ -450,6 +450,52 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(servicePassword);
   });
 
+  it('rejects unknown and duplicate service principal names', async () => {
+    const client = new KerberosAsClient(kdc, () => fixedNow);
+    const tgt = await client.requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+    const tgsClient = new KerberosTgsClient(kdc, () => fixedNow + 2000);
+    const common = {
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result
+    };
+    const unknown = await tgsClient.requestServiceTicket({
+      ...common, servicePrincipalName: 'HTTP/missing.corp.example.test'
+    });
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) expect(unknown.error.kerberosErrorCode).toBe(7);
+
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const duplicateSpn = 'HTTP/duplicate.corp.example.test';
+    for (const name of ['svc-duplicate-one', 'svc-duplicate-two']) {
+      const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+        partitionId: domain.namingContextPartitionId,
+        parentObjectId: users.id,
+        objectClass: 'user',
+        rdnValue: name,
+        attributes: {
+          sAMAccountName: [{ type: 'string', value: name }],
+          servicePrincipalName: [{ type: 'string', value: duplicateSpn }]
+        },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      });
+      expect(created.ok).toBe(true);
+    }
+    const duplicate = await tgsClient.requestServiceTicket({
+      ...common, servicePrincipalName: duplicateSpn
+    });
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.error.kerberosErrorCode).toBe(8);
+    tgt.result.sessionKey.value.fill(0);
+  });
+
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
     const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
     const result = await kdc.exchangeAs(
