@@ -1,8 +1,7 @@
 import {
   kerberosAesDecrypt,
   kerberosAesEncrypt,
-  kerberosAesStringToKey,
-  kerberosUserSalt
+  kerberosAesStringToKey
 } from './KerberosAesCrypto';
 import {
   decodeAsRep,
