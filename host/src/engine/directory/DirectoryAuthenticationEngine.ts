@@ -92,7 +92,7 @@ function resolveUser(lab: LabRecord, identity: string, selectedDomainControllerI
   return null;
 }
 
-function buildTokenSids(lab: LabRecord, user: DirectoryObjectRecord, domainSid: string): string[] {
+export function buildTokenSids(lab: LabRecord, user: DirectoryObjectRecord, domainSid: string): string[] {
   const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[user.id]);
   if (!replica) return [];
   const sids = new Set<string>(['S-1-1-0', 'S-1-5-11', 'S-1-5-4']);
