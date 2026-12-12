@@ -65,7 +65,7 @@ function resolveUser(lab: LabRecord, identity: string, selectedDomainControllerI
   if (selectedDomainControllerId && !selected) return null;
   for (const domain of Object.values(lab.runtimeState.domains)) {
     let accountName = normalized;
-    const separator = normalized.indexOf('\\\\');
+    const separator = normalized.indexOf('\\');
     if (separator >= 0) {
       const qualifier = normalized.slice(0, separator);
       if (qualifier !== domain.netbiosName.toLowerCase() && qualifier !== domain.dnsName.toLowerCase()) continue;
