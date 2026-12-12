@@ -323,6 +323,31 @@ describe('Directory Authentication Engine', () => {
       ok: true, result: { total: 1, objects: [{ attributes: { memberOf: [{ type: 'dn', value: membershipGroup.distinguishedName }] } }] }
     });
 
+    const hiddenMemberResult = await directory.execute(labId, machineId, runtimeId, 'object.create', {
+      partitionId: replica.partitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'hidden-member',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'hidden-member' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-read-hidden-member-create', adminContext);
+    if (!hiddenMemberResult.ok) throw new Error(JSON.stringify(hiddenMemberResult));
+    const hiddenMember = hiddenMemberResult.result as DirectoryObjectRecord;
+    const hiddenLink = await invoke('group.member.add', {
+      groupId: membershipGroup.id, memberId: hiddenMember.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, adminContext);
+    expect(hiddenLink.ok).toBe(true);
+    await addAce(hiddenMember.id, {
+      aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ReadProperty
+    });
+    // A NOT filter must not interpret an unreadable linked DN as an absent
+    // member attribute. The whole membership projection is withheld.
+    expect(await invoke('object.search', {
+      ...memberFilter,
+      filter: { op: 'not', filter: { op: 'present', attribute: 'member' } }
+    })).toMatchObject({ ok: true, result: { total: 0, objects: [] } });
+
     // Linked membership filters are subject to the linked attribute's own
     // Read Property ACE, not merely object visibility or the group list UI.
     await addAce(membershipGroup.id, {
