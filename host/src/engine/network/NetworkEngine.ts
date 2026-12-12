@@ -385,19 +385,20 @@ function resolveArp(
   return success({ address, macAddress: target.definition.macAddress, interfaceId, cacheHit: false, targetMachineId: target.machineId }, true);
 }
 
-function deliverUdpOperation(
+function deliverTransportOperation(
   lab: LabRecord,
   request: HostUdpDeliveryRequest,
-  now: number
+  now: number,
+  transport: 'udp' | 'tcp'
 ): OperationOutcome {
   const machineId = request.sourceMachineId;
   const destination = request.destinationAddress;
   const machineNetwork = getMachineNetwork(lab, machineId);
   if (!lab.blueprint.machines[machineId] || !lab.runtimeState.machines[machineId] || !machineNetwork) {
-    return fail('InvalidReference', 'The UDP source Machine does not exist in this Lab.', { machineId });
+    return fail('InvalidReference', 'The source Machine does not exist in this Lab.', { machineId });
   }
   if (getMachinePower(lab, machineId) !== 'running') {
-    return fail('MachinePoweredOff', 'The UDP source Machine must be running.', { machineId });
+    return fail('MachinePoweredOff', 'The source Machine must be running.', { machineId });
   }
 
   const route = selectRoute(lab, machineId, destination);
@@ -413,19 +414,19 @@ function deliverUdpOperation(
         }, destination)));
     return hasDownConnectedInterface
       ? fail('InterfaceDown', 'The only matching connected route belongs to an administratively down NIC.', { destination })
-      : fail('NoRoute', 'No route matches the UDP destination IPv4 address.', { destination });
+      : fail('NoRoute', 'No route matches the transport destination IPv4 address.', { destination });
   }
   if (route.nextHop) {
-    return fail('CommandNotSupported', 'Host UDP v1 does not forward through a Router or static next hop.', { routeId: route.id, nextHop: route.nextHop });
+    return fail('CommandNotSupported', 'Host on-link transport v1 does not forward through a Router or static next hop.', { routeId: route.id, nextHop: route.nextHop });
   }
   if (route.interface.kind !== 'machine-nic') {
-    return fail('CommandNotSupported', 'Host UDP v1 supports Machine NIC egress only.', { routeId: route.id });
+    return fail('CommandNotSupported', 'Host on-link transport v1 supports Machine NIC egress only.', { routeId: route.id });
   }
 
   const interfaceId = route.interface.interfaceId;
   const source = getInterface(lab, machineId, interfaceId);
   if (!source || source.config.adminState !== 'up') {
-    return fail('InterfaceDown', 'The selected UDP egress NIC is not operational.', { interfaceId });
+    return fail('InterfaceDown', 'The selected transport egress NIC is not operational.', { interfaceId });
   }
   const sourceAddress = source.config.addresses.find(assignment => assignment.origin === 'static' && (
     route.origin === 'static' || containsAddress({
@@ -435,11 +436,11 @@ function deliverUdpOperation(
     }, destination)
   ));
   if (!sourceAddress) {
-    return fail('NoRoute', 'The selected UDP route has no usable source IPv4 address.', { interfaceId });
+    return fail('NoRoute', 'The selected transport route has no usable source IPv4 address.', { interfaceId });
   }
   const segmentId = getSegmentId(lab, interfaceId);
   if (!segmentId) {
-    return fail('HostUnreachable', 'The UDP egress NIC is not attached to an active L2 Segment.', { interfaceId });
+    return fail('HostUnreachable', 'The transport egress NIC is not attached to an active L2 Segment.', { interfaceId });
   }
 
   const targets = getActiveEndpoints(lab, segmentId, destination);
@@ -474,7 +475,7 @@ function deliverUdpOperation(
     segmentId,
     payloadLength: request.payload.byteLength
   };
-  addEvent(lab, machineId, 'network.udp.datagram.delivered', path, now, request.correlationId);
+  addEvent(lab, machineId, transport === 'udp' ? 'network.udp.datagram.delivered' : 'network.tcp.pdu.delivered', path, now, request.correlationId);
   return success(path, true);
 }
 function executeOperation(
@@ -800,25 +801,36 @@ export class NetworkEngine {
    * through RuntimeEngineRequestSchema or the Runtime MessagePort bridge.
    */
   async deliverUdp(labId: string, request: unknown): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+    return this.deliverTransport(labId, request, 'udp', 512);
+  }
+
+  // One bounded application PDU through the existing on-link IPv4 path.
+  // Not a TCP segment/byte-stream implementation (no SYN, ACK, retransmit,
+  // fragmentation or flow control). RPC owns association state above it.
+  async deliverTcpPdu(labId: string, request: unknown): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+    return this.deliverTransport(labId, request, 'tcp', 4280);
+  }
+
+  private async deliverTransport(labId: string, request: unknown, transport: 'udp' | 'tcp', maximumLength: number): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
     const parsed = HostUdpDeliveryRequestSchema.safeParse(request);
     if (!parsed.success) {
       return {
         ok: false,
         error: {
           code: 'InvalidMessage',
-          message: 'The Host UDP delivery request failed schema validation.',
+          message: 'The Host transport delivery request failed schema validation.',
           details: { issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message })) }
         },
         networkRevision: 0
       };
     }
-    if (parsed.data.payload.byteLength > 512) {
+    if (parsed.data.payload.byteLength > maximumLength) {
       return {
         ok: false,
         error: {
           code: 'PayloadTooLarge',
-          message: 'Host UDP v1 accepts payloads up to 512 bytes.',
-          details: { payloadLength: parsed.data.payload.byteLength, maximumLength: 512 }
+          message: 'Host transport payload exceeds its bounded size.',
+          details: { payloadLength: parsed.data.payload.byteLength, maximumLength }
         },
         networkRevision: 0
       };
@@ -826,10 +838,11 @@ export class NetworkEngine {
 
     try {
       return await this.repository.mutateLab(labId, lab => {
-        const outcome = deliverUdpOperation(
+        const outcome = deliverTransportOperation(
           lab,
           parsed.data,
-          lab.runtimeState.clock.mode === 'manual' ? lab.runtimeState.clock.simulatedNow : this.now()
+          lab.runtimeState.clock.mode === 'manual' ? lab.runtimeState.clock.simulatedNow : this.now(),
+          transport
         );
         if (outcome.changed) {
           lab.runtimeState.networkRevision += 1;

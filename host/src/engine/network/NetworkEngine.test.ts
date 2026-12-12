@@ -4,6 +4,8 @@ import type { LabRecord } from '../../types';
 import { createDefaultLab, LabRepository } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from './NetworkEngine';
+import { RpcEngine, RpcEndpointRegistry, RPC_FAULT } from '../protocol/RpcEngine';
+import { NdrReader, NdrWriter } from '../protocol/RpcWire';
 import { NetworkEngineRequestSchema } from './schemas';
 
 function makeMachine(id: string, displayName: string) {
@@ -236,6 +238,49 @@ describe('Network Engine v1', () => {
     expect(event?.payload).not.toHaveProperty('payload');
     expect(repository.lab.runtimeState.machineNetworks['server-01'].arpCache).toHaveLength(1);
     expect(result.networkRevision).toBe(1);
+  });
+
+  it('binds and calls an explicit Host RPC interface over both on-link TCP PDU paths', async () => {
+    const registry = new RpcEndpointRegistry();
+    const syntax = { uuid: '12345678-abcd-4000-8000-123456789abc', major: 1, minor: 0 };
+    let calls = 0, active = true;
+    const remove = registry.register({ labId: 'lab-test', machineId: 'server-02', address: '192.168.10.11', port: 49160,
+      available: () => active, interfaces: [{ syntax, operations: new Map([[0, (stub: Uint8Array) => {
+        calls++; const reader = new NdrReader(stub); const n = reader.u32(); reader.finish();
+        const writer = new NdrWriter(); writer.u32(n + 1); return writer.finish();
+      }]]) }] });
+    const rpc = new RpcEngine(engine, registry);
+    const connect = (uuid = syntax.uuid) => rpc.connect('lab-test', 'server-01', '192.168.10.11', 49160, { ...syntax, uuid }, 'corr-rpc-bind');
+    expect(await connect('aaaaaaaa-abcd-4000-8000-123456789abc')).toMatchObject({ ok:false,error:{code:'RPC_BIND_REJECTED'} });
+    const bound = await connect(); if (!bound.ok) throw new Error(JSON.stringify(bound));
+    const w = new NdrWriter(); w.u32(42);
+    expect(await bound.result.call(0, w.finish(), 'corr-rpc-call')).toMatchObject({ok:true,result:Uint8Array.of(43,0,0,0)});
+    expect(await bound.result.call(9, new Uint8Array(), 'corr-rpc-fault')).toMatchObject({ok:false,error:{code:'RPC_FAULT',status:RPC_FAULT.OP_RANGE}});
+    const events = repository.lab.runtimeState.networkEvents.filter(e=>e.type==='network.tcp.pdu.delivered');
+    expect(events).toHaveLength(8);
+    expect(events.filter(e=>e.correlationId==='corr-rpc-call').map(e=>e.payload)).toEqual([
+      expect.objectContaining({sourceMachineId:'server-01',destinationMachineId:'server-02',destinationPort:49160}),
+      expect.objectContaining({sourceMachineId:'server-02',destinationMachineId:'server-01',sourcePort:49160})
+    ]);
+    expect(events.every(e=>!Object.hasOwn(e.payload,'payload'))).toBe(true);
+    active=false;
+    expect(await bound.result.call(0,w.finish())).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
+    expect(await bound.result.call(0,w.finish())).toMatchObject({ok:false,error:{code:'RPC_ASSOCIATION_CLOSED'}});
+    expect(calls).toBe(1); remove();
+    expect(await connect()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
+  });
+
+  it('fails RPC bind when the destination is isolated and rejects oversized TCP PDUs', async () => {
+    const registry = new RpcEndpointRegistry();
+    const syntax = { uuid: '12345678-abcd-4000-8000-123456789abc', major:1,minor:0 };
+    registry.register({ labId:'lab-test', machineId:'server-02',address:'192.168.10.11',port:49160,available:()=>true,
+      interfaces:[{syntax,operations:new Map()}] });
+    repository.lab.blueprint.networkAttachments['attachment-server-02'].segmentId='segment-lan-02';
+    const result=await new RpcEngine(engine,registry).connect('lab-test','server-01','192.168.10.11',49160,syntax);
+    expect(result).toMatchObject({ok:false,error:{code:'RPC_TRANSPORT_FAILURE'}});
+    expect(await engine.deliverTcpPdu('lab-test',{sourceMachineId:'server-01',sourcePort:50000,destinationAddress:'192.168.10.11',
+      destinationPort:49160,payload:new Uint8Array(4281),correlationId:'too-large'})).toMatchObject({ok:false,error:{code:'PayloadTooLarge'}});
+    expect(NetworkEngineRequestSchema.safeParse({engine:'network',operation:'tcp.deliver',target:{machineId:'server-01'},arguments:{}}).success).toBe(false);
   });
 
   it('reuses the source NIC ARP cache for subsequent Host UDP datagrams', async () => {
