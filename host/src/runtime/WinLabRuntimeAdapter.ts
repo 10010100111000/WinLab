@@ -571,19 +571,22 @@ export class WinLabRuntimeAdapter {
         return;
       }
       if (parsed.data.operation === 'session.get') {
-        const sessionId = this.authSessionId;
+        const sessionId = this.authSessionId || this.ldapConnection?.sessionId || null;
         const validated = sessionId
           ? await this.authenticationEngine.getValidatedContext(
               sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId)
           : null;
-        const context = this.authSessionId === sessionId ? validated : null;
+        const isCurrent = !!sessionId && (this.authSessionId === sessionId || this.ldapConnection?.sessionId === sessionId);
+        const context = isCurrent ? validated : null;
         if (!context && this.authSessionId === sessionId) this.authSessionId = null;
+        if (!context && this.ldapConnection?.sessionId === sessionId) await this.clearLdapConnection();
         this.send('runtime.engine.response', {
           ok: true,
           result: context ? {
             authenticated: true,
             principalSid: context.principalSid,
-            expiresAt: context.expiresAt
+            expiresAt: context.expiresAt,
+            authenticationType: context.authenticationType
           } : { authenticated: false }
         }, requestId);
         return;
@@ -820,13 +823,15 @@ export class WinLabRuntimeAdapter {
     }
 
     if (parsed.data.engine === 'directory') {
-      const sessionId = this.authSessionId;
+      const sessionId = this.authSessionId || this.ldapConnection?.sessionId || null;
       const validated = sessionId
         ? await this.authenticationEngine.getValidatedContext(
             sessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId)
         : null;
-      const authContext = this.authSessionId === sessionId ? validated : null;
+      const isCurrent = !!sessionId && (this.authSessionId === sessionId || this.ldapConnection?.sessionId === sessionId);
+      const authContext = isCurrent ? validated : null;
       if (!authContext && this.authSessionId === sessionId) this.authSessionId = null;
+      if (!authContext && this.ldapConnection?.sessionId === sessionId) await this.clearLdapConnection();
       // Only the bootstrap and topology metadata operations are available
       // without a domain session. Directory records and ACLs require a token.
       const publicBootstrapOperations = new Set([
