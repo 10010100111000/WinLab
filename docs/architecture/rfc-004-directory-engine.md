@@ -697,21 +697,19 @@ GPO 必须分成四个概念：
 
 Machine 与 Computer Object 是不同资源。
 
-MachineRuntimeState.system.domainMembership 保存 Machine 侧的 Join 状态和关联 ID；Directory Engine 保存 Computer Object。
+MachineRuntimeState.domainMembership 保存 Machine 侧的 Join 生命周期和关联 ID；Directory Engine 保存 Computer Object。
 
-Join 成功至少需要：
+Host 模拟器中的 Domain Join 生命周期必须依次满足：
 
-- DNS Locator 能定位 DC。
-- Network Engine 能到达目标 DC 的必要服务端点。
-- 目标 Domain 和 DC 有可用 Directory Replica。
-- 凭据验证成功。
-- Computer Object 被创建或安全复用。
-- Secure Channel 状态建立。
-- Machine Membership 与 Computer Object 关联在 Host 事务中一致提交。
+- DNS Locator / CLDAP 能定位并验证唯一的可写 DC。
+- Network Engine 能到达该 DC 的 Netlogon RPC endpoint。
+- 凭据验证成功，并具有相应的目录授权。
+- Computer Object 被创建为禁用状态，再由独立授权操作启用。
+- 成员端与 DC 端持有同一代机器密码的独立 SecretRef。
+- NRPC 双向认证、AES Secure RPC 保护和 GetCapabilities 两级验证成功。
+- Host 在同一 Lab 事务中更新 Machine Membership 生命周期和 Directory 关联状态。
 
-仅创建 Computer Object 不代表 Machine 已加入域。仅修改 domainMembership.kind = "joined" 也不代表 Join 成功。
-
-第一阶段先实现对象与 Membership 数据模型；完整 Domain Join 依赖 RFC 005 的 DNS / Kerberos / LDAP 服务链路，未完成前返回 NotSupported。
+仅创建 Computer Object 不代表 Machine 已加入域；仅修改 Membership 字段也不代表 Join 成功。
 
 ## 12. 凭据与 SecretRef
 
@@ -1017,10 +1015,10 @@ Legacy AD 处理：
 - ADUC / ADAC 使用统一 Directory Command API。
 - Standalone 回归。
 
-### Phase 6 — Protocol Integration
-- RFC 005 LDAP / Kerberos Service Adapter。
-- DNS Locator、Kerberos Authentication、Domain Join。
-- 多 DC Replication Engine 单独 RFC / 实施阶段。
+### Phase 6 — Remaining Protocol Integration
+- RFC 005 LDAP Bind / Search 与 Kerberos Service Adapter。
+- Windows Interactive Logon、SAMR 和其他原生 AD 认证路径。
+- 多 DC Replication Engine 单独 RFC / 实施阶段；当前单 DC NRPC Secure Channel 不等于 DRS Replication。
 
 ## 19. 验收边界
 
@@ -1031,9 +1029,14 @@ Legacy AD 处理：
 - 多台 Runtime 可以通过 Host 访问同一个目录服务边界。
 - 状态可保存、重载、校验和迁移。
 
-在 RFC 005 的 LDAP / Kerberos / DNS Locator 与后续 Replication 实现前，不得宣称：
+当前可以宣称：
 
-- 完整 Domain Join。
+- 单 Forest / 单 Domain / 单 DC 的 Host-managed Domain Join 生命周期已覆盖 Computer 创建、授权启用、NRPC Secure Channel 验证和机器密码轮换。
+- Hosted Runtime 的 `WS.directory.joinDomain()` 已通过 Workgroup → joined 的端到端测试。
+
+仍不得宣称：
+
+- 原生 Windows OS 域成员状态或完整 Windows Domain Join / Add-Computer 行为。
 - 完整 LDAP / Kerberos。
 - 多 DC 复制一致性。
 - 跨 Forest Trust 认证。
@@ -1145,21 +1148,35 @@ Standalone Lab Guide 的开始练习、步骤回退、机器内的导入与整�
 
 参考微软 [MS-ADTS §6.3.2.3 SRV Records](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/c1987d42-1847-4cc9-acf7-aab2136d6952) 与 [DC locator DNS records](https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/problems-with-dc-ad-integrated-dns-zones)。本阶段仅实现第一台 DC 的 DNS 记录注册及 DNS 查询，不表示 CLDAP ping、LDAP bind、Kerberos KDC、Domain Join 或其他协议已实现。
 
-### Domain Join v0.1 — Machine Account Preparation
+### Domain Join v0.1 — Machine Account Preparation（历史阶段）
 
 The first implementation slice of section 11 is not a complete join. DNS Locator and CLDAP select a writable DC advertising LDAP, DS and KDC. Preparation repeats discovery and revalidates the Domain GUID, FQDN, NIC address, service readiness, caller Runtime and current revisions. The initial slice supports a Windows member Machine in the first single-domain Lab, using its canonical Machine name and the default Computers container.
 
 - `protocol.domain.join.preflight` / `WS.directory.joinPreflight({domainDnsName, siteName?})`: returns endpoint, Domain GUID and Directory Revision, readyForPreparation=true, readyForJoin=false.
 - `protocol.domain.join.prepare` / `WS.directory.prepareJoin({domainDnsName, siteName?, expectedDomainGuid, expectedRevision, username, password})`: Host-only password verification against the selected writable DC's credential verifier. Requires current Domain Admins membership AND effective Create Child permission for computer objects. No LDAP bind, Kerberos login, reusable authentication session or remote logon is created. Rechecks authorization, credential/control versions, network and directory revisions before committing.
-- `protocol.domain.join.status` / `WS.directory.joinStatus()`: caller-only pending membership projection without credential material.
-- `protocol.domain.join`: explicitly NotSupported until authenticated protocol operations and secure channel establishment exist.
+- `protocol.domain.join.status` / `WS.directory.joinStatus()`: caller-only membership projection without credential material.
+- 在 v0.1 阶段，`protocol.domain.join` 尚未实现；该限制已由下方 v0.3 阶段更新。
 
 The transaction creates a disabled Computer with new RID/SID, primaryGroupID=515, sAMAccountName, dNSHostName and HOST/RestrictedKrbHost SPNs using shared Directory object machinery. Existing identities are rejected rather than reused. A random provisional password verifier is stored in SecretVault with purpose trust-secret and owner Machine binding; only the protected Computer CredentialRef is persisted. Failed transactions clean up the new verifier on a best-effort basis. No plaintext password or reusable shared secret is persisted or returned. This verifier cannot establish a real Netlogon channel.
 
-Machine-side state is the additive typed Host-owned MachineRuntimeState.domainMembership field (kind=account-provisioned), not an opaque Provider Snapshot/system record. This refines section 11 while legacy-isolated and canonical modes coexist; there is no second writable membership copy. The same Lab transaction commits the disabled account and association, and storage validates both sides. The Runtime receives joined=false and trustEstablished=false. Generic identity updates, rename/move/delete and primary-group changes on pending accounts are blocked until a dedicated membership lifecycle exists. Cancel/reuse/unjoin, full machine password material, actual LDAP/SAMR/Kerberos, NRPC and secure channel are deferred. This is not Add-Computer or a Windows domain-join UI implementation.
+At v0.1, Machine-side state was the additive typed Host-owned MachineRuntimeState.domainMembership field (kind=account-provisioned), not an opaque Provider Snapshot/system record. The same Lab transaction committed the disabled account and association, and storage validated both sides. Generic identity updates, rename/move/delete and primary-group changes on pending accounts remained blocked. This historical slice did not implement Add-Computer or a Windows domain-join UI.
 
 ### Domain Join v0.2 — Paired machine trust credential storage
 
 New account preparation replaces the provisional PBKDF2 verifier with two independent AES-GCM envelopes for the same randomly generated UTF-16LE machine password, stored as an immutable credential pair in the separate Host-owned MachineTrustVault IndexedDB database. Each endpoint has its own nonextractable Web Crypto key, random IV, reference ID, role and authenticated binding to Lab, Domain, DC, Machine and generation. The password has 256 bits of random entropy; no password bytes, NT hash or reusable key is serialized to LabRecord, provider snapshots, events or the Runtime bridge. Both references are written in the same Lab transaction with the disabled Computer and pending membership. Failed Lab commits delete the staged pair on a best-effort basis. The store supports creation, scope-bound read via a Host-private callback, and pair deletion; reads clear the temporary mutable password buffer after the callback. This is local simulator storage, not protection from hostile same-origin code, browser profile compromise or DevTools.
 
-The member reference lives in MachineRuntimeState.domainMembership.machineTrustRef and the DC reference in ComputerObject.machineTrustRef. The schema requires matching pair and generation, distinct reference IDs and endpoint roles. Neither reference is returned by Runtime projections. Old verifier-only preparations remain readable and report credentialState=legacy-verifier, never usable material. There is no automatic conversion: the original password cannot be reconstructed. New preparations report credentialState=paired while still joined=false, trustEstablished=false and secureChannel=not-implemented. The account is disabled. Machine password rotation, cancellation/recovery of old preparations, NTOWF derivation, Netlogon RPC, secure channel and remote authentication remain deferred.
+The member reference lives in MachineRuntimeState.domainMembership.machineTrustRef and the DC reference in ComputerObject.machineTrustRef. The schema requires matching pair and generation, distinct reference IDs and endpoint roles. Neither reference is returned by Runtime projections. Old verifier-only preparations remain readable and report credentialState=legacy-verifier, never usable material. There is no automatic conversion: the original password cannot be reconstructed. At v0.2, new preparations reported credentialState=paired while the account remained disabled and secure-channel establishment was not yet implemented. The following v0.3 stage completes the Host-side machine trust and NRPC lifecycle.
+
+### Domain Join v0.3 — Account enablement, NRPC Secure Channel and rotation
+
+The current Host-managed flow extends v0.1/v0.2 without claiming full native Windows AD compatibility.
+
+- \`protocol.domain.join.enable\` / \`WS.directory.enableJoinAccount({domainDnsName, siteName?, expectedDomainGuid, expectedRevision, username, password})\`: revalidates the selected writable DC, the prepared Computer identity, credential/control versions and network/directory revisions. It requires Domain Admins membership AND effective \`WriteProperty\` permission on the Computer's \`userAccountControl\` attribute. It clears \`ACCOUNTDISABLE\` while preserving the other UAC bits, advances object USN and attribute replication metadata, and emits \`directory.domain-join.account-enabled\`.
+- \`protocol.domain.join\` / \`WS.directory.joinDomain({...})\` orchestrates account enablement when the membership is still \`account-provisioned\`, then establishes the machine secure channel. If enablement succeeded but channel establishment failed, the account remains \`account-enabled\`; retry does not repeat the account mutation.
+- The Host registers a Netlogon RPC endpoint for the active DC's reachable interfaces. The client performs \`NetrServerReqChallenge\`, \`NetrServerAuthenticate3\`, mutual credential verification, authenticated Privacy Bind, and protected \`NetrServerGetCapabilities\` Query Level 1 and 2. Both return authenticators and negotiated/requested flags must match before the Host commits \`phase=joined\` and \`secureChannelState=established\`.
+- The standard MS-NRPC NegotiateFlags are used: R (\`NETLOGON_NEG_SUPPORTS_PASSWORD_SET2\`, \`0x00020000\`), W (\`NETLOGON_NEG_SUPPORTS_AES\`, \`0x01000000\`) and Y (\`NETLOGON_NEG_SUPPORTS_SECURE_RPC\`, \`0x40000000\`). PasswordSet2 is protected by the established Secure RPC association; the server validates the request authenticator and account binding, decrypts the fixed \`NL_TRUST_PASSWORD\` structure, and returns a verified \`NETLOGON_AUTHENTICATOR\`.
+- \`NetrServerPasswordSet2\` stages a new immutable MachineTrustVault pair generation, then atomically replaces the member and DC references in the Lab transaction, updates the \`unicodePwd\` replication metadata and USN, and records \`directory.domain-join.machine-password-rotated\`. The old pair is deleted after commit. Membership returns to \`phase=account-enabled\` and \`secureChannelState=not-established\`; the new secret must successfully authenticate and pass GetCapabilities before Membership returns to \`joined\`.
+- Membership phases are \`account-provisioned\`, \`account-enabled\` and \`joined\`; \`secureChannelState\` is tracked separately as \`not-established\` or \`established\`. Runtime receives only the public lifecycle projection, never either MachineTrustReference or password bytes.
+
+The end-to-end Hosted test covers Workgroup → account preparation → authorized enablement → NRPC mutual authentication → Secure RPC/GetCapabilities → joined state → PasswordSet2 rotation → re-authentication with the new generation. The simulator currently supports one writable DC in one Domain. It does not implement LDAP bind/search, Kerberos authentication, SAMR, DRS replication, native Windows OS domain membership, Windows Interactive Logon, or the Windows \`Add-Computer\` cmdlet / System Properties join UI. The Host-side \`joined\` state must not be described as complete native Windows AD domain joining.
+
