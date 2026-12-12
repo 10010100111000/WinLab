@@ -481,6 +481,7 @@ export class KerberosKdcEngine {
     }
     if (!ticketPart) return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT EncTicketPart is unavailable.');
 
+    let authenticator: ReturnType<typeof decodeAuthenticator> | null = null;
     try {
       const now = Math.floor(this.now() / 1000) * 1000;
       const tgtFlags = ticketPart.flags;
@@ -528,7 +529,6 @@ export class KerberosKdcEngine {
       }
 
       let authenticatorPlaintext: Uint8Array | null = null;
-      let authenticator: ReturnType<typeof decodeAuthenticator>;
       try {
         authenticatorPlaintext = await kerberosAesDecrypt(ticketPart.key.value, 7,
           apReq.authenticator.cipher, this.cryptoProvider);
@@ -706,6 +706,7 @@ export class KerberosKdcEngine {
         replyPlaintext?.fill(0);
       }
     } finally {
+      authenticator?.subkey?.value.fill(0);
       ticketPart.key.value.fill(0);
     }
   }
