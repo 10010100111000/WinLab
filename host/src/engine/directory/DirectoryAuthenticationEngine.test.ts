@@ -296,8 +296,8 @@ describe('Directory Authentication Engine', () => {
       partitionId: replica.partitionId,
       parentObjectId: users.id,
       objectClass: 'group',
-      rdnValue: 'Read-Membership-Group',
-      attributes: { sAMAccountName: [{ type: 'string', value: 'Read-Membership-Group' }] },
+      rdnValue: 'Read-Membership',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'Read-Membership' }] },
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-read-membership-group-create', adminContext);
     if (!membershipGroupResult.ok) throw new Error(JSON.stringify(membershipGroupResult));
