@@ -44,7 +44,7 @@ export type LdapRequest = LdapBindRequest | LdapSearchRequest | LdapUnbindReques
 export type LdapResponse =
   | { kind: 'bind'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string }
   | { kind: 'search-entry'; messageId: number; objectName: string; attributes: Array<{ type: string; values: Uint8Array[] }> }
-  | { kind: 'search-done'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string; pageSize?: number; cookie?: Uint8Array };
+  | { kind: 'search-done'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string; estimatedSize?: number; cookie?: Uint8Array };
 
 export class LdapWireError extends Error {
   constructor(readonly resultCode: number, message: string) {
@@ -264,13 +264,14 @@ function decodeFilter(reader: Reader, depth = 1, counter = { count: 0 }): LdapFi
   throw new LdapWireError(18, 'The LDAP filter type is not supported.');
 }
 
-function encodePagedControl(pageSize: number, cookie: Uint8Array): Uint8Array {
-  const value = sequence(integer(pageSize), octets(cookie));
+function encodePagedControl(size: number, cookie: Uint8Array): Uint8Array {
+  requireWire(Number.isInteger(size) && size >= 0 && size <= 1_000_000 && cookie.length <= 64, 2, 'Invalid LDAP Paged Results size or cookie.');
+  const value = sequence(integer(size), octets(cookie));
   return sequence(octets('1.2.840.113556.1.4.319'), octets(value));
 }
 
-function decodeControls(reader: Reader): { pageSize: number; cookie: Uint8Array } {
-  let pageSize = 0;
+function decodeControls(reader: Reader, maximumSize = 1_000_000, minimumSize = 0): { size: number; cookie: Uint8Array } {
+  let size = 0;
   let cookie: Uint8Array<ArrayBufferLike> = new Uint8Array();
   while (!reader.done) {
     const control = reader.child(0x30);
@@ -294,16 +295,16 @@ function decodeControls(reader: Reader): { pageSize: number; cookie: Uint8Array 
       requireWire(value !== undefined, 2, 'Paged Results control requires a value.');
       const paged = new Reader(value);
       const inner = paged.child(0x30);
-      pageSize = inner.number();
+      size = inner.number();
       cookie = inner.take(0x04);
       inner.finish();
       paged.finish();
-      requireWire(pageSize >= 1 && pageSize <= 500 && cookie.length <= 64, 2, 'Invalid LDAP Paged Results control.');
+      requireWire(size >= minimumSize && size <= maximumSize && cookie.length <= 64, 2, 'Invalid LDAP Paged Results control.');
     } else if (critical) {
       throw new LdapWireError(12, 'A critical LDAP control is not supported.');
     }
   }
-  return { pageSize, cookie };
+  return { size, cookie };
 }
 
 export function encodeBindRequest(messageId: number, name: string, password: string): Uint8Array {
@@ -390,9 +391,9 @@ export function decodeLdapRequest(payload: Uint8Array): LdapRequest {
     let cookie: Uint8Array<ArrayBufferLike> = new Uint8Array();
     if (!message.done) {
       const controls = message.child(0xa0);
-      const parsed = decodeControls(controls);
+      const parsed = decodeControls(controls, 500, 1);
       controls.finish();
-      pageSize = parsed.pageSize;
+      pageSize = parsed.size;
       cookie = parsed.cookie;
     }
     request = {
@@ -432,11 +433,12 @@ export function encodeSearchDone(
   messageId: number,
   resultCode: number,
   diagnosticMessage = '',
-  pageSize = 0,
+  estimatedSize = 0,
   cookie: Uint8Array<ArrayBufferLike> = new Uint8Array(),
-  matchedDn = ''
+  matchedDn = '',
+  includePagedControl = estimatedSize > 0 || cookie.length > 0
 ): Uint8Array {
-  const controls = pageSize > 0 ? [encodePagedControl(pageSize, cookie)] : undefined;
+  const controls = includePagedControl ? [encodePagedControl(estimatedSize, cookie)] : undefined;
   return ldapMessage(messageId, tlv(0x65, integer(resultCode, 0x0a), octets(matchedDn), octets(diagnosticMessage)), controls);
 }
 
@@ -456,16 +458,16 @@ export function decodeLdapResponse(payload: Uint8Array): LdapResponse {
     if (operation.tag === 0x61) {
       response = { kind: 'bind', messageId, resultCode, matchedDn, diagnosticMessage };
     } else {
-      let pageSize: number | undefined;
+      let estimatedSize: number | undefined;
       let cookie: Uint8Array | undefined;
       if (!message.done) {
         const controls = message.child(0xa0);
-        const parsed = decodeControls(controls);
+        const parsed = decodeControls(controls, 1_000_000, 0);
         controls.finish();
-        pageSize = parsed.pageSize;
+        estimatedSize = parsed.size;
         cookie = parsed.cookie;
       }
-      response = { kind: 'search-done', messageId, resultCode, matchedDn, diagnosticMessage, pageSize, cookie };
+      response = { kind: 'search-done', messageId, resultCode, matchedDn, diagnosticMessage, estimatedSize, cookie };
     }
   } else if (operation.tag === 0x64) {
     const body = new Reader(operation.value);
