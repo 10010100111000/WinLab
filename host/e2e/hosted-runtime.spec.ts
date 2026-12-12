@@ -1007,7 +1007,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     }) : null;
     const unbound = await ws.protocol.ldap.unbind();
     const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
-    return { rootDse, bind, first, second, unbound, invalid, legacyDirectory: ws.state.ad };
+    const memberLogin = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const memberSession = await ws.directory.session();
+    const domain = (await ws.directory.domain()).result;
+    const memberSearch = await ws.directory.searchAll({
+      partitionId: domain.namingContextPartitionId,
+      scope: 'subtree',
+      filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } }
+    });
+    await ws.directory.signOut();
+    const signedOut = await ws.directory.session();
+    return { rootDse, bind, first, second, unbound, invalid, memberLogin, memberSession, memberSearch, signedOut, legacyDirectory: ws.state.ad };
   });
   expect(ldap.rootDse).toMatchObject({ resultCode: 0, total: 1 });
   expect(ldap.rootDse.entries[0].dn).toBe('');
@@ -1024,5 +1034,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ldap.second.entries).toHaveLength(1);
   expect(ldap.unbound).toEqual({ unbound: true });
   expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
+  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'ldap-simple-bind', serverAddress: '192.168.10.10' });
+  expect(ldap.memberSession).toMatchObject({ authenticated: true, principalSid: ldap.memberLogin.principalSid });
+  expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
+  expect(ldap.signedOut).toMatchObject({ authenticated: false });
   expect(ldap.legacyDirectory).toBeNull();
 });
