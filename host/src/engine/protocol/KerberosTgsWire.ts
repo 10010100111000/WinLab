@@ -19,6 +19,7 @@ import {
   encodeEncryptedData,
   encodePrincipalName,
   encodeTicket,
+  type KerberosEncryptedData,
   type KerberosPaData,
   type KerberosPrincipalName,
   type KerberosTicket
