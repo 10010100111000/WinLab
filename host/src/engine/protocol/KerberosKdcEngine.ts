@@ -538,6 +538,9 @@ export class KerberosKdcEngine {
       } finally {
         authenticatorPlaintext?.fill(0);
       }
+      if (!authenticator) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The AP-REQ Authenticator is unavailable.');
+      }
       if (authenticator.crealm.toUpperCase() !== ticketPart.crealm.toUpperCase()
         || authenticator.cname.nameType !== ticketPart.cname.nameType
         || authenticator.cname.nameString.map(value => value.toLowerCase()).join('/') !==
