@@ -153,6 +153,9 @@
   }
   WS.protocol = Object.assign(WS.protocol || {}, {
     ldap: {
+      rootDse(serverAddress, attributes = []) {
+        return request('protocol', 'ldap.rootdse', { serverAddress, attributes }).then(response => response.result);
+      },
       bind(serverAddress, identity, password) {
         return request('protocol', 'ldap.bind', { serverAddress, identity, password }).then(response => response.result);
       },
