@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.11  
+> 版本：0.12  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1066,5 +1066,16 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 - Hosted ADUC 使用 Host Directory 的只读结果投影，提供域账户登录、退出、刷新和可读属性查看。该投影仅存在于当前窗口，不是另一份目录数据库。
 - Hosted PowerShell 支持 Get-ADUser、Get-ADGroup、Get-ADComputer、Get-ADOrganizationalUnit、Get-ADObject、Get-ADGroupMember、Get-ADPrincipalGroupMembership、Get-ADDomain。查询使用当前 Host 身份，支持有限的 Identity、Filter、LDAPFilter、SearchBase / SearchScope；不支持的过滤规则或 Server / Credential 参数明确报错。
 - Directory Client 已封装对象 CRUD、成员关系和密码操作，但尚未接入完整 ADUC 写入对话框和 PowerShell 写命令。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
-- 当前 Browser Integration Test 使用显式的 Host forest / machine service fixture 建立目录环境，验证 ADUC 和 PowerShell 可见同一 Host 对象、Revision 冲突及退出后的结果清除。
-- **尚未完成**：生产 AD DS 提升向导、现有 Legacy ADUC 属性编辑与完整 MMC 树、PowerShell 写命令、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
+- Browser Integration Test 通过实际 AD DS 提升模型建立目录环境，验证 Host 预检查无副作用、正常重启后保留 Forest、ADUC 和 PowerShell 可见同一 Host 对象、Revision 冲突及退出后的结果清除。
+- **尚未完成**：现有 Legacy ADUC 属性编辑与完整 MMC 树、PowerShell 目录对象写命令、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
+
+
+### Hosted AD DS Promotion v1
+
+配置向导与 `Install-ADDSForest` 共用 `WS.ad.installForest`；Hosted 分支返回异步结果，Standalone 保持原同步模型。 `Test-ADDSForestInstallation` 与向导的 Prerequisites Check 使用同一只读 Host `forest.preflight`。预检查不创建 Forest、不分配 GUID/SID、不存储 DSRM verifier；检查当前 Machine、Runtime、AD DS 角色、静态地址及允许的 Functional Level。Runtime 必须等待 `runtime.machine-facts.persisted` 确认当前 Machine Capability Revision 后才执行 Host 前置检查和激活。
+
+实际提升顺序为 Host Forest Bootstrap → Machine-local role/service configuration → 持久化 pending 机器配置 → Machine Facts 确认 → Host DC Activation → 一次性初始化域 Administrator → 持久化 complete 标记与重启要求。首个域 Administrator 延用既有模拟器的本地初始 Administrator 密码，Host 仅保存 SecretVault verifier；此阶段没有重构原本机 OOBE 密码存储或 Windows 交互登录。DSRM 密码不进入 Provider Snapshot。域记录、SID/GUID、默认对象及 SYSVOL Replica 由 Host 维护；Runtime 仅存储角色、服务及 Host 引用，不创建本地 `WS.state.ad`。
+
+同一 DC 的中断提升可通过匹配域名、NetBIOS 和 Functional Level 的 Host preflight 恢复，保留原 DSRM verifier，不能以重试为由替换已有管理员凭据。已完成的提升不能再次 bootstrap。不同 Forest、其他 DC 或不匹配的保存引用拒绝继续。恢复是有限的前向恢复，不是跨 Host 与 Runtime 的原子事务。
+
+当前限制：单 Forest、单 Domain、首个 DC，Forest/Domain 使用同一 WindowsServer2016 或 WindowsServer2025 Functional Level；不支持自定义数据库和 SYSVOL 路径、现有 Standalone 目录自动迁移或降级。DNS 选项安装并同步 DNS Server 角色/服务，但尚未将 AD-integrated zones 和 DC locator 记录接入 Host DNS Engine；不生成第二份本地 DNS 目录。域登录仍通过 Host Directory session，而非完整 Windows Interactive Logon。

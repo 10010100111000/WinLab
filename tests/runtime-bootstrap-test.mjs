@@ -205,13 +205,26 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   }, engineRequest.requestId));
   assert.deepEqual(await enginePromise, { address: '192.168.10.10' });
 
+  const factsPromise = runtime.window.WS.runtime.publishMachineFactsAndWait();
+  const factsRequest = port.sent.filter(message => message.type === 'runtime.machine-facts').at(-1);
+  assert.ok(factsRequest.requestId);
+  let factsAcknowledged = false;
+  factsPromise.then(() => { factsAcknowledged = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(factsAcknowledged, false);
+  port.receive(hostEnvelope(ids, 4, 'runtime.machine-facts.persisted', {
+    ok: true, result: { revision: factsRequest.payload.revision }
+  }, factsRequest.requestId));
+  assert.equal(await factsPromise, factsRequest.payload.revision);
+
+
   runtime.window.WS.store = { save: () => runtime.window.WS.runtime.persistState(state) };
   runtime.window.WS.shell = {};
-  port.receive(hostEnvelope(ids, 4, 'runtime.control', { operation: 'flush' }, 'flush-1'));
+  port.receive(hostEnvelope(ids, 5, 'runtime.control', { operation: 'flush' }, 'flush-1'));
   await new Promise(resolve => setImmediate(resolve));
   const secondSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
   assert.equal(secondSnapshot.payload.providerSnapshot.revision, 2);
-  port.receive(hostEnvelope(ids, 5, 'runtime.state.persisted', { revision: 2 }));
+  port.receive(hostEnvelope(ids, 6, 'runtime.state.persisted', { revision: 2 }));
   await new Promise(resolve => setImmediate(resolve));
   const flushAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'flush-1');
   assert.ok(flushAck);
@@ -219,18 +232,18 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.equal(runtime.window.WS.runtime.persistenceOk, true);
 
   port.receive({
-    ...hostEnvelope(ids, 6, 'runtime.control', { operation: 'flush' }, 'stale-runtime'),
+    ...hostEnvelope(ids, 7, 'runtime.control', { operation: 'flush' }, 'stale-runtime'),
     runtimeId: 'runtime-old'
   });
   const error = port.sent.at(-1);
   assert.equal(error.type, 'runtime.error');
   assert.equal(error.payload.code, 'InvalidMessage');
 
-  port.receive(hostEnvelope(ids, 7, 'runtime.control', { operation: 'dispose' }, 'dispose-1'));
+  port.receive(hostEnvelope(ids, 8, 'runtime.control', { operation: 'dispose' }, 'dispose-1'));
   await new Promise(resolve => setImmediate(resolve));
   const finalSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
   assert.equal(finalSnapshot.payload.providerSnapshot.revision, 3);
-  port.receive(hostEnvelope(ids, 8, 'runtime.state.persisted', { revision: 3 }));
+  port.receive(hostEnvelope(ids, 9, 'runtime.state.persisted', { revision: 3 }));
   await new Promise(resolve => setImmediate(resolve));
   const disposeAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'dispose-1');
   assert.ok(disposeAck);

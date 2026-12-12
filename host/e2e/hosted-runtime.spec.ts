@@ -533,34 +533,48 @@ test('Hosted Directory client, ADUC and PowerShell read the same authorized Host
     return state.machineCapabilities['server-01']?.installedRoles || [];
   }).toContain('AD-Domain-Services');
 
-  // Test fixture: establish Host forest and the machine-local NTDS service
-  // lifecycle without constructing a second, legacy WS.state.ad directory.
-  // The production AD DS promotion wizard is not under test here.
+  // Exercise the actual model entry point shared by the AD DS wizard and
+  // Install-ADDSForest. No direct assignment of the Machine role, NTDS
+  // capability facts, or domain Administrator credentials is permitted here.
   const domainInfo = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    const client = ws.directory;
-    const bootstrap = await client.bootstrap({
-      domainDnsName: 'integration.example.test', netbiosName: 'INTEGRATION',
-      dsrmPassword: 'Hosted-Test-DSRM!2026'
-    });
-    ws.state.system.domain = 'integration.example.test';
-    ws.state.system.workgroup = null;
-    ws.state.system.domainRole = 'PrimaryDomainController';
-    for (const name of ['NTDS', 'ADWS', 'Kdc']) ws.svc.reset(name);
-    if (!ws.svc.isRunning('NTDS')) {
-      const started = ws.svc.start('NTDS');
-      if (!started.ok) throw new Error(started.error);
-    }
-    ws.runtime.publishMachineFacts();
+    const options = {
+      domainName: 'integration.example.test', netbios: 'INTEGRATION',
+      safeModePassword: 'Hosted-Test-DSRM!2026',
+      forestMode: 'Win2025', domainMode: 'Win2025', installDns: false, noReboot: true
+    };
+    const prerequisite = await ws.ad.checkForestPrerequisites(options);
+    if (prerequisite.errors.length) throw new Error(prerequisite.errors.join('; '));
+    const preflightDomain = await ws.directory.domain().then(() => true, () => false);
+    const promoted = await ws.ad.installForest(options);
+    if (!promoted.ok) throw new Error(promoted.error || 'Promotion failed.');
+    const domain = await ws.directory.domain();
+    const controllers = await ws.directory.controllers();
+    const dc = controllers.result.find((item: any) => item.machineId === 'server-01');
+    const duplicate = await ws.ad.installForest(options);
     return {
-      domain: bootstrap.result.domain,
-      revision: bootstrap.directoryRevision,
-      legacyDirectory: ws.state.ad
+      domain: domain.result, revision: domain.directoryRevision, dc,
+      legacyDirectory: ws.state.ad,
+      promotion: ws.state.system.hostedPromotion,
+      preflightDomain, duplicate, restartNeeded: ws.sys.restartPending()
     };
   });
   expect(domainInfo.domain.dnsName).toBe('integration.example.test');
   expect(domainInfo.revision).toBeGreaterThan(0);
   expect(domainInfo.legacyDirectory).toBeNull();
+  expect(domainInfo.preflightDomain).toBe(false);
+  expect(domainInfo.duplicate.ok).toBe(false);
+  expect(domainInfo.dc).toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
+  expect(domainInfo.promotion).toMatchObject({ status: 'complete', domainId: domainInfo.domain.id, domainControllerId: domainInfo.dc.id });
+  expect(domainInfo.restartNeeded).toBe(true);
+
+  // A normal simulated restart must preserve the Host-created Forest.
+  await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.shell.restart();
+    await ws.runtime.publishMachineFactsAndWait();
+  });
+  await expectPersistedPowerState(page, 'server-01', 'running');
   await expect.poll(async () => {
     const state = await getPersistedNetworkState(page);
     return state.machineCapabilities['server-01']?.windowsServices?.NTDS;
@@ -569,12 +583,7 @@ test('Hosted Directory client, ADUC and PowerShell read the same authorized Host
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const D = ws.directory;
-    const controllers = await D.controllers();
-    const dc = controllers.result.find((item: any) => item.machineId === 'server-01');
-    const activation = await D.activate(dc.id);
-    const password = 'Hosted-Test-Domain!2026';
-    await D.initializeAdministrator(password, activation.directoryRevision);
-    await D.signIn('Administrator', password);
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
     const domain = (await D.domain()).result;
     const before = await D.searchAll({ partitionId: domain.namingContextPartitionId, pageSize: 2 });
     const created = await D.create({

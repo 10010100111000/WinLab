@@ -147,6 +147,7 @@
     forest: () => read('forest.get'),
     controllers: args => read('dc.list', args),
     partitions: args => read('partition.list', args),
+    preflight: args => read('forest.preflight', args),
     bootstrap: args => read('forest.bootstrap', args),
     activate: domainControllerId => read('dc.activate', { domainControllerId }),
     session: () => auth('session.get'),

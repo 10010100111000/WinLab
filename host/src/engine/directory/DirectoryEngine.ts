@@ -361,7 +361,7 @@ function createForest(
 ): DirectoryEngineResult<unknown> {
   const preflight = preflightFailure(lab, callerMachineId, runtimeId, now);
   if (preflight) return { ok: false, error: preflight };
-  if (Object.keys(lab.runtimeState.forests).length || Object.keys(lab.runtimeState.domainControllers).length) {
+  if (Object.keys(lab.runtimeState.forests).length || Object.keys(lab.runtimeState.domains).length || Object.keys(lab.runtimeState.domainControllers).length) {
     return failure('DIRECTORY_FOREST_EXISTS', 'This Lab already contains Forest or Domain Controller state. Multi-Forest bootstrap is not implemented in Directory Engine v1.');
   }
 
@@ -1271,6 +1271,43 @@ export class DirectoryEngine {
       return failure('DIRECTORY_INVALID_REQUEST', 'The Directory Engine request failed schema validation.', {
         issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message }))
       });
+    }
+
+    if (parsed.data.operation === 'forest.preflight') {
+      const request = parsed.data.arguments;
+      try {
+        const lab = await this.repository.getLab(labId);
+        const preflight = preflightFailure(lab, callerMachineId, runtimeId, this.now());
+        if (preflight) return { ok: false, error: preflight };
+        const dnsName = normalizeDomainDnsName(request.domainDnsName);
+        const netbiosName = normalizeNetbiosName(request.netbiosName);
+        if (!dnsName) return failure('DIRECTORY_INVALID_DOMAIN_NAME', 'The DNS Domain Name must contain at least two valid ASCII labels.');
+        if (!netbiosName) return failure('DIRECTORY_INVALID_NETBIOS_NAME', 'The NetBIOS name must contain 1 to 15 letters, digits or internal hyphens.');
+        const functionalLevel = request.functionalLevel || 'WindowsServer2025';
+        const forests = Object.values(lab.runtimeState.forests);
+        const domains = Object.values(lab.runtimeState.domains);
+        const controllers = Object.values(lab.runtimeState.domainControllers);
+        if (!forests.length && !domains.length && !controllers.length) {
+          return { ok: true, result: { mode: 'create' }, directoryRevision: lab.runtimeState.directoryRevision };
+        }
+        // This is a read-only recovery hint, not a second bootstrap. Only the
+        // same single forest, domain and DC can be resumed by its own Runtime.
+        const dc = controllers.find(item => item.machineId === callerMachineId);
+        const domain = dc && lab.runtimeState.domains[dc.domainId];
+        const forest = domain && lab.runtimeState.forests[domain.forestId];
+        if (forests.length !== 1 || domains.length !== 1 || controllers.length !== 1
+          || !dc || !domain || !forest || dc.promotionState === 'failed'
+          || domain.dnsName !== dnsName || domain.netbiosName !== netbiosName
+          || forest.functionalLevel !== functionalLevel || domain.functionalLevel !== functionalLevel) {
+          return failure('DIRECTORY_FOREST_EXISTS', 'A different Forest or Domain Controller already exists in this Lab.');
+        }
+        return {
+          ok: true, result: { mode: 'resume', domain, domainController: dc },
+          directoryRevision: lab.runtimeState.directoryRevision
+        };
+      } catch {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', 'The Forest prerequisites could not be read.');
+      }
     }
 
     if (parsed.data.operation === 'forest.bootstrap') {

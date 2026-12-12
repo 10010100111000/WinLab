@@ -94,11 +94,16 @@
   }
   const defaultNetbios = domain => String(domain).split('.')[0].toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 15);
 
+  const hosted = () => !!(WS.directory && WS.directory.hosted());
+  const promotionPending = () => hosted() && WS.state.system.hostedPromotion?.status === 'pending';
+  let hostedPromotionBusy = false;
+
   /** The wizard's Prerequisites Check page: { errors[], warnings[] } */
   function prereqCheck(o = {}) {
     const errors = [], warnings = [];
     if (!WS.features.isInstalled('AD-Domain-Services')) errors.push('The Active Directory Domain Services role is not installed on this server.');
-    if (WS.sys.isDC()) errors.push('This server is already a domain controller.');
+    if (WS.sys.isDC() && !promotionPending()) errors.push('This server is already a domain controller.');
+    if (hosted() && A()) errors.push('The Machine contains a legacy local directory. Automatic migration to the Host directory is not supported.');
     if (WS.sys.restartPending()) errors.push('A restart is pending on this server. Restart the server before you promote it to a domain controller.');
     const dErr = validateDomainName(o.domainName);
     if (o.domainName !== undefined && dErr) errors.push(dErr);
@@ -106,18 +111,146 @@
     if (o.domainName !== undefined && (!nb || nb.length > 15 || /[.\\/:*?"<>|]/.test(nb))) errors.push(`The NetBIOS domain name "${nb}" is not valid.`);
     if (o.safeModePassword !== undefined) {
       if (!o.safeModePassword) errors.push('You must supply a Directory Services Restore Mode (DSRM) password.');
-      else if (U.checkPassword(o.safeModePassword, { minLength: 7 })) errors.push('Verification of the Directory Services Restore Mode (DSRM) password failed. The password does not meet the length, complexity, or history requirements of the domain.');
+      else if (U.checkPassword(o.safeModePassword, { minLength: hosted() ? 8 : 7 })) errors.push('Verification of the Directory Services Restore Mode (DSRM) password failed. The password does not meet the length, complexity, or history requirements of the domain.');
     }
     if (!WS.state.system.adminPassword) errors.push('The local Administrator account becomes the domain Administrator account when you create a new domain. The new domain cannot be created because the local Administrator account password does not meet requirements.');
     warnings.push('Windows Server 2025 domain controllers have a default for the security setting named "Allow cryptography algorithms compatible with Windows NT 4.0" that prevents weaker cryptography algorithms when establishing security channel sessions.\n\nFor more information about this setting, see Knowledge Base article 942564 (http://go.microsoft.com/fwlink/?LinkId=104751).');
-    if (!WS.net.isStatic()) warnings.push('This computer has at least one physical network adapter that does not have static IP address(es) assigned to its IP Properties. If both IPv4 and IPv6 are enabled for a network adapter, both IPv4 and IPv6 static IP addresses should be assigned to both IPv4 and IPv6 Properties of the physical network adapter. Such static IP address(es) assignment should be done to all the physical network adapters for reliable Domain Name System (DNS) operation.');
+    if (!hosted() && !WS.net.isStatic()) warnings.push('This computer has at least one physical network adapter that does not have static IP address(es) assigned to its IP Properties. If both IPv4 and IPv6 are enabled for a network adapter, both IPv4 and IPv6 static IP addresses should be assigned to both IPv4 and IPv6 Properties of the physical network adapter. Such static IP address(es) assignment should be done to all the physical network adapters for reliable Domain Name System (DNS) operation.');
     if (o.installDns !== false) warnings.push('A delegation for this DNS server cannot be created because the authoritative parent zone cannot be found or it does not run Windows DNS server. If you are integrating with an existing DNS infrastructure, you should manually create a delegation to this DNS server in the parent zone to ensure reliable name resolution from outside the domain "' + (o.domainName || '') + '". Otherwise, no action is required.');
     return { errors, warnings };
+  }
+
+  // Shared production path for the GUI wizard and ADDSDeployment cmdlets.
+  // Host prerequisite checks are read-only and do not send DSRM credentials.
+  async function checkForestPrerequisites(o = {}) {
+    const check = prereqCheck(o);
+    if (!hosted()) return check;
+    const { errors, warnings } = check;
+    const forestMode = LEVELS[String(o.forestMode || 'Win2025').toLowerCase()];
+    const domainMode = LEVELS[String(o.domainMode || o.forestMode || 'Win2025').toLowerCase()];
+    if (!forestMode || !domainMode || forestMode !== domainMode) {
+      errors.push('Hosted promotion supports matching Windows Server 2016 or Windows Server 2025 forest and domain functional levels.');
+    }
+    for (const [key, defaultPath] of [
+      ['databasePath', 'C:\\Windows\\NTDS'], ['logPath', 'C:\\Windows\\NTDS'], ['sysvolPath', 'C:\\Windows\\SYSVOL']
+    ]) {
+      if (o[key] && String(o[key]).replace(/\\+$/, '').toLowerCase() !== defaultPath.toLowerCase()) {
+        errors.push('Custom ' + key + ' is not supported by the Host directory storage model.');
+      }
+    }
+    if (o.safeModePassword !== undefined && String(o.safeModePassword).length > 1024) errors.push('The DSRM password is too long.');
+    if (String(WS.state.system.adminPassword || '').length < 8) errors.push('The initial Administrator password must contain at least eight characters.');
+    if (o.installDns !== false) warnings.push('Hosted promotion configures the DNS Server role and service. AD-integrated zones and DC locator records are not yet provisioned by the Host DNS Engine.');
+    if (errors.length) return check;
+    const request = {
+      domainDnsName: String(o.domainName).trim().replace(/\.$/, '').toLowerCase(),
+      netbiosName: (o.netbios || defaultNetbios(o.domainName)).toUpperCase(),
+      functionalLevel: forestMode === 'Windows2016Forest' ? 'WindowsServer2016' : 'WindowsServer2025'
+    };
+    try {
+      await WS.runtime.publishMachineFactsAndWait();
+      const preflight = await WS.directory.preflight(request);
+      const pending = WS.state.system.hostedPromotion;
+      if (preflight.result.mode === 'resume') {
+        const { domain, domainController: dc } = preflight.result;
+        if (dc.promotionState === 'active' && !promotionPending()) {
+          errors.push('This Domain Controller is already active; a new promotion is not permitted.');
+        } else if (pending && (pending.domainId !== domain.id || pending.domainControllerId !== dc.id)) {
+          errors.push('The saved promotion reference does not match the Host Directory.');
+        } else {
+          warnings.push('An interrupted promotion for this Forest will be resumed. Its original DSRM credential is retained.');
+        }
+      } else if (pending) {
+        errors.push('The saved promotion reference no longer exists in the Host Directory.');
+      }
+      return { ...check, request, preflight };
+    } catch (cause) {
+      errors.push((cause.code ? cause.code + ': ' : '') + (cause.message || 'Host prerequisite validation failed.'));
+      return check;
+    }
+  }
+
+  async function installHostedForest(o) {
+    if (hostedPromotionBusy) return { ok: false, code: 'PromotionInProgress', error: 'A promotion is already running.' };
+    hostedPromotionBusy = true;
+    const sys = WS.state.system;
+    try {
+      const check = await checkForestPrerequisites(o);
+      if (check.errors.length) return { ok: false, code: 'Prerequisites', error: check.errors[0], errors: check.errors, warnings: check.warnings };
+      if (!o.safeModePassword || String(o.safeModePassword).length < 8) {
+        return { ok: false, code: 'Prerequisites', error: 'A DSRM password of at least eight characters is required.' };
+      }
+      const D = WS.directory;
+      const resuming = check.preflight.result.mode === 'resume';
+      const provision = resuming ? check.preflight : await D.bootstrap({ ...check.request, dsrmPassword: o.safeModePassword });
+      const { domain, domainController: dc } = provision.result;
+
+      // Only machine-local configuration and Host references are persisted in
+      // the provider snapshot. No domain object, SID allocator, GPO tree or
+      // DSRM secret is copied into WS.state.ad or the local file system.
+      sys.hostedPromotion = {
+        status: 'pending', domainId: domain.id, domainControllerId: dc.id,
+        dnsName: domain.dnsName, netbiosName: domain.netbiosName
+      };
+      sys.domain = domain.dnsName;
+      sys.workgroup = null;
+      sys.domainRole = 'PrimaryDomainController';
+      WS.state.firewall.networkCategory = 'DomainAuthenticated';
+      for (const name of ['NTDS', 'Kdc', 'ADWS', 'DFSR', 'IsmServ']) {
+        if (!WS.svc.isRunning(name)) WS.svc.reset(name);
+      }
+      WS.svc.setStartup('Netlogon', 'Automatic');
+      for (const name of ['NTDS', 'Kdc', 'ADWS', 'Netlogon']) {
+        const result = WS.svc.start(name);
+        if (!result.ok) throw new Error(result.error || ('Could not start ' + name));
+      }
+      if (o.installDns !== false) {
+        const installed = WS.features.install(['DNS'], { includeManagementTools: true });
+        if (!installed.ok) throw new Error(installed.error || 'DNS role installation failed.');
+        if (!WS.features.isInstalled('DNS')) throw new Error('Restart the server to finish DNS role installation, then resume promotion.');
+        const running = WS.svc.start('DNS');
+        if (!running.ok) throw new Error(running.error || 'DNS service could not be started.');
+        await WS.protocol.dns.syncService();
+      }
+      WS.store.changed('system', 'services', 'firewall');
+      if (await WS.store.save() === false) throw new Error('The Host could not persist the pending Machine configuration.');
+      await WS.runtime.publishMachineFactsAndWait();
+      const activation = await D.activate(dc.id);
+      try {
+        // Match the existing standalone simulator's initial Administrator
+        // behavior without creating a local copy of the Host directory.
+        await D.initializeAdministrator(sys.adminPassword, activation.directoryRevision);
+      } catch (cause) {
+        if (!resuming || cause.code !== 'DIRECTORY_NOT_AUTHORIZED') throw cause;
+        // A previous attempt may have committed the initial verifier but lost
+        // its response. Prove that the password is already valid; never reset it.
+        await D.signIn('Administrator', sys.adminPassword);
+        await D.signOut();
+      }
+
+      WS.features.completePostTask('adds');
+      sys.hostedPromotion.status = 'complete';
+      WS.sys.requireReboot('adds');
+      WS.store.changed('system', 'features', 'services');
+      if (await WS.store.save() === false) {
+        sys.hostedPromotion.status = 'pending';
+        sys.pendingReboot = sys.pendingReboot.filter(tag => tag !== 'adds');
+        throw new Error('The Host could not persist the completed Machine configuration. Resume promotion to verify the existing Forest.');
+      }
+      if (!o.noReboot) setTimeout(() => WS.shell.restart(), 0);
+      return { ok: true, warnings: check.warnings, restartNeeded: true, domainId: domain.id, domainControllerId: dc.id };
+    } catch (cause) {
+      WS.store.changed('system', 'services', 'firewall');
+      return { ok: false, code: cause.code || 'PromotionFailed', error: cause.message || 'Host promotion failed.' };
+    } finally {
+      hostedPromotionBusy = false;
+    }
   }
 
   /** installForest({ domainName, netbios, safeModePassword, forestMode, domainMode, installDns = true, noReboot,
    *                 databasePath, logPath, sysvolPath }) - paths default to C:\Windows\NTDS and C:\Windows\SYSVOL. */
   function installForest(o) {
+    if (hosted()) return installHostedForest(o);
     const check = prereqCheck(o);
     if (check.errors.length) return { ok: false, code: 'Prerequisites', error: check.errors[0], errors: check.errors, warnings: check.warnings };
     const domain = String(o.domainName).trim().replace(/\.$/, '').toLowerCase();
@@ -641,7 +774,7 @@
     domainDN: () => A() ? dn(domainObj()) : '',
     usersContainerDN: () => A() ? dn(get('Users', 'container')) : '',
     root: () => A() ? domainObj() : null,
-    validateDomainName, defaultNetbios, prereqCheck, installForest,
+    validateDomainName, defaultNetbios, prereqCheck, checkForestPrerequisites, promotionPending, installForest,
     dn, canonical, byId, byDn, get, resolveIdentity, container, children, descendants, search, isContainer,
     createUser, createGroup, createOU, createComputer, remove, rename, move, setProps, setPassword, setEnabled, unlock, verify,
     addMember, removeMember, members, memberOf, setPrimaryGroup, setGroupScope,

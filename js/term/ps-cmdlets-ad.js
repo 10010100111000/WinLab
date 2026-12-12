@@ -670,7 +670,7 @@
   view('Microsoft.DirectoryServices.Deployment.Types.ADDSDeploymentResult', { table: { columns: [{ label: 'Message', width: 57, value: 'Message' }, { label: 'Context', width: 17, value: 'Context' }, { label: 'RebootRequired', width: 14, align: 'right', value: 'RebootRequired' }, { label: 'Status', value: 'Status' }] } });
   const LEVELS = { win2016: 'Win2016', winthreshold: 'Win2016', '7': 'Win2016', win2025: 'Win2025', '10': 'Win2025', default: 'Win2025' };
   async function promoteFlow(ctx, p, testOnly) {
-    if (WS.sys.isDC()) ctx.throw({ message: 'Verification of prerequisites for Domain Controller promotion failed. This server is already a domain controller.', category: 'NotSpecified', target: '', exception: 'TestFailedException', id: 'Test.VerifyDcPromoCore.DCPromo.General.74,' + depCls(ctx.name) });
+    if (WS.sys.isDC() && !WS.ad.promotionPending()) ctx.throw({ message: 'Verification of prerequisites for Domain Controller promotion failed. This server is already a domain controller.', category: 'NotSpecified', target: '', exception: 'TestFailedException', id: 'Test.VerifyDcPromoCore.DCPromo.General.74,' + depCls(ctx.name) });
     const fm = LEVELS[String(p.ForestMode || 'Default').toLowerCase()];
     const dm = LEVELS[String(p.DomainMode || p.ForestMode || 'Default').toLowerCase()];
     if (!fm || !dm) ctx.throw({ message: `Verification of user input for the computer failed. The specified forest functional level (${p.ForestMode}) is not supported by Windows Server 2025. Specify Win2016 (WinThreshold) or Win2025.`, category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Test.VerifyUserInput.DCPromo.General.74,' + depCls(ctx.name) });
@@ -682,7 +682,7 @@
       dsrm = { value: a };
     }
     const opts = { domainName: p.DomainName, netbios: p.DomainNetbiosName, safeModePassword: dsrm.value, forestMode: fm, domainMode: dm, installDns: p.InstallDns !== false, databasePath: p.DatabasePath, logPath: p.LogPath, sysvolPath: p.SysvolPath, noReboot: true };
-    const chk = WS.ad.prereqCheck(opts);
+    const chk = await WS.ad.checkForestPrerequisites(opts);
     if (!testOnly && !p.Force) {
       const a = await ctx.ask('', 'The target server will be configured as a domain controller and restarted when this operation is complete.\nDo you want to continue with this operation?', [['Y', 'Yes'], ['A', 'Yes to All'], ['N', 'No'], ['L', 'No to All'], ['S', 'Suspend']], 'Y');
       if (!['Y', 'A'].includes(a)) return;
@@ -696,7 +696,7 @@
     }
     if (chk.errors.length) ctx.throw({ message: `Verification of prerequisites for Domain Controller promotion failed. ${chk.errors[0]}`, category: 'NotSpecified', target: '', exception: 'TestFailedException', id: 'Test.VerifyDcPromoCore.DCPromo.General.74,' + depCls(ctx.name) });
     if (testOnly) { ctx.out(psobj('Microsoft.DirectoryServices.Deployment.Types.ADDSDeploymentResult', { Message: 'Operation completed successfully', Context: 'Test.VerifyDcPromoCore.DCPromo.General.1', RebootRequired: false, Status: 'Success' })); return; }
-    const r = WS.ad.installForest(opts);
+    const r = await WS.ad.installForest(opts);
     if (!r.ok) ctx.throw({ message: r.error, category: 'NotSpecified', target: '', exception: 'DeploymentException', id: 'DCPromo.General.3,' + depCls(ctx.name) });
     ctx.out(psobj('Microsoft.DirectoryServices.Deployment.Types.ADDSDeploymentResult', { Message: 'Operation completed successfully', Context: 'DCPromo.General.3', RebootRequired: false, Status: 'Success' }));
     if (!p.NoRebootOnCompletion) {

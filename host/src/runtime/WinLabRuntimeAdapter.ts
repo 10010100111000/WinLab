@@ -267,7 +267,7 @@ export class WinLabRuntimeAdapter {
         await this.persistRuntimeSnapshot(message.payload);
         return;
       case 'runtime.machine-facts':
-        await this.persistMachineFacts(message.payload);
+        await this.persistMachineFacts(message.payload, message.requestId);
         return;
       case 'runtime.state.dirty':
         this.setStatus('dirty');
@@ -330,29 +330,37 @@ export class WinLabRuntimeAdapter {
     }
   }
 
-  private async persistMachineFacts(payload: unknown): Promise<void> {
+  private async persistMachineFacts(payload: unknown, requestId?: string): Promise<void> {
     const parsed = RuntimeMachineFactsSchema.safeParse(payload);
-    if (!parsed.success || !this.identity) {
-      this.callbacks.onError?.(new Error('WinLab Runtime Machine Capability Snapshot failed schema validation.'));
+    const identity = this.identity;
+    const reject = (message: string) => {
+      if (requestId) this.send('runtime.machine-facts.persisted', {
+        ok: false, error: { code: 'PersistenceFailed', message, retryable: true }
+      }, requestId);
+      else this.callbacks.onError?.(new Error(message));
+    };
+    if (!parsed.success || !identity) {
+      reject('WinLab Runtime Machine Capability Snapshot failed schema validation.');
       return;
     }
 
     try {
-      await this.repository.mutateLab(this.identity.labId, current => {
-        const previous = current.runtimeState.machineCapabilities[this.identity!.machineId];
-        if (previous?.runtimeId === this.identity!.runtimeId && parsed.data.revision <= previous.revision) {
-          return { value: false, changed: false };
+      const revision = await this.repository.mutateLab(identity.labId, current => {
+        const previous = current.runtimeState.machineCapabilities[identity.machineId];
+        if (previous?.runtimeId === identity.runtimeId && parsed.data.revision <= previous.revision) {
+          return { value: previous.revision, changed: false };
         }
-        current.runtimeState.machineCapabilities[this.identity!.machineId] = {
-          machineId: this.identity!.machineId,
-          runtimeId: this.identity!.runtimeId,
+        current.runtimeState.machineCapabilities[identity.machineId] = {
+          machineId: identity.machineId,
+          runtimeId: identity.runtimeId,
           ...parsed.data
         };
         current.metadata.runtimeRevision += 1;
-        return { value: true, changed: true };
+        return { value: parsed.data.revision, changed: true };
       });
-    } catch (cause) {
-      this.callbacks.onError?.(cause instanceof Error ? cause : new Error(String(cause)));
+      if (requestId) this.send('runtime.machine-facts.persisted', { ok: true, result: { revision } }, requestId);
+    } catch {
+      reject('The Host could not persist Machine Capability facts.');
     }
   }
 
@@ -595,7 +603,7 @@ export class WinLabRuntimeAdapter {
       // Only the bootstrap and topology metadata operations are available
       // without a domain session. Directory records and ACLs require a token.
       const publicBootstrapOperations = new Set([
-        'forest.bootstrap', 'forest.get', 'domain.get', 'partition.list', 'dc.list',
+        'forest.preflight', 'forest.bootstrap', 'forest.get', 'domain.get', 'partition.list', 'dc.list',
         'replica.list', 'dc.activate', 'schema.class.list', 'schema.class.get',
         'schema.attribute.list', 'schema.attribute.get'
       ]);

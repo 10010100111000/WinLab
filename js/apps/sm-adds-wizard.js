@@ -21,7 +21,7 @@
   function launch(opts = {}) {
     const existing = WS.wm.find('addsconfig');
     if (existing) { existing.restore(); return null; }
-    if (WS.sys.isDC()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.state.system.domain}.` }); return null; }
+    if (WS.sys.isDC() && !WS.ad.promotionPending()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.state.system.domain}.` }); return null; }
     const title = 'Active Directory Domain Services Configuration Wizard';
     const d = { op: 'existing', domain: '', forestMode: 'Win2025', domainMode: 'Win2025', dns: true, dsrm: '', dsrm2: '', netbios: '', netbiosFor: '',
       db: 'C:\\Windows\\NTDS', log: 'C:\\Windows\\NTDS', sysvol: 'C:\\Windows\\SYSVOL' };
@@ -203,7 +203,11 @@
       const bar = h('div.pbar-fill');
       host.appendChild(h('div.wz-progress', h('div.pbar', bar)));
       for (const pct of [25, 55, 85, 100]) { bar.style.width = pct + '%'; await U.sleep(250); }
-      const r = WS.ad.prereqCheck({ domainName: d.domain, netbios: d.netbios, safeModePassword: d.dsrm, installDns: d.dns });
+      const r = await WS.ad.checkForestPrerequisites({
+        domainName: d.domain, netbios: d.netbios, safeModePassword: d.dsrm,
+        forestMode: d.forestMode, domainMode: d.domainMode, installDns: d.dns,
+        databasePath: d.db, logPath: d.log, sysvolPath: d.sysvol
+      });
       w.data.prereq = r;
       U.clear(host);
       host.appendChild(r.errors.length
@@ -228,8 +232,9 @@
         'Configuring the local computer to host Active Directory Domain Services', `Creating directory partition: CN=Schema,CN=Configuration,${dn}`, `Creating directory partition: CN=Configuration,${dn}`];
       let pct = 0;
       for (const s of steps) { say(s); pct += 10; bar.style.width = pct + '%'; await U.sleep(300); }
-      const r = WS.ad.installForest({ domainName: d.domain, netbios: d.netbios, safeModePassword: d.dsrm, forestMode: d.forestMode, domainMode: d.domainMode,
+      const r = await WS.ad.installForest({ domainName: d.domain, netbios: d.netbios, safeModePassword: d.dsrm, forestMode: d.forestMode, domainMode: d.domainMode,
         installDns: d.dns, databasePath: d.db, logPath: d.log, sysvolPath: d.sysvol, noReboot: true });
+      d.dsrm = ''; d.dsrm2 = '';
       if (!r.ok) {
         bar.style.background = '#c42b1c';
         say('The operation failed because:', I.eventError); say(r.error);
@@ -238,6 +243,9 @@
       }
       for (const s of [d.dns ? 'Configuring the DNS Server service on this computer...' : null, 'Securing machine\\domain controller...', 'The server was successfully configured as a domain controller'].filter(Boolean)) { say(s); pct += 10; bar.style.width = Math.min(100, pct) + '%'; await U.sleep(300); }
       bar.style.width = '100%';
+      if (WS.directory && WS.directory.hosted()) {
+        for (const warning of r.warnings || []) say(warning, I.eventWarning);
+      }
       say('This server was successfully configured as a domain controller', I.enable);
       say('Your computer is about to be restarted.');
       WS.sm.notify({ title: 'Post-deployment Configuration', message: `Active Directory Domain Services configuration succeeded on ${WS.sys.name}.`, status: 'done', actions: [] });

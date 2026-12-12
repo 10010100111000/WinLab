@@ -3,7 +3,7 @@ import { z } from 'zod';
 const id = z.string().min(1).max(128);
 const domainDnsName = z.string().min(1).max(253);
 const netbiosName = z.string().min(1).max(15).regex(/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i);
-const functionalLevel = z.string().min(1).max(64);
+const functionalLevel = z.enum(['WindowsServer2016', 'WindowsServer2025']);
 
 const SecurityDescriptorAceInputSchema = z.object({
   aceType: z.enum(['allow', 'deny', 'audit']),
@@ -100,6 +100,14 @@ const ObjectSearchArgumentsSchema = z.object({
 });
 
 export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
+  z.object({
+    operation: z.literal('forest.preflight'),
+    arguments: z.object({
+      domainDnsName,
+      netbiosName,
+      functionalLevel: functionalLevel.optional()
+    }).strict()
+  }).strict(),
   z.object({
     operation: z.literal('forest.bootstrap'),
     arguments: z.object({

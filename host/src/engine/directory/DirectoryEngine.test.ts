@@ -73,6 +73,34 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-directory-bootstrap');
   }
 
+  it('preflights the exact Forest without mutating Directory state or storing a password', async () => {
+    const before = structuredClone(repository.lab);
+    const args = { domainDnsName: 'corp.example.test', netbiosName: 'CORP', functionalLevel: 'WindowsServer2025' };
+    const check = () => engine.execute(labId, 'server-02', runtimeId, 'forest.preflight', args);
+    expect(await check()).toMatchObject({ ok: true, result: { mode: 'create' } });
+    expect(repository.lab).toEqual(before);
+    expect(secretStorage.records.size).toBe(0);
+    repository.lab.runtimeState.machineCapabilities['server-02'].installedRoles = [];
+    expect(await check()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_ADDS_ROLE_NOT_INSTALLED' } });
+    repository.lab.runtimeState.machineCapabilities['server-02'].installedRoles = ['AD-Domain-Services'];
+    expect(await engine.execute(labId, 'server-02', runtimeId, 'forest.preflight', {
+      ...args, functionalLevel: 'UnsupportedLevel'
+    })).toMatchObject({ ok: false, error: { code: 'DIRECTORY_INVALID_REQUEST' } });
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    const afterBootstrap = structuredClone(repository.lab);
+    const resume = await check();
+    expect(resume).toMatchObject({ ok: true, result: {
+      mode: 'resume', domain: { dnsName: 'corp.example.test' },
+      domainController: { machineId: 'server-02', promotionState: 'provisioning' }
+    } });
+    expect(await engine.execute(labId, 'server-02', runtimeId, 'forest.preflight', {
+      ...args, domainDnsName: 'different.example.test'
+    })).toMatchObject({ ok: false, error: { code: 'DIRECTORY_FOREST_EXISTS' } });
+    expect(repository.lab).toEqual(afterBootstrap);
+    expect(secretStorage.records.size).toBe(1);
+  });
+
   async function activateDirectoryWriter(): Promise<{ domainSid: string }> {
     const created = await bootstrap();
     if (!created.ok) throw new Error(JSON.stringify(created));

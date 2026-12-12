@@ -271,6 +271,7 @@
       case 'runtime.state.persisted':
         handlePersisted(message.payload);
         break;
+      case 'runtime.machine-facts.persisted':
       case 'runtime.engine.response':
         handleEngineResponse(message);
         break;
@@ -384,6 +385,16 @@
     }
   }
 
+  async function publishMachineFactsAndWait() {
+    if (!attached || disposed || !port) throw fail('RuntimeNotReady', 'The Runtime is not ready.', true);
+    const facts = collectMachineFacts();
+    const result = await requestReply('runtime.machine-facts', facts);
+    if (!result || !Number.isSafeInteger(result.revision) || result.revision < facts.revision) {
+      throw fail('PersistenceFailed', 'The Host did not acknowledge the current Machine Capability facts.', true);
+    }
+    return result.revision;
+  }
+
   function persistState(state) {
     if (!hosted) return Promise.resolve(false);
     if (!attached || !port || disposed) return Promise.reject(fail('RuntimeNotReady', 'Cannot persist before the Runtime is ready.', true));
@@ -438,14 +449,18 @@
       || (request.arguments != null && !isObject(request.arguments))) {
       return Promise.reject(fail('InvalidMessage', 'The shared Engine request is not a valid operation envelope.'));
     }
+    return requestReply('runtime.engine.request', request, options);
+  }
+
+  function requestReply(type, payload, options = {}) {
     const requestId = makeId('req');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingRequests.delete(requestId);
-        reject(fail('RequestTimeout', 'The shared Engine request timed out.', true));
+        reject(fail('RequestTimeout', 'The Host request timed out.', true));
       }, requestTimeoutMs);
       pendingRequests.set(requestId, { resolve, reject, timer, includeEnvelope: options.includeEnvelope === true });
-      try { send('runtime.engine.request', request, requestId); }
+      try { send(type, payload, requestId); }
       catch (error) {
         clearTimeout(timer);
         pendingRequests.delete(requestId);
@@ -482,6 +497,7 @@
     markDirty,
     requestEngine,
     publishMachineFacts,
+    publishMachineFactsAndWait,
     dispose,
     reportError: sendError,
     get status() { return runtimeStatus; },

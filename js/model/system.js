@@ -72,7 +72,7 @@
     /** Full DNS name: DC01.contoso.local, or just DC01 in a workgroup. */
     fqdn() { const s = WS.state.system; return s.domain ? `${s.computerName}.${s.domain}` : s.computerName; },
     /** NetBIOS domain name (CONTOSO) or the workgroup. */
-    netbiosDomain() { const s = WS.state.system; return s.domain ? (WS.state.ad && WS.state.ad.netbios) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
+    netbiosDomain() { const s = WS.state.system; return s.domain ? (WS.runtime && WS.runtime.hosted && s.hostedPromotion?.netbiosName) || (WS.state.ad && WS.state.ad.netbios) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
     restartPending: () => WS.state.system.pendingReboot.length > 0,
     requireReboot,
     on(kind, fn) { hooks[kind].push(fn); },
