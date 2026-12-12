@@ -738,6 +738,10 @@ export class KerberosKdcEngine {
     try { request = decodeAsReq(payload); }
     catch { throw new Error('The KDC received a malformed AS-REQ DER message.'); }
     const realm = target.domain.dnsName.toUpperCase();
+    if (request.padata.some(item => item.type === 128)) {
+      return this.error(target.domain, KDC_ERROR.padataTypeNotSupported,
+        'PA-PAC-REQUEST is not supported until PAC issuance is implemented.');
+    }
     if (request.kdcOptions.length !== 4) {
       return this.error(target.domain, KDC_ERROR.badOption, 'Only 32-bit KDCOptions are supported.');
     }
