@@ -3,6 +3,7 @@ import { SecretVault } from '../../storage/SecretVault';
 import type { LabRepository } from '../../storage/LabRepository';
 import { checkDirectoryObjectAccess, synchronizeDirectoryUsn } from './DirectoryEngine';
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
+import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { accountControlVersion, isDirectoryAuthContextCurrent } from './session-validation';
 
 export interface DirectoryAuthContext {
@@ -171,7 +172,8 @@ export class DirectoryAuthenticationEngine {
     private readonly repository: LabRepository,
     private readonly secretVault: SecretVault,
     private readonly now: () => number = () => Date.now(),
-    private readonly sessionTtlMs: number = DEFAULT_SESSION_TTL
+    private readonly sessionTtlMs: number = DEFAULT_SESSION_TTL,
+    private readonly kerberosKeyVault: KerberosKeyVault = new KerberosKeyVault()
   ) {}
 
   // Preparation only: not LDAP bind, Kerberos, or remote domain logon.
@@ -270,7 +272,9 @@ export class DirectoryAuthenticationEngine {
     };
 
     let previousRef: SecretRef | undefined;
-    let secretRef: SecretRef;
+    let secretRef: SecretRef | undefined;
+    let kerberosKeyReference: KerberosKeyReference | undefined;
+    let kerberosKeyScope: KerberosKeyScope | undefined;
     try {
       const initial = validate(await this.repository.getLab(labId));
       if (!initial.ok) return initial;
@@ -280,8 +284,27 @@ export class DirectoryAuthenticationEngine {
         return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The current password is incorrect.' };
       }
       secretRef = await this.secretVault.create(labId, 'directory-user-password', password);
+      const principalName = stringAttribute(initial.user, 'sAMAccountName') || initial.user.rdnValue;
+      kerberosKeyScope = {
+        labId,
+        domainId: initial.domain.id,
+        principalSid: initial.user.objectSid!,
+        principalName,
+        realm: initial.domain.dnsName,
+        kind: 'user'
+      };
+      kerberosKeyReference = await this.kerberosKeyVault.createPasswordKeySet(
+        kerberosKeyScope, password, 4096, secretRef.id
+      );
     } catch {
-      return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier could not be prepared.' };
+      if (secretRef) await this.secretVault.delete(labId, secretRef).catch(() => {});
+      if (kerberosKeyReference && kerberosKeyScope) {
+        await this.kerberosKeyVault.deleteKeySet(kerberosKeyScope, kerberosKeyReference).catch(() => {});
+      }
+      return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier and Kerberos key material could not be prepared.' };
+    }
+    if (!secretRef || !kerberosKeyReference || !kerberosKeyScope) {
+      return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier and Kerberos key material are incomplete.' };
     }
 
     let result: DirectoryPasswordProvisionResult;
@@ -323,10 +346,12 @@ export class DirectoryAuthenticationEngine {
       });
     } catch {
       await this.secretVault.delete(labId, secretRef).catch(() => {});
-      return { ok: false, code: 'DIRECTORY_PERSISTENCE_FAILED', message: 'The credential reference could not be committed.' };
+      await this.kerberosKeyVault.deleteKeySet(kerberosKeyScope, kerberosKeyReference).catch(() => {});
+      return { ok: false, code: 'DIRECTORY_PERSISTENCE_FAILED', message: 'The credential reference and Kerberos key binding could not be committed.' };
     }
     if (!result.ok) {
       await this.secretVault.delete(labId, secretRef).catch(() => {});
+      await this.kerberosKeyVault.deleteKeySet(kerberosKeyScope, kerberosKeyReference).catch(() => {});
       return result;
     }
     for (const [id, context] of this.sessions) {
