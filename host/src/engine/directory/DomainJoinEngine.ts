@@ -296,8 +296,9 @@ export class DomainJoinEngine {
       dnsDomainName:domain.dnsName,dnsHostName
     },caller.result,accountRid,correlationId,this.now,async()=>{
       const committed=await this.repository.mutateLab(labId,current=>{
+        const previousRevision=current.runtimeState.directoryRevision;
         const marked=markDomainJoinSecureChannelEstablished(current,machineId,reference,correlationId,this.now());
-        return {changed:marked.ok&&marked.directoryRevision!==current.runtimeState.directoryRevision,value:marked};
+        return {changed:marked.ok&&marked.directoryRevision!==previousRevision,value:marked};
       });
       if(!committed.ok)throw new Error(JSON.stringify(committed));
     });
