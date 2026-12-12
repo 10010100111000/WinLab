@@ -40,6 +40,7 @@ const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_TICKET_LIFETIME_MS = 10 * 60 * 60 * 1000;
 const MAX_RENEWABLE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const SUPPORTED_ETYPES = [18, 17] as const;
+const replayCaches = new WeakMap<object, Map<string, number>>();
 const KDC_ERROR = {
   clientPrincipalUnknown: 6,
   servicePrincipalUnknown: 7,
@@ -170,7 +171,7 @@ function principalName(value: string): KerberosPrincipalName {
 }
 
 export class KerberosKdcEngine {
-  private readonly replay = new Map<string, number>();
+  private readonly replay: Map<string, number>;
 
   constructor(
     private readonly repository: LabRepository,
@@ -178,7 +179,11 @@ export class KerberosKdcEngine {
     private readonly keyVault: KerberosKeyVault,
     private readonly now: () => number = () => Date.now(),
     private readonly cryptoProvider: Crypto = globalThis.crypto
-  ) {}
+  ) {
+    const owner = repository as object;
+    this.replay = replayCaches.get(owner) || new Map<string, number>();
+    replayCaches.set(owner, this.replay);
+  }
 
   async exchangeAs(
     labId: string,
@@ -190,7 +195,8 @@ export class KerberosKdcEngine {
     correlationId: string = this.cryptoProvider.randomUUID()
   ): Promise<Result<KerberosExchangeResult>> {
     if (transport !== 'udp' && transport !== 'tcp') return fail('KDC_INVALID_TRANSPORT', 'Kerberos supports UDP or TCP transport.');
-    if (!(requestPayload instanceof Uint8Array) || requestPayload.length < 1 || requestPayload.length > MAX_TCP_PDU) {
+    if (!(requestPayload instanceof Uint8Array) || requestPayload.length < 1
+      || requestPayload.length > MAX_TCP_PDU - (transport === 'tcp' ? 4 : 0)) {
       return fail('KDC_INVALID_REQUEST', 'Kerberos request payload is empty or exceeds the supported size.');
     }
     let lab: LabRecord;
@@ -234,12 +240,15 @@ export class KerberosKdcEngine {
     if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
 
     let response: Uint8Array;
-    try { response = await this.dispatchAs(labId, targetLab, target, message); }
+    try { response = await this.dispatchAs(labId, target, message); }
     catch (cause) {
       return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Kerberos AS processing failed.');
     }
     if (transport === 'udp' && response.length > MAX_UDP_PAYLOAD) {
       response = this.error(target.domain, KDC_ERROR.responseTooBig, 'Response too large for UDP; retry over TCP.');
+    }
+    if (transport === 'tcp' && response.length > MAX_TCP_PDU - 4) {
+      return fail('KDC_RESPONSE_TOO_BIG', 'Kerberos response exceeds the supported TCP PDU size.');
     }
     const wireResponse = transport === 'tcp' ? encodeTcpFrame(response) : response;
     const reverse = transport === 'udp'
@@ -287,7 +296,6 @@ export class KerberosKdcEngine {
 
   private async dispatchAs(
     labId: string,
-    lab: LabRecord,
     target: KdcTarget,
     payload: Uint8Array
   ): Promise<Uint8Array> {
@@ -295,6 +303,15 @@ export class KerberosKdcEngine {
     try { request = decodeAsReq(payload); }
     catch { throw new Error('The KDC received a malformed AS-REQ DER message.'); }
     const realm = target.domain.dnsName.toUpperCase();
+    if (request.kdcOptions.length !== 4) {
+      return this.error(target.domain, KDC_ERROR.badOption, 'Only 32-bit KDCOptions are supported.');
+    }
+    const supportedOptions = new Set([1, 8, 27]);
+    for (let position = 0; position < 32; position += 1) {
+      if (bitSet(request.kdcOptions, position) && !supportedOptions.has(position)) {
+        return this.error(target.domain, KDC_ERROR.badOption, 'The requested KDC option is not supported.');
+      }
+    }
     if (request.realm.toUpperCase() !== realm) {
       return this.error(target.domain, KDC_ERROR.wrongRealm, 'The requested realm is not hosted by this KDC.');
     }
@@ -370,7 +387,7 @@ export class KerberosKdcEngine {
     if (Math.abs(now - timestamp.timestamp.getTime()) > MAX_CLOCK_SKEW_MS) {
       return this.error(target.domain, KDC_ERROR.clockSkew, 'Client and KDC clocks differ by more than five minutes.');
     }
-    const replayKey = [user.objectSid, timestamp.timestamp.getTime(), timestamp.microseconds ?? 0].join(':');
+    const replayKey = [labId, target.domain.id, user.objectSid, timestamp.timestamp.getTime(), timestamp.microseconds ?? 0].join(':');
     for (const [key, expiry] of this.replay) if (expiry <= now) this.replay.delete(key);
     if (this.replay.has(replayKey)) {
       return this.error(target.domain, KDC_ERROR.repeat, 'The pre-authentication timestamp has already been used.');
