@@ -50,6 +50,27 @@ export interface KerberosKeyVaultStorage {
   delete(id: string): Promise<void>;
 }
 
+export class MemoryKerberosKeyVaultStorage implements KerberosKeyVaultStorage {
+  readonly records = new Map<string, KerberosKeyVaultRecord>();
+  async get(id: string) { const record = this.records.get(id); return record ? structuredClone(record) : null; }
+  async add(record: KerberosKeyVaultRecord) {
+    if (this.records.has(record.id)) throw new Error('Kerberos Key Vault reference already exists.');
+    this.records.set(record.id, structuredClone(record));
+  }
+  async list(labId: string, domainId: string, principalSid: string) {
+    return [...this.records.values()].filter(record => record.scope.labId === labId
+      && record.scope.domainId === domainId
+      && record.scope.principalSid.toUpperCase() === principalSid.toUpperCase()).map(record => structuredClone(record));
+  }
+  async delete(id: string) { this.records.delete(id); }
+}
+
+function defaultKerberosKeyStorage(): KerberosKeyVaultStorage {
+  return typeof globalThis.indexedDB === 'undefined'
+    ? new MemoryKerberosKeyVaultStorage()
+    : new IndexedDbKerberosKeyVaultStorage();
+}
+
 const DATABASE = 'ad-lab-kerberos-key-vault-v1';
 const STORE = 'principal-keysets';
 const KEY_MATERIAL_LENGTH = 48;
@@ -189,7 +210,7 @@ export class IndexedDbKerberosKeyVaultStorage implements KerberosKeyVaultStorage
 
 export class KerberosKeyVault {
   constructor(
-    private readonly storage: KerberosKeyVaultStorage = new IndexedDbKerberosKeyVaultStorage(),
+    private readonly storage: KerberosKeyVaultStorage = defaultKerberosKeyStorage(),
     private readonly cryptoProvider: Crypto = globalThis.crypto,
     private readonly now: () => number = () => Date.now()
   ) {}
@@ -215,7 +236,8 @@ export class KerberosKeyVault {
   async createPasswordKeySet(
     scope: KerberosKeyScope,
     password: string,
-    iterations = 4096
+    iterations = 4096,
+    referenceId?: string
   ): Promise<KerberosKeyReference> {
     if (!validScope(scope) || typeof password !== 'string' || password.length < 1 || password.length > 1024) {
       throw new Error('Invalid Kerberos principal key binding.');
@@ -226,8 +248,12 @@ export class KerberosKeyVault {
     const salt = scope.kind === 'computer'
       ? kerberosComputerSalt(scope.realm, scope.principalName)
       : kerberosUserSalt(scope.realm, scope.principalName);
+    const id = referenceId || this.cryptoProvider.randomUUID();
+    if (typeof id !== 'string' || id.length < 1 || id.length > 128 || await this.storage.get(id)) {
+      throw new Error('Kerberos Key Vault reference ID is invalid or already in use.');
+    }
     const reference: KerberosKeyReference = {
-      id: this.cryptoProvider.randomUUID(),
+      id,
       principalSid: scope.principalSid,
       kvno,
       etypes: [17, 18],
@@ -251,6 +277,22 @@ export class KerberosKeyVault {
       aes256?.fill(0);
       material?.fill(0);
     }
+  }
+
+  async referenceById(scope: KerberosKeyScope, id: string): Promise<KerberosKeyReference | null> {
+    if (!validScope(scope) || typeof id !== 'string' || !id) return null;
+    const record = await this.storage.get(id);
+    if (!record || !sameScope(record.scope, scope) || record.reference.id !== id) return null;
+    return structuredClone(record.reference);
+  }
+
+  async withKeySetById<T>(
+    scope: KerberosKeyScope,
+    id: string,
+    consume: (keys: KerberosAesKeySet) => T | Promise<T>
+  ): Promise<T | null> {
+    const reference = await this.referenceById(scope, id);
+    return reference ? this.withKeySet(scope, reference, consume) : null;
   }
 
   async currentReference(scope: KerberosKeyScope): Promise<KerberosKeyReference | null> {
@@ -299,7 +341,7 @@ export class KerberosKeyVault {
   }
 
   async deleteKeySet(scope: KerberosKeyScope, reference: KerberosKeyReference): Promise<boolean> {
-    if (!validScope(scope)) return false;
+    if (!validScope(scope) || !reference || typeof reference.id !== 'string') return false;
     const record = await this.storage.get(reference.id);
     if (!record || !sameScope(record.scope, scope) || !sameReference(record.reference, reference)) return false;
     await this.storage.delete(record.id);
