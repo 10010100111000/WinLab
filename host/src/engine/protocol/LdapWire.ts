@@ -319,7 +319,7 @@ export function encodeSearchRequest(input: {
   scope: 'base' | 'one-level' | 'subtree';
   filter: LdapFilter;
   attributes?: string[];
-  pageSize: number;
+  pageSize?: number;
   cookie?: Uint8Array;
   sizeLimit?: number;
   timeLimit?: number;
@@ -338,7 +338,10 @@ export function encodeSearchRequest(input: {
     encodeFilter(input.filter),
     sequence(...attrs.map(octets))
   );
-  const controls = [encodePagedControl(input.pageSize, input.cookie || new Uint8Array())];
+  const pageSize = input.pageSize || 0;
+  const pageCookie = input.cookie || new Uint8Array();
+  requireWire(pageSize === 0 ? pageCookie.length === 0 : pageSize >= 1 && pageSize <= 500, 2, 'Invalid LDAP paging request.');
+  const controls = pageSize > 0 ? [encodePagedControl(pageSize, pageCookie)] : undefined;
   const payload = ldapMessage(input.messageId, operation, controls);
   requireWire(payload.length <= MAX_PDU, 2, 'LDAP Search request exceeds the PDU limit.');
   return payload;
