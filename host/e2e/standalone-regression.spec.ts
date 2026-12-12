@@ -27,8 +27,8 @@ for (const suite of suites) {
     ).not.toBeNull();
 
     const result = output.find(line => /^RESULT [1-9]\d* passed, \d+ failed$/.test(line));
-    expect(result).toMatch(/^RESULT [1-9]\d* passed, 0 failed$/);
-    expect(failures).toEqual([]);
-    expect(pageErrors).toEqual([]);
+    expect(failures, failures.join('\n') || 'No model-level FAIL lines were emitted.').toEqual([]);
+    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+    expect(result, 'Standalone suite result: ' + result).toMatch(/^RESULT [1-9]\d* passed, 0 failed$/);
   });
 }
