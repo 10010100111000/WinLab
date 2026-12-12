@@ -3,6 +3,8 @@ import {
   decodePac,
   decodePacSignatureData,
   encodePac,
+  encodePacAuthorizationData,
+  decodePacAuthorizationData,
   encodePacClientInfo,
   encodePacLogonInfo,
   encodePacRequestorSid,
@@ -111,6 +113,18 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(decoded[0].data).toEqual(buffers[0].data);
     expect(decoded[1].data).toEqual(buffers[1].data);
     expect(decoded[2].data).toEqual(buffers[2].data);
+  });
+
+  it('wraps AD-WIN2K-PAC in AD-IF-RELEVANT AuthorizationData', () => {
+    const pac = encodePac([
+      { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), 'alice') },
+      { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(sid) }
+    ]);
+    const wrapped = encodePacAuthorizationData(pac);
+    expect(wrapped).toHaveLength(1);
+    expect(wrapped[0].type).toBe(1);
+    expect(decodePacAuthorizationData(wrapped)).toEqual(pac);
+    expect(decodePacAuthorizationData([{ type: 2, data: Uint8Array.of(1) }])).toBeNull();
   });
 
   it('encodes and decodes AES PAC signature data', () => {
