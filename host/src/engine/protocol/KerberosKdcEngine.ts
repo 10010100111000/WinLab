@@ -1,0 +1,454 @@
+import type { LabRecord, DirectoryObjectRecord, DirectoryReplicaState, DomainState, DomainControllerState } from '../../types';
+import type { LabRepository } from '../../storage/LabRepository';
+import type { NetworkEngine, HostUdpDeliveryPath } from '../network/NetworkEngine';
+import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
+import {
+  kerberosAesDecrypt,
+  kerberosAesEncrypt,
+  kerberosAesStringToKey
+} from './KerberosAesCrypto';
+import {
+  decodeAsReq,
+  decodeEncryptedData,
+  decodePaEncTsEnc,
+  encodeAsRep,
+  encodeEncAsRepPart,
+  encodeEncTicketPart,
+  encodeEtypeInfo2PaData,
+  encodeKrbError,
+  encodeMethodData,
+  kerberosFlags,
+  type KerberosAsReq,
+  type KerberosPrincipalName
+} from './KerberosWire';
+
+export type KerberosTransport = 'udp' | 'tcp';
+export interface KerberosExchangeResult {
+  transport: KerberosTransport;
+  serverAddress: string;
+  serverMachineId: string;
+  response: Uint8Array;
+  responsePayloadLength: number;
+}
+
+type KdcError = { code: string; message: string; details?: Record<string, unknown> };
+type Result<T> = { ok: true; result: T } | { ok: false; error: KdcError };
+type KdcTarget = { domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState };
+
+const MAX_UDP_PAYLOAD = 512;
+const MAX_TCP_PDU = 4280;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const MAX_TICKET_LIFETIME_MS = 10 * 60 * 60 * 1000;
+const MAX_RENEWABLE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+const SUPPORTED_ETYPES = [18, 17] as const;
+const KDC_ERROR = {
+  clientPrincipalUnknown: 6,
+  servicePrincipalUnknown: 7,
+  neverValid: 11,
+  badOption: 13,
+  etypeNotSupported: 14,
+  clientRevoked: 18,
+  preauthFailed: 24,
+  preauthRequired: 25,
+  repeat: 34,
+  clockSkew: 37,
+  responseTooBig: 52,
+  wrongRealm: 68
+} as const;
+
+function fail(code: string, message: string, details?: Record<string, unknown>): Result<never> {
+  return { ok: false, error: { code, message, ...(details ? { details } : {}) } };
+}
+
+function stringAttribute(object: DirectoryObjectRecord, name: string): string | null {
+  const value = object.attributes[name]?.find(item => item.type === 'string');
+  return value?.type === 'string' ? value.value : null;
+}
+
+function integerAttribute(object: DirectoryObjectRecord, name: string): number | null {
+  const value = object.attributes[name]?.find(item => item.type === 'integer');
+  return value?.type === 'integer' ? value.value : null;
+}
+
+function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath): KdcTarget | null {
+  const state = lab.runtimeState;
+  const machine = state.machines[path.destinationMachineId];
+  const facts = state.machineCapabilities[path.destinationMachineId];
+  const nic = state.machineNetworks[path.destinationMachineId]?.interfaces[path.destinationInterfaceId];
+  const controllers = Object.values(state.domainControllers).filter(dc => dc.machineId === path.destinationMachineId);
+  if (controllers.length !== 1) return null;
+  const dc = controllers[0];
+  if (machine?.powerState !== 'running' || machine.bootState !== 'ready'
+    || nic?.adminState !== 'up' || !nic.addresses.some(address => address.address === path.destinationAddress)
+    || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running'
+    || !facts?.installedRoles.includes('AD-Domain-Services')
+    || facts.windowsServices.NTDS !== 'running' || facts.windowsServices.Kdc !== 'running') return null;
+  const domain = state.domains[dc.domainId];
+  const forest = domain && state.forests[domain.forestId];
+  const root = forest && state.domains[forest.rootDomainId];
+  if (!domain || !forest || !root || root.id !== domain.id
+    || Object.keys(state.domains).length !== 1 || Object.keys(state.domainControllers).length !== 1) return null;
+  const replicas = Object.values(state.directoryReplicas).filter(replica =>
+    replica.domainControllerId === dc.id && replica.partitionId === domain.namingContextPartitionId
+      && replica.mode === 'writable');
+  if (replicas.length !== 1) return null;
+  return { domain, dc, replica: replicas[0] };
+}
+
+function bitSet(value: Uint8Array, position: number): boolean {
+  return position >= 0 && position < value.length * 8
+    && (value[Math.floor(position / 8)] & (1 << (7 - (position % 8)))) !== 0;
+}
+
+function encodeTcpFrame(message: Uint8Array): Uint8Array {
+  requireKdc(message.length > 0 && message.length <= MAX_TCP_PDU - 4, 'Kerberos TCP message exceeds the supported PDU size.');
+  const result = new Uint8Array(4 + message.length);
+  new DataView(result.buffer).setUint32(0, message.length, false);
+  result.set(message, 4);
+  return result;
+}
+
+function decodeTcpFrame(frame: Uint8Array): Uint8Array {
+  requireKdc(frame.length >= 5 && frame.length <= MAX_TCP_PDU, 'Kerberos TCP frame is outside the supported size.');
+  const length = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, false);
+  requireKdc(length > 0 && length === frame.length - 4, 'Kerberos TCP frame length prefix does not match its payload.');
+  return frame.slice(4);
+}
+
+function requireKdc(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function sameReversePath(request: HostUdpDeliveryPath, response: HostUdpDeliveryPath): boolean {
+  return response.sourceMachineId === request.destinationMachineId
+    && response.sourceAddress === request.destinationAddress
+    && response.sourcePort === request.destinationPort
+    && response.destinationMachineId === request.sourceMachineId
+    && response.destinationAddress === request.sourceAddress
+    && response.destinationPort === request.sourcePort;
+}
+
+function randomSourcePort(cryptoProvider: Crypto): number {
+  return 49152 + (cryptoProvider.getRandomValues(new Uint16Array(1))[0] % 16384);
+}
+
+function toHex(value: Uint8Array): string {
+  return [...value].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function randomPassword(cryptoProvider: Crypto): string {
+  const bytes = cryptoProvider.getRandomValues(new Uint8Array(32));
+  try { return toHex(bytes); }
+  finally { bytes.fill(0); }
+}
+
+function getKrbtgtObject(target: KdcTarget): DirectoryObjectRecord | null {
+  const sid = target.domain.domainSid + '-502';
+  return Object.values(target.replica.objects).find(object => object.lifecycle === 'live'
+    && object.objectSid === sid && object.objectClasses.includes('user') && !object.objectClasses.includes('computer')) || null;
+}
+
+function principalScope(labId: string, domain: DomainState, user: DirectoryObjectRecord): KerberosKeyScope | null {
+  if (!user.objectSid) return null;
+  const principalName = stringAttribute(user, 'sAMAccountName');
+  if (!principalName) return null;
+  return {
+    labId, domainId: domain.id, principalSid: user.objectSid,
+    principalName, realm: domain.dnsName, kind: 'user'
+  };
+}
+
+function krbtgtScope(labId: string, domain: DomainState, object: DirectoryObjectRecord): KerberosKeyScope | null {
+  if (!object.objectSid) return null;
+  return {
+    labId, domainId: domain.id, principalSid: object.objectSid,
+    principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+  };
+}
+
+function principalName(value: string): KerberosPrincipalName {
+  return { nameType: 2, nameString: ['krbtgt', value.toUpperCase()] };
+}
+
+export class KerberosKdcEngine {
+  private readonly replay = new Map<string, number>();
+
+  constructor(
+    private readonly repository: LabRepository,
+    private readonly network: Pick<NetworkEngine, 'deliverUdp' | 'deliverTcpPdu'>,
+    private readonly keyVault: KerberosKeyVault,
+    private readonly now: () => number = () => Date.now(),
+    private readonly cryptoProvider: Crypto = globalThis.crypto
+  ) {}
+
+  async exchangeAs(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    serverAddress: string,
+    transport: KerberosTransport,
+    requestPayload: Uint8Array,
+    correlationId: string = this.cryptoProvider.randomUUID()
+  ): Promise<Result<KerberosExchangeResult>> {
+    if (transport !== 'udp' && transport !== 'tcp') return fail('KDC_INVALID_TRANSPORT', 'Kerberos supports UDP or TCP transport.');
+    if (!(requestPayload instanceof Uint8Array) || requestPayload.length < 1 || requestPayload.length > MAX_TCP_PDU) {
+      return fail('KDC_INVALID_REQUEST', 'Kerberos request payload is empty or exceeds the supported size.');
+    }
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return fail('KDC_SERVER_UNAVAILABLE', 'The Lab state could not be read.'); }
+    const caller = lab.runtimeState.machines[callerMachineId];
+    const callerFacts = lab.runtimeState.machineCapabilities[callerMachineId];
+    if (!caller || caller.powerState !== 'running' || caller.bootState !== 'ready'
+      || !callerFacts || callerFacts.runtimeId !== runtimeId) {
+      return fail('KDC_CALLER_NOT_READY', 'The calling Machine Runtime is not active.');
+    }
+    const wireRequest = transport === 'tcp' ? encodeTcpFrame(requestPayload) : requestPayload;
+    if ((transport === 'udp' && wireRequest.length > MAX_UDP_PAYLOAD)
+      || (transport === 'tcp' && wireRequest.length > MAX_TCP_PDU)) {
+      return fail('KDC_REQUEST_TOO_BIG', 'Kerberos request exceeds the selected transport limit.');
+    }
+    const sourcePort = randomSourcePort(this.cryptoProvider);
+    const delivery = transport === 'udp'
+      ? await this.network.deliverUdp(labId, {
+          sourceMachineId: callerMachineId, sourcePort, destinationAddress: serverAddress,
+          destinationPort: 88, payload: wireRequest, correlationId
+        })
+      : await this.network.deliverTcpPdu(labId, {
+          sourceMachineId: callerMachineId, sourcePort, destinationAddress: serverAddress,
+          destinationPort: 88, payload: wireRequest, correlationId
+        });
+    if (!delivery.ok) return fail('KDC_TRANSPORT_FAILURE', delivery.error.message, { causeCode: delivery.error.code });
+    const path = delivery.result;
+    if (path.sourceMachineId !== callerMachineId || path.destinationAddress !== serverAddress
+      || path.destinationPort !== 88 || path.payloadLength !== wireRequest.length) {
+      return fail('KDC_ENDPOINT_CHANGED', 'Kerberos request reached an unexpected network endpoint.');
+    }
+    let message: Uint8Array;
+    try { message = transport === 'tcp' ? decodeTcpFrame(wireRequest) : wireRequest; }
+    catch (cause) { return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Invalid Kerberos transport frame.'); }
+
+    let targetLab: LabRecord;
+    try { targetLab = await this.repository.getLab(labId); }
+    catch { return fail('KDC_SERVER_UNAVAILABLE', 'The destination Domain Controller state could not be read.'); }
+    const target = getKdcTarget(targetLab, path);
+    if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
+
+    let response: Uint8Array;
+    try { response = await this.dispatchAs(labId, targetLab, target, message); }
+    catch (cause) {
+      return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Kerberos AS processing failed.');
+    }
+    if (transport === 'udp' && response.length > MAX_UDP_PAYLOAD) {
+      response = this.error(target.domain, KDC_ERROR.responseTooBig, 'Response too large for UDP; retry over TCP.');
+    }
+    const wireResponse = transport === 'tcp' ? encodeTcpFrame(response) : response;
+    const reverse = transport === 'udp'
+      ? await this.network.deliverUdp(labId, {
+          sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
+          destinationPort: path.sourcePort, payload: wireResponse, correlationId
+        })
+      : await this.network.deliverTcpPdu(labId, {
+          sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
+          destinationPort: path.sourcePort, payload: wireResponse, correlationId
+        });
+    if (!reverse.ok) return fail('KDC_RESPONSE_UNREACHABLE', reverse.error.message, { causeCode: reverse.error.code });
+    if (!sameReversePath(path, reverse.result) || reverse.result.payloadLength !== wireResponse.length) {
+      return fail('KDC_RESPONSE_ENDPOINT_CHANGED', 'Kerberos response did not return to the original client endpoint.');
+    }
+    return { ok: true, result: {
+      transport, serverAddress, serverMachineId: path.destinationMachineId,
+      response, responsePayloadLength: response.length
+    } };
+  }
+
+  private error(domain: DomainState, errorCode: number, text: string, eData?: Uint8Array): Uint8Array {
+    const now = new Date(Math.floor(this.now() / 1000) * 1000);
+    return encodeKrbError({
+      stime: now, susec: 0, errorCode, realm: domain.dnsName.toUpperCase(),
+      sname: principalName(domain.dnsName), text, ...(eData ? { eData } : {})
+    });
+  }
+
+  private async getKrbtgtKey(
+    labId: string,
+    domain: DomainState,
+    target: KdcTarget
+  ): Promise<{ scope: KerberosKeyScope; reference: KerberosKeyReference } | null> {
+    const object = getKrbtgtObject(target);
+    const scope = object && krbtgtScope(labId, domain, object);
+    if (!scope) return null;
+    let reference = await this.keyVault.currentReference(scope);
+    if (!reference) {
+      const secret = randomPassword(this.cryptoProvider);
+      reference = await this.keyVault.createPasswordKeySet(scope, secret, 4096);
+    }
+    return { scope, reference };
+  }
+
+  private async dispatchAs(
+    labId: string,
+    lab: LabRecord,
+    target: KdcTarget,
+    payload: Uint8Array
+  ): Promise<Uint8Array> {
+    let request: KerberosAsReq;
+    try { request = decodeAsReq(payload); }
+    catch { throw new Error('The KDC received a malformed AS-REQ DER message.'); }
+    const realm = target.domain.dnsName.toUpperCase();
+    if (request.realm.toUpperCase() !== realm) {
+      return this.error(target.domain, KDC_ERROR.wrongRealm, 'The requested realm is not hosted by this KDC.');
+    }
+    if (request.cname.nameType !== 1 || request.cname.nameString.length !== 1) {
+      return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The requested client principal is not supported.');
+    }
+    if (request.sname && (request.sname.nameType !== 2 || request.sname.nameString.length !== 2
+      || request.sname.nameString[0].toLowerCase() !== 'krbtgt'
+      || request.sname.nameString[1].toUpperCase() !== realm)) {
+      return this.error(target.domain, KDC_ERROR.servicePrincipalUnknown, 'Only the local krbtgt service is supported by AS exchange.');
+    }
+    const clientName = request.cname.nameString[0].toLowerCase();
+    const matches = Object.values(target.replica.objects).filter(object => object.lifecycle === 'live'
+      && object.objectClasses.includes('user') && !object.objectClasses.includes('computer')
+      && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === clientName);
+    if (matches.length !== 1) {
+      return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The requested client principal does not exist.');
+    }
+    const user = matches[0];
+    if ((integerAttribute(user, 'userAccountControl') ?? 512) & 0x0002) {
+      return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is disabled.');
+    }
+    const credential = user.credentialRef;
+    const clientScope = principalScope(labId, target.domain, user);
+    if (!credential || credential.purpose !== 'directory-user-password' || !clientScope) {
+      return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client account has no usable Kerberos key.');
+    }
+    const clientReference = await this.keyVault.referenceById(clientScope, credential.id);
+    if (!clientReference) {
+      return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key reference is unavailable.');
+    }
+    const offered = request.etypes.filter((etype, index) => SUPPORTED_ETYPES.includes(etype as 17 | 18)
+      && request.etypes.indexOf(etype) === index);
+    if (!offered.length) return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type was offered.');
+
+    const timestamps = request.padata.filter(value => value.type === 2);
+    if (!timestamps.length) {
+      const hints = offered.map(etype => ({
+        etype, salt: clientReference.salt, s2kparams: Uint8Array.of(0, 0, 0x10, 0x00)
+      }));
+      const methodData = encodeMethodData([encodeEtypeInfo2PaData(hints)]);
+      return this.error(target.domain, KDC_ERROR.preauthRequired, 'Additional pre-authentication is required.', methodData);
+    }
+    if (timestamps.length !== 1) {
+      return this.error(target.domain, KDC_ERROR.preauthFailed, 'Exactly one PA-ENC-TIMESTAMP is required.');
+    }
+    let encryptedTimestamp;
+    try { encryptedTimestamp = decodeEncryptedData(timestamps[0].value); }
+    catch { return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP is malformed.'); }
+    const etype = encryptedTimestamp.etype;
+    if (!offered.includes(etype) || (etype !== 17 && etype !== 18)) {
+      return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'PA-ENC-TIMESTAMP uses an encryption type not offered by the client.');
+    }
+
+    let timestampPlaintext: Uint8Array | null = null;
+    let timestamp: { timestamp: Date; microseconds?: number };
+    try {
+      const decrypted = await this.keyVault.withKeySet(clientScope, clientReference, keys =>
+        kerberosAesDecrypt(etype === 18 ? keys.aes256 : keys.aes128, 1, encryptedTimestamp.cipher, this.cryptoProvider)
+      );
+      if (!decrypted) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be read.');
+      timestampPlaintext = decrypted;
+      timestamp = decodePaEncTsEnc(decrypted);
+    } catch {
+      return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP could not be authenticated.');
+    } finally {
+      // The decrypted ASN.1 timestamp contains no key, but clear the transient
+      // buffer after parsing so no pre-authentication plaintext is retained.
+      timestampPlaintext?.fill(0);
+    }
+
+    const now = Math.floor(this.now() / 1000) * 1000;
+    if (Math.abs(now - timestamp.timestamp.getTime()) > MAX_CLOCK_SKEW_MS) {
+      return this.error(target.domain, KDC_ERROR.clockSkew, 'Client and KDC clocks differ by more than five minutes.');
+    }
+    const replayKey = [user.objectSid, timestamp.timestamp.getTime(), timestamp.microseconds ?? 0].join(':');
+    for (const [key, expiry] of this.replay) if (expiry <= now) this.replay.delete(key);
+    if (this.replay.has(replayKey)) {
+      return this.error(target.domain, KDC_ERROR.repeat, 'The pre-authentication timestamp has already been used.');
+    }
+    this.replay.set(replayKey, now + MAX_CLOCK_SKEW_MS);
+
+    const krbtgt = await this.getKrbtgtKey(labId, target.domain, target);
+    if (!krbtgt) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The Domain krbtgt AES key is unavailable.');
+    const krbtgtObject = getKrbtgtObject(target);
+    if (!krbtgtObject) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The Domain krbtgt account is unavailable.');
+
+    const nowDate = new Date(now);
+    if (request.till.getTime() <= now) {
+      return this.error(target.domain, KDC_ERROR.neverValid, 'The requested ticket lifetime has already expired.');
+    }
+    if (request.from && request.from.getTime() > now + MAX_CLOCK_SKEW_MS) {
+      return this.error(target.domain, KDC_ERROR.badOption, 'Postdated initial tickets are not supported.');
+    }
+    const starttime = request.from && request.from.getTime() > now ? request.from : nowDate;
+    const endtime = new Date(Math.min(request.till.getTime(), now + MAX_TICKET_LIFETIME_MS));
+    let renewTill: Date | undefined;
+    if (bitSet(request.kdcOptions, 8)) {
+      const requestedRenew = request.rtime?.getTime() ?? now + MAX_RENEWABLE_LIFETIME_MS;
+      renewTill = new Date(Math.min(requestedRenew, now + MAX_RENEWABLE_LIFETIME_MS));
+      if (renewTill.getTime() < endtime.getTime()) renewTill = undefined;
+    }
+    const flagPositions = [9, 10, 12];
+    if (bitSet(request.kdcOptions, 1)) flagPositions.push(1);
+    if (renewTill) flagPositions.push(8);
+    const flags = kerberosFlags(...flagPositions);
+    const sessionKey = this.cryptoProvider.getRandomValues(new Uint8Array(etype === 18 ? 32 : 16));
+    let ticketPlaintext: Uint8Array | null = null;
+    let replyPlaintext: Uint8Array | null = null;
+    try {
+      ticketPlaintext = encodeEncTicketPart({
+        flags,
+        key: { etype, value: sessionKey },
+        crealm: realm,
+        cname: { nameType: request.cname.nameType, nameString: [...request.cname.nameString] },
+        authtime: nowDate,
+        starttime,
+        endtime,
+        ...(renewTill ? { renewTill } : {})
+      });
+      const ticketCipher = await this.keyVault.withKeySet(krbtgt.scope, krbtgt.reference, keys =>
+        kerberosAesEncrypt(etype === 18 ? keys.aes256 : keys.aes128, 2, ticketPlaintext!, this.cryptoProvider)
+      );
+      if (!ticketCipher) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The Domain krbtgt key could not be decrypted.');
+      replyPlaintext = encodeEncAsRepPart({
+        key: { etype, value: sessionKey },
+        nonce: request.nonce,
+        flags,
+        authtime: nowDate,
+        starttime,
+        endtime,
+        ...(renewTill ? { renewTill } : {}),
+        srealm: realm,
+        sname: principalName(realm)
+      });
+      const replyCipher = await this.keyVault.withKeySet(clientScope, clientReference, keys =>
+        kerberosAesEncrypt(etype === 18 ? keys.aes256 : keys.aes128, 3, replyPlaintext!, this.cryptoProvider)
+      );
+      if (!replyCipher) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be decrypted.');
+      return encodeAsRep({
+        crealm: realm,
+        cname: { nameType: request.cname.nameType, nameString: [...request.cname.nameString] },
+        ticket: {
+          realm,
+          sname: principalName(realm),
+          encryptedPart: { etype, kvno: krbtgt.reference.kvno, cipher: ticketCipher }
+        },
+        encryptedPart: { etype, kvno: clientReference.kvno, cipher: replyCipher }
+      });
+    } finally {
+      sessionKey.fill(0);
+      ticketPlaintext?.fill(0);
+      replyPlaintext?.fill(0);
+    }
+  }
+}
