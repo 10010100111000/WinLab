@@ -106,6 +106,9 @@ describe('Kerberos KDC AS Exchange', () => {
       repository.lab.runtimeState.directoryRevision
     );
     expect(password.ok).toBe(true);
+    const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    admin = currentReplica.objects[admin.id];
   });
 
   function asRequest(padata: KerberosPaData[] = [], nonce = 0x12345678, till = new Date(fixedNow + 10 * 60 * 60 * 1000)) {
