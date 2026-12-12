@@ -218,7 +218,12 @@ function servicePrincipalScope(labId: string, domain: DomainState, object: Direc
   const principalName = stringAttribute(object, 'sAMAccountName');
   if (!principalName) return null;
   const kind = object.objectClasses.includes('computer') ? 'computer' : 'user';
-  if (kind === 'computer' && !principalName.endsWith('
+  if (kind === 'computer' && principalName.charCodeAt(principalName.length - 1) !== 36) return null;
+  return {
+    labId, domainId: domain.id, principalSid: object.objectSid,
+    principalName, realm: domain.dnsName, kind
+  };
+}
 
 function krbtgtScope(labId: string, domain: DomainState, object: DirectoryObjectRecord): KerberosKeyScope | null {
   if (!object.objectSid) return null;
