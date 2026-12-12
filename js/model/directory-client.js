@@ -60,44 +60,39 @@
     }
   }
   async function signIn(username, password) {
-    try {
-      return await auth('authenticate', { username, password });
-    } catch (cause) {
-      if (!cause || cause.code !== 'RUNTIME_NOT_AUTHORIZED') throw cause;
-    }
     if (authPending) throw error('AuthenticationInProgress', 'A credential or session operation is already in progress.');
     authPending = true;
     ++authEpoch;
     notify();
     try {
       const membership = (await request('protocol', 'domain.join.status', {})).result;
-      if (!membership || membership.joined !== true || typeof membership.domainDnsName !== 'string') {
-        throw error('DOMAIN_NOT_JOINED', 'This Machine is not joined to a Domain and cannot perform a domain logon.');
+      if (membership && membership.joined === true && typeof membership.domainDnsName === 'string') {
+        const located = (await request('protocol', 'dc.validate', {
+          domainDnsName: membership.domainDnsName
+        })).result;
+        const serverAddress = located && located.selected && located.selected.address;
+        if (typeof serverAddress !== 'string') {
+          throw error('DOMAIN_CONTROLLER_UNAVAILABLE', 'The Domain Controller could not be located and validated.');
+        }
+        const bind = (await request('protocol', 'ldap.bind', {
+          serverAddress, identity: username, password
+        })).result;
+        if (!bind || bind.authenticated !== true || bind.resultCode !== 0) {
+          throw error(bind && bind.resultCode === 49 ? 'INVALID_CREDENTIALS' : 'LDAP_BIND_FAILED',
+            bind && bind.diagnosticMessage ? bind.diagnosticMessage : 'The LDAP Bind was rejected.');
+        }
+        return {
+          authenticated: true,
+          principalSid: bind.principalSid,
+          principalName: bind.principalName,
+          domainDnsName: bind.domainDnsName,
+          expiresAt: bind.expiresAt,
+          authenticationType: 'ldap-simple-bind',
+          serverAddress,
+          serverMachineId: bind.serverMachineId
+        };
       }
-      const located = (await request('protocol', 'dc.validate', {
-        domainDnsName: membership.domainDnsName
-      })).result;
-      const serverAddress = located && located.selected && located.selected.address;
-      if (typeof serverAddress !== 'string') {
-        throw error('DOMAIN_CONTROLLER_UNAVAILABLE', 'The Domain Controller could not be located and validated.');
-      }
-      const bind = (await request('protocol', 'ldap.bind', {
-        serverAddress, identity: username, password
-      })).result;
-      if (!bind || bind.authenticated !== true || bind.resultCode !== 0) {
-        throw error(bind && bind.resultCode === 49 ? 'INVALID_CREDENTIALS' : 'LDAP_BIND_FAILED',
-          bind && bind.diagnosticMessage ? bind.diagnosticMessage : 'The LDAP Bind was rejected.');
-      }
-      return {
-        authenticated: true,
-        principalSid: bind.principalSid,
-        principalName: bind.principalName,
-        domainDnsName: bind.domainDnsName,
-        expiresAt: bind.expiresAt,
-        authenticationType: 'ldap-simple-bind',
-        serverAddress,
-        serverMachineId: bind.serverMachineId
-      };
+      return (await request('auth', 'authenticate', { username, password })).result;
     } finally {
       authPending = false;
       ++authEpoch;
