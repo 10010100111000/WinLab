@@ -352,7 +352,6 @@ export class WinLabRuntimeAdapter {
     if (!endpoints.length) throw new Error('The Domain Controller has no active Netlogon network endpoint.');
     const key = JSON.stringify([dc.id, runtimeId, endpoints, NETLOGON_RPC_PORT]);
     if (key === this.netlogonEndpointKey) return;
-    await this.clearLdapConnection();
     for (const unregister of this.netlogonEndpointUnregister) unregister();
     this.netlogonEndpointUnregister = [];
     this.netlogonEndpointKey = null;
@@ -958,6 +957,7 @@ export class WinLabRuntimeAdapter {
       }
     }
 
+    await this.clearLdapConnection();
     for (const unregister of this.netlogonEndpointUnregister) unregister();
     this.netlogonEndpointUnregister = [];
     this.netlogonEndpointKey = null;
