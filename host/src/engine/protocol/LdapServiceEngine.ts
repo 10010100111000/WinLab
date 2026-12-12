@@ -358,34 +358,32 @@ function rootDseAttributes(lab: LabRecord, target: DirectoryTarget): Record<stri
 }
 
 function matchesRootDseFilter(attributes: Record<string, string[]>, filter: LdapFilter): boolean {
-  if (filter.op === 'and' || filter.op === 'or') {
+  if ('filters' in filter) {
     return filter.op === 'and'
       ? filter.filters.every(child => matchesRootDseFilter(attributes, child))
       : filter.filters.some(child => matchesRootDseFilter(attributes, child));
   }
-  if (filter.op === 'not') return !matchesRootDseFilter(attributes, filter.filter);
+  if ('filter' in filter) return !matchesRootDseFilter(attributes, filter.filter);
+  if (!('attribute' in filter)) return false;
   const key = Object.keys(attributes).find(name => name.toLowerCase() === filter.attribute.toLowerCase());
   const values = key ? attributes[key] : [];
   if (filter.op === 'present') return values.length > 0;
   if (filter.op === 'eq') return values.some(value => value.toLowerCase() === filter.value.toLowerCase());
   if (filter.op !== 'substring') return false;
-  {
-    return values.some(value => {
-      const candidate = value.toLowerCase();
-      const initial = filter.initial?.toLowerCase();
-      const final = filter.final?.toLowerCase();
-      if (initial !== undefined && !candidate.startsWith(initial)) return false;
-      if (final !== undefined && !candidate.endsWith(final)) return false;
-      let cursor = initial?.length || 0;
-      for (const part of filter.any) {
-        const found = candidate.indexOf(part.toLowerCase(), cursor);
-        if (found < 0) return false;
-        cursor = found + part.length;
-      }
-      return cursor <= candidate.length - (final?.length || 0);
-    });
-  }
-  return false;
+  return values.some(value => {
+    const candidate = value.toLowerCase();
+    const initial = filter.initial?.toLowerCase();
+    const final = filter.final?.toLowerCase();
+    if (initial !== undefined && !candidate.startsWith(initial)) return false;
+    if (final !== undefined && !candidate.endsWith(final)) return false;
+    let cursor = initial?.length || 0;
+    for (const part of filter.any) {
+      const found = candidate.indexOf(part.toLowerCase(), cursor);
+      if (found < 0) return false;
+      cursor = found + part.length;
+    }
+    return cursor <= candidate.length - (final?.length || 0);
+  });
 }
 
 function encodeRootDseAttributes(
