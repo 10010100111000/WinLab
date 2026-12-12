@@ -75,7 +75,7 @@ The LDAP endpoint is derived from a concrete active Domain Controller Machine, i
 
 The implemented LDAPv3 subset supports:
 
-- BER encoding and decoding of BindRequest / BindResponse, SearchRequest, SearchResultEntry, SearchResultDone and UnbindRequest.
+- Anonymous RootDSE base Search plus BER encoding and decoding of BindRequest / BindResponse, SearchRequest, SearchResultEntry, SearchResultDone and UnbindRequest.
 - LDAPv3 Simple Bind using the Host Directory Authentication Engine's PBKDF2-SHA256 password verifier.
 - Bind from a member Machine to a Host-validated remote DC endpoint. The Host derives the DC identity from the delivered destination path; the Runtime cannot submit a DC ID.
 - Base, One-Level and Subtree Search scopes.
@@ -103,7 +103,7 @@ The following are not implemented by DNS v1 or LDAP v0.3:
 - IPv6 network transport. AAAA records may be stored and returned over IPv4 DNS transport, but IPv6 reachability is not implied.
 - LDAP SASL / GSSAPI / NTLM Bind, StartTLS, LDAPS and certificate validation.
 - LDAP Add / Modify / Delete / ModifyDN, referrals, extended operations and server-side paging state beyond the bounded Host cursor.
-- Full RFC 4511 filter matching rules, extensible match, approximate match, ordering rules, rootDSE / subschema discovery and all LDAP controls.
+- Full RFC 4511 filter matching rules, extensible match, approximate match, ordering rules, subschema discovery and all LDAP controls.
 - Native Windows LDAP client interoperability and live Windows Server packet-capture conformance.
 - Kerberos KDC AS-REQ / TGS-REQ, PAC issuance, NTLM and cross-domain authentication.
 - TCP stream state, handshake, retransmission, segmentation and TLS. LDAP uses bounded Network Engine application-PDU delivery only.
@@ -396,6 +396,7 @@ Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and 
 - **005-E — Server Administration Bridge [Partial]:** Host-owned service/zone/record operations and initial DnsServer PowerShell cmdlets are implemented. DNS Manager and dnscmd remain deferred; DNS Service Instance creation still requires the canonical role/service adapter.
 - **005-F — AD Integration [Partial]:** Directory-owned DNS zones, DC Locator and CLDAP validation are implemented; automatic DC/KDC SRV registration is tied to the modeled first-DC lifecycle. Secure dynamic DNS updates remain deferred.
 - **005-G — LDAP v0.3 [Implemented]:** bounded BER codec, Host-validated remote Simple Bind, ACL-aware Search, Paged Results, Unbind, Runtime client bridge and two-Machine browser acceptance.
+- **005-H — LDAP v0.4 [In Acceptance]:** anonymous RootDSE base Search over the Host-validated DC endpoint, exposing only modeled naming contexts, DC identity, LDAP version and supported AD capabilities.
 
 ## 13. Acceptance Boundary
 
@@ -511,3 +512,12 @@ Search revalidates the Host session and both Runtime identities, then calls Dire
 Paged Results cookies are random opaque values stored in a bounded Host-memory cursor map. They are single-use, expire after 60 seconds, and are bound to the exact caller, session, DC and query. Replaying a cookie, changing the query, changing identity or using a cookie from another Runtime is rejected. Unbind revokes the local Host session; no LDAP response is sent for UnbindRequest, as required by the protocol.
 
 **Acceptance boundary:** the Host unit tests and Hosted two-Machine Playwright test pass for remote Bind, ACL-projected Search, paged Search, cookie replay rejection, invalid credentials and Unbind. The test does not demonstrate a native Windows LDAP client or live Windows Server interoperability. LDAP SASL / GSSAPI / NTLM, StartTLS, LDAPS, LDAP Modify / Add / Delete / ModifyDN, referrals, extended operations, full RFC 4511 filter and matching-rule coverage, rootDSE discovery through this endpoint, TCP connection state / retransmission, and Kerberos tickets remain unsupported. Simple Bind is a simulator credential-verification path and must not be used with real credentials or treated as encrypted transport.
+
+
+### LDAP v0.4 — Anonymous RootDSE base Search
+
+The Runtime client exposes \`WS.protocol.ldap.rootDse(serverAddress, attributes)\`. This is a standard LDAP SearchRequest with an empty base DN and base scope; it is not a separate wire operation. It does not require a prior Bind, but it still traverses the caller Machine's configured network path and is accepted only by an active AD DS / NTDS endpoint on the destination IP.
+
+The RootDSE projection is derived from the current Forest, Domain, Directory Partitions, selected DC, NTDS Settings object, server object and DC computer account. It exposes supportedLDAPVersion, supportedControl, supportedCapabilities, defaultNamingContext, rootDomainNamingContext, configurationNamingContext, schemaNamingContext, namingContexts, dnsHostName, serverName, dsServiceName, isSynchronized, isGlobalCatalogReady and highestCommittedUSN when those values exist in the modeled state. Requested-attribute selection and a bounded LDAP filter subset are honored. No data is fabricated from a Runtime-supplied DC ID.
+
+**Acceptance boundary:** unit and two-Machine browser tests must verify anonymous RootDSE Search from a member Machine, the correct naming contexts and DC identity, the LDAP version / supported controls, and refusal when the destination is not an active DC. RootDSE is read-only; anonymous directory subtree searches and anonymous object enumeration are not enabled. Subschema discovery, full capability negotiation and native Windows client interoperability remain deferred.
