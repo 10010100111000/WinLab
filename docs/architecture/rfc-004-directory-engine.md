@@ -596,7 +596,7 @@ Hosted Runtime 中的目录记录查询、成员关系查询和 ACL 查询均要
 
 member / memberOf GUID 来源：[MS-ADA2 member](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/763d0861-f4f6-4251-847e-7e8dedcfe73f) · [MS-ADA2 memberOf](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/cc24555b-61c7-49a2-9748-167b8ce5a512)。完整 LDAP 查询、属性安全 GUID 数据验证和 Windows 原生目录可见性仍属于后续工作。
 
-Authentication Context 当前有效期为 30 分钟，Runtime logout / unmount 或成功切换身份时撤销。每次 Runtime 目录请求重新校验账户状态与凭据引用，密码替换或 userAccountControl 版本变化使旧会话失效；Token 的组成员关系仍是认证时快照。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。此阶段是本地密码验证与模拟 Token 构建，不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
+Authentication Context 当前有效期为 30 分钟，绑定调用方 Machine / Runtime 与选定 DC Machine / Runtime。Runtime logout / unmount、成功切换身份、凭据替换、userAccountControl 版本变化或 DC 不可用都会撤销或使旧会话失效。每次目录请求重新验证调用方与 DC 的运行状态、NTDS 服务、账户状态和凭据引用；Token 的组成员关系仍是认证时快照。Token SID 集合由 Host 从 User SID、Primary Group、嵌套 Security-enabled Group 以及 Everyone、Authenticated Users、Interactive 等 Well-known SID 派生；Distribution Group 不进入 Token。成员机器可以通过 RFC 005 的 LDAP Simple Bind 子集向 Host 验证过的远程 DC 建立会话；凭据仍由 Host 使用 PBKDF2-SHA256 SecretRef 验证。这不是 Kerberos 网络认证，不实现 Kerberos Ticket、NTLM、跨域 Trust、MFA、账户锁定策略或完整 Domain Password Policy。
 
 第一阶段至少支持：
 
