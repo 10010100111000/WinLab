@@ -1,12 +1,12 @@
-# RFC 005 — Protocol Services (DNS First Slice)
+# RFC 005 — Protocol Services
 
 > Status: Draft
-> Version: 0.4
+> Version: 0.5
 > Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md)
 
 ## 1. Purpose
 
-This RFC defines the Lab-scoped Protocol Service Registry and the first executable service: DNS.
+This RFC defines the Lab-scoped Protocol Service Registry and the Host-owned protocol endpoints. DNS v1 is the first generic Service Instance; LDAP v0.3 adds a bounded AD DS endpoint derived from the active Domain Controller.
 
 Protocol Services are not fields inside a Machine Runtime Snapshot. They are Host-owned service instances that listen on explicit Machine NIC bindings and process requests delivered through the Network Engine.
 
@@ -39,7 +39,7 @@ The initial registry supports the service kinds already reserved by RFC 001:
 - RPC
 - WinRM
 
-Only DNS is implemented by this RFC's first slice. The other service kinds remain typed extension points and must not be shown as working services until their own behavior is implemented.
+DNS is implemented as a generic Service Instance. LDAP is implemented as a bounded endpoint attached to an active AD DS Domain Controller and is not yet represented as an independently configurable generic Service Instance. DHCP, Kerberos KDC, SMB and WinRM remain typed extension points and must not be shown as working services until their own behavior is implemented.
 
 A Lab Runtime State implementation must include:
 
@@ -69,9 +69,28 @@ DNS v1 supports:
 
 DNS over UDP uses the standard DNS message format for one IN question. The first slice supports the standard QUERY opcode and the record types listed above. The maximum UDP payload is 512 bytes.
 
-### 3.3 Explicitly Deferred
+### 3.3 LDAP v0.3 — Bounded Bind and Search
 
-The following are not implemented by DNS v1:
+The LDAP endpoint is derived from a concrete active Domain Controller Machine, its bound NIC IPv4 address, AD-Domain-Services capability and running NTDS state. It listens on simulated TCP PDU delivery at port 389. It is not a generic Service Instance and is not created by a Runtime request.
+
+The implemented LDAPv3 subset supports:
+
+- BER encoding and decoding of BindRequest / BindResponse, SearchRequest, SearchResultEntry, SearchResultDone and UnbindRequest.
+- LDAPv3 Simple Bind using the Host Directory Authentication Engine's PBKDF2-SHA256 password verifier.
+- Bind from a member Machine to a Host-validated remote DC endpoint. The Host derives the DC identity from the delivered destination path; the Runtime cannot submit a DC ID.
+- Base, One-Level and Subtree Search scopes.
+- AND, OR, NOT, Equality, Presence and Substring filters with bounded depth and condition counts.
+- Requested-attribute projection, including binary AD objectGUID and objectSid encodings.
+- Microsoft Paged Results control with random, bounded, single-use, Host-memory cookies bound to the caller Runtime, authenticated session, DC and query.
+- Unbind and revocation when the caller Runtime is unmounted, the identity changes, credentials change, the session expires or the DC becomes unavailable.
+
+LDAP Search calls the existing Directory Engine with the Host Authentication Context. Directory visibility, filter-attribute authorization and returned attributes therefore use the same ACL-aware projection as Hosted ADUC / PowerShell reads. The Host revalidates both the calling Machine Runtime and selected DC Runtime for each Search.
+
+The wire codec enforces a 4,280-byte application PDU ceiling. Each LDAP request and response PDU traverses the Network Engine in both directions. The TCP PDU delivery method remains a bounded application-PDU transport abstraction, not a complete TCP stream implementation.
+
+### 3.4 Explicitly Deferred
+
+The following are not implemented by DNS v1 or LDAP v0.3:
 
 - AD-integrated zones and replication scopes. These require RFC 004 Directory Partitions and Replica ownership.
 - Secure or non-secure dynamic DNS updates. Secure updates require Kerberos authentication and Directory ACL evaluation.
@@ -369,13 +388,14 @@ Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and 
 - **005-C — DNS Transport [Implemented]:** RFC 003 Host-only UDP delivery, DNS wire encoder/decoder, authoritative query handler, reverse response delivery and bounded payload handling.
 - **005-D — Runtime Client Bridge [Implemented]:** WS.protocol.dns, Resolve-DnsName, nslookup, canonical DNS client settings and two-Machine browser verification.
 - **005-E — Server Administration Bridge [Partial]:** Host-owned service/zone/record operations and initial DnsServer PowerShell cmdlets are implemented. DNS Manager and dnscmd remain deferred; DNS Service Instance creation still requires the canonical role/service adapter.
-- **005-F — AD Integration [Deferred]:** AD-integrated zones, secure dynamic updates and automatic DC/KDC SRV registration after RFC 004 is implemented.
+- **005-F — AD Integration [Partial]:** Directory-owned DNS zones, DC Locator and CLDAP validation are implemented; automatic DC/KDC SRV registration is tied to the modeled first-DC lifecycle. Secure dynamic DNS updates remain deferred.
+- **005-G — LDAP v0.3 [Implemented]:** bounded BER codec, Host-validated remote Simple Bind, ACL-aware Search, Paged Results, Unbind, Runtime client bridge and two-Machine browser acceptance.
 
 ## 13. Acceptance Boundary
 
 DNS query v1 transport acceptance is met by the two-Machine browser test: a client Machine queries a separate running DNS Service Instance through its configured NIC DNS server list, Network Engine ARP/UDP delivery and a persisted authoritative zone, then repeats the query after Host reload. The initial zone/record administration slice is also exercised through the Runtime bridge and DnsServer PowerShell cmdlets. The overall RFC remains Draft until the canonical role/service lifecycle adapter and DNS Manager administration bridge are complete. A local in-memory lookup or direct read of another Machine's Runtime Snapshot does not satisfy acceptance.
 
-DHCP, AD-integrated DNS, secure dynamic updates, LDAP, Kerberos, SMB, RPC and general recursive Internet DNS remain separate implementation milestones.
+DHCP, secure dynamic DNS updates, Kerberos, SMB, generic RPC services and recursive Internet DNS remain separate implementation milestones. LDAP acceptance is limited to the v0.3 subset below; it is not full Windows LDAP interoperability.
 
 
 ### DNS v1.1 — Directory Application Partition zones
@@ -472,3 +492,16 @@ A Host-only LDAPv3 BER codec is introduced as an isolated protocol foundation. I
 The codec enforces a 4,280-byte application PDU ceiling, bounded BER lengths, bounded filter depth / condition counts, strict LDAPv3 version checks and fail-closed handling for unsupported authentication choices and critical controls. It does not open external sockets or create a general LDAP endpoint.
 
 **Acceptance boundary:** the BER codec and its byte-level unit tests are implemented. This does not yet implement an LDAP Service Instance, LDAP Bind authentication, LDAP Search dispatch, session lifecycle, ACL-aware attribute projection, Runtime client bridge or end-to-end member-to-DC LDAP traffic. The next implementation slice must connect the codec to the existing Host Network Engine and DirectoryAuthenticationEngine, while preserving the calling Machine identity and ensuring directory reads use the same Host authorization path as ADUC / PowerShell. Until that integration and two-Machine browser tests pass, LDAP Bind / Search remain NotSupported at the Runtime boundary.
+
+
+### LDAP v0.3 — Host Bind / Search endpoint
+
+The Host registers no Runtime-controlled listener. For each Bind or Search PDU, the service resolves the destination through the Network Engine delivery path and accepts it only when the destination IP belongs to an active DC NIC and the DC Machine, Runtime capability snapshot, AD DS role, NTDS service and writable Domain NC replica are current. The selected DC ID is an internal result of this check, not a request argument.
+
+Simple Bind validates the supplied identity and password through DirectoryAuthenticationEngine against the selected DC's Domain NC replica. A successful session is stored only in Host memory and is bound to Lab, caller Machine / Runtime, selected DC Machine / Runtime, Domain, principal, credential reference and account-control version. The Runtime receives only the public Bind result; it never receives the session ID or token SID set.
+
+Search revalidates the Host session and both Runtime identities, then calls DirectoryEngine.object.get and DirectoryEngine.object.search with the Host Authentication Context. A missing or unreadable search base returns noSuchObject; insufficient rights and unsupported filters return LDAP result codes. Returned attributes are selected from the Directory Engine's ACL-projected object and encoded using LDAP OCTET STRING values. Binary objectGUID and objectSid use the Active Directory wire representations.
+
+Paged Results cookies are random opaque values stored in a bounded Host-memory cursor map. They are single-use, expire after 60 seconds, and are bound to the exact caller, session, DC and query. Replaying a cookie, changing the query, changing identity or using a cookie from another Runtime is rejected. Unbind revokes the local Host session; no LDAP response is sent for UnbindRequest, as required by the protocol.
+
+**Acceptance boundary:** the Host unit tests and Hosted two-Machine Playwright test pass for remote Bind, ACL-projected Search, paged Search, cookie replay rejection, invalid credentials and Unbind. The test does not demonstrate a native Windows LDAP client or live Windows Server interoperability. LDAP SASL / GSSAPI / NTLM, StartTLS, LDAPS, LDAP Modify / Add / Delete / ModifyDN, referrals, extended operations, full RFC 4511 filter and matching-rule coverage, rootDSE discovery through this endpoint, TCP connection state / retransmission, and Kerberos tickets remain unsupported. Simple Bind is a simulator credential-verification path and must not be used with real credentials or treated as encrypted transport.
