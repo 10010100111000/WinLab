@@ -986,6 +986,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // query the Directory through the same Host ACL projection as ADUC.
   const ldap = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
+    const rootDse = await ws.protocol.ldap.rootDse('192.168.10.10', [
+      'defaultNamingContext', 'namingContexts', 'supportedLDAPVersion', 'dnsHostName', 'dsServiceName'
+    ]);
     const bind = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Hosted-Test-Local!2026');
     const first = await ws.protocol.ldap.search({
       baseDn: 'DC=integration,DC=example,DC=test',
@@ -1004,8 +1007,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     }) : null;
     const unbound = await ws.protocol.ldap.unbind();
     const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
-    return { bind, first, second, unbound, invalid, legacyDirectory: ws.state.ad };
+    return { rootDse, bind, first, second, unbound, invalid, legacyDirectory: ws.state.ad };
   });
+  expect(ldap.rootDse).toMatchObject({ resultCode: 0, total: 1 });
+  expect(ldap.rootDse.entries[0].dn).toBe('');
+  expect(ldap.rootDse.entries[0].attributes.defaultNamingContext).toEqual(['DC=integration,DC=example,DC=test']);
+  expect(ldap.rootDse.entries[0].attributes.supportedLDAPVersion).toEqual(['3']);
   expect(ldap.bind).toMatchObject({
     authenticated: true, resultCode: 0, serverAddress: '192.168.10.10', serverMachineId: 'server-01'
   });
