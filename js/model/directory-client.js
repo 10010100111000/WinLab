@@ -208,6 +208,11 @@
     };
   }
   WS.protocol = Object.assign(WS.protocol || {}, {
+    kerberos: {
+      exchangeAs(serverAddress, requestPayload, transport = 'udp') {
+        return request('protocol', 'kerberos.as', { serverAddress, requestPayload, transport }).then(response => response.result);
+      }
+    },
     ldap: {
       rootDse(serverAddress, attributes = []) {
         return request('protocol', 'ldap.rootdse', { serverAddress, attributes }).then(response => response.result);
