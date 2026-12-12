@@ -107,7 +107,7 @@
     return ['computer', 'user', 'group', 'organizationalUnit', 'domainDNS', 'builtinDomain', 'container', 'foreignSecurityPrincipal']
       .find(name => classes.includes(name)) || classes[classes.length - 1] || 'unknown';
   };
-  async function findIdentity(identity, type, partitionId) {
+  async function findIdentityWithRevision(identity, type, partitionId) {
     const value = String(identity || '').trim();
     const base = partitionId ? { partitionId } : {};
     const typeMatches = object => !type || structuralClass(object) === type;
@@ -118,7 +118,7 @@
         : value.startsWith('directory-object-') ? { objectId: value } : { objectGuid: value };
       try {
         const response = await read('object.get', { ...base, ...lookup });
-        return typeMatches(response.result) ? response.result : null;
+        return typeMatches(response.result) ? { object: response.result, directoryRevision: response.directoryRevision } : null;
       } catch (cause) {
         if (cause.code === 'DIRECTORY_NOT_FOUND') return null;
         throw cause;
@@ -138,10 +138,21 @@
     } });
     const matches = query.objects.filter(typeMatches);
     if (matches.length > 1) throw error('DIRECTORY_IDENTITY_AMBIGUOUS', 'More than one Directory object matches the identity.');
-    return matches[0] || null;
+    return matches.length ? { object: matches[0], directoryRevision: query.directoryRevision } : null;
+  }
+  async function findIdentity(identity, type, partitionId) {
+    return (await findIdentityWithRevision(identity, type, partitionId))?.object || null;
+  }
+  // Capture before loading input for a mutation. A change of identity during
+  // a confirmation dialog must not cause that write to run as another user.
+  function captureIdentityGuard() {
+    const epoch = authEpoch;
+    return () => {
+      if (authPending || epoch !== authEpoch) throw error('AuthenticationChanged', 'The directory identity changed. Repeat the operation after signing in.');
+    };
   }
   WS.directory = {
-    hosted, available, read, mutate, searchAll, findIdentity, attribute, structuralClass,
+    hosted, available, read, mutate, searchAll, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     domain: () => read('domain.get'),
     forest: () => read('forest.get'),

@@ -73,3 +73,23 @@ test('Standalone never contacts Host or silently invokes local model methods', a
   await assert.rejects(client.domain(), { code: 'RuntimeNotReady' });
   assert.equal(requests.length, 0);
 });
+
+test('identity resolution preserves the source revision and rejects cross-identity confirmations', async () => {
+  const object = { id: 'directory-object-alice', objectClasses: ['top', 'user'] };
+  const { client } = createClient(({ engine, operation }) => engine === 'auth'
+    ? { ok: true, result: { authenticated: true } }
+    : operation === 'object.get'
+      ? { ok: true, directoryRevision: 11, result: object }
+      : { ...page(0, 1, [], null, 12), result: { offset: 0, total: 1, nextOffset: null, objects: [object] } });
+  const direct = await client.findIdentityWithRevision(object.id, 'user', 'domain-1');
+  assert.equal(direct.object.id, object.id);
+  assert.equal(direct.directoryRevision, 11);
+  const bySam = await client.findIdentityWithRevision('alice', 'user', 'domain-1');
+  assert.equal(bySam.directoryRevision, 12);
+  assert.equal((await client.findIdentity('alice', 'user', 'domain-1')).id, object.id);
+  const guard = client.captureIdentityGuard();
+  guard();
+  await client.signIn('Administrator', 'fixture-password');
+  assert.throws(guard, { code: 'AuthenticationChanged' });
+  client.captureIdentityGuard()();
+});

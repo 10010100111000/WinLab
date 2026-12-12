@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.12  
+> 版本：0.13  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1065,9 +1065,9 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 
 - Hosted ADUC 使用 Host Directory 的只读结果投影，提供域账户登录、退出、刷新和可读属性查看。该投影仅存在于当前窗口，不是另一份目录数据库。
 - Hosted PowerShell 支持 Get-ADUser、Get-ADGroup、Get-ADComputer、Get-ADOrganizationalUnit、Get-ADObject、Get-ADGroupMember、Get-ADPrincipalGroupMembership、Get-ADDomain。查询使用当前 Host 身份，支持有限的 Identity、Filter、LDAPFilter、SearchBase / SearchScope；不支持的过滤规则或 Server / Credential 参数明确报错。
-- Directory Client 已封装对象 CRUD、成员关系和密码操作，但尚未接入完整 ADUC 写入对话框和 PowerShell 写命令。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
+- Directory Client 已封装对象 CRUD、成员关系和密码操作；常用 PowerShell 写命令已接入，ADUC 写入对话框仍待迁移。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
 - Browser Integration Test 通过实际 AD DS 提升模型建立目录环境，验证 Host 预检查无副作用、正常重启后保留 Forest、ADUC 和 PowerShell 可见同一 Host 对象、Revision 冲突及退出后的结果清除。
-- **尚未完成**：现有 Legacy ADUC 属性编辑与完整 MMC 树、PowerShell 目录对象写命令、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
+- **尚未完成**：现有 Legacy ADUC 属性编辑与完整 MMC 树、完整 PowerShell 写命令参数与批量操作、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
 
 
 ### Hosted AD DS Promotion v1
@@ -1079,3 +1079,17 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 同一 DC 的中断提升可通过匹配域名、NetBIOS 和 Functional Level 的 Host preflight 恢复，保留原 DSRM verifier，不能以重试为由替换已有管理员凭据。已完成的提升不能再次 bootstrap。不同 Forest、其他 DC 或不匹配的保存引用拒绝继续。恢复是有限的前向恢复，不是跨 Host 与 Runtime 的原子事务。
 
 当前限制：单 Forest、单 Domain、首个 DC，Forest/Domain 使用同一 WindowsServer2016 或 WindowsServer2025 Functional Level；不支持自定义数据库和 SYSVOL 路径、现有 Standalone 目录自动迁移或降级。DNS 选项安装并同步 DNS Server 角色/服务，但尚未将 AD-integrated zones 和 DC locator 记录接入 Host DNS Engine；不生成第二份本地 DNS 目录。域登录仍通过 Host Directory session，而非完整 Windows Interactive Logon。
+
+
+### Hosted PowerShell Directory Writes v1
+
+支持 New-ADUser / Group / Computer / OrganizationalUnit，Set-ADUser / Group / OrganizationalUnit / Object，Remove-ADUser / Group / Computer / OrganizationalUnit / Object（仅叶对象），Move-ADObject、Rename-ADObject、Enable/Disable-ADAccount，Add/Remove-ADGroupMember、Add-ADPrincipalGroupMembership（单成员），Set-ADAccountPassword（Reset / 本人 Change）。
+
+所有写命令首先捕获 Host session 的本地 identity epoch，读取 Domain 和目标对象，要求这些读操作的 Directory Revision 完全一致，再执行 ShouldProcess 确认。确认完成后检查 identity epoch，Host 写入仍使用原始 Revision，不以刷新后的版本重放冲突写入。所有 Schema、ACL、密码权限与持久化判断仍由 Host 执行。成功后共享 Directory Client 通知已打开的 ADUC 刷新。客户端不生成 SID、GUID、Group membership 或本地目录记录。
+
+- New-ADUser 创建禁用账户；初始密码设置和启用必须通过独立的 Set-ADAccountPassword -Reset 与 Enable-ADAccount 完成。当前没有跨凭据与对象存储的原子创建操作，因此拒绝 New-ADUser -AccountPassword 或 -Enabled true。
+- 仅支持现有 Catalog 中对应对象类的属性及有限 Replace/Clear。未支持的参数、groupType 修改、递归删除、意外删除保护标记和多成员单命令写入在修改前明确拒绝；不以多个独立写入伪装成事务。
+- Password Change 仅允许当前签入 User，密码 Reset 仍使用既有受限管理员规则；改密后需要重新认证。密码不会进入目录响应或命令生成的诊断文本。
+- WhatIf 不执行写入；Confirm 可在标准 PowerShell 确认流程中控制。若写入后对象不可读取，PassThru 不返回未授权属性。旧 Standalone 命令仍调用原本地模型。
+
+端到端测试覆盖创建、修改、移动、重命名、删除、单成员增删、域用户密码设置和启停、WhatIf、拒绝不支持的参数与批量操作、普通用户 ACL 拒绝，以及已打开 ADUC 的共享状态刷新。尚未覆盖所有 Cmdlet 组合、完整 Windows PowerShell 行为及 ADUC 的交互写入。

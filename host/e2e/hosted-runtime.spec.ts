@@ -513,7 +513,8 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 });
 
 
-test('Hosted Directory client, ADUC and PowerShell read the same authorized Host objects', async ({ page }) => {
+test('Hosted Directory client, ADUC and PowerShell share authorized Host reads and writes', async ({ page }) => {
+  test.setTimeout(120_000);
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
   await finishOobe(runtime, 'Hosted-Test-Local!2026');
@@ -621,6 +622,100 @@ test('Hosted Directory client, ADUC and PowerShell read the same authorized Host
   expect(result.legacyDirectory).toBeNull();
   await expect(runtime.locator('.hosted-aduc-results')).toContainText('AA-Hosted-Integration');
   await expect(runtime.locator('.hosted-aduc-status')).toContainText('Directory Revision ' + result.revision);
+
+  const writes = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    const domain = (await D.domain()).result;
+    const partitionId = domain.namingContextPartitionId;
+    const revision = async () => (await D.domain()).directoryRevision;
+    const root = (await D.get({ objectId: domain.rootObjectId, partitionId })).result;
+    const ouDn = 'OU=PS-Engineering,' + root.distinguishedName;
+    const run = async (command: string, expectedFailure = false) => {
+      ps.errors.length = 0;
+      console.clear();
+      await ps.execute(command);
+      const errors = ps.errors.map((item: any) => ({ message: item.message, id: item.id }));
+      if (expectedFailure ? !errors.length : errors.length) throw new Error(JSON.stringify({ command: command.split(' ')[0], errors }));
+      return { output: console.text(), errors };
+    };
+    const find = (identity: string, type: string) => D.findIdentity(identity, type, partitionId);
+    const startRevision = await revision();
+    const whatIf = await run("New-ADOrganizationalUnit -Name PS-WhatIf -WhatIf");
+    if (await revision() !== startRevision) throw new Error('WhatIf wrote to the Host');
+    const unsupported = await run("New-ADUser -Name PS-Unsupported -Department Research", true);
+    if (await revision() !== startRevision) throw new Error('Unsupported parameter partially committed');
+
+    await run("New-ADOrganizationalUnit -Name PS-Engineering -Description 'Engineering'");
+    await run("New-ADGroup -Name PS-Readers -GroupScope Global -GroupCategory Security -Path '" + ouDn + "'");
+    await run("New-ADUser -Name PS-Alice -SamAccountName ps-alice -GivenName Alice -Path '" + ouDn + "'");
+    await run("New-ADComputer -Name PS-CLIENT -Path '" + ouDn + "'");
+    const createdUser = await find('ps-alice', 'user');
+    if (!createdUser || D.attribute(createdUser, 'userAccountControl')[0] !== 514) throw new Error('New User must begin disabled');
+    await run("Set-ADUser -Identity ps-alice -DisplayName 'Alice Engineering' -Replace @{description='PS write'}");
+    const changed = await find('ps-alice', 'user');
+    const description = D.attribute(changed, 'description')[0];
+    const displayName = D.attribute(changed, 'displayName')[0];
+
+    const beforeBatch = await revision();
+    await run("Add-ADGroupMember -Identity PS-Readers -Members ps-alice,PS-CLIENT$", true);
+    if (await revision() !== beforeBatch) throw new Error('Unsupported batch membership partially committed');
+    await run("Add-ADGroupMember -Identity PS-Readers -Members ps-alice");
+    const group = await find('PS-Readers', 'group');
+    const members = (await D.members(group.id)).result.members.map((row: any) => row.object.id);
+    if (!members.includes(createdUser.id)) throw new Error('Group member not persisted');
+    await run("Remove-ADGroupMember -Identity PS-Readers -Members ps-alice -Confirm:$false");
+    const removedMembers = (await D.members(group.id)).result.members.map((row: any) => row.object.id);
+
+    await run("Rename-ADObject -Identity '" + changed.distinguishedName + "' -NewName PS-Alice-Renamed");
+    await run("Move-ADObject -Identity '" + (await find('ps-alice', 'user')).distinguishedName + "' -TargetPath 'CN=Users," + root.distinguishedName + "'");
+    const moved = await find('ps-alice', 'user');
+    const computer = await find('PS-CLIENT$', 'computer');
+    if (!computer) throw new Error('Computer creation failed');
+    await run("Set-ADObject -Identity '" + computer.distinguishedName + "' -Description 'Managed computer'");
+    await run("Remove-ADComputer -Identity 'PS-CLIENT$' -Confirm:$false");
+    const deletedComputer = await find('PS-CLIENT$', 'computer');
+
+    // Credential creation and enabling are intentionally separate Host commits.
+    // Use a synthetic Lab password only, never an actual user credential.
+    const alicePassword = 'Hosted-PS-User!2026';
+    await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
+    await run("Enable-ADAccount -Identity ps-alice");
+    await D.signIn('ps-alice', alicePassword);
+    const beforeDenied = await revision();
+    const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
+    if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    await run("Disable-ADAccount -Identity ps-alice");
+    const disabled = await find('ps-alice', 'user');
+    return {
+      whatIf: whatIf.output, unsupported: unsupported.errors.length, denied: denied.errors,
+      displayName, description, memberAdded: members.includes(createdUser.id),
+      memberRemoved: !removedMembers.includes(createdUser.id), movedDn: moved.distinguishedName,
+      deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
+      revision: await revision(), legacyDirectory: ws.state.ad
+    };
+  });
+  expect(writes.whatIf).toContain('What if:');
+  expect(writes.unsupported).toBeGreaterThan(0);
+  expect(writes.denied.some((error: any) => /DIRECTORY_NOT_AUTHORIZED|Write Property/i.test(JSON.stringify(error)))).toBe(true);
+  expect(writes.displayName).toBe('Alice Engineering');
+  expect(writes.description).toBe('PS write');
+  expect(writes.memberAdded).toBe(true);
+  expect(writes.memberRemoved).toBe(true);
+  expect(writes.movedDn).toMatch(/^CN=PS-Alice-Renamed,CN=Users,/i);
+  expect(writes.deletedComputer).toBeNull();
+  expect(writes.disabled).toBe(true);
+  expect(writes.legacyDirectory).toBeNull();
+  // The ADUC window was opened before these PowerShell mutations. It must
+  // refresh from the same Host directory without copying it into WS.state.ad.
+  await expect(runtime.locator('.hosted-aduc-results')).toContainText('PS-Alice-Renamed');
+  await expect(runtime.locator('.hosted-aduc-results')).toContainText('PS-Readers');
+  await expect(runtime.locator('.hosted-aduc-results')).not.toContainText('PS-CLIENT');
+  await expect(runtime.locator('.hosted-aduc-status')).toContainText('Directory Revision ' + writes.revision);
   await runtime.evaluate(async () => {
     await (window as typeof window & { WS: any }).WS.directory.signOut();
   });

@@ -285,15 +285,240 @@
       out, { str: o.distinguishedName, hidden: { __adid: o.id } });
   }
 
+  // Only the implemented Directory Engine write subset is exposed. Each
+  // command submits one authorized mutation with an exact read revision.
+  const HOSTED_NEW_TYPES = {
+    'New-ADUser': 'user', 'New-ADGroup': 'group',
+    'New-ADComputer': 'computer', 'New-ADOrganizationalUnit': 'organizationalUnit'
+  };
+  const HOSTED_SET_TYPES = {
+    'Set-ADUser': 'user', 'Set-ADGroup': 'group',
+    'Set-ADOrganizationalUnit': 'organizationalUnit', 'Set-ADObject': 'object'
+  };
+  const HOSTED_REMOVE_TYPES = {
+    'Remove-ADUser': 'user', 'Remove-ADGroup': 'group', 'Remove-ADComputer': 'computer',
+    'Remove-ADOrganizationalUnit': 'organizationalUnit', 'Remove-ADObject': 'object'
+  };
+  const HOSTED_WRITE_NAMES = new Set([
+    ...Object.keys(HOSTED_NEW_TYPES), ...Object.keys(HOSTED_SET_TYPES), ...Object.keys(HOSTED_REMOVE_TYPES),
+    'Enable-ADAccount', 'Disable-ADAccount', 'Set-ADAccountPassword',
+    'Rename-ADObject', 'Move-ADObject', 'Add-ADGroupMember', 'Remove-ADGroupMember', 'Add-ADPrincipalGroupMembership'
+  ]);
+  const HOSTED_WRITE_FIELDS = new Map([
+    ['givenname', 'givenName'], ['surname', 'sn'], ['sn', 'sn'],
+    ['displayname', 'displayName'], ['description', 'description'],
+    ['samaccountname', 'sAMAccountName'], ['userprincipalname', 'userPrincipalName'],
+    ['dnshostname', 'dNSHostName'], ['serviceprincipalname', 'servicePrincipalName']
+  ]);
+  const HOSTED_COMMON = new Set([
+    'WhatIf', 'Confirm', 'Verbose', 'Debug', 'ErrorAction', 'WarningAction',
+    'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable',
+    'OutVariable', 'OutBuffer', 'PipelineVariable'
+  ]);
+  function requireHostedParams(p, allowed) {
+    for (const key of Object.keys(p)) {
+      if (p[key] != null && !HOSTED_COMMON.has(key) && !allowed.includes(key)) {
+        throw hostedError('Parameter -' + key + ' is not supported for this Hosted command.');
+      }
+    }
+  }
+  function hostedWriteAttributes(p, direct, tables = [], allowClear = false) {
+    const bag = {};
+    function assign(key, value, clear = false) {
+      const name = HOSTED_WRITE_FIELDS.get(String(key).toLowerCase());
+      if (!name) throw hostedError('The attribute ' + key + ' is not supported for Hosted writes.');
+      if (Object.prototype.hasOwnProperty.call(bag, name)) throw hostedError('Duplicate change for attribute ' + name + '.');
+      const values = clear ? [] : toArray(value);
+      if (values.some(item => typeof item !== 'string') || (!clear && !values.length)
+        || (name !== 'servicePrincipalName' && values.length > 1)) {
+        throw hostedError('Invalid value for attribute ' + name + '.', 'DIRECTORY_SCHEMA_VIOLATION');
+      }
+      bag[name] = values.map(value => ({ type: 'string', value }));
+    }
+    for (const field of direct) if (p[field] != null) assign(field, p[field]);
+    for (const field of tables) if (p[field] != null) {
+      for (const [key, value] of p[field].entries()) assign(key, value);
+    }
+    if (allowClear) for (const field of toArray(p.Clear)) assign(field, null, true);
+    return bag;
+  }
+
+  async function hostedWriteProcess(name, ctx, p, session, guard) {
+    const D = WS.directory;
+    const domainResponse = await D.domain();
+    const domain = domainResponse.result;
+    const partitionId = domain.namingContextPartitionId;
+    const revision = domainResponse.directoryRevision;
+    const type = HOSTED_NEW_TYPES[name] || HOSTED_SET_TYPES[name] || HOSTED_REMOVE_TYPES[name];
+    const text = value => toStr(value);
+    const integer = value => [{ type: 'integer', value }];
+    const string = value => [{ type: 'string', value }];
+    const assertRevision = actual => {
+      guard();
+      if (actual !== revision) throw hostedError('The Directory changed while resolving this command. Repeat the command.', 'DIRECTORY_REVISION_CONFLICT');
+    };
+    const resolve = async (identity, expectedType = null) => {
+      const id = identity?.__hidden?.__adid || text(identity);
+      const result = await D.findIdentityWithRevision(id, typeof expectedType === 'string' && expectedType !== 'object' ? expectedType : null, partitionId);
+      guard();
+      if (!result || (Array.isArray(expectedType) && !expectedType.includes(D.structuralClass(result.object)))) {
+        throw hostedError('Cannot find an object with identity: ' + text(identity), 'DIRECTORY_NOT_FOUND');
+      }
+      assertRevision(result.directoryRevision);
+      return result.object;
+    };
+    const read = async args => {
+      const result = await D.get({ partitionId, ...args });
+      assertRevision(result.directoryRevision);
+      return result.result;
+    };
+    const confirm = async (action, target, high = false) => {
+      const accepted = await ctx.confirm(action, target, high ? { impact: 'High' } : {});
+      guard();
+      return accepted;
+    };
+    const pass = (response, kind) => {
+      if (!p.PassThru) return;
+      if (!response?.result || response.result.redacted || !Array.isArray(response.result.objectClasses)) {
+        ctx.warn('The operation completed, but the resulting object is not readable in the current session.');
+        return;
+      }
+      ctx.out(hostedAdObject(response.result, [], kind || D.structuralClass(response.result)));
+    };
+    const uac = (object, enabled) => {
+      const values = D.attribute(object, 'userAccountControl');
+      if (values.length !== 1 || !Number.isSafeInteger(values[0])) {
+        throw hostedError('The current userAccountControl value is not readable.', 'DIRECTORY_NOT_AUTHORIZED');
+      }
+      return integer((enabled ? (values[0] & ~2) : (values[0] | 2)) >>> 0);
+    };
+
+    if (HOSTED_NEW_TYPES[name]) {
+      const direct = type === 'user'
+        ? ['GivenName', 'Surname', 'DisplayName', 'SamAccountName', 'UserPrincipalName', 'Description']
+        : type === 'group' || type === 'computer' ? ['Description', 'SamAccountName'] : ['Description'];
+      requireHostedParams(p, ['Name', 'Path', 'PassThru', ...direct,
+        ...(type === 'group' ? ['GroupScope', 'GroupCategory'] : []),
+        ...(type === 'user' || type === 'computer' ? ['Enabled'] : [])]);
+      if (type === 'user' && p.Enabled === true) {
+        throw hostedError('Create the User disabled, set its password with Set-ADAccountPassword -Reset, then enable the account.');
+      }
+      const attributes = hostedWriteAttributes(p, direct);
+      const objectName = text(p.Name);
+      if (!objectName.trim()) throw hostedError('The object Name is required.', 'DIRECTORY_SCHEMA_VIOLATION');
+      if (type === 'user' || type === 'group' || type === 'computer') {
+        const sam = p.SamAccountName != null ? text(p.SamAccountName) : type === 'computer' ? objectName + '$' : objectName;
+        attributes.sAMAccountName = string(sam);
+      }
+      if (type === 'user') attributes.userAccountControl = integer(514);
+      if (type === 'computer') attributes.userAccountControl = integer(p.Enabled === false ? 4098 : 4096);
+      if (type === 'group') {
+        const scope = ({ Global: 2, DomainLocal: 4, Universal: 8 })[p.GroupScope];
+        if (!scope) throw hostedError('A supported GroupScope is required.');
+        attributes.groupType = integer(p.GroupCategory === 'Distribution' ? scope : (scope | 0x80000000));
+      }
+      const root = await read({ objectId: domain.rootObjectId });
+      const parent = p.Path ? await read({ distinguishedName: text(p.Path) })
+        : type === 'organizationalUnit' ? root
+          : await read({ distinguishedName: 'CN=' + (type === 'computer' ? 'Computers' : 'Users') + ',' + root.distinguishedName });
+      if (!(await confirm('New', (type === 'organizationalUnit' ? 'OU=' : 'CN=') + objectName + ',' + parent.distinguishedName))) return;
+      pass(await D.create({ partitionId, parentObjectId: parent.id, objectClass: type, rdnValue: objectName, attributes }, revision), type);
+      return;
+    }
+    if (HOSTED_SET_TYPES[name]) {
+      const direct = type === 'user' ? ['GivenName', 'Surname', 'DisplayName', 'SamAccountName', 'UserPrincipalName', 'Description']
+        : type === 'object' ? ['Description', 'DisplayName'] : ['Description'];
+      const tableFields = type === 'user' || type === 'object' ? ['Replace', 'Clear'] : [];
+      requireHostedParams(p, ['Identity', 'PassThru', ...direct, ...tableFields, ...(type === 'user' ? ['Enabled'] : [])]);
+      const target = await resolve(p.Identity, type);
+      const attributes = hostedWriteAttributes(p, direct, tableFields.includes('Replace') ? ['Replace'] : [], tableFields.includes('Clear'));
+      if (type === 'user' && p.Enabled != null) attributes.userAccountControl = uac(target, p.Enabled);
+      if (!(await confirm('Set', target.distinguishedName))) return;
+      if (Object.keys(attributes).length) pass(await D.update(target.id, attributes, revision), type);
+      else if (p.PassThru) ctx.out(hostedAdObject(target, [], type));
+      return;
+    }
+    if (HOSTED_REMOVE_TYPES[name]) {
+      requireHostedParams(p, ['Identity', 'Recursive']);
+      if (p.Recursive) throw hostedError('Recursive deletion is not implemented by the Host Directory Engine.');
+      const target = await resolve(p.Identity, type);
+      if (await confirm('Remove', target.distinguishedName, true)) await D.remove(target.id, revision);
+      return;
+    }
+    if (name === 'Enable-ADAccount' || name === 'Disable-ADAccount') {
+      requireHostedParams(p, ['Identity', 'PassThru']);
+      const target = await resolve(p.Identity, ['user', 'computer']);
+      const attributes = { userAccountControl: uac(target, name === 'Enable-ADAccount') };
+      if (await confirm('Set', target.distinguishedName)) pass(await D.update(target.id, attributes, revision));
+      return;
+    }
+    if (name === 'Move-ADObject' || name === 'Rename-ADObject') {
+      requireHostedParams(p, ['Identity', 'PassThru', name === 'Move-ADObject' ? 'TargetPath' : 'NewName']);
+      const target = await resolve(p.Identity);
+      if (name === 'Move-ADObject') {
+        const parent = await read({ distinguishedName: text(p.TargetPath) });
+        if (await confirm('Move', target.distinguishedName + ' → ' + parent.distinguishedName)) pass(await D.move(target.id, parent.id, revision), 'object');
+      } else if (await confirm('Rename', target.distinguishedName + ' → ' + text(p.NewName))) {
+        pass(await D.rename(target.id, text(p.NewName), revision), 'object');
+      }
+      return;
+    }
+    if (name === 'Add-ADGroupMember' || name === 'Remove-ADGroupMember' || name === 'Add-ADPrincipalGroupMembership') {
+      const principalFirst = name === 'Add-ADPrincipalGroupMembership';
+      requireHostedParams(p, ['Identity', principalFirst ? 'MemberOf' : 'Members', 'PassThru']);
+      const values = toArray(principalFirst ? p.MemberOf : p.Members);
+      if (values.length !== 1) throw hostedError('Hosted membership writes require exactly one member/group per command; batch writes are not atomic.');
+      const group = await resolve(principalFirst ? values[0] : p.Identity, 'group');
+      const member = await resolve(principalFirst ? p.Identity : values[0], ['user', 'group', 'computer']);
+      const removing = name === 'Remove-ADGroupMember';
+      if (!await confirm(removing ? 'Remove member' : 'Add member', member.distinguishedName + ' → ' + group.distinguishedName, removing)) return;
+      await (removing ? D.removeMember(group.id, member.id, revision) : D.addMember(group.id, member.id, revision));
+      if (p.PassThru) {
+        guard();
+        try { pass(await D.get({ partitionId, objectId: group.id }), 'group'); }
+        catch { ctx.warn('Membership was changed, but the group could not be read afterwards.'); }
+      }
+      return;
+    }
+    if (name === 'Set-ADAccountPassword') {
+      requireHostedParams(p, ['Identity', 'Reset', 'NewPassword', 'OldPassword']);
+      const target = await resolve(p.Identity, 'user');
+      if (!p.Reset && target.objectSid !== session.principalSid) {
+        throw hostedError('Password change is limited to the signed-in account. Administrative recovery requires -Reset.', 'DIRECTORY_NOT_AUTHORIZED');
+      }
+      if (p.Reset && p.OldPassword != null) throw hostedError('Do not supply -OldPassword with -Reset.');
+      if (!await confirm('Set-ADAccountPassword', target.distinguishedName)) return;
+      let old = p.OldPassword?.value, next = p.NewPassword?.value;
+      if (!p.Reset && old === undefined) old = await ctx.prompt('Current password: ', { secure: true });
+      if (next === undefined) {
+        next = await ctx.prompt('New password: ', { secure: true });
+        const repeat = await ctx.prompt('Confirm new password: ', { secure: true });
+        if (next !== repeat) throw hostedError('The passwords do not match.', 'PASSWORD_POLICY_VIOLATION');
+      }
+      guard();
+      if (typeof next !== 'string' || (!p.Reset && typeof old !== 'string')) throw hostedError('Password entry cancelled.');
+      try {
+        if (p.Reset) await D.resetPassword(target.id, next, revision);
+        else await D.changePassword(old, next, revision);
+      } finally { old = next = undefined; }
+      if (!p.Reset || target.objectSid === session.principalSid) ctx.warn('Sign in again before running another directory command.');
+      return;
+    }
+    throw hostedError(name + ' has not yet been migrated to the Host Directory Engine.');
+  }
+
   async function hostedAdProcess(name, ctx, p) {
     const D = WS.directory;
     try {
       if (p.Server != null || p.Credential != null || p.IncludeDeletedObjects) {
         throw hostedError('Hosted ActiveDirectory uses the current Host domain session; Server, Credential and deleted-object options are not supported.');
       }
+      const guard = D.captureIdentityGuard();
       const type = HOSTED_QUERY_TYPES[name];
       const session = await D.session();
+      guard();
       if (!session.authenticated) throw hostedError('Sign in to Host Directory in Active Directory Users and Computers first.', 'AuthenticationRequired');
+      if (HOSTED_WRITE_NAMES.has(name)) return await hostedWriteProcess(name, ctx, p, session, guard);
       if (type) {
         const domain = (await D.domain()).result;
         const partitionId = domain.namingContextPartitionId;
