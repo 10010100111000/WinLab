@@ -4,6 +4,7 @@ import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
 import { KerberosKeyVault, MemoryKerberosKeyVaultStorage } from '../../storage/KerberosKeyVault';
+import { decodeSingleDerElement } from './KerberosDer';
 import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
@@ -12,7 +13,6 @@ import { kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto'
 import {
   decodeKrbError,
   decodeMethodData,
-  decodeSingleDerElement,
   encodeAsReq,
   encodeEncryptedData,
   encodePaEncTsEnc,
