@@ -178,6 +178,35 @@ describe('Kerberos KDC AS Exchange', () => {
     }
   }
 
+  async function createUserWithPassword(name: string, password: string): Promise<DirectoryObjectRecord> {
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: name,
+      attributes: { sAMAccountName: [{ type: 'string', value: name }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const user = created.result as DirectoryObjectRecord;
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+    const provisioned = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      user.id, password, repository.lab.runtimeState.directoryRevision
+    );
+    if (!provisioned.ok) throw new Error(JSON.stringify(provisioned));
+    const updatedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    return updatedReplica.objects[user.id];
+  }
+
   async function timestampPadata(password: string, time = new Date(fixedNow), microseconds = 123456): Promise<KerberosPaData> {
     const key = await kerberosAesStringToKey(password, 'CORP.EXAMPLE.TESTAdministrator', 32);
     const plaintext = encodePaEncTsEnc(time, microseconds);
@@ -646,6 +675,114 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(duplicate.ok).toBe(false);
     if (!duplicate.ok) expect(duplicate.error.kerberosErrorCode).toBe(8);
     tgt.result.sessionKey.value.fill(0);
+  });
+
+  it('keeps simultaneous TGS requests from different accounts isolated when authenticator times collide', async () => {
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const spn = 'HTTP/shared.corp.example.test';
+    const serviceCreated = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-shared',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-shared' }],
+        servicePrincipalName: [{ type: 'string', value: spn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(serviceCreated.ok).toBe(true);
+    if (!serviceCreated.ok) throw new Error(JSON.stringify(serviceCreated));
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    expect(adminLogin.ok).toBe(true);
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+    const servicePassword = 'Shared-Service-Password!2026';
+    const serviceProvisioned = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      (serviceCreated.result as DirectoryObjectRecord).id, servicePassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(serviceProvisioned.ok).toBe(true);
+
+    const alice = await createUserWithPassword('alice', 'Alice-Kerberos-Password!2026');
+    const bob = await createUserWithPassword('bob', 'Bob-Kerberos-Password!2026');
+    const aliceTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'alice', password: 'Alice-Kerberos-Password!2026'
+    });
+    const bobTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'bob', password: 'Bob-Kerberos-Password!2026'
+    });
+    expect(aliceTgt.ok).toBe(true);
+    expect(bobTgt.ok).toBe(true);
+    if (!aliceTgt.ok || !bobTgt.ok) throw new Error('Could not obtain both account TGTs.');
+
+    const collisionTime = new Date(fixedNow + 5000);
+    const aliceRequest = await makeTgsRequest(aliceTgt.result, spn, collisionTime, 424242);
+    const bobRequest = await makeTgsRequest(bobTgt.result, spn, collisionTime, 424242);
+    const aliceResponse = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', aliceRequest
+    );
+    const bobResponse = await kdc.exchangeTgs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', bobRequest
+    );
+    expect(aliceResponse.ok).toBe(true);
+    expect(bobResponse.ok).toBe(true);
+    if (!aliceResponse.ok || !bobResponse.ok) {
+      throw new Error(JSON.stringify({ alice: aliceResponse, bob: bobResponse }));
+    }
+    expect(decodeTgsRep(aliceResponse.result.response).cname.nameString).toEqual(['alice']);
+    expect(decodeTgsRep(bobResponse.result.response).cname.nameString).toEqual(['bob']);
+    expect(bobResponse.result.response).not.toEqual(aliceResponse.result.response);
+
+    aliceRequest.fill(0);
+    bobRequest.fill(0);
+    aliceTgt.result.sessionKey.value.fill(0);
+    bobTgt.result.sessionKey.value.fill(0);
+    expect(alice.objectSid).not.toBe(bob.objectSid);
+  });
+
+  it('rejects an old TGT when its account name is reassigned to a different SID', async () => {
+    const oldAccount = await createUserWithPassword('alice', 'Alice-Old-Password!2026');
+    const oldTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'alice', password: 'Alice-Old-Password!2026'
+    });
+    expect(oldTgt.ok).toBe(true);
+    if (!oldTgt.ok) throw new Error(oldTgt.error.code + ': ' + oldTgt.error.message);
+
+    const renamed = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: oldAccount.id,
+      attributes: { sAMAccountName: [{ type: 'string', value: 'alice-retired' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(renamed.ok).toBe(true);
+    const replacement = await createUserWithPassword('alice-replacement', 'Alice-New-Password!2026');
+    const replacementUpdated = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: replacement.id,
+      attributes: { sAMAccountName: [{ type: 'string', value: 'alice' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(replacementUpdated.ok).toBe(true);
+    const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const newAccount = currentReplica.objects[replacement.id];
+    expect(newAccount.objectSid).not.toBe(oldAccount.objectSid);
+
+    const reusedName = await new KerberosTgsClient(kdc, () => fixedNow + 1000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: oldTgt.result,
+      servicePrincipalName: 'HTTP/not-registered.corp.example.test'
+    });
+    expect(reusedName.ok).toBe(false);
+    if (!reusedName.ok) expect(reusedName.error.kerberosErrorCode).toBe(31);
+    oldTgt.result.sessionKey.value.fill(0);
   });
 
   it('rejects tampered TGS Authenticator checksums and unsupported PA-DATA', async () => {
