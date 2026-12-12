@@ -568,6 +568,11 @@ Authenticated Search checks Read Property on the linked attribute before evaluat
 
 The Host implements the RFC 3961 / RFC 3962 AES primitives and verifies them against published RFC vectors plus the Microsoft KILE AES128 key-creation vector. The Key Vault stores per-principal AES keysets with non-extractable AES-GCM wrapping keys, scope binding, kvno and callback-only access. Directory user password provisioning creates the corresponding AES keyset under the same credential-reference ID. No plaintext user or krbtgt password is persisted in the Directory or Runtime snapshot.
 
+
+### Kerberos AS client driver
+
+The Host-only `KerberosAsClient` performs the complete two-step password-based exchange: it sends an initial AS-REQ, parses ETYPE-INFO2, derives the selected AES key, builds PA-ENC-TIMESTAMP, verifies the AS-REP using key usage 3, and returns the opaque TGT plus an in-memory session key. If UDP returns KRB_ERR_RESPONSE_TOO_BIG, it resends the byte-identical AS-REQ over TCP; the Host replay cache returns the cached AS-REP only for the same source Machine and address. The Runtime bridge currently exposes the low-level DER exchange API; it does not serialize a TGT session key into Runtime state.
+
 ### Kerberos KDC v0.1 — Password-based AS exchange
 
 The Host KDC accepts bounded AS-REQ messages over the simulated UDP / TCP port 88 path and derives the target DC from the Network Engine delivery path. It implements ETYPE-INFO2 pre-authentication hints, PA-ENC-TIMESTAMP validation, KRB-ERROR responses, and AS-REP / TGT issuance for enabled user principals. AES key usages 1, 2 and 3 are exercised end-to-end; tests decrypt the AS-REP and TGT encrypted parts and compare their session keys. Clock skew, replay, disabled accounts, unsupported etypes, UDP response size and TCP framing are covered.
