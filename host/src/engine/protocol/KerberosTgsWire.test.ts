@@ -14,7 +14,7 @@ import {
   encodeTgsReq,
   type KerberosKdcReqBody
 } from './KerberosTgsWire';
-import { encodeTicket, type KerberosTicket } from './KerberosWire';
+import type { KerberosTicket } from './KerberosWire';
 
 const realm = 'CORP.EXAMPLE.TEST';
 const alice = { nameType: 1, nameString: ['alice'] };
