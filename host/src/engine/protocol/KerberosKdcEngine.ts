@@ -900,9 +900,21 @@ export class KerberosKdcEngine {
           PAC_BUFFER_TYPE.TICKET_CHECKSUM,
           PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
         ]);
-        const baseBuffers = decodePac(ticketPart.authorizationData
-          ? (decodePacAuthorizationData(ticketPart.authorizationData) || new Uint8Array())
-          : new Uint8Array()).filter(buffer => !serviceSignatureTypes.has(buffer.type));
+        const sourceTgtPac = decodePacAuthorizationData(ticketPart.authorizationData || []);
+        if (!sourceTgtPac) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The verified TGT PAC is unavailable for service-ticket issuance.');
+        }
+        let decodedTgtPac: Map<number, import('./KerberosPac').KerberosPacBuffer> | null = null;
+        let baseBuffers: PacBuffer[] = [];
+        try {
+          decodedTgtPac = decodePac(sourceTgtPac);
+          baseBuffers = [...decodedTgtPac.values()]
+            .filter(buffer => !serviceSignatureTypes.has(buffer.type))
+            .map(buffer => ({ type: buffer.type, data: buffer.data.slice() }));
+        } finally {
+          sourceTgtPac.fill(0);
+          if (decodedTgtPac) for (const buffer of decodedTgtPac.values()) buffer.data.fill(0);
+        }
         try {
           servicePac = await this.keyVault.withKeySet(serviceScope, serviceReference, serviceKeys =>
             this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, krbtgtKeys =>
