@@ -924,4 +924,31 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(aduc.locator('.mmc-status')).toContainText('Sign in');
   await expect(aduc).not.toContainText('GUI-Student');
   await expect(tree.getByText('GUI-Training', { exact: true })).toHaveCount(0);
+
+  // A separate Machine discovers the DC without a directory session or
+  // access to the DC's Runtime snapshot. DNS must use its configured NIC.
+  await page.locator('.machine-tab').nth(1).click();
+  const clientFrame = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
+  await expectPersistedPowerState(page, 'server-02', 'running');
+  const discovered = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.net.shared.setDns('nic-server-02', { dnsServers: ['192.168.10.10'] });
+    const session = await ws.directory.session();
+    const result = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name'
+    });
+    const fallback = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'unregistered-site'
+    });
+    return { session, result, fallback, legacyDirectory: ws.state.ad };
+  });
+  expect(discovered.session.authenticated).toBe(false);
+  expect(discovered.result).toMatchObject({
+    phase: 'dns-discovery', verified: false, ldapPing: 'not-implemented', dnsServer: '192.168.10.10',
+    usedSiteName: 'default-first-site-name', usedGlobalFallback: false,
+    candidates: [{ dnsHostName: 'server01.integration.example.test', addresses: ['192.168.10.10'], port: 389 }]
+  });
+  expect(discovered.fallback).toMatchObject({ usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.integration.example.test.' });
+  expect(discovered.legacyDirectory).toBeNull();
 });

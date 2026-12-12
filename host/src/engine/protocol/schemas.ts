@@ -14,6 +14,22 @@ export const DnsResolveRequestSchema = z.object({
   server: ipv4Text.optional()
 }).strict();
 
+// Only the DNS discovery phase of DC Locator is implemented. An explicit
+// DNS name is required; NetBIOS name discovery and automatic site discovery
+// are not part of this contract.
+const hostnameLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+export const DcLocatorRequestSchema = z.object({
+  domainDnsName: dnsName.transform(name => name.trim().toLowerCase().replace(/\.$/, '')).refine(name => {
+    const labels = name.split('.');
+    return labels.length >= 2 && labels.every(label => hostnameLabel.test(label));
+  }, 'A DNS domain name with valid hostname labels is required.'),
+  service: z.enum(['dc', 'pdc', 'gc', 'kdc']).default('dc'),
+  siteName: z.string().max(63).transform(name => name.trim().toLowerCase()).refine(name => hostnameLabel.test(name)).optional()
+}).strict().refine(request => request.service !== 'pdc' || !request.siteName,
+  'PDC discovery does not have a site-specific SRV name.');
+
+export type DcLocatorRequest = z.infer<typeof DcLocatorRequestSchema>;
+
 export const DnsRecordInputSchema = z.discriminatedUnion('type', [
   z.object({ ownerName, ttl, type: z.literal('A'), data: z.object({ address: ipv4Text }).strict() }).strict(),
   z.object({ ownerName, ttl, type: z.literal('AAAA'), data: z.object({ address: ipv6Text }).strict() }).strict(),

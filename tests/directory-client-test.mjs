@@ -123,3 +123,16 @@ test('ownership requests derive the new Owner from the authenticated Host contex
   await assert.rejects(client.takeOwnership('training-group'), { code: 'DIRECTORY_REVISION_REQUIRED' });
   assert.equal(requests.length, 1);
 });
+
+
+test('DC discovery goes through the protocol Engine without an authenticated directory session', async () => {
+  const { client, requests } = createClient(() => ({ ok: true, result: { phase: 'dns-discovery', verified: false, candidates: [] } }));
+  const result = await client.discoverControllers({ domainDnsName: 'corp.example.test', siteName: 'training' });
+  assert.equal(result.phase, 'dns-discovery');
+  assert.equal(result.verified, false);
+  assert.deepEqual(requests[0].request, {
+    engine: 'protocol', operation: 'dc.locate', target: { machineId: 'server-01' },
+    arguments: { domainDnsName: 'corp.example.test', siteName: 'training' }
+  });
+  assert.equal(requests.length, 1);
+});

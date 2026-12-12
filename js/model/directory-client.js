@@ -157,6 +157,7 @@
     domain: () => read('domain.get'),
     forest: () => read('forest.get'),
     controllers: args => read('dc.list', args),
+    discoverControllers: async args => (await request('protocol', 'dc.locate', args)).result,
     partitions: args => read('partition.list', args),
     preflight: args => read('forest.preflight', args),
     bootstrap: args => read('forest.bootstrap', args),

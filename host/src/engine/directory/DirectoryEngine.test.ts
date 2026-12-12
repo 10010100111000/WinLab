@@ -3,6 +3,7 @@ import type { AccessControlEntry, DirectoryObjectRecord, LabRecord, SecurityDesc
 import { createDefaultLab, type LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
+import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import {
   SecretVault,
@@ -212,10 +213,27 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ] } });
     expect(await protocol.resolveDns(labId, 'server-01', { name: 'unknown._msdcs.corp.example.test', type: 'A' }))
       .toMatchObject({ ok: true, result: { responseCode: 3, answers: [] } });
+    const locator = new DcLocatorEngine(protocol);
+    const revisionBeforeDiscovery = state().directoryRevision;
+    const discover = (args: Record<string, unknown> = {}) => locator.discover(labId, 'server-01', { domainDnsName: domain.dnsName, ...args });
+    expect(await discover({ siteName: 'Default-First-Site-Name' })).toMatchObject({ ok: true, result: {
+      phase: 'dns-discovery', verified: false, usedSiteName: 'default-first-site-name', usedGlobalFallback: false,
+      candidates: [{ dnsHostName: 'server02.corp.example.test', addresses: ['192.168.10.11'], port: 389 }]
+    } });
+    expect(await discover({ siteName: 'other-site' })).toMatchObject({ ok: true, result: {
+      usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.corp.example.test.'
+    } });
+    for (const [service, port] of [['pdc', 389], ['kdc', 88], ['gc', 3268]] as const) {
+      expect(await discover({ service })).toMatchObject({ ok: true, result: { service, candidates: [
+        expect.objectContaining({ port, dnsHostName: 'server02.corp.example.test' })
+      ] } });
+    }
+    expect(state().directoryRevision).toBe(revisionBeforeDiscovery);
     const directoryBeforeStop = structuredClone(state().directoryReplicas);
     expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'stopped' })).toMatchObject({ ok: true });
     expect(await protocol.resolveDns(labId, 'server-01', { name: 'corp.example.test', type: 'A' }))
       .toMatchObject({ ok: false, error: { code: 'DNS_SERVICE_STOPPED' } });
+    expect(await discover()).toMatchObject({ ok: false, error: { code: 'DC_LOCATOR_DNS_FAILURE', details: { causeCode: 'DNS_SERVICE_STOPPED' } } });
     expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: false, status: 'stopped' })).toMatchObject({ ok: true });
     expect(state().directoryReplicas).toEqual(directoryBeforeStop);
     expect(LabRecordSchema.safeParse(repository.lab).success).toBe(true);

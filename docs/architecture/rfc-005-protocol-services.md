@@ -1,7 +1,7 @@
 # RFC 005 — Protocol Services (DNS First Slice)
 
 > Status: Draft
-> Version: 0.3
+> Version: 0.4
 > Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md)
 
 ## 1. Purpose
@@ -385,3 +385,12 @@ RFC 004 v0.18 introduces Directory-owned DNS zones for the first root-domain DC.
 The initial generated records include SOA, NS, DC/domain A, _msdcs delegation, LDAP/Kerberos/password-change SRV, site-specific DC records, PDC/GC locator records, domain GUID SRV and NTDS Settings GUID CNAME. The DNS server's own address derives from its canonical static bound NIC, and FQDN from Directory DC identity. These are discovery metadata, not proof that the advertised LDAP or Kerberos port implements the corresponding protocol.
 
 Local DNS administration lists integrated zones with storage=directory, partitionId and replicationScope; Get-DnsServerZone exposes IsDsIntegrated and scope. File-backed zones retain their existing CRUD. Manual changes to directory-backed zones and same-name file zones are rejected; authenticated DNS updates, full dnsNode/dnsRecord serialization, additional-record glue, secure dynamic updates, automatic re-registration and multi-DC replication are deferred. First-DC registration and query tests include file-zone conflict, idempotence, authoritative negative response, network delivery, service stop and role removal/re-registration.
+
+
+### DNS v1.2 — DC Locator candidate discovery
+
+The Host `DcLocatorEngine` implements the DNS-only first phase of DC Locator. `protocol.dc.locate` accepts an explicit DNS domain name, service (dc, pdc, gc, kdc), and optional site (not supported for pdc). For gc the supplied DNS name denotes the forest root in the single-root-domain model. The caller's Machine DNS configuration is authoritative for resolver selection. A valid negative site-specific answer triggers a global SRV query using the same server; no fallback occurs after transport failure, truncation, or unusable DNS response. Each advertised target must have a direct IPv4 A record. At most eight SRV records are processed; priority and weight are preserved but no weighted selection is claimed. Follow-up queries stay pinned to the responding resolver and share one correlation ID.
+
+Results are candidates only: phase=dns-discovery, verified=false, ldapPing=not-implemented. No authentication or direct Directory database lookup is used. Directory membership, service endpoint reachability, actual CLDAP LDAP Ping, DC flags and site determination, caches, NetBIOS discovery, RFC 2782 weighted selection, Domain Join and authentication remain separate work. DNS results never grant trust or create a machine account. The Runtime API is `WS.directory.discoverControllers(args)`; actual Windows nltest and Get-ADDomainController -Discover are not enabled until their additional semantics can be implemented.
+
+Persistence correction: DNS registration compares semantic record content independently of JSON property order and preserves unchanged record IDs. Protocol service events are historical references; removing a service must preserve its event history. Existing service references still validate ownership.

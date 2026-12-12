@@ -18,6 +18,7 @@ import type { LabRepository } from '../storage/LabRepository';
 import type { MachineRecord } from '../types';
 import { NetworkEngine } from '../engine/network/NetworkEngine';
 import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
+import { DcLocatorEngine } from '../engine/protocol/DcLocatorEngine';
 
 export type RuntimeAdapterStatus =
   | 'unmounted'
@@ -90,6 +91,7 @@ export class WinLabRuntimeAdapter {
   private disposed = false;
   private readonly networkEngine: NetworkEngine;
   private readonly protocolServiceEngine: ProtocolServiceEngine;
+  private readonly dcLocatorEngine: DcLocatorEngine;
 
   constructor(
     private readonly runtimeUrl: string,
@@ -101,6 +103,7 @@ export class WinLabRuntimeAdapter {
     this.authenticationEngine = new DirectoryAuthenticationEngine(this.repository, this.secretVault);
     this.networkEngine = new NetworkEngine(repository);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
+    this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -520,6 +523,26 @@ export class WinLabRuntimeAdapter {
       this.send('runtime.engine.response', result.ok
         ? { ok: true, result: result.result, networkRevision: result.networkRevision }
         : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'dc.locate') {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'InvalidReference', message: 'DC discovery uses the calling Machine DNS configuration, not a selected Domain or Service Instance.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.dcLocatorEngine.discover(this.identity.labId, this.identity.machineId,
+          parsed.data.arguments, requestCorrelationId);
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result } : { ok: false, error: result.error }, requestId);
+      } catch {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'DC_LOCATOR_DNS_FAILURE', message: 'The Host could not complete DC discovery.', retryable: true }
+        }, requestId);
+      }
       return;
     }
 
