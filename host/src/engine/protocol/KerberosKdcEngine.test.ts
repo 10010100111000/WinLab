@@ -9,8 +9,11 @@ import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
-import { kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
+import { kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
 import {
+  decodeAsRep,
+  decodeEncAsRepPart,
+  decodeEncTicketPart,
   decodeKrbError,
   decodeMethodData,
   encodeAsReq,
@@ -177,6 +180,52 @@ describe('Kerberos KDC AS Exchange', () => {
       throw new Error('KDC returned Kerberos error ' + error.errorCode + ': ' + (error.text || ''));
     }
     expect(result.result.responsePayloadLength).toBeLessThan(4280);
+    const asRep = decodeAsRep(result.result.response);
+    expect(asRep).toMatchObject({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      ticket: { realm, sname: { nameString: ['krbtgt', realm] } },
+      encryptedPart: { etype: 18 }
+    });
+    const clientScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: admin.objectSid!,
+      principalName: 'Administrator', realm: domain.dnsName, kind: 'user'
+    };
+    const clientReference = await keyVault.referenceById(clientScope, admin.credentialRef!.id);
+    expect(clientReference).not.toBeNull();
+    const replyPlaintext = await keyVault.withKeySet(clientScope, clientReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 3, asRep.encryptedPart.cipher)
+    );
+    expect(replyPlaintext).not.toBeNull();
+    if (!replyPlaintext) return;
+    const replyPart = decodeEncAsRepPart(replyPlaintext);
+    expect(replyPart).toMatchObject({
+      nonce: 0x12345678, srealm: realm, sname: { nameString: ['krbtgt', realm] },
+      key: { etype: 18 }
+    });
+
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const krbtgtObject = Object.values(replica.objects).find(object => object.objectSid === domain.domainSid + '-502')!;
+    const krbtgtScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: krbtgtObject.objectSid!,
+      principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+    };
+    const krbtgtReference = await keyVault.currentReference(krbtgtScope);
+    expect(krbtgtReference).not.toBeNull();
+    const ticketPlaintext = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, asRep.ticket.encryptedPart.cipher)
+    );
+    expect(ticketPlaintext).not.toBeNull();
+    if (!ticketPlaintext) return;
+    const ticketPart = decodeEncTicketPart(ticketPlaintext);
+    expect(ticketPart).toMatchObject({
+      crealm: realm, cname: { nameString: ['Administrator'] }, key: { etype: 18 },
+      flags: Uint8Array.of(0x00, 0x68, 0x00, 0x00)
+    });
+    expect(ticketPart.key.value).toEqual(replyPart.key.value);
+    replyPlaintext.fill(0);
+    ticketPlaintext.fill(0);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(adminPassword);
   });
