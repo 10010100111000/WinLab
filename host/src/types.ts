@@ -1,3 +1,5 @@
+import type { MachineTrustReference } from './storage/MachineTrustVault';
+
 export type MachineId = string;
 export type NetworkInterfaceId = string;
 export type NetworkSegmentId = string;
@@ -52,6 +54,7 @@ export interface DomainMembershipPreparation {
   domainControllerId: DomainControllerId;
   computerObjectId: DirectoryObjectId;
   preparedAt: number;
+  machineTrustRef?: MachineTrustReference;
 }
 
 export interface MachineRuntimeStateBase {
@@ -435,6 +438,7 @@ export interface DirectoryObjectRecord {
   parentId?: DirectoryObjectId;
   attributes: Record<string, DirectoryAttributeValue[]>;
   credentialRef?: SecretRef;
+  machineTrustRef?: MachineTrustReference;
   securityDescriptorId?: SecurityDescriptorId;
   lifecycle: 'live' | 'deleted';
   createdAt: number;

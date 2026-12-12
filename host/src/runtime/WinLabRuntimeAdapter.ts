@@ -66,7 +66,7 @@ function stripHostOnlyDirectoryFields(value: unknown): unknown {
   if (!value || typeof value !== 'object') return value;
   const output: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'credentialRef' || key === 'dsrmSecretRef') continue;
+    if (key === 'credentialRef' || key === 'dsrmSecretRef' || key === 'machineTrustRef') continue;
     output[key] = stripHostOnlyDirectoryFields(child);
   }
   return output;
@@ -109,7 +109,7 @@ export class WinLabRuntimeAdapter {
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
     this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
-    this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.secretVault);
+    this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine);
   }
 
   get currentStatus(): RuntimeAdapterStatus {

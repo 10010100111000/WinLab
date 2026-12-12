@@ -17,6 +17,7 @@ import type {
   SysvolReplicaState
 } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
+import type { MachineTrustPair } from '../../storage/MachineTrustVault';
 import { SecretVault } from '../../storage/SecretVault';
 import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
 import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
@@ -1453,7 +1454,7 @@ function listObjectMemberOfGroups(replica: DirectoryReplicaState, object: Direct
 // selected DC, credentials, revisions and CreateChild permission.
 export function stageDomainJoinAccount(
   lab: LabRecord, machineId: string, dc: DomainControllerState, domain: DomainState,
-  replica: DirectoryReplicaState, parent: DirectoryObjectRecord, credential: SecretRef,
+  replica: DirectoryReplicaState, parent: DirectoryObjectRecord, credential: MachineTrustPair,
   actorSid: string, correlationId: string, now: number
 ): DirectoryEngineResult<{ computerObjectId: string }> {
   const machine = lab.runtimeState.machines[machineId];
@@ -1488,14 +1489,14 @@ export function stageDomainJoinAccount(
   const object = addObject(replica, replica.partitionId, domain.domainSid, now, allocator,
     DIRECTORY_CLASS_CATALOG.computer.objectClasses, 'CN', machineName, parent, attributes,
     { objectSid: domain.domainSid + '-' + rid });
-  object.credentialRef = credential;
+  object.machineTrustRef = credential.dc;
   replica.attributeReplicationMetadata[object.id + ':unicodepwd'] = {
     objectId: object.id, attributeName: 'unicodePwd', version: 1,
     originatingChangeTime: now, originatingInvocationId: replica.invocationId,
     originatingUsn: object.usnChanged, localUsn: object.usnChanged
   };
   machine.domainMembership = { kind: 'account-provisioned', domainId: domain.id,
-    domainControllerId: dc.id, computerObjectId: object.id, preparedAt: now };
+    domainControllerId: dc.id, computerObjectId: object.id, preparedAt: now, machineTrustRef: credential.member };
   machine.revision += 1;
   synchronizeDirectoryUsn(lab, dc.id, allocator);
   lab.runtimeState.directoryRevision += 1;
@@ -1642,7 +1643,7 @@ export class DirectoryEngine {
       if (!authContext) return object;
       if (!isReadableIdentity(lab, replica, object)
         || !checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty).granted) return null;
-      const { credentialRef: _credentialRef, ...record } = object;
+      const { credentialRef: _credentialRef, machineTrustRef: _machineTrustRef, ...record } = object;
       const attributes: DirectoryObjectRecord['attributes'] = {};
       for (const [name, values] of Object.entries(object.attributes)) {
         // Identity fields are derived below, never copied from arbitrary

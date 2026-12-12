@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import type { LabRecord, DomainState, DomainControllerState, DirectoryReplicaState, DirectoryObjectRecord, SecretRef } from '../../types';
+import type { LabRecord, DomainState, DomainControllerState, DirectoryReplicaState, DirectoryObjectRecord } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
-import type { SecretVault } from '../../storage/SecretVault';
+import { MachineTrustVault, type MachineTrustPair, type MachineTrustScope } from '../../storage/MachineTrustVault';
 import type { CldapDcLocator, DcValidation } from '../protocol/CldapEngine';
 import { DC_FLAGS, DOMAIN_GUID_PATTERN } from '../protocol/CldapWire';
 import { resolveJoinPrincipal, type DirectoryAuthenticationEngine, type JoinCredentialProof } from './DirectoryAuthenticationEngine';
@@ -95,7 +95,10 @@ function authorized(target: Target, proof: JoinCredentialProof): boolean {
 }
 function publicMembership(lab: LabRecord, machineId: string) {
   const pending = lab.runtimeState.machines[machineId].domainMembership;
-  return pending ? { ...pending, domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
+  return pending ? { kind: pending.kind, domainId: pending.domainId, domainControllerId: pending.domainControllerId,
+    computerObjectId: pending.computerObjectId, preparedAt: pending.preparedAt,
+    credentialState: pending.machineTrustRef ? 'paired' as const : 'legacy-verifier' as const,
+    domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
     joined: false as const, trustEstablished: false as const, secureChannel: 'not-implemented' as const }
     : { kind: 'workgroup' as const, joined: false as const, trustEstablished: false as const };
 }
@@ -103,7 +106,7 @@ export class DomainJoinEngine {
   constructor(
     private readonly repository: LabRepository, private readonly locator: Pick<CldapDcLocator, 'locate'>,
     private readonly authentication: Pick<DirectoryAuthenticationEngine, 'verifyJoinCredentials'>,
-    private readonly vault: SecretVault, private readonly now: () => number = () => Date.now()
+    private readonly vault: MachineTrustVault = new MachineTrustVault(), private readonly now: () => number = () => Date.now()
   ) {}
   async status(labId: string, machineId: string, runtimeId: string, request: unknown): Promise<Result<unknown>> {
     if (!z.object({}).strict().safeParse(request).success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Status accepts no arguments.');
@@ -147,15 +150,13 @@ export class DomainJoinEngine {
     if (!proof) return fail('INVALID_CREDENTIALS', 'The user name or password is incorrect.');
     const verifiedProof = proof;
     if (!authorized(target.result, verifiedProof)) return fail('DIRECTORY_NOT_AUTHORIZED', 'Preparation requires Domain Admins membership and effective Create Child permission on Computers.');
-    // Provisional password verifier ONLY: it cannot be used as a shared
-    // secret or a machine logon credential; the account stays disabled.
-    let reference: SecretRef;
-    try {
-      const random = crypto.getRandomValues(new Uint8Array(32));
-      const secret = [...random].map(b => b.toString(16).padStart(2, '0')).join('');
-      random.fill(0);
-      reference = await this.vault.create(labId, 'trust-secret', secret, machineId);
-    } catch { return fail('DOMAIN_JOIN_SECRET_FAILED', 'Provisional machine credential could not be stored.'); }
+    // Generate independent member/DC envelopes for one machine password.
+    // The account stays disabled. Neither secret reference is exposed.
+    const scope: MachineTrustScope = { labId, domainId: target.result.domain.id,
+      domainControllerId: target.result.dc.id, machineId };
+    let reference: MachineTrustPair;
+    try { reference = await this.vault.createPair(scope); }
+    catch { return fail('DOMAIN_JOIN_SECRET_FAILED', 'Machine trust credential pair could not be stored.'); }
     let result: Result<unknown>;
     try {
       result = await this.repository.mutateLab<Result<unknown>>(labId, current => {
@@ -180,7 +181,7 @@ export class DomainJoinEngine {
         } } };
       });
     } catch { result = fail('DIRECTORY_PERSISTENCE_FAILED', 'Machine account preparation could not be committed.'); }
-    if (!result.ok) await this.vault.delete(labId, reference, machineId).catch(() => {});
+    if (!result.ok) await this.vault.deletePair(scope, reference).catch(() => {});
     return result;
   }
 }

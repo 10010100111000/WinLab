@@ -27,10 +27,16 @@ const MachineDefinitionSchema = z.object({
   tags: z.array(z.string().max(64))
 });
 
+const MachineTrustReferenceSchema = z.object({
+  id, pairId: id, generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  endpoint: z.enum(['member', 'dc']), format: z.literal('utf16le-machine-password')
+}).strict();
+
 const MachineRuntimeBaseSchema = z.object({
   domainMembership: z.object({
     kind: z.literal('account-provisioned'), domainId: id, domainControllerId: id,
-    computerObjectId: id, preparedAt: z.number().finite()
+    computerObjectId: id, preparedAt: z.number().finite(),
+    machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('member') }).optional()
   }).strict().optional(),
   machineId: id,
   revision: z.number().int().nonnegative(),
@@ -193,6 +199,7 @@ const DirectoryObjectRecordSchema = z.object({
   parentId: id.optional(),
   attributes: z.record(z.string().min(1).max(128), z.array(DirectoryAttributeValueSchema).max(1000)),
   credentialRef: SecretRefSchema.optional(),
+  machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('dc') }).optional(),
   securityDescriptorId: id.optional(),
   lifecycle: z.enum(['live', 'deleted']),
   createdAt: z.number().finite(),
@@ -677,6 +684,8 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
   // A pending membership is a one-to-one relation with a disabled computer
   // in the selected DC's writable Domain NC, never an established trust.
   const preparedAccounts = new Set<string>();
+  const trustPairIds = new Set<string>();
+  const trustReferenceIds = new Set<string>();
   for (const [machineId, machine] of Object.entries(runtimeState.machines)) {
     const pending = machine.domainMembership;
     if (!pending) continue;
@@ -691,11 +700,24 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     const dns = account?.attributes.dNSHostName?.find(v => v.type === 'string');
     const uac = account?.attributes.userAccountControl?.find(v => v.type === 'integer');
     const primary = account?.attributes.primaryGroupID?.find(v => v.type === 'integer');
+    const memberRef = pending.machineTrustRef;
+    const dcRef = account?.machineTrustRef;
+    const paired = !!memberRef && !!dcRef && !account?.credentialRef &&
+      memberRef.pairId === dcRef.pairId && memberRef.generation === dcRef.generation &&
+      memberRef.id !== dcRef.id && !trustPairIds.has(memberRef.pairId) &&
+      !trustReferenceIds.has(memberRef.id) && !trustReferenceIds.has(dcRef.id);
+    // Old preparation records remain readable, but a verifier is never
+    // converted into a usable password or accepted as paired material.
+    const legacy = !memberRef && !dcRef && account?.credentialRef?.purpose === 'trust-secret';
+    if (memberRef && dcRef) {
+      trustPairIds.add(memberRef.pairId);
+      trustReferenceIds.add(memberRef.id); trustReferenceIds.add(dcRef.id);
+    }
     if (!domain || !dc || dc.domainId !== domain.id || !name ||
       blueprint.machines[machineId]?.kind === 'linux-host' ||
       Object.values(runtimeState.domainControllers).some(d => d.machineId === machineId) ||
       !account || account.lifecycle !== 'live' || !account.objectClasses.includes('computer') ||
-      !account.objectSid?.startsWith(domain.domainSid + '-') || account.credentialRef?.purpose !== 'trust-secret' ||
+      !account.objectSid?.startsWith(domain.domainSid + '-') || (!paired && !legacy) ||
       sam?.value.toLowerCase() !== name + '$' || dns?.value.toLowerCase() !== name + '.' + domain.dnsName.toLowerCase() ||
       uac?.value !== 4098 || primary?.value !== 515 || preparedAccounts.has(pending.computerObjectId)) {
       issue(path, 'Pending membership requires a unique disabled Computer in the matching writable Domain Replica.');
@@ -759,6 +781,9 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 
     const distinguishedNames = new Set<string>();
     for (const [objectId, object] of Object.entries(replica.objects)) {
+      if (object.machineTrustRef && !preparedAccounts.has(objectId)) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'machineTrustRef'], 'Machine trust reference must belong to a prepared member account.');
+      }
       if (object.id !== objectId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'id'], 'Directory Object key must equal Object.id.');
       if (object.partitionId !== replica.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'objects', objectId, 'partitionId'], 'Directory Object must belong to its Replica Partition.');
       const dn = object.distinguishedName.toLowerCase();

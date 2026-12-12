@@ -7,6 +7,8 @@ import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
 import { DC_FLAGS } from '../protocol/CldapWire';
 import { DomainJoinEngine } from './DomainJoinEngine';
+import { IDBFactory } from 'fake-indexeddb';
+import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
 import { DirectoryAuthenticationEngine } from './DirectoryAuthenticationEngine';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import {
@@ -295,9 +297,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const auth = new DirectoryAuthenticationEngine(repository as unknown as LabRepository, secretVault, () => now);
     const adminPassword = 'Domain-Join-Test!2026';
     expect(await auth.setPassword(labId, 'server-02', runtimeId, undefined, adminPassword, state().directoryRevision)).toMatchObject({ ok: true });
+    const trustVault = new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const join = new DomainJoinEngine(repository as unknown as LabRepository,
       new CldapDcLocator(new DcLocatorEngine(protocol), new CldapEngine(repository as unknown as LabRepository, network)),
-      auth, secretVault, () => now);
+      auth, trustVault, () => now);
     const preflight = () => join.preflight(labId, 'server-01', clientRuntimeId, { domainDnsName: domain.dnsName });
     const status = () => join.status(labId, 'server-01', clientRuntimeId, {});
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup', joined: false } });
@@ -323,15 +326,27 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(account).toMatchObject({ lifecycle: 'live', attributes: {
       sAMAccountName: [{ type: 'string', value: 'SERVER01$' }], dNSHostName: [{ type: 'string', value: 'server01.corp.example.test' }],
       userAccountControl: [{ type: 'integer', value: 4098 }], primaryGroupID: [{ type: 'integer', value: 515 }]
-    }, credentialRef: { purpose: 'trust-secret' } });
-    expect(secretStorage.records.get(account.credentialRef!.id)?.ownerMachineId).toBe('server-01');
-    expect(secretStorage.records.size).toBe(baseline + 1);
-    expect(JSON.stringify(result)).not.toContain(account.credentialRef!.id);
+    }, machineTrustRef: { endpoint: 'dc', generation: 1 } });
+    expect(account.credentialRef).toBeUndefined();
+    expect(pending.machineTrustRef).toMatchObject({ endpoint: 'member', pairId: account.machineTrustRef!.pairId, generation: 1 });
+    const scope = { labId, domainId: domain.id, domainControllerId: dc.id, machineId: 'server-01' };
+    const serialize = (v: Uint8Array) => [...v].join(',');
+    const memberMaterial = await trustVault.withPassword(scope, 'member', pending.machineTrustRef!, serialize);
+    const dcMaterial = await trustVault.withPassword(scope, 'dc', account.machineTrustRef!, serialize);
+    expect(memberMaterial).not.toBeNull();
+    expect(memberMaterial).toBe(dcMaterial);
+    expect(secretStorage.records.size).toBe(baseline);
+    expect(JSON.stringify(result)).not.toContain(account.machineTrustRef!.id);
+    expect(JSON.stringify(result)).not.toContain(pending.machineTrustRef!.id);
+    expect(JSON.stringify(await status())).not.toContain(pending.machineTrustRef!.pairId);
     expect(JSON.stringify(repository.lab)).not.toContain(adminPassword);
     expect(LabRecordSchema.parse(repository.lab).runtimeState.machines['server-01'].domainMembership).toEqual(pending);
     const broken = structuredClone(repository.lab);
     broken.runtimeState.directoryReplicas[replica.id].objects[account.id].lifecycle = 'deleted';
     expect(LabRecordSchema.safeParse(broken).success).toBe(false);
+    const mismatched = structuredClone(repository.lab);
+    mismatched.runtimeState.machines['server-01'].domainMembership!.machineTrustRef!.generation += 1;
+    expect(LabRecordSchema.safeParse(mismatched).success).toBe(false);
     expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_PREPARED' } });
     expect(await join.status(labId, 'server-01', 'wrong-runtime', {})).toMatchObject({ ok: false });
     expect((await auth.authenticate(labId, 'server-01', clientRuntimeId, 'Administrator', adminPassword)).ok).toBe(false);
