@@ -10,6 +10,8 @@ export interface DirectoryAuthContext {
   callerMachineId: string;
   runtimeId: string;
   domainControllerId: string;
+  domainControllerMachineId: string;
+  domainControllerRuntimeId: string;
   domainId: string;
   principalObjectId: string;
   principalSid: string;
@@ -54,12 +56,20 @@ function stringAttribute(object: DirectoryObjectRecord, name: string): string | 
   return value?.type === 'string' ? value.value : null;
 }
 
-function resolveUser(lab: LabRecord, identity: string) {
+function resolveUser(lab: LabRecord, identity: string, selectedDomainControllerId?: string) {
   const normalized = identity.trim().toLowerCase();
   if (!normalized) return null;
+  const selected = selectedDomainControllerId
+    ? lab.runtimeState.domainControllers[selectedDomainControllerId]
+    : undefined;
+  if (selectedDomainControllerId && !selected) return null;
   for (const domain of Object.values(lab.runtimeState.domains)) {
+    const dc = selected || Object.values(lab.runtimeState.domainControllers).find(item =>
+      item.domainId === domain.id && item.promotionState === 'active' && item.ntdsServiceState === 'running'
+    );
+    if (!dc || dc.domainId !== domain.id || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running') continue;
     const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
-      item.partitionId === domain.namingContextPartitionId && item.mode === 'writable'
+      item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable'
     );
     if (!replica) continue;
     const user = Object.values(replica.objects).find(object => {
@@ -67,12 +77,8 @@ function resolveUser(lab: LabRecord, identity: string) {
       return [stringAttribute(object, 'sAMAccountName'), stringAttribute(object, 'userPrincipalName'), object.distinguishedName]
         .some(value => value?.toLowerCase() === normalized);
     });
-    if (!user) continue;
-    const dc = Object.values(lab.runtimeState.domainControllers).find(item =>
-      item.domainId === domain.id && item.promotionState === 'active' && item.ntdsServiceState === 'running'
-    );
-    if (!dc) return null;
-    return { domain, replica, user, dc };
+    if (user) return { domain, replica, user, dc };
+    if (selectedDomainControllerId) return null;
   }
   return null;
 }
@@ -322,7 +328,7 @@ export class DirectoryAuthenticationEngine {
     return result;
   }
 
-  async authenticate(labId: string, callerMachineId: string, runtimeId: string, identity: string, password: string): Promise<DirectoryAuthenticationResult> {
+  async authenticate(labId: string, callerMachineId: string, runtimeId: string, identity: string, password: string, selectedDomainControllerId?: string): Promise<DirectoryAuthenticationResult> {
     if (typeof password !== 'string' || password.length > 1024) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     }
@@ -332,11 +338,18 @@ export class DirectoryAuthenticationEngine {
     if (!machine || machine.powerState !== 'running' || machine.bootState !== 'ready' || !facts || facts.runtimeId !== runtimeId) {
       return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'The calling Runtime is not active for this Machine.' };
     }
-    const resolved = resolveUser(lab, identity);
+    const resolved = resolveUser(lab, identity, selectedDomainControllerId);
     if (!resolved) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     const { domain, user, dc, replica } = resolved;
-    if (dc.machineId !== callerMachineId) {
-      return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'Directory Authentication v1 accepts logons only through the active Domain Controller Runtime.' };
+    const dcMachine = lab.runtimeState.machines[dc.machineId];
+    const dcFacts = lab.runtimeState.machineCapabilities[dc.machineId];
+    if (!dcMachine || dcMachine.powerState !== 'running' || dcMachine.bootState !== 'ready'
+      || !dcFacts || !dcFacts.runtimeId || !dcFacts.installedRoles.includes('AD-Domain-Services')
+      || dcFacts.windowsServices.NTDS !== 'running' || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running') {
+      return { ok: false, code: 'DOMAIN_CONTROLLER_UNAVAILABLE', message: 'The selected Domain Controller is not ready to authenticate requests.' };
+    }
+    if (dc.machineId !== callerMachineId && !selectedDomainControllerId) {
+      return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'Remote authentication requires a Host-validated Domain Controller endpoint.' };
     }
     const uac = integerAttribute(user, 'userAccountControl') ?? 512;
     if ((uac & ACCOUNT_DISABLED) !== 0) return { ok: false, code: 'ACCOUNT_DISABLED', message: 'The account is disabled.' };
@@ -348,7 +361,8 @@ export class DirectoryAuthenticationEngine {
     const sessionId = crypto.randomUUID();
     const issuedAt = this.now();
     const context: DirectoryAuthContext = {
-      labId, callerMachineId, runtimeId, domainControllerId: dc.id, domainId: domain.id,
+      labId, callerMachineId, runtimeId, domainControllerId: dc.id,
+      domainControllerMachineId: dc.machineId, domainControllerRuntimeId: dcFacts.runtimeId, domainId: domain.id,
       principalObjectId: user.id, principalSid: user.objectSid || '',
       tokenSids: buildTokenSids(lab, user, domain.domainSid),
       authenticationType: 'password', credentialRefId: user.credentialRef.id,
