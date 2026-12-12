@@ -49,7 +49,7 @@ const logonInfo: PacLogonInfo = {
   subAuthStatus: 0,
   lastSuccessfulILogon: 0n,
   lastFailedILogon: 0n,
-  failedLogonCount: 0,
+  failedILogonCount: 0,
   extraSids: [{ sid: 'S-1-18-1', attributes: 7 }]
 };
 
