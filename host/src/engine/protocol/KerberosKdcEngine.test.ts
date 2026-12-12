@@ -287,6 +287,7 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.error.code).toBe('KDC_SERVER_UNAVAILABLE');
+    repository.lab.runtimeState.machineCapabilities[dcMachineId].capturedAt = fixedNow;
 
     const unsupportedOptions = new Uint8Array(4);
     unsupportedOptions[3] = 0x10; // KDCOptions renewable-ok is not implemented in v0.1.
