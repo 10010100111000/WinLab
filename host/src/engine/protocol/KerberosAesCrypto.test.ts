@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   kerberosAesCtsDecrypt,
   kerberosAesCtsEncrypt,
+  kerberosAesChecksum,
+  kerberosAesVerifyChecksum,
   kerberosAesDecrypt,
   kerberosAesEncrypt,
   kerberosAesStringToKey,
@@ -92,6 +94,27 @@ describe('Kerberos RFC 3961 / RFC 3962 AES cryptography', () => {
     const tampered = encrypted.slice();
     tampered[tampered.length - 1] ^= 1;
     await expect(kerberosAesDecrypt(key, 3, tampered)).rejects.toThrow(/integrity/i);
+  });
+
+  it('matches RFC 3961 keyed checksum derivation and rejects altered request bodies', async () => {
+    const aes128 = await kerberosAesStringToKey('TGS-Checksum-Password!2026', 'CORP.EXAMPLE.TESTalice', 16);
+    const aes256 = await kerberosAesStringToKey('TGS-Checksum-Password!2026', 'CORP.EXAMPLE.TESTalice', 32);
+    const body = new TextEncoder().encode('DER-encoded KDC-REQ-BODY');
+    const checksum128 = await kerberosAesChecksum(aes128, 6, body);
+    const checksum256 = await kerberosAesChecksum(aes256, 6, body);
+    expect(checksum128).toHaveLength(12);
+    expect(checksum256).toHaveLength(12);
+    expect(await kerberosAesVerifyChecksum(aes128, 6, body, checksum128)).toBe(true);
+    expect(await kerberosAesVerifyChecksum(aes256, 6, body, checksum256)).toBe(true);
+    expect(await kerberosAesVerifyChecksum(aes128, 7, body, checksum128)).toBe(false);
+    const modified = body.slice();
+    modified[0] ^= 1;
+    expect(await kerberosAesVerifyChecksum(aes128, 6, modified, checksum128)).toBe(false);
+    expect(await kerberosAesVerifyChecksum(aes128, 6, body, checksum128.slice(0, 11))).toBe(false);
+    aes128.fill(0);
+    aes256.fill(0);
+    checksum128.fill(0);
+    checksum256.fill(0);
   });
 
   it('uses the Microsoft KILE account salt conventions', () => {
