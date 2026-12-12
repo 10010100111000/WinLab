@@ -67,11 +67,13 @@ function readContextPrincipal(reader: KerberosDerReader, tag: number): KerberosP
     const sequence = value.readSequence();
     const nameType = readContextInteger(sequence, 0);
     const nameString = readContext(sequence, 1, names => {
+      const list = names.readSequence();
       const values: string[] = [];
-      while (!names.done) {
+      while (!list.done) {
         requireTgs(values.length < MAX_PRINCIPAL_COMPONENTS, 'Kerberos PrincipalName contains too many components.');
-        values.push(names.readGeneralString());
+        values.push(list.readGeneralString());
       }
+      list.finish();
       return values;
     });
     sequence.finish();
