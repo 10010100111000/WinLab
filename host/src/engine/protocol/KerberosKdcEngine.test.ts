@@ -577,6 +577,65 @@ describe('Kerberos KDC AS Exchange', () => {
     tgt.result.sessionKey.value.fill(0);
   });
 
+  it('rejects unknown TGT key versions and expired encrypted TGTs', async () => {
+    const client = new KerberosAsClient(kdc, () => fixedNow);
+    const tgt = await client.requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+    const tgsClient = new KerberosTgsClient(kdc, () => fixedNow + 3000);
+    const common = {
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', servicePrincipalName: 'HTTP/unknown.corp.example.test'
+    };
+
+    const wrongKvnoTgt = structuredClone(tgt.result);
+    wrongKvnoTgt.ticket.encryptedPart.kvno = (wrongKvnoTgt.ticket.encryptedPart.kvno || 0) + 1;
+    const wrongKvno = await tgsClient.requestServiceTicket({ ...common, tgt: wrongKvnoTgt });
+    expect(wrongKvno.ok).toBe(false);
+    if (!wrongKvno.ok) expect(wrongKvno.error.kerberosErrorCode).toBe(31);
+
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const krbtgtObject = Object.values(replica.objects)
+      .find(object => object.objectSid === domain.domainSid + '-502')!;
+    const krbtgtScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: krbtgtObject.objectSid!,
+      principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+    };
+    const krbtgtReference = await keyVault.currentReference(krbtgtScope);
+    const decrypted = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, tgt.result.ticket.encryptedPart.cipher)
+    );
+    expect(decrypted).not.toBeNull();
+    const expiredPart = decodeEncTicketPart(decrypted!);
+    decrypted!.fill(0);
+    expiredPart.authtime = new Date(fixedNow - 60 * 60 * 1000);
+    expiredPart.starttime = new Date(fixedNow - 60 * 60 * 1000);
+    expiredPart.endtime = new Date(fixedNow - 1000);
+    const expiredPlaintext = encodeEncTicketPart(expiredPart);
+    const expiredCipher = await keyVault.withKeySet(krbtgtScope, krbtgtReference!, keys =>
+      kerberosAesEncrypt(keys.aes256, 2, expiredPlaintext)
+    );
+    expiredPlaintext.fill(0);
+    expiredPart.key.value.fill(0);
+    const expiredTgt = {
+      ...tgt.result,
+      ticket: {
+        ...tgt.result.ticket,
+        encryptedPart: { ...tgt.result.ticket.encryptedPart, cipher: expiredCipher }
+      }
+    };
+    const expired = await new KerberosTgsClient(kdc, () => fixedNow + 4000)
+      .requestServiceTicket({ ...common, tgt: expiredTgt });
+    expect(expired.ok).toBe(false);
+    if (!expired.ok) expect(expired.error.kerberosErrorCode).toBe(32);
+    tgt.result.sessionKey.value.fill(0);
+    wrongKvnoTgt.sessionKey.value.fill(0);
+  });
+
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
     const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
     const result = await kdc.exchangeAs(
