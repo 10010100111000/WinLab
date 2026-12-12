@@ -179,20 +179,39 @@ class Reader {
   }
 }
 
-function encodeFilter(filter: LdapFilter): Uint8Array {
+function encodeFilter(filter: LdapFilter, depth = 1, counter = { count: 0 }): Uint8Array {
+  counter.count += 1;
+  requireWire(depth <= 8 && counter.count <= 64, 18, 'LDAP filter exceeds the supported depth or condition count.');
+  requireWire(!!filter && typeof filter === 'object', 18, 'Invalid LDAP filter node.');
   if (filter.op === 'and' || filter.op === 'or') {
-    requireWire(filter.filters.length > 0 && filter.filters.length <= 16, 18, 'LDAP filter exceeds the supported condition count.');
-    return tlv(filter.op === 'and' ? 0xa0 : 0xa1, ...filter.filters.map(encodeFilter));
+    requireWire(Array.isArray(filter.filters) && filter.filters.length > 0 && filter.filters.length <= 16,
+      18, 'LDAP filter exceeds the supported condition count.');
+    return tlv(filter.op === 'and' ? 0xa0 : 0xa1,
+      ...filter.filters.map(child => encodeFilter(child, depth + 1, counter)));
   }
-  if (filter.op === 'not') return tlv(0xa2, encodeFilter(filter.filter));
-  if (filter.op === 'eq') return tlv(0xa3, octets(filter.attribute), octets(filter.value));
-  if (filter.op === 'present') return tlv(0x87, encoder.encode(filter.attribute));
+  if (filter.op === 'not') return tlv(0xa2, encodeFilter(filter.filter, depth + 1, counter));
+  if (filter.op === 'eq') {
+    requireWire(typeof filter.attribute === 'string' && filter.attribute.length > 0 && filter.attribute.length <= 128
+      && typeof filter.value === 'string', 18, 'Invalid LDAP equality filter.');
+    return tlv(0xa3, octets(filter.attribute), octets(filter.value));
+  }
+  if (filter.op === 'present') {
+    requireWire(typeof filter.attribute === 'string' && filter.attribute.length > 0 && filter.attribute.length <= 128,
+      18, 'Invalid LDAP presence filter.');
+    return tlv(0x87, encoder.encode(filter.attribute));
+  }
   if (filter.op !== 'substring') throw new LdapWireError(18, 'The LDAP filter type is not supported.');
+  requireWire(typeof filter.attribute === 'string' && filter.attribute.length > 0 && filter.attribute.length <= 128
+    && Array.isArray(filter.any) && filter.any.length <= 16
+    && filter.any.every(value => typeof value === 'string')
+    && (filter.initial === undefined || typeof filter.initial === 'string')
+    && (filter.final === undefined || typeof filter.final === 'string'),
+    18, 'Invalid LDAP substring filter.');
   const components: Uint8Array[] = [];
   if (filter.initial !== undefined) components.push(tlv(0x80, encoder.encode(filter.initial)));
   for (const value of filter.any) components.push(tlv(0x81, encoder.encode(value)));
   if (filter.final !== undefined) components.push(tlv(0x82, encoder.encode(filter.final)));
-  requireWire(components.length > 0 && components.length <= 16, 18, 'LDAP substring filter is empty or too complex.');
+  requireWire(components.length > 0, 18, 'LDAP substring filter is empty.');
   return tlv(0xa4, octets(filter.attribute), sequence(...components));
 }
 
