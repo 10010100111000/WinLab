@@ -28,6 +28,14 @@ export const DcLocatorRequestSchema = z.object({
 }).strict().refine(request => request.service !== 'pdc' || !request.siteName,
   'PDC discovery does not have a site-specific SRV name.');
 
+
+export const KerberosAsExchangeRequestSchema = z.object({
+  serverAddress: ipv4Text,
+  transport: z.enum(['udp', 'tcp']).default('udp'),
+  requestPayload: z.custom<Uint8Array>(value => value instanceof Uint8Array
+    && value.length >= 1 && value.length <= 4280)
+}).strict();
+
 export type DcLocatorRequest = z.infer<typeof DcLocatorRequestSchema>;
 
 export const DnsRecordInputSchema = z.discriminatedUnion('type', [
