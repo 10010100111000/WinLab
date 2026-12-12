@@ -305,6 +305,37 @@ async function hmacSha1(keyBytes: Uint8Array, message: Uint8Array, cryptoProvide
   return new Uint8Array(await cryptoProvider.subtle.sign('HMAC', key, Uint8Array.from(message).buffer));
 }
 
+export async function kerberosAesChecksum(
+  baseKey: Uint8Array,
+  usage: number,
+  message: Uint8Array,
+  cryptoProvider: Crypto = globalThis.crypto
+): Promise<Uint8Array> {
+  requireCrypto(baseKey.length === 16 || baseKey.length === 32,
+    'Kerberos AES checksum key must be 128 or 256 bits.');
+  requireCrypto(message instanceof Uint8Array && message.length <= 65536,
+    'Kerberos checksum message exceeds the supported size.');
+  const checksumKey = await deriveKey(baseKey, usageConstant(usage, 0x99), cryptoProvider);
+  try {
+    return (await hmacSha1(checksumKey, message, cryptoProvider)).slice(0, CHECKSUM_SIZE);
+  } finally {
+    checksumKey.fill(0);
+  }
+}
+
+export async function kerberosAesVerifyChecksum(
+  baseKey: Uint8Array,
+  usage: number,
+  message: Uint8Array,
+  checksum: Uint8Array,
+  cryptoProvider: Crypto = globalThis.crypto
+): Promise<boolean> {
+  if (!(checksum instanceof Uint8Array) || checksum.length !== CHECKSUM_SIZE) return false;
+  const expected = await kerberosAesChecksum(baseKey, usage, message, cryptoProvider);
+  try { return equalBytes(expected, checksum); }
+  finally { expected.fill(0); }
+}
+
 export async function kerberosAesEncrypt(
   baseKey: Uint8Array,
   usage: number,
