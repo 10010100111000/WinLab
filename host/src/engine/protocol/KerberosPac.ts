@@ -860,3 +860,38 @@ export async function verifyPacTicketChecksum(
     return false;
   }
 }
+
+export async function buildPacForTicket(
+  logonInfo: PacLogonInfo,
+  clientId: bigint,
+  accountName: string,
+  requestorSid: string,
+  keys: { serviceKey: Uint8Array; krbtgtKey: Uint8Array },
+  ticketChecksumInput: Uint8Array
+): Promise<Uint8Array> {
+  return signPac([
+    { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(logonInfo) },
+    { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(clientId, accountName) },
+    { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(requestorSid) }
+  ], keys, ticketChecksumInput);
+}
+
+export async function verifyPacForTicket(
+  pac: Uint8Array,
+  expectedRequestorSid: string,
+  keys: { serviceKey: Uint8Array; krbtgtKey: Uint8Array },
+  ticketChecksumInput: Uint8Array
+): Promise<boolean> {
+  try {
+    const buffers = decodePac(pac);
+    const requestor = buffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID);
+    if (!requestor || decodeWindowsSid(requestor.data).toUpperCase() !== expectedRequestorSid.toUpperCase()) {
+      return false;
+    }
+    if (!buffers.some(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO)
+      || !buffers.some(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO)) return false;
+    return verifyPacSignatures(pac, keys, ticketChecksumInput);
+  } catch {
+    return false;
+  }
+}
