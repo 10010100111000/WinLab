@@ -396,7 +396,7 @@ Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and 
 - **005-E — Server Administration Bridge [Partial]:** Host-owned service/zone/record operations and initial DnsServer PowerShell cmdlets are implemented. DNS Manager and dnscmd remain deferred; DNS Service Instance creation still requires the canonical role/service adapter.
 - **005-F — AD Integration [Partial]:** Directory-owned DNS zones, DC Locator and CLDAP validation are implemented; automatic DC/KDC SRV registration is tied to the modeled first-DC lifecycle. Secure dynamic DNS updates remain deferred.
 - **005-G — LDAP v0.3 [Implemented]:** bounded BER codec, Host-validated remote Simple Bind, ACL-aware Search, Paged Results, Unbind, Runtime client bridge and two-Machine browser acceptance.
-- **005-H — LDAP v0.4 [In Acceptance]:** anonymous RootDSE base Search over the Host-validated DC endpoint, exposing only modeled naming contexts, DC identity, LDAP version and supported AD capabilities.
+- **005-H — LDAP v0.4 [Implemented]:** anonymous RootDSE base Search over the Host-validated DC endpoint, exposing only modeled naming contexts, DC identity, LDAP version and supported AD capabilities.
 
 ## 13. Acceptance Boundary
 
@@ -520,4 +520,4 @@ The Runtime client exposes \`WS.protocol.ldap.rootDse(serverAddress, attributes)
 
 The RootDSE projection is derived from the current Forest, Domain, Directory Partitions, selected DC, NTDS Settings object, server object and DC computer account. It exposes supportedLDAPVersion, supportedControl, supportedCapabilities, defaultNamingContext, rootDomainNamingContext, configurationNamingContext, schemaNamingContext, namingContexts, dnsHostName, serverName, dsServiceName, isSynchronized, isGlobalCatalogReady and highestCommittedUSN when those values exist in the modeled state. Requested-attribute selection and a bounded LDAP filter subset are honored. No data is fabricated from a Runtime-supplied DC ID.
 
-**Acceptance boundary:** unit and two-Machine browser tests must verify anonymous RootDSE Search from a member Machine, the correct naming contexts and DC identity, the LDAP version / supported controls, and refusal when the destination is not an active DC. RootDSE is read-only; anonymous directory subtree searches and anonymous object enumeration are not enabled. Subschema discovery, full capability negotiation and native Windows client interoperability remain deferred.
+**Acceptance boundary:** Host unit tests and the Hosted two-Machine browser test pass for anonymous RootDSE Search from a member Machine, the correct naming contexts and DC identity, the LDAP version / supported controls, and refusal when the destination is not an active DC. RootDSE is read-only; anonymous directory subtree searches and anonymous object enumeration are not enabled. Subschema discovery, full capability negotiation and native Windows client interoperability remain deferred.
