@@ -151,6 +151,20 @@
       if (authPending || epoch !== authEpoch) throw error('AuthenticationChanged', 'The directory identity changed. Repeat the operation after signing in.');
     };
   }
+  WS.protocol = Object.assign(WS.protocol || {}, {
+    ldap: {
+      bind(serverAddress, identity, password) {
+        return request('protocol', 'ldap.bind', { serverAddress, identity, password }).then(response => response.result);
+      },
+      search(args) {
+        return request('protocol', 'ldap.search', args || {}).then(response => response.result);
+      },
+      unbind() {
+        return request('protocol', 'ldap.unbind', {}).then(response => response.result);
+      }
+    }
+  });
+
   WS.directory = {
     hosted, available, read, mutate, searchAll, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
