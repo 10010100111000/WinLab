@@ -25,6 +25,9 @@ import { MachineTrustVault } from '../storage/MachineTrustVault';
 import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRpcEngine';
 import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/LdapServiceEngine';
+import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
+import { KerberosKeyVault } from '../storage/KerberosKeyVault';
+import { KerberosAsExchangeRequestSchema } from '../engine/protocol/schemas';
 
 const NETLOGON_RPC_PORT = 49160;
 
@@ -82,6 +85,8 @@ export class WinLabRuntimeAdapter {
   private readonly directoryEngine: DirectoryEngine;
   private readonly secretVault: SecretVault;
   private readonly authenticationEngine: DirectoryAuthenticationEngine;
+  private readonly kerberosKeyVault: KerberosKeyVault;
+  private readonly kerberosKdcEngine: KerberosKdcEngine;
   private readonly ldapServiceEngine: LdapServiceEngine;
   private authSessionId: string | null = null;
   private ldapConnection: LdapBoundConnection | null = null;
@@ -116,9 +121,13 @@ export class WinLabRuntimeAdapter {
     private readonly callbacks: RuntimeAdapterCallbacks = {}
   ) {
     this.secretVault = new SecretVault();
-    this.directoryEngine = new DirectoryEngine(this.repository, this.secretVault);
-    this.authenticationEngine = new DirectoryAuthenticationEngine(this.repository, this.secretVault);
+    this.kerberosKeyVault = new KerberosKeyVault();
     this.networkEngine = new NetworkEngine(repository);
+    this.directoryEngine = new DirectoryEngine(this.repository, this.secretVault);
+    this.authenticationEngine = new DirectoryAuthenticationEngine(
+      this.repository, this.secretVault, undefined, undefined, this.kerberosKeyVault
+    );
+    this.kerberosKdcEngine = new KerberosKdcEngine(repository, this.networkEngine, this.kerberosKeyVault);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.ldapServiceEngine = new LdapServiceEngine(repository, this.networkEngine, this.directoryEngine, this.authenticationEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
@@ -650,6 +659,36 @@ export class WinLabRuntimeAdapter {
         this.send('runtime.engine.response', result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error }, requestId);
       } catch {
         this.send('runtime.engine.response', { ok: false, error: { code: 'DC_LOCATOR_VALIDATION_FAILURE', message: 'The Host could not complete LDAP Ping validation.', retryable: true } }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'kerberos.as') {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'InvalidReference', message: 'Kerberos selects its KDC through the delivered network endpoint, not a Service Instance or Domain ID.', retryable: false }
+        }, requestId);
+        return;
+      }
+      const args = KerberosAsExchangeRequestSchema.safeParse(parsed.data.arguments);
+      if (!args.success) {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'KDC_INVALID_REQUEST', message: 'Kerberos AS exchange arguments failed validation.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.kerberosKdcEngine.exchangeAs(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+          args.data.serverAddress, args.data.transport, args.data.requestPayload, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: { ...result.error, retryable: false } }, requestId);
+      } catch {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'KDC_SERVER_UNAVAILABLE', message: 'The Host Kerberos KDC could not complete the AS exchange.', retryable: true }
+        }, requestId);
       }
       return;
     }
