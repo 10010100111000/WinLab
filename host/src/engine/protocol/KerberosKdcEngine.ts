@@ -399,6 +399,311 @@ export class KerberosKdcEngine {
     } };
   }
 
+  private async dispatchTgs(
+    labId: string,
+    target: KdcTarget,
+    payload: Uint8Array,
+    path: HostUdpDeliveryPath
+  ): Promise<Uint8Array> {
+    let request: KerberosTgsReq;
+    try { request = decodeTgsReq(payload); }
+    catch { throw new Error('The KDC received a malformed TGS-REQ DER message.'); }
+
+    const realm = target.domain.dnsName.toUpperCase();
+    const body = request.body;
+    if (body.realm.toUpperCase() !== realm) {
+      return this.error(target.domain, KDC_ERROR.wrongRealm, 'The requested TGS realm is not hosted by this KDC.');
+    }
+    if (body.sname.nameType !== 2 || body.sname.nameString.length !== 2
+      || body.sname.nameString.some(value => !value || value.length > 256)) {
+      return this.error(target.domain, KDC_ERROR.servicePrincipalUnknown, 'The requested service principal name is invalid.');
+    }
+    const supportedOptions = new Set([1, 8, 15, 27]);
+    for (let position = 0; position < 32; position += 1) {
+      if (bitSet(body.kdcOptions, position) && !supportedOptions.has(position)) {
+        return this.error(target.domain, KDC_ERROR.badOption, 'The requested TGS KDC option is not supported.');
+      }
+    }
+    const paTgsReq = request.padata.filter(value => value.type === 1);
+    if (paTgsReq.length !== 1) {
+      return this.error(target.domain, KDC_ERROR.badIntegrity, 'TGS-REQ must contain exactly one PA-TGS-REQ.');
+    }
+    let apReq;
+    try { apReq = decodeApReq(paTgsReq[0].value); }
+    catch { return this.error(target.domain, KDC_ERROR.badIntegrity, 'PA-TGS-REQ does not contain a valid AP-REQ.'); }
+    if (apReq.apOptions.some(value => value !== 0)) {
+      return this.error(target.domain, KDC_ERROR.badOption, 'AP-REQ options are not supported by this KDC profile.');
+    }
+
+    const tgt = apReq.ticket;
+    if (tgt.realm.toUpperCase() !== realm || tgt.sname.nameType !== 2
+      || tgt.sname.nameString.length !== 2
+      || tgt.sname.nameString[0].toLowerCase() !== 'krbtgt'
+      || tgt.sname.nameString[1].toUpperCase() !== realm) {
+      return this.error(target.domain, KDC_ERROR.badIntegrity, 'The presented ticket is not a TGT for this realm.');
+    }
+    const krbtgtObject = getKrbtgtObject(target);
+    const krbtgtKeyScope = krbtgtObject && krbtgtScope(labId, target.domain, krbtgtObject);
+    if (!krbtgtKeyScope) {
+      return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The Domain krbtgt key scope is unavailable.');
+    }
+    const krbtgtReferences = await this.keyVault.listReferences(krbtgtKeyScope);
+    const krbtgtReference = tgt.encryptedPart.kvno === undefined
+      ? null
+      : krbtgtReferences.find(reference => reference.kvno === tgt.encryptedPart.kvno);
+    const ticketEtype = tgt.encryptedPart.etype;
+    if (!krbtgtReference || (ticketEtype !== 17 && ticketEtype !== 18)
+      || !krbtgtReference.etypes.includes(ticketEtype)) {
+      return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT key version or encryption type is unavailable.');
+    }
+
+    let tgtPlaintext: Uint8Array | null = null;
+    let ticketPart: ReturnType<typeof decodeEncTicketPart> | null = null;
+    try {
+      const decrypted = await this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, keys =>
+        kerberosAesDecrypt(ticketEtype === 18 ? keys.aes256 : keys.aes128, 2,
+          tgt.encryptedPart.cipher, this.cryptoProvider)
+      );
+      if (!decrypted) return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT could not be decrypted.');
+      tgtPlaintext = decrypted;
+      try { ticketPart = decodeEncTicketPart(decrypted); }
+      catch { return this.error(target.domain, KDC_ERROR.badIntegrity, 'The decrypted TGT EncTicketPart is malformed.'); }
+    } catch {
+      return this.error(target.domain, KDC_ERROR.badIntegrity, 'TGT integrity verification failed.');
+    } finally {
+      tgtPlaintext?.fill(0);
+    }
+    if (!ticketPart) return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT EncTicketPart is unavailable.');
+
+    try {
+      const now = Math.floor(this.now() / 1000) * 1000;
+      const tgtFlags = ticketPart.flags;
+      if (bitSet(tgtFlags, 7)) {
+        return this.error(target.domain, KDC_ERROR.clientRevoked, 'The presented TGT is marked invalid.');
+      }
+      if (ticketPart.starttime.getTime() > now + MAX_CLOCK_SKEW_MS) {
+        return this.error(target.domain, KDC_ERROR.ticketNotYetValid, 'The presented TGT is not yet valid.');
+      }
+      if (ticketPart.endtime.getTime() <= now
+        || (ticketPart.renewTill && ticketPart.renewTill.getTime() <= now)) {
+        return this.error(target.domain, KDC_ERROR.ticketExpired, 'The presented TGT has expired.');
+      }
+      if (ticketPart.crealm.toUpperCase() !== realm
+        || ticketPart.cname.nameType !== 1 || ticketPart.cname.nameString.length !== 1) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT client identity is invalid.');
+      }
+      if (body.cname && (body.cname.nameType !== ticketPart.cname.nameType
+        || body.cname.nameString.map(value => value.toLowerCase()).join('/') !==
+          ticketPart.cname.nameString.map(value => value.toLowerCase()).join('/'))) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'KDC-REQ-BODY cname does not match the TGT client.');
+      }
+
+      const clientName = ticketPart.cname.nameString[0].toLowerCase();
+      const clientMatches = Object.values(target.replica.objects).filter(object =>
+        object.lifecycle === 'live' && object.objectClasses.includes('user')
+        && !object.objectClasses.includes('computer')
+        && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === clientName);
+      if (clientMatches.length !== 1) {
+        return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The TGT client principal no longer resolves uniquely.');
+      }
+      const client = clientMatches[0];
+      if ((integerAttribute(client, 'userAccountControl') ?? 512) & 0x0002) {
+        return this.error(target.domain, KDC_ERROR.clientRevoked, 'The TGT client account is disabled.');
+      }
+      if (ticketPart.key.etype !== 17 && ticketPart.key.etype !== 18) {
+        return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'The TGT session key uses an unsupported encryption type.');
+      }
+      if ((ticketPart.key.etype === 17 && ticketPart.key.value.length !== 16)
+        || (ticketPart.key.etype === 18 && ticketPart.key.value.length !== 32)) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT session key length is invalid.');
+      }
+      if (apReq.authenticator.etype !== ticketPart.key.etype || apReq.authenticator.kvno !== undefined) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The AP-REQ Authenticator encryption type is inconsistent with the TGT session key.');
+      }
+
+      let authenticatorPlaintext: Uint8Array | null = null;
+      let authenticator: ReturnType<typeof decodeAuthenticator>;
+      try {
+        authenticatorPlaintext = await kerberosAesDecrypt(ticketPart.key.value, 7,
+          apReq.authenticator.cipher, this.cryptoProvider);
+        authenticator = decodeAuthenticator(authenticatorPlaintext);
+      } catch {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The AP-REQ Authenticator could not be authenticated.');
+      } finally {
+        authenticatorPlaintext?.fill(0);
+      }
+      if (authenticator.crealm.toUpperCase() !== ticketPart.crealm.toUpperCase()
+        || authenticator.cname.nameType !== ticketPart.cname.nameType
+        || authenticator.cname.nameString.map(value => value.toLowerCase()).join('/') !==
+          ticketPart.cname.nameString.map(value => value.toLowerCase()).join('/')) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'Authenticator client identity does not match the TGT.');
+      }
+      const expectedChecksumType = ticketPart.key.etype === 18 ? 16 : 15;
+      if (!authenticator.checksum || authenticator.checksum.type !== expectedChecksumType
+        || authenticator.checksum.value.length !== 12) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGS Authenticator must include the matching AES keyed checksum.');
+      }
+      const requestBody = encodeKdcReqBody(body);
+      if (!await kerberosAesVerifyChecksum(ticketPart.key.value, 6, requestBody,
+        authenticator.checksum.value, this.cryptoProvider)) {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGS Authenticator checksum does not match KDC-REQ-BODY.');
+      }
+      if (Math.abs(now - authenticator.ctime.getTime()) > MAX_CLOCK_SKEW_MS) {
+        return this.error(target.domain, KDC_ERROR.clockSkew, 'TGS Authenticator time differs from the KDC by more than five minutes.');
+      }
+
+      const replayKey = [labId, target.domain.id, client.objectSid,
+        authenticator.ctime.getTime(), authenticator.cusec].join(':');
+      for (const [key, record] of this.tgsReplay) if (record.expiresAt <= now) this.tgsReplay.delete(key);
+      const requestDigest = toHex(payload);
+      const existingReplay = this.tgsReplay.get(replayKey);
+      if (existingReplay) {
+        if (existingReplay.sourceMachineId === path.sourceMachineId
+          && existingReplay.sourceAddress === path.sourceAddress
+          && existingReplay.requestDigest === requestDigest) {
+          return existingReplay.response.slice();
+        }
+        return this.error(target.domain, KDC_ERROR.repeat, 'The TGS Authenticator timestamp has already been used.');
+      }
+
+      const requestedSpn = body.sname.nameString.join('/').toLowerCase();
+      const serviceMatches = Object.values(target.replica.objects).filter(object =>
+        object.lifecycle === 'live' && object.objectClasses.includes('user')
+        && stringAttributeValues(object, 'servicePrincipalName')
+          .some(value => value.toLowerCase() === requestedSpn));
+      if (serviceMatches.length === 0) {
+        return this.error(target.domain, KDC_ERROR.servicePrincipalUnknown, 'No Directory account registers the requested servicePrincipalName.');
+      }
+      if (serviceMatches.length > 1) {
+        return this.error(target.domain, KDC_ERROR.principalNotUnique, 'The requested servicePrincipalName is registered on multiple Directory accounts.');
+      }
+      const serviceAccount = serviceMatches[0];
+      if (serviceAccount.objectClasses.includes('computer')) {
+        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'Computer-account service keys are not yet provisioned in the Kerberos Key Vault.');
+      }
+      if ((integerAttribute(serviceAccount, 'userAccountControl') ?? 512) & 0x0002) {
+        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account is disabled.');
+      }
+      const serviceCredential = serviceAccount.credentialRef;
+      const serviceScope = servicePrincipalScope(labId, target.domain, serviceAccount);
+      if (!serviceCredential || serviceCredential.purpose !== 'directory-user-password' || !serviceScope) {
+        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account has no Kerberos AES key binding.');
+      }
+      const serviceReference = await this.keyVault.referenceById(serviceScope, serviceCredential.id);
+      if (!serviceReference) {
+        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account Kerberos key reference is unavailable.');
+      }
+      const offered = body.etypes.filter((etype, index) =>
+        SUPPORTED_ETYPES.includes(etype as 17 | 18) && serviceReference.etypes.includes(etype as 17 | 18)
+          && body.etypes.indexOf(etype) === index);
+      if (!offered.length) {
+        return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type is shared with the service account.');
+      }
+      const serviceEtype = offered.includes(18) ? 18 : 17;
+
+      const nowDate = new Date(now);
+      if (body.till.getTime() <= now) {
+        return this.error(target.domain, KDC_ERROR.neverValid, 'The requested service ticket lifetime has already expired.');
+      }
+      if (body.from && body.from.getTime() > now + MAX_CLOCK_SKEW_MS) {
+        return this.error(target.domain, KDC_ERROR.badOption, 'Postdated service tickets are not supported.');
+      }
+      const starttime = nowDate;
+      const endtime = new Date(Math.min(body.till.getTime(), ticketPart.endtime.getTime(), now + MAX_TICKET_LIFETIME_MS));
+      if (endtime.getTime() <= starttime.getTime()) {
+        return this.error(target.domain, KDC_ERROR.ticketExpired, 'The TGT expires before a service ticket can be issued.');
+      }
+      let renewTill: Date | undefined;
+      const wantsRenewable = bitSet(body.kdcOptions, 8) || bitSet(body.kdcOptions, 27);
+      if (wantsRenewable) {
+        if (!bitSet(tgtFlags, 8) || !ticketPart.renewTill) {
+          return this.error(target.domain, KDC_ERROR.badOption, 'The TGT does not permit a renewable service ticket.');
+        }
+        const requestedRenew = body.rtime?.getTime() ?? ticketPart.renewTill.getTime();
+        renewTill = new Date(Math.min(requestedRenew, ticketPart.renewTill.getTime()));
+        if (renewTill.getTime() < endtime.getTime()) {
+          return this.error(target.domain, KDC_ERROR.badOption, 'Renewable service-ticket lifetime cannot end before the ticket.');
+        }
+      }
+      const flagPositions: number[] = [];
+      if (bitSet(tgtFlags, 1) && bitSet(body.kdcOptions, 1)) flagPositions.push(1);
+      if (bitSet(tgtFlags, 10)) flagPositions.push(10);
+      if (bitSet(tgtFlags, 12)) flagPositions.push(12);
+      if (renewTill) flagPositions.push(8);
+      const flags = kerberosFlags(...flagPositions);
+      const sessionKey = this.cryptoProvider.getRandomValues(new Uint8Array(serviceEtype === 18 ? 32 : 16));
+      let ticketPlaintext: Uint8Array | null = null;
+      let replyPlaintext: Uint8Array | null = null;
+      try {
+        ticketPlaintext = encodeEncTicketPart({
+          flags,
+          key: { etype: serviceEtype, value: sessionKey },
+          crealm: ticketPart.crealm,
+          cname: { nameType: ticketPart.cname.nameType, nameString: [...ticketPart.cname.nameString] },
+          authtime: ticketPart.authtime,
+          starttime,
+          endtime,
+          ...(renewTill ? { renewTill } : {})
+        });
+        const ticketCipher = await this.keyVault.withKeySet(serviceScope, serviceReference, keys =>
+          kerberosAesEncrypt(serviceEtype === 18 ? keys.aes256 : keys.aes128, 2,
+            ticketPlaintext!, this.cryptoProvider)
+        );
+        if (!ticketCipher) return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account key could not be decrypted.');
+        const replyKey = authenticator.subkey || ticketPart.key;
+        const replyUsage = authenticator.subkey ? 9 : 8;
+        replyPlaintext = encodeEncTgsRepPart({
+          key: { etype: serviceEtype, value: sessionKey },
+          nonce: body.nonce,
+          flags,
+          authtime: ticketPart.authtime,
+          starttime,
+          endtime,
+          ...(renewTill ? { renewTill } : {}),
+          srealm: realm,
+          sname: { nameType: body.sname.nameType, nameString: [...body.sname.nameString] }
+        });
+        const replyCipher = await kerberosAesEncrypt(replyKey.value, replyUsage, replyPlaintext, this.cryptoProvider);
+        const response = encodeTgsRep({
+          crealm: ticketPart.crealm,
+          cname: { nameType: ticketPart.cname.nameType, nameString: [...ticketPart.cname.nameString] },
+          ticket: {
+            realm,
+            sname: { nameType: body.sname.nameType, nameString: [...body.sname.nameString] },
+            encryptedPart: { etype: serviceEtype, kvno: serviceReference.kvno, cipher: ticketCipher }
+          },
+          encryptedPart: { etype: replyKey.etype, cipher: replyCipher },
+          padata: []
+        });
+        if (this.tgsReplay.size >= MAX_REPLAY_ENTRIES) {
+          let oldestKey: string | null = null;
+          let oldestExpiry = Number.POSITIVE_INFINITY;
+          for (const [key, record] of this.tgsReplay) {
+            if (record.expiresAt < oldestExpiry) {
+              oldestKey = key;
+              oldestExpiry = record.expiresAt;
+            }
+          }
+          if (oldestKey) this.tgsReplay.delete(oldestKey);
+        }
+        this.tgsReplay.set(replayKey, {
+          expiresAt: now + MAX_CLOCK_SKEW_MS,
+          sourceMachineId: path.sourceMachineId,
+          sourceAddress: path.sourceAddress,
+          requestDigest,
+          response: response.slice()
+        });
+        return response;
+      } finally {
+        sessionKey.fill(0);
+        ticketPlaintext?.fill(0);
+        replyPlaintext?.fill(0);
+      }
+    } finally {
+      ticketPart.key.value.fill(0);
+    }
+  }
+
   private error(domain: DomainState, errorCode: number, text: string, eData?: Uint8Array): Uint8Array {
     const now = new Date(Math.floor(this.now() / 1000) * 1000);
     return encodeKrbError({
