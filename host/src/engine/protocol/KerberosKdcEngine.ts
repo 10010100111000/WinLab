@@ -993,7 +993,7 @@ export class KerberosKdcEngine {
     let ticketPlaintext: Uint8Array | null = null;
     let replyPlaintext: Uint8Array | null = null;
     try {
-      ticketPlaintext = encodeEncTicketPart({
+      const ticketPartBase: KerberosEncTicketPart = {
         flags,
         key: { etype, value: sessionKey },
         crealm: realm,
@@ -1002,7 +1002,22 @@ export class KerberosKdcEngine {
         starttime,
         endtime,
         ...(renewTill ? { renewTill } : {})
+      };
+      const ticketChecksumInput = encodeEncTicketPartForPacChecksum({
+        ...ticketPartBase,
+        authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
       });
+      const pac = await this.keyVault.withKeySet(krbtgt.scope, krbtgt.reference, keys =>
+        signPac(pacBaseBuffers(lab, target.domain, target.dc, user, nowDate), {
+          serviceKey: keyForEtype(keys, etype),
+          krbtgtKey: keyForEtype(keys, etype)
+        }, ticketChecksumInput)
+      );
+      ticketChecksumInput.fill(0);
+      if (!pac) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The KDC could not sign the TGT PAC.');
+      const authorizationData = encodePacAuthorizationData(pac);
+      pac.fill(0);
+      ticketPlaintext = encodeEncTicketPart({ ...ticketPartBase, authorizationData });
       const ticketCipher = await this.keyVault.withKeySet(krbtgt.scope, krbtgt.reference, keys =>
         kerberosAesEncrypt(etype === 18 ? keys.aes256 : keys.aes128, 2, ticketPlaintext!, this.cryptoProvider)
       );
