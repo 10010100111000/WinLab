@@ -26,6 +26,9 @@ const prepareSchema = requestSchema.extend({
   username: z.string().trim().min(1).max(2048),
   password: z.string().min(1).max(1024)
 }).strict();
+const secureChannelSchema = requestSchema.extend({
+  expectedDomainGuid: z.string().regex(DOMAIN_GUID_PATTERN).optional()
+}).strict();
 type Target = { domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState; parent: DirectoryObjectRecord };
 type PendingTarget = { domain:DomainState; dc:DomainControllerState; replica:DirectoryReplicaState;
   account:DirectoryObjectRecord; membership:DomainMembershipPreparation };
@@ -264,8 +267,8 @@ export class DomainJoinEngine {
 
   async establishSecureChannel(rpc:RpcEngine,port:number,labId:string,machineId:string,runtimeId:string,
     request:unknown,correlationId:string=crypto.randomUUID()):Promise<Result<unknown>>{
-    const parsed=requestSchema.safeParse(request);
-    if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain DNS name and optional site are required.');
+    const parsed=secureChannelSchema.safeParse(request);
+    if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain DNS name, optional site and optional expected GUID are required.');
     if(!Number.isInteger(port)||port<49152||port>65535)
       return fail('DOMAIN_JOIN_INVALID_REQUEST','A dynamic Netlogon RPC endpoint port is required.');
     const caller=checkCaller(await this.repository.getLab(labId),machineId,runtimeId);
@@ -273,6 +276,8 @@ export class DomainJoinEngine {
     const located=await this.locator.locate(labId,machineId,{...parsed.data,service:'dc'},correlationId);
     if(!located.ok)return located;
     const selected=located.result.selected;
+    if(parsed.data.expectedDomainGuid&&selected.domainGuid.toLowerCase()!==parsed.data.expectedDomainGuid.toLowerCase())
+      return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The located DC Domain GUID does not match the requested Domain.');
     const lab=await this.repository.getLab(labId);
     const target=inspectPendingTarget(lab,machineId,runtimeId,selected);
     if(!target.ok)return target;
@@ -297,6 +302,14 @@ export class DomainJoinEngine {
     },caller.result,accountRid,correlationId,this.now,async()=>{
       const committed=await this.repository.mutateLab(labId,current=>{
         const previousRevision=current.runtimeState.directoryRevision;
+        const fresh=inspectPendingTarget(current,machineId,runtimeId,selected);
+        if(!fresh.ok)return {changed:false,value:fail(fresh.error.code,fresh.error.message)};
+        if(fresh.result.account.id!==account.id||fresh.result.dc.id!==dc.id||
+          fresh.result.membership.machineTrustRef?.id!==reference.id||
+          fresh.result.membership.machineTrustRef?.pairId!==reference.pairId||
+          fresh.result.membership.machineTrustRef?.generation!==reference.generation||
+          !['account-enabled','joined'].includes(fresh.result.membership.phase??'account-provisioned'))
+          return {changed:false,value:fail('DIRECTORY_REVISION_CONFLICT','The Computer account or machine-trust generation changed during secure-channel establishment.')};
         const marked=markDomainJoinSecureChannelEstablished(current,machineId,reference,correlationId,this.now());
         return {changed:marked.ok&&marked.directoryRevision!==previousRevision,value:marked};
       });
@@ -317,15 +330,23 @@ export class DomainJoinEngine {
     if(!caller.ok)return caller;
     const membership=lab.runtimeState.machines[machineId].domainMembership;
     if(!membership)return fail('DOMAIN_JOIN_NOT_PREPARED','Prepare the Computer account before joining the Domain.');
+    const domain=lab.runtimeState.domains[membership.domainId];
+    if(!domain||domain.dnsName.toLowerCase()!==parsed.data.domainDnsName.toLowerCase()||
+      domain.domainGuid.toLowerCase()!==parsed.data.expectedDomainGuid.toLowerCase())
+      return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The requested Domain identity does not match the prepared machine membership.');
     const phase=membership.phase??'account-provisioned';
     if(phase==='joined'&&membership.secureChannelState==='established')
       return {ok:true,result:publicMembership(lab,machineId)};
+    if(lab.runtimeState.directoryRevision!==parsed.data.expectedRevision)
+      return fail('DIRECTORY_REVISION_CONFLICT','Refresh the Domain Join status before continuing.');
     if(phase==='account-provisioned'){
       const enabled=await this.enableAccount(labId,machineId,runtimeId,parsed.data,correlationId);
       if(!enabled.ok)return enabled;
     }
     return this.establishSecureChannel(rpc,port,labId,machineId,runtimeId,
-      {domainDnsName:parsed.data.domainDnsName,...(parsed.data.siteName?{siteName:parsed.data.siteName}:{})},correlationId);
+      {domainDnsName:parsed.data.domainDnsName,
+        ...(parsed.data.siteName?{siteName:parsed.data.siteName}:{}),
+        expectedDomainGuid:parsed.data.expectedDomainGuid},correlationId);
   }
 
   async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {

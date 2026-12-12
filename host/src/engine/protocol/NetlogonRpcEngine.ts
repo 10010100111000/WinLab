@@ -65,6 +65,31 @@ function matchingRefs(member: MachineTrustReference | undefined, dc: MachineTrus
     Number.isSafeInteger(member.generation) && member.generation >= 1;
 }
 
+// A secure RPC association is bound to the exact member trust credential
+// generation used during Authenticate3. Identity equality alone is not enough:
+// after PasswordSet2, the previous session key must no longer authorize calls.
+export function sameNetlogonAccountGeneration(
+  established: NetlogonAccount | null, current: NetlogonAccount | null
+): boolean {
+  if (!established || !current || !established.enabled || !current.enabled) return false;
+  const left=established.reference,right=current.reference;
+  return established.scope.labId===current.scope.labId &&
+    established.scope.domainId===current.scope.domainId &&
+    established.scope.domainControllerId===current.scope.domainControllerId &&
+    established.scope.machineId===current.scope.machineId &&
+    established.runtimeId===current.runtimeId && established.dcRuntimeId===current.dcRuntimeId &&
+    established.computerObjectId===current.computerObjectId &&
+    established.accountRid===current.accountRid &&
+    established.accountName.toLowerCase()===current.accountName.toLowerCase() &&
+    established.objectSid===current.objectSid &&
+    established.netbiosDomainName?.toLowerCase()===current.netbiosDomainName?.toLowerCase() &&
+    established.dnsDomainName?.toLowerCase()===current.dnsDomainName?.toLowerCase() &&
+    established.dnsHostName?.toLowerCase()===current.dnsHostName?.toLowerCase() &&
+    left.endpoint==='member' && right.endpoint==='member' &&
+    left.id===right.id && left.pairId===right.pairId &&
+    left.generation===right.generation && left.format===right.format;
+}
+
 // Resolve on the destination DC's writable domain replica, never search a
 // different lab/replica or accept a client-supplied reference/SID/account ID.
 export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPeer): NetlogonAccount | null {
@@ -177,14 +202,7 @@ export function createNetlogonRpcEndpoint(
               dnsDomainName: account.dnsDomainName,
               ...(account.dnsHostName ? { dnsHostName: account.dnsHostName } : {})
             };
-            const sameAccount = (fresh: NetlogonAccount | null) => !!fresh && fresh.enabled &&
-              fresh.computerObjectId === account.computerObjectId && fresh.accountRid === account.accountRid &&
-              fresh.accountName.toLowerCase() === account.accountName.toLowerCase() &&
-              fresh.objectSid===account.objectSid &&
-              fresh.netbiosDomainName?.toLowerCase() === account.netbiosDomainName!.toLowerCase() &&
-              fresh.dnsDomainName?.toLowerCase() === account.dnsDomainName!.toLowerCase() &&
-              fresh.dnsHostName?.toLowerCase() === account.dnsHostName?.toLowerCase();
-            const valid = async () => sameAccount(await resolveAccount(bound));
+            const valid = async () => sameNetlogonAccountGeneration(account, await resolveAccount(bound));
             if (!securityContexts.stage(grant, material, valid, requestedFlags, response.negotiateFlags)) {
               return fail(NTSTATUS.STATUS_ACCESS_DENIED);
             }

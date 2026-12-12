@@ -9,7 +9,7 @@ import { DC_FLAGS } from '../protocol/CldapWire';
 import { DomainJoinEngine } from './DomainJoinEngine';
 import { RpcEngine, RpcEndpointRegistry } from '../protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint, resolveDirectoryNetlogonAccount, negotiateNetlogonRpc,
-  establishNetlogonSecureChannel } from '../protocol/NetlogonRpcEngine';
+  establishNetlogonSecureChannel, sameNetlogonAccountGeneration } from '../protocol/NetlogonRpcEngine';
 import { NTSTATUS } from '../protocol/NetlogonWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
@@ -383,7 +383,30 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await join.enableAccount(labId,'server-01',clientRuntimeId,{...enableArgs,expectedRevision:enableArgs.expectedRevision-1}))
       .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
     expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
-    const joined=await join.join(rpc,49160,labId,'server-01',clientRuntimeId,enableArgs,'corr-full-domain-join');
+    const beforeAclCheck=structuredClone(repository.lab);
+    const pendingReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
+    const pendingAccount=pendingReplica.objects[state().machines['server-01'].domainMembership!.computerObjectId];
+    const protectedReplica=Object.values(beforeAclCheck.runtimeState.directoryReplicas)
+      .find(r=>r.partitionId===domain.namingContextPartitionId)!;
+    const protectedDescriptor=protectedReplica.securityDescriptors[pendingAccount.securityDescriptorId!];
+    protectedDescriptor.dacl.unshift({
+      aceType:'deny',trusteeSid:domain.domainSid+'-512',accessMask:0x20,
+      objectTypeGuid:'bf967a68-0de6-11d0-a285-00aa003049e2',
+      inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    repository.lab=LabRecordSchema.parse(beforeAclCheck);
+    expect(await join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-denied-by-dacl'))
+      .toMatchObject({ok:false,error:{code:'DIRECTORY_NOT_AUTHORIZED'}});
+    expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
+    repository.lab=beforeAclCheck;
+    const concurrentEnable=await Promise.all([
+      join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-a'),
+      join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-b')
+    ]);
+    expect(concurrentEnable.filter(value=>value.ok)).toHaveLength(1);
+    expect(concurrentEnable.filter(value=>!value.ok)).toHaveLength(1);
+    const currentJoinArgs={...enableArgs,expectedRevision:state().directoryRevision};
+    const joined=await join.join(rpc,49160,labId,'server-01',clientRuntimeId,currentJoinArgs,'corr-full-domain-join');
     if(!joined.ok)throw new Error('Domain Join failed: '+JSON.stringify(joined));
     expect(joined).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
       accountEnabled:true,secureChannelState:'established',joined:true,trustEstablished:true}});
@@ -415,6 +438,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const rotatedMembership=state().machines['server-01'].domainMembership!;
     const rotatedReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
     const rotatedAccount=rotatedReplica.objects[rotatedMembership.computerObjectId];
+    const rotatedResolved=resolveDirectoryNetlogonAccount(repository.lab,peer);
+    expect(rotatedResolved).not.toBeNull();
+    expect(sameNetlogonAccountGeneration(enabledResolved,rotatedResolved)).toBe(false);
+    expect(sameNetlogonAccountGeneration(rotatedResolved,rotatedResolved)).toBe(true);
     expect(rotatedMembership.machineTrustRef).toMatchObject({endpoint:'member',generation:2});
     expect(rotatedMembership.phase).toBe('account-enabled');
     expect(rotatedMembership.secureChannelState).toBe('not-established');
