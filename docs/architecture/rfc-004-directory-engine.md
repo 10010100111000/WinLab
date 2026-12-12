@@ -713,16 +713,16 @@ Host 模拟器中的 Domain Join 生命周期必须依次满足：
 
 ## 12. 凭据与 SecretRef
 
-- Directory Object Attribute Bag 不存储明文密码。
-- unicodePwd、dBCSPwd、NT Hash、Kerberos Key 等敏感材料只能通过受控 Secret Store / SecretRef 访问。
+- Directory Object Attribute Bag 不存储明文密码、NT Hash 或 Kerberos AES Key。
+- 用户密码通过受控 SecretVault / SecretRef 管理；Computer Account 机器密码只通过 MachineTrustVault / MachineTrustReference 管理。Kerberos AES keyset 由 RFC 005 KDC Host Service 派生并存放在独立 KerberosKeyVault；Directory Engine 不读取或返回 key bytes。
 - DSRM Secret 属于 DC 的 Machine-local Security State，不是域用户密码；DomainControllerState 只保存 SecretRef，不保存 Secret 内容。
 - SecretVault 使用独立 IndexedDB 数据库保存 PBKDF2-SHA256 verifier；DSRM SecretRecord 同时绑定 LabId 与 owning MachineId。明文只在创建 / 验证请求期间存在于内存，不进入 LabRecord、Provider Snapshot、事件或日志。
-- SecretVault 当前提供 DSRM 与域用户密码验证所需的 PBKDF2-SHA256 verifier；NTLM / Kerberos 派生材料由后续认证阶段单独定义。
+- SecretVault 当前提供 DSRM 与域用户密码验证所需的 PBKDF2-SHA256 verifier。RFC 005 已定义受限 Kerberos AS / TGS 的 AES128 / AES256 keyset 派生；NTLM Hash、NTLM 网络认证及完整 Windows 密码认证仍未实现。
 - 事件、错误、PowerShell Transcript 和常规 Lab Export 不得包含明文或可直接复用的认证材料。
 - 默认 Lab Export 不包含 Secret；完整导出必须单独提示并获得确认。
 - 浏览器 IndexedDB 是本地模拟数据存储，不得宣传为加密保险箱。
 - Password Change / Reset 必须执行当前支持的密码策略与权限检查，并产生不含敏感材料的目录事件；当前仅校验长度（8–1024 字符），不是完整 Domain Password Policy。
-- Kerberos Key 派生、NTLM 兼容材料和密码散列展示由后续认证 RFC 定义；Directory Engine 只持有 SecretRef。
+- Directory Engine 只持有 SecretRef 和 MachineTrustReference，不持有 Kerberos AES keyset。Computer Account keyset 的 Key Vault scope 绑定 Lab、Domain、Computer SID、sAMAccountName、Realm 和 principal kind；其 reference ID 对应当前 DC endpoint MachineTrustReference。机器密码轮换会生成新的 key reference 和 kvno；旧 keyset 保留以支持已签发票据的有效期。原始机器密码和 AES key bytes 不进入 LabRecord、Provider Snapshot、Directory Event 或 Runtime。
 
 ### 12.1 Credential Lifecycle v1
 
