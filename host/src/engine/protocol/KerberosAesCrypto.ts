@@ -18,6 +18,12 @@ function requireCrypto(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
+function toArrayBuffer(value: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(value.length);
+  copy.set(value);
+  return copy.buffer;
+}
+
 function concat(...parts: Uint8Array[]): Uint8Array {
   const length = parts.reduce((sum, part) => sum + part.length, 0);
   const result = new Uint8Array(length);
@@ -134,7 +140,7 @@ class AesBlockCipher {
     const plaintext = new Uint8Array(await this.cryptoProvider.subtle.decrypt(
       { name: 'AES-CBC', iv: Uint8Array.from(ZERO_IV).buffer },
       this.key,
-      concat(block, secondCipher).buffer
+      toArrayBuffer(concat(block, secondCipher))
     ));
     requireCrypto(plaintext.length === BLOCK_SIZE, 'AES block decryption did not produce one block.');
     return plaintext;
@@ -152,7 +158,7 @@ export async function kerberosAesCtsEncrypt(
   const fullBlocks = Math.floor(plaintext.length / BLOCK_SIZE);
   const remainder = plaintext.length % BLOCK_SIZE;
   const prior: Uint8Array[] = [];
-  let previous = Uint8Array.from(ZERO_IV);
+  let previous: Uint8Array<ArrayBufferLike> = Uint8Array.from(ZERO_IV);
 
   if (remainder === 0) {
     for (let index = 0; index < fullBlocks; index += 1) {
@@ -221,7 +227,7 @@ export async function kerberosAesCtsDecrypt(
     : Uint8Array.from(ZERO_IV);
   const lastFullPlaintext = xor(await cipher.decryptBlock(stolen), previous);
   const priorPlaintext: Uint8Array[] = [];
-  let chain = Uint8Array.from(ZERO_IV);
+  let chain: Uint8Array<ArrayBufferLike> = Uint8Array.from(ZERO_IV);
   for (let offset = 0; offset < priorCiphertext.length; offset += BLOCK_SIZE) {
     const block = priorCiphertext.slice(offset, offset + BLOCK_SIZE);
     priorPlaintext.push(xor(await cipher.decryptBlock(block), chain));
