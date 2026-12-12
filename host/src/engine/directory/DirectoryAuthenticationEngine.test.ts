@@ -292,6 +292,52 @@ describe('Directory Authentication Engine', () => {
     expect(await invoke('group.members.list', { groupId: domainUsers.id, recursive: false }))
       .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
 
+    const membershipGroupResult = await directory.execute(labId, machineId, runtimeId, 'object.create', {
+      partitionId: replica.partitionId,
+      parentObjectId: users.id,
+      objectClass: 'group',
+      rdnValue: 'Read-Membership-Group',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'Read-Membership-Group' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-read-membership-group-create', adminContext);
+    if (!membershipGroupResult.ok) throw new Error(JSON.stringify(membershipGroupResult));
+    const membershipGroup = membershipGroupResult.result as DirectoryObjectRecord;
+    const membershipAdded = await invoke('group.member.add', {
+      groupId: membershipGroup.id, memberId: alice.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, adminContext);
+    expect(membershipAdded.ok).toBe(true);
+
+    const memberFilter = {
+      partitionId: replica.partitionId, baseDn: membershipGroup.distinguishedName, scope: 'base',
+      filter: { op: 'eq', attribute: 'member', value: { type: 'dn', value: alice.distinguishedName } }
+    };
+    const memberOfFilter = {
+      partitionId: replica.partitionId, baseDn: alice.distinguishedName, scope: 'base',
+      filter: { op: 'eq', attribute: 'memberOf', value: { type: 'dn', value: membershipGroup.distinguishedName } }
+    };
+    expect(await invoke('object.search', memberFilter)).toMatchObject({
+      ok: true, result: { total: 1, objects: [{ attributes: { member: [{ type: 'dn', value: alice.distinguishedName }] } }] }
+    });
+    expect(await invoke('object.search', memberOfFilter)).toMatchObject({
+      ok: true, result: { total: 1, objects: [{ attributes: { memberOf: [{ type: 'dn', value: membershipGroup.distinguishedName }] } }] }
+    });
+
+    // Linked membership filters are subject to the linked attribute's own
+    // Read Property ACE, not merely object visibility or the group list UI.
+    await addAce(membershipGroup.id, {
+      aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ReadProperty,
+      objectTypeGuid: 'bf9679c0-0de6-11d0-a285-00aa003049e2'
+    });
+    expect(await invoke('object.search', memberFilter))
+      .toMatchObject({ ok: true, result: { total: 0, objects: [] } });
+    await addAce(alice.id, {
+      aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ReadProperty,
+      objectTypeGuid: 'bf967991-0de6-11d0-a285-00aa003049e2'
+    });
+    expect(await invoke('object.search', memberOfFilter))
+      .toMatchObject({ ok: true, result: { total: 0, objects: [] } });
+
     await addAce(users.id, { aceType: 'deny', trusteeSid: deniedPrincipalSid, accessMask: DirectoryAccessMask.ListChildren });
     expect(await get()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_FOUND' } });
     expect(await invoke('object.search', searchArgs)).toMatchObject({ ok: true, result: { objects: [], total: 0, nextOffset: null } });
