@@ -471,7 +471,9 @@ export class LdapServiceEngine {
       return fail('LDAP_SESSION_INVALID', 'The LDAP Bind session is no longer valid.');
     }
     const messageId = randomMessageId();
-    const cookie = parsed.data.cookie ? base64ToBytes(parsed.data.cookie) : new Uint8Array();
+    let cookie: Uint8Array;
+    try { cookie = parsed.data.cookie ? base64ToBytes(parsed.data.cookie) : new Uint8Array(); }
+    catch { return fail('LDAP_INVALID_COOKIE', 'The LDAP paging cookie is not valid Base64.'); }
     let requestPayload: Uint8Array;
     try {
       requestPayload = encodeSearchRequest({
@@ -491,7 +493,10 @@ export class LdapServiceEngine {
     }
     const delivery = await this.deliverRequest(labId, callerMachineId, connection.serverAddress, requestPayload, correlationId);
     if (!delivery.ok) return delivery;
-    const target = activeDirectoryTarget(await this.repository.getLab(labId), delivery.result);
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return fail('LDAP_SERVER_UNAVAILABLE', 'The Lab state could not be read.'); }
+    const target = activeDirectoryTarget(lab, delivery.result);
     if (!target || target.dcId !== connection.domainControllerId
       || target.machineId !== connection.domainControllerMachineId || target.runtimeId !== connection.domainControllerRuntimeId) {
       return fail('LDAP_SERVER_UNAVAILABLE', 'The bound Domain Controller endpoint is no longer available.');
