@@ -85,10 +85,12 @@ describe('LDAPv3 BER wire codec', () => {
     if (entry.kind !== 'search-entry') throw new Error('Expected SearchResultEntry.');
     expect(new TextDecoder().decode(entry.attributes[1].values[1])).toBe('person');
 
-    const done = decodeLdapResponse(encodeSearchDone(4, 0, '', 100, encodeOffsetCookie(100)));
-    expect(done).toMatchObject({ kind: 'search-done', messageId: 4, resultCode: 0, pageSize: 100 });
+    const done = decodeLdapResponse(encodeSearchDone(4, 0, '', 1234, encodeOffsetCookie(100)));
+    expect(done).toMatchObject({ kind: 'search-done', messageId: 4, resultCode: 0, estimatedSize: 1234 });
     if (done.kind !== 'search-done' || !done.cookie) throw new Error('Expected paged SearchResultDone.');
     expect(decodeOffsetCookie(done.cookie)).toBe(100);
+    const emptyPage = decodeLdapResponse(encodeSearchDone(5, 0, '', 0, new Uint8Array(), '', true));
+    expect(emptyPage).toMatchObject({ kind: 'search-done', messageId: 5, estimatedSize: 0, cookie: new Uint8Array() });
   });
 
   it('uses Active Directory binary encodings for GUID and SID values', () => {
