@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.13  
+> 版本：0.14  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1065,9 +1065,9 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 
 - Hosted ADUC 使用 Host Directory 的只读结果投影，提供域账户登录、退出、刷新和可读属性查看。该投影仅存在于当前窗口，不是另一份目录数据库。
 - Hosted PowerShell 支持 Get-ADUser、Get-ADGroup、Get-ADComputer、Get-ADOrganizationalUnit、Get-ADObject、Get-ADGroupMember、Get-ADPrincipalGroupMembership、Get-ADDomain。查询使用当前 Host 身份，支持有限的 Identity、Filter、LDAPFilter、SearchBase / SearchScope；不支持的过滤规则或 Server / Credential 参数明确报错。
-- Directory Client 已封装对象 CRUD、成员关系和密码操作；常用 PowerShell 写命令已接入，ADUC 写入对话框仍待迁移。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
+- Directory Client 已封装对象 CRUD、成员关系和密码操作；常用 PowerShell 写命令已接入，ADUC 常用单对象写入对话框已迁移。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
 - Browser Integration Test 通过实际 AD DS 提升模型建立目录环境，验证 Host 预检查无副作用、正常重启后保留 Forest、ADUC 和 PowerShell 可见同一 Host 对象、Revision 冲突及退出后的结果清除。
-- **尚未完成**：现有 Legacy ADUC 属性编辑与完整 MMC 树、完整 PowerShell 写命令参数与批量操作、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
+- **尚未完成**：完整 ADUC 属性页及 Security / Advanced Security Settings、完整 PowerShell 写命令参数与批量操作、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
 
 
 ### Hosted AD DS Promotion v1
@@ -1093,3 +1093,16 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 - WhatIf 不执行写入；Confirm 可在标准 PowerShell 确认流程中控制。若写入后对象不可读取，PassThru 不返回未授权属性。旧 Standalone 命令仍调用原本地模型。
 
 端到端测试覆盖创建、修改、移动、重命名、删除、单成员增删、域用户密码设置和启停、WhatIf、拒绝不支持的参数与批量操作、普通用户 ACL 拒绝，以及已打开 ADUC 的共享状态刷新。尚未覆盖所有 Cmdlet 组合、完整 Windows PowerShell 行为及 ADUC 的交互写入。
+
+
+### Hosted ADUC Management v1
+
+Hosted ADUC 复用现有 `WS.mmc.create`、目录树、结果列表和 Win32 表单组件，不引入新的管理应用。授权视图由 Host domain.get 和完整分页 object.search 构成，所有页和域记录必须匹配同一 Directory Revision；视图只在窗口内保留，不写入 Provider Snapshot 或 `WS.state.ad`。目录树只使用当前身份可见的容器与父子关系；选中容器后右侧列出其直接子对象。手动 Refresh / F5 与 Directory Client 的修改通知都重新查询 Host。
+
+- 支持通过 New 菜单及 MMC 工具栏创建 User、Group、OU、Computer；User 默认禁用，密码重置、启用为独立操作。
+- 属性对话框显示 Host 返回的身份信息与可读属性；目前仅对支持的对象类编辑 Description，以及 User / Computer 的 Display Name，不发送未修改属性。
+- 支持单对象 Rename、Move、Delete、Enable / Disable、Password Reset，以及 Members / Member Of 的直接成员关系查询及单成员增删。所有权限、对象约束与密码规则仍由 Host 检查。
+- 打开写对话框时捕获身份 epoch 和 Directory Revision；提交不替换为新版本。发生身份变化时清除旧视图并关闭旧身份对话框；刷新失败或未认证时清除授权视图。
+- 保留 Standalone 的现有 ADUC 与本地模型。尚不支持完整 Windows ADUC 属性页、批量操作、递归删除、意外删除保护、Security / Advanced Security Settings 和完整 MMC Advanced Features；当前仅迁移窗口级菜单及对话框，其他旧应用调用入口仍待处理。
+
+浏览器测试覆盖真实 MMC 树导航、通过 GUI 创建 OU 和禁用用户、编辑属性、PowerShell 反查同一对象，以及退出登录清除目录树、属性对话框和结果。其他 GUI 写操作仍需更完整的交互测试。

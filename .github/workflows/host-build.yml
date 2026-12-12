@@ -55,6 +55,7 @@ jobs:
           node --check js/model/dns.js
           node --check js/model/directory-client.js
           node --check js/apps/aduc.js
+          node --check js/core/mmc.js
           node --check js/model/ad.js
           node --check js/apps/sm-adds-wizard.js
           node --check js/model/system.js

@@ -152,7 +152,7 @@
         { label: '&View', items: viewItems },
         { label: 'New &Window from Here', disabled: true },
         { separator: true },
-        { label: 'Re&fresh', action: refresh },
+        { label: 'Re&fresh', action: requestRefresh },
         v && v.columns && v.exportList !== false ? { label: 'Export &List...', action: exportList } : null,
         { separator: true },
         n.properties ? { label: 'P&roperties', action: () => n.properties(mmc) } : null,
@@ -173,7 +173,7 @@
       return tidy([
         ...(view && view.menu ? view.menu([], mmc) : []),
         { separator: true },
-        { label: 'Re&fresh', action: refresh },
+        { label: 'Re&fresh', action: requestRefresh },
         view && view.columns && view.exportList !== false ? { label: 'Export &List...', action: exportList } : null,
         { separator: true },
         { label: '&View', items: viewItems },
@@ -219,7 +219,7 @@
         { separator: true },
         { icon: I.properties, title: 'Properties', action: () => { const r = rows(); if (focusPane === 'result' && hasProps(r)) view.properties(r[0], mmc); else if (current && current.properties) current.properties(mmc); },
           enabled: () => (focusPane === 'result' && hasProps(rows())) || !!(current && current.properties && (focusPane !== 'result' || !rows().length)) },
-        { icon: I.refresh, title: 'Refresh', action: refresh },
+        { icon: I.refresh, title: 'Refresh', action: requestRefresh },
         { icon: I.exportList, title: 'Export List', action: exportList, enabled: () => !!list && view.exportList !== false },
         { separator: true },
         { icon: I.help, title: 'Help', action: help },
@@ -309,6 +309,9 @@
       descBar.style.display = opts.descBar && descBar.textContent ? '' : 'none';
       if (tb) tb.update();
     }
+
+    // A hosted snap-in may require asynchronous authoritative reads on manual refresh.
+    function requestRefresh() { return o.onRefresh ? o.onRefresh(mmc) : refresh(); }
 
     function refresh() {
       const id = current && current.id;
@@ -404,7 +407,7 @@
     /* ---------------- keyboard + live refresh ---------------- */
     root.addEventListener('keydown', e => {
       if (WS.ui.menusOpen()) return;
-      if (e.key === 'F5') { e.preventDefault(); refresh(); }
+      if (e.key === 'F5') { e.preventDefault(); requestRefresh(); }
       else if (e.key === 'Backspace' && !/INPUT|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); up(); }
       else if (e.key === 'ArrowLeft' && e.altKey) { e.preventDefault(); back(); }
       else if (e.key === 'ArrowRight' && e.altKey) { e.preventDefault(); forward(); }

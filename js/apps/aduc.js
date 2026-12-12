@@ -1,4 +1,4 @@
-/* Active Directory Users and Computers (dsa.msc). All directory changes use WS.ad.
+/* Active Directory Users and Computers (dsa.msc). Standalone uses WS.ad; Hosted uses WS.directory.
  * WS.aduc exposes the dialogs for callers/tests; launch returns a window with win.aduc.mmc. */
 (function () {
   'use strict';
@@ -238,99 +238,357 @@
     ].filter(Boolean);
   }
 
-  // Hosted mode reads Host-owned objects directly. This first adapter exposes
-  // a read-only directory browser; legacy property editors are not invoked.
+  // Hosted ADUC uses the same MMC frame and Win32 controls as Standalone.
+  // The snapshot is a disposable, authorized view, never a directory store.
   function launchHosted(opts = {}) {
     const D = WS.directory;
-    const win = WS.wm.create({ app: 'dsa', title, icon: I.adRoot, width: 1000, height: 640 });
-    const status = h('div', { className: 'hosted-aduc-status', role: 'status', style: 'padding:8px 10px' });
-    const heading = h('div', { style: 'padding:6px 10px;font-weight:600' }, 'Host Directory');
-    let rows = [], generation = 0, closed = false;
-    const list = WS.ui.listView({
-      columns: [
-        { key: 'rdnValue', label: 'Name', width: 190 },
-        { key: 'objectClass', label: 'Type', width: 150, value: o => labels[D.structuralClass(o)] || D.structuralClass(o) },
-        { key: 'description', label: 'Description', width: 170, value: o => D.attribute(o, 'description').join('; ') },
-        { key: 'distinguishedName', label: 'Distinguished Name', width: 390 }
-      ],
-      rows: () => rows, getId: o => o.id, multi: false, sortKey: 'rdnValue',
-      icon: o => icon({ type: D.structuralClass(o), enabled: D.attribute(o, 'userAccountControl').length
-        ? !(D.attribute(o, 'userAccountControl')[0] & 2) : undefined }),
-      onActivate: showObject
-    });
-    list.el.classList.add('hosted-aduc-results');
-    list.el.style.flex = '1';
-    list.el.style.minHeight = '0';
-
-    function clearRows() { rows = []; list.refresh(); }
-    function showObject(o) {
-      if (!o || !rows.some(row => row.id === o.id)) return;
-      // Only properties already projected by the Host are displayed.
-      const values = Object.entries(o.attributes || {}).map(([key, entries]) =>
-        key + ': ' + entries.map(v => String(v.value)).join('; '));
-      WS.ui.msgbox({ title: o.rdnValue, message: o.distinguishedName,
-        detail: ['Object class: ' + D.structuralClass(o), 'Object GUID: ' + o.objectGuid,
-          ...(o.objectSid ? ['SID: ' + o.objectSid] : []), ...values].join('\n'), width: 620 });
+    const rootId = 'hosted-aduc-root';
+    const dialogs = new Map();
+    let mmc, snapshot = null, generation = 0, closed = false, loading = false;
+    let message = 'Sign in with a domain account to read the directory.';
+    const kinds = ['domainDNS', 'builtinDomain', 'organizationalUnit', 'container'];
+    const type = o => D.structuralClass(o);
+    const isContainer = o => !!o && kinds.includes(type(o));
+    const canNew = o => isContainer(o) && type(o) !== 'builtinDomain';
+    const principal = o => ['user', 'computer', 'group'].includes(type(o));
+    const account = o => ['user', 'computer'].includes(type(o));
+    const get = id => snapshot?.byId.get(id);
+    const children = id => snapshot?.children.get(id) || [];
+    const val = (o, name) => D.attribute(o, name);
+    const rowIcon = o => icon({ type: type(o), enabled: val(o, 'userAccountControl').length
+      ? !(val(o, 'userAccountControl')[0] & 2) : undefined });
+    const cols = [
+      { key: 'rdnValue', label: 'Name', width: 200 },
+      { key: 'type', label: 'Type', width: 160, value: o => labels[type(o)] || type(o) },
+      { key: 'description', label: 'Description', width: 230, value: o => val(o, 'description').join('; ') }
+    ];
+    const str = value => [{ type: 'string', value }];
+    const int = value => [{ type: 'integer', value }];
+    const fail = (code, message) => Object.assign(new Error(message), { code });
+    const errorText = cause => (cause.code ? cause.code + ': ' : '') + (cause.message || 'Host Directory operation failed.');
+    const report = cause => WS.ui.msgbox({ title, icon: 'error', message: errorText(cause) });
+    function status(rows = []) {
+      return snapshot ? (rows.length ? rows.length + ' selected • ' : '') + 'Directory Revision ' + snapshot.revision + (loading ? ' • Refreshing…' : '') : message;
+    }
+    function currentGuard() {
+      if (closed || loading || !snapshot) throw fail('DIRECTORY_REVISION_REQUIRED', 'Refresh and select an object before editing.');
+      const state = snapshot;
+      const identityGuard = state.guard;
+      identityGuard();
+      return {
+        state, revision: state.revision, guard: () => {
+          if (closed) throw fail('RuntimeNotReady', 'This console is closed.');
+          identityGuard();
+          // Never silently replace the revision captured when the dialog opened.
+          if (!snapshot || snapshot.revision !== state.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The directory changed. Close this dialog and reopen it after refreshing.');
+        },
+        identityGuard
+      };
+    }
+    function useObject(o, context) {
+      if (!o || context.state.byId.get(o.id) !== o) throw fail('DIRECTORY_REVISION_CONFLICT', 'Select the object again in the current directory view.');
+      return o;
+    }
+    function closeDialogs(invalidOnly = false) {
+      for (const [frame, guard] of dialogs) {
+        if (invalidOnly) {
+          try { guard(); continue; } catch (_) {}
+        }
+        frame.close(null);
+        dialogs.delete(frame);
+      }
+    }
+    async function edit(o, context, { title: dialogTitle, content, submit, okLabel, width, authOperation = false }) {
+      let frame;
+      const result = await formDialog({
+        title: dialogTitle, width, content, okLabel,
+        onCreate: f => { frame = f; dialogs.set(f, context.identityGuard); },
+        submit: async () => {
+          try {
+            context.guard();
+            await submit(context.revision);
+            return { ok: true };
+          } catch (cause) {
+            try { context.identityGuard(); } catch (_) {
+              frame.close(null);
+              if (authOperation && !closed) await WS.ui.msgbox({ title: dialogTitle, icon: 'error',
+                message: 'The credential operation did not complete successfully (' + (cause.code || 'Error') + '). Refresh before retrying.' });
+              return false;
+            }
+            return { ok: false, error: errorText(cause) };
+          }
+        }
+      });
+      if (frame) dialogs.delete(frame);
+      return result;
+    }
+    function action(fn) {
+      return async (...args) => {
+        try { await fn(...args); }
+        catch (cause) { if (!closed) await report(cause); }
+      };
+    }
+    function selectOptions(objects) {
+      return [{ value: '', label: 'Select an object' }, ...objects.slice().sort((a, b) => a.distinguishedName.localeCompare(b.distinguishedName))
+        .map(o => ({ value: o.id, label: o.distinguishedName }))];
     }
 
-    async function refresh() {
-      const id = ++generation;
-      clearRows();
-      status.textContent = 'Connecting to Host Directory…';
+    const createObject = action(async (parent, kind) => {
+      const ctx = currentGuard();
+      useObject(parent, ctx);
+      if (!canNew(parent) || (kind === 'organizationalUnit' && !['domainDNS', 'organizationalUnit'].includes(type(parent)))) return;
+      const name = field('name', F.text({ maxLength: 64 }));
+      const sam = field('sam', F.text({ maxLength: 20 }));
+      const description = field('description', F.text({ maxLength: 1024 }));
+      const given = field('givenName', F.text({ maxLength: 64 }));
+      const surname = field('sn', F.text({ maxLength: 64 }));
+      const upn = field('upn', F.text({ maxLength: 256 }));
+      const scope = field('scope', F.select(['Global', 'DomainLocal', 'Universal'], 'Global'));
+      const category = field('category', F.select(['Security', 'Distribution'], 'Security'));
+      let generated = '';
+      name.addEventListener('input', () => {
+        if (!sam.value || sam.value === generated) sam.value = (name.value + (kind === 'computer' ? '$' : '')).slice(0, 20);
+        generated = sam.value;
+      });
+      await edit(parent, ctx, {
+        title: 'New Object - ' + labels[kind],
+        content: h('div', F.note('Create in: ' + parent.distinguishedName), F.row('Name:', name),
+          kind !== 'organizationalUnit' ? F.row('Account name:', sam) : null,
+          kind === 'user' ? F.row('First name:', given) : null, kind === 'user' ? F.row('Last name:', surname) : null,
+          kind === 'user' ? F.row('User logon name:', upn) : null,
+          F.row('Description:', description), kind === 'group' ? F.row('Group scope:', scope) : null,
+          kind === 'group' ? F.row('Group type:', category) : null,
+          kind === 'user' ? F.note('The user is created disabled. Set a password and enable the account separately.') : null,
+          kind === 'organizationalUnit' ? F.note('Accidental deletion protection is not yet supported in Hosted mode.') : null),
+        submit: revision => {
+          if (!name.value.trim() || (kind !== 'organizationalUnit' && !sam.value.trim())) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Enter the required name and account name.');
+          const attributes = {};
+          if (description.value) attributes.description = str(description.value);
+          if (kind !== 'organizationalUnit') attributes.sAMAccountName = str(sam.value);
+          if (kind === 'user') {
+            attributes.userAccountControl = int(514);
+            if (given.value) attributes.givenName = str(given.value);
+            if (surname.value) attributes.sn = str(surname.value);
+            if (upn.value) attributes.userPrincipalName = str(upn.value);
+          }
+          if (kind === 'computer') attributes.userAccountControl = int(4096);
+          if (kind === 'group') {
+            const scopeBits = ({ Global: 2, DomainLocal: 4, Universal: 8 })[scope.value];
+            attributes.groupType = int(category.value === 'Security' ? scopeBits | 0x80000000 : scopeBits);
+          }
+          return D.create({ partitionId: parent.partitionId, parentObjectId: parent.id, objectClass: kind,
+            rdnValue: name.value.trim(), attributes }, revision);
+        }
+      });
+    });
+    const properties = action(async o => {
+      const ctx = currentGuard();
+      useObject(o, ctx);
+      const description = val(o, 'description');
+      const display = val(o, 'displayName');
+      // An absent attribute could be ACL-redacted. Explicit editing is allowed
+      // only via Host authorization; unchanged or unread values are never sent.
+      const fields = [{ name: 'description', label: 'Description', values: description }];
+      if (['user', 'computer'].includes(type(o))) fields.push({ name: 'displayName', label: 'Display name', values: display });
+      const mutable = ['user', 'computer', 'group', 'organizationalUnit', 'container'].includes(type(o));
+      const inputs = mutable ? fields.map(f => ({ ...f, input: field(f.name, F.text({ value: f.values[0] || '' })) })) : [];
+      const info = Object.entries(o.attributes || {}).map(([name, values]) => name + ': ' + values.map(v => String(v.value)).join('; '));
+      await edit(o, ctx, {
+        title: o.rdnValue + ' Properties', width: 580,
+        content: h('div', F.row('Name:', F.value(o.rdnValue)), F.row('Object class:', F.value(type(o))),
+          F.row('Distinguished name:', F.value(o.distinguishedName)), F.row('Object GUID:', F.value(o.objectGuid)),
+          o.objectSid ? F.row('SID:', F.value(o.objectSid)) : null,
+          ...inputs.map(f => F.row(f.label + ':', f.input)), F.sep(),
+          F.note('Readable attributes (Host projection):'), F.textarea({ value: info.join('\n'), rows: 8, readOnly: true })),
+        submit: revision => {
+          const changes = {};
+          for (const f of inputs) if (f.input.value !== (f.values[0] || '')) changes[f.name] = f.input.value ? str(f.input.value) : [];
+          if (Object.keys(changes).length) return D.update(o.id, changes, revision);
+        }
+      });
+    });
+    const renameObject = action(async o => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      const name = field('name', F.text({ value: o.rdnValue, maxLength: 64 }));
+      await edit(o, ctx, { title: 'Rename', content: F.row('New name:', name), submit: r => D.rename(o.id, name.value.trim(), r) });
+    });
+    const moveObject = action(async o => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      const destinations = ctx.state.objects.filter(p => canNew(p) && p.id !== o.id && p.partitionId === o.partitionId);
+      const select = field('destination', F.select(selectOptions(destinations), ''));
+      await edit(o, ctx, { title: 'Move', width: 620, content: h('div', F.note(o.distinguishedName), F.row('Destination:', select)),
+        submit: r => {
+          if (!select.value) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Select a destination.');
+          return D.move(o.id, select.value, r);
+        } });
+    });
+    const removeObject = action(async o => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      await edit(o, ctx, { title: 'Confirm Deletion', okLabel: 'Yes', content: h('div', F.note('Delete ' + o.distinguishedName + '?'),
+        F.note('Only leaf objects can be deleted in Hosted mode.')), submit: r => D.remove(o.id, r) });
+    });
+    const setEnabled = action(async (o, enabled) => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      const values = val(o, 'userAccountControl');
+      if (values.length !== 1 || !Number.isSafeInteger(values[0])) throw fail('DIRECTORY_NOT_AUTHORIZED', 'The account control value is not readable.');
+      await edit(o, ctx, { title: enabled ? 'Enable Account' : 'Disable Account', content: F.note(o.distinguishedName),
+        submit: r => D.update(o.id, { userAccountControl: int((enabled ? values[0] & ~2 : values[0] | 2) >>> 0) }, r) });
+    });
+    const reset = action(async o => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      const password = field('password', F.text({ password: true })), confirm = field('confirm', F.text({ password: true }));
       try {
+        await edit(o, ctx, { title: 'Reset Password', authOperation: true, content: h('div', F.note(o.distinguishedName),
+          F.row('New password:', password), F.row('Confirm password:', confirm), F.note('Password reset does not enable the account.')),
+          submit: r => {
+            if (password.value !== confirm.value || !password.value) throw fail('PASSWORD_POLICY_VIOLATION', 'Enter matching passwords.');
+            return D.resetPassword(o.id, password.value, r);
+          } });
+      } finally { password.value = confirm.value = ''; }
+    });
+    const membership = action(async o => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      const group = type(o) === 'group';
+      const response = await (group ? D.members(o.id) : D.memberOf(o.id));
+      ctx.guard();
+      if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'Refresh before editing membership.');
+      const current = (group ? response.result.members : response.result.groups).map(row => group ? row.object : row.group);
+      const candidates = ctx.state.objects.filter(p => p.id !== o.id && (group ? principal(p) : type(p) === 'group'));
+      const add = field('addMember', F.select(selectOptions(candidates.filter(p => !current.some(c => c.id === p.id))), ''));
+      const remove = field('removeMember', F.select(selectOptions(current), ''));
+      await edit(o, ctx, { title: o.rdnValue + (group ? ' - Members' : ' - Member Of'), width: 650,
+        content: h('div', F.textarea({ value: current.map(p => p.distinguishedName).join('\n'), rows: 8, readOnly: true }),
+          F.row('Add:', add), F.row('Remove:', remove), F.note('Select one change. Primary group and nested membership rules are enforced by Host.')),
+        submit: r => {
+          if (!!add.value === !!remove.value) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Select exactly one member to add or remove.');
+          const id = add.value || remove.value;
+          const ids = group ? [o.id, id] : [id, o.id];
+          return (add.value ? D.addMember : D.removeMember)(...ids, r);
+        } });
+    });
+    const createMenu = p => canNew(p) && !loading ? [
+      { label: '&User', icon: I.newUser, action: () => createObject(p, 'user') },
+      { label: '&Group', icon: I.newGroup, action: () => createObject(p, 'group') },
+      ['domainDNS', 'organizationalUnit'].includes(type(p)) ? { label: '&Organizational Unit', icon: I.newOU, action: () => createObject(p, 'organizationalUnit') } : null,
+      { label: '&Computer', icon: I.adComputer, action: () => createObject(p, 'computer') }
+    ].filter(Boolean) : [];
+    const menu = o => !o || loading ? [] : [
+      canNew(o) ? { label: '&New', items: () => createMenu(o) } : null,
+      type(o) === 'user' ? { label: 'Reset &Password...', action: () => reset(o) } : null,
+      account(o) ? { label: '&Enable Account', action: () => setEnabled(o, true) } : null,
+      account(o) ? { label: '&Disable Account', action: () => setEnabled(o, false) } : null,
+      principal(o) ? { label: type(o) === 'group' ? '&Members...' : 'Member &Of...', action: () => membership(o) } : null,
+      !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Move...', action: () => moveObject(o) } : null,
+      !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: 'Rena&me', action: () => renameObject(o) } : null,
+      !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Delete', action: () => removeObject(o) } : null
+    ].filter(Boolean);
+    function locate(o) {
+      if (!snapshot || !get(o.id)) return;
+      const path = [], seen = new Set();
+      for (let p = isContainer(o) ? o : get(o.parentId); p && !seen.has(p.id); p = get(p.parentId)) {
+        seen.add(p.id); path.unshift(p.id);
+      }
+      mmc.selectPath([rootId, ...path]);
+      if (!isContainer(o) && mmc.list) { mmc.list.select([o.id]); mmc.list.focus(); }
+    }
+    function view(p) {
+      return { columns: cols, rows: () => children(p.id), getId: o => o.id, icon: rowIcon, multi: false, sortKey: 'rdnValue',
+        status, menu: rows => rows.length ? menu(rows[0]) : canNew(p) ? [{ label: '&New', items: () => createMenu(p) }] : [],
+        properties, onActivate: o => isContainer(o) ? locate(o) : properties(o), delete: rows => rows.length === 1 && removeObject(rows[0]), rename: renameObject,
+        itemLabel: o => o.rdnValue,
+        toolbar: [
+          { icon: I.newUser, title: 'Create a new user in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'user') },
+          { icon: I.newGroup, title: 'Create a new group in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'group') },
+          { icon: I.newOU, title: 'Create a new organizational unit in the current container', enabled: () => !loading && ['domainDNS', 'organizationalUnit'].includes(type(p)), action: () => createObject(p, 'organizationalUnit') },
+          { icon: I.adComputer, title: 'Create a new computer in the current container', enabled: () => !loading && canNew(p), action: () => createObject(p, 'computer') }
+        ]
+      };
+    }
+    const node = o => ({ id: o.id, label: type(o) === 'domainDNS' ? snapshot.domain.dnsName : o.rdnValue,
+      icon: rowIcon(o), expanded: type(o) === 'domainDNS',
+      children: () => children(o.id).filter(isContainer).map(node), menu: () => menu(o), properties: () => properties(o), view: () => view(o) });
+    const signIn = action(async () => {
+      const username = field('username', F.text({ value: 'Administrator' }));
+      const password = field('password', F.text({ password: true }));
+      try {
+        const answer = await WS.ui.dialog({ title: 'Connect to Host Directory', width: 420,
+          content: h('div.w32.aduc-form', F.row('User name:', username), F.row('Password:', password)),
+          buttons: [{ label: 'Sign in', primary: true }, { label: 'Cancel', cancel: true }] });
+        if (!closed && answer === 'Sign in') await D.signIn(username.value, password.value);
+      } finally { password.value = ''; }
+    });
+    const signOut = action(async () => { await D.signOut(); });
+    function rootView() {
+      const root = snapshot && get(snapshot.domain.rootObjectId);
+      return root ? { columns: cols, rows: () => [root], icon: rowIcon, getId: o => o.id, multi: false, onActivate: locate, status }
+        : { render: host => {
+          const note = F.note(message);
+          host.appendChild(h('div.aduc-empty.w32', h('h3', 'Host Directory'), note,
+            F.button('Sign in…', signIn), F.button('Refresh', refresh)));
+          return { refresh: () => { note.textContent = message; } };
+        }, status };
+    }
+    async function refresh() {
+      if (closed) return;
+      const id = ++generation;
+      closeDialogs(true);
+      let selected = mmc?.current()?.id;
+      let sameIdentity = false;
+      if (snapshot) {
+        try { snapshot.guard(); sameIdentity = true; } catch (_) { snapshot = null; selected = null; }
+      }
+      loading = true;
+      message = 'Connecting to Host Directory…';
+      mmc.refresh();
+      try {
+        const guard = D.captureIdentityGuard();
         const session = await D.session();
+        guard();
         if (closed || id !== generation) return;
         if (!session.authenticated) {
-          heading.textContent = 'Host Directory';
-          status.textContent = 'Sign in with a domain account to read the directory.';
-          return;
+          closeDialogs(); snapshot = null; message = 'Sign in with a domain account to read the directory.'; return;
         }
         const domain = await D.domain();
         const query = await D.searchAll({ partitionId: domain.result.namingContextPartitionId, scope: 'subtree' });
+        guard();
         if (closed || id !== generation) return;
-        heading.textContent = domain.result.dnsName;
-        rows = query.objects;
-        list.refresh();
-        status.textContent = rows.length + ' objects • Directory Revision ' + query.directoryRevision + ' • Read-only view';
+        if (domain.directoryRevision !== query.directoryRevision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The directory changed while loading. Refresh again.');
+        const byId = new Map(query.objects.map(o => [o.id, o])), index = new Map();
+        for (const o of query.objects) {
+          if (!o.parentId || !byId.has(o.parentId)) continue;
+          if (!index.has(o.parentId)) index.set(o.parentId, []);
+          index.get(o.parentId).push(o);
+        }
+        for (const values of index.values()) values.sort((a, b) => a.rdnValue.localeCompare(b.rdnValue));
+        snapshot = { domain: domain.result, objects: query.objects, byId, children: index, revision: query.directoryRevision, guard };
+        message = 'Directory Revision ' + snapshot.revision;
       } catch (cause) {
+        if (!closed && id === generation) { closeDialogs(); snapshot = null; message = errorText(cause); }
+      } finally {
         if (!closed && id === generation) {
-          clearRows();
-          heading.textContent = 'Host Directory';
-          status.textContent = (cause.code ? cause.code + ': ' : '') + (cause.message || 'The directory could not be read.');
+          loading = false;
+          mmc.refresh();
+          const root = snapshot && get(snapshot.domain.rootObjectId);
+          if (root && (!sameIdentity || selected === rootId || !get(selected))) locate(root);
+          else if (root && selected && get(selected)) locate(get(selected));
+          mmc.setStatus(status(mmc.selection()));
         }
       }
     }
-
-    async function signIn() {
-      const username = h('input.inp', { type: 'text', value: 'Administrator', autocomplete: 'username', 'aria-label': 'Domain username' });
-      const password = h('input.inp', { type: 'password', autocomplete: 'current-password', 'aria-label': 'Domain password' });
-      const result = await WS.ui.dialog({ title: 'Connect to Host Directory', width: 420,
-        content: h('div.w32.aduc-form', F.row('User name:', username), F.row('Password:', password)),
-        buttons: [{ label: 'Sign in', primary: true }, { label: 'Cancel', cancel: true }] });
-      if (result !== 'Sign in') { password.value = ''; return; }
-      try { await D.signIn(username.value, password.value); }
-      catch (cause) { await WS.ui.msgbox({ title, icon: 'error', message: cause.message || 'Authentication failed.' }); }
-      finally { password.value = ''; }
-    }
-
-    async function signOut() {
-      ++generation;
-      clearRows();
-      try { await D.signOut(); }
-      catch (cause) { status.textContent = cause.message || 'Sign out failed.'; }
-    }
-
-    const toolbar = h('div', { style: 'display:flex;gap:6px;padding:8px 10px;flex-wrap:wrap' },
-      F.button('Sign in…', signIn), F.button('Sign out', signOut), F.button('Refresh', refresh));
-    win.body.appendChild(h('div.w32.hosted-aduc', { style: 'display:flex;flex-direction:column;height:100%;min-height:0' },
-      toolbar, heading, list.el, status));
+    mmc = WS.mmc.create({ app: 'dsa', title, icon: I.adRoot, width: 1080, height: 680,
+      select: rootId, nodes: () => [{ id: rootId, label: title, icon: I.adRoot, expanded: true,
+        children: () => snapshot && get(snapshot.domain.rootObjectId) ? [node(get(snapshot.domain.rootObjectId))] : [],
+        view: rootView, menu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }] }],
+      fileMenu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }],
+      onRefresh: refresh, onClose: () => { closed = true; ++generation; closeDialogs(); snapshot = null; unsubscribe(); }
+    });
+    mmc.win.body.classList.add('hosted-aduc');
     const unsubscribe = D.subscribe(refresh);
-    win.onClose(() => { closed = true; ++generation; clearRows(); unsubscribe(); });
-    const controller = { refresh };
-    win.aduc = controller;
+    const controller = { mmc, refresh, locate };
+    mmc.win.aduc = controller;
     if (opts.onCreate) opts.onCreate(controller);
     void refresh();
-    return win;
+    return mmc.win;
   }
 
   function launch(opts = {}) {

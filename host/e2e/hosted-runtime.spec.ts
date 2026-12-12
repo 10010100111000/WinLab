@@ -514,7 +514,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 
 
 test('Hosted Directory client, ADUC and PowerShell share authorized Host reads and writes', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
   await finishOobe(runtime, 'Hosted-Test-Local!2026');
@@ -620,8 +620,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(result.psOutput).toContain('AA-Hosted-Integration');
   expect(result.identityOutput).toContain('AA-Hosted-Integration');
   expect(result.legacyDirectory).toBeNull();
-  await expect(runtime.locator('.hosted-aduc-results')).toContainText('AA-Hosted-Integration');
-  await expect(runtime.locator('.hosted-aduc-status')).toContainText('Directory Revision ' + result.revision);
+  await expect(runtime.locator('.hosted-aduc .mmc-listwrap')).toContainText('AA-Hosted-Integration');
+  await expect(runtime.locator('.hosted-aduc .mmc-status')).toContainText('Directory Revision ' + result.revision);
 
   const writes = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -712,13 +712,72 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(writes.legacyDirectory).toBeNull();
   // The ADUC window was opened before these PowerShell mutations. It must
   // refresh from the same Host directory without copying it into WS.state.ad.
-  await expect(runtime.locator('.hosted-aduc-results')).toContainText('PS-Alice-Renamed');
-  await expect(runtime.locator('.hosted-aduc-results')).toContainText('PS-Readers');
-  await expect(runtime.locator('.hosted-aduc-results')).not.toContainText('PS-CLIENT');
-  await expect(runtime.locator('.hosted-aduc-status')).toContainText('Directory Revision ' + writes.revision);
+  const aduc = runtime.locator('.hosted-aduc');
+  const tree = aduc.locator('.mmc-tree');
+  const list = aduc.locator('.mmc-listwrap');
+  await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
+  await tree.getByText('Users', { exact: true }).click();
+  await expect(list).toContainText('PS-Alice-Renamed');
+  await tree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(list).toContainText('PS-Readers');
+  await expect(list).not.toContainText('PS-CLIENT');
+
+  // Exercise the production MMC tree and Win32 dialogs, not direct fixture
+  // writes. PowerShell must immediately observe the objects created by ADUC.
+  await tree.getByText('integration.example.test', { exact: true }).click();
+  await aduc.locator('button[title="Create a new organizational unit in the current container"]').click();
+  const dialog = runtime.locator('.aduc-dlg');
+  await expect(dialog).toContainText('New Object - Organizational Unit');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Training');
+  await dialog.getByLabel('description', { exact: true }).fill('Created using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tree.getByText('GUI-Training', { exact: true })).toBeVisible();
+  await tree.getByText('GUI-Training', { exact: true }).click();
+
+  await aduc.locator('button[title="Create a new user in the current container"]').click();
+  await expect(dialog).toContainText('New Object - User');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Student');
+  await dialog.getByLabel('sam', { exact: true }).fill('gui-student');
+  await dialog.getByLabel('givenName', { exact: true }).fill('Student');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list.getByText('GUI-Student', { exact: true })).toBeVisible();
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toContainText('GUI-Student Properties');
+  await dialog.getByLabel('description', { exact: true }).fill('Edited using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list).toContainText('Edited using ADUC');
+
+  const guiResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-ADUser -Identity gui-student -Properties Description');
+    return { dn: user.distinguishedName, description: D.attribute(user, 'description')[0],
+      disabled: !!(D.attribute(user, 'userAccountControl')[0] & 2), output: console.text(),
+      errors: ps.errors.map((item: any) => item.message), legacyDirectory: ws.state.ad };
+  });
+  expect(guiResult.dn).toMatch(/^CN=GUI-Student,OU=GUI-Training,/i);
+  expect(guiResult.description).toBe('Edited using ADUC');
+  expect(guiResult.disabled).toBe(true);
+  expect(guiResult.errors).toEqual([]);
+  expect(guiResult.output).toContain('gui-student');
+  expect(guiResult.legacyDirectory).toBeNull();
+
+  // An open property dialog must not survive a sign-out or keep the old
+  // identity's writable fields visible.
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toBeVisible();
   await runtime.evaluate(async () => {
     await (window as typeof window & { WS: any }).WS.directory.signOut();
   });
-  await expect(runtime.locator('.hosted-aduc-status')).toContainText('Sign in');
-  await expect(runtime.locator('.hosted-aduc-results')).not.toContainText('AA-Hosted-Integration');
+  await expect(dialog).toHaveCount(0);
+  await expect(aduc.locator('.mmc-status')).toContainText('Sign in');
+  await expect(aduc).not.toContainText('GUI-Student');
+  await expect(tree.getByText('GUI-Training', { exact: true })).toHaveCount(0);
 });
