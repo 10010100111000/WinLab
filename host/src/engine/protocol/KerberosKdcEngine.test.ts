@@ -246,7 +246,7 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(first.ok).toBe(true);
     if (first.ok) expect(decodeSingleDerElement(first.result.response).tag).toBe(0x6b);
     const replay = await kdc.exchangeAs(
-      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', request
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([valid], 0x22334456 + 1)
     );
     expect(replay.ok).toBe(true);
     if (replay.ok) expect(decodeKrbError(replay.result.response).errorCode).toBe(34);
@@ -281,13 +281,20 @@ describe('Kerberos KDC AS Exchange', () => {
     if (!unavailable.ok) expect(unavailable.error.code).toBe('KDC_SERVER_UNAVAILABLE');
   });
 
-  it('returns KRB_ERR_RESPONSE_TOO_BIG when a TGT response exceeds the UDP limit', async () => {
+  it('returns RESPONSE_TOO_BIG over UDP and accepts the identical request over TCP', async () => {
     const padata = await timestampPadata(adminPassword, new Date(fixedNow), 456789);
+    const request = asRequest([padata], 0x22334458);
     const result = await kdc.exchangeAs(
-      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([padata], 0x22334458)
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', request
     );
     expect(result.ok).toBe(true);
-    if (result.ok) expect(decodeKrbError(result.result.response).errorCode).toBe(52);
+    if (!result.ok) return;
+    expect(decodeKrbError(result.result.response).errorCode).toBe(52);
+    const retry = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', request
+    );
+    expect(retry.ok).toBe(true);
+    if (retry.ok) expect(decodeSingleDerElement(retry.result.response).tag).toBe(0x6b);
   });
 
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
