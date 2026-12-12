@@ -772,6 +772,12 @@ export class WinLabRuntimeAdapter {
             this.send('runtime.engine.response', { ok: false, error: result.error }, requestId);
             return;
           }
+          if (result.result.connection && this.authSessionId) {
+            this.authenticationEngine.revoke(
+              this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+            );
+            this.authSessionId = null;
+          }
           this.ldapConnection = result.result.connection || null;
           this.send('runtime.engine.response', { ok: true, result: result.result.response }, requestId);
           return;
