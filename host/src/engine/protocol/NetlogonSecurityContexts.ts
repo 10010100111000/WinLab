@@ -2,7 +2,7 @@ import type { RpcCallContext } from './RpcEngine';
 import { NetlogonSessionMaterial } from './NetlogonNegotiation';
 import { NetlogonSspContext, decryptNetlogonPassword } from './NetlogonSsp';
 import { NETLOGON_NEG_SUPPORTS_PASSWORD_SET2, WORKSTATION_SECURE_CHANNEL } from './NetlogonNegotiation';
-import { NTSTATUS, type PasswordSet2Request } from './NetlogonWire';
+import { NTSTATUS, NETLOGON_OPNUM, type PasswordSet2Request } from './NetlogonWire';
 import { NetlogonAuthenticatorChain, type NetlogonAuthenticator } from './NetlogonAuthenticator';
 import { decodeNlAuthRequest, type NetlogonBindNames } from './NetlogonBindWire';
 
@@ -33,6 +33,7 @@ interface Active {
   negotiatedFlags:number;
   expiresAt:number;
   valid:Entry['valid'];
+  retireAfterResponse:boolean;
 }
 const TTL=30_000,MAX=128;
 const key=(b:NetlogonGrantKey)=>JSON.stringify([
@@ -88,7 +89,7 @@ export class NetlogonSecurityContexts {
       }
       this.#active.set(ctx.associationId,{binding:entry.binding,security,authenticator,sessionMaterial,
         requestedFlags:entry.requestedFlags,negotiatedFlags:entry.negotiatedFlags,
-        valid:entry.valid,expiresAt:this.now()+TTL});
+        valid:entry.valid,expiresAt:this.now()+TTL,retireAfterResponse:false});
       return security;
     }catch{security?.dispose();authenticator?.dispose();sessionMaterial?.dispose();return null;}
     finally{entry.material.dispose();}
@@ -101,6 +102,16 @@ export class NetlogonSecurityContexts {
         !entry.security.disposed&&!entry.authenticator.closed&&entry.expiresAt>this.now())return true;
     }catch{/* fail closed */}
     this.close(ctx.associationId);return false;
+  }
+  async validateAfterHandler(ctx:RpcCallContext,opnum:number):Promise<boolean>{
+    const entry=this.#active.get(ctx.associationId);
+    if(entry?.retireAfterResponse&&opnum===NETLOGON_OPNUM.PASSWORD_SET2&&
+      !entry.security.disposed&&!entry.authenticator.closed&&entry.expiresAt>this.now())return true;
+    return this.validate(ctx);
+  }
+  afterResponse(ctx:RpcCallContext,opnum:number):void{
+    const entry=this.#active.get(ctx.associationId);
+    if(entry?.retireAfterResponse&&opnum===NETLOGON_OPNUM.PASSWORD_SET2)this.close(ctx.associationId);
   }
   async getCapabilities(ctx:RpcCallContext,computerName:string,queryLevel:number,
     authenticator:NetlogonAuthenticator):Promise<Result<{returnAuthenticator:NetlogonAuthenticator;capabilities:number}>>{
@@ -155,8 +166,9 @@ export class NetlogonSecurityContexts {
       if(!Number.isInteger(status)||status<0||status>0xffffffff)status=NTSTATUS.STATUS_ACCESS_DENIED;
       if(this.#active.get(ctx.associationId)!==entry||entry.expiresAt<=this.now()||
         entry.security.disposed||entry.authenticator.closed)return denied();
-      // The account's trust reference may have been rotated by apply(). Keep
-      // this authenticated association alive long enough to return its result.
+      // PasswordSet2 retires the old credential generation. The transport may
+      // emit one final protected response, then closes this association.
+      if(status===NTSTATUS.STATUS_SUCCESS)entry.retireAfterResponse=true;
       return {ok:true,result:{returnAuthenticator:returned,status}};
     }catch{
       this.close(ctx.associationId);return denied();

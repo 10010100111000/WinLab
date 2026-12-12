@@ -22,6 +22,8 @@ export interface RpcEndpointSecurity {
   unprotectedOpnums:readonly number[];
   accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array)=>Promise<NetlogonSspContext|null>;
   validate:(ctx:RpcCallContext)=>boolean|Promise<boolean>;
+  validateAfterHandler?:(ctx:RpcCallContext,opnum:number)=>boolean|Promise<boolean>;
+  afterResponse?:(ctx:RpcCallContext,opnum:number)=>void;
   close:(associationId:string)=>void;
 }
 export interface RpcEndpoint {
@@ -97,9 +99,12 @@ class ServerAssociation {
     this.lastCallId=callId;
     // Never send an unsigned Fault on a protected association.
     const stub=await handler(request.stub,ctx);
-    if(!(stub instanceof Uint8Array)||this.closed||!await profile.validate(ctx))throw new Error('Protected RPC result invalidated.');
+    const responseValid=profile.validateAfterHandler
+      ? await profile.validateAfterHandler(ctx,request.opnum) : await profile.validate(ctx);
+    if(!(stub instanceof Uint8Array)||this.closed||!responseValid)throw new Error('Protected RPC result invalidated.');
     const reply=await encodeProtectedRpc({type:'response',callId,contextId,stub},this.security,ctx.associationId);
     if(reply.length>this.limit)throw new Error('Protected response exceeds negotiated limit.');
+    profile.afterResponse?.(ctx,request.opnum);
     return reply;
   }
   async receive(payload:Uint8Array,ctx:RpcCallContext):Promise<Uint8Array> {

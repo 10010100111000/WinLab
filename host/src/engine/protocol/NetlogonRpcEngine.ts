@@ -183,6 +183,8 @@ export function createNetlogonRpcEndpoint(
       unprotectedOpnums: [NETLOGON_OPNUM.REQ_CHALLENGE, NETLOGON_OPNUM.AUTHENTICATE3],
       accept: (ctx, authContextId, token) => securityContexts.accept(ctx, authContextId, token),
       validate: ctx => securityContexts.validate(ctx),
+      validateAfterHandler: (ctx,opnum) => securityContexts.validateAfterHandler(ctx,opnum),
+      afterResponse: (ctx,opnum) => securityContexts.afterResponse(ctx,opnum),
       close: id => securityContexts.close(id)
     },
     interfaces: [{
