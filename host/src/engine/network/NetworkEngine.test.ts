@@ -9,7 +9,8 @@ import { NdrReader, NdrWriter } from '../protocol/RpcWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
 import { createNetlogonRpcEndpoint, negotiateNetlogonRpc } from '../protocol/NetlogonRpcEngine';
-import { prepareNetlogonAuthenticate3 } from '../protocol/NetlogonNegotiation';
+import { prepareNetlogonAuthenticate3, NetlogonChallengeServer, NetlogonSessionMaterial } from '../protocol/NetlogonNegotiation';
+import { NetlogonSecurityContexts } from '../protocol/NetlogonSecurityContexts';
 import { randomClientChallenge } from '../protocol/NetlogonCrypto';
 import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, encodeReqChallenge, decodeReqChallengeResponse,
   encodeAuthenticate3, decodeAuthenticate3Response } from '../protocol/NetlogonWire';
@@ -329,6 +330,85 @@ describe('Network Engine v1', () => {
     expect(await negotiate()).toMatchObject({ok:false,error:{code:'NRPC_CHALLENGE_REJECTED',status:NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT}});
     available=false;
     expect(await negotiate()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
+  });
+
+  it('requires one-use Netlogon Privacy binds and verifies protected RPC on both network paths', async () => {
+    const scope={labId:'lab-test',domainId:'fixture-domain',domainControllerId:'fixture-dc',machineId:'server-01'};
+    const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime'};
+    const vault=new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
+    const pair=await vault.createPair(scope);
+    const challengeServer=new NetlogonChallengeServer(vault,async()=>({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,
+      computerObjectId:'fixture-object',computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled:true,reference:pair.dc}),()=>now);
+    const binding={labId:scope.labId,memberMachineId:scope.machineId,dcMachineId:'server-02',dcAddress:'192.168.10.11',
+      port:49161,domainName:'CORP',computerName:'SERVER01'};
+    let time=now,valid=true,calls=0;
+    const contexts=new NetlogonSecurityContexts(()=>time),registry=new RpcEndpointRegistry();
+    const syntax={uuid:'12345678-abcd-4000-8000-123456789abc',major:1,minor:0};
+    registry.register({labId:binding.labId,machineId:binding.dcMachineId,address:binding.dcAddress,port:binding.port,
+      available:()=>true,security:{opnum:0,accept:(ctx,id,token)=>contexts.accept(ctx,id,token),
+        validate:ctx=>contexts.validate(ctx),close:id=>contexts.close(id)},
+      interfaces:[{syntax,operations:new Map([[0,(stub:Uint8Array)=>{
+        calls++;const reader=new NdrReader(stub);const n=reader.u32();reader.finish();
+        const writer=new NdrWriter();writer.u32(n+1);return writer.finish();
+      }]])}]});
+    const rpc=new RpcEngine(engine,registry);
+    async function negotiate(){
+      // Actual independent member/DC key derivation using enabled fixture
+      // account, prior to the protected network association.
+      const cc=randomClientChallenge(),sc=await challengeServer.netrServerReqChallenge(peer,'SERVER01',cc);
+      if(!sc.ok)throw new Error('Fixture challenge failed.');
+      const a=await prepareNetlogonAuthenticate3(vault,scope,pair.member,'SERVER01',1100,cc,sc.result,()=>now);
+      if(!a.ok)throw new Error('Fixture member preparation failed.');
+      const b=await challengeServer.netrServerAuthenticate3(peer,a.result.request);
+      if(!b.ok)throw new Error('Fixture server verification failed.');
+      const client=a.result.attempt.finish(b.result.response);
+      if(!client.ok)throw new Error('Fixture client verification failed.');
+      expect(contexts.stage(binding,b.result.material,()=>valid)).toBe(true);
+      return client.result;
+    }
+    const connect=(material:NetlogonSessionMaterial,computerName='SERVER01')=>
+      rpc.connectProtected(binding.labId,scope.machineId,binding.dcAddress,binding.port,syntax,
+        {domainName:'CORP',computerName},material,0,'secure-bind');
+    expect(await rpc.connect(binding.labId,scope.machineId,binding.dcAddress,binding.port,syntax)).toMatchObject({ok:false});
+    const noGrant=new NetlogonSessionMaterial(new Uint8Array(16),new Uint8Array(8));
+    expect(await connect(noGrant)).toMatchObject({ok:false});
+    await expect(noGrant.withMaterial(()=>true)).rejects.toThrow();
+    const material=await negotiate();
+    const connected=await connect(material);
+    if(!connected.ok)throw new Error(JSON.stringify(connected));
+    await expect(material.withMaterial(()=>true)).rejects.toThrow();
+    const w=new NdrWriter();w.u32(42);
+    expect(await connected.result.call(0,w.finish(),'secure-request')).toMatchObject({ok:true,result:Uint8Array.of(43,0,0,0)});
+    expect(await connected.result.call(0,w.finish(),'secure-request-2')).toMatchObject({ok:true,result:Uint8Array.of(43,0,0,0)});
+    expect(await connected.result.call(1,w.finish())).toMatchObject({ok:false,error:{code:'RPC_INVALID_REQUEST'}});
+    expect(calls).toBe(2);
+    const events=repository.lab.runtimeState.networkEvents.filter(e=>e.type==='network.tcp.pdu.delivered'&&e.correlationId==='secure-request');
+    expect(events).toHaveLength(2);
+    expect(events.map(e=>e.payload.sourceMachineId)).toEqual(['server-01','server-02']);
+    expect(events.every(e=>Number(e.payload.payloadLength)>64)).toBe(true);
+    valid=false;
+    expect(await connected.result.call(0,w.finish())).toMatchObject({ok:false});
+    expect(await connected.result.call(0,w.finish())).toMatchObject({ok:false,error:{code:'RPC_ASSOCIATION_CLOSED'}});
+    expect(calls).toBe(2);valid=true;
+
+    const expired=await negotiate();time+=30_001;
+    expect(await connect(expired)).toMatchObject({ok:false});
+    const badName=await negotiate();
+    expect(await connect(badName,'OTHER')).toMatchObject({ok:false});
+    time+=30_001;
+
+    const tamperMaterial=await negotiate();
+    const modifiedNetwork={deliverTcpPdu:async(labId:string,request:unknown)=>{
+      const p=request as {payload:Uint8Array;sourceMachineId:string};
+      if(p.sourceMachineId==='server-01'&&p.payload[2]===0)p.payload[24]^=1;
+      return engine.deliverTcpPdu(labId,request);
+    }};
+    const corrupt=await new RpcEngine(modifiedNetwork,registry).connectProtected(binding.labId,scope.machineId,binding.dcAddress,binding.port,
+      syntax,binding,tamperMaterial,0);
+    if(!corrupt.ok)throw new Error('Fixture protected bind failed.');
+    expect(await corrupt.result.call(0,w.finish())).toMatchObject({ok:false});
+    expect(calls).toBe(2);
+    contexts.dispose();
   });
 
   it('fails RPC bind when the destination is isolated and rejects oversized TCP PDUs', async () => {

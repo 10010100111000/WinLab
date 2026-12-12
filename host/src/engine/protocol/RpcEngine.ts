@@ -1,6 +1,11 @@
 import type { HostUdpDeliveryPath, NetworkEngine } from '../network/NetworkEngine';
 import { decodeRpc, encodeRpc, NDR32, NULL_SYNTAX, RPC_MAX_FRAGMENT, sameSyntax,
   type RpcPdu, type RpcSyntax } from './RpcWire';
+import { NetlogonSspContext } from './NetlogonSsp';
+import type { NetlogonSessionMaterial } from './NetlogonNegotiation';
+import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, encodeNlAuthResponse,
+  verifyNlAuthResponse, type NetlogonBindNames } from './NetlogonBindWire';
+import { decodeProtectedRpc, encodeProtectedRpc } from './RpcProtectedWire';
 
 // Host-only connection-oriented association layer. No generic Runtime
 // socket/RPC capability. A trusted service installs explicit interfaces
@@ -8,11 +13,21 @@ import { decodeRpc, encodeRpc, NDR32, NULL_SYNTAX, RPC_MAX_FRAGMENT, sameSyntax,
 export type RpcCallContext = Readonly<{ labId: string; path: HostUdpDeliveryPath; correlationId: string; associationId: string }>;
 export type RpcOperation = (stub: Uint8Array, context: RpcCallContext) => Uint8Array | Promise<Uint8Array>;
 export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<number, RpcOperation> }
+// This first protected profile uses a dedicated endpoint and exactly one
+// allowed opnum. Until RPC header signing/verification trailers are added,
+// dispatch MUST NOT trust an unprotected header to select another operation.
+export interface RpcEndpointSecurity {
+  opnum:number;
+  accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array)=>Promise<NetlogonSspContext|null>;
+  validate:(ctx:RpcCallContext)=>boolean|Promise<boolean>;
+  close:(associationId:string)=>void;
+}
 export interface RpcEndpoint {
   labId: string; machineId: string; address: string; port: number;
   interfaces: readonly RpcInterface[];
   available: (context: RpcCallContext) => boolean | Promise<boolean>;
   onClose?: (associationId: string) => void;
+  security?: RpcEndpointSecurity;
 }
 const key = (labId:string,machineId:string,address:string,port:number) => JSON.stringify([labId,machineId,address,port]);
 export class RpcEndpointRegistry {
@@ -25,7 +40,9 @@ export class RpcEndpointRegistry {
     if(this.endpoints.has(id))throw new Error('Duplicate RPC endpoint.');
     const interfaces=endpoint.interfaces.map(i=>({syntax:{...i.syntax},operations:new Map(i.operations)}));
     if(interfaces.some((i,n)=>interfaces.slice(0,n).some(j=>sameSyntax(i.syntax,j.syntax))))throw new Error('Duplicate RPC interface.');
-    const registered={...endpoint,interfaces};
+    if(endpoint.security&&(interfaces.length!==1||interfaces[0].operations.size!==1||
+      !interfaces[0].operations.has(endpoint.security.opnum)))throw new Error('Protected endpoint requires exactly one pinned operation.');
+    const registered={...endpoint,interfaces,security:endpoint.security?{...endpoint.security}:undefined};
     this.endpoints.set(id,registered);
     return ()=>{if(this.endpoints.get(id)===registered)this.endpoints.delete(id);};
   }
@@ -54,13 +71,39 @@ class ServerAssociation {
   private lastCallId=-1;
   private limit=RPC_MAX_FRAGMENT;
   private bound=false;
+  private closed=false;
+  private security?:NetlogonSspContext;
+  private protectedContextId?:number;
   constructor(private readonly endpoint:RpcEndpoint) {}
+  close(){this.closed=true;this.security?.dispose();this.security=undefined;}
+  private async receiveProtected(payload:Uint8Array,ctx:RpcCallContext):Promise<Uint8Array>{
+    const profile=this.endpoint.security;
+    if(!profile||!this.security||this.protectedContextId===undefined||this.closed||payload.length>this.limit||
+      this.lastCallId>=0xffffffff||!await profile.validate(ctx))throw new Error('Protected RPC context unavailable.');
+    const callId=this.lastCallId+1,contextId=this.protectedContextId;
+    const request=await decodeProtectedRpc(payload,this.security,ctx.associationId,{type:'request',callId,contextId,opnum:profile.opnum});
+    if(request.type!=='request'||this.closed||!await profile.validate(ctx))throw new Error('Protected RPC call invalidated.');
+    const handler=this.contexts.get(contextId)?.operations.get(profile.opnum);
+    if(!handler)throw new Error('Protected operation unavailable.');
+    this.lastCallId=callId;
+    // Never send an unsigned Fault on a protected association.
+    const stub=await handler(request.stub,ctx);
+    if(!(stub instanceof Uint8Array)||this.closed||!await profile.validate(ctx))throw new Error('Protected RPC result invalidated.');
+    const reply=await encodeProtectedRpc({type:'response',callId,contextId,stub},this.security,ctx.associationId);
+    if(reply.length>this.limit)throw new Error('Protected response exceeds negotiated limit.');
+    return reply;
+  }
   async receive(payload:Uint8Array,ctx:RpcCallContext):Promise<Uint8Array> {
-    const p=decodeRpc(payload);
+    if(this.closed)throw new Error('RPC association closed.');
+    const profile=this.endpoint.security;
+    if(this.bound&&profile)return this.receiveProtected(payload,ctx);
+    const secure=profile?decodeSecureBind(payload):undefined;
+    const p=secure?secure.pdu:decodeRpc(payload);
     if(p.callId<=this.lastCallId)throw new Error('Reused or out-of-order RPC call ID.');
     this.lastCallId=p.callId;
     if(!this.bound){
       if(p.type!=='bind'||p.associationGroup!==0)throw new Error('First RPC PDU must bind a new association.');
+      if(profile&&(p.contexts.length!==1||p.callId!==1||!secure))throw new Error('Invalid protected presentation context.');
       this.bound=true;
       this.limit=Math.min(p.maxXmit,p.maxRecv,RPC_MAX_FRAGMENT);
       const results=p.contexts.map(c=>{
@@ -70,7 +113,17 @@ class ServerAssociation {
         this.contexts.set(c.id,iface);return {result:0 as const,reason:0,transfer:NDR32};
       });
       const associationGroup=(crypto.getRandomValues(new Uint32Array(1))[0]||1);
-      return encodeRpc({type:'bind_ack',callId:p.callId,maxXmit:this.limit,maxRecv:this.limit,associationGroup,secondaryAddress:String(this.endpoint.port),results});
+      const ack={type:'bind_ack' as const,callId:p.callId,maxXmit:this.limit,maxRecv:this.limit,associationGroup,secondaryAddress:String(this.endpoint.port),results};
+      if(profile&&secure){
+        if(results.length!==1||results[0].result!==0)throw new Error('Protected presentation context rejected.');
+        const security=await profile.accept(ctx,secure.authContextId,secure.token);
+        if(!security||this.closed||security.role!=='server'||security.protection!=='privacy'||security.contextId!==secure.authContextId){
+          security?.dispose();profile.close(ctx.associationId);throw new Error('Netlogon security bind rejected.');
+        }
+        this.security=security;this.protectedContextId=p.contexts[0].id;
+        return encodeSecureBind(ack,secure.authContextId,encodeNlAuthResponse());
+      }
+      return encodeRpc(ack);
     }
     if(p.type!=='request'||payload.length>this.limit)throw new Error('Unsupported RPC association operation.');
     const fault=(status:number)=>encodeRpc({type:'fault',callId:p.callId,contextId:p.contextId,status});
@@ -95,13 +148,14 @@ class AssociationLink {
   private endpoint?:RpcEndpoint;
   private server?:ServerAssociation;
   private closed=false;
-  private readonly associationId=crypto.randomUUID();
+  readonly associationId=crypto.randomUUID();
   constructor(private readonly network:Network,private readonly registry:RpcEndpointRegistry,private readonly route:Route){}
   close(){
     if(this.closed)return;
     this.closed=true;
     const endpoint=this.endpoint;
-    this.server=undefined;this.endpoint=undefined;this.path=undefined;
+    this.server?.close();this.server=undefined;this.endpoint=undefined;this.path=undefined;
+    try{endpoint?.security?.close(this.associationId);}catch{/* fail closed */}
     try{endpoint?.onClose?.(this.associationId);}catch{/* cleanup must not reopen a link */}
   }
   async exchange(payload:Uint8Array,correlationId:string):Promise<Result<Uint8Array>>{
@@ -121,7 +175,7 @@ class AssociationLink {
       if(this.closed)return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');
       if(!this.server){this.path={...path};this.endpoint=endpoint;this.server=new ServerAssociation(endpoint);}
       const response=await this.server.receive(payload.slice(),ctx);
-      if(this.closed){endpoint.onClose?.(this.associationId);return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');}
+      if(this.closed){endpoint.security?.close(this.associationId);endpoint.onClose?.(this.associationId);return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');}
       if(this.registry.resolve(r.labId,path)!==endpoint||!await endpoint.available(ctx))return bad('RPC_ENDPOINT_UNAVAILABLE','RPC endpoint became unavailable after dispatch.');
       const rev=await this.network.deliverTcpPdu(r.labId,{sourceMachineId:path.destinationMachineId,sourcePort:path.destinationPort,
         destinationAddress:path.sourceAddress,destinationPort:path.sourcePort,payload:response,correlationId});
@@ -136,18 +190,23 @@ export class RpcClientAssociation {
   private callId=1;
   private busy=false;
   private closed=false;
-  constructor(private readonly link:AssociationLink,private readonly contextId:number,private readonly limit:number){}
-  close(){this.closed=true;this.link.close();}
+  constructor(private readonly link:AssociationLink,private readonly contextId:number,private readonly limit:number,
+    private readonly security?:NetlogonSspContext,private readonly protectedOpnum?:number){}
+  close(){this.closed=true;this.security?.dispose();this.link.close();}
   async call(opnum:number,stub:Uint8Array,correlationId:string=crypto.randomUUID()):Promise<Result<Uint8Array>>{
     if(this.closed)return fail('RPC_ASSOCIATION_CLOSED','RPC association is closed.');
     if(this.busy)return fail('RPC_CALL_IN_PROGRESS','Concurrent RPC calls are not supported.');
     if(!Number.isInteger(opnum)||opnum<0||opnum>65535||!(stub instanceof Uint8Array)||stub.length+24>this.limit)return fail('RPC_INVALID_REQUEST','Invalid or oversized RPC call.');
     if(this.callId>=0xffffffff){this.close();return fail('RPC_ASSOCIATION_CLOSED','RPC call ID space exhausted.');}
+    if(this.security&&opnum!==this.protectedOpnum)return fail('RPC_INVALID_REQUEST','Operation is not allowed by the protected association profile.');
     this.busy=true;const callId=++this.callId;
     try{
-      const result=await this.link.exchange(encodeRpc({type:'request',callId,contextId:this.contextId,opnum,stub}),correlationId);
+      const request={type:'request' as const,callId,contextId:this.contextId,opnum,stub};
+      const wire=this.security?await encodeProtectedRpc(request,this.security,this.link.associationId):encodeRpc(request);
+      if(wire.length>this.limit){this.close();return fail('RPC_INVALID_REQUEST','Protected request exceeds negotiated fragment limit.');}
+      const result=await this.link.exchange(wire,correlationId);
       if(!result.ok){this.close();return result;}
-      const p=decodeRpc(result.result);
+      const p=this.security?await decodeProtectedRpc(result.result,this.security,this.link.associationId,{type:'response',callId,contextId:this.contextId}):decodeRpc(result.result);
       if(this.closed||p.callId!==callId||(p.type!=='response'&&p.type!=='fault')||p.contextId!==this.contextId||result.result.length>this.limit){
         this.close();return fail('RPC_RESPONSE_MISMATCH','RPC response does not match the call.');
       }
@@ -158,6 +217,34 @@ export class RpcClientAssociation {
 }
 export class RpcEngine {
   constructor(private readonly network:Network,private readonly registry:RpcEndpointRegistry){}
+  // Only trusted Host callers supply previously verified material. Consume it
+  // immediately, even if Bind fails. Bind Ack alone does not prove key
+  // possession; first successfully verified protected response does.
+  async connectProtected(labId:string,callerMachineId:string,address:string,port:number,syntax:RpcSyntax,
+    names:NetlogonBindNames,material:NetlogonSessionMaterial,opnum:number,
+    correlationId:string=crypto.randomUUID()):Promise<Result<RpcClientAssociation>>{
+    const sourcePort=49152+crypto.getRandomValues(new Uint16Array(1))[0]%16384;
+    const link=new AssociationLink(this.network,this.registry,{labId,callerMachineId,address,port,sourcePort});
+    const authContextId=crypto.getRandomValues(new Uint32Array(1))[0]||1;
+    let security:NetlogonSspContext|undefined;
+    try{
+      const created=NetlogonSspContext.fromNegotiatedMaterial(material,link.associationId,authContextId,'client','privacy');
+      material.dispose();
+      security=await created;
+      if(!Number.isInteger(opnum)||opnum<0||opnum>65535)throw new Error('Invalid protected opnum.');
+      const bind={type:'bind' as const,callId:1,maxXmit:RPC_MAX_FRAGMENT,maxRecv:RPC_MAX_FRAGMENT,
+        associationGroup:0,contexts:[{id:0,abstract:syntax,transfers:[NDR32]}]};
+      const result=await link.exchange(encodeSecureBind(bind,authContextId,encodeNlAuthRequest(names)),correlationId);
+      if(!result.ok){security.dispose();link.close();return result;}
+      const decoded=decodeSecureBind(result.result),p=decoded.pdu;
+      if(decoded.authContextId!==authContextId||p.type!=='bind_ack'||p.callId!==1||!p.associationGroup||
+        p.secondaryAddress!==String(port)||p.results.length!==1||p.results[0].result!==0||p.results[0].reason!==0||
+        !sameSyntax(p.results[0].transfer,NDR32))throw new Error('Protected presentation context rejected.');
+      verifyNlAuthResponse(decoded.token);
+      return {ok:true,result:new RpcClientAssociation(link,0,Math.min(p.maxXmit,p.maxRecv,RPC_MAX_FRAGMENT),security,opnum)};
+    }catch{security?.dispose();link.close();return fail('RPC_SECURITY_BIND_FAILED','Could not establish Netlogon RPC Privacy context.');}
+    finally{material.dispose();}
+  }
   async connect(labId:string,callerMachineId:string,address:string,port:number,syntax:RpcSyntax,
     correlationId:string=crypto.randomUUID()):Promise<Result<RpcClientAssociation>>{
     const sourcePort=49152+crypto.getRandomValues(new Uint16Array(1))[0]%16384;
