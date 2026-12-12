@@ -77,7 +77,7 @@ function integerAttribute(object: DirectoryObjectRecord, name: string): number |
   return value?.type === 'integer' ? value.value : null;
 }
 
-function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath): KdcTarget | null {
+function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath, now: number): KdcTarget | null {
   const state = lab.runtimeState;
   const machine = state.machines[path.destinationMachineId];
   const facts = state.machineCapabilities[path.destinationMachineId];
@@ -88,7 +88,9 @@ function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath): KdcTarget | nu
   if (machine?.powerState !== 'running' || machine.bootState !== 'ready'
     || nic?.adminState !== 'up' || !nic.addresses.some(address => address.address === path.destinationAddress)
     || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running'
-    || !facts?.installedRoles.includes('AD-Domain-Services')
+    || !facts || facts.machineId !== path.destinationMachineId
+    || !Number.isFinite(facts.capturedAt) || Math.abs(now - facts.capturedAt) > 5 * 60_000
+    || !facts.installedRoles.includes('AD-Domain-Services')
     || facts.windowsServices.NTDS !== 'running' || facts.windowsServices.Kdc !== 'running') return null;
   const domain = state.domains[dc.domainId];
   const forest = domain && state.forests[domain.forestId];
@@ -243,7 +245,7 @@ export class KerberosKdcEngine {
     let targetLab: LabRecord;
     try { targetLab = await this.repository.getLab(labId); }
     catch { return fail('KDC_SERVER_UNAVAILABLE', 'The destination Domain Controller state could not be read.'); }
-    const target = getKdcTarget(targetLab, path);
+    const target = getKdcTarget(targetLab, path, this.now());
     if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
 
     let response: Uint8Array;
@@ -314,7 +316,7 @@ export class KerberosKdcEngine {
     if (request.kdcOptions.length !== 4) {
       return this.error(target.domain, KDC_ERROR.badOption, 'Only 32-bit KDCOptions are supported.');
     }
-    const supportedOptions = new Set([1, 8, 27]);
+    const supportedOptions = new Set([1, 8]);
     for (let position = 0; position < 32; position += 1) {
       if (bitSet(request.kdcOptions, position) && !supportedOptions.has(position)) {
         return this.error(target.domain, KDC_ERROR.badOption, 'The requested KDC option is not supported.');
@@ -425,11 +427,19 @@ export class KerberosKdcEngine {
     }
     const starttime = request.from && request.from.getTime() > now ? request.from : nowDate;
     const endtime = new Date(Math.min(request.till.getTime(), now + MAX_TICKET_LIFETIME_MS));
+    if (endtime.getTime() <= starttime.getTime()) {
+      return this.error(target.domain, KDC_ERROR.neverValid, 'The requested ticket lifetime is shorter than its start time.');
+    }
     let renewTill: Date | undefined;
     if (bitSet(request.kdcOptions, 8)) {
       const requestedRenew = request.rtime?.getTime() ?? now + MAX_RENEWABLE_LIFETIME_MS;
+      if (requestedRenew <= now) {
+        return this.error(target.domain, KDC_ERROR.badOption, 'The requested renewable lifetime has already expired.');
+      }
       renewTill = new Date(Math.min(requestedRenew, now + MAX_RENEWABLE_LIFETIME_MS));
-      if (renewTill.getTime() < endtime.getTime()) renewTill = undefined;
+      if (renewTill.getTime() < endtime.getTime()) {
+        return this.error(target.domain, KDC_ERROR.badOption, 'Renewable lifetime cannot end before the initial ticket.');
+      }
     }
     const flagPositions = [9, 10, 12];
     if (bitSet(request.kdcOptions, 1)) flagPositions.push(1);
