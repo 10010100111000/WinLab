@@ -560,6 +560,21 @@ export function decodeTicket(data: Uint8Array): KerberosTicket {
   return ticket;
 }
 
+export function encodeEncTicketPartForPacChecksum(value: KerberosEncTicketPart): Uint8Array {
+  const authorizationData = value.authorizationData?.map(element => {
+    if (element.type !== 1) return element;
+    const nested = decodeAuthorizationData(element.data);
+    let replaced = false;
+    const normalized = nested.map(entry => {
+      if (entry.type !== 128) return entry;
+      replaced = true;
+      return { type: 128, data: Uint8Array.of(0) };
+    });
+    return replaced ? { type: 1, data: encodeAuthorizationData(normalized) } : element;
+  });
+  return encodeEncTicketPart({ ...value, ...(authorizationData ? { authorizationData } : {}) });
+}
+
 export function encodeTicket(value: KerberosTicket): Uint8Array {
   return derApplication(1, derSequence(
     derExplicit(0, derInteger(5)),
