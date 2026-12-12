@@ -20,7 +20,7 @@ import {
   type SecretVaultRecord,
   type SecretVaultStorage
 } from '../../storage/SecretVault';
-import { DirectoryEngine, type DirectoryEngineResult } from './DirectoryEngine';
+import { DirectoryEngine, markDomainJoinSecureChannelEstablished, type DirectoryEngineResult } from './DirectoryEngine';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -375,21 +375,48 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     state().machineCapabilities['server-02'].windowsServices.Netlogon='stopped';
     expect(await nrpc()).toMatchObject({ok:false,error:{code:'RPC_ENDPOINT_UNAVAILABLE'}});
     state().machineCapabilities['server-02'].windowsServices.Netlogon='running';
-    // Simulate the separately authorized account-enable stage. The secure
-    // channel itself is then established and used to rotate the paired secret.
-    const preparedMembership=state().machines['server-01'].domainMembership!;
-    const preparedReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
-    preparedReplica.objects[preparedMembership.computerObjectId].attributes.userAccountControl=[{type:'integer',value:4096}];
-    preparedMembership.phase='account-enabled';
-    preparedMembership.secureChannelState='not-established';
-    repository.lab=LabRecordSchema.parse(repository.lab);
+    // Account enablement is a separate, credentialed Domain Admin operation.
+    const enableArgs={domainDnsName:domain.dnsName,expectedDomainGuid:domain.domainGuid,
+      expectedRevision:state().directoryRevision,username:'CORP\\Administrator',password:adminPassword};
+    expect(await join.enableAccount(labId,'server-01',clientRuntimeId,{...enableArgs,password:'Wrong-Password!2026'}))
+      .toMatchObject({ok:false,error:{code:'INVALID_CREDENTIALS'}});
+    expect(await join.enableAccount(labId,'server-01',clientRuntimeId,{...enableArgs,expectedRevision:enableArgs.expectedRevision-1}))
+      .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
+    expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
+    const enabled=await join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-machine-account');
+    expect(enabled).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'account-enabled',
+      accountEnabled:true,secureChannelState:'not-established',joined:false,trustEstablished:false}});
     const enabledMembership=state().machines['server-01'].domainMembership!;
+    const enabledReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
+    const enabledAccount=enabledReplica.objects[enabledMembership.computerObjectId];
+    expect(enabledAccount.attributes.userAccountControl).toEqual([{type:'integer',value:4096}]);
+    expect(enabledReplica.attributeReplicationMetadata[enabledAccount.id+':useraccountcontrol']).toMatchObject({
+      version:2,originatingChangeTime:now,originatingUsn:enabledAccount.usnChanged
+    });
+    expect(state().directoryEvents.at(-1)).toMatchObject({
+      type:'directory.domain-join.account-enabled',actorSid:domain.domainSid+'-500',
+      payload:{computerObjectId:enabledAccount.id,previousUserAccountControl:4098,userAccountControl:4096}
+    });
+    const enabledResolved=resolveDirectoryNetlogonAccount(repository.lab,peer);
+    expect(enabledResolved).toMatchObject({computerObjectId:enabledAccount.id,enabled:true});
+    expect(await nrpc()).toMatchObject({ok:true,result:{mutualAuthentication:true,accountRid:resolved.accountRid}});
+    expect(await status()).toMatchObject({ok:true,result:{phase:'account-enabled',accountEnabled:true,
+      secureChannelState:'not-established',joined:false,trustEstablished:false}});
     const oldMemberRef=enabledMembership.machineTrustRef!;
     const channelResult=await establishNetlogonSecureChannel(rpc,trustVault,scope,oldMemberRef,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
     },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
-      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-channel',()=>now);
+      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-channel',()=>now,async()=>{
+        const committed=await repository.mutateLab(labId,current=>{
+          const marked=markDomainJoinSecureChannelEstablished(current,'server-01',oldMemberRef,
+            'password-channel-established',now);
+          return {changed:marked.ok,value:marked};
+        });
+        if(!committed.ok)throw new Error(JSON.stringify(committed));
+      });
     if(!channelResult.ok)throw new Error(JSON.stringify(channelResult));
+    expect(await status()).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
+      secureChannelState:'established',joined:true,trustEstablished:true}});
     const newPassword=new Uint8Array(128);for(let i=0;i<64;i++)newPassword[i*2]=0x64;
     await channelResult.result.setMachinePassword(newPassword,'\\\\SERVER02','password-rotation-e2e');
     const rotatedMembership=state().machines['server-01'].domainMembership!;
@@ -405,9 +432,18 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const rebuilt=await establishNetlogonSecureChannel(rpc,trustVault,scope,rotatedMembership.machineTrustRef!,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
     },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
-      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-rebuild',()=>now);
+      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-rebuild',()=>now,async()=>{
+        const committed=await repository.mutateLab(labId,current=>{
+          const marked=markDomainJoinSecureChannelEstablished(current,'server-01',rotatedMembership.machineTrustRef!,
+            'password-rotation-rebuilt',now);
+          return {changed:marked.ok,value:marked};
+        });
+        if(!committed.ok)throw new Error(JSON.stringify(committed));
+      });
     if(!rebuilt.ok)throw new Error(JSON.stringify(rebuilt));
     await rebuilt.result.getCapabilities(1,'password-rotation-rebuilt-query');
+    expect(await status()).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
+      secureChannelState:'established',joined:true,trustEstablished:true}});
     rebuilt.result.close();
     newPassword.fill(0);
     unregister();

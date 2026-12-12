@@ -5,6 +5,7 @@ import { computeAesCredential, deriveAesSessionKey, equalCredential, validClient
 // future trusted RPC dispatcher must supply peer identity and resolve
 // enabled machine accounts from the selected DC's current Directory state.
 // Pending disabled accounts are explicitly ineligible for negotiation.
+// MS-NRPC NegotiateFlags: W (AES), Y (Secure RPC), and R (NetrServerPasswordSet2).
 export const NETLOGON_NEG_SUPPORTS_AES = 0x01000000;
 export const NETLOGON_NEG_SUPPORTS_SECURE_RPC = 0x40000000;
 export const NETLOGON_NEG_SUPPORTS_PASSWORD_SET2 = 0x00020000;
