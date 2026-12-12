@@ -1883,6 +1883,9 @@ export class DirectoryEngine {
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
           if (writer.replica.id !== located.replica.id) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The caller DC does not own the selected Directory Replica.'), changed: false };
           const object = located.object;
+          if (isPendingJoinAccount(current, object.id)) {
+            return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'Pending join accounts require the dedicated membership lifecycle.'), changed: false };
+          }
           if (object.lifecycle !== 'live' || object.namingContextRoot) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Deleted objects and Naming Context roots cannot be updated through object.update.'), changed: false };
           }
@@ -2090,6 +2093,9 @@ export class DirectoryEngine {
           const object = objectReplica?.objects[primaryGroupArguments.objectId];
           if (!objectReplica || !object || object.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The target User or Computer does not exist.'), changed: false };
+          }
+          if (isPendingJoinAccount(current, object.id)) {
+            return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'Pending join accounts require the dedicated membership lifecycle.'), changed: false };
           }
           const groupReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[primaryGroupArguments.groupId]);
           const group = groupReplica?.objects[primaryGroupArguments.groupId];
@@ -2323,7 +2329,7 @@ export class DirectoryEngine {
           const writer = findDirectoryWriter(current, callerMachineId, runtimeId, located.replica.partitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
           if (writer.replica.id !== located.replica.id) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The caller DC does not own the selected Directory Replica.'), changed: false };
-          if (object.namingContextRoot || isProtectedDirectoryObject(object)) {
+          if (object.namingContextRoot || isProtectedDirectoryObject(object) || isPendingJoinAccount(current, object.id)) {
             return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The selected Directory Object is protected from this operation.'), changed: false };
           }
           const replica = located.replica;
