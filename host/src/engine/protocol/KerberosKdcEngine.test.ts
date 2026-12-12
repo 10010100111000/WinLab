@@ -3,7 +3,7 @@ import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types'
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
-import { KerberosKeyVault, MemoryKerberosKeyVaultStorage } from '../../storage/KerberosKeyVault';
+import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { decodeSingleDerElement } from './KerberosDer';
 import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
@@ -150,13 +150,29 @@ describe('Kerberos KDC AS Exchange', () => {
   });
 
   it('issues a TGT after PA-ENC-TIMESTAMP and returns a standard AS-REP', async () => {
+    const scope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: admin.objectSid!,
+      principalName: 'Administrator', realm: domain.dnsName, kind: 'user'
+    };
+    const reference = await keyVault.referenceById(scope, admin.credentialRef!.id);
+    expect(reference).not.toBeNull();
+    expect(reference?.salt).toBe('CORP.EXAMPLE.TESTAdministrator');
+    const storedKey = await keyVault.withKeySet(scope, reference!, keys => keys.aes256.slice());
+    const derivedKey = await kerberosAesStringToKey(adminPassword, 'CORP.EXAMPLE.TESTAdministrator', 32);
+    expect(storedKey).toEqual(derivedKey);
+    storedKey?.fill(0);
+    derivedKey.fill(0);
     const padata = await timestampPadata(adminPassword);
     const result = await kdc.exchangeAs(
       labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([padata])
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+    const tag = decodeSingleDerElement(result.result.response).tag;
+    if (tag !== 0x6b) {
+      const error = decodeKrbError(result.result.response);
+      throw new Error('KDC returned Kerberos error ' + error.errorCode + ': ' + (error.text || ''));
+    }
     expect(result.result.responsePayloadLength).toBeLessThanOrEqual(512);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(adminPassword);
