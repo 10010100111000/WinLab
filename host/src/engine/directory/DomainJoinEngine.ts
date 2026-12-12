@@ -111,7 +111,7 @@ export class DomainJoinEngine {
     const caller = checkCaller(lab, machineId, runtimeId);
     return caller.ok ? { ok: true, result: publicMembership(lab, machineId) } : caller;
   }
-  async preflight(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId = crypto.randomUUID()): Promise<Result<unknown>> {
+  async preflight(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {
     const parsed = requestSchema.safeParse(request);
     if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain DNS name and optional site are required.');
     const caller = checkCaller(await this.repository.getLab(labId), machineId, runtimeId);
@@ -128,7 +128,7 @@ export class DomainJoinEngine {
       pendingRequirements: ['authenticated-ldap-or-rpc', 'machine-shared-secret', 'netlogon-secure-channel']
     } };
   }
-  async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId = crypto.randomUUID()): Promise<Result<unknown>> {
+  async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {
     const parsed = prepareSchema.safeParse(request);
     if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain, expected GUID, revision and credentials are required.');
     const { username, password, expectedRevision, expectedDomainGuid, ...dnsRequest } = parsed.data;
