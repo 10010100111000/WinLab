@@ -167,7 +167,7 @@ describe('Kerberos KDC AS Exchange', () => {
     derivedKey.fill(0);
     const padata = await timestampPadata(adminPassword);
     const result = await kdc.exchangeAs(
-      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([padata])
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata])
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -176,7 +176,7 @@ describe('Kerberos KDC AS Exchange', () => {
       const error = decodeKrbError(result.result.response);
       throw new Error('KDC returned Kerberos error ' + error.errorCode + ': ' + (error.text || ''));
     }
-    expect(result.result.responsePayloadLength).toBeLessThanOrEqual(512);
+    expect(result.result.responsePayloadLength).toBeLessThan(4280);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(adminPassword);
   });
@@ -192,7 +192,7 @@ describe('Kerberos KDC AS Exchange', () => {
     const valid = await timestampPadata(adminPassword, new Date(fixedNow), 654321);
     const request = asRequest([valid], 0x22334455);
     const first = await kdc.exchangeAs(
-      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', request
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', request
     );
     expect(first.ok).toBe(true);
     if (first.ok) expect(decodeSingleDerElement(first.result.response).tag).toBe(0x6b);
@@ -230,6 +230,15 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(unavailable.ok).toBe(false);
     if (!unavailable.ok) expect(unavailable.error.code).toBe('KDC_SERVER_UNAVAILABLE');
+  });
+
+  it('returns KRB_ERR_RESPONSE_TOO_BIG when a TGT response exceeds the UDP limit', async () => {
+    const padata = await timestampPadata(adminPassword, new Date(fixedNow), 456789);
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([padata], 0x22334458)
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(decodeKrbError(result.result.response).errorCode).toBe(52);
   });
 
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
