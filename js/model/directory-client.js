@@ -1,0 +1,169 @@
+/* Hosted Directory client. Host is authoritative; this adapter never reads,
+ * writes or persists WS.state.ad. Standalone retains the existing WS.ad API.
+ * Directory reads carry the exact revision of the returned data. Callers must
+ * supply that revision when mutating. No automatic write replay on conflicts. */
+(function () {
+  'use strict';
+  const WS = window.WS;
+  const listeners = new Set();
+  let authEpoch = 0, authPending = false;
+  const hosted = () => !!(WS.runtime && WS.runtime.hosted);
+  const error = (code, message) => Object.assign(new Error(message), { code });
+  const available = () => hosted() && WS.runtime.status === 'ready';
+  function notify() {
+    for (const listener of listeners) {
+      try { listener(); } catch (_) { /* view observers cannot fail an operation */ }
+    }
+  }
+  async function request(engine, operation, args = {}) {
+    if (!available()) throw error('RuntimeNotReady', 'The Host Directory connection is unavailable.');
+    if (authPending && (engine === 'directory' || operation === 'session.get')) {
+      throw error('AuthenticationInProgress', 'Wait for the current authentication operation to finish.');
+    }
+    const epoch = authEpoch;
+    const identity = WS.runtime.initPayload;
+    if (!identity || !identity.machineId) throw error('RuntimeNotReady', 'The Runtime is not bound to a Machine.');
+    const response = await WS.runtime.requestEngine({
+      engine, operation, target: { machineId: identity.machineId }, arguments: args
+    }, { includeEnvelope: true });
+    if (!response || response.ok !== true || !Object.prototype.hasOwnProperty.call(response, 'result')) {
+      throw error('InvalidMessage', 'Invalid Host Directory response.');
+    }
+    if (engine === 'directory' && (!Number.isSafeInteger(response.directoryRevision) || response.directoryRevision < 0)) {
+      throw error('InvalidMessage', 'The Host did not provide a valid Directory Revision.');
+    }
+    if (engine === 'directory' && epoch !== authEpoch) {
+      throw error('AuthenticationChanged', 'The directory identity changed during the request.');
+    }
+    return response;
+  }
+  const read = (operation, args) => request('directory', operation, args);
+  async function auth(operation, args) {
+    if (operation === 'session.get') return (await request('auth', operation, args)).result;
+    if (authPending) throw error('AuthenticationInProgress', 'A credential or session operation is already in progress.');
+    authPending = true;
+    ++authEpoch;
+    notify();
+    try { return (await request('auth', operation, args)).result; }
+    finally {
+      authPending = false;
+      ++authEpoch;
+      notify();
+    }
+  }
+  function revisionArgs(args, expectedRevision) {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw error('DIRECTORY_REVISION_REQUIRED', 'Reload the Directory view before modifying it.');
+    }
+    return { ...args, expectedRevision };
+  }
+  async function mutate(operation, args, expectedRevision) {
+    const response = await read(operation, revisionArgs(args, expectedRevision));
+    notify();
+    return response;
+  }
+  async function searchAll(args = {}) {
+    const { pageSize = 200, ...search } = args;
+    if ('offset' in search) throw error('InvalidMessage', 'searchAll does not accept an offset.');
+    const epoch = authEpoch;
+    let offset = 0, revision, total;
+    const objects = [];
+    const ids = new Set();
+    for (;;) {
+      const response = await read('object.search', { ...search, pageSize, offset });
+      if (epoch !== authEpoch) throw error('AuthenticationChanged', 'The directory identity changed during pagination.');
+      if (revision !== undefined && response.directoryRevision !== revision) {
+        throw error('DIRECTORY_REVISION_CONFLICT', 'The Directory changed during pagination. Refresh the query.');
+      }
+      revision = response.directoryRevision;
+      const page = response.result;
+      if (!page || !Array.isArray(page.objects) || page.offset !== offset || !Number.isSafeInteger(page.total)
+        || page.total < 0 || (total !== undefined && total !== page.total)) {
+        throw error('InvalidMessage', 'Invalid or inconsistent Directory search page.');
+      }
+      total = page.total;
+      for (const object of page.objects) {
+        if (!object || typeof object.id !== 'string' || ids.has(object.id)) throw error('InvalidMessage', 'Duplicate or invalid Directory object.');
+        ids.add(object.id);
+        objects.push(object);
+      }
+      if (page.nextOffset === null) {
+        if (objects.length !== total) throw error('InvalidMessage', 'The Directory search was incomplete.');
+        return { objects, total, directoryRevision: revision };
+      }
+      if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset !== offset + page.objects.length
+        || page.nextOffset <= offset || page.nextOffset >= total || page.nextOffset > 1000000) {
+        throw error('InvalidMessage', 'Invalid Directory pagination cursor.');
+      }
+      offset = page.nextOffset;
+    }
+  }
+  const attribute = (object, name) => {
+    const key = Object.keys(object.attributes || {}).find(key => key.toLowerCase() === name.toLowerCase());
+    return key ? object.attributes[key].map(item => item.value) : [];
+  };
+  const structuralClass = object => {
+    const classes = object.objectClasses || [];
+    return ['computer', 'user', 'group', 'organizationalUnit', 'domainDNS', 'builtinDomain', 'container', 'foreignSecurityPrincipal']
+      .find(name => classes.includes(name)) || classes[classes.length - 1] || 'unknown';
+  };
+  async function findIdentity(identity, type, partitionId) {
+    const value = String(identity || '').trim();
+    const base = partitionId ? { partitionId } : {};
+    const typeMatches = object => !type || structuralClass(object) === type;
+    if (!value) return null;
+    if (value.includes('=') || /^S-1-/i.test(value) || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+      || value.startsWith('directory-object-')) {
+      const lookup = value.includes('=') ? { distinguishedName: value } : /^S-1-/i.test(value) ? { objectSid: value }
+        : value.startsWith('directory-object-') ? { objectId: value } : { objectGuid: value };
+      try {
+        const response = await read('object.get', { ...base, ...lookup });
+        return typeMatches(response.result) ? response.result : null;
+      } catch (cause) {
+        if (cause.code === 'DIRECTORY_NOT_FOUND') return null;
+        throw cause;
+      }
+    }
+    let name = value;
+    if (value.includes('\\')) {
+      const parts = value.split('\\');
+      if (parts.length !== 2 || !parts[0] || !parts[1]) throw error('DIRECTORY_INVALID_IDENTITY', 'Invalid qualified account name.');
+      const domain = (await read('domain.get')).result;
+      if (![domain.dnsName, domain.netbiosName].some(v => String(v).toLowerCase() === parts[0].toLowerCase())) return null;
+      name = parts[1];
+    }
+    const attributeName = name.includes('@') ? 'userPrincipalName' : 'sAMAccountName';
+    const query = await searchAll({ ...base, scope: 'subtree', filter: {
+      op: 'eq', attribute: attributeName, value: { type: 'string', value: name }
+    } });
+    const matches = query.objects.filter(typeMatches);
+    if (matches.length > 1) throw error('DIRECTORY_IDENTITY_AMBIGUOUS', 'More than one Directory object matches the identity.');
+    return matches[0] || null;
+  }
+  WS.directory = {
+    hosted, available, read, mutate, searchAll, findIdentity, attribute, structuralClass,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    domain: () => read('domain.get'),
+    forest: () => read('forest.get'),
+    controllers: args => read('dc.list', args),
+    partitions: args => read('partition.list', args),
+    bootstrap: args => read('forest.bootstrap', args),
+    activate: domainControllerId => read('dc.activate', { domainControllerId }),
+    session: () => auth('session.get'),
+    signIn: (username, password) => auth('authenticate', { username, password }),
+    signOut: () => auth('logout'),
+    initializeAdministrator: (password, expectedRevision) => auth('password.set', revisionArgs({ password }, expectedRevision)),
+    resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
+    changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
+    get: args => read('object.get', args),
+    create: (args, expectedRevision) => mutate('object.create', args, expectedRevision),
+    update: (objectId, attributes, expectedRevision) => mutate('object.update', { objectId, attributes }, expectedRevision),
+    rename: (objectId, rdnValue, expectedRevision) => mutate('object.rename', { objectId, rdnValue }, expectedRevision),
+    move: (objectId, newParentId, expectedRevision) => mutate('object.move', { objectId, newParentId }, expectedRevision),
+    remove: (objectId, expectedRevision) => mutate('object.delete', { objectId }, expectedRevision),
+    members: (groupId, recursive = false) => read('group.members.list', { groupId, recursive }),
+    memberOf: (objectId, recursive = false) => read('object.memberOf.list', { objectId, recursive }),
+    addMember: (groupId, memberId, expectedRevision) => mutate('group.member.add', { groupId, memberId }, expectedRevision),
+    removeMember: (groupId, memberId, expectedRevision) => mutate('group.member.remove', { groupId, memberId }, expectedRevision)
+  };
+})();

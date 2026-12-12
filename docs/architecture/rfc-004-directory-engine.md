@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.10  
+> 版本：0.11  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1053,3 +1053,18 @@ Legacy AD 处理：
 7. 从旧 WS.state.ad 导入时，如何安全处理明文密码并避免把旧 Machine-local 数据误认为 Forest-wide 数据。
 
 任何开放问题不得通过在多个模块中复制状态来绕过。
+
+
+## Runtime Integration v1 — Hosted Directory Client
+
+Hosted Runtime 的 `WS.directory` 只通过受绑定的 MessagePort 访问 Host。它不读取或写入 `WS.state.ad`，也不把 Host 对象加入 Provider Snapshot。Standalone 保留原有 `WS.ad` 模型。
+
+Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通过可选 includeEnvelope 返回完整响应，既有 Network / DNS 客户端默认仍只接收 result。分页查询要求所有页 Revision 一致；写操作必须由调用者显式提供读到的 Revision，冲突不自动重试。凭据和身份操作之间的本地 epoch 防止正在执行的查询混合不同身份的数据。
+
+当前接入范围：
+
+- Hosted ADUC 使用 Host Directory 的只读结果投影，提供域账户登录、退出、刷新和可读属性查看。该投影仅存在于当前窗口，不是另一份目录数据库。
+- Hosted PowerShell 支持 Get-ADUser、Get-ADGroup、Get-ADComputer、Get-ADOrganizationalUnit、Get-ADObject、Get-ADGroupMember、Get-ADPrincipalGroupMembership、Get-ADDomain。查询使用当前 Host 身份，支持有限的 Identity、Filter、LDAPFilter、SearchBase / SearchScope；不支持的过滤规则或 Server / Credential 参数明确报错。
+- Directory Client 已封装对象 CRUD、成员关系和密码操作，但尚未接入完整 ADUC 写入对话框和 PowerShell 写命令。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
+- 当前 Browser Integration Test 使用显式的 Host forest / machine service fixture 建立目录环境，验证 ADUC 和 PowerShell 可见同一 Host 对象、Revision 冲突及退出后的结果清除。
+- **尚未完成**：生产 AD DS 提升向导、现有 Legacy ADUC 属性编辑与完整 MMC 树、PowerShell 写命令、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。

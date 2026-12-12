@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const source = fs.readFileSync(new URL('../js/model/directory-client.js', import.meta.url), 'utf8');
+
+function createClient(handler, hosted = true) {
+  const requests = [];
+  const WS = {
+    runtime: {
+      hosted, status: 'ready', initPayload: { machineId: 'server-01' },
+      async requestEngine(request, options) {
+        requests.push(JSON.parse(JSON.stringify({ request, options })));
+        return handler(request);
+      }
+    }
+  };
+  Object.defineProperty(WS, 'state', { get() { throw new Error('The Hosted adapter must not access local directory state.'); } });
+  vm.runInNewContext(source, { window: { WS } });
+  return { client: WS.directory, requests };
+}
+const page = (offset, total, ids, nextOffset, revision = 7) => ({
+  ok: true, directoryRevision: revision,
+  result: { offset, total, nextOffset, objects: ids.map(id => ({ id })) }
+});
+
+test('read pagination binds every page to the original directory revision', async () => {
+  const { client, requests } = createClient(({ arguments: args }) =>
+    args.offset === 0 ? page(0, 3, ['a', 'b'], 2) : page(2, 3, ['c'], null));
+  const result = await client.searchAll({ partitionId: 'domain-1', pageSize: 2 });
+  assert.equal(result.directoryRevision, 7);
+  assert.deepEqual(Array.from(result.objects, object => object.id), ['a', 'b', 'c']);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].request.arguments.offset, 2);
+  assert.equal(requests[0].options.includeEnvelope, true);
+  assert.equal(requests[0].request.target.machineId, 'server-01');
+});
+
+test('revision changes and duplicate objects abort a paged query', async () => {
+  for (const next of [page(1, 2, ['b'], null, 8), page(1, 2, ['a'], null)]) {
+    const { client } = createClient(({ arguments: args }) => args.offset === 0 ? page(0, 2, ['a'], 1) : next);
+    await assert.rejects(client.searchAll({ pageSize: 1 }));
+  }
+});
+
+test('writes require the exact caller-supplied revision and never replay conflicts', async () => {
+  const { client, requests } = createClient(() => {
+    throw Object.assign(new Error('Conflict'), { code: 'DIRECTORY_REVISION_CONFLICT' });
+  });
+  await assert.rejects(client.update('a', {}), { code: 'DIRECTORY_REVISION_REQUIRED' });
+  assert.equal(requests.length, 0);
+  await assert.rejects(client.update('a', {}, 7), { code: 'DIRECTORY_REVISION_CONFLICT' });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].request.arguments.expectedRevision, 7);
+});
+
+test('authentication transitions invalidate an outstanding directory read', async () => {
+  let finishRead;
+  const { client } = createClient(({ engine }) => engine === 'auth'
+    ? { ok: true, result: { authenticated: true } }
+    : new Promise(resolve => { finishRead = resolve; }));
+  const outstanding = client.searchAll();
+  await client.signIn('Administrator', 'fixture-password');
+  finishRead(page(0, 1, ['a'], null));
+  await assert.rejects(outstanding, { code: 'AuthenticationChanged' });
+});
+
+test('Standalone never contacts Host or silently invokes local model methods', async () => {
+  const { client, requests } = createClient(() => { throw new Error('Unexpected Host call'); }, false);
+  assert.equal(client.hosted(), false);
+  assert.equal(client.available(), false);
+  await assert.rejects(client.domain(), { code: 'RuntimeNotReady' });
+  assert.equal(requests.length, 0);
+});

@@ -238,7 +238,103 @@
     ].filter(Boolean);
   }
 
+  // Hosted mode reads Host-owned objects directly. This first adapter exposes
+  // a read-only directory browser; legacy property editors are not invoked.
+  function launchHosted(opts = {}) {
+    const D = WS.directory;
+    const win = WS.wm.create({ app: 'dsa', title, icon: I.adRoot, width: 1000, height: 640 });
+    const status = h('div', { className: 'hosted-aduc-status', role: 'status', style: 'padding:8px 10px' });
+    const heading = h('div', { style: 'padding:6px 10px;font-weight:600' }, 'Host Directory');
+    let rows = [], generation = 0, closed = false;
+    const list = WS.ui.listView({
+      columns: [
+        { key: 'rdnValue', label: 'Name', width: 190 },
+        { key: 'objectClass', label: 'Type', width: 150, value: o => labels[D.structuralClass(o)] || D.structuralClass(o) },
+        { key: 'description', label: 'Description', width: 170, value: o => D.attribute(o, 'description').join('; ') },
+        { key: 'distinguishedName', label: 'Distinguished Name', width: 390 }
+      ],
+      rows: () => rows, getId: o => o.id, multi: false, sortKey: 'rdnValue',
+      icon: o => icon({ type: D.structuralClass(o), enabled: D.attribute(o, 'userAccountControl').length
+        ? !(D.attribute(o, 'userAccountControl')[0] & 2) : undefined }),
+      onActivate: showObject
+    });
+    list.el.classList.add('hosted-aduc-results');
+    list.el.style.flex = '1';
+    list.el.style.minHeight = '0';
+
+    function clearRows() { rows = []; list.refresh(); }
+    function showObject(o) {
+      if (!o || !rows.some(row => row.id === o.id)) return;
+      // Only properties already projected by the Host are displayed.
+      const values = Object.entries(o.attributes || {}).map(([key, entries]) =>
+        key + ': ' + entries.map(v => String(v.value)).join('; '));
+      WS.ui.msgbox({ title: o.rdnValue, message: o.distinguishedName,
+        detail: ['Object class: ' + D.structuralClass(o), 'Object GUID: ' + o.objectGuid,
+          ...(o.objectSid ? ['SID: ' + o.objectSid] : []), ...values].join('\n'), width: 620 });
+    }
+
+    async function refresh() {
+      const id = ++generation;
+      clearRows();
+      status.textContent = 'Connecting to Host Directory…';
+      try {
+        const session = await D.session();
+        if (closed || id !== generation) return;
+        if (!session.authenticated) {
+          heading.textContent = 'Host Directory';
+          status.textContent = 'Sign in with a domain account to read the directory.';
+          return;
+        }
+        const domain = await D.domain();
+        const query = await D.searchAll({ partitionId: domain.result.namingContextPartitionId, scope: 'subtree' });
+        if (closed || id !== generation) return;
+        heading.textContent = domain.result.dnsName;
+        rows = query.objects;
+        list.refresh();
+        status.textContent = rows.length + ' objects • Directory Revision ' + query.directoryRevision + ' • Read-only view';
+      } catch (cause) {
+        if (!closed && id === generation) {
+          clearRows();
+          heading.textContent = 'Host Directory';
+          status.textContent = (cause.code ? cause.code + ': ' : '') + (cause.message || 'The directory could not be read.');
+        }
+      }
+    }
+
+    async function signIn() {
+      const username = h('input.inp', { type: 'text', value: 'Administrator', autocomplete: 'username', 'aria-label': 'Domain username' });
+      const password = h('input.inp', { type: 'password', autocomplete: 'current-password', 'aria-label': 'Domain password' });
+      const result = await WS.ui.dialog({ title: 'Connect to Host Directory', width: 420,
+        content: h('div.w32.aduc-form', F.row('User name:', username), F.row('Password:', password)),
+        buttons: [{ label: 'Sign in', primary: true }, { label: 'Cancel', cancel: true }] });
+      if (result !== 'Sign in') { password.value = ''; return; }
+      try { await D.signIn(username.value, password.value); }
+      catch (cause) { await WS.ui.msgbox({ title, icon: 'error', message: cause.message || 'Authentication failed.' }); }
+      finally { password.value = ''; }
+    }
+
+    async function signOut() {
+      ++generation;
+      clearRows();
+      try { await D.signOut(); }
+      catch (cause) { status.textContent = cause.message || 'Sign out failed.'; }
+    }
+
+    const toolbar = h('div', { style: 'display:flex;gap:6px;padding:8px 10px;flex-wrap:wrap' },
+      F.button('Sign in…', signIn), F.button('Sign out', signOut), F.button('Refresh', refresh));
+    win.body.appendChild(h('div.w32.hosted-aduc', { style: 'display:flex;flex-direction:column;height:100%;min-height:0' },
+      toolbar, heading, list.el, status));
+    const unsubscribe = D.subscribe(refresh);
+    win.onClose(() => { closed = true; ++generation; clearRows(); unsubscribe(); });
+    const controller = { refresh };
+    win.aduc = controller;
+    if (opts.onCreate) opts.onCreate(controller);
+    void refresh();
+    return win;
+  }
+
   function launch(opts = {}) {
+    if (WS.directory && WS.directory.hosted()) return launchHosted(opts);
     let advanced = false, filter = null, mmc;
     const controller = { get advanced() { return advanced; }, get filter() { return filter; },
       setAdvanced(value) { advanced = !!value; mmc.refresh(); }, setFilter(types) { filter = types && new Set(types); mmc.refresh(); }, locate,

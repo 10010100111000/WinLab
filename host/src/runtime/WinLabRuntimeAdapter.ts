@@ -617,7 +617,7 @@ export class WinLabRuntimeAdapter {
           authContext || undefined
         );
         this.send('runtime.engine.response', result.ok
-          ? { ok: true, result: stripHostOnlyDirectoryFields(result.result) }
+          ? { ok: true, result: stripHostOnlyDirectoryFields(result.result), directoryRevision: result.directoryRevision }
           : { ok: false, error: result.error }, requestId);
       } catch (cause) {
         this.send('runtime.engine.response', {

@@ -179,8 +179,9 @@
         message.payload.error && message.payload.error.message || 'The shared Engine request failed.',
         !!(message.payload.error && message.payload.error.retryable)));
     } else {
-      pending.resolve(message.payload && Object.prototype.hasOwnProperty.call(message.payload, 'result')
-        ? message.payload.result : message.payload);
+      pending.resolve(pending.includeEnvelope ? message.payload
+        : message.payload && Object.prototype.hasOwnProperty.call(message.payload, 'result')
+          ? message.payload.result : message.payload);
     }
   }
 
@@ -430,7 +431,7 @@
     return persistState(WS.state).then(revision => ({ revision, reason: reason || 'manual' }));
   }
 
-  function requestEngine(request) {
+  function requestEngine(request, options = {}) {
     if (!attached || disposed) return Promise.reject(fail('RuntimeNotReady', 'The Runtime is not ready.', true));
     if (!isObject(request) || !['network', 'directory', 'protocol', 'auth'].includes(request.engine)
       || typeof request.operation !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(request.operation)
@@ -443,7 +444,7 @@
         pendingRequests.delete(requestId);
         reject(fail('RequestTimeout', 'The shared Engine request timed out.', true));
       }, requestTimeoutMs);
-      pendingRequests.set(requestId, { resolve, reject, timer });
+      pendingRequests.set(requestId, { resolve, reject, timer, includeEnvelope: options.includeEnvelope === true });
       try { send('runtime.engine.request', request, requestId); }
       catch (error) {
         clearTimeout(timer);

@@ -53,7 +53,12 @@ jobs:
         run: |
           node --check js/model/network.js
           node --check js/model/dns.js
+          node --check js/model/directory-client.js
+          node --check js/apps/aduc.js
+          node --check js/core/runtime-bootstrap.js
           for file in js/term/*.js; do node --check "$file"; done
+      - name: Test Hosted Runtime transport and Directory client
+        run: node --test tests/runtime-bootstrap-test.mjs tests/directory-client-test.mjs
       - name: Build Host
         working-directory: host
         run: npm run build

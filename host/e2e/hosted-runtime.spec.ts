@@ -511,3 +511,110 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     && !Object.prototype.hasOwnProperty.call(payload, 'packet'))).toBe(true);
   await expectNoLegacySharedStorage(runtime);
 });
+
+
+test('Hosted Directory client, ADUC and PowerShell read the same authorized Host objects', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Hosted-Test-Local!2026');
+  await expectPersistedPowerState(page, 'server-01', 'running');
+
+  const installation = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.install(['AD-Domain-Services', 'RSAT-AD-PowerShell'], { includeManagementTools: true });
+    if (!role.ok) throw new Error(role.error);
+    if (role.restartNeeded === 'Yes') await ws.shell.restart();
+    ws.runtime.publishMachineFacts();
+    return { roleInstalled: ws.features.isInstalled('AD-Domain-Services'), moduleInstalled: ws.features.isInstalled('RSAT-AD-PowerShell') };
+  });
+  expect(installation).toEqual({ roleInstalled: true, moduleInstalled: true });
+  await expect.poll(async () => {
+    const state = await getPersistedNetworkState(page);
+    return state.machineCapabilities['server-01']?.installedRoles || [];
+  }).toContain('AD-Domain-Services');
+
+  // Test fixture: establish Host forest and the machine-local NTDS service
+  // lifecycle without constructing a second, legacy WS.state.ad directory.
+  // The production AD DS promotion wizard is not under test here.
+  const domainInfo = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const client = ws.directory;
+    const bootstrap = await client.bootstrap({
+      domainDnsName: 'integration.example.test', netbiosName: 'INTEGRATION',
+      dsrmPassword: 'Hosted-Test-DSRM!2026'
+    });
+    ws.state.system.domain = 'integration.example.test';
+    ws.state.system.workgroup = null;
+    ws.state.system.domainRole = 'PrimaryDomainController';
+    for (const name of ['NTDS', 'ADWS', 'Kdc']) ws.svc.reset(name);
+    if (!ws.svc.isRunning('NTDS')) {
+      const started = ws.svc.start('NTDS');
+      if (!started.ok) throw new Error(started.error);
+    }
+    ws.runtime.publishMachineFacts();
+    return {
+      domain: bootstrap.result.domain,
+      revision: bootstrap.directoryRevision,
+      legacyDirectory: ws.state.ad
+    };
+  });
+  expect(domainInfo.domain.dnsName).toBe('integration.example.test');
+  expect(domainInfo.revision).toBeGreaterThan(0);
+  expect(domainInfo.legacyDirectory).toBeNull();
+  await expect.poll(async () => {
+    const state = await getPersistedNetworkState(page);
+    return state.machineCapabilities['server-01']?.windowsServices?.NTDS;
+  }).toBe('running');
+
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const controllers = await D.controllers();
+    const dc = controllers.result.find((item: any) => item.machineId === 'server-01');
+    const activation = await D.activate(dc.id);
+    const password = 'Hosted-Test-Domain!2026';
+    await D.initializeAdministrator(password, activation.directoryRevision);
+    await D.signIn('Administrator', password);
+    const domain = (await D.domain()).result;
+    const before = await D.searchAll({ partitionId: domain.namingContextPartitionId, pageSize: 2 });
+    const created = await D.create({
+      partitionId: domain.namingContextPartitionId, parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit', rdnValue: 'AA-Hosted-Integration',
+      attributes: { description: [{ type: 'string', value: 'Host-owned directory object' }] }
+    }, before.directoryRevision);
+    let conflict = '';
+    try {
+      await D.create({
+        partitionId: domain.namingContextPartitionId, parentObjectId: domain.rootObjectId,
+        objectClass: 'organizationalUnit', rdnValue: 'Stale-Revision-Must-Not-Commit'
+      }, before.directoryRevision);
+    } catch (cause: any) { conflict = cause.code; }
+
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute("Get-ADOrganizationalUnit -Filter *");
+    const psOutput = console.text();
+    const psErrors = ps.errors.map((item: any) => item.message);
+    console.clear();
+    await ps.execute("Get-ADOrganizationalUnit -Identity '" + created.result.distinguishedName + "' -Properties Description");
+    const identityOutput = console.text();
+
+    ws.aduc.launch();
+    return { total: before.total, created: created.result, revision: created.directoryRevision,
+      conflict, psOutput, psErrors, identityOutput, legacyDirectory: ws.state.ad };
+  });
+  expect(result.total).toBeGreaterThan(2);
+  expect(result.created).toMatchObject({ rdnValue: 'AA-Hosted-Integration', objectClasses: expect.arrayContaining(['organizationalUnit']) });
+  expect(result.conflict).toBe('DIRECTORY_REVISION_CONFLICT');
+  expect(result.psErrors).toEqual([]);
+  expect(result.psOutput).toContain('AA-Hosted-Integration');
+  expect(result.identityOutput).toContain('AA-Hosted-Integration');
+  expect(result.legacyDirectory).toBeNull();
+  await expect(runtime.locator('.hosted-aduc-results')).toContainText('AA-Hosted-Integration');
+  await expect(runtime.locator('.hosted-aduc-status')).toContainText('Directory Revision ' + result.revision);
+  await runtime.evaluate(async () => {
+    await (window as typeof window & { WS: any }).WS.directory.signOut();
+  });
+  await expect(runtime.locator('.hosted-aduc-status')).toContainText('Sign in');
+  await expect(runtime.locator('.hosted-aduc-results')).not.toContainText('AA-Hosted-Integration');
+});
