@@ -358,14 +358,18 @@ function rootDseAttributes(lab: LabRecord, target: DirectoryTarget): Record<stri
 }
 
 function matchesRootDseFilter(attributes: Record<string, string[]>, filter: LdapFilter): boolean {
-  if (filter.op === 'and') return filter.filters.every(child => matchesRootDseFilter(attributes, child));
-  if (filter.op === 'or') return filter.filters.some(child => matchesRootDseFilter(attributes, child));
+  if (filter.op === 'and' || filter.op === 'or') {
+    return filter.op === 'and'
+      ? filter.filters.every(child => matchesRootDseFilter(attributes, child))
+      : filter.filters.some(child => matchesRootDseFilter(attributes, child));
+  }
   if (filter.op === 'not') return !matchesRootDseFilter(attributes, filter.filter);
   const key = Object.keys(attributes).find(name => name.toLowerCase() === filter.attribute.toLowerCase());
   const values = key ? attributes[key] : [];
   if (filter.op === 'present') return values.length > 0;
   if (filter.op === 'eq') return values.some(value => value.toLowerCase() === filter.value.toLowerCase());
-  if (filter.op === 'substring') {
+  if (filter.op !== 'substring') return false;
+  {
     return values.some(value => {
       const candidate = value.toLowerCase();
       const initial = filter.initial?.toLowerCase();
