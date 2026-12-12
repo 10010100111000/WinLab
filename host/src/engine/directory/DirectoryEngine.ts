@@ -27,6 +27,7 @@ import {
   DIRECTORY_CLASS_CATALOG,
   DIRECTORY_SCHEMA_CLASS_GUIDS,
   DIRECTORY_MEMBERSHIP_READ_GUIDS,
+  DIRECTORY_LINKED_ATTRIBUTE_SCHEMA,
   type DirectoryObjectClassName
 } from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
@@ -1876,6 +1877,43 @@ export class DirectoryEngine {
         && checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty, undefined, path).granted;
     };
 
+    // member / memberOf are linked attributes in AD DS, not ordinary values in
+    // the writable attribute bag. Project only direct links and apply the same
+    // visibility checks used by the dedicated membership read operations.
+    const projectSearchObject = (
+      lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord
+    ): DirectoryObjectRecord | null => {
+      const projected = projectReadableObject(lab, replica, object);
+      if (!projected) return null;
+      const attributes = { ...projected.attributes };
+      delete attributes.member;
+      delete attributes.memberOf;
+
+      const linkedDns = (attribute: 'member' | 'memberof'): DirectoryAttributeValue[] | null => {
+        if (!canReadMembership(lab, replica, object, attribute)) return null;
+        const relatedIds = Object.values(replica.linkedValues)
+          .filter(link => link.kind === 'member' && (attribute === 'member'
+            ? link.sourceObjectId === object.id : link.targetObjectId === object.id))
+          .map(link => attribute === 'member' ? link.targetObjectId : link.sourceObjectId);
+        const values: DirectoryAttributeValue[] = [];
+        for (const relatedId of relatedIds) {
+          const related = replica.objects[relatedId];
+          if (!related || related.lifecycle !== 'live' || !projectReadableObject(lab, replica, related)) return null;
+          if (attribute === 'memberof' && !canReadMembership(lab, replica, related, 'member')) return null;
+          values.push({ type: 'dn', value: related.distinguishedName });
+        }
+        return values;
+      };
+
+      if (object.objectClasses.includes('group')) {
+        const memberValues = linkedDns('member');
+        if (memberValues !== null) attributes.member = memberValues;
+      }
+      const memberOfValues = linkedDns('memberof');
+      if (memberOfValues !== null) attributes.memberOf = memberOfValues;
+      return { ...projected, attributes };
+    };
+
     if (parsed.data.operation === 'security-descriptor.access-check') {
       const accessArguments = parsed.data.arguments;
       if (!authContext) return failure('DIRECTORY_NOT_AUTHORIZED', 'An authenticated Host Principal Context is required for AccessCheck.');
@@ -2879,17 +2917,22 @@ export class DirectoryEngine {
           }
           const filterAttributes = search.filter ? directoryFilterAttributeNames(search.filter) : [];
           if (authContext && filterAttributes.some(name => !DIRECTORY_IDENTITY_READ_FIELDS.has(name)
+            && !(name in DIRECTORY_LINKED_ATTRIBUTE_SCHEMA)
             && !Object.values(DIRECTORY_ATTRIBUTE_CATALOG).some(attribute => attribute.ldapDisplayName.toLowerCase() === name))) {
-            return failure('DIRECTORY_NOT_SUPPORTED', 'Authenticated search supports identity fields and cataloged attributes only.');
+            return failure('DIRECTORY_NOT_SUPPORTED', 'Authenticated search supports identity fields, linked membership attributes and cataloged attributes only.');
           }
+          const canReadFilterAttribute = (replica: DirectoryReplicaState, object: DirectoryObjectRecord, name: string): boolean => {
+            if (name === 'member' || name === 'memberof') return canReadMembership(lab, replica, object, name);
+            return canReadAttribute(lab, replica, object, name);
+          };
           const candidates = Object.values(lab.runtimeState.directoryReplicas)
             .filter(replica => !search.partitionId || replica.partitionId === search.partitionId)
             .flatMap(replica => Object.values(replica.objects)
               .filter(object => object.lifecycle === 'live' && objectMatchesSearchScope(object, search.baseDn, search.scope))
               // Check all filter leaves before evaluating the expression, including
               // negation and disjunction, so hidden attributes are not searchable.
-              .filter(object => filterAttributes.every(name => canReadAttribute(lab, replica, object, name)))
-              .map(object => projectReadableObject(lab, replica, object))
+              .filter(object => filterAttributes.every(name => canReadFilterAttribute(replica, object, name)))
+              .map(object => projectSearchObject(lab, replica, object))
               .filter((object): object is DirectoryObjectRecord => object !== null))
             .filter(object => !search.filter || matchesDirectoryFilter(object, search.filter))
             .sort((left, right) => left.distinguishedName.localeCompare(right.distinguishedName));
