@@ -210,14 +210,14 @@ export class DomainJoinEngine {
     const parsed=prepareSchema.safeParse(request);
     if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain, expected GUID, revision and credentials are required.');
     const {username,password,expectedRevision,expectedDomainGuid,...dnsRequest}=parsed.data;
-    const initial=await this.repository.getLab(labId);
-    const caller=checkCaller(initial,machineId,runtimeId);
+    const caller=checkCaller(await this.repository.getLab(labId),machineId,runtimeId);
     if(!caller.ok)return caller;
-    if(initial.runtimeState.directoryRevision!==expectedRevision)
-      return fail('DIRECTORY_REVISION_CONFLICT','Refresh the Domain Join status before enabling the account.');
     const located=await this.locator.locate(labId,machineId,{...dnsRequest,expectedDomainGuid,service:'dc'},correlationId);
     if(!located.ok)return located;
     const selected=located.result.selected;
+    const initial=await this.repository.getLab(labId);
+    if(initial.runtimeState.directoryRevision!==expectedRevision)
+      return fail('DIRECTORY_REVISION_CONFLICT','Refresh the Domain Join status before enabling the account.');
     const target=inspectPendingTarget(initial,machineId,runtimeId,selected);
     if(!target.ok)return target;
     if(target.result.membership.phase&&target.result.membership.phase!=='account-provisioned')

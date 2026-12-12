@@ -384,6 +384,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
     expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
     const enabled=await join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-machine-account');
+    if(!enabled.ok)throw new Error('Machine account enablement failed: '+JSON.stringify(enabled));
     expect(enabled).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'account-enabled',
       accountEnabled:true,secureChannelState:'not-established',joined:false,trustEstablished:false}});
     const enabledMembership=state().machines['server-01'].domainMembership!;
