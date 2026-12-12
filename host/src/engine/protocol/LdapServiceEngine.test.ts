@@ -128,7 +128,7 @@ describe('LDAP Service Engine', () => {
     expect(entry.attributes.namingContexts).toHaveLength(3);
     expect(entry.attributes.dnsHostName[0]).toContain('.corp.example.test');
     expect(entry.attributes.dsServiceName[0]).toContain('CN=NTDS Settings,');
-    expect(entry.attributes.serverName[0]).toContain('CN=SERVER-01,');
+    expect(entry.attributes.serverName[0]).toContain('CN=SERVER01,');
     expect(entry.attributes.isGlobalCatalogReady).toEqual(['TRUE']);
   });
 
