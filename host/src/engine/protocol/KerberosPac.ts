@@ -463,31 +463,48 @@ export async function signPac(
     'PAC base buffers must not contain pre-existing signature buffers.');
   const serviceSignatureType = checksumTypeForKey(keys.serviceKey);
   const kdcSignatureType = checksumTypeForKey(keys.krbtgtKey);
-  let pac = encodePac([
+  const pac = encodePac([
     ...baseBuffers,
     { type: PAC_BUFFER_TYPE.SERVER_CHECKSUM, data: encodePacSignatureData(serviceSignatureType, new Uint8Array(12)) },
     { type: PAC_BUFFER_TYPE.KDC_CHECKSUM, data: encodePacSignatureData(kdcSignatureType, new Uint8Array(12)) },
     { type: PAC_BUFFER_TYPE.TICKET_CHECKSUM, data: encodePacSignatureData(kdcSignatureType, new Uint8Array(12)) },
     { type: PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM, data: encodePacSignatureData(kdcSignatureType, new Uint8Array(12)) }
   ]);
+  let ticketChecksum: Uint8Array | null = null;
+  let extendedChecksum: Uint8Array | null = null;
+  let serverChecksum: Uint8Array | null = null;
+  let kdcChecksum: Uint8Array | null = null;
+  let extendedInput: Uint8Array | null = null;
+  let serverInput: Uint8Array | null = null;
+  try {
+    ticketChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, ticketChecksumInput);
+    patchPacSignature(pac, PAC_BUFFER_TYPE.TICKET_CHECKSUM, kdcSignatureType, ticketChecksum);
 
-  const ticketChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, ticketChecksumInput);
-  patchPacSignature(pac, PAC_BUFFER_TYPE.TICKET_CHECKSUM, kdcSignatureType, ticketChecksum);
+    extendedInput = pac.slice();
+    zeroAllPacSignatures(extendedInput);
+    extendedChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, extendedInput);
+    patchPacSignature(pac, PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM, kdcSignatureType, extendedChecksum);
 
-  const extendedInput = pac.slice();
-  zeroAllPacSignatures(extendedInput);
-  const extendedChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, extendedInput);
-  patchPacSignature(pac, PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM, kdcSignatureType, extendedChecksum);
+    serverInput = pac.slice();
+    zeroPacSignature(serverInput, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+    zeroPacSignature(serverInput, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+    serverChecksum = await kerberosAesChecksum(keys.serviceKey, 17, serverInput);
+    patchPacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM, serviceSignatureType, serverChecksum);
 
-  const serverInput = pac.slice();
-  zeroPacSignature(serverInput, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
-  zeroPacSignature(serverInput, PAC_BUFFER_TYPE.KDC_CHECKSUM);
-  const serverChecksum = await kerberosAesChecksum(keys.serviceKey, 17, serverInput);
-  patchPacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM, serviceSignatureType, serverChecksum);
-
-  const kdcChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, serverChecksum);
-  patchPacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM, kdcSignatureType, kdcChecksum);
-  return pac;
+    kdcChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, serverChecksum);
+    patchPacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM, kdcSignatureType, kdcChecksum);
+    return pac;
+  } catch (cause) {
+    pac.fill(0);
+    throw cause;
+  } finally {
+    ticketChecksum?.fill(0);
+    extendedChecksum?.fill(0);
+    serverChecksum?.fill(0);
+    kdcChecksum?.fill(0);
+    extendedInput?.fill(0);
+    serverInput?.fill(0);
+  }
 }
 
 export async function verifyPacSignatures(
@@ -495,6 +512,16 @@ export async function verifyPacSignatures(
   keys: { serviceKey: Uint8Array; krbtgtKey: Uint8Array },
   ticketChecksumInput: Uint8Array
 ): Promise<boolean> {
+  let server: ReturnType<typeof pacSignature> | null = null;
+  let kdc: ReturnType<typeof pacSignature> | null = null;
+  let ticket: ReturnType<typeof pacSignature> | null = null;
+  let extended: ReturnType<typeof pacSignature> | null = null;
+  let expectedTicket: Uint8Array | null = null;
+  let expectedExtended: Uint8Array | null = null;
+  let expectedServer: Uint8Array | null = null;
+  let expectedKdc: Uint8Array | null = null;
+  let extendedInput: Uint8Array | null = null;
+  let serverInput: Uint8Array | null = null;
   try {
     const buffers = decodePac(pac);
     for (const type of [
@@ -507,31 +534,42 @@ export async function verifyPacSignatures(
     }
     const serviceType = checksumTypeForKey(keys.serviceKey);
     const kdcType = checksumTypeForKey(keys.krbtgtKey);
-    const server = pacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
-    const kdc = pacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM);
-    const ticket = pacSignature(pac, PAC_BUFFER_TYPE.TICKET_CHECKSUM);
-    const extended = pacSignature(pac, PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM);
+    server = pacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+    kdc = pacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+    ticket = pacSignature(pac, PAC_BUFFER_TYPE.TICKET_CHECKSUM);
+    extended = pacSignature(pac, PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM);
     if (server.signatureType !== serviceType || kdc.signatureType !== kdcType
       || ticket.signatureType !== kdcType || extended.signatureType !== kdcType) return false;
 
-    const expectedTicket = await kerberosAesChecksum(keys.krbtgtKey, 17, ticketChecksumInput);
+    expectedTicket = await kerberosAesChecksum(keys.krbtgtKey, 17, ticketChecksumInput);
     if (!constantTimeEqual(ticket.signature, expectedTicket)) return false;
 
-    const extendedInput = pac.slice();
+    extendedInput = pac.slice();
     zeroAllPacSignatures(extendedInput);
-    const expectedExtended = await kerberosAesChecksum(keys.krbtgtKey, 17, extendedInput);
+    expectedExtended = await kerberosAesChecksum(keys.krbtgtKey, 17, extendedInput);
     if (!constantTimeEqual(extended.signature, expectedExtended)) return false;
 
-    const serverInput = pac.slice();
+    serverInput = pac.slice();
     zeroPacSignature(serverInput, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
     zeroPacSignature(serverInput, PAC_BUFFER_TYPE.KDC_CHECKSUM);
-    const expectedServer = await kerberosAesChecksum(keys.serviceKey, 17, serverInput);
+    expectedServer = await kerberosAesChecksum(keys.serviceKey, 17, serverInput);
     if (!constantTimeEqual(server.signature, expectedServer)) return false;
 
-    const expectedKdc = await kerberosAesChecksum(keys.krbtgtKey, 17, server.signature);
+    expectedKdc = await kerberosAesChecksum(keys.krbtgtKey, 17, server.signature);
     return constantTimeEqual(kdc.signature, expectedKdc);
   } catch {
     return false;
+  } finally {
+    server?.signature.fill(0);
+    kdc?.signature.fill(0);
+    ticket?.signature.fill(0);
+    extended?.signature.fill(0);
+    expectedTicket?.fill(0);
+    expectedExtended?.fill(0);
+    expectedServer?.fill(0);
+    expectedKdc?.fill(0);
+    extendedInput?.fill(0);
+    serverInput?.fill(0);
   }
 }
 
