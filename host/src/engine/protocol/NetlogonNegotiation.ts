@@ -6,6 +6,7 @@ import { computeAesCredential, deriveAesSessionKey, equalCredential, validClient
 // enabled machine accounts from the selected DC's current Directory state.
 // Pending disabled accounts are explicitly ineligible for negotiation.
 export const NETLOGON_NEG_SUPPORTS_AES = 0x01000000;
+export const NETLOGON_NEG_SUPPORTS_SECURE_RPC = 0x40000000;
 export const WORKSTATION_SECURE_CHANNEL = 2;
 type Failure = { ok: false; status: 'STATUS_ACCESS_DENIED' | 'STATUS_INVALID_PARAMETER' | 'STATUS_DOWNGRADE_DETECTED' | 'STATUS_NO_TRUST_SAM_ACCOUNT' };
 type Result<T> = { ok: true; result: T } | Failure;
@@ -26,6 +27,9 @@ export interface NetlogonAccount {
   computerName: string;
   accountName: string;
   accountRid: number;
+  netbiosDomainName?: string;
+  dnsDomainName?: string;
+  dnsHostName?: string;
   enabled: boolean;
   reference: MachineTrustReference;
 }
@@ -141,7 +145,7 @@ export class NetlogonChallengeServer {
   // One-time challenge consumption happens before any asynchronous work.
   // The returned material belongs to the Host dispatcher, NEVER the wire.
   async netrServerAuthenticate3(peer: NetlogonPeer, request: Authenticate3Request):
-    Promise<Result<{ response: Authenticate3Response; material: NetlogonSessionMaterial }>> {
+    Promise<Result<{ response: Authenticate3Response; material: NetlogonSessionMaterial; requestedFlags: number }>> {
     this.purge();
     const key = peerKey(peer), entry = this.pending.get(key);
     if (!entry) return deny();
@@ -168,8 +172,8 @@ export class NetlogonChallengeServer {
         response.fill(0); return deny();
       }
       return { ok: true, result: {
-        response: { serverCredential: response, negotiateFlags: NETLOGON_NEG_SUPPORTS_AES, accountRid: fresh.accountRid },
-        material: new NetlogonSessionMaterial(sessionKey, expected)
+        response: { serverCredential: response, negotiateFlags: NETLOGON_NEG_SUPPORTS_AES | (request.negotiateFlags & NETLOGON_NEG_SUPPORTS_SECURE_RPC), accountRid: fresh.accountRid },
+        material: new NetlogonSessionMaterial(sessionKey, expected), requestedFlags: request.negotiateFlags
       } };
     } catch { return deny(); }
     finally { received.fill(0); sessionKey?.fill(0); expected?.fill(0); clearChallenge(entry); }
@@ -185,13 +189,13 @@ export class NetlogonClientAttempt {
   #expected: Uint8Array;
   #finished = false;
   constructor(key: Uint8Array, seed: Uint8Array, expected: Uint8Array, private readonly rid: number,
-    private readonly expiresAt: number, private readonly now: () => number) {
+    private readonly expiresAt: number, private readonly now: () => number, private readonly expectedFlags: number) {
     this.#key = key.slice(); this.#seed = seed.slice(); this.#expected = expected.slice();
   }
   finish(response: Authenticate3Response): Result<NetlogonSessionMaterial> {
     if (this.#finished) return deny();
     try {
-      if (response.negotiateFlags !== NETLOGON_NEG_SUPPORTS_AES) return deny('STATUS_DOWNGRADE_DETECTED');
+      if (response.negotiateFlags !== this.expectedFlags) return deny('STATUS_DOWNGRADE_DETECTED');
       if (response.accountRid !== this.rid || this.expiresAt <= this.now() ||
         !equalCredential(response.serverCredential, this.#expected)) return deny();
       return { ok: true, result: new NetlogonSessionMaterial(this.#key, this.#seed) };
@@ -203,9 +207,12 @@ export class NetlogonClientAttempt {
 }
 export async function prepareNetlogonAuthenticate3(vault: PasswordReader, scope: MachineTrustScope, reference: MachineTrustReference,
   computerName: string, accountRid: number, client: Uint8Array, server: Uint8Array,
-  now: () => number = () => Date.now(), cryptoProvider: Crypto = globalThis.crypto):
+  now: () => number = () => Date.now(), cryptoProvider: Crypto = globalThis.crypto,
+  requestedFlags: number = NETLOGON_NEG_SUPPORTS_AES):
   Promise<Result<{ request: Authenticate3Request; attempt: NetlogonClientAttempt }>> {
   if (!validClientChallenge(client) || server.length !== 8 || !validRid(accountRid) ||
+    !Number.isInteger(requestedFlags) || requestedFlags < 0 || requestedFlags > 0xffffffff ||
+    (requestedFlags & NETLOGON_NEG_SUPPORTS_AES) === 0 ||
     !/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(computerName) || reference.endpoint !== 'member') {
     return deny('STATUS_INVALID_PARAMETER');
   }
@@ -221,8 +228,9 @@ export async function prepareNetlogonAuthenticate3(vault: PasswordReader, scope:
     if (expiresAt <= now()) return deny();
     return { ok: true, result: {
       request: { computerName, accountName: computerName + '$', secureChannelType: WORKSTATION_SECURE_CHANNEL,
-        clientCredential: seed.slice(), negotiateFlags: NETLOGON_NEG_SUPPORTS_AES },
-      attempt: new NetlogonClientAttempt(sessionKey, seed, expected, accountRid, expiresAt, now)
+        clientCredential: seed.slice(), negotiateFlags: requestedFlags },
+      attempt: new NetlogonClientAttempt(sessionKey, seed, expected, accountRid, expiresAt, now,
+        NETLOGON_NEG_SUPPORTS_AES | (requestedFlags & NETLOGON_NEG_SUPPORTS_SECURE_RPC))
     } };
   } catch { return deny(); }
   finally { cc.fill(0); sc.fill(0); sessionKey?.fill(0); seed?.fill(0); expected?.fill(0); }

@@ -1,65 +1,121 @@
 import type { RpcCallContext } from './RpcEngine';
 import { NetlogonSessionMaterial } from './NetlogonNegotiation';
 import { NetlogonSspContext } from './NetlogonSsp';
+import { NetlogonAuthenticatorChain, type NetlogonAuthenticator } from './NetlogonAuthenticator';
 import { decodeNlAuthRequest, type NetlogonBindNames } from './NetlogonBindWire';
 
-// One-use server-side handoff of previously negotiated session material.
-// The trusted service owner must supply a current authorization check bound
-// to the account, credential generation, both Runtimes and service lifecycle.
-// A name-only NL_AUTH_MESSAGE is never evidence of possession of the key.
+// One-use Host-only handoff from successful Authenticate3 to the subsequent
+// authenticated RPC Bind. NL_AUTH_MESSAGE names select a staged grant; they
+// do not prove possession of the session key.
 export interface NetlogonGrantBinding extends NetlogonBindNames {
   labId:string;memberMachineId:string;dcMachineId:string;dcAddress:string;port:number;
 }
-interface Entry { binding:NetlogonGrantBinding;material:NetlogonSessionMaterial;expiresAt:number;valid:()=>boolean|Promise<boolean> }
+interface Entry {
+  binding:NetlogonGrantBinding;
+  material:NetlogonSessionMaterial;
+  requestedFlags:number;
+  negotiatedFlags:number;
+  expiresAt:number;
+  valid:()=>boolean|Promise<boolean>;
+}
+interface Active {
+  binding:NetlogonGrantBinding;
+  security:NetlogonSspContext;
+  authenticator:NetlogonAuthenticatorChain;
+  requestedFlags:number;
+  negotiatedFlags:number;
+  expiresAt:number;
+  valid:Entry['valid'];
+}
 const TTL=30_000,MAX=128;
-const key=(b:NetlogonGrantBinding)=>JSON.stringify([b.labId,b.memberMachineId,b.dcMachineId,b.dcAddress,b.port,b.domainName.toLowerCase(),b.computerName.toLowerCase()]);
+const key=(b:NetlogonGrantBinding)=>JSON.stringify([
+  b.labId,b.memberMachineId,b.dcMachineId,b.dcAddress,b.port,
+  b.netbiosDomainName.toLowerCase(),b.netbiosComputerName.toLowerCase(),
+  b.dnsDomainName.toLowerCase(),b.dnsHostName?.toLowerCase()??null
+]);
+const STATUS_ACCESS_DENIED=0xc0000022;
+const STATUS_INVALID_LEVEL=0xc0000148;
+type Result<T>={ok:true;result:T}|{ok:false;status:number};
 export class NetlogonSecurityContexts {
   #pending=new Map<string,Entry>();
-  #active=new Map<string,{security:NetlogonSspContext;valid:Entry['valid'];expiresAt:number}>();
+  #active=new Map<string,Active>();
   constructor(private readonly now:()=>number=()=>Date.now()){}
   private purge(){
     const now=this.now();
     for(const [id,e] of this.#pending)if(e.expiresAt<=now){this.#pending.delete(id);e.material.dispose();}
-    for(const [id,e] of this.#active)if(e.expiresAt<=now||e.security.disposed){this.#active.delete(id);e.security.dispose();}
+    for(const [id,e] of this.#active)if(e.expiresAt<=now||e.security.disposed||e.authenticator.closed){
+      this.#active.delete(id);e.security.dispose();e.authenticator.dispose();
+    }
   }
-  // Ownership of material transfers on successful staging. No persistent keys.
-  stage(binding:NetlogonGrantBinding,material:NetlogonSessionMaterial,valid:Entry['valid']):boolean{
+  // Ownership of material transfers to this table, even when staging fails.
+  stage(binding:NetlogonGrantBinding,material:NetlogonSessionMaterial,valid:Entry['valid'],
+    requestedFlags:number,negotiatedFlags:number):boolean{
     this.purge();const id=key(binding);
-    if(this.#pending.has(id)||this.#pending.size+this.#active.size>=MAX){material.dispose();return false;}
-    this.#pending.set(id,{binding:{...binding},material,valid,expiresAt:this.now()+TTL});return true;
+    if(!Number.isInteger(requestedFlags)||!Number.isInteger(negotiatedFlags)||
+      (negotiatedFlags&0x01000000)===0||(negotiatedFlags&0x40000000)===0||(negotiatedFlags&~requestedFlags)!==0||
+      this.#pending.has(id)||[...this.#active.values()].some(e=>key(e.binding)===id)||
+      this.#pending.size+this.#active.size>=MAX){material.dispose();return false;}
+    this.#pending.set(id,{binding:{...binding},material,valid,requestedFlags,negotiatedFlags,expiresAt:this.now()+TTL});
+    return true;
   }
   async accept(ctx:RpcCallContext,authContextId:number,token:Uint8Array):Promise<NetlogonSspContext|null>{
     this.purge();
-    const names=decodeNlAuthRequest(token);
-    const id=key({...names,labId:ctx.labId,memberMachineId:ctx.path.sourceMachineId,dcMachineId:ctx.path.destinationMachineId,
-      dcAddress:ctx.path.destinationAddress,port:ctx.path.destinationPort});
+    let names:NetlogonBindNames;
+    try{names=decodeNlAuthRequest(token);}catch{return null;}
+    const id=key({...names,labId:ctx.labId,memberMachineId:ctx.path.sourceMachineId,
+      dcMachineId:ctx.path.destinationMachineId,dcAddress:ctx.path.destinationAddress,port:ctx.path.destinationPort});
     const entry=this.#pending.get(id);
     if(!entry||this.#active.has(ctx.associationId))return null;
-    // Consume before async validation. The same key cannot start a second
-    // association at sequence zero, even on a failed/abandoned bind.
+    // Consume before asynchronous validation; failed binds cannot retry the
+    // same session key at sequence zero.
     this.#pending.delete(id);
-    let security:NetlogonSspContext|undefined;
+    let security:NetlogonSspContext|undefined,authenticator:NetlogonAuthenticatorChain|undefined;
     try{
       if(!await entry.valid()||entry.expiresAt<=this.now()||this.#active.size>=MAX)return null;
       security=await NetlogonSspContext.fromNegotiatedMaterial(entry.material,ctx.associationId,authContextId,'server','privacy');
-      if(entry.expiresAt<=this.now()||!await entry.valid()){security.dispose();return null;}
-      this.#active.set(ctx.associationId,{security,valid:entry.valid,expiresAt:this.now()+TTL});
+      authenticator=await NetlogonAuthenticatorChain.fromNegotiatedMaterial(entry.material,ctx.associationId,'server',this.now);
+      if(entry.expiresAt<=this.now()||!await entry.valid()){security.dispose();authenticator.dispose();return null;}
+      this.#active.set(ctx.associationId,{binding:entry.binding,security,authenticator,
+        requestedFlags:entry.requestedFlags,negotiatedFlags:entry.negotiatedFlags,
+        valid:entry.valid,expiresAt:this.now()+TTL});
       return security;
-    }catch(e){security?.dispose();throw e;}
+    }catch{security?.dispose();authenticator?.dispose();return null;}
     finally{entry.material.dispose();}
   }
   async validate(ctx:RpcCallContext):Promise<boolean>{
     this.purge();const entry=this.#active.get(ctx.associationId);
     if(!entry)return false;
-    try{if(await entry.valid()&&this.#active.get(ctx.associationId)===entry&&!entry.security.disposed&&entry.expiresAt>this.now())return true;}catch{/* fail closed */}
+    try{
+      if(await entry.valid()&&this.#active.get(ctx.associationId)===entry&&
+        !entry.security.disposed&&!entry.authenticator.closed&&entry.expiresAt>this.now())return true;
+    }catch{/* fail closed */}
     this.close(ctx.associationId);return false;
   }
+  async getCapabilities(ctx:RpcCallContext,computerName:string,queryLevel:number,
+    authenticator:NetlogonAuthenticator):Promise<Result<{returnAuthenticator:NetlogonAuthenticator;capabilities:number}>>{
+    // MS-NRPC validates QueryLevel before looking up and advancing the channel authenticator.
+    if(queryLevel!==1&&queryLevel!==2)return {ok:false,status:STATUS_INVALID_LEVEL};
+    if(!await this.validate(ctx))return {ok:false,status:STATUS_ACCESS_DENIED};
+    const entry=this.#active.get(ctx.associationId);
+    if(!entry||computerName.toLowerCase()!==entry.binding.netbiosComputerName.toLowerCase()){
+      this.close(ctx.associationId);return {ok:false,status:STATUS_ACCESS_DENIED};
+    }
+    try{
+      const returned=await entry.authenticator.acceptRequest(ctx.associationId,authenticator);
+      if(!await this.validate(ctx))return {ok:false,status:STATUS_ACCESS_DENIED};
+      return {ok:true,result:{returnAuthenticator:returned,
+        capabilities:queryLevel===1?entry.negotiatedFlags:entry.requestedFlags}};
+    }catch{
+      this.close(ctx.associationId);return {ok:false,status:STATUS_ACCESS_DENIED};
+    }
+  }
   close(associationId:string):void{
-    const entry=this.#active.get(associationId);this.#active.delete(associationId);entry?.security.dispose();
+    const entry=this.#active.get(associationId);this.#active.delete(associationId);
+    entry?.security.dispose();entry?.authenticator.dispose();
   }
   dispose():void{
     for(const entry of this.#pending.values())entry.material.dispose();
-    for(const entry of this.#active.values())entry.security.dispose();
+    for(const entry of this.#active.values()){entry.security.dispose();entry.authenticator.dispose();}
     this.#pending.clear();this.#active.clear();
   }
 }

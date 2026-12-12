@@ -8,8 +8,9 @@ import { RpcEngine, RpcEndpointRegistry, RPC_FAULT } from '../protocol/RpcEngine
 import { NdrReader, NdrWriter } from '../protocol/RpcWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
-import { createNetlogonRpcEndpoint, negotiateNetlogonRpc } from '../protocol/NetlogonRpcEngine';
-import { prepareNetlogonAuthenticate3, NetlogonChallengeServer, NetlogonSessionMaterial } from '../protocol/NetlogonNegotiation';
+import { createNetlogonRpcEndpoint, negotiateNetlogonRpc, establishNetlogonSecureChannel } from '../protocol/NetlogonRpcEngine';
+import { prepareNetlogonAuthenticate3, NetlogonChallengeServer, NetlogonSessionMaterial,
+  NETLOGON_NEG_SUPPORTS_AES, NETLOGON_NEG_SUPPORTS_SECURE_RPC } from '../protocol/NetlogonNegotiation';
 import { NetlogonSecurityContexts } from '../protocol/NetlogonSecurityContexts';
 import { randomClientChallenge } from '../protocol/NetlogonCrypto';
 import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, encodeReqChallenge, decodeReqChallengeResponse,
@@ -340,12 +341,12 @@ describe('Network Engine v1', () => {
     const challengeServer=new NetlogonChallengeServer(vault,async()=>({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,
       computerObjectId:'fixture-object',computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,enabled:true,reference:pair.dc}),()=>now);
     const binding={labId:scope.labId,memberMachineId:scope.machineId,dcMachineId:'server-02',dcAddress:'192.168.10.11',
-      port:49161,domainName:'CORP',computerName:'SERVER01'};
+      port:49161,netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test'};
     let time=now,valid=true,calls=0;
     const contexts=new NetlogonSecurityContexts(()=>time),registry=new RpcEndpointRegistry();
     const syntax={uuid:'12345678-abcd-4000-8000-123456789abc',major:1,minor:0};
     registry.register({labId:binding.labId,machineId:binding.dcMachineId,address:binding.dcAddress,port:binding.port,
-      available:()=>true,security:{opnum:0,accept:(ctx,id,token)=>contexts.accept(ctx,id,token),
+      available:()=>true,security:{protectedOpnum:0,unprotectedOpnums:[],accept:(ctx,id,token)=>contexts.accept(ctx,id,token),
         validate:ctx=>contexts.validate(ctx),close:id=>contexts.close(id)},
       interfaces:[{syntax,operations:new Map([[0,(stub:Uint8Array)=>{
         calls++;const reader=new NdrReader(stub);const n=reader.u32();reader.finish();
@@ -357,18 +358,19 @@ describe('Network Engine v1', () => {
       // account, prior to the protected network association.
       const cc=randomClientChallenge(),sc=await challengeServer.netrServerReqChallenge(peer,'SERVER01',cc);
       if(!sc.ok)throw new Error('Fixture challenge failed.');
-      const a=await prepareNetlogonAuthenticate3(vault,scope,pair.member,'SERVER01',1100,cc,sc.result,()=>now);
+      const flags=NETLOGON_NEG_SUPPORTS_AES|NETLOGON_NEG_SUPPORTS_SECURE_RPC;
+      const a=await prepareNetlogonAuthenticate3(vault,scope,pair.member,'SERVER01',1100,cc,sc.result,()=>now,globalThis.crypto,flags);
       if(!a.ok)throw new Error('Fixture member preparation failed.');
       const b=await challengeServer.netrServerAuthenticate3(peer,a.result.request);
       if(!b.ok)throw new Error('Fixture server verification failed.');
       const client=a.result.attempt.finish(b.result.response);
       if(!client.ok)throw new Error('Fixture client verification failed.');
-      expect(contexts.stage(binding,b.result.material,()=>valid)).toBe(true);
+      expect(contexts.stage(binding,b.result.material,()=>valid,flags,b.result.response.negotiateFlags)).toBe(true);
       return client.result;
     }
     const connect=(material:NetlogonSessionMaterial,computerName='SERVER01')=>
       rpc.connectProtected(binding.labId,scope.machineId,binding.dcAddress,binding.port,syntax,
-        {domainName:'CORP',computerName},material,0,'secure-bind');
+        {netbiosDomainName:'CORP',netbiosComputerName:computerName,dnsDomainName:'corp.example.test',dnsHostName:computerName.toLowerCase()+'.corp.example.test'},material,0,'secure-bind');
     expect(await rpc.connect(binding.labId,scope.machineId,binding.dcAddress,binding.port,syntax)).toMatchObject({ok:false});
     const noGrant=new NetlogonSessionMaterial(new Uint8Array(16),new Uint8Array(8));
     expect(await connect(noGrant)).toMatchObject({ok:false});
@@ -404,11 +406,51 @@ describe('Network Engine v1', () => {
       return engine.deliverTcpPdu(labId,request);
     }};
     const corrupt=await new RpcEngine(modifiedNetwork,registry).connectProtected(binding.labId,scope.machineId,binding.dcAddress,binding.port,
-      syntax,binding,tamperMaterial,0);
+      syntax,{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test'},tamperMaterial,0);
     if(!corrupt.ok)throw new Error('Fixture protected bind failed.');
     expect(await corrupt.result.call(0,w.finish())).toMatchObject({ok:false});
     expect(calls).toBe(2);
     contexts.dispose();
+  });
+
+  it('establishes a Netlogon Secure Channel and verifies QueryLevel 1 and 2 over protected RPC', async () => {
+    const scope={labId:'lab-test',domainId:'fixture-domain',domainControllerId:'fixture-dc',machineId:'server-01'};
+    const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime'};
+    const vault=new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
+    const pair=await vault.createPair(scope);
+    const account={scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,computerObjectId:'fixture-object',
+      computerName:'SERVER01',accountName:'SERVER01$',accountRid:1100,netbiosDomainName:'CORP',
+      dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test',enabled:true,reference:pair.dc};
+    const registry=new RpcEndpointRegistry();
+    registry.register(createNetlogonRpcEndpoint({
+      labId:'lab-test',machineId:'server-02',address:'192.168.10.11',port:49162,available:()=>true
+    },['SERVER02','server02.corp.example.test'],vault,
+      async ctx=>ctx.labId==='lab-test'&&ctx.path.sourceMachineId==='server-01'?peer:null,
+      async candidate=>candidate.machineId==='server-01'?structuredClone(account):null));
+    const rpc=new RpcEngine(engine,registry);
+    const requested=NETLOGON_NEG_SUPPORTS_AES|NETLOGON_NEG_SUPPORTS_SECURE_RPC;
+    const established=await establishNetlogonSecureChannel(rpc,vault,scope,pair.member,
+      {address:'192.168.10.11',port:49162,primaryName:'\\\\SERVER02'},
+      {netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test'},
+      'SERVER01',1100,'full-secure-channel');
+    if(!established.ok)throw new Error(JSON.stringify(established));
+    const channel=established.result;
+    expect(channel.state).toMatchObject({negotiatedFlags:requested,requestedFlags:requested,accountRid:1100});
+    expect(await channel.getCapabilities(1,'capabilities-query-1')).toBe(requested);
+    expect(await channel.getCapabilities(2,'capabilities-query-2')).toBe(requested);
+    const events=repository.lab.runtimeState.networkEvents.filter(e=>e.type==='network.tcp.pdu.delivered'&&
+      ['full-secure-channel','capabilities-query-1','capabilities-query-2'].includes(e.correlationId));
+    expect(events.filter(e=>e.correlationId==='full-secure-channel')).toHaveLength(12);
+    expect(events.every(e=>e.payload.sourceMachineId==='server-01'||e.payload.sourceMachineId==='server-02')).toBe(true);
+    expect(JSON.stringify(events)).not.toContain(pair.member.id);
+    account.enabled=false;
+    await expect(channel.getCapabilities(1,'after-account-disable')).rejects.toThrow();
+    channel.close();
+    const denied=await establishNetlogonSecureChannel(rpc,vault,scope,pair.member,
+      {address:'192.168.10.11',port:49162,primaryName:'\\\\SERVER02'},
+      {netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',dnsHostName:'server01.corp.example.test'},
+      'SERVER01',1100,'disabled-account');
+    expect(denied).toMatchObject({ok:false,error:{code:'NRPC_CHALLENGE_REJECTED',status:NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT}});
   });
 
   it('fails RPC bind when the destination is isolated and rejects oversized TCP PDUs', async () => {

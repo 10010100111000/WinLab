@@ -3,7 +3,7 @@ import { decodeRpc, encodeRpc, NDR32, NULL_SYNTAX, RPC_MAX_FRAGMENT, sameSyntax,
   type RpcPdu, type RpcSyntax } from './RpcWire';
 import { NetlogonSspContext } from './NetlogonSsp';
 import type { NetlogonSessionMaterial } from './NetlogonNegotiation';
-import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, encodeNlAuthResponse,
+import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, encodeNlAuthResponse, hasRpcAuthTrailer,
   verifyNlAuthResponse, type NetlogonBindNames } from './NetlogonBindWire';
 import { decodeProtectedRpc, encodeProtectedRpc } from './RpcProtectedWire';
 
@@ -13,11 +13,12 @@ import { decodeProtectedRpc, encodeProtectedRpc } from './RpcProtectedWire';
 export type RpcCallContext = Readonly<{ labId: string; path: HostUdpDeliveryPath; correlationId: string; associationId: string }>;
 export type RpcOperation = (stub: Uint8Array, context: RpcCallContext) => Uint8Array | Promise<Uint8Array>;
 export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<number, RpcOperation> }
-// This first protected profile uses a dedicated endpoint and exactly one
-// allowed opnum. Until RPC header signing/verification trailers are added,
-// dispatch MUST NOT trust an unprotected header to select another operation.
+// Protected associations pin one protected operation. An endpoint may separately
+// expose a small unprotected bootstrap allow-list for session-key negotiation.
+// No unprotected header can select an operation outside either fixed list.
 export interface RpcEndpointSecurity {
-  opnum:number;
+  protectedOpnum:number;
+  unprotectedOpnums:readonly number[];
   accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array)=>Promise<NetlogonSspContext|null>;
   validate:(ctx:RpcCallContext)=>boolean|Promise<boolean>;
   close:(associationId:string)=>void;
@@ -40,8 +41,12 @@ export class RpcEndpointRegistry {
     if(this.endpoints.has(id))throw new Error('Duplicate RPC endpoint.');
     const interfaces=endpoint.interfaces.map(i=>({syntax:{...i.syntax},operations:new Map(i.operations)}));
     if(interfaces.some((i,n)=>interfaces.slice(0,n).some(j=>sameSyntax(i.syntax,j.syntax))))throw new Error('Duplicate RPC interface.');
-    if(endpoint.security&&(interfaces.length!==1||interfaces[0].operations.size!==1||
-      !interfaces[0].operations.has(endpoint.security.opnum)))throw new Error('Protected endpoint requires exactly one pinned operation.');
+    if(endpoint.security){
+      const allowed=[endpoint.security.protectedOpnum,...endpoint.security.unprotectedOpnums];
+      if(interfaces.length!==1||new Set(allowed).size!==allowed.length||
+        allowed.some(op=>!Number.isInteger(op)||op<0||op>65535||!interfaces[0].operations.has(op)))
+        throw new Error('Protected endpoint requires pinned protected and bootstrap operations.');
+    }
     const registered={...endpoint,interfaces,security:endpoint.security?{...endpoint.security}:undefined};
     this.endpoints.set(id,registered);
     return ()=>{if(this.endpoints.get(id)===registered)this.endpoints.delete(id);};
@@ -81,9 +86,9 @@ class ServerAssociation {
     if(!profile||!this.security||this.protectedContextId===undefined||this.closed||payload.length>this.limit||
       this.lastCallId>=0xffffffff||!await profile.validate(ctx))throw new Error('Protected RPC context unavailable.');
     const callId=this.lastCallId+1,contextId=this.protectedContextId;
-    const request=await decodeProtectedRpc(payload,this.security,ctx.associationId,{type:'request',callId,contextId,opnum:profile.opnum});
+    const request=await decodeProtectedRpc(payload,this.security,ctx.associationId,{type:'request',callId,contextId,opnum:profile.protectedOpnum});
     if(request.type!=='request'||this.closed||!await profile.validate(ctx))throw new Error('Protected RPC call invalidated.');
-    const handler=this.contexts.get(contextId)?.operations.get(profile.opnum);
+    const handler=this.contexts.get(contextId)?.operations.get(profile.protectedOpnum);
     if(!handler)throw new Error('Protected operation unavailable.');
     this.lastCallId=callId;
     // Never send an unsigned Fault on a protected association.
@@ -96,14 +101,15 @@ class ServerAssociation {
   async receive(payload:Uint8Array,ctx:RpcCallContext):Promise<Uint8Array> {
     if(this.closed)throw new Error('RPC association closed.');
     const profile=this.endpoint.security;
-    if(this.bound&&profile)return this.receiveProtected(payload,ctx);
-    const secure=profile?decodeSecureBind(payload):undefined;
+    if(this.bound&&this.security)return this.receiveProtected(payload,ctx);
+    const secure=profile&&hasRpcAuthTrailer(payload)?decodeSecureBind(payload):undefined;
     const p=secure?secure.pdu:decodeRpc(payload);
     if(p.callId<=this.lastCallId)throw new Error('Reused or out-of-order RPC call ID.');
     this.lastCallId=p.callId;
     if(!this.bound){
       if(p.type!=='bind'||p.associationGroup!==0)throw new Error('First RPC PDU must bind a new association.');
-      if(profile&&(p.contexts.length!==1||p.callId!==1||!secure))throw new Error('Invalid protected presentation context.');
+      if(profile&&(p.contexts.length!==1||p.callId!==1))throw new Error('Invalid Netlogon presentation context.');
+      if(profile&&!secure&&profile.unprotectedOpnums.length===0)throw new Error('This endpoint requires an authenticated Bind.');
       this.bound=true;
       this.limit=Math.min(p.maxXmit,p.maxRecv,RPC_MAX_FRAGMENT);
       const results=p.contexts.map(c=>{
@@ -126,6 +132,9 @@ class ServerAssociation {
       return encodeRpc(ack);
     }
     if(p.type!=='request'||payload.length>this.limit)throw new Error('Unsupported RPC association operation.');
+    if(profile&&!profile.unprotectedOpnums.includes(p.opnum)){
+      return encodeRpc({type:'fault',callId:p.callId,contextId:p.contextId,status:RPC_FAULT.OP_RANGE});
+    }
     const fault=(status:number)=>encodeRpc({type:'fault',callId:p.callId,contextId:p.contextId,status});
     const iface=this.contexts.get(p.contextId);
     if(!iface)return fault(RPC_FAULT.UNKNOWN_INTERFACE);
@@ -190,8 +199,11 @@ export class RpcClientAssociation {
   private callId=1;
   private busy=false;
   private closed=false;
+  readonly associationId:string;
   constructor(private readonly link:AssociationLink,private readonly contextId:number,private readonly limit:number,
-    private readonly security?:NetlogonSspContext,private readonly protectedOpnum?:number){}
+    private readonly security?:NetlogonSspContext,private readonly protectedOpnum?:number){
+    this.associationId=link.associationId;
+  }
   close(){this.closed=true;this.security?.dispose();this.link.close();}
   async call(opnum:number,stub:Uint8Array,correlationId:string=crypto.randomUUID()):Promise<Result<Uint8Array>>{
     if(this.closed)return fail('RPC_ASSOCIATION_CLOSED','RPC association is closed.');

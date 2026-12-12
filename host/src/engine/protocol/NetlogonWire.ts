@@ -5,13 +5,15 @@
 import { NdrReader, NdrWriter, type RpcSyntax } from './RpcWire';
 import type { Authenticate3Request, Authenticate3Response } from './NetlogonNegotiation';
 export const NETLOGON_INTERFACE: RpcSyntax = { uuid: '12345678-1234-abcd-ef00-01234567cffb', major: 1, minor: 0 };
-export const NETLOGON_OPNUM = { REQ_CHALLENGE: 4, AUTHENTICATE3: 26 } as const;
+export const NETLOGON_OPNUM = { REQ_CHALLENGE: 4, GET_CAPABILITIES: 21, AUTHENTICATE3: 26 } as const;
 export const NTSTATUS = {
   STATUS_SUCCESS: 0,
   STATUS_INVALID_PARAMETER: 0xc000000d,
   STATUS_ACCESS_DENIED: 0xc0000022,
   STATUS_NO_TRUST_SAM_ACCOUNT: 0xc000018b,
-  STATUS_DOWNGRADE_DETECTED: 0xc0000388
+  STATUS_DOWNGRADE_DETECTED: 0xc0000388,
+  STATUS_INVALID_LEVEL: 0xc0000148,
+  STATUS_NOT_IMPLEMENTED: 0xc0000002
 } as const;
 export type NetlogonStatus = keyof typeof NTSTATUS;
 type PrimaryName = string | null;

@@ -1,9 +1,14 @@
 import type { LabRepository } from '../../storage/LabRepository';
 import type { LabRecord, DirectoryObjectRecord } from '../../types';
 import type { MachineTrustReference, MachineTrustVault, MachineTrustScope } from '../../storage/MachineTrustVault';
-import { RpcEngine, RpcEndpointRegistry, type RpcCallContext, type RpcEndpoint } from './RpcEngine';
+import { NetlogonSecurityContexts, type NetlogonGrantBinding } from './NetlogonSecurityContexts';
+import { NetlogonAuthenticatorChain } from './NetlogonAuthenticator';
+import { encodeGetCapabilitiesRequest, decodeGetCapabilitiesResponse, decodeGetCapabilitiesRequest, encodeGetCapabilitiesResponse } from './NetlogonCapabilitiesWire';
+import { RpcEngine, RpcEndpointRegistry, type RpcCallContext, type RpcEndpoint, type RpcClientAssociation } from './RpcEngine';
 import { randomClientChallenge } from './NetlogonCrypto';
-import { NetlogonChallengeServer, prepareNetlogonAuthenticate3, type NetlogonAccount, type NetlogonPeer } from './NetlogonNegotiation';
+import { NetlogonChallengeServer, prepareNetlogonAuthenticate3, NETLOGON_NEG_SUPPORTS_AES,
+  NETLOGON_NEG_SUPPORTS_SECURE_RPC, NetlogonSessionMaterial, type NetlogonAccount, type NetlogonPeer } from './NetlogonNegotiation';
+import type { NetlogonBindNames } from './NetlogonBindWire';
 import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, decodeReqChallenge, encodeReqChallengeResponse,
   decodeAuthenticate3, encodeAuthenticate3Response, encodeReqChallenge, decodeReqChallengeResponse,
   encodeAuthenticate3, decodeAuthenticate3Response } from './NetlogonWire';
@@ -82,7 +87,8 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
     !matchingRefs(membership.machineTrustRef, account.machineTrustRef)) return null;
   const sam = stringAttr(account, 'sAMAccountName'), dns = stringAttr(account, 'dNSHostName');
   const uac = intAttr(account, 'userAccountControl');
-  if (sam?.toLowerCase() !== name.toLowerCase() + '$' || dns?.toLowerCase() !== name.toLowerCase() + '.' + domain.dnsName.toLowerCase() ||
+  if (!sam || !dns || sam.toLowerCase() !== name.toLowerCase() + '$' ||
+    dns.toLowerCase() !== name.toLowerCase() + '.' + domain.dnsName.toLowerCase() ||
     uac === undefined || (uac & 0x1000) === 0 || (uac & 0x2800) !== 0 || intAttr(account, 'primaryGroupID') !== 515 ||
     !account.objectSid?.startsWith(domain.domainSid + '-')) return null;
   const tail = account.objectSid.slice(domain.domainSid.length + 1);
@@ -94,6 +100,7 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
   return { scope: { labId: peer.labId, domainId: domain.id, domainControllerId: dc.id, machineId: peer.machineId },
     runtimeId: peer.runtimeId, dcRuntimeId: peer.dcRuntimeId, computerObjectId: account.id,
     computerName: name.toUpperCase(), accountName: sam, accountRid: rid,
+    netbiosDomainName: domain.netbiosName, dnsDomainName: domain.dnsName.toLowerCase(), dnsHostName: dns.toLowerCase(),
     // No production account is enabled by the current preparation milestone.
     enabled: (uac & 2) === 0, reference: account.machineTrustRef! };
 }
@@ -104,40 +111,96 @@ function primaryMatches(value: string | null, serverNames: readonly string[]): b
   return serverNames.some(name => name.toLowerCase() === normalized);
 }
 
-// Shared dispatcher for the canonical adapter and fixture-only positive tests.
-// Neither handler exports session keys or changes account/membership state.
-// The resulting key is disposed until RPC message protection is implemented.
+// The initial association permits only the two session-key bootstrap calls.
+// A new association must perform NL_AUTH_MESSAGE with a staged session key;
+// it is then restricted to protected opnum 21 for capability confirmation.
 export function createNetlogonRpcEndpoint(
-  endpoint: Omit<RpcEndpoint, 'interfaces' | 'onClose'>, serverNames: readonly string[],
-  vault: Vault, resolvePeer: PeerResolver, resolveAccount: AccountResolver, now: () => number = () => Date.now()
+  endpoint: Omit<RpcEndpoint, 'interfaces' | 'onClose' | 'security'>, serverNames: readonly string[],
+  vault: Vault, resolvePeer: PeerResolver, resolveAccount: AccountResolver,
+  now: () => number = () => Date.now(), securityContexts = new NetlogonSecurityContexts(now)
 ): RpcEndpoint {
   const server = new NetlogonChallengeServer(vault, resolveAccount, now);
-  return { ...endpoint, onClose: id => server.discardAssociation(id), interfaces: [{
-    syntax: NETLOGON_INTERFACE,
-    operations: new Map([
-      [NETLOGON_OPNUM.REQ_CHALLENGE, async (stub: Uint8Array, ctx: RpcCallContext) => {
-        const p = decodeReqChallenge(stub);
-        const peer = await resolvePeer(ctx);
-        const fail = (status: number) => encodeReqChallengeResponse({ serverChallenge: new Uint8Array(8), status });
-        if (!peer) return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
-        if (!primaryMatches(p.primaryName, serverNames)) return fail(NTSTATUS.STATUS_INVALID_PARAMETER);
-        const response = await server.netrServerReqChallenge({ ...peer, associationId: ctx.associationId }, p.computerName, p.clientChallenge);
-        return response.ok ? encodeReqChallengeResponse({ serverChallenge: response.result, status: 0 }) : fail(NTSTATUS[response.status]);
-      }],
-      [NETLOGON_OPNUM.AUTHENTICATE3, async (stub: Uint8Array, ctx: RpcCallContext) => {
-        const p = decodeAuthenticate3(stub);
-        const peer = await resolvePeer(ctx);
-        const fail = (status: number) => encodeAuthenticate3Response({ serverCredential: new Uint8Array(8), negotiateFlags: 0, accountRid: 0, status });
-        if (!peer) return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
-        const bound = { ...peer, associationId: ctx.associationId };
-        if (!primaryMatches(p.primaryName, serverNames)) { server.discard(bound); return fail(NTSTATUS.STATUS_INVALID_PARAMETER); }
-        const result = await server.netrServerAuthenticate3(bound, p);
-        if (!result.ok) return fail(NTSTATUS[result.status]);
-        try { return encodeAuthenticate3Response({ ...result.result.response, status: 0 }); }
-        finally { result.result.material.dispose(); }
-      }]
-    ])
-  }] };
+  const zeroAuthenticator = () => ({ credential: new Uint8Array(8), timestamp: 0 });
+  return {
+    ...endpoint,
+    onClose: id => { server.discardAssociation(id); securityContexts.close(id); },
+    security: {
+      protectedOpnum: NETLOGON_OPNUM.GET_CAPABILITIES,
+      unprotectedOpnums: [NETLOGON_OPNUM.REQ_CHALLENGE, NETLOGON_OPNUM.AUTHENTICATE3],
+      accept: (ctx, authContextId, token) => securityContexts.accept(ctx, authContextId, token),
+      validate: ctx => securityContexts.validate(ctx),
+      close: id => securityContexts.close(id)
+    },
+    interfaces: [{
+      syntax: NETLOGON_INTERFACE,
+      operations: new Map([
+        [NETLOGON_OPNUM.REQ_CHALLENGE, async (stub: Uint8Array, ctx: RpcCallContext) => {
+          const p = decodeReqChallenge(stub);
+          const peer = await resolvePeer(ctx);
+          const fail = (status: number) => encodeReqChallengeResponse({ serverChallenge: new Uint8Array(8), status });
+          if (!peer) return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
+          if (!primaryMatches(p.primaryName, serverNames)) return fail(NTSTATUS.STATUS_INVALID_PARAMETER);
+          const response = await server.netrServerReqChallenge({ ...peer, associationId: ctx.associationId }, p.computerName, p.clientChallenge);
+          return response.ok ? encodeReqChallengeResponse({ serverChallenge: response.result, status: 0 }) : fail(NTSTATUS[response.status]);
+        }],
+        [NETLOGON_OPNUM.AUTHENTICATE3, async (stub: Uint8Array, ctx: RpcCallContext) => {
+          const p = decodeAuthenticate3(stub);
+          const peer = await resolvePeer(ctx);
+          const fail = (status: number) => encodeAuthenticate3Response({
+            serverCredential: new Uint8Array(8), negotiateFlags: 0, accountRid: 0, status
+          });
+          if (!peer) return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
+          const bound = { ...peer, associationId: ctx.associationId };
+          if (!primaryMatches(p.primaryName, serverNames)) { server.discard(bound); return fail(NTSTATUS.STATUS_INVALID_PARAMETER); }
+          const result = await server.netrServerAuthenticate3(bound, p);
+          if (!result.ok) return fail(NTSTATUS[result.status]);
+          const { response, material, requestedFlags } = result.result;
+          if ((response.negotiateFlags & NETLOGON_NEG_SUPPORTS_SECURE_RPC) !== 0) {
+            const account = await resolveAccount(bound);
+            if (!account?.enabled || !account.netbiosDomainName || !account.dnsDomainName) {
+              material.dispose(); return fail(NTSTATUS.STATUS_ACCESS_DENIED);
+            }
+            const grant: NetlogonGrantBinding = {
+              labId: bound.labId, memberMachineId: bound.machineId,
+              dcMachineId: endpoint.machineId, dcAddress: endpoint.address, port: endpoint.port,
+              netbiosDomainName: account.netbiosDomainName,
+              netbiosComputerName: account.computerName,
+              dnsDomainName: account.dnsDomainName,
+              ...(account.dnsHostName ? { dnsHostName: account.dnsHostName } : {})
+            };
+            const sameAccount = (fresh: NetlogonAccount | null) => !!fresh && fresh.enabled &&
+              fresh.computerObjectId === account.computerObjectId && fresh.accountRid === account.accountRid &&
+              fresh.accountName.toLowerCase() === account.accountName.toLowerCase() &&
+              fresh.reference.id === account.reference.id && fresh.reference.pairId === account.reference.pairId &&
+              fresh.reference.generation === account.reference.generation &&
+              fresh.netbiosDomainName?.toLowerCase() === account.netbiosDomainName!.toLowerCase() &&
+              fresh.dnsDomainName?.toLowerCase() === account.dnsDomainName!.toLowerCase() &&
+              fresh.dnsHostName?.toLowerCase() === account.dnsHostName?.toLowerCase();
+            const valid = async () => sameAccount(await resolveAccount(bound));
+            if (!securityContexts.stage(grant, material, valid, requestedFlags, response.negotiateFlags)) {
+              return fail(NTSTATUS.STATUS_ACCESS_DENIED);
+            }
+          } else {
+            material.dispose();
+          }
+          return encodeAuthenticate3Response({ ...response, status: 0 });
+        }],
+        [NETLOGON_OPNUM.GET_CAPABILITIES, async (stub: Uint8Array, ctx: RpcCallContext) => {
+          const request = decodeGetCapabilitiesRequest(stub);
+          const fail = (status: number) => encodeGetCapabilitiesResponse({
+            returnAuthenticator: zeroAuthenticator(), capabilities: 0, status
+          });
+          if (request.queryLevel !== 1 && request.queryLevel !== 2) return fail(NTSTATUS.STATUS_INVALID_LEVEL);
+          const result = await securityContexts.getCapabilities(ctx, request.computerName,
+            request.queryLevel, request.authenticator);
+          return result.ok
+            ? encodeGetCapabilitiesResponse({ returnAuthenticator: result.result.returnAuthenticator,
+              capabilities: result.result.capabilities, status: NTSTATUS.STATUS_SUCCESS })
+            : fail(result.status);
+        }]
+      ])
+    }]
+  };
 }
 
 // Explicit dynamic endpoint binding, supplied by the Host service owner.
@@ -213,4 +276,126 @@ export async function negotiateNetlogonRpc(rpc: RpcEngine, vault: Vault, scope: 
       accountRid: authenticated.accountRid, negotiateFlags: authenticated.negotiateFlags, secureChannel: 'not-established', joined: false } };
   } catch { return failure('NRPC_PROTOCOL_ERROR', 'Netlogon negotiation could not complete.'); }
   finally { clientChallenge.fill(0); if (attempt?.ok) attempt.result.attempt.dispose(); connection.close(); }
+}
+
+
+export interface NetlogonSecureChannelResult {
+  association: RpcClientAssociation;
+  authenticator: NetlogonAuthenticatorChain;
+  negotiatedFlags: number;
+  requestedFlags: number;
+  accountRid: number;
+}
+export class NetlogonSecureChannel {
+  private closed = false;
+  constructor(readonly state: NetlogonSecureChannelResult, private readonly computerName: string) {}
+  async getCapabilities(queryLevel: 1 | 2, correlationId: string = crypto.randomUUID()): Promise<number> {
+    if (this.closed) throw new Error('Netlogon Secure Channel is closed.');
+    const id = this.state.association.associationId;
+    const authenticator = await this.state.authenticator.createRequest(id);
+    const stub = encodeGetCapabilitiesRequest({
+      computerName: this.computerName, authenticator,
+      returnAuthenticator: { credential: new Uint8Array(8), timestamp: 0 }, queryLevel
+    });
+    const response = await this.state.association.call(NETLOGON_OPNUM.GET_CAPABILITIES, stub, correlationId);
+    if (!response.ok) { this.close(); throw new Error(response.error.message); }
+    const decoded = decodeGetCapabilitiesResponse(response.result);
+    if (decoded.status !== NTSTATUS.STATUS_SUCCESS) {
+      this.close(); throw new Error('NetrLogonGetCapabilities failed: 0x' + decoded.status.toString(16));
+    }
+    try { await this.state.authenticator.verifyResponse(id, decoded.returnAuthenticator); }
+    catch { this.close(); throw new Error('Netlogon return authenticator verification failed.'); }
+    return decoded.capabilities;
+  }
+  close(): void {
+    if (this.closed) return;
+    this.closed = true; this.state.authenticator.dispose(); this.state.association.close();
+  }
+}
+export type SecureChannelResult =
+  | { ok: true; result: NetlogonSecureChannel }
+  | { ok: false; error: { code: string; message: string; status?: number } };
+const secureFailure = (code: string, message: string, status?: number): SecureChannelResult =>
+  ({ ok: false, error: { code, message, ...(status === undefined ? {} : { status }) } });
+
+// Full bounded client sequence: unprotected challenge/authenticate, mutual
+// credential verification, authenticated Privacy Bind, then QueryLevel 1
+// and 2 with NETLOGON_AUTHENTICATOR verification. The channel is Host-only.
+export async function establishNetlogonSecureChannel(
+  rpc: RpcEngine, vault: Vault, scope: MachineTrustScope, reference: MachineTrustReference,
+  endpoint: { address: string; port: number; primaryName: string },
+  names: NetlogonBindNames, computerName: string, accountRid: number,
+  correlationId: string = crypto.randomUUID(), now: () => number = () => Date.now()
+): Promise<SecureChannelResult> {
+  const requestedFlags = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC;
+  const bound = await rpc.connect(scope.labId, scope.machineId, endpoint.address, endpoint.port, NETLOGON_INTERFACE, correlationId);
+  if (!bound.ok) return bound;
+  const bootstrap = bound.result;
+  const clientChallenge = randomClientChallenge();
+  let attempt: Awaited<ReturnType<typeof prepareNetlogonAuthenticate3>> | undefined;
+  let clientMaterial: NetlogonSessionMaterial | undefined;
+  let authenticatorMaterial: NetlogonSessionMaterial | undefined;
+  let association: RpcClientAssociation | undefined;
+  let chain: NetlogonAuthenticatorChain | undefined;
+  try {
+    const challenge = await bootstrap.call(NETLOGON_OPNUM.REQ_CHALLENGE,
+      encodeReqChallenge({ primaryName: endpoint.primaryName, computerName, clientChallenge }), correlationId);
+    if (!challenge.ok) return secureFailure('NRPC_CHALLENGE_TRANSPORT', challenge.error.message, challenge.error.status);
+    const serverChallenge = decodeReqChallengeResponse(challenge.result);
+    if (serverChallenge.status !== NTSTATUS.STATUS_SUCCESS) {
+      return secureFailure('NRPC_CHALLENGE_REJECTED', 'Netlogon rejected the client challenge.', serverChallenge.status);
+    }
+    attempt = await prepareNetlogonAuthenticate3(vault, scope, reference, computerName, accountRid,
+      clientChallenge, serverChallenge.serverChallenge, now, globalThis.crypto, requestedFlags);
+    if (!attempt.ok) return secureFailure('NRPC_CLIENT_CREDENTIAL_FAILURE', 'Member credential preparation failed.');
+    const authenticate = await bootstrap.call(NETLOGON_OPNUM.AUTHENTICATE3,
+      encodeAuthenticate3({ ...attempt.result.request, primaryName: endpoint.primaryName }), correlationId);
+    if (!authenticate.ok) return secureFailure('NRPC_AUTHENTICATE_TRANSPORT', authenticate.error.message, authenticate.error.status);
+    const serverResponse = decodeAuthenticate3Response(authenticate.result);
+    if (serverResponse.status !== NTSTATUS.STATUS_SUCCESS) {
+      return secureFailure('NRPC_AUTHENTICATION_REJECTED', 'Netlogon rejected machine-account authentication.', serverResponse.status);
+    }
+    const verified = attempt.result.attempt.finish(serverResponse);
+    if (!verified.ok) return secureFailure('NRPC_SERVER_VERIFICATION_FAILED', 'Server credential or negotiated flags did not match.');
+    const authenticatedMaterial = verified.result;
+    clientMaterial = authenticatedMaterial;
+    const required = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC;
+    if ((serverResponse.negotiateFlags & required) !== required) {
+      return secureFailure('NRPC_SECURE_RPC_DOWNGRADE', 'The DC did not negotiate AES and Secure RPC.');
+    }
+    authenticatorMaterial = await authenticatedMaterial.withMaterial((key, seed) => new NetlogonSessionMaterial(key, seed));
+    const protectedBind = await rpc.connectProtected(scope.labId, scope.machineId, endpoint.address, endpoint.port,
+      NETLOGON_INTERFACE, names, authenticatedMaterial, NETLOGON_OPNUM.GET_CAPABILITIES, correlationId);
+    clientMaterial = undefined; // connectProtected consumes it on every path
+    if (!protectedBind.ok) return secureFailure('NRPC_SECURE_BIND_FAILED', protectedBind.error.message, protectedBind.error.status);
+    const establishedAssociation = protectedBind.result;
+    association = establishedAssociation;
+    const materialForAuthenticator = authenticatorMaterial;
+    if (!materialForAuthenticator) throw new Error('Missing client authenticator material.');
+    const establishedChain = await NetlogonAuthenticatorChain.fromNegotiatedMaterial(
+      materialForAuthenticator, establishedAssociation.associationId, 'client', now);
+    chain = establishedChain;
+    materialForAuthenticator.dispose(); authenticatorMaterial = undefined;
+    const channel = new NetlogonSecureChannel({
+      association: establishedAssociation, authenticator: establishedChain, negotiatedFlags: serverResponse.negotiateFlags,
+      requestedFlags, accountRid
+    }, computerName);
+    association = undefined; chain = undefined;
+    const serverCapabilities = await channel.getCapabilities(1, correlationId);
+    if (serverCapabilities !== serverResponse.negotiateFlags) {
+      channel.close(); return secureFailure('NRPC_CAPABILITIES_MISMATCH', 'QueryLevel 1 does not match the negotiated flags.');
+    }
+    const requestedCapabilities = await channel.getCapabilities(2, correlationId);
+    if (requestedCapabilities !== requestedFlags) {
+      channel.close(); return secureFailure('NRPC_REQUESTED_FLAGS_MISMATCH', 'QueryLevel 2 does not match the client requested flags.');
+    }
+    return { ok: true, result: channel };
+  } catch {
+    chain?.dispose(); association?.close();
+    return secureFailure('NRPC_SECURE_CHANNEL_FAILURE', 'Netlogon secure-channel establishment failed.');
+  } finally {
+    bootstrap.close(); clientChallenge.fill(0);
+    if (attempt?.ok) attempt.result.attempt.dispose();
+    clientMaterial?.dispose(); authenticatorMaterial?.dispose();
+  }
 }
