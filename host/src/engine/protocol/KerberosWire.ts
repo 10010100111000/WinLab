@@ -153,6 +153,13 @@ function readPrincipalName(reader: KerberosDerReader): KerberosPrincipalName {
   return { nameType, nameString: names };
 }
 
+export function decodePrincipalName(data: Uint8Array): KerberosPrincipalName {
+  const reader = new KerberosDerReader(data);
+  const value = readPrincipalName(reader);
+  reader.finish();
+  return value;
+}
+
 export function encodePrincipalName(value: KerberosPrincipalName): Uint8Array {
   requireWire(Number.isInteger(value.nameType) && value.nameType >= -0x80000000 && value.nameType <= 0x7fffffff,
     'Kerberos PrincipalName type is invalid.');
