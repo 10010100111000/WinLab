@@ -981,4 +981,41 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
+
+  // A member Runtime must Bind to the DC over the Host Network Engine and
+  // query the Directory through the same Host ACL projection as ADUC.
+  const ldap = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const bind = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Hosted-Test-Local!2026');
+    const first = await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1
+    });
+    const second = first.nextCookie ? await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1,
+      cookie: first.nextCookie
+    }) : null;
+    const unbound = await ws.protocol.ldap.unbind();
+    const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
+    return { bind, first, second, unbound, invalid, legacyDirectory: ws.state.ad };
+  });
+  expect(ldap.bind).toMatchObject({
+    authenticated: true, resultCode: 0, serverAddress: '192.168.10.10', serverMachineId: 'server-01'
+  });
+  expect(ldap.first).toMatchObject({ resultCode: 0, total: expect.any(Number) });
+  expect(ldap.first.entries).toHaveLength(1);
+  expect(ldap.first.total).toBeGreaterThan(1);
+  expect(ldap.first.nextCookie).toBeTruthy();
+  expect(ldap.second).toMatchObject({ resultCode: 0 });
+  expect(ldap.second.entries).toHaveLength(1);
+  expect(ldap.unbound).toEqual({ unbound: true });
+  expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
+  expect(ldap.legacyDirectory).toBeNull();
 });
