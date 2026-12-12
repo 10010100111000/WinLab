@@ -40,7 +40,14 @@ const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_TICKET_LIFETIME_MS = 10 * 60 * 60 * 1000;
 const MAX_RENEWABLE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const SUPPORTED_ETYPES = [18, 17] as const;
-const replayCaches = new WeakMap<object, Map<string, number>>();
+interface KerberosReplayRecord {
+  expiresAt: number;
+  sourceMachineId: string;
+  sourceAddress: string;
+  requestDigest: string;
+  response: Uint8Array;
+}
+const replayCaches = new WeakMap<object, Map<string, KerberosReplayRecord>>();
 const KDC_ERROR = {
   clientPrincipalUnknown: 6,
   servicePrincipalUnknown: 7,
@@ -171,7 +178,7 @@ function principalName(value: string): KerberosPrincipalName {
 }
 
 export class KerberosKdcEngine {
-  private readonly replay: Map<string, number>;
+  private readonly replay: Map<string, KerberosReplayRecord>;
 
   constructor(
     private readonly repository: LabRepository,
@@ -181,7 +188,7 @@ export class KerberosKdcEngine {
     private readonly cryptoProvider: Crypto = globalThis.crypto
   ) {
     const owner = repository as object;
-    this.replay = replayCaches.get(owner) || new Map<string, number>();
+    this.replay = replayCaches.get(owner) || new Map<string, KerberosReplayRecord>();
     replayCaches.set(owner, this.replay);
   }
 
@@ -240,7 +247,7 @@ export class KerberosKdcEngine {
     if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
 
     let response: Uint8Array;
-    try { response = await this.dispatchAs(labId, target, message); }
+    try { response = await this.dispatchAs(labId, target, message, path); }
     catch (cause) {
       return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Kerberos AS processing failed.');
     }
@@ -297,7 +304,8 @@ export class KerberosKdcEngine {
   private async dispatchAs(
     labId: string,
     target: KdcTarget,
-    payload: Uint8Array
+    payload: Uint8Array,
+    path: HostUdpDeliveryPath
   ): Promise<Uint8Array> {
     let request: KerberosAsReq;
     try { request = decodeAsReq(payload); }
@@ -388,11 +396,20 @@ export class KerberosKdcEngine {
       return this.error(target.domain, KDC_ERROR.clockSkew, 'Client and KDC clocks differ by more than five minutes.');
     }
     const replayKey = [labId, target.domain.id, user.objectSid, timestamp.timestamp.getTime(), timestamp.microseconds ?? 0].join(':');
-    for (const [key, expiry] of this.replay) if (expiry <= now) this.replay.delete(key);
-    if (this.replay.has(replayKey)) {
+    for (const [key, record] of this.replay) if (record.expiresAt <= now) this.replay.delete(key);
+    const requestDigest = toHex(payload);
+    const existingReplay = this.replay.get(replayKey);
+    if (existingReplay) {
+      // A byte-identical retransmission from the same Machine and address is
+      // the required UDP-to-TCP retry after KRB_ERR_RESPONSE_TOO_BIG. Any
+      // modified request or different source is a replay and is rejected.
+      if (existingReplay.sourceMachineId === path.sourceMachineId
+        && existingReplay.sourceAddress === path.sourceAddress
+        && existingReplay.requestDigest === requestDigest) {
+        return existingReplay.response.slice();
+      }
       return this.error(target.domain, KDC_ERROR.repeat, 'The pre-authentication timestamp has already been used.');
     }
-    this.replay.set(replayKey, now + MAX_CLOCK_SKEW_MS);
 
     const krbtgt = await this.getKrbtgtKey(labId, target.domain, target);
     if (!krbtgt) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The Domain krbtgt AES key is unavailable.');
@@ -451,7 +468,7 @@ export class KerberosKdcEngine {
         kerberosAesEncrypt(etype === 18 ? keys.aes256 : keys.aes128, 3, replyPlaintext!, this.cryptoProvider)
       );
       if (!replyCipher) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be decrypted.');
-      return encodeAsRep({
+      const response = encodeAsRep({
         crealm: realm,
         cname: { nameType: request.cname.nameType, nameString: [...request.cname.nameString] },
         ticket: {
@@ -461,6 +478,14 @@ export class KerberosKdcEngine {
         },
         encryptedPart: { etype, kvno: clientReference.kvno, cipher: replyCipher }
       });
+      this.replay.set(replayKey, {
+        expiresAt: now + MAX_CLOCK_SKEW_MS,
+        sourceMachineId: path.sourceMachineId,
+        sourceAddress: path.sourceAddress,
+        requestDigest,
+        response: response.slice()
+      });
+      return response;
     } finally {
       sessionKey.fill(0);
       ticketPlaintext?.fill(0);
