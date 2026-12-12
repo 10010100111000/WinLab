@@ -44,6 +44,33 @@ test('revision changes and duplicate objects abort a paged query', async () => {
   }
 });
 
+test('joined member sign-in locates a DC and authenticates through LDAP Simple Bind', async () => {
+  const { client, requests } = createClient(({ engine, operation }) => {
+    if (engine === 'protocol' && operation === 'domain.join.status') {
+      return { ok: true, result: { joined: true, domainDnsName: 'corp.example.test' } };
+    }
+    if (engine === 'protocol' && operation === 'dc.validate') {
+      return { ok: true, result: { selected: { address: '192.168.10.10' } } };
+    }
+    if (engine === 'protocol' && operation === 'ldap.bind') {
+      return { ok: true, result: {
+        authenticated: true, resultCode: 0, principalSid: 'S-1-5-21-1-2-3-500',
+        principalName: 'Administrator', domainDnsName: 'corp.example.test',
+        serverMachineId: 'server-01', expiresAt: 1800000000000
+      } };
+    }
+    throw new Error('Unexpected request: ' + engine + '/' + operation);
+  });
+  const result = await client.signIn('Administrator', 'fixture-password');
+  assert.equal(result.authenticated, true);
+  assert.equal(result.authenticationType, 'ldap-simple-bind');
+  assert.equal(result.serverAddress, '192.168.10.10');
+  assert.deepEqual(requests.map(item => item.request.operation), [
+    'domain.join.status', 'dc.validate', 'ldap.bind'
+  ]);
+  assert.equal(requests[2].request.arguments.password, 'fixture-password');
+});
+
 test('writes require the exact caller-supplied revision and never replay conflicts', async () => {
   const { client, requests } = createClient(() => {
     throw Object.assign(new Error('Conflict'), { code: 'DIRECTORY_REVISION_CONFLICT' });
@@ -57,9 +84,11 @@ test('writes require the exact caller-supplied revision and never replay conflic
 
 test('authentication transitions invalidate an outstanding directory read', async () => {
   let finishRead;
-  const { client } = createClient(({ engine }) => engine === 'auth'
+  const { client } = createClient(({ engine, operation }) => engine === 'auth'
     ? { ok: true, result: { authenticated: true } }
-    : new Promise(resolve => { finishRead = resolve; }));
+    : engine === 'protocol' && operation === 'domain.join.status'
+      ? { ok: true, result: { joined: false } }
+      : new Promise(resolve => { finishRead = resolve; }));
   const outstanding = client.searchAll();
   await client.signIn('Administrator', 'fixture-password');
   finishRead(page(0, 1, ['a'], null));
