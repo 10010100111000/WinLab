@@ -33,6 +33,13 @@ describe('Kerberos RFC 3961 / RFC 3962 AES cryptography', () => {
 
   it('matches the Microsoft KILE AES128 key-creation vector', async () => {
     const password = '\uFFFF'.repeat(128);
+    const passwordBytes = new TextEncoder().encode(password);
+    const saltBytes = new TextEncoder().encode('DOMAIN.COMhostclient.domain.com');
+    const passwordKey = await crypto.subtle.importKey('raw', passwordBytes.buffer, 'PBKDF2', false, ['deriveBits']);
+    const intermediate = new Uint8Array(await crypto.subtle.deriveBits({
+      name: 'PBKDF2', salt: saltBytes.buffer, iterations: 1000, hash: 'SHA-1'
+    }, passwordKey, 128));
+    expect(toHex(intermediate)).toBe('c7730daa23521bc16ab83cbee3b37f41');
     const key = await kerberosAesStringToKey(password, 'DOMAIN.COMhostclient.domain.com', 16, 1000);
     expect(toHex(key)).toBe('b82ee122531c2d94821ac755bccb5879');
   });
