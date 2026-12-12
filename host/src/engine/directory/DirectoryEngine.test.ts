@@ -167,6 +167,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const stable = structuredClone(repository.lab);
     expect(await register()).toMatchObject({ ok: true, directoryRevision: revision + 1 });
     expect(repository.lab).toEqual(stable);
+    // A different property/record insertion order is not a DNS data change.
+    for (const replica of Object.values(state().directoryReplicas)) {
+      for (const zone of Object.values(replica.dnsZones || {})) zone.records.reverse();
+    }
+    const reordered = structuredClone(repository.lab);
+    expect(await register()).toMatchObject({ ok: true, directoryRevision: revision + 1 });
+    expect(repository.lab).toEqual(reordered);
     const zoneList = await manage('dns.zone.list', {});
     expect(zoneList).toMatchObject({ ok: true, result: expect.arrayContaining([
       expect.objectContaining({ name: 'corp.example.test.', storage: 'directory', replicationScope: 'domain' }),

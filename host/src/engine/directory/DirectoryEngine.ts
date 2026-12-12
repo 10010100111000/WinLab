@@ -289,6 +289,14 @@ function appendDirectoryEvent(
   return event;
 }
 
+// Compare DNS resource records semantically, not by JSON property insertion
+// order (the persistence schema reconstructs both record and RDATA objects).
+// Retain the stable IDs of unchanged records when a DC is re-registered.
+function directoryDnsRecordKey(record: DnsResourceRecord): string {
+  return JSON.stringify([record.ownerName, record.type, record.ttl,
+    Object.entries(record.data).sort(([a], [b]) => a.localeCompare(b))]);
+}
+
 // First-DC registration is a system-owned provisioning operation. Callers
 // cannot supply records, partition IDs, hostnames, addresses or trustee SIDs.
 // DNS records are typed replica payloads, not serialized LDAP dnsRecord
@@ -442,13 +450,17 @@ function registerDirectoryDns(
       zone = {
         id: zoneObject.id, name: spec.name + '.', kind: 'primary', storage: 'directory',
         partitionId, replicationScope: spec.scope, paused: false, serial: 1,
-        records: desired.map((record, i) => ({ ...record, id: zoneObject.id + ':dns:' + i }))
+        records: desired.map(record => ({ ...record, id: makeId('dns-record') }))
       };
       replica.dnsZones = { [zone.id]: zone };
       changed = true;
     } else {
-      const next = desired.map((record, i) => ({ ...record, id: zone!.id + ':dns:' + i }));
-      if (JSON.stringify(next) !== JSON.stringify(zone.records)) {
+      const previous = new Map(zone.records.map(record => [directoryDnsRecordKey(record), record]));
+      const next = desired.map(record => previous.get(directoryDnsRecordKey(record))
+        || { ...record, id: makeId('dns-record') });
+      const unchanged = next.length === zone.records.length
+        && next.every(record => previous.has(directoryDnsRecordKey(record)));
+      if (!unchanged) {
         zone.records = next;
         zone.serial = zone.serial === 0xffffffff ? 1 : zone.serial + 1;
         const object = replica.objects[zone.id];
