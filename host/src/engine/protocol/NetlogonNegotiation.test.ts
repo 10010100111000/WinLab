@@ -14,7 +14,8 @@ async function fixture() {
   const clock = () => now;
   const account: NetlogonAccount = {
     scope, runtimeId: peer.runtimeId, dcRuntimeId: peer.dcRuntimeId, computerObjectId: 'account-test',
-    computerName: 'MEMBER01', accountName: 'MEMBER01$', accountRid: 1100, enabled: true, reference: pair.dc
+    computerName: 'MEMBER01', accountName: 'MEMBER01$', accountRid: 1100, enabled: true,
+    memberReference:pair.member,reference: pair.dc
   };
   const server = new NetlogonChallengeServer(vault, async () => structuredClone(account), clock);
   async function start() {

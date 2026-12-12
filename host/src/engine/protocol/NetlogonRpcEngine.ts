@@ -29,7 +29,8 @@ export interface NetlogonBinding {
 }
 type PeerResolver = (ctx: RpcCallContext) => Promise<NetlogonPeer | null>;
 type AccountResolver = (peer: NetlogonPeer) => Promise<NetlogonAccount | null>;
-type PasswordSet2Handler = (peer:NetlogonPeer,account:NetlogonAccount,password:Uint8Array,ctx:RpcCallContext)=>Promise<number>;
+type PasswordSet2Handler = (peer:NetlogonPeer,account:NetlogonAccount,password:Uint8Array,
+  ctx:RpcCallContext,binding:NetlogonGrantBinding)=>Promise<number>;
 
 function ready(lab: LabRecord, machineId: string): boolean {
   const machine = lab.runtimeState.machines[machineId];
@@ -68,6 +69,19 @@ function matchingRefs(member: MachineTrustReference | undefined, dc: MachineTrus
 // A secure RPC association is bound to the exact member trust credential
 // generation used during Authenticate3. Identity equality alone is not enough:
 // after PasswordSet2, the previous session key must no longer authorize calls.
+export function netlogonGrantMatchesAccount(
+  binding:Pick<NetlogonGrantBinding,'memberTrustReferenceId'|'dcTrustReferenceId'|'machineTrustPairId'|'machineTrustGeneration'>,
+  account:NetlogonAccount|null
+):boolean{
+  if(!account?.enabled)return false;
+  const member=account.memberReference,dc=account.reference;
+  return member.endpoint==='member'&&dc.endpoint==='dc'&&
+    member.id===binding.memberTrustReferenceId&&dc.id===binding.dcTrustReferenceId&&
+    member.pairId===binding.machineTrustPairId&&dc.pairId===binding.machineTrustPairId&&
+    member.generation===binding.machineTrustGeneration&&dc.generation===binding.machineTrustGeneration&&
+    member.format==='utf16le-machine-password'&&dc.format===member.format;
+}
+
 export function sameNetlogonAccountGeneration(
   established: NetlogonAccount | null, current: NetlogonAccount | null
 ): boolean {
@@ -85,6 +99,11 @@ export function sameNetlogonAccountGeneration(
     established.netbiosDomainName?.toLowerCase()===current.netbiosDomainName?.toLowerCase() &&
     established.dnsDomainName?.toLowerCase()===current.dnsDomainName?.toLowerCase() &&
     established.dnsHostName?.toLowerCase()===current.dnsHostName?.toLowerCase() &&
+    established.memberReference.endpoint==='member' && current.memberReference.endpoint==='member' &&
+    established.memberReference.id===current.memberReference.id &&
+    established.memberReference.pairId===current.memberReference.pairId &&
+    established.memberReference.generation===current.memberReference.generation &&
+    established.memberReference.format===current.memberReference.format &&
     left.endpoint==='dc' && right.endpoint==='dc' &&
     left.id===right.id && left.pairId===right.pairId &&
     left.generation===right.generation && left.format===right.format;
@@ -132,7 +151,8 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
     computerName: name.toUpperCase(), accountName: sam, accountRid: rid,
     netbiosDomainName: domain.netbiosName, dnsDomainName: domain.dnsName.toLowerCase(), dnsHostName: dns.toLowerCase(),
     // No production account is enabled by the current preparation milestone.
-    enabled: (uac & 2) === 0, objectSid:account.objectSid, reference: account.machineTrustRef! };
+    enabled: (uac & 2) === 0, objectSid:account.objectSid,
+    memberReference:membership.machineTrustRef!,reference: account.machineTrustRef! };
 }
 
 function primaryMatches(value: string | null, serverNames: readonly string[]): boolean {
@@ -197,6 +217,8 @@ export function createNetlogonRpcEndpoint(
             const grant: NetlogonGrantBinding = {
               labId: bound.labId, memberMachineId: bound.machineId,
               dcMachineId: endpoint.machineId, dcAddress: endpoint.address, port: endpoint.port,
+              memberTrustReferenceId:account.memberReference.id,dcTrustReferenceId:account.reference.id,
+              machineTrustPairId:account.reference.pairId,machineTrustGeneration:account.reference.generation,
               netbiosDomainName: account.netbiosDomainName,
               netbiosComputerName: account.computerName,
               dnsDomainName: account.dnsDomainName,
@@ -217,10 +239,10 @@ export function createNetlogonRpcEndpoint(
           const peer=await resolvePeer(ctx);
           if(!peer)return fail(NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT);
           const result=await securityContexts.setMachinePassword(ctx,request,
-            ()=>primaryMatches(request.primaryName,serverNames),async password=>{
+            ()=>primaryMatches(request.primaryName,serverNames),async(password,binding)=>{
               const fresh=await resolveAccount(peer);
-              if(!fresh?.enabled)return NTSTATUS.STATUS_ACCESS_DENIED;
-              return passwordSet2Handler?passwordSet2Handler(peer,fresh,password,ctx):NTSTATUS.STATUS_NOT_IMPLEMENTED;
+              if(!netlogonGrantMatchesAccount(binding,fresh))return NTSTATUS.STATUS_ACCESS_DENIED;
+              return passwordSet2Handler?passwordSet2Handler(peer,fresh,password,ctx,binding):NTSTATUS.STATUS_NOT_IMPLEMENTED;
             });
           return result.ok?encodePasswordSet2Response({returnAuthenticator:result.result.returnAuthenticator,status:result.result.status}):fail(result.status);
         }],
@@ -258,10 +280,14 @@ export async function registerDirectoryNetlogonEndpoint(registry: RpcEndpointReg
   const active = (lab: LabRecord) => dcAvailable(lab, pinned) &&
     lab.runtimeState.machineCapabilities[pinned.machineId].runtimeId === dcRuntimeId;
 
-  const applyPasswordSet2:PasswordSet2Handler=passwordSet2Handler??(async(peer,account,password,ctx)=>{
+  const applyPasswordSet2:PasswordSet2Handler=passwordSet2Handler??(async(peer,account,password,ctx,binding)=>{
     const lab=await repository.getLab(peer.labId);
     const membership=lab.runtimeState.machines[peer.machineId]?.domainMembership;
-    if(!membership?.machineTrustRef)return NTSTATUS.STATUS_ACCESS_DENIED;
+    if(!membership?.machineTrustRef||!netlogonGrantMatchesAccount(binding,account)||
+      membership.machineTrustRef.id!==binding.memberTrustReferenceId||
+      membership.machineTrustRef.pairId!==binding.machineTrustPairId||
+      membership.machineTrustRef.generation!==binding.machineTrustGeneration)
+      return NTSTATUS.STATUS_ACCESS_DENIED;
     const scope:MachineTrustScope={labId:peer.labId,domainId:membership.domainId,
       domainControllerId:membership.domainControllerId,machineId:peer.machineId};
     const currentPair:MachineTrustPair={member:membership.machineTrustRef,dc:account.reference};

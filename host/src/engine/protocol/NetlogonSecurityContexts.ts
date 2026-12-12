@@ -11,7 +11,11 @@ import { decodeNlAuthRequest, type NetlogonBindNames } from './NetlogonBindWire'
 // do not prove possession of the session key.
 export interface NetlogonGrantBinding extends NetlogonBindNames {
   labId:string;memberMachineId:string;dcMachineId:string;dcAddress:string;port:number;
+  memberTrustReferenceId:string;dcTrustReferenceId:string;machineTrustPairId:string;machineTrustGeneration:number;
 }
+type NetlogonGrantKey = NetlogonBindNames & {
+  labId:string;memberMachineId:string;dcMachineId:string;dcAddress:string;port:number;
+};
 interface Entry {
   binding:NetlogonGrantBinding;
   material:NetlogonSessionMaterial;
@@ -31,7 +35,7 @@ interface Active {
   valid:Entry['valid'];
 }
 const TTL=30_000,MAX=128;
-const key=(b:NetlogonGrantBinding)=>JSON.stringify([
+const key=(b:NetlogonGrantKey)=>JSON.stringify([
   b.labId,b.memberMachineId,b.dcMachineId,b.dcAddress,b.port,
   b.netbiosDomainName.toLowerCase(),b.netbiosComputerName.toLowerCase(),
   b.dnsDomainName.toLowerCase(),b.dnsHostName?.toLowerCase()??null

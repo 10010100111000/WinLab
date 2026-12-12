@@ -9,7 +9,7 @@ import { DC_FLAGS } from '../protocol/CldapWire';
 import { DomainJoinEngine } from './DomainJoinEngine';
 import { RpcEngine, RpcEndpointRegistry } from '../protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint, resolveDirectoryNetlogonAccount, negotiateNetlogonRpc,
-  establishNetlogonSecureChannel, sameNetlogonAccountGeneration } from '../protocol/NetlogonRpcEngine';
+  establishNetlogonSecureChannel, sameNetlogonAccountGeneration, netlogonGrantMatchesAccount } from '../protocol/NetlogonRpcEngine';
 import { NTSTATUS } from '../protocol/NetlogonWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
@@ -448,6 +448,15 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(rotatedResolved).not.toBeNull();
     expect(sameNetlogonAccountGeneration(enabledResolved,rotatedResolved)).toBe(false);
     expect(sameNetlogonAccountGeneration(rotatedResolved,rotatedResolved)).toBe(true);
+    const oldGrant={memberTrustReferenceId:enabledResolved.memberReference.id,
+      dcTrustReferenceId:enabledResolved.reference.id,machineTrustPairId:enabledResolved.reference.pairId,
+      machineTrustGeneration:enabledResolved.reference.generation};
+    expect(netlogonGrantMatchesAccount(oldGrant,enabledResolved)).toBe(true);
+    expect(netlogonGrantMatchesAccount(oldGrant,rotatedResolved)).toBe(false);
+    expect(sameNetlogonAccountGeneration(
+      {...rotatedResolved!,memberReference:{...rotatedResolved!.memberReference,id:'stale-member-ref'}},
+      rotatedResolved
+    )).toBe(false);
     expect(rotatedMembership.machineTrustRef).toMatchObject({endpoint:'member',generation:2});
     expect(rotatedMembership.phase).toBe('account-enabled');
     expect(rotatedMembership.secureChannelState).toBe('not-established');

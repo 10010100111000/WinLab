@@ -34,6 +34,7 @@ export interface NetlogonAccount {
   dnsDomainName?: string;
   dnsHostName?: string;
   enabled: boolean;
+  memberReference: MachineTrustReference;
   reference: MachineTrustReference;
 }
 type AccountResolver = (peer: NetlogonPeer) => Promise<NetlogonAccount | null>;
@@ -72,12 +73,17 @@ function validAccount(peer: NetlogonPeer, account: NetlogonAccount | null): acco
     !!account.computerObjectId && validRid(account.accountRid) &&
     /^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(account.computerName) &&
     account.accountName.toLowerCase() === account.computerName.toLowerCase() + '$' &&
-    account.reference.endpoint === 'dc' && account.reference.format === 'utf16le-machine-password';
+    account.memberReference.endpoint === 'member' && account.memberReference.format === 'utf16le-machine-password' &&
+    account.reference.endpoint === 'dc' && account.reference.format === account.memberReference.format &&
+    account.memberReference.pairId === account.reference.pairId &&
+    account.memberReference.generation === account.reference.generation &&
+    account.memberReference.id !== account.reference.id;
 }
 function fingerprint(account: NetlogonAccount): string {
-  const ref = account.reference;
+  const member = account.memberReference, dc = account.reference;
   return JSON.stringify([account.computerObjectId, account.computerName.toLowerCase(), account.accountName.toLowerCase(),
-    account.accountRid, ref.id, ref.pairId, ref.generation, ref.endpoint, ref.format]);
+    account.accountRid, member.id, member.pairId, member.generation, member.endpoint, member.format,
+    dc.id, dc.pairId, dc.generation, dc.endpoint, dc.format]);
 }
 function offeredAes(flags: number): boolean {
   return Number.isInteger(flags) && flags >= 0 && flags <= 0xffffffff && (flags & NETLOGON_NEG_SUPPORTS_AES) !== 0;
