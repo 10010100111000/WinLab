@@ -348,10 +348,10 @@ export class KerberosKdcEngine {
     account: DirectoryObjectRecord,
     keyScope: KerberosKeyScope
   ): Promise<KerberosKeyReference | null> {
-    const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) =>
-      machine.domainMembership?.computerObjectId === account.id
-      && machine.domainMembership.domainId === domain.id
-    );
+    const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) => {
+      const membership = machine.domainMembership;
+      return membership?.computerObjectId === account.id && membership.domainId === domain.id;
+    });
     if (owners.length !== 1) return null;
     const [machineId] = owners[0];
     const membership = lab.runtimeState.machines[machineId].domainMembership;
@@ -393,6 +393,9 @@ export class KerberosKdcEngine {
     } catch {
       return null;
     } finally {
+      // JavaScript strings cannot be overwritten; drop the transient reference
+      // after deriving the AES keyset. The source UTF-16LE bytes are zeroed by
+      // MachineTrustVault.withPassword as soon as this callback returns.
       password = null;
     }
   }
