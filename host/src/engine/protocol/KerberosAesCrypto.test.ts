@@ -33,7 +33,7 @@ describe('Kerberos RFC 3961 / RFC 3962 AES cryptography', () => {
 
   it('matches RFC 3962 AES CBC ciphertext-stealing vector for a partial final block', async () => {
     const key = new TextEncoder().encode('chicken teriyaki');
-    const plaintext = hex('49 20 77 6f 75 6c 64 20 6c 69 6b 65 20 74 68 65 20 20');
+    const plaintext = hex('49 20 77 6f 75 6c 64 20 6c 69 6b 65 20 74 68 65 20');
     const expected = hex('c6 35 35 68 f2 bf 8c b4 d8 a5 80 36 2d a7 ff 7f 97');
     const encrypted = await kerberosAesCtsEncrypt(key, plaintext);
     expect(encrypted).toEqual(expected);
