@@ -9,6 +9,7 @@ import {
 } from './KerberosAesCrypto';
 import {
   decodeAsReq,
+  decodeEncTicketPart,
   decodeEncryptedData,
   decodePaEncTsEnc,
   encodeAsRep,
@@ -28,8 +29,7 @@ import {
   encodeEncTgsRepPart,
   encodeTgsRep,
   encodeKdcReqBody,
-  type KerberosTgsReq,
-  type KerberosPrincipalName as TgsPrincipalName
+  type KerberosTgsReq
 } from './KerberosTgsWire';
 
 export type KerberosTransport = 'udp' | 'tcp';
@@ -71,6 +71,8 @@ const KDC_ERROR = {
   preauthFailed: 24,
   preauthRequired: 25,
   principalNotUnique: 8,
+  padataTypeNotSupported: 16,
+  serviceUnavailable: 29,
   repeat: 34,
   badIntegrity: 31,
   ticketExpired: 32,
