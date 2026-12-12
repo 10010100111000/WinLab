@@ -27,7 +27,7 @@
   const WK = { 'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users', 'S-1-5-9': 'NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS', 'S-1-5-18': 'NT AUTHORITY\\SYSTEM', 'S-1-3-0': 'CREATOR OWNER' };
   const ACCOUNT_MAP = { PasswordHistorySize: 'history', MaximumPasswordAge: 'maxAgeDays', MinimumPasswordAge: 'minAgeDays', MinimumPasswordLength: 'minLength', PasswordComplexity: 'complexity', ClearTextPassword: 'reversible', LockoutBadCount: 'lockoutThreshold', LockoutDuration: 'lockoutMinutes', ResetLockoutCount: 'lockoutWindowMinutes' };
 
-  const A = () => WS.state.ad;
+  const A = () => WS.runtime?.hosted ? null : WS.state.ad;
   const ieq = (a, b) => String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase();
   const now = () => new Date().toISOString();
   const fail = (code, error, extra) => Object.assign({ ok: false, code, error }, extra);

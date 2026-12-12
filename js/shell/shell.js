@@ -216,6 +216,10 @@
   }
 
   async function resetLab() {
+    if (WS.runtime?.hosted) {
+      await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Hosted Lab recovery is managed by the AD Lab Host. The Machine cannot reset the shared directory.' });
+      return;
+    }
     const r = await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Reset the entire lab to a fresh install?', detail: 'All changes, including the Administrator password, will be lost.', buttons: ['Reset', 'Cancel'] });
     if (r !== 'Reset') return;
     WS.store.reset();

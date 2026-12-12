@@ -192,6 +192,12 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.equal(runtime.window.WS.runtime.persistenceOk, true);
   assert.equal(runtime.window.WS.runtime.lastPersistedRevision, 1);
 
+  const beforeRejectedSnapshot = port.sent.length;
+  await assert.rejects(runtime.window.WS.runtime.persistState({ ...state, ad: { objects: [] } }),
+    { code: 'LegacyDirectoryNotSupported' });
+  assert.equal(port.sent.length, beforeRejectedSnapshot);
+  assert.equal(runtime.window.WS.runtime.lastPersistedRevision, 1);
+
   const enginePromise = runtime.window.WS.runtime.requestEngine({
     engine: 'network',
     operation: 'resolve',
@@ -350,7 +356,17 @@ test('Hosted state store never reads or writes shared localStorage', async () =>
 
   assert.equal(window.WS.store.listCheckpoints().length, 0);
   assert.throws(() => window.WS.store.createCheckpoint(), /managed by the AD Lab Host/);
-  assert.equal(await window.WS.store.reset(), true);
-  assert.equal(window.WS.state.sample.value, 1);
+  const previous = window.WS.state;
+  assert.throws(() => window.WS.store.reset(), /Reset Hosted Labs/);
+  assert.throws(() => window.WS.store.importJSON(JSON.stringify({ meta: {}, ad: {} })), /Import Hosted Labs/);
+  assert.throws(() => window.WS.store.load({ meta: {}, ad: {} }), /standalone AD directory/);
+  assert.throws(() => window.WS.store.applyState({ meta: {}, ad: {} }), /standalone AD directory/);
+  assert.equal(window.WS.state, previous);
+  assert.equal(window.WS.state.sample.value, 2);
+  assert.equal(persisted.length, 1);
+
+  // The normal Host Machine snapshot restore remains available.
+  assert.equal(await window.WS.store.applyState({ meta: { version: 1 }, ad: null, sample: { value: 3 } }), true);
+  assert.equal(window.WS.state.sample.value, 3);
   assert.equal(persisted.length, 2);
 });

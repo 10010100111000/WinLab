@@ -1380,6 +1380,11 @@
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', cimView(['DeviceID', 'Name', 'Caption', 'MaxClockSpeed', 'SocketDesignation', 'Manufacturer']));
   const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {} },
     process(ctx, p) {
+      if (WS.runtime?.hosted && p.ClassName.toLowerCase() === 'win32_useraccount'
+        && (WS.sys.isDC() || p.ComputerName != null)) {
+        ctx.throw({ message: 'Hosted domain or remote Win32_UserAccount queries are not implemented. Use Get-ADUser for Host directory queries.',
+          category: 'NotImplemented', target: p.ClassName, exception: 'NotSupportedException', id: 'DIRECTORY_NOT_SUPPORTED,' + cls });
+      }
       const f = CIM[p.ClassName.toLowerCase()];
       if (!f) {
         if (name === 'Get-WmiObject') ctx.throw({ message: 'Invalid class "' + p.ClassName + '"', category: 'InvalidType', target: '', exception: 'ManagementException', id: 'GetWMIManagementException,Microsoft.PowerShell.Commands.GetWmiObjectCommand' });

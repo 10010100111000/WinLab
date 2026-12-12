@@ -9,6 +9,11 @@
   const WS = window.WS;
   const U = WS.util;
   const natives = {};
+  const hostedDC = () => !!(WS.runtime?.hosted && WS.sys.isDC());
+  const unsupportedDomainTool = (io, command) => {
+    io.writeLine('ERROR: ' + command + ' is not implemented for Hosted domain services. Use the Host Directory tools.');
+    return 1;
+  };
 
   function defineNative(name, run, o = {}) { natives[name.toLowerCase()] = { name, run, ...o }; }
   /** o.feature: the program exists only while that feature is installed (iisreset); o.dir: it lives in a folder that
@@ -874,6 +879,7 @@
   /* ================================================================ hostname / whoami / systeminfo */
   defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
   defineNative('whoami', (argv, io) => {
+    if (hostedDC()) return unsupportedDomainTool(io, 'whoami');
     const user = (WS.session && WS.session.user) || 'Administrator';
     const dom = WS.sys.isDC() ? WS.ad.netbios() : WS.sys.name;
     const a = argv.map(lc);
@@ -959,6 +965,7 @@
 
   /* ================================================================ gpupdate / shutdown / tasklist / dcdiag */
   defineNative('gpupdate', async (argv, io) => {
+    if (hostedDC()) return unsupportedDomainTool(io, 'gpupdate');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     if (a.includes('/?')) {
       io.writeLine('Updates multiple Group Policy settings.\n\nGPUPDATE [/Target:{Computer | User}] [/Force] [/Wait:<value>]\n         [/Logoff] [/Boot] [/Sync]\n\nParameters:\n\nValue                     Description\n/Target:{Computer | User} Specifies that only User or only Computer\n                          policy settings are updated. By default,\n                          both User and Computer policy settings are\n                          updated.\n\n/Force                    Reapplies all policy settings. By default,\n                          only policy settings that have changed are\n                          applied.\n\n/Wait:{value}             Sets the number of seconds to wait for policy\n                          processing to finish before returning to the\n                          command prompt. The default value is 600 seconds.\n\n/Logoff                   Causes a logoff after the Group Policy settings\n                          have been updated.\n\n/Boot                     Causes a computer restart after the Group Policy\n                          settings are applied.\n\n/Sync                     Causes the next foreground policy application to\n                          be done synchronously.\n');
@@ -978,6 +985,7 @@
   /* gpresult: the logged RSoP data (what the last policy processing applied), as /R, /V, /Z, /H or /X */
   const GPRESULT_HELP = '\nGPRESULT [/S system [/U username [/P [password]]]] [/SCOPE scope]\n           [/USER targetusername] [/R | /V | /Z] [(/X | /H) <filename> [/F]]\n\nDescription:\n    This command line tool displays the Resultant Set of Policy (RSoP)\n    information for a target user and computer.\n\nParameter List:\n    /S        system           Specifies the remote system to connect to.\n\n    /U        [domain\\]user    Specifies the user context under which the\n                               command should run.\n                               Can not be used with /X, /H.\n\n    /P        [password]       Specifies the password for the given user\n                               context. Prompts for input if omitted.\n                               Cannot be used with /X, /H.\n\n    /SCOPE    scope            Specifies whether the user or the\n                               computer settings need to be displayed.\n                               Valid values: "USER", "COMPUTER".\n\n    /USER     [domain\\]user    Specifies the user name for which the\n                               RSoP data is to be displayed.\n\n    /X        <filename>       Saves the report in XML format at the\n                               location and with the file name specified\n                               by the <filename> parameter.\n\n    /H        <filename>       Saves the report in HTML format at the\n                               location and with the file name specified by\n                               the <filename> parameter.\n\n    /F                         Forces Gpresult to overwrite the file name\n                               specified in the /X or /H command.\n\n    /R                         Displays RSoP summary data.\n\n    /V                         Specifies that verbose information should\n                               be displayed. Verbose information provides\n                               additional detailed settings that have\n                               been applied with a precedence of 1.\n\n    /Z                         Specifies that the super-verbose\n                               information should be displayed.\n\n    /?                         Displays this help message.\n\n\nExamples:\n    GPRESULT /R\n    GPRESULT /H GPReport.html\n    GPRESULT /USER targetusername /V\n    GPRESULT /S system /USER targetusername /SCOPE COMPUTER /Z\n    GPRESULT /S system /U username /P password /SCOPE USER /V\n';
   defineNative('gpresult', async (argv, io) => {
+    if (hostedDC()) return unsupportedDomainTool(io, 'gpresult');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     if (!a.length || a.includes('/?')) { io.writeLine(GPRESULT_HELP); return a.length ? 0 : 1; }
     const val = flag => { const i = a.indexOf(flag); return i >= 0 ? argv[i + 1] : null; };
@@ -1062,6 +1070,7 @@
     return 0;
   });
   defineNative('dcgpofix', async (argv, io) => {
+    if (WS.runtime?.hosted) return unsupportedDomainTool(io, 'dcgpofix');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     io.writeLine('\nMicrosoft(R) Windows(R) Operating System Default Group Policy Restore Utility v5.1\nCopyright (C) Microsoft Corporation. 1981-2003\n\nDescription: Recreates the Default Group Policy Objects (GPOs) for a domain\nSyntax: DcGPOFix [/ignoreschema] [/Target: Domain | DC | BOTH]\n');
     if (a.includes('/?')) return 0;
@@ -1210,6 +1219,7 @@
     return rc;
   });
   defineNative('dcdiag', async (argv, io) => {
+    if (WS.runtime?.hosted) return unsupportedDomainTool(io, 'dcdiag');
     const name = WS.sys.name;
     io.writeLine('\nDirectory Server Diagnosis\n\nPerforming initial setup:\n   Trying to find home server...');
     await io.wait(400);
@@ -1237,6 +1247,7 @@
   const netErr = (io, text, msg) => { io.writeLine(`${text}\n\nMore help is available by typing NET HELPMSG ${msg}.\n`); return 2; };
   const cols3 = names => { const out = []; for (let i = 0; i < names.length; i += 3) out.push(names.slice(i, i + 3).map((n, j) => (j < 2 ? n.padEnd(25) : n)).join('').replace(/\s+$/, '')); return out; };
   async function netUser(argv, io) {
+    if (hostedDC() || (WS.runtime?.hosted && argv.some(arg => lc(arg) === '/domain'))) return unsupportedDomainTool(io, 'net user');
     const dc = WS.sys.isDC();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
@@ -1297,6 +1308,7 @@
     return a;
   }
   function netGroup(argv, io, localgroup) {
+    if (hostedDC() || (WS.runtime?.hosted && argv.some(arg => lc(arg) === '/domain'))) return unsupportedDomainTool(io, 'net group/localgroup');
     const dc = WS.sys.isDC();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
@@ -1400,6 +1412,7 @@
     return netOk(io);
   }
   function netAccounts(argv, io) {
+    if (hostedDC() || (WS.runtime?.hosted && argv.some(arg => lc(arg) === '/domain'))) return unsupportedDomainTool(io, 'net accounts');
     const p = WS.sec.policy();
     const row = (k, v) => io.writeLine((k + ':').padEnd(54) + v);
     row('Force user logoff how long after time expires?', 'Never');

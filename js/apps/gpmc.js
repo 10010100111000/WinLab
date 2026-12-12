@@ -669,6 +669,10 @@
 
   /* ---------------------------------------------------------------- console */
   function launch(opts = {}) {
+    if (WS.runtime?.hosted) {
+      WS.ui.msgbox({ title: TITLE, icon: 'warning', message: 'Hosted domain Group Policy management is not implemented yet. Use Local Group Policy Editor for machine-local policy.' });
+      return null;
+    }
     let mmc = null;
     const ctl = { tabs: {}, get mmc() { return mmc; }, open: id => { if (!mmc.tree.node(id)) mmc.tree.refresh(); if (mmc.tree.node(id)) mmc.select(id); else mmc.selectPath(pathTo(id)); }, tab: label => ctl.showTab && ctl.showTab(label), current: () => mmc.current(),
       dialogs: WS.gpmc };

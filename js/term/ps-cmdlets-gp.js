@@ -10,7 +10,16 @@
   const G = WS.gpo;
   const MOD = 'GroupPolicy';
   const cls = n => 'Microsoft.GroupPolicy.Commands.' + n.replace('-', '') + 'Command';
-  const gpCmd = def => PS.cmdlet({ module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def });
+  const gpCmd = def => PS.cmdlet({ module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
+    process(ctx, p, item) {
+      if (WS.runtime?.hosted) ctx.throw({
+        message: 'Hosted domain Group Policy cmdlets are not implemented yet.',
+        category: 'NotImplemented', exception: 'NotSupportedException',
+        target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(def.name)
+      });
+      return def.process.call(this, ctx, p, item);
+    }
+  });
   const dom = () => (WS.state.ad ? WS.state.ad.domain : '');
   const bare = id => String(id).replace(/^\{|\}$/g, '').toLowerCase();
   const yn = v => (v == null ? null : /^(yes|true|1|enabled)$/i.test(toStr(v)));

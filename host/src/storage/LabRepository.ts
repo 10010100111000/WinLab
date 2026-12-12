@@ -506,7 +506,9 @@ export class LabRepository {
         }
         const parsed = RuntimeProviderSnapshotSchema.safeParse(record.snapshot);
         if (!parsed.success) {
-          reject(new Error('Stored Runtime Provider Snapshot failed schema validation.'));
+          reject(new Error(record.snapshot?.data?.ad != null
+            ? 'Stored Machine snapshot contains a standalone AD directory. Hosted migration is not supported; the stored snapshot has been preserved.'
+            : 'Stored Runtime Provider Snapshot failed schema validation.'));
           return;
         }
         resolve(parsed.data);

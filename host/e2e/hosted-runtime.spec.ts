@@ -854,6 +854,41 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(security).toHaveCount(0);
   expect((await readAcl()).explicit.ownerSid).toBe(administratorSid);
 
+  // Legacy tools must not fabricate a second directory or report success
+  // for domain capabilities that the Host has not implemented.
+  const legacyBoundary = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const before = JSON.stringify(ws.state);
+    const revision = (await ws.directory.domain()).directoryRevision;
+    const outcomes = [];
+    for (const [name, args] of [
+      ['whoami', ['/all']], ['dcdiag', []], ['net', ['user']],
+      ['net', ['group']], ['net', ['accounts', '/domain']],
+      ['gpupdate', ['/force']], ['gpresult', ['/r']]
+    ] as Array<[string, string[]]>) {
+      let output = '';
+      const code = await ws.term.native(name).run(args, { writeLine: (line: string) => { output += line + '\n'; } });
+      outcomes.push({ name, code, output });
+    }
+    let rejectedImport = false;
+    try { ws.store.importJSON(JSON.stringify({ meta: {}, ad: {} })); } catch { rejectedImport = true; }
+    const reset = ws.labs.start('unused');
+    let rejectedSnapshot = false;
+    try {
+      await ws.runtime.persistState({ ...ws.state, ad: { objects: [] } });
+    } catch (cause: any) { rejectedSnapshot = cause.code === 'LegacyDirectoryNotSupported'; }
+    return { outcomes, rejectedImport, rejectedSnapshot, reset, unchanged: before === JSON.stringify(ws.state),
+      sameRevision: revision === (await ws.directory.domain()).directoryRevision };
+  });
+  for (const outcome of legacyBoundary.outcomes) {
+    expect(outcome.code).not.toBe(0);
+    expect(outcome.output).toContain('not implemented for Hosted domain services');
+  }
+  expect(legacyBoundary).toMatchObject({
+    rejectedImport: true, rejectedSnapshot: true, reset: { ok: false },
+    unchanged: true, sameRevision: true
+  });
+
   // An open property dialog must not survive a sign-out or keep the old
   // identity's writable fields visible.
   await list.getByText('GUI-Student', { exact: true }).dblclick();

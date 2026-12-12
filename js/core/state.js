@@ -43,9 +43,14 @@
 
   function isHosted() { return !!(WS.runtime && WS.runtime.hosted); }
 
+  function assertHostedDirectoryBoundary(state) {
+    if (isHosted() && state?.ad != null) throw new Error('Hosted mode cannot import a standalone AD directory. The Host Directory is authoritative.');
+  }
+
   function load(initialState) {
     if (isHosted()) {
       // Hosted Runtime state is supplied by the Host. Never read a shared origin-level key.
+      assertHostedDirectoryBoundary(initialState);
       WS.state = initialState ? ensure(WS.util.deepClone(initialState)) : createDefault();
       return WS.state;
     }
@@ -102,15 +107,15 @@
   }
 
   function reset() {
-    if (!isHosted()) {
-      try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
-    }
+    if (isHosted()) throw new Error('Reset Hosted Labs from the AD Lab Host. A Machine-only reset cannot reset shared directory state.');
+    try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
     WS.state = createDefault();
     return saveNow();
   }
 
   function exportJSON() { return JSON.stringify(WS.state, null, 2); }
   function importJSON(text) {
+    if (isHosted()) throw new Error('Import Hosted Labs through the AD Lab Host. Standalone state files cannot replace Hosted Machine state.');
     const s = JSON.parse(text);
     if (!s || typeof s !== 'object' || !s.meta) throw new Error('Not a lab state file.');
     WS.state = ensure(s);
@@ -143,7 +148,11 @@
     saveNow();
   }
   /** Replace the whole lab state (a lab step snapshot); the caller restarts the VM. */
-  function applyState(st) { WS.state = ensure(WS.util.deepClone(st)); return saveNow(); }
+  function applyState(st) {
+    assertHostedDirectoryBoundary(st);
+    WS.state = ensure(WS.util.deepClone(st));
+    return saveNow();
+  }
   function deleteCheckpoint(id) {
     if (isHosted()) return false;
     saveCheckpoints(listCheckpoints().filter(c => c.id !== id));

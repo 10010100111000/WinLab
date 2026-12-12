@@ -60,7 +60,7 @@ jobs:
           node --check js/apps/sm-adds-wizard.js
           node --check js/model/system.js
           node --check js/core/runtime-bootstrap.js
-          for file in js/term/*.js; do node --check "$file"; done
+          for file in js/core/state.js js/core/labs.js js/shell/shell.js js/model/gpo.js js/apps/gpmc.js js/apps/gpme.js js/term/*.js; do node --check "$file"; done
       - name: Test Hosted Runtime transport and Directory client
         run: node --test tests/runtime-bootstrap-test.mjs tests/directory-client-test.mjs
       - name: Build Host

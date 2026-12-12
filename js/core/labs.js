@@ -124,6 +124,7 @@
 
   /** Revert the server to the lab's starting point (keeps the Administrator password) and reboot into it. */
   function start(id) {
+    if (WS.runtime?.hosted) return { ok: false, error: 'Standalone Lab Guide exercises cannot replace a Hosted Lab. Use the AD Lab Host to select an exercise.' };
     const lab = labs[id];
     if (!lab) return { ok: false, error: 'Lab not found.' };
     const pw = WS.state.system.adminPassword;
@@ -543,6 +544,7 @@
       get: id => (current() ? set.list.find(x => x.id === id) || null : null),
       /** Put the server back to a snapshot and restart it. Later snapshots go; the chosen one stays (you can go back to it again). */
       revert(id) {
+        if (WS.runtime?.hosted) return { ok: false, error: 'Hosted Lab restore requires the AD Lab Host.' };
         const target = current() && set.list.find(x => x.id === id);
         if (!target) return { ok: false, error: 'That step snapshot is no longer available.' };
         set.list = set.list.slice(0, set.list.indexOf(target) + 1);

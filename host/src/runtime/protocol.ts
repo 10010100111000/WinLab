@@ -33,6 +33,9 @@ export const RuntimeProviderSnapshotSchema = z.object({
   data: z.record(z.string(), z.unknown()).refine(
     data => !!data.meta && typeof data.meta === 'object' && !Array.isArray(data.meta),
     'WinLab state snapshot must contain a meta object'
+  ).refine(
+    data => data.ad == null,
+    'Hosted Provider Snapshots cannot contain a legacy local AD directory'
   )
 });
 

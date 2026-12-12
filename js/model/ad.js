@@ -18,11 +18,14 @@
 
   WS.store.init('ad', s => { s.ad = null; });
 
-  const A = () => WS.state.ad;
-  const objs = () => A().objects;
+  // Host owns directory records; legacy callers must not access a local AD copy.
+  const A = () => WS.runtime?.hosted ? null : WS.state.ad;
+  const objs = () => A()?.objects || [];
   const ieq = (a, b) => String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase();
   const now = () => new Date().toISOString();
-  const notDC = () => ({ ok: false, code: 'NotDC', error: 'Unable to find a default server with Active Directory Web Services running.' });
+  const notDC = () => WS.runtime?.hosted
+    ? { ok: false, code: 'DIRECTORY_NOT_SUPPORTED', error: 'This standalone directory operation is unavailable in Hosted mode. Use Host Directory tools.' }
+    : { ok: false, code: 'NotDC', error: 'Unable to find a default server with Active Directory Web Services running.' };
   const changed = () => WS.store.changed('ad');
 
   /* ---------------------------------------------------------------- DNs */
@@ -103,7 +106,7 @@
     const errors = [], warnings = [];
     if (!WS.features.isInstalled('AD-Domain-Services')) errors.push('The Active Directory Domain Services role is not installed on this server.');
     if (WS.sys.isDC() && !promotionPending()) errors.push('This server is already a domain controller.');
-    if (hosted() && A()) errors.push('The Machine contains a legacy local directory. Automatic migration to the Host directory is not supported.');
+    if (hosted() && WS.state.ad) errors.push('The Machine contains a legacy local directory. Automatic migration to the Host directory is not supported.');
     if (WS.sys.restartPending()) errors.push('A restart is pending on this server. Restart the server before you promote it to a domain controller.');
     const dErr = validateDomainName(o.domainName);
     if (o.domainName !== undefined && dErr) errors.push(dErr);

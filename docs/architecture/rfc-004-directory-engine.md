@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.16  
+> 版本：0.17  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1126,3 +1126,12 @@ Effective Access 仅检查当前 Host 身份及其 Token，对指定 Mask 和可
 Owner 变更仅更新 SecurityDescriptor.ownerSid，保留 Group、DACL、SACL 和控制标志，并复用已有 Security Descriptor mutation 的 Revision、USN 和目录事件事务。Owner 不变时不产生新的 Revision。Advanced Security Settings 提供 Take ownership 确认入口，不提供任意用户 SID 的所有权选择器。
 
 测试验证普通域用户在没有授权时无法取得 Owner、伪造新 Owner 参数被拒绝、仅有 WRITE_OWNER 时不可直接编辑 DACL、成功取得 Owner 后可行使当前 AccessCheck 支持的隐式 Owner 权限；通过限定属性 ACE 委派 Description 写入，同时拒绝修改独立的对照对象。测试使用普通训练组，不修改内置特权账户或系统对象。完整 Windows Owner / Privilege 与审计模型仍待开发。
+
+
+### Hosted integration boundary / RFC 004 acceptance scope
+
+Hosted Provider Snapshot schema 和 Runtime 均拒绝任何非 null 的 `data.ad`，允许未设置该字段或 null。已有包含 Standalone AD 的快照保留原数据并拒绝加载，不执行自动迁移、静默删除或覆盖。此边界不禁止 Host 合法的 Machine-only Snapshot restore；共享 Directory state 不由 Runtime snapshot 复原。旧 `WS.ad` 与域 GPO 模型不得在 Hosted 下读取本地目录副本。
+
+Standalone Lab Guide 的开始练习、步骤回退、机器内的导入与整个 Lab 重置在 Hosted 下拒绝执行；相关功能应由 Host 提供完整的跨引擎事务。Local Group Policy Editor 与 Standalone 保留；GPMC、域 GPO 编辑器、GroupPolicy cmdlets，以及 Hosted DC 上依赖旧 AD 的 whoami、net user/group/localgroup/accounts、gpupdate/gpresult 和 dcdiag/dcgpofix 明确提示未实现。Hosted /domain 参数和未迁移的 Win32_UserAccount 域或远程查询不回退为本地结果。这里的拒绝不是完整命令迁移，也不表示真实域诊断、域交互登录或域 GPO 功能已实现。
+
+验收要求：完整 Host 单元测试、Runtime transport 与 client 测试、Standalone 浏览器回归、Hosted ADUC / PowerShell / ACL 交互测试，以及对遗留入口无目录写入、无伪成功的测试。后续工作仍包含 AD-integrated DNS、域成员机器与 Windows interactive logon、LDAP/Kerberos、目录复制、GPO/SYSVOL、完整 Schema / Privilege / Extended Rights 和 Host 实验管理；不得将 RFC 004 的阶段性验收解释为真实 Windows AD 的全部语义完成。

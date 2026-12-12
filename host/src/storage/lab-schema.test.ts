@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LabRecordSchema } from './lab-schema.js';
+import { RuntimeProviderSnapshotSchema } from '../runtime/protocol.js';
 import { createDefaultLab, migrateSchema2Lab, migrateSchema3Lab } from './LabRepository.js';
 
 type TestDnsZone = {
@@ -208,5 +209,22 @@ describe('Protocol Service Lab schema', () => {
     expect(parsed.runtimeState.services).toEqual({});
     expect(parsed.runtimeState.forests).toEqual({});
     expect(parsed.runtimeState.directoryRevision).toBe(0);
+  });
+});
+
+
+describe('Hosted Provider Snapshot ownership boundary', () => {
+  const snapshot = {
+    machineId: 'server-01', providerId: 'winlab', schemaVersion: 1, revision: 1,
+    capturedAt: 1_800_000_000_000
+  };
+  it('accepts machine state without a directory and rejects standalone AD state', () => {
+    for (const data of [{ meta: {} }, { meta: {}, ad: null, system: { domain: 'corp.example.test' } }]) {
+      expect(RuntimeProviderSnapshotSchema.safeParse({ ...snapshot, data }).success).toBe(true);
+    }
+    for (const ad of [{}, { objects: [], gpos: [] }, [], false, 'legacy']) {
+      const invalid = RuntimeProviderSnapshotSchema.safeParse({ ...snapshot, data: { meta: {}, ad } });
+      expect(invalid.success).toBe(false);
+    }
   });
 });

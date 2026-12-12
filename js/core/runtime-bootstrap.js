@@ -69,7 +69,8 @@
       && snapshot.revision >= 0
       && typeof snapshot.capturedAt === 'number'
       && isObject(snapshot.data)
-      && isObject(snapshot.data.meta);
+      && isObject(snapshot.data.meta)
+      && snapshot.data.ad == null;
   }
 
   function validateInit(payload) {
@@ -98,6 +99,9 @@
     }
     if (payload.startupMode === 'first-boot' && payload.machinePowerState !== 'stopped') {
       throw fail('InvalidState', 'First Boot requires a stopped Machine.');
+    }
+    if (payload.providerSnapshot?.data?.ad != null) {
+      throw fail('LegacyDirectoryNotSupported', 'This Machine snapshot contains a standalone directory. Hosted directory migration is not supported.');
     }
     if (payload.providerSnapshot != null && !validSnapshot(payload.providerSnapshot)) {
       throw fail('SnapshotInvalid', 'The Provider Snapshot is invalid or belongs to another Machine.');
@@ -401,6 +405,7 @@
     let data;
     try { data = cloneJson(state); }
     catch (error) { return Promise.reject(fail('SnapshotInvalid', 'WinLab state is not JSON serializable.')); }
+    if (data.ad != null) return Promise.reject(fail('LegacyDirectoryNotSupported', 'A Hosted Machine snapshot cannot contain a standalone directory.'));
     const revision = ++snapshotRevision;
     const snapshot = {
       machineId,

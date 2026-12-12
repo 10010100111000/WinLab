@@ -236,6 +236,10 @@
   /* ---------------------------------------------------------------- editor console */
   const open = new Map();
   function launch(x, opts = {}) {
+    if (WS.runtime?.hosted && x !== 'local' && !(x && G.isLocal(x))) {
+      WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'warning', message: 'Hosted domain Group Policy management is not implemented yet.' });
+      return null;
+    }
     const t = target(x);
     if (!t) { WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'error', message: 'The Group Policy object could not be found. It may have been deleted.' }); return null; }
     const existing = open.get(t.id);
