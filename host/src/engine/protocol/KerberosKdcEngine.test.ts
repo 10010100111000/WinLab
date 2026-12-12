@@ -12,7 +12,7 @@ import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
 import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
-import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
+import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey, kerberosComputerSalt } from './KerberosAesCrypto';
 import { decodeTgsRep, encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
 import { decodePac, decodePacAuthorizationData, decodePacClientInfo, decodePacRequestorSid, fileTimeFromDate, PAC_BUFFER_TYPE, verifyPacSignatures, verifyPacTgtSignatures } from './KerberosPac';
 import {
@@ -904,22 +904,29 @@ describe('Kerberos KDC AS Exchange', () => {
   });
 
   it('provisions and rotates Computer Account Kerberos keys from the machine-trust password', async () => {
+    const machineName = repository.lab.blueprint.machines[clientMachineId].displayName.toUpperCase();
+    const machineFqdn = machineName.toLowerCase() + '.' + domain.dnsName.toLowerCase();
+    const serviceSpn = 'HOST/' + machineFqdn;
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const computers = Object.values(replica.objects)
       .find(item => item.rdnValue === 'Computers' && item.objectClasses.includes('container'));
     const users = computers || Object.values(replica.objects)
       .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
-    const serviceSpn = 'HOST/lab-client-02.corp.example.test';
     const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
       partitionId: domain.namingContextPartitionId,
       parentObjectId: users.id,
       objectClass: 'computer',
-      rdnValue: 'LAB-CLIENT-02',
+      rdnValue: machineName,
       attributes: {
-        sAMAccountName: [{ type: 'string', value: 'LAB-CLIENT-02$' }],
-        dNSHostName: [{ type: 'string', value: 'lab-client-02.corp.example.test' }],
-        servicePrincipalName: [{ type: 'string', value: serviceSpn }],
+        sAMAccountName: [{ type: 'string', value: machineName + '$' }],
+        dNSHostName: [{ type: 'string', value: machineFqdn }],
+        servicePrincipalName: [
+          { type: 'string', value: 'HOST/' + machineName },
+          { type: 'string', value: serviceSpn },
+          { type: 'string', value: 'RestrictedKrbHost/' + machineName },
+          { type: 'string', value: 'RestrictedKrbHost/' + machineFqdn }
+        ],
         userAccountControl: [{ type: 'integer', value: 4096 }]
       },
       expectedRevision: repository.lab.runtimeState.directoryRevision
@@ -935,6 +942,15 @@ describe('Kerberos KDC AS Exchange', () => {
     const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     currentReplica.objects[computer.id].machineTrustRef = pair.dc;
+    currentReplica.attributeReplicationMetadata[computer.id + ':unicodepwd'] = {
+      objectId: computer.id,
+      attributeName: 'unicodePwd',
+      version: 1,
+      originatingChangeTime: fixedNow,
+      originatingInvocationId: currentReplica.invocationId,
+      originatingUsn: computer.usnChanged,
+      localUsn: computer.usnChanged
+    };
     repository.lab.runtimeState.machines[clientMachineId].domainMembership = {
       kind: 'account-provisioned',
       phase: 'joined',
@@ -961,12 +977,12 @@ describe('Kerberos KDC AS Exchange', () => {
     if (!firstTicket.ok) throw new Error(firstTicket.error.code + ': ' + firstTicket.error.message);
     const computerScope: KerberosKeyScope = {
       labId, domainId: domain.id, principalSid: currentReplica.objects[computer.id].objectSid!,
-      principalName: 'LAB-CLIENT-02$', realm: domain.dnsName, kind: 'computer'
+      principalName: machineName + '$', realm: domain.dnsName, kind: 'computer'
     };
     const firstReference = await keyVault.referenceById(computerScope, pair.dc.id);
     expect(firstReference).not.toBeNull();
     expect(firstReference?.kvno).toBe(1);
-    expect(firstReference?.salt).toBe('CORP.EXAMPLE.TESThostlab-client-02.corp.example.test');
+    expect(firstReference?.salt).toBe(kerberosComputerSalt(domain.dnsName, machineName + '$'));
     expect(firstTicket.result.ticket.encryptedPart.kvno).toBe(firstReference?.kvno);
     const firstKey = await keyVault.withKeySet(computerScope, firstReference!, keys => keys.aes256.slice());
     expect(firstKey).not.toBeNull();
