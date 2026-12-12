@@ -375,7 +375,7 @@ export function decodeEtypeInfo2(data: Uint8Array): KerberosEtypeInfo2Entry[] {
     requireWire(entries.length < MAX_ETYPES, 'Kerberos ETYPE-INFO2 contains too many entries.');
     const entry = sequence.readSequence();
     const etype = readContextInteger(entry, 0);
-    const salt = entry.peekTag() === 0xa1 ? readContextString(entry, 1) : undefined;
+    const salt = readContextString(entry, 1);
     const s2kparams = entry.peekTag() === 0xa2 ? readContextOctets(entry, 2) : undefined;
     entry.finish();
     requireWire(s2kparams === undefined || s2kparams.length === 4,
