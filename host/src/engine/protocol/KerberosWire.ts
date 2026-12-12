@@ -187,8 +187,13 @@ function encodePaData(value: KerberosPaData): Uint8Array {
 
 export function decodeEncryptedData(data: Uint8Array): KerberosEncryptedData {
   const reader = new KerberosDerReader(data);
-  const sequence = reader.readSequence();
+  const value = readEncryptedData(reader);
   reader.finish();
+  return value;
+}
+
+function readEncryptedData(reader: KerberosDerReader): KerberosEncryptedData {
+  const sequence = reader.readSequence();
   const etype = readContextInteger(sequence, 0);
   let kvno: number | undefined;
   if (sequence.peekTag() === 0xa1) kvno = readContextUInt32(sequence, 1);
@@ -197,6 +202,29 @@ export function decodeEncryptedData(data: Uint8Array): KerberosEncryptedData {
   requireWire(cipher.length >= 1 && cipher.length <= MAX_PADATA_VALUE,
     'Kerberos EncryptedData cipher is empty or exceeds the supported size.');
   return { etype, ...(kvno !== undefined ? { kvno } : {}), cipher };
+}
+
+function readEncryptionKey(reader: KerberosDerReader): { etype: number; value: Uint8Array } {
+  const sequence = reader.readSequence();
+  const etype = readContextInteger(sequence, 0);
+  const value = readContextOctets(sequence, 1);
+  sequence.finish();
+  requireWire((value.length === 16 || value.length === 32) && (etype === 17 || etype === 18),
+    'Kerberos EncryptionKey must contain an AES128 or AES256 key.');
+  return { etype, value };
+}
+
+function readTicket(reader: KerberosDerReader): KerberosTicket {
+  const application = reader.readApplication(1);
+  const sequence = application.readSequence();
+  application.finish();
+  const version = readContextInteger(sequence, 0);
+  requireWire(version === 5, 'Kerberos Ticket version is invalid.');
+  const realm = readContextString(sequence, 1);
+  const sname = readContext(sequence, 2, value => readPrincipalName(value));
+  const encryptedPart = readContext(sequence, 3, value => readEncryptedData(value));
+  sequence.finish();
+  return { realm, sname, encryptedPart };
 }
 
 export function encodeEncryptedData(value: KerberosEncryptedData): Uint8Array {
@@ -336,6 +364,27 @@ export function encodeEtypeInfo2(entries: KerberosEtypeInfo2Entry[]): Uint8Array
       ...(entry.s2kparams ? [derExplicit(2, derOctetString(entry.s2kparams))] : [])
     );
   }));
+}
+
+export function decodeEtypeInfo2(data: Uint8Array): KerberosEtypeInfo2Entry[] {
+  const reader = new KerberosDerReader(data);
+  const sequence = reader.readSequence();
+  reader.finish();
+  const entries: KerberosEtypeInfo2Entry[] = [];
+  while (!sequence.done) {
+    requireWire(entries.length < MAX_ETYPES, 'Kerberos ETYPE-INFO2 contains too many entries.');
+    const entry = sequence.readSequence();
+    const etype = readContextInteger(entry, 0);
+    const salt = entry.peekTag() === 0xa1 ? readContextString(entry, 1) : undefined;
+    const s2kparams = entry.peekTag() === 0xa2 ? readContextOctets(entry, 2) : undefined;
+    entry.finish();
+    requireWire(s2kparams === undefined || s2kparams.length === 4,
+      'Kerberos ETYPE-INFO2 s2kparams must be four octets.');
+    entries.push({ etype, ...(salt !== undefined ? { salt } : {}), ...(s2kparams ? { s2kparams } : {}) });
+  }
+  requireWire(entries.length > 0, 'Kerberos ETYPE-INFO2 must contain at least one entry.');
+  sequence.finish();
+  return entries;
 }
 
 export function encodeMethodData(entries: KerberosPaData[]): Uint8Array {
@@ -504,6 +553,104 @@ export function encodeAsRep(value: {
     derExplicit(5, encodeTicket(value.ticket)),
     derExplicit(6, encodeEncryptedData(value.encryptedPart))
   ));
+}
+
+export function decodeAsRep(data: Uint8Array): {
+  crealm: string;
+  cname: KerberosPrincipalName;
+  ticket: KerberosTicket;
+  encryptedPart: KerberosEncryptedData;
+  padata: KerberosPaData[];
+} {
+  const message = new KerberosDerReader(data);
+  const application = message.readApplication(11);
+  message.finish();
+  const sequence = application.readSequence();
+  application.finish();
+  const pvno = readContextInteger(sequence, 0);
+  const msgType = readContextInteger(sequence, 1);
+  requireWire(pvno === 5 && msgType === 11, 'Kerberos AS-REP protocol version or message type is invalid.');
+  const padata = sequence.peekTag() === 0xa2
+    ? readContextSequence(sequence, 2, values => {
+        const entries: KerberosPaData[] = [];
+        while (!values.done) {
+          requireWire(entries.length < MAX_PADATA, 'Kerberos AS-REP contains too many PA-DATA entries.');
+          entries.push(readPaData(values));
+        }
+        return entries;
+      })
+    : [];
+  const crealm = readContextString(sequence, 3);
+  const cname = readContext(sequence, 4, value => readPrincipalName(value));
+  const ticket = readContext(sequence, 5, value => readTicket(value));
+  const encryptedPart = readContext(sequence, 6, value => readEncryptedData(value));
+  sequence.finish();
+  return { crealm, cname, ticket, encryptedPart, padata };
+}
+
+export function decodeEncAsRepPart(data: Uint8Array): KerberosEncAsRepPart {
+  const message = new KerberosDerReader(data);
+  const application = message.readApplication(25);
+  message.finish();
+  const sequence = application.readSequence();
+  application.finish();
+  const key = readContext(sequence, 0, value => readEncryptionKey(value));
+  const lastReq = readContextSequence(sequence, 1, values => {
+    const entries: Array<{ type: number; time: Date }> = [];
+    while (!values.done) {
+      requireWire(entries.length < 16, 'Kerberos LastReq contains too many entries.');
+      const entry = values.readSequence();
+      const type = readContextInteger(entry, 0);
+      const time = readContextTime(entry, 1);
+      entry.finish();
+      entries.push({ type, time });
+    }
+    return entries;
+  });
+  requireWire(lastReq.length > 0, 'Kerberos LastReq must contain at least one entry.');
+  const nonce = readContextUInt32(sequence, 2);
+  if (sequence.peekTag() === 0xa3) readContextTime(sequence, 3);
+  const flags = readContext(sequence, 4, value => value.readBitString());
+  requireWire(flags.unusedBits === 0 && flags.value.length === 4, 'Kerberos AS-REP flags must contain 32 bits.');
+  const authtime = readContextTime(sequence, 5);
+  const starttime = readContextTime(sequence, 6);
+  const endtime = readContextTime(sequence, 7);
+  const renewTill = sequence.peekTag() === 0xa8 ? readContextTime(sequence, 8) : undefined;
+  const srealm = readContextString(sequence, 9);
+  const sname = readContext(sequence, 10, value => readPrincipalName(value));
+  sequence.finish();
+  return {
+    key, nonce, flags: flags.value, authtime, starttime, endtime,
+    ...(renewTill ? { renewTill } : {}), srealm, sname
+  };
+}
+
+export function decodeEncTicketPart(data: Uint8Array): KerberosEncTicketPart {
+  const message = new KerberosDerReader(data);
+  const application = message.readApplication(3);
+  message.finish();
+  const sequence = application.readSequence();
+  application.finish();
+  const flags = readContext(sequence, 0, value => value.readBitString());
+  requireWire(flags.unusedBits === 0 && flags.value.length === 4, 'Kerberos Ticket flags must contain 32 bits.');
+  const key = readContext(sequence, 1, value => readEncryptionKey(value));
+  const crealm = readContextString(sequence, 2);
+  const cname = readContext(sequence, 3, value => readPrincipalName(value));
+  readContextSequence(sequence, 4, transited => {
+    const type = readContextInteger(transited, 0);
+    const contents = readContextOctets(transited, 1);
+    requireWire(type === 0 && contents.length === 0, 'Only the local Kerberos transited encoding is supported.');
+    return true;
+  });
+  const authtime = readContextTime(sequence, 5);
+  const starttime = readContextTime(sequence, 6);
+  const endtime = readContextTime(sequence, 7);
+  const renewTill = sequence.peekTag() === 0xa8 ? readContextTime(sequence, 8) : undefined;
+  sequence.finish();
+  return {
+    flags: flags.value, key, crealm, cname, authtime, starttime, endtime,
+    ...(renewTill ? { renewTill } : {})
+  };
 }
 
 export function decodeMethodData(data: Uint8Array): KerberosPaData[] {
