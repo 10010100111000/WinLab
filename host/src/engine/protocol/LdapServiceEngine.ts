@@ -27,6 +27,12 @@ const BindArgumentsSchema = z.object({
   password: z.string().max(1024)
 }).strict();
 
+const RootDseArgumentsSchema = z.object({
+  serverAddress: ipv4,
+  attributes: z.array(z.string().min(1).max(128)).max(128).default([]),
+  filter: z.unknown().optional()
+}).strict();
+
 const SearchArgumentsSchema = z.object({
   baseDn: z.string().min(1).max(2048),
   scope: z.enum(['base', 'one-level', 'subtree']).default('subtree'),
@@ -298,6 +304,103 @@ function objectLdapAttributes(object: DirectoryObjectRecord, requested: string[]
   return attributes;
 }
 
+
+function stringAttribute(object: DirectoryObjectRecord | undefined, name: string): string | undefined {
+  if (!object) return undefined;
+  const key = Object.keys(object.attributes).find(value => value.toLowerCase() === name.toLowerCase());
+  const value = key ? object.attributes[key].find(item => item.type === 'string') : undefined;
+  return value?.type === 'string' ? value.value : undefined;
+}
+
+function rootDseAttributes(lab: LabRecord, target: DirectoryTarget): Record<string, string[]> {
+  const dc = lab.runtimeState.domainControllers[target.dcId];
+  const domain = lab.runtimeState.domains[target.domainId];
+  const forest = domain && lab.runtimeState.forests[domain.forestId];
+  const domainPartition = lab.runtimeState.directoryPartitions[target.partitionId];
+  const domainReplica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
+    item.domainControllerId === target.dcId && item.partitionId === target.partitionId && item.mode === 'writable'
+  );
+  const configurationPartition = forest && lab.runtimeState.directoryPartitions[forest.configurationPartitionId];
+  const schemaPartition = forest && lab.runtimeState.directoryPartitions[forest.schemaPartitionId];
+  const rootDomain = forest && lab.runtimeState.domains[forest.rootDomainId];
+  const rootDomainPartition = rootDomain && lab.runtimeState.directoryPartitions[rootDomain.namingContextPartitionId];
+  const configurationReplica = configurationPartition && Object.values(lab.runtimeState.directoryReplicas).find(item =>
+    item.domainControllerId === target.dcId && item.partitionId === configurationPartition.id
+  );
+  const server = configurationReplica?.objects[dc.serverObjectId];
+  const settings = configurationReplica?.objects[dc.ntdsSettingsObjectId];
+  const computerDn = stringAttribute(server, 'serverReference');
+  const computer = computerDn && domainReplica
+    ? Object.values(domainReplica.objects).find(object => object.distinguishedName.toLowerCase() === computerDn.toLowerCase())
+    : undefined;
+  const dnsHostName = stringAttribute(computer, 'dNSHostName');
+  const namingContexts = Object.values(lab.runtimeState.directoryPartitions)
+    .filter(partition => partition.forestId === domain.forestId)
+    .map(partition => partition.namingContextDn);
+  const attributes: Record<string, string[]> = {
+    objectClass: ['top', 'rootDSE'],
+    defaultNamingContext: [domainPartition.namingContextDn],
+    rootDomainNamingContext: [rootDomainPartition?.namingContextDn || domainPartition.namingContextDn],
+    configurationNamingContext: configurationPartition ? [configurationPartition.namingContextDn] : [],
+    schemaNamingContext: schemaPartition ? [schemaPartition.namingContextDn] : [],
+    namingContexts,
+    supportedLDAPVersion: ['3'],
+    supportedControl: ['1.2.840.113556.1.4.319'],
+    supportedCapabilities: ['1.2.840.113556.1.4.800'],
+    isSynchronized: [dc.ntdsServiceState === 'running' ? 'TRUE' : 'FALSE'],
+    isGlobalCatalogReady: [dc.isGlobalCatalog ? 'TRUE' : 'FALSE'],
+    highestCommittedUSN: [String(domainReplica?.highestCommittedUsn || 0)]
+  };
+  if (dnsHostName) attributes.dnsHostName = [dnsHostName];
+  if (server?.distinguishedName) attributes.serverName = [server.distinguishedName];
+  if (settings?.distinguishedName) attributes.dsServiceName = [settings.distinguishedName];
+  return attributes;
+}
+
+function matchesRootDseFilter(attributes: Record<string, string[]>, filter: LdapFilter): boolean {
+  if (filter.op === 'and') return filter.filters.every(child => matchesRootDseFilter(attributes, child));
+  if (filter.op === 'or') return filter.filters.some(child => matchesRootDseFilter(attributes, child));
+  if (filter.op === 'not') return !matchesRootDseFilter(attributes, filter.filter);
+  const key = Object.keys(attributes).find(name => name.toLowerCase() === filter.attribute.toLowerCase());
+  const values = key ? attributes[key] : [];
+  if (filter.op === 'present') return values.length > 0;
+  if (filter.op === 'eq') return values.some(value => value.toLowerCase() === filter.value.toLowerCase());
+  if (filter.op === 'substring') {
+    return values.some(value => {
+      const candidate = value.toLowerCase();
+      const initial = filter.initial?.toLowerCase();
+      const final = filter.final?.toLowerCase();
+      if (initial !== undefined && !candidate.startsWith(initial)) return false;
+      if (final !== undefined && !candidate.endsWith(final)) return false;
+      let cursor = initial?.length || 0;
+      for (const part of filter.any) {
+        const found = candidate.indexOf(part.toLowerCase(), cursor);
+        if (found < 0) return false;
+        cursor = found + part.length;
+      }
+      return cursor <= candidate.length - (final?.length || 0);
+    });
+  }
+  return false;
+}
+
+function encodeRootDseAttributes(
+  source: Record<string, string[]>,
+  requested: string[]
+): Array<{ type: string; values: Uint8Array[] }> {
+  if (requested.includes('1.1')) return [];
+  const names = requested.length === 0 || requested.includes('*') ? Object.keys(source) : requested;
+  const result: Array<{ type: string; values: Uint8Array[] }> = [];
+  const seen = new Set<string>();
+  for (const name of names) {
+    const key = Object.keys(source).find(value => value.toLowerCase() === name.toLowerCase());
+    if (!key || seen.has(key.toLowerCase())) continue;
+    seen.add(key.toLowerCase());
+    result.push({ type: key, values: source[key].map(value => encoder.encode(value)) });
+  }
+  return result;
+}
+
 function publicEntry(entry: Extract<ReturnType<typeof decodeLdapResponse>, { kind: 'search-entry' }>): LdapSearchEntry {
   const attributes: Record<string, string[]> = {};
   for (const attribute of entry.attributes) {
@@ -362,6 +465,76 @@ export class LdapServiceEngine {
       return fail('LDAP_RESPONSE_ENDPOINT_CHANGED', 'The LDAP response did not return to the original client endpoint.');
     }
     return { ok: true, result: undefined };
+  }
+
+
+  async searchRootDse(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    argumentsValue: unknown,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<LdapServiceResult<LdapSearchPublicResult>> {
+    const parsed = RootDseArgumentsSchema.safeParse(argumentsValue);
+    if (!parsed.success) return fail('LDAP_INVALID_REQUEST', 'The LDAP RootDSE arguments failed validation.');
+    const messageId = randomMessageId();
+    let requestPayload: Uint8Array;
+    try {
+      requestPayload = encodeSearchRequest({
+        messageId,
+        baseDn: '',
+        scope: 'base',
+        filter: (parsed.data.filter || { op: 'present', attribute: 'supportedLDAPVersion' }) as LdapFilter,
+        attributes: parsed.data.attributes,
+        pageSize: 0
+      });
+    } catch (cause) {
+      return fail('LDAP_INVALID_FILTER', cause instanceof Error ? cause.message : 'The LDAP RootDSE filter is invalid.');
+    }
+    const delivery = await this.deliverRequest(labId, callerMachineId, parsed.data.serverAddress, requestPayload, correlationId);
+    if (!delivery.ok) return delivery;
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return fail('LDAP_SERVER_UNAVAILABLE', 'The Lab state could not be read.'); }
+    const target = activeDirectoryTarget(lab, delivery.result);
+    if (!target) return fail('LDAP_SERVER_UNAVAILABLE', 'The destination does not expose an active AD DS LDAP endpoint.');
+    let request: LdapRequest;
+    try { request = decodeLdapRequest(requestPayload); }
+    catch (cause) { return fail('LDAP_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'The RootDSE request could not be decoded.'); }
+    if (request.kind !== 'search' || request.messageId !== messageId || request.baseDn !== ''
+      || request.scope !== 'base' || request.pageSize !== 0 || request.cookie.length) {
+      return fail('LDAP_PROTOCOL_ERROR', 'The LDAP endpoint received an invalid RootDSE Search request.');
+    }
+    const source = rootDseAttributes(lab, target);
+    const matched = matchesRootDseFilter(source, request.filter);
+    const entries: LdapSearchEntry[] = [];
+    if (matched) {
+      const payload = encodeSearchEntry(messageId, '', encodeRootDseAttributes(source, request.attributes));
+      const sent = await this.deliverResponse(labId, delivery.result, payload, correlationId);
+      if (!sent.ok) return sent;
+      const decoded = decodeLdapResponse(payload);
+      if (decoded.kind !== 'search-entry' || decoded.messageId !== messageId) {
+        return fail('LDAP_PROTOCOL_ERROR', 'The RootDSE SearchResultEntry did not match the request.');
+      }
+      entries.push(publicEntry(decoded));
+    }
+    const donePayload = encodeSearchDone(messageId, LDAP_RESULT.success);
+    const doneSent = await this.deliverResponse(labId, delivery.result, donePayload, correlationId);
+    if (!doneSent.ok) return doneSent;
+    const done = decodeLdapResponse(donePayload);
+    if (done.kind !== 'search-done' || done.messageId !== messageId) {
+      return fail('LDAP_PROTOCOL_ERROR', 'The RootDSE SearchResultDone did not match the request.');
+    }
+    return {
+      ok: true,
+      result: {
+        resultCode: done.resultCode,
+        diagnosticMessage: done.diagnosticMessage,
+        entries,
+        total: entries.length,
+        nextCookie: null
+      }
+    };
   }
 
   async bind(
