@@ -941,7 +941,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const fallback = await ws.directory.discoverControllers({
       domainDnsName: 'integration.example.test', siteName: 'unregistered-site'
     });
-    return { session, result, fallback, legacyDirectory: ws.state.ad };
+    const validated = await ws.directory.locateController({ domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name' });
+    return { session, result, fallback, validated, legacyDirectory: ws.state.ad };
   });
   expect(discovered.session.authenticated).toBe(false);
   expect(discovered.result).toMatchObject({
@@ -950,5 +951,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     candidates: [{ dnsHostName: 'server01.integration.example.test', addresses: ['192.168.10.10'], port: 389 }]
   });
   expect(discovered.fallback).toMatchObject({ usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.integration.example.test.' });
+  expect(discovered.validated).toMatchObject({ phase: 'ldap-ping', verified: true, authenticated: false, trustEstablished: false,
+    selected: { dnsHostName: 'server01.integration.example.test', address: '192.168.10.10', port: 389, dcSiteName: 'Default-First-Site-Name' } });
+  expect(discovered.validated.selected.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
   expect(discovered.legacyDirectory).toBeNull();
 });

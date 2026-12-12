@@ -4,6 +4,8 @@ import { createDefaultLab, type LabRepository } from '../../storage/LabRepositor
 import { NetworkEngine } from '../network/NetworkEngine';
 import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
+import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
+import { DC_FLAGS } from '../protocol/CldapWire';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import {
   SecretVault,
@@ -228,6 +230,31 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         expect.objectContaining({ port, dnsHostName: 'server02.corp.example.test' })
       ] } });
     }
+    const verified = new CldapDcLocator(locator, new CldapEngine(repository as unknown as LabRepository, network));
+    const locate = (args: Record<string, unknown> = {}) => verified.locate(labId, 'server-01', { domainDnsName: domain.dnsName, ...args });
+    const validated = await locate({ siteName: 'Default-First-Site-Name', expectedDomainGuid: domain.domainGuid });
+    expect(validated).toMatchObject({ ok: true, result: { phase: 'ldap-ping', verified: true, authenticated: false,
+      trustEstablished: false, selected: { domainGuid: domain.domainGuid, dnsHostName: 'server02.corp.example.test',
+        address: '192.168.10.11', port: 389, dcSiteName: 'Default-First-Site-Name', clientSiteName: 'Default-First-Site-Name' } } });
+    if (!validated.ok) throw new Error(JSON.stringify(validated));
+    expect(validated.result.selected.flags & (DC_FLAGS.DS | DC_FLAGS.LDAP | DC_FLAGS.PDC | DC_FLAGS.GC | DC_FLAGS.KDC | DC_FLAGS.WRITABLE | DC_FLAGS.CLOSEST))
+      .toBe(DC_FLAGS.DS | DC_FLAGS.LDAP | DC_FLAGS.PDC | DC_FLAGS.GC | DC_FLAGS.KDC | DC_FLAGS.WRITABLE | DC_FLAGS.CLOSEST);
+    expect(await locate({ expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff' })).toMatchObject({
+      ok: false, error: { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE', details: { rejected: [
+        expect.objectContaining({ error: expect.objectContaining({ code: 'DC_LOCATOR_IDENTITY_MISMATCH' }) })
+      ] } }
+    });
+    state().machineCapabilities['server-02'].windowsServices.Netlogon = 'stopped';
+    expect(await discover()).toMatchObject({ ok: true });
+    expect(await locate()).toMatchObject({ ok: false, error: { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE', details: {
+      rejected: [expect.objectContaining({ error: expect.objectContaining({ code: 'CLDAP_SERVICE_UNAVAILABLE' }) })]
+    } } });
+    state().machineCapabilities['server-02'].windowsServices.Netlogon = 'running';
+    state().machineCapabilities['server-02'].windowsServices.Kdc = 'stopped';
+    expect(await locate({ service: 'kdc' })).toMatchObject({ ok: false, error: { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE', details: {
+      rejected: [expect.objectContaining({ error: expect.objectContaining({ code: 'DC_LOCATOR_CAPABILITY_MISMATCH' }) })]
+    } } });
+    state().machineCapabilities['server-02'].windowsServices.Kdc = 'running';
     expect(state().directoryRevision).toBe(revisionBeforeDiscovery);
     const directoryBeforeStop = structuredClone(state().directoryReplicas);
     expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'stopped' })).toMatchObject({ ok: true });

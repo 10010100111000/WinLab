@@ -136,3 +136,12 @@ test('DC discovery goes through the protocol Engine without an authenticated dir
   });
   assert.equal(requests.length, 1);
 });
+
+test('validated DC Locator uses a separate protocol operation with the calling Machine identity', async () => {
+  const { client, requests } = createClient(() => ({ ok: true, result: { phase: 'ldap-ping', verified: true, authenticated: false, trustEstablished: false } }));
+  const args = { domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff' };
+  const result = await client.locateController(args);
+  assert.equal(result.authenticated, false);
+  assert.equal(result.trustEstablished, false);
+  assert.deepEqual(requests[0].request, { engine: 'protocol', operation: 'dc.validate', target: { machineId: 'server-01' }, arguments: args });
+});

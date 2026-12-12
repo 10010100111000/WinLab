@@ -19,6 +19,7 @@ import type { MachineRecord } from '../types';
 import { NetworkEngine } from '../engine/network/NetworkEngine';
 import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
 import { DcLocatorEngine } from '../engine/protocol/DcLocatorEngine';
+import { CldapDcLocator, CldapEngine } from '../engine/protocol/CldapEngine';
 
 export type RuntimeAdapterStatus =
   | 'unmounted'
@@ -92,6 +93,7 @@ export class WinLabRuntimeAdapter {
   private readonly networkEngine: NetworkEngine;
   private readonly protocolServiceEngine: ProtocolServiceEngine;
   private readonly dcLocatorEngine: DcLocatorEngine;
+  private readonly cldapLocator: CldapDcLocator;
 
   constructor(
     private readonly runtimeUrl: string,
@@ -104,6 +106,7 @@ export class WinLabRuntimeAdapter {
     this.networkEngine = new NetworkEngine(repository);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
+    this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -523,6 +526,20 @@ export class WinLabRuntimeAdapter {
       this.send('runtime.engine.response', result.ok
         ? { ok: true, result: result.result, networkRevision: result.networkRevision }
         : { ok: false, error: result.error, networkRevision: result.networkRevision }, requestId);
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'dc.validate') {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', { ok: false, error: { code: 'InvalidReference', message: 'DC validation uses the calling Machine and network, not a selected Domain or Service Instance.', retryable: false } }, requestId);
+        return;
+      }
+      try {
+        const result = await this.cldapLocator.locate(this.identity.labId, this.identity.machineId, parsed.data.arguments, requestCorrelationId);
+        this.send('runtime.engine.response', result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error }, requestId);
+      } catch {
+        this.send('runtime.engine.response', { ok: false, error: { code: 'DC_LOCATOR_VALIDATION_FAILURE', message: 'The Host could not complete LDAP Ping validation.', retryable: true } }, requestId);
+      }
       return;
     }
 
