@@ -19,6 +19,12 @@ class MemoryRepository {
     this.lab = createDefaultLab();
     this.lab.runtimeState.machines['server-02'].powerState = 'running';
     this.lab.runtimeState.machines['server-02'].bootState = 'ready';
+    this.lab.runtimeState.machines['server-01'].powerState = 'running';
+    this.lab.runtimeState.machines['server-01'].bootState = 'ready';
+    this.lab.runtimeState.machineCapabilities['server-01'] = {
+      machineId: 'server-01', runtimeId: 'runtime-server-01', providerId: 'winlab', revision: 1,
+      capturedAt: 1_800_000_000_000, installedRoles: [], windowsServices: {}
+    };
     this.lab.runtimeState.machineCapabilities['server-02'] = {
       machineId: 'server-02', runtimeId: 'runtime-server-02', providerId: 'winlab', revision: 1,
       capturedAt: 1_800_000_000_000, installedRoles: ['AD-Domain-Services'], windowsServices: {}
@@ -401,6 +407,52 @@ describe('Directory Authentication Engine', () => {
     for (const value of [adminPassword, firstPassword, nextPassword, finalPassword]) {
       expect(JSON.stringify(repository.lab)).not.toContain(value);
     }
+  });
+
+  it('authenticates a member Machine against a Host-validated remote Domain Controller', async () => {
+    const { domain } = await setupUser();
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const password = 'Remote-Authentication!2026';
+    const provisioned = await auth.setPassword(
+      labId, machineId, runtimeId, administrator.id, password, repository.lab.runtimeState.directoryRevision
+    );
+    expect(provisioned.ok).toBe(true);
+
+    const rejectedWithoutSelectedDc = await auth.authenticate(
+      labId, 'server-01', 'runtime-server-01', 'Administrator', password
+    );
+    expect(rejectedWithoutSelectedDc).toMatchObject({ ok: false, code: 'RUNTIME_NOT_AUTHORIZED' });
+
+    const login = await auth.authenticate(
+      labId, 'server-01', 'runtime-server-01', 'Administrator', password, dc.id
+    );
+    expect(login.ok).toBe(true);
+    if (!login.ok) return;
+    const context = await auth.getValidatedContext(
+      login.session.sessionId, labId, 'server-01', 'runtime-server-01'
+    );
+    expect(context).toMatchObject({
+      callerMachineId: 'server-01',
+      domainControllerId: dc.id,
+      domainControllerMachineId: 'server-02',
+      domainControllerRuntimeId: 'runtime-server-02'
+    });
+    const search = await directory.execute(
+      labId, 'server-01', 'runtime-server-01', 'object.search',
+      { partitionId: domain.namingContextPartitionId, scope: 'subtree',
+        filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } } },
+      'corr-remote-auth-search', context || undefined
+    );
+    expect(search).toMatchObject({ ok: true, result: { total: 1, objects: [{ id: administrator.id }] } });
+
+    await repository.mutateLab(labId, lab => {
+      lab.runtimeState.machines['server-02'].powerState = 'stopped';
+      return { value: true, changed: true };
+    });
+    expect(await auth.getValidatedContext(login.session.sessionId, labId, 'server-01', 'runtime-server-01')).toBeNull();
   });
 
   it('binds sessions to Lab, Machine and Runtime and revokes them', async () => {
