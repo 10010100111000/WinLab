@@ -1,0 +1,228 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { DirectoryObjectRecord, LabRecord } from '../../types';
+import { createDefaultLab } from '../../storage/LabRepository';
+import { LabRecordSchema } from '../../storage/lab-schema';
+import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
+import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
+import { DirectoryEngine } from '../directory/DirectoryEngine';
+import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
+import { NetworkEngine } from '../network/NetworkEngine';
+import { KerberosKdcEngine } from './KerberosKdcEngine';
+import { kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
+import {
+  decodeKrbError,
+  decodeMethodData,
+  decodeSingleDerElement,
+  encodeAsReq,
+  encodeEncryptedData,
+  encodePaEncTsEnc,
+  type KerberosPaData
+} from './KerberosWire';
+
+class MemorySecretStorage implements SecretVaultStorage {
+  readonly records = new Map<string, SecretVaultRecord>();
+  async get(id: string) { return this.records.get(id) || null; }
+  async put(record: SecretVaultRecord) { this.records.set(record.id, structuredClone(record)); }
+  async delete(id: string) { this.records.delete(id); }
+}
+
+class MemoryRepository {
+  lab: LabRecord;
+  constructor() {
+    this.lab = createDefaultLab();
+    for (const machineId of ['server-01', 'server-02']) {
+      this.lab.runtimeState.machines[machineId].powerState = 'running';
+      this.lab.runtimeState.machines[machineId].bootState = 'ready';
+      this.lab.runtimeState.machineCapabilities[machineId] = {
+        machineId,
+        runtimeId: 'runtime-' + machineId,
+        providerId: 'winlab',
+        revision: 1,
+        capturedAt: 1_800_000_000_000,
+        installedRoles: machineId === 'server-01' ? ['AD-Domain-Services'] : [],
+        windowsServices: machineId === 'server-01'
+          ? { NTDS: 'running', Kdc: 'running', Netlogon: 'running' } : {}
+      };
+    }
+  }
+  async getLab(labId: string) {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found');
+    return structuredClone(this.lab);
+  }
+  async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found');
+    const draft = structuredClone(this.lab);
+    const result = mutate(draft);
+    if (result.changed) this.lab = LabRecordSchema.parse(draft);
+    return result.value;
+  }
+}
+
+describe('Kerberos KDC AS Exchange', () => {
+  const labId = 'ad-lab-default';
+  const dcMachineId = 'server-01';
+  const dcRuntimeId = 'runtime-server-01';
+  const clientMachineId = 'server-02';
+  const clientRuntimeId = 'runtime-server-02';
+  const fixedNow = 1_800_000_000_000;
+  const realm = 'CORP.EXAMPLE.TEST';
+  const adminPassword = 'KDC-Admin-Password!2026';
+  let repository: MemoryRepository;
+  let secretStorage: MemorySecretStorage;
+  let secretVault: SecretVault;
+  let keyVault: KerberosKeyVault;
+  let directory: DirectoryEngine;
+  let authentication: DirectoryAuthenticationEngine;
+  let network: NetworkEngine;
+  let kdc: KerberosKdcEngine;
+  let admin: DirectoryObjectRecord;
+  let domain: ReturnType<typeof Object.values<LabRecord['runtimeState']['domains']>[number]>;
+
+  beforeEach(async () => {
+    repository = new MemoryRepository();
+    secretStorage = new MemorySecretStorage();
+    secretVault = new SecretVault(secretStorage, globalThis.crypto, () => fixedNow);
+    keyVault = new KerberosKeyVault(new MemoryKerberosKeyVaultStorage(), globalThis.crypto, () => fixedNow);
+    directory = new DirectoryEngine(repository as any, secretVault, () => fixedNow);
+    authentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => fixedNow, undefined, keyVault);
+    network = new NetworkEngine(repository as any, () => fixedNow);
+    kdc = new KerberosKdcEngine(repository as any, network, keyVault, () => fixedNow);
+
+    const bootstrap = await directory.execute(labId, dcMachineId, dcRuntimeId, 'forest.bootstrap', {
+      domainDnsName: 'corp.example.test', netbiosName: 'CORP', dsrmPassword: 'DSRM-Lab-Pass!2026'
+    });
+    expect(bootstrap.ok).toBe(true);
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const activated = await directory.execute(labId, dcMachineId, dcRuntimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    });
+    expect(activated.ok).toBe(true);
+    domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    admin = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const password = await authentication.setPassword(
+      labId, dcMachineId, dcRuntimeId, admin.id, adminPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(password.ok).toBe(true);
+  });
+
+  function asRequest(padata: KerberosPaData[] = [], nonce = 0x12345678, till = new Date(fixedNow + 10 * 60 * 60 * 1000)) {
+    return encodeAsReq({
+      padata,
+      kdcOptions: new Uint8Array(4),
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      realm,
+      sname: { nameType: 2, nameString: ['krbtgt', realm] },
+      till,
+      nonce,
+      etypes: [18, 17]
+    });
+  }
+
+  async function timestampPadata(password: string, time = new Date(fixedNow), microseconds = 123456): Promise<KerberosPaData> {
+    const scope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: admin.objectSid!,
+      principalName: 'Administrator', realm: domain.dnsName, kind: 'user'
+    };
+    const key = await kerberosAesStringToKey(password, 'CORP.EXAMPLE.TESTAdministrator', 32);
+    const plaintext = encodePaEncTsEnc(time, microseconds);
+    try {
+      const cipher = await kerberosAesEncrypt(key, 1, plaintext);
+      return { type: 2, value: encodeEncryptedData({ etype: 18, cipher }) };
+    } finally {
+      key.fill(0);
+      plaintext.fill(0);
+    }
+  }
+
+  it('returns PREAUTH_REQUIRED with ETYPE-INFO2 over the real Host UDP network path', async () => {
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest()
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.result).toMatchObject({
+      transport: 'udp', serverAddress: '192.168.10.10', serverMachineId: dcMachineId
+    });
+    const error = decodeKrbError(result.result.response);
+    expect(error.errorCode).toBe(25);
+    const methodData = decodeMethodData(error.eData!);
+    expect(methodData).toHaveLength(1);
+    expect(methodData[0].type).toBe(19);
+  });
+
+  it('issues a TGT after PA-ENC-TIMESTAMP and returns a standard AS-REP', async () => {
+    const padata = await timestampPadata(adminPassword);
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([padata])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+    expect(result.result.responsePayloadLength).toBeLessThanOrEqual(512);
+    expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
+    expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(adminPassword);
+  });
+
+  it('rejects invalid pre-authentication and replayed timestamps', async () => {
+    const wrong = await timestampPadata('Incorrect-KDC-Password!2026');
+    const invalid = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([wrong])
+    );
+    expect(invalid.ok).toBe(true);
+    if (invalid.ok) expect(decodeKrbError(invalid.result.response).errorCode).toBe(24);
+
+    const valid = await timestampPadata(adminPassword, new Date(fixedNow), 654321);
+    const request = asRequest([valid], 0x22334455);
+    const first = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', request
+    );
+    expect(first.ok).toBe(true);
+    if (first.ok) expect(decodeSingleDerElement(first.result.response).tag).toBe(0x6b);
+    const replay = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', request
+    );
+    expect(replay.ok).toBe(true);
+    if (replay.ok) expect(decodeKrbError(replay.result.response).errorCode).toBe(34);
+  });
+
+  it('rejects clock skew, disabled principals and stopped KDC services', async () => {
+    const skewed = await timestampPadata(adminPassword, new Date(fixedNow - 6 * 60 * 1000), 1);
+    const skew = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([skewed])
+    );
+    expect(skew.ok).toBe(true);
+    if (skew.ok) expect(decodeKrbError(skew.result.response).errorCode).toBe(37);
+
+    const disabled = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: admin.id,
+      attributes: { userAccountControl: [{ type: 'integer', value: 514 }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(disabled.ok).toBe(true);
+    const valid = await timestampPadata(adminPassword, new Date(fixedNow + 1000), 2);
+    const revoked = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([valid], 0x22334456)
+    );
+    expect(revoked.ok).toBe(true);
+    if (revoked.ok) expect(decodeKrbError(revoked.result.response).errorCode).toBe(18);
+
+    repository.lab.runtimeState.machineCapabilities[dcMachineId].windowsServices.Kdc = 'stopped';
+    const unavailable = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest()
+    );
+    expect(unavailable.ok).toBe(false);
+    if (!unavailable.ok) expect(unavailable.error.code).toBe('KDC_SERVER_UNAVAILABLE');
+  });
+
+  it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
+    const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata], 0x22334457)
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+  });
+});
