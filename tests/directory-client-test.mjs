@@ -18,7 +18,7 @@ function createClient(handler, hosted = true) {
   };
   Object.defineProperty(WS, 'state', { get() { throw new Error('The Hosted adapter must not access local directory state.'); } });
   vm.runInNewContext(source, { window: { WS } });
-  return { client: WS.directory, requests };
+  return { client: WS.directory, protocol: WS.protocol, requests };
 }
 const page = (offset, total, ids, nextOffset, revision = 7) => ({
   ok: true, directoryRevision: revision,
@@ -160,4 +160,35 @@ test('domain account preparation uses the caller-bound protocol API without crea
     assert.deepEqual(request.target, { machineId: 'server-01' });
   }
   assert.deepEqual(requests[1].request.arguments, args);
+});
+
+
+test('Hosted LDAP client routes Bind, Search and Unbind through the Protocol Engine', async () => {
+  const { protocol, requests } = createClient(({ operation }) => ({
+    ok: true,
+    result: operation === 'ldap.bind'
+      ? { authenticated: true, resultCode: 0 }
+      : operation === 'ldap.search'
+        ? { resultCode: 0, entries: [], total: 0, nextCookie: null }
+        : { unbound: true }
+  }));
+  const bind = await protocol.ldap.bind('192.168.10.10', 'Administrator', 'fixture-password');
+  const search = await protocol.ldap.search({
+    baseDn: 'DC=corp,DC=example,DC=test',
+    scope: 'subtree',
+    filter: { op: 'present', attribute: 'objectClass' },
+    attributes: ['cn', 'sAMAccountName'],
+    pageSize: 100
+  });
+  const unbind = await protocol.ldap.unbind();
+  assert.equal(bind.authenticated, true);
+  assert.equal(search.resultCode, 0);
+  assert.equal(unbind.unbound, true);
+  assert.deepEqual(requests.map(item => item.request.operation), ['ldap.bind', 'ldap.search', 'ldap.unbind']);
+  assert.deepEqual(requests.map(item => item.request.target), [
+    { machineId: 'server-01' }, { machineId: 'server-01' }, { machineId: 'server-01' }
+  ]);
+  assert.deepEqual(requests[0].request.arguments, {
+    serverAddress: '192.168.10.10', identity: 'Administrator', password: 'fixture-password'
+  });
 });
