@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.15  
+> 版本：0.16  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -1110,10 +1110,19 @@ Hosted ADUC 复用现有 `WS.mmc.create`、目录树、结果列表和 Win32 表
 
 ### Hosted ADUC Security v1
 
-ADUC 的对象属性对话框、Action 菜单和 MMC 工具栏可打开 Security / Advanced Security Settings。界面通过 Directory Client 的 security-descriptor.effective.get 查询原始显式 DACL 与继承投影，按原始顺序显示 ACE index、类型、SID、Access Mask、Object Type GUID、Inherited Object Type GUID 和继承标记。Owner / Primary Group 当前仅展示。
+ADUC 的对象属性对话框、Action 菜单和 MMC 工具栏可打开 Security / Advanced Security Settings。界面通过 Directory Client 的 security-descriptor.effective.get 查询原始显式 DACL 与继承投影，按原始顺序显示 ACE index、类型、SID、Access Mask、Object Type GUID、Inherited Object Type GUID 和继承标记。Owner 可查看并由当前身份取得；Primary Group 当前仅展示。
 
 高级设置支持单条显式 DACL ACE 的添加（明确指定插入索引）和删除，以及 DACL_PROTECTED 的启用/关闭。禁用继承仅移除继承投影，不将继承 ACE 转为显式 ACE。所有操作都使用打开时的 Directory Revision、Host 认证上下文和已有 WRITE_DAC 检查；继承条目不可直接编辑。SACL 若有读取权限则只读展示，不模拟完整的 Audit Success/Failure 策略。SACL 控制标记权限检查基于实际标记变化：普通 Owner 可以在保持 SACL 标记不变的前提下修改 DACL_PROTECTED，但无 SeSecurityPrivilege 不能新增或移除 SACL 控制标记。
 
-Effective Access 仅检查当前 Host 身份及其 Token，对指定 Mask 和可选 Object Type GUID 返回 Granted / Remaining Mask、匹配 ACE 索引及原因。不接受客户端提供 Token SID 或任意用户上下文；其他身份需通过正常域认证切换。尚未实现 Owner 写入、任意用户 Effective Access 推演、完整 Windows 高级属性页及批量 ACL 编辑。
+Effective Access 仅检查当前 Host 身份及其 Token，对指定 Mask 和可选 Object Type GUID 返回 Granted / Remaining Mask、匹配 ACE 索引及原因。不接受客户端提供 Token SID 或任意用户上下文；其他身份需通过正常域认证切换。尚未实现任意 Owner 分配、任意用户 Effective Access 推演、完整 Windows 高级属性页及批量 ACL 编辑。
 
 浏览器验收通过真实 Windows 模拟桌面交互登录进入 MMC，操作 Security/Advanced 对话框、AccessCheck、单条 ACE 添加删除、继承开关，并以 Host 读取核对结果。单元测试验证普通 Owner 的 DACL_PROTECTED 修改与 SACL 标记变化拒绝行为。
+
+
+### Owner Take / Delegation v1
+
+`security-descriptor.owner.take` 只接受 objectId 和 expectedRevision，由 Host 的有效认证上下文决定新的 Owner SID。该操作要求目标对象的 WRITE_OWNER，而非 WRITE_DAC。禁止提供任意目标 Owner SID，未认证调用也不得执行。不模拟 owner-enabled group token attributes、SeRestorePrivilege、SeTakeOwnershipPrivilege 或任意所有权转让。参考微软 [MS-ADTS Access Rights](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/990fb975-ab31-4bc1-8b75-5da132cd4584) 与 [OWNER field processing restrictions](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/e42f988c-72a0-4f8d-a705-7235eac175d9)。
+
+Owner 变更仅更新 SecurityDescriptor.ownerSid，保留 Group、DACL、SACL 和控制标志，并复用已有 Security Descriptor mutation 的 Revision、USN 和目录事件事务。Owner 不变时不产生新的 Revision。Advanced Security Settings 提供 Take ownership 确认入口，不提供任意用户 SID 的所有权选择器。
+
+测试验证普通域用户在没有授权时无法取得 Owner、伪造新 Owner 参数被拒绝、仅有 WRITE_OWNER 时不可直接编辑 DACL、成功取得 Owner 后可行使当前 AccessCheck 支持的隐式 Owner 权限；通过限定属性 ACE 委派 Description 写入，同时拒绝修改独立的对照对象。测试使用普通训练组，不修改内置特权账户或系统对象。完整 Windows Owner / Privilege 与审计模型仍待开发。

@@ -1894,7 +1894,8 @@ export class DirectoryEngine {
 
     if (parsed.data.operation === 'security-descriptor.ace.add'
       || parsed.data.operation === 'security-descriptor.ace.remove'
-      || parsed.data.operation === 'security-descriptor.control-flags.set') {
+      || parsed.data.operation === 'security-descriptor.control-flags.set'
+      || parsed.data.operation === 'security-descriptor.owner.take') {
       const aclRequest = parsed.data;
       const objectId = aclRequest.arguments.objectId;
       const expectedRevision = aclRequest.arguments.expectedRevision;
@@ -1921,14 +1922,38 @@ export class DirectoryEngine {
             ? replica.securityDescriptors[object.securityDescriptorId]
             : undefined;
           if (!descriptor) return { value: failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.'), changed: false };
-          const aclPermission = checkAccess(current, replica, object, DirectoryAccessMask.WriteDacl);
+          const takingOwnership = aclRequest.operation === 'security-descriptor.owner.take';
+          // This operation deliberately has no target SID parameter. WinLab
+          // does not model owner-enabled group attributes or restore privilege.
+          if (takingOwnership && !authContext) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Taking ownership requires an authenticated Host principal.'), changed: false };
+          }
+          const aclPermission = checkAccess(current, replica, object,
+            takingOwnership ? DirectoryAccessMask.WriteOwner : DirectoryAccessMask.WriteDacl);
           if (!aclPermission.granted) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks WRITE_DAC permission on this object.', aclPermission.result as unknown as Record<string, unknown>), changed: false };
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+              takingOwnership ? 'The authenticated principal lacks WRITE_OWNER permission on this object.'
+                : 'The authenticated principal lacks WRITE_DAC permission on this object.',
+              aclPermission.result as unknown as Record<string, unknown>), changed: false };
           }
 
           let eventType: string;
           let eventPayload: Record<string, unknown>;
-          if (aclRequest.operation === 'security-descriptor.ace.add') {
+          if (aclRequest.operation === 'security-descriptor.owner.take') {
+            if (!authContext || !authContext.principalSid) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Taking ownership requires an authenticated Host principal.'), changed: false };
+            }
+            const previousOwnerSid = descriptor.ownerSid;
+            const ownerSid = authContext.principalSid;
+            if (previousOwnerSid?.toUpperCase() === ownerSid.toUpperCase()) {
+              return { value: { ok: true, result: canReadDescriptor(current, replica, object)
+                ? visibleDescriptor(descriptor) : { id: descriptor.id, redacted: true },
+                directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+            }
+            descriptor.ownerSid = ownerSid;
+            eventType = 'directory.security-descriptor.owner.changed';
+            eventPayload = { objectId, previousOwnerSid: previousOwnerSid || null, ownerSid };
+          } else if (aclRequest.operation === 'security-descriptor.ace.add') {
             const args = aclRequest.arguments;
             if (args.section === 'dacl' && args.ace.aceType === 'audit') {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Audit ACEs belong in the SACL, not the DACL.'), changed: false };

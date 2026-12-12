@@ -256,6 +256,13 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('security-descriptor.owner.take'),
+    arguments: z.object({
+      objectId: id,
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('security-descriptor.control-flags.set'),
     arguments: z.object({
       objectId: id,

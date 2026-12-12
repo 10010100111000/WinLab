@@ -113,3 +113,13 @@ test('security descriptor requests retain the selected ACE index and read revisi
   await assert.rejects(client.removeAce('object-1', 'dacl', 0), { code: 'DIRECTORY_REVISION_REQUIRED' });
   assert.equal(requests.length, 5);
 });
+
+
+test('ownership requests derive the new Owner from the authenticated Host context', async () => {
+  const { client, requests } = createClient(() => ({ ok: true, directoryRevision: 8, result: {} }));
+  await client.takeOwnership('training-group', 7);
+  assert.deepEqual(requests[0].request.arguments, { objectId: 'training-group', expectedRevision: 7 });
+  assert.equal(requests[0].request.operation, 'security-descriptor.owner.take');
+  await assert.rejects(client.takeOwnership('training-group'), { code: 'DIRECTORY_REVISION_REQUIRED' });
+  assert.equal(requests.length, 1);
+});

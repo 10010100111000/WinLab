@@ -613,6 +613,19 @@
           submit: revision => D.removeAce(o.id, 'dacl', row.index, revision)
         }));
       });
+      const takeOwnership = action(async () => {
+        ctx.guard();
+        const session = await D.session();
+        ctx.guard();
+        if (!session.authenticated || !session.principalSid) throw fail('AuthenticationRequired', 'Sign in before taking ownership.');
+        await complete(edit(o, ctx, {
+          title: 'Take Ownership', okLabel: 'Yes',
+          content: h('div', F.row('Current owner:', F.value(principalLabel(descriptor.ownerSid, ctx))),
+            F.row('New owner:', F.value(principalLabel(session.principalSid, ctx))),
+            F.note('Take ownership as the current authenticated account. Host must grant WRITE_OWNER. Arbitrary owner assignment is not supported.')),
+          submit: revision => D.takeOwnership(o.id, revision)
+        }));
+      });
       const inheritance = action(async () => {
         ctx.guard();
         const flags = descriptor.controlFlags.filter(flag => flag !== 'DACL_PROTECTED');
@@ -648,7 +661,8 @@
         }
       });
       frame.body.appendChild(h('div.w32.aduc-form', F.note(o.distinguishedName),
-        F.row('Owner:', F.value(principalLabel(descriptor.ownerSid, ctx))),
+        F.row('Owner:', h('div', F.value(principalLabel(descriptor.ownerSid, ctx)),
+          advanced ? F.button('Take ownership…', takeOwnership) : null)),
         F.row('Primary group:', F.value(principalLabel(descriptor.groupSid, ctx))),
         F.note('Directory Revision ' + ctx.revision + ' • Security Descriptor Revision ' + descriptor.revision),
         F.note(protectedDacl ? 'DACL inheritance disabled' : 'DACL inheritance enabled'),

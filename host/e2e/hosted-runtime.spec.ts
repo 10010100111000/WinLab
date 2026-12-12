@@ -843,6 +843,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(security).toHaveCount(0);
   expect((await readAcl()).inherited.dacl.length).toBeGreaterThan(0);
 
+  // Exercise the Owner operation through the real Advanced Security dialog.
+  // Host derives the owner SID from the current authenticated session.
+  const administratorSid = await runtime.evaluate(async () =>
+    (await (window as typeof window & { WS: any }).WS.directory.session()).principalSid);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Take ownership…', exact: true }).click();
+  await expect(dialog).toContainText('Take Ownership');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.ownerSid).toBe(administratorSid);
+
   // An open property dialog must not survive a sign-out or keep the old
   // identity's writable fields visible.
   await list.getByText('GUI-Student', { exact: true }).dblclick();

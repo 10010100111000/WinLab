@@ -186,6 +186,7 @@
       objectId, section, ace, ...(index !== undefined ? { index } : {})
     }, expectedRevision),
     removeAce: (objectId, section, index, expectedRevision) => mutate('security-descriptor.ace.remove', { objectId, section, index }, expectedRevision),
-    setSecurityControlFlags: (objectId, controlFlags, expectedRevision) => mutate('security-descriptor.control-flags.set', { objectId, controlFlags }, expectedRevision)
+    setSecurityControlFlags: (objectId, controlFlags, expectedRevision) => mutate('security-descriptor.control-flags.set', { objectId, controlFlags }, expectedRevision),
+    takeOwnership: (objectId, expectedRevision) => mutate('security-descriptor.owner.take', { objectId }, expectedRevision)
   };
 })();

@@ -710,6 +710,111 @@ describe('Directory Authentication Engine', () => {
     expect(deleted.ok).toBe(true);
   });
 
+  it('requires WRITE_OWNER to take ownership and confines subsequent delegation to the selected object', async () => {
+    const { domain, user: alice } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const users = Object.values(replica.objects).find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const revision = () => repository.lab.runtimeState.directoryRevision;
+    const initial = await auth.setPassword(labId, machineId, runtimeId, administrator.id, 'Owner-Admin-Test!2026', revision());
+    expect(initial.ok).toBe(true);
+    const login = async (username: string, password: string) => {
+      const result = await auth.authenticate(labId, machineId, runtimeId, username, password);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      const context = auth.getContext(result.session.sessionId, labId, machineId, runtimeId);
+      if (!context) throw new Error('Missing authenticated context');
+      return context;
+    };
+    const admin = await login('Administrator', 'Owner-Admin-Test!2026');
+    const reset = await auth.resetPassword(labId, machineId, runtimeId, admin.sessionId, alice.id, 'Owner-Alice-Test!2026', revision());
+    expect(reset.ok).toBe(true);
+    const delegate = await login('alice', 'Owner-Alice-Test!2026');
+    const invoke = (operation: string, args: unknown, context = admin) =>
+      directory.execute(labId, machineId, runtimeId, operation, args, 'corr-owner-' + operation, context);
+    const create = async (name: string) => {
+      const result = await invoke('object.create', {
+        partitionId: domain.namingContextPartitionId, parentObjectId: users.id,
+        objectClass: 'group', rdnValue: name, attributes: {
+          sAMAccountName: [{ type: 'string', value: name }]
+        }, expectedRevision: revision()
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.result as DirectoryObjectRecord;
+    };
+    const target = await create('Owner-Training');
+    const sibling = await create('Owner-Control');
+    const descriptor = async () => {
+      const result = await invoke('security-descriptor.get', { objectId: target.id });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.result as { ownerSid: string; groupSid: string; revision: number; dacl: unknown[]; sacl: unknown[] };
+    };
+    const take = (expectedRevision = revision()) => invoke('security-descriptor.owner.take', {
+      objectId: target.id, expectedRevision
+    }, delegate);
+    const add = (objectId: string, accessMask: number, context = admin, objectTypeGuid?: string) =>
+      invoke('security-descriptor.ace.add', {
+        objectId, section: 'dacl', ace: {
+          aceType: 'allow', trusteeSid: alice.objectSid, accessMask,
+          ...(objectTypeGuid ? { objectTypeGuid } : {}),
+          inheritanceFlags: [], propagationFlags: [], inherited: false
+        }, expectedRevision: revision()
+      }, context);
+    const original = await descriptor();
+    expect(original.ownerSid).toBe(domain.domainSid + '-512');
+    const beforeDenied = structuredClone(repository.lab);
+    expect(await take()).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(await directory.execute(labId, machineId, runtimeId, 'security-descriptor.owner.take', {
+      objectId: target.id, expectedRevision: revision()
+    })).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(await invoke('security-descriptor.owner.take', {
+      objectId: target.id, ownerSid: administrator.objectSid, expectedRevision: revision()
+    }, delegate)).toMatchObject({ ok: false, error: { code: 'DIRECTORY_INVALID_REQUEST' } });
+    expect(repository.lab).toEqual(beforeDenied);
+
+    // Grant only the right to acquire ownership on the training group.
+    expect(await add(target.id, DirectoryAccessMask.WriteOwner)).toMatchObject({ ok: true });
+    const granted = await descriptor();
+    const beforeTake = revision();
+    expect(await take(beforeTake - 1)).toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
+    expect(await add(target.id, DirectoryAccessMask.WriteProperty, delegate)).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    });
+    expect(revision()).toBe(beforeTake);
+    expect(await take()).toMatchObject({ ok: true, result: { ownerSid: alice.objectSid } });
+    const owned = await descriptor();
+    expect(owned.ownerSid).toBe(alice.objectSid);
+    expect(owned.groupSid).toBe(granted.groupSid);
+    expect(owned.dacl).toEqual(granted.dacl);
+    expect(owned.sacl).toEqual(granted.sacl);
+    expect(owned.revision).toBe(granted.revision + 1);
+    expect(revision()).toBe(beforeTake + 1);
+    expect(repository.lab.runtimeState.directoryEvents.at(-1)).toMatchObject({
+      type: 'directory.security-descriptor.owner.changed',
+      payload: { objectId: target.id, previousOwnerSid: original.ownerSid, ownerSid: alice.objectSid }
+    });
+    const afterTake = structuredClone(repository.lab);
+    expect(await take()).toMatchObject({ ok: true });
+    expect(repository.lab).toEqual(afterTake);
+
+    // Ownership supplies the simulator's implicit Write DACL right, not
+    // blanket Write Property. Grant only the Description property on target.
+    const update = (objectId: string, attribute: string, value: string) => invoke('object.update', {
+      objectId, attributes: { [attribute]: [{ type: 'string', value }] }, expectedRevision: revision()
+    }, delegate);
+    expect(await update(target.id, 'description', 'Not delegated yet')).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    });
+    expect(await add(target.id, DirectoryAccessMask.WriteProperty, delegate, 'bf967950-0de6-11d0-a285-00aa003049e2'))
+      .toMatchObject({ ok: true });
+    expect(await update(target.id, 'description', 'Delegated description')).toMatchObject({ ok: true });
+    const beforeSibling = structuredClone(repository.lab);
+    expect(await update(sibling.id, 'description', 'Out of scope')).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    });
+    expect(repository.lab).toEqual(beforeSibling);
+  });
+
   it('applies inherited ACEs, Creator Owner, Creator Group, Owner Rights and Principal Self', async () => {
     const { domain, user: alice } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
