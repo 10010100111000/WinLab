@@ -9,6 +9,7 @@ import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
+import { KerberosAsClient } from './KerberosAsClient';
 import { kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
 import {
   decodeAsRep,
@@ -318,6 +319,29 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(retry.ok).toBe(true);
     if (retry.ok) expect(decodeSingleDerElement(retry.result.response).tag).toBe(0x6b);
+  });
+
+  it('completes a password-based AS exchange from ETYPE-INFO2 through UDP-to-TCP retry', async () => {
+    const client = new KerberosAsClient(kdc, () => fixedNow);
+    const tgt = await client.requestTgt({
+      labId,
+      callerMachineId: clientMachineId,
+      runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10',
+      realm,
+      principal: 'Administrator',
+      password: adminPassword
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.result).toMatchObject({
+      realm,
+      clientName: 'Administrator',
+      sessionKey: { etype: 18 },
+      ticket: { realm, sname: { nameString: ['krbtgt', realm] } }
+    });
+    expect(tgt.result.endTime.getTime()).toBeGreaterThan(fixedNow);
+    expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
   });
 
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
