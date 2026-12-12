@@ -411,11 +411,11 @@ describe('Kerberos KDC AS Exchange', () => {
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: spn
     });
-    expect(serviceTicket.ok).toBe(true);
     if (!serviceTicket.ok) {
       throw new Error(serviceTicket.error.code + ': ' + serviceTicket.error.message
         + (serviceTicket.error.kerberosErrorCode !== undefined ? ' (KRB ' + serviceTicket.error.kerberosErrorCode + ')' : ''));
     }
+    expect(serviceTicket.ok).toBe(true);
     expect(serviceTicket.result).toMatchObject({
       realm, clientName: 'Administrator', servicePrincipalName: spn,
       sessionKey: { etype: 18 },
