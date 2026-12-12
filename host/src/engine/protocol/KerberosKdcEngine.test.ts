@@ -10,6 +10,7 @@ import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticat
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
 import { KerberosAsClient } from './KerberosAsClient';
+import { KerberosTgsClient } from './KerberosTgsClient';
 import { kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
 import {
   decodeAsRep,
@@ -362,6 +363,90 @@ describe('Kerberos KDC AS Exchange', () => {
     });
     expect(rejected.ok).toBe(false);
     if (!rejected.ok) expect(rejected.error.kerberosErrorCode).toBe(24);
+  });
+
+  it('issues and verifies a service ticket through TGS-REQ / TGS-REP', async () => {
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const spn = 'HTTP/web.corp.example.test';
+    const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-http',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-http' }],
+        servicePrincipalName: [{ type: 'string', value: spn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    expect(adminLogin.ok).toBe(true);
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+    const servicePassword = 'HTTP-Service-Password!2026';
+    const provisioned = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      created.result.id, servicePassword, repository.lab.runtimeState.directoryRevision
+    );
+    expect(provisioned.ok).toBe(true);
+    if (!provisioned.ok) throw new Error(JSON.stringify(provisioned));
+
+    const client = new KerberosAsClient(kdc, () => fixedNow);
+    const tgt = await client.requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+
+    const tgsClient = new KerberosTgsClient(kdc, () => fixedNow + 1000);
+    const serviceTicket = await tgsClient.requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: spn
+    });
+    expect(serviceTicket.ok).toBe(true);
+    if (!serviceTicket.ok) {
+      throw new Error(serviceTicket.error.code + ': ' + serviceTicket.error.message
+        + (serviceTicket.error.kerberosErrorCode !== undefined ? ' (KRB ' + serviceTicket.error.kerberosErrorCode + ')' : ''));
+    }
+    expect(serviceTicket.result).toMatchObject({
+      realm, clientName: 'Administrator', servicePrincipalName: spn,
+      sessionKey: { etype: 18 },
+      ticket: { realm, sname: { nameType: 2, nameString: ['HTTP', 'web.corp.example.test'] } }
+    });
+    expect(serviceTicket.result.endTime.getTime()).toBeLessThanOrEqual(tgt.result.endTime.getTime());
+
+    const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const serviceAccount = currentReplica.objects[created.result.id];
+    const serviceScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: serviceAccount.objectSid!,
+      principalName: 'svc-http', realm: domain.dnsName, kind: 'user'
+    };
+    const serviceReference = await keyVault.referenceById(serviceScope, serviceAccount.credentialRef!.id);
+    expect(serviceReference?.kvno).toBe(serviceTicket.result.ticket.encryptedPart.kvno);
+    const ticketPlaintext = await keyVault.withKeySet(serviceScope, serviceReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, serviceTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(ticketPlaintext).not.toBeNull();
+    const ticketPart = decodeEncTicketPart(ticketPlaintext!);
+    ticketPlaintext!.fill(0);
+    expect(ticketPart.cname).toEqual({ nameType: 1, nameString: ['Administrator'] });
+    expect(ticketPart.crealm).toBe(realm);
+    expect(ticketPart.key.etype).toBe(serviceTicket.result.sessionKey.etype);
+    expect(ticketPart.key.value).toEqual(serviceTicket.result.sessionKey.value);
+    expect(ticketPart.endtime.getTime()).toBe(serviceTicket.result.endTime.getTime());
+    ticketPart.key.value.fill(0);
+    serviceTicket.result.sessionKey.value.fill(0);
+    tgt.result.sessionKey.value.fill(0);
+    expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
+    expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(servicePassword);
   });
 
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
