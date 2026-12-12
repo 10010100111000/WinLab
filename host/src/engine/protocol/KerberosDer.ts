@@ -45,6 +45,8 @@ export function derTlv(tag: number, value: Uint8Array): Uint8Array {
   requireDer(value instanceof Uint8Array && value.length <= MAX_ELEMENT_LENGTH,
     'DER value is outside the supported bound.');
   const length = encodeLength(value.length);
+  requireDer(1 + length.length + value.length <= MAX_MESSAGE_LENGTH,
+    'Encoded DER element exceeds the supported message size.');
   const result = new Uint8Array(1 + length.length + value.length);
   result[0] = tag;
   result.set(length, 1);
@@ -151,6 +153,10 @@ export class KerberosDerReader {
 
   get remaining(): number {
     return this.data.length - this.offset;
+  }
+
+  peekTag(): number | null {
+    return this.done ? null : this.data[this.offset];
   }
 
   readElement(expectedTag?: number): KerberosDerElement {
