@@ -13,6 +13,7 @@ import {
   decodePac,
   decodePacAuthorizationData,
   decodePacClientInfo,
+  decodePacLogonInfo,
   decodePacRequestorSid,
   encodePacAuthorizationData,
   encodePacClientInfo,
@@ -713,11 +714,20 @@ export class KerberosKdcEngine {
           return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC is missing required logon, client or requestor identity data.');
         }
         const pacClient = decodePacClientInfo(clientInfoBuffer.data);
+        const pacLogon = decodePacLogonInfo(logonInfo.data);
         const requestorSid = decodePacRequestorSid(requestorSidBuffer.data);
-        if (requestorSid.toUpperCase() !== client.objectSid.toUpperCase()
+        const expectedUserRid = Number(client.objectSid.slice(target.domain.domainSid.length + 1));
+        if (!Number.isSafeInteger(expectedUserRid) || expectedUserRid < 1
+          || requestorSid.toUpperCase() !== client.objectSid.toUpperCase()
           || pacClient.accountName.toLowerCase() !== clientName
-          || pacClient.clientId !== fileTimeFromDate(ticketPart.authtime)) {
-          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC identity does not match the current Directory principal.');
+          || pacClient.clientId !== fileTimeFromDate(ticketPart.authtime)
+          || pacLogon.accountName.toLowerCase() !== clientName
+          || pacLogon.domainSid.toUpperCase() !== target.domain.domainSid.toUpperCase()
+          || pacLogon.userId !== expectedUserRid
+          || pacLogon.logonTime.getTime() !== ticketPart.authtime.getTime()
+          || (pacLogon.userAccountControl & 0x0002) !== 0
+          || !pacLogon.groupIds.some(group => group.relativeId === pacLogon.primaryGroupId)) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC identity or logon authorization data does not match the ticket and Directory principal.');
         }
         const pacSignatureValid = await this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, keys =>
           verifyPacTgtSignatures(tgtPac!, keyForEtype(keys, ticketEtype))
