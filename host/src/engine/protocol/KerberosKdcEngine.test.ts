@@ -342,6 +342,18 @@ describe('Kerberos KDC AS Exchange', () => {
     });
     expect(tgt.result.endTime.getTime()).toBeGreaterThan(fixedNow);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).not.toContain(adminPassword);
+
+    const rejected = await client.requestTgt({
+      labId,
+      callerMachineId: clientMachineId,
+      runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10',
+      realm,
+      principal: 'Administrator',
+      password: 'Wrong-KDC-Password!2026'
+    });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.error.kerberosErrorCode).toBe(24);
   });
 
   it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
