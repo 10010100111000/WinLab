@@ -308,7 +308,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const preflight = () => join.preflight(labId, 'server-01', clientRuntimeId, { domainDnsName: domain.dnsName });
     const status = () => join.status(labId, 'server-01', clientRuntimeId, {});
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup', joined: false } });
-    expect(await preflight()).toMatchObject({ ok: true, result: { readyForPreparation: true, readyForJoin: false, domainGuid: domain.domainGuid } });
+    const preflightResult=await preflight();
+    expect(preflightResult).toMatchObject({ ok: true, result: { readyForPreparation: true, readyForJoin: false, domainGuid: domain.domainGuid } });
+    const selected=(preflightResult as any).result.selected;
     const revision = state().directoryRevision;
     const args = { domainDnsName: domain.dnsName, expectedDomainGuid: domain.domainGuid, expectedRevision: revision,
       username: 'CORP\\Administrator', password: adminPassword };
@@ -399,9 +401,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .toMatchObject({ok:false,error:{code:'DIRECTORY_NOT_AUTHORIZED'}});
     expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
     repository.lab=beforeAclCheck;
+    // Use the already-validated CLDAP result so the concurrent writes race
+    // at the Lab transaction boundary, not on independent DNS/ARP side effects.
+    const stableJoin=new DomainJoinEngine(repository as unknown as LabRepository,
+      {locate:async()=>({ok:true,result:{selected}})} as any,auth,trustVault,()=>now);
     const concurrentEnable=await Promise.all([
-      join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-a'),
-      join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-b')
+      stableJoin.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-a'),
+      stableJoin.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-b')
     ]);
     expect(concurrentEnable.filter(value=>value.ok)).toHaveLength(1);
     expect(concurrentEnable.filter(value=>!value.ok)).toHaveLength(1);
