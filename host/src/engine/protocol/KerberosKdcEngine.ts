@@ -5,7 +5,6 @@ import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } fr
 import {
   kerberosAesDecrypt,
   kerberosAesEncrypt,
-  kerberosAesStringToKey
 } from './KerberosAesCrypto';
 import {
   decodeAsReq,
