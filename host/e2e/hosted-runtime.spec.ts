@@ -962,11 +962,23 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
       expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
     });
-    return { preflight, result, status: await ws.directory.joinStatus(), session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+    const preparedStatus = await ws.directory.joinStatus();
+    const joined = await ws.directory.joinDomain({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
+      session: await ws.directory.session(), legacyDirectory: ws.state.ad };
   });
   expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
-  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', joined: false, trustEstablished: false, secureChannel: 'not-established' });
-  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
+    joined: false, trustEstablished: false, secureChannel: 'not-established' });
+  expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
+    computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
+  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
 });

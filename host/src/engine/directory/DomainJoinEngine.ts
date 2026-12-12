@@ -4,9 +4,12 @@ import type { LabRecord, DomainState, DomainControllerState, DirectoryReplicaSta
 import type { LabRepository } from '../../storage/LabRepository';
 import { MachineTrustVault, type MachineTrustPair, type MachineTrustScope } from '../../storage/MachineTrustVault';
 import type { CldapDcLocator, DcValidation } from '../protocol/CldapEngine';
+import type { RpcEngine } from '../protocol/RpcEngine';
+import { establishNetlogonSecureChannel } from '../protocol/NetlogonRpcEngine';
 import { DC_FLAGS, DOMAIN_GUID_PATTERN } from '../protocol/CldapWire';
 import { resolveJoinPrincipal, type DirectoryAuthenticationEngine, type JoinCredentialProof } from './DirectoryAuthenticationEngine';
-import { checkDirectoryObjectAccess, stageDomainJoinAccount, enableDomainJoinMachineAccount } from './DirectoryEngine';
+import { checkDirectoryObjectAccess, stageDomainJoinAccount, enableDomainJoinMachineAccount,
+  markDomainJoinSecureChannelEstablished } from './DirectoryEngine';
 import { DirectoryAccessMask } from './access-check';
 import { DIRECTORY_ATTRIBUTE_CATALOG, DIRECTORY_CLASS_CATALOG } from './schema-catalog';
 
@@ -257,6 +260,71 @@ export class DomainJoinEngine {
       });
     }catch{result=fail('DIRECTORY_PERSISTENCE_FAILED','The Computer account enablement could not be committed.');}
     return result;
+  }
+
+  async establishSecureChannel(rpc:RpcEngine,port:number,labId:string,machineId:string,runtimeId:string,
+    request:unknown,correlationId:string=crypto.randomUUID()):Promise<Result<unknown>>{
+    const parsed=requestSchema.safeParse(request);
+    if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain DNS name and optional site are required.');
+    if(!Number.isInteger(port)||port<49152||port>65535)
+      return fail('DOMAIN_JOIN_INVALID_REQUEST','A dynamic Netlogon RPC endpoint port is required.');
+    const caller=checkCaller(await this.repository.getLab(labId),machineId,runtimeId);
+    if(!caller.ok)return caller;
+    const located=await this.locator.locate(labId,machineId,{...parsed.data,service:'dc'},correlationId);
+    if(!located.ok)return located;
+    const selected=located.result.selected;
+    const lab=await this.repository.getLab(labId);
+    const target=inspectPendingTarget(lab,machineId,runtimeId,selected);
+    if(!target.ok)return target;
+    const {domain,dc,account,membership}=target.result;
+    if((membership.phase??'account-provisioned')==='account-provisioned')
+      return fail('DOMAIN_JOIN_ACCOUNT_DISABLED','Enable the prepared Computer account before establishing its secure channel.');
+    const sid=account.objectSid;
+    const ridText=sid?.startsWith(domain.domainSid+'-')?sid.slice(domain.domainSid.length+1):'';
+    const accountRid=Number(ridText);
+    if(!/^[1-9][0-9]*$/.test(ridText)||!Number.isSafeInteger(accountRid)||accountRid>0xffffffff)
+      return fail('DOMAIN_JOIN_DIRECTORY_UNAVAILABLE','The Computer account SID does not contain a valid RID.');
+    const dcName=lab.blueprint.machines[dc.machineId]?.displayName;
+    const dnsHostName=account.attributes.dNSHostName?.find(value=>value.type==='string')?.value;
+    if(!dcName||!dnsHostName)return fail('DOMAIN_JOIN_DIRECTORY_UNAVAILABLE','The DC or Computer DNS identity is missing.');
+    const scope:MachineTrustScope={labId,domainId:domain.id,domainControllerId:dc.id,machineId};
+    const reference=membership.machineTrustRef!;
+    const established=await establishNetlogonSecureChannel(rpc,this.vault,scope,reference,{
+      address:selected.address,port,primaryName:'\\\\'+dcName
+    },{
+      netbiosDomainName:domain.netbiosName,netbiosComputerName:caller.result,
+      dnsDomainName:domain.dnsName,dnsHostName
+    },caller.result,accountRid,correlationId,this.now,async()=>{
+      const committed=await this.repository.mutateLab(labId,current=>{
+        const marked=markDomainJoinSecureChannelEstablished(current,machineId,reference,correlationId,this.now());
+        return {changed:marked.ok&&marked.directoryRevision!==current.runtimeState.directoryRevision,value:marked};
+      });
+      if(!committed.ok)throw new Error(JSON.stringify(committed));
+    });
+    if(!established.ok)return fail(established.error.code,established.error.message);
+    established.result.close();
+    const current=await this.repository.getLab(labId);
+    return {ok:true,result:publicMembership(current,machineId)};
+  }
+
+  async join(rpc:RpcEngine,port:number,labId:string,machineId:string,runtimeId:string,
+    request:unknown,correlationId:string=crypto.randomUUID()):Promise<Result<unknown>>{
+    const parsed=prepareSchema.safeParse(request);
+    if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain, expected GUID, revision and credentials are required.');
+    const lab=await this.repository.getLab(labId);
+    const caller=checkCaller(lab,machineId,runtimeId);
+    if(!caller.ok)return caller;
+    const membership=lab.runtimeState.machines[machineId].domainMembership;
+    if(!membership)return fail('DOMAIN_JOIN_NOT_PREPARED','Prepare the Computer account before joining the Domain.');
+    const phase=membership.phase??'account-provisioned';
+    if(phase==='joined'&&membership.secureChannelState==='established')
+      return {ok:true,result:publicMembership(lab,machineId)};
+    if(phase==='account-provisioned'){
+      const enabled=await this.enableAccount(labId,machineId,runtimeId,parsed.data,correlationId);
+      if(!enabled.ok)return enabled;
+    }
+    return this.establishSecureChannel(rpc,port,labId,machineId,runtimeId,
+      {domainDnsName:parsed.data.domainDnsName,...(parsed.data.siteName?{siteName:parsed.data.siteName}:{})},correlationId);
   }
 
   async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {

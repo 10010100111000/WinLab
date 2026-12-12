@@ -160,7 +160,21 @@
     discoverControllers: async args => (await request('protocol', 'dc.locate', args)).result,
     locateController: async args => (await request('protocol', 'dc.validate', args)).result,
     joinPreflight: async args => (await request('protocol', 'domain.join.preflight', args)).result,
-    prepareJoin: async args => (await request('protocol', 'domain.join.prepare', args)).result,
+    prepareJoin: async args => {
+      const result = (await request('protocol', 'domain.join.prepare', args)).result;
+      notify();
+      return result;
+    },
+    enableJoinAccount: async args => {
+      const result = (await request('protocol', 'domain.join.enable', args)).result;
+      notify();
+      return result;
+    },
+    joinDomain: async args => {
+      const result = (await request('protocol', 'domain.join', args)).result;
+      notify();
+      return result;
+    },
     joinStatus: async () => (await request('protocol', 'domain.join.status', {})).result,
     partitions: args => read('partition.list', args),
     preflight: args => read('forest.preflight', args),

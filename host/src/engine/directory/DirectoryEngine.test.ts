@@ -20,7 +20,7 @@ import {
   type SecretVaultRecord,
   type SecretVaultStorage
 } from '../../storage/SecretVault';
-import { DirectoryEngine, markDomainJoinSecureChannelEstablished, type DirectoryEngineResult } from './DirectoryEngine';
+import { DirectoryEngine, type DirectoryEngineResult } from './DirectoryEngine';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -277,7 +277,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .toMatchObject({ ok: true, result: { answers: [expect.objectContaining({ data: { address: '192.168.10.11' } })] } });
   });
 
-  it('prepares a disabled member account with authorized credentials and atomic persistent association', async () => {
+  it('joins a member machine through authorized enablement, Netlogon and password rotation', async () => {
     await activateDirectoryWriter();
     const state = () => repository.lab.runtimeState;
     const dc = Object.values(state().domainControllers)[0];
@@ -383,41 +383,33 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await join.enableAccount(labId,'server-01',clientRuntimeId,{...enableArgs,expectedRevision:enableArgs.expectedRevision-1}))
       .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
     expect(state().directoryRevision).toBe(enableArgs.expectedRevision);
-    const enabled=await join.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-machine-account');
-    if(!enabled.ok)throw new Error('Machine account enablement failed: '+JSON.stringify(enabled));
-    expect(enabled).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'account-enabled',
-      accountEnabled:true,secureChannelState:'not-established',joined:false,trustEstablished:false}});
-    const enabledMembership=state().machines['server-01'].domainMembership!;
+    const joined=await join.join(rpc,49160,labId,'server-01',clientRuntimeId,enableArgs,'corr-full-domain-join');
+    if(!joined.ok)throw new Error('Domain Join failed: '+JSON.stringify(joined));
+    expect(joined).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
+      accountEnabled:true,secureChannelState:'established',joined:true,trustEstablished:true}});
+    const joinedMembership=state().machines['server-01'].domainMembership!;
     const enabledReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
-    const enabledAccount=enabledReplica.objects[enabledMembership.computerObjectId];
+    const enabledAccount=enabledReplica.objects[joinedMembership.computerObjectId];
     expect(enabledAccount.attributes.userAccountControl).toEqual([{type:'integer',value:4096}]);
     expect(enabledReplica.attributeReplicationMetadata[enabledAccount.id+':useraccountcontrol']).toMatchObject({
       version:2,originatingChangeTime:now,originatingUsn:enabledAccount.usnChanged
     });
-    expect(state().directoryEvents.at(-1)).toMatchObject({
-      type:'directory.domain-join.account-enabled',actorSid:domain.domainSid+'-500',
+    const enableEvents=state().directoryEvents.filter(event=>event.type==='directory.domain-join.account-enabled');
+    expect(enableEvents.at(-1)).toMatchObject({
+      actorSid:domain.domainSid+'-500',
       payload:{computerObjectId:enabledAccount.id,previousUserAccountControl:4098,userAccountControl:4096}
     });
     const enabledResolved=resolveDirectoryNetlogonAccount(repository.lab,peer);
     expect(enabledResolved).toMatchObject({computerObjectId:enabledAccount.id,enabled:true});
     expect(await nrpc()).toMatchObject({ok:true,result:{mutualAuthentication:true,accountRid:resolved.accountRid}});
-    expect(await status()).toMatchObject({ok:true,result:{phase:'account-enabled',accountEnabled:true,
-      secureChannelState:'not-established',joined:false,trustEstablished:false}});
-    const oldMemberRef=enabledMembership.machineTrustRef!;
+    expect(await status()).toMatchObject({ok:true,result:{phase:'joined',accountEnabled:true,
+      secureChannelState:'established',joined:true,trustEstablished:true}});
+    const oldMemberRef=joinedMembership.machineTrustRef!;
     const channelResult=await establishNetlogonSecureChannel(rpc,trustVault,scope,oldMemberRef,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
     },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
-      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-channel',()=>now,async()=>{
-        const committed=await repository.mutateLab(labId,current=>{
-          const marked=markDomainJoinSecureChannelEstablished(current,'server-01',oldMemberRef,
-            'password-channel-established',now);
-          return {changed:marked.ok,value:marked};
-        });
-        if(!committed.ok)throw new Error(JSON.stringify(committed));
-      });
+      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-channel',()=>now);
     if(!channelResult.ok)throw new Error(JSON.stringify(channelResult));
-    expect(await status()).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
-      secureChannelState:'established',joined:true,trustEstablished:true}});
     const newPassword=new Uint8Array(128);for(let i=0;i<64;i++)newPassword[i*2]=0x64;
     await channelResult.result.setMachinePassword(newPassword,'\\\\SERVER02','password-rotation-e2e');
     const rotatedMembership=state().machines['server-01'].domainMembership!;
@@ -430,22 +422,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await trustVault.withPassword(scope,'member',rotatedMembership.machineTrustRef!,value=>[...value].join(',')))
       .toBe([...newPassword].join(','));
     expect(await trustVault.withPassword(scope,'member',oldMemberRef,value=>value.length)).toBeNull();
-    const rebuilt=await establishNetlogonSecureChannel(rpc,trustVault,scope,rotatedMembership.machineTrustRef!,{
-      address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
-    },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
-      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-rebuild',()=>now,async()=>{
-        const committed=await repository.mutateLab(labId,current=>{
-          const marked=markDomainJoinSecureChannelEstablished(current,'server-01',rotatedMembership.machineTrustRef!,
-            'password-rotation-rebuilt',now);
-          return {changed:marked.ok,value:marked};
-        });
-        if(!committed.ok)throw new Error(JSON.stringify(committed));
-      });
+    const rebuilt=await join.establishSecureChannel(rpc,49160,labId,'server-01',clientRuntimeId,
+      {domainDnsName:domain.dnsName},'password-rotation-rebuild');
     if(!rebuilt.ok)throw new Error(JSON.stringify(rebuilt));
-    await rebuilt.result.getCapabilities(1,'password-rotation-rebuilt-query');
-    expect(await status()).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
+    expect(rebuilt).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
       secureChannelState:'established',joined:true,trustEstablished:true}});
-    rebuilt.result.close();
+    expect(await status()).toMatchObject({ok:true,result:{phase:'joined',
+      secureChannelState:'established',joined:true,trustEstablished:true}});
     newPassword.fill(0);
     unregister();
     expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_PREPARED' } });

@@ -21,6 +21,11 @@ import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine'
 import { DcLocatorEngine } from '../engine/protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../engine/protocol/CldapEngine';
 import { DomainJoinEngine } from '../engine/directory/DomainJoinEngine';
+import { MachineTrustVault } from '../storage/MachineTrustVault';
+import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
+import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRpcEngine';
+
+const NETLOGON_RPC_PORT = 49160;
 
 export type RuntimeAdapterStatus =
   | 'unmounted'
@@ -96,6 +101,11 @@ export class WinLabRuntimeAdapter {
   private readonly dcLocatorEngine: DcLocatorEngine;
   private readonly cldapLocator: CldapDcLocator;
   private readonly domainJoinEngine: DomainJoinEngine;
+  private readonly machineTrustVault: MachineTrustVault;
+  private readonly rpcEndpointRegistry: RpcEndpointRegistry;
+  private readonly rpcEngine: RpcEngine;
+  private netlogonEndpointKey: string | null = null;
+  private netlogonEndpointUnregister: Array<() => void> = [];
 
   constructor(
     private readonly runtimeUrl: string,
@@ -109,7 +119,10 @@ export class WinLabRuntimeAdapter {
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
     this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
-    this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine);
+    this.machineTrustVault = new MachineTrustVault();
+    this.rpcEndpointRegistry = new RpcEndpointRegistry();
+    this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcEndpointRegistry);
+    this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -300,6 +313,49 @@ export class WinLabRuntimeAdapter {
       }
       default:
         return;
+    }
+  }
+
+  private async ensureNetlogonEndpoints(): Promise<void> {
+    if (!this.identity) throw new Error('A Runtime identity is required before registering Netlogon.');
+    const lab = await this.repository.getLab(this.identity.labId);
+    const controllers = Object.values(lab.runtimeState.domainControllers).filter(dc =>
+      dc.promotionState === 'active' && dc.ntdsServiceState === 'running');
+    if (controllers.length !== 1) throw new Error('Domain Join currently requires one active writable Domain Controller.');
+    const dc = controllers[0];
+    const runtimeId = lab.runtimeState.machineCapabilities[dc.machineId]?.runtimeId;
+    if (!runtimeId) throw new Error('The Domain Controller Runtime identity is unavailable.');
+    const interfaces = lab.runtimeState.machineNetworks[dc.machineId]?.interfaces || {};
+    const endpoints = Object.entries(interfaces).flatMap(([interfaceId, nic]) =>
+      nic.adminState === 'up' ? nic.addresses.map(address => ({ interfaceId, address: address.address })) : [])
+      .filter(endpoint => !!endpoint.address)
+      .sort((left, right) => (left.interfaceId + ':' + left.address).localeCompare(right.interfaceId + ':' + right.address));
+    if (!endpoints.length) throw new Error('The Domain Controller has no active Netlogon network endpoint.');
+    const key = JSON.stringify([dc.id, runtimeId, endpoints, NETLOGON_RPC_PORT]);
+    if (key === this.netlogonEndpointKey) return;
+    for (const unregister of this.netlogonEndpointUnregister) unregister();
+    this.netlogonEndpointUnregister = [];
+    this.netlogonEndpointKey = null;
+    try {
+      for (const endpoint of endpoints) {
+        const unregister = await registerDirectoryNetlogonEndpoint(
+          this.rpcEndpointRegistry, this.repository, this.machineTrustVault, {
+            labId: this.identity.labId,
+            domainControllerId: dc.id,
+            machineId: dc.machineId,
+            interfaceId: endpoint.interfaceId,
+            address: endpoint.address,
+            port: NETLOGON_RPC_PORT
+          }
+        );
+        this.netlogonEndpointUnregister.push(unregister);
+      }
+      this.netlogonEndpointKey = key;
+    } catch (error) {
+      for (const unregister of this.netlogonEndpointUnregister) unregister();
+      this.netlogonEndpointUnregister = [];
+      this.netlogonEndpointKey = null;
+      throw error;
     }
   }
 
@@ -532,23 +588,29 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
-    if (parsed.data.engine === 'protocol' && ['domain.join.preflight', 'domain.join.prepare', 'domain.join.status', 'domain.join'].includes(parsed.data.operation)) {
+    if (parsed.data.engine === 'protocol' && ['domain.join.preflight', 'domain.join.prepare', 'domain.join.enable', 'domain.join.status', 'domain.join'].includes(parsed.data.operation)) {
       if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', { ok: false, error: { code: 'InvalidReference', message: 'Join preparation uses the calling Machine and selected network DC.', retryable: false } }, requestId);
         return;
       }
-      if (parsed.data.operation === 'domain.join') {
-        this.send('runtime.engine.response', { ok: false, error: { code: 'NotSupported', message: 'Domain Join requires authenticated directory protocols and a Netlogon secure channel. Only account preparation is implemented.', retryable: false } }, requestId);
-        return;
-      }
       try {
         const args = [this.identity.labId, this.identity.machineId, this.identity.runtimeId, parsed.data.arguments] as const;
-        const result = parsed.data.operation === 'domain.join.preflight' ? await this.domainJoinEngine.preflight(...args, requestCorrelationId)
-          : parsed.data.operation === 'domain.join.prepare' ? await this.domainJoinEngine.prepare(...args, requestCorrelationId)
-          : await this.domainJoinEngine.status(...args);
+        let result;
+        if (parsed.data.operation === 'domain.join.preflight') {
+          result = await this.domainJoinEngine.preflight(...args, requestCorrelationId);
+        } else if (parsed.data.operation === 'domain.join.prepare') {
+          result = await this.domainJoinEngine.prepare(...args, requestCorrelationId);
+        } else if (parsed.data.operation === 'domain.join.enable') {
+          result = await this.domainJoinEngine.enableAccount(...args, requestCorrelationId);
+        } else if (parsed.data.operation === 'domain.join') {
+          await this.ensureNetlogonEndpoints();
+          result = await this.domainJoinEngine.join(this.rpcEngine, NETLOGON_RPC_PORT, ...args, requestCorrelationId);
+        } else {
+          result = await this.domainJoinEngine.status(...args);
+        }
         this.send('runtime.engine.response', result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error }, requestId);
       } catch {
-        this.send('runtime.engine.response', { ok: false, error: { code: 'DOMAIN_JOIN_PREPARATION_FAILED', message: 'The Host could not complete join preparation.', retryable: true } }, requestId);
+        this.send('runtime.engine.response', { ok: false, error: { code: 'DOMAIN_JOIN_FAILED', message: 'The Host could not complete Domain Join.', retryable: true } }, requestId);
       }
       return;
     }
@@ -804,6 +866,9 @@ export class WinLabRuntimeAdapter {
       }
     }
 
+    for (const unregister of this.netlogonEndpointUnregister) unregister();
+    this.netlogonEndpointUnregister = [];
+    this.netlogonEndpointKey = null;
     if (this.identity) {
       if (this.authSessionId) {
         this.authenticationEngine.revoke(
