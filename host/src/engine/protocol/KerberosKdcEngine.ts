@@ -350,7 +350,7 @@ export class KerberosKdcEngine {
   ): Promise<KerberosKeyReference | null> {
     const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) => {
       const membership = machine.domainMembership;
-      return membership?.computerObjectId === account.id && membership.domainId === domain.id;
+      return !!membership && membership.computerObjectId === account.id && membership.domainId === domain.id;
     });
     if (owners.length !== 1) return null;
     const [machineId] = owners[0];
