@@ -1881,7 +1881,10 @@ export class DirectoryEngine {
     // the writable attribute bag. Project only direct links and apply the same
     // visibility checks used by the dedicated membership read operations.
     const projectSearchObject = (
-      lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord
+      lab: LabRecord,
+      replica: DirectoryReplicaState,
+      object: DirectoryObjectRecord,
+      requiredLinkedAttributes: string[] = []
     ): DirectoryObjectRecord | null => {
       const projected = projectReadableObject(lab, replica, object);
       if (!projected) return null;
@@ -1907,9 +1910,15 @@ export class DirectoryEngine {
 
       if (object.objectClasses.includes('group')) {
         const memberValues = linkedDns('member');
+        if (memberValues === null && requiredLinkedAttributes.includes('member')) return null;
         if (memberValues !== null) attributes.member = memberValues;
+      } else if (requiredLinkedAttributes.includes('member')) {
+        // A non-Group has no member attribute; this is a real absence, not
+        // an unreadable linked-value projection.
+        delete attributes.member;
       }
       const memberOfValues = linkedDns('memberof');
+      if (memberOfValues === null && requiredLinkedAttributes.includes('memberof')) return null;
       if (memberOfValues !== null) attributes.memberOf = memberOfValues;
       return { ...projected, attributes };
     };
@@ -2932,7 +2941,8 @@ export class DirectoryEngine {
               // Check all filter leaves before evaluating the expression, including
               // negation and disjunction, so hidden attributes are not searchable.
               .filter(object => filterAttributes.every(name => canReadFilterAttribute(replica, object, name)))
-              .map(object => projectSearchObject(lab, replica, object))
+              .map(object => projectSearchObject(lab, replica, object,
+                filterAttributes.filter(name => name === 'member' || name === 'memberof')))
               .filter((object): object is DirectoryObjectRecord => object !== null))
             .filter(object => !search.filter || matchesDirectoryFilter(object, search.filter))
             .sort((left, right) => left.distinguishedName.localeCompare(right.distinguishedName));
