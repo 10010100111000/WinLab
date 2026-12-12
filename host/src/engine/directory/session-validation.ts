@@ -12,11 +12,18 @@ export function isDirectoryAuthContextCurrent(
     || context.runtimeId !== runtimeId || context.expiresAt <= now) return false;
   const machine = lab.runtimeState.machines[machineId];
   const facts = lab.runtimeState.machineCapabilities[machineId];
+  const dcMachineId = context.domainControllerMachineId || machineId;
+  const dcRuntimeId = context.domainControllerRuntimeId || runtimeId;
+  const dcMachine = lab.runtimeState.machines[dcMachineId];
+  const dcFacts = lab.runtimeState.machineCapabilities[dcMachineId];
   const dc = lab.runtimeState.domainControllers[context.domainControllerId];
   const domain = lab.runtimeState.domains[context.domainId];
   if (!machine || machine.powerState !== 'running' || machine.bootState !== 'ready'
     || !facts || facts.runtimeId !== runtimeId
-    || !dc || dc.machineId !== machineId || dc.domainId !== context.domainId
+    || !dcMachine || dcMachine.powerState !== 'running' || dcMachine.bootState !== 'ready'
+    || !dcFacts || dcFacts.runtimeId !== dcRuntimeId || !dcFacts.installedRoles.includes('AD-Domain-Services')
+    || dcFacts.windowsServices.NTDS !== 'running'
+    || !dc || dc.machineId !== dcMachineId || dc.domainId !== context.domainId
     || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running' || !domain) return false;
   const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
     item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
