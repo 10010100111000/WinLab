@@ -94,7 +94,7 @@ describe('LDAPv3 BER wire codec', () => {
     const sid = encodeSidValue('S-1-5-21-111-222-333-1104');
     expect([...sid.slice(0, 8)]).toEqual([1, 4, 0, 0, 0, 0, 0, 5]);
     expect(new DataView(sid.buffer).getUint32(8, true)).toBe(21);
-    expect(new DataView(sid.buffer).getUint32(20, true)).toBe(1104);
+    expect(new DataView(sid.buffer).getUint32(24, true)).toBe(1104);
   });
 
   it('rejects unsupported LDAP authentication and critical controls', () => {
