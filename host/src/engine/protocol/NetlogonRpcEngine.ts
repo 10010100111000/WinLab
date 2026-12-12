@@ -426,6 +426,7 @@ export async function establishNetlogonSecureChannel(
     if ((serverResponse.negotiateFlags & required) !== required) {
       return secureFailure('NRPC_SECURE_RPC_DOWNGRADE', 'The DC did not negotiate AES and Secure RPC.');
     }
+    passwordMaterial = await authenticatedMaterial.withMaterial((key, seed) => new NetlogonSessionMaterial(key, seed));
     authenticatorMaterial = await authenticatedMaterial.withMaterial((key, seed) => new NetlogonSessionMaterial(key, seed));
     const protectedBind = await rpc.connectProtected(scope.labId, scope.machineId, endpoint.address, endpoint.port,
       NETLOGON_INTERFACE, names, authenticatedMaterial,
@@ -440,6 +441,7 @@ export async function establishNetlogonSecureChannel(
       materialForAuthenticator, establishedAssociation.associationId, 'client', now);
     chain = establishedChain;
     materialForAuthenticator.dispose(); authenticatorMaterial = undefined;
+    if(!passwordMaterial)throw new Error('Missing client password-set material.');
     const channel = new NetlogonSecureChannel({
       association: establishedAssociation, authenticator: establishedChain, negotiatedFlags: serverResponse.negotiateFlags,
       requestedFlags, accountRid
@@ -461,6 +463,6 @@ export async function establishNetlogonSecureChannel(
   } finally {
     bootstrap.close(); clientChallenge.fill(0);
     if (attempt?.ok) attempt.result.attempt.dispose();
-    clientMaterial?.dispose(); authenticatorMaterial?.dispose();
+    clientMaterial?.dispose(); authenticatorMaterial?.dispose();passwordMaterial?.dispose();
   }
 }
