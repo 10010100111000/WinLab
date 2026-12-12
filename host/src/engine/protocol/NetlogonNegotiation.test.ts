@@ -85,6 +85,16 @@ describe('Host-only Netlogon AES negotiation semantics', () => {
     account.reference = { ...account.reference, generation: 2 };
     expect(await server.netrServerAuthenticate3(peer, second.request)).toMatchObject({ ok: false, status: 'STATUS_NO_TRUST_SAM_ACCOUNT' });
     second.attempt.dispose();
+
+    // The member-side reference is independently part of the pending
+    // Authenticate3 fingerprint; replacing only that reference must also
+    // invalidate a challenge, even when the DC reference is unchanged.
+    account.reference = { ...account.reference, generation: 1 };
+    const third = await start();
+    account.memberReference = { ...account.memberReference, id: 'replacement-member-reference' };
+    expect(await server.netrServerAuthenticate3(peer, third.request))
+      .toMatchObject({ ok: false, status: 'STATUS_NO_TRUST_SAM_ACCOUNT' });
+    third.attempt.dispose();
   });
   it('rejects disabled accounts, mismatched computer names and duplicate pending challenges', async () => {
     const { server, peer, account, start } = await fixture();
