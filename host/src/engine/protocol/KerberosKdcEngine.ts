@@ -11,6 +11,8 @@ import {
 import {
   decodePac,
   decodePacAuthorizationData,
+  decodePacClientInfo,
+  decodePacRequestorSid,
   decodeWindowsSid,
   encodePacAuthorizationData,
   encodePacClientInfo,
@@ -19,7 +21,9 @@ import {
   fileTimeFromDate,
   PAC_BUFFER_TYPE,
   signPac,
+  signPacTgt,
   verifyPacSignatures,
+  verifyPacTgtSignatures,
   type PacBuffer,
   type PacLogonInfo
 } from './KerberosPac';
@@ -254,7 +258,6 @@ function pacLogonInfo(
     'PAC principal SID does not contain a valid RID.');
   const username = stringAttribute(user, 'sAMAccountName') || user.rdnValue;
   const machineName = lab.blueprint.machines[dc.machineId]?.displayName || '';
-  const badPasswordCount = Math.max(0, Math.min(0xffff, integerAttribute(user, 'badPwdCount') ?? 0));
   const logonCount = Math.max(0, Math.min(0xffff, integerAttribute(user, 'logonCount') ?? 0));
   return {
     logonTime: fileTimeFromDate(now),
@@ -264,13 +267,14 @@ function pacLogonInfo(
     passwordCanChange: 0n,
     passwordMustChange: MAX_FILETIME,
     effectiveName: username,
-    fullName: stringAttribute(user, 'displayName') || stringAttribute(user, 'cn') || username,
-    logonScript: stringAttribute(user, 'scriptPath') || '',
-    profilePath: stringAttribute(user, 'profilePath') || '',
-    homeDirectory: stringAttribute(user, 'homeDirectory') || '',
-    homeDirectoryDrive: stringAttribute(user, 'homeDrive') || '',
+    // This KDC profile issues network-service tickets, not interactive logons.
+    fullName: '',
+    logonScript: '',
+    profilePath: '',
+    homeDirectory: '',
+    homeDirectoryDrive: '',
     logonCount,
-    badPasswordCount,
+    badPasswordCount: 0,
     userId: userRid,
     primaryGroupId,
     groupIds: [...groupRids].sort((left, right) => left - right)
@@ -283,10 +287,10 @@ function pacLogonInfo(
     reserved1: [0, 0],
     userAccountControl: integerAttribute(user, 'userAccountControl') ?? 512,
     subAuthStatus: 0,
-    lastSuccessfulILogon: 0n,
-    lastFailedILogon: 0n,
-    failedLogonCount: badPasswordCount,
-    reserved3: [0, 0, 0, 0, 0, 0, 0],
+    lastSuccessfulILogon: MAX_FILETIME,
+    lastFailedILogon: MAX_FILETIME,
+    failedILogonCount: 0,
+    reserved3: 0,
     extraSids: [{ sid: PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY, attributes: PAC_GROUP_ATTRIBUTES }],
     resourceGroupIds: []
   };
@@ -390,7 +394,7 @@ export class KerberosKdcEngine {
     if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
 
     let response: Uint8Array;
-    try { response = await this.dispatchAs(labId, target, message, path); }
+    try { response = await this.dispatchAs(labId, targetLab, target, message, path); }
     catch (cause) {
       return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Kerberos AS processing failed.');
     }
@@ -475,7 +479,7 @@ export class KerberosKdcEngine {
     if (!target) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
 
     let response: Uint8Array;
-    try { response = await this.dispatchTgs(labId, target, message, path); }
+    try { response = await this.dispatchTgs(labId, targetLab, target, message, path); }
     catch (cause) {
       return fail('KDC_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'Kerberos TGS processing failed.');
     }
@@ -507,6 +511,7 @@ export class KerberosKdcEngine {
 
   private async dispatchTgs(
     labId: string,
+    lab: LabRecord,
     target: KdcTarget,
     payload: Uint8Array,
     path: HostUdpDeliveryPath
@@ -845,6 +850,7 @@ export class KerberosKdcEngine {
 
   private async dispatchAs(
     labId: string,
+    lab: LabRecord,
     target: KdcTarget,
     payload: Uint8Array,
     path: HostUdpDeliveryPath
@@ -1003,21 +1009,15 @@ export class KerberosKdcEngine {
         endtime,
         ...(renewTill ? { renewTill } : {})
       };
-      const ticketChecksumInput = encodeEncTicketPartForPacChecksum({
-        ...ticketPartBase,
-        authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
-      });
       const pac = await this.keyVault.withKeySet(krbtgt.scope, krbtgt.reference, keys =>
-        signPac(pacBaseBuffers(lab, target.domain, target.dc, user, nowDate), {
-          serviceKey: keyForEtype(keys, etype),
-          krbtgtKey: keyForEtype(keys, etype)
-        }, ticketChecksumInput)
+        signPacTgt(pacBaseBuffers(lab, target.domain, target.dc, user, nowDate),
+          keyForEtype(keys, etype))
       );
-      ticketChecksumInput.fill(0);
       if (!pac) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The KDC could not sign the TGT PAC.');
       const authorizationData = encodePacAuthorizationData(pac);
       pac.fill(0);
       ticketPlaintext = encodeEncTicketPart({ ...ticketPartBase, authorizationData });
+      for (const element of authorizationData) element.data.fill(0);
       const ticketCipher = await this.keyVault.withKeySet(krbtgt.scope, krbtgt.reference, keys =>
         kerberosAesEncrypt(etype === 18 ? keys.aes256 : keys.aes128, 2, ticketPlaintext!, this.cryptoProvider)
       );
