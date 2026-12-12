@@ -92,7 +92,7 @@ describe('LDAPv3 BER wire codec', () => {
     const guid = '00112233-4455-6677-8899-aabbccddeeff';
     expect(decodeGuidValue(encodeGuidValue(guid))).toBe(guid);
     const sid = encodeSidValue('S-1-5-21-111-222-333-1104');
-    expect([...sid.slice(0, 8)]).toEqual([1, 4, 0, 0, 0, 0, 0, 5]);
+    expect([...sid.slice(0, 8)]).toEqual([1, 5, 0, 0, 0, 0, 0, 5]);
     expect(new DataView(sid.buffer).getUint32(8, true)).toBe(21);
     expect(new DataView(sid.buffer).getUint32(24, true)).toBe(1104);
   });
