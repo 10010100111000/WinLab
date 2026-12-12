@@ -426,6 +426,10 @@ export class KerberosKdcEngine {
         return this.error(target.domain, KDC_ERROR.badOption, 'The requested TGS KDC option is not supported.');
       }
     }
+    if (request.padata.some(value => value.type !== 1)) {
+      return this.error(target.domain, KDC_ERROR.padataTypeNotSupported,
+        'Only PA-TGS-REQ is supported until the remaining Kerberos PA-DATA types are implemented.');
+    }
     const paTgsReq = request.padata.filter(value => value.type === 1);
     if (paTgsReq.length !== 1) {
       return this.error(target.domain, KDC_ERROR.badIntegrity, 'TGS-REQ must contain exactly one PA-TGS-REQ.');
@@ -740,9 +744,9 @@ export class KerberosKdcEngine {
     try { request = decodeAsReq(payload); }
     catch { throw new Error('The KDC received a malformed AS-REQ DER message.'); }
     const realm = target.domain.dnsName.toUpperCase();
-    if (request.padata.some(item => item.type === 128)) {
+    if (request.padata.some(item => item.type !== 2)) {
       return this.error(target.domain, KDC_ERROR.padataTypeNotSupported,
-        'PA-PAC-REQUEST is not supported until PAC issuance is implemented.');
+        'Only PA-ENC-TIMESTAMP is supported until the remaining Kerberos PA-DATA types are implemented.');
     }
     if (request.kdcOptions.length !== 4) {
       return this.error(target.domain, KDC_ERROR.badOption, 'Only 32-bit KDCOptions are supported.');
