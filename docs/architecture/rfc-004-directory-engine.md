@@ -1069,6 +1069,7 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 - Hosted ADUC 使用 Host Directory 的只读结果投影，提供域账户登录、退出、刷新和可读属性查看。该投影仅存在于当前窗口，不是另一份目录数据库。
 - Hosted PowerShell 支持 Get-ADUser、Get-ADGroup、Get-ADComputer、Get-ADOrganizationalUnit、Get-ADObject、Get-ADGroupMember、Get-ADPrincipalGroupMembership、Get-ADDomain。查询使用当前 Host 身份，支持有限的 Identity、Filter、LDAPFilter、SearchBase / SearchScope；不支持的过滤规则或 Server / Credential 参数明确报错。
 - Directory Client 已封装对象 CRUD、成员关系和密码操作；常用 PowerShell 写命令已接入，ADUC 常用单对象写入对话框已迁移。未迁移的 Hosted ActiveDirectory 命令明确拒绝执行，不回退到本地目录。
+- Hosted Domain Join 暴露 \`joinPreflight\`、\`prepareJoin\`、\`enableJoinAccount\`、\`joinDomain\` 和 \`joinStatus\`。Join 由 Host 验证 Domain Admin 凭据与目录权限、启用 Computer 账户，并通过 NRPC Secure RPC 完成机器信任验证；Runtime 只接收公开 Membership 状态，不接触机器密码或 MachineTrustReference。
 - Browser Integration Test 通过实际 AD DS 提升模型建立目录环境，验证 Host 预检查无副作用、正常重启后保留 Forest、ADUC 和 PowerShell 可见同一 Host 对象、Revision 冲突及退出后的结果清除。
 - **尚未完成**：完整 ADUC 属性页及 Security / Advanced Security Settings、完整 PowerShell 写命令参数与批量操作、ADAC / GPO 等其他 Legacy 消费者迁移。不要将本阶段解释为 Hosted AD 全部工具已完成迁移。
 
