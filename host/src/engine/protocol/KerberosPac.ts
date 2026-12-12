@@ -1,3 +1,4 @@
+import { kerberosAesChecksum } from './KerberosAesCrypto';
 import { decodeAuthorizationData, encodeAuthorizationData, type KerberosAuthorizationDataElement } from './KerberosWire';
 const MAX_PAC_BUFFERS = 64;
 const MAX_PAC_BUFFER_SIZE = 1_048_576;
@@ -351,6 +352,151 @@ export function decodePacSignatureData(value: Uint8Array): { signatureType: numb
   const signatureType = new DataView(value.buffer, value.byteOffset, value.byteLength).getInt32(0, true);
   requirePac(signatureType === 15 || signatureType === 16, 'PAC signature type is unsupported.');
   return { signatureType, signature: value.slice(4) };
+}
+
+function pacBufferRange(pac: Uint8Array, bufferType: number): { offset: number; size: number } | null {
+  const view = new DataView(pac.buffer, pac.byteOffset, pac.byteLength);
+  const count = view.getUint32(0, true);
+  for (let index = 0; index < count; index += 1) {
+    const entryOffset = 8 + index * 16;
+    if (view.getUint32(entryOffset, true) !== bufferType) continue;
+    const size = view.getUint32(entryOffset + 4, true);
+    const offset = Number(view.getBigUint64(entryOffset + 8, true));
+    return { offset, size };
+  }
+  return null;
+}
+
+function pacSignature(pac: Uint8Array, bufferType: number): { signatureType: number; signature: Uint8Array; offset: number } {
+  const range = pacBufferRange(pac, bufferType);
+  requirePac(!!range && range.size === 16, 'PAC signature buffer is missing or malformed.');
+  const view = new DataView(pac.buffer, pac.byteOffset + range!.offset, range!.size);
+  const signatureType = view.getInt32(0, true);
+  requirePac(signatureType === 15 || signatureType === 16, 'PAC signature buffer uses an unsupported checksum type.');
+  return { signatureType, signature: pac.slice(range!.offset + 4, range!.offset + 16), offset: range!.offset };
+}
+
+function patchPacSignature(pac: Uint8Array, bufferType: number, signatureType: number, signature: Uint8Array): void {
+  const range = pacBufferRange(pac, bufferType);
+  requirePac(!!range && range.size === 16, 'PAC signature buffer is missing or malformed.');
+  pac.set(encodePacSignatureData(signatureType, signature), range!.offset);
+}
+
+function zeroPacSignature(pac: Uint8Array, bufferType: number): void {
+  const range = pacBufferRange(pac, bufferType);
+  requirePac(!!range && range.size === 16, 'PAC signature buffer is missing or malformed.');
+  pac.fill(0, range!.offset + 4, range!.offset + 16);
+}
+
+function zeroAllPacSignatures(pac: Uint8Array): void {
+  for (const type of [
+    PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+    PAC_BUFFER_TYPE.KDC_CHECKSUM,
+    PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+    PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+  ]) zeroPacSignature(pac, type);
+}
+
+function checksumTypeForKey(key: Uint8Array): number {
+  requirePac(key instanceof Uint8Array && (key.length === 16 || key.length === 32),
+    'PAC signing keys must be AES128 or AES256.');
+  return key.length === 16 ? 15 : 16;
+}
+
+function constantTimeEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) difference |= left[index] ^ right[index];
+  return difference === 0;
+}
+
+export async function signPac(
+  baseBuffers: PacBuffer[],
+  keys: { serviceKey: Uint8Array; krbtgtKey: Uint8Array },
+  ticketChecksumInput: Uint8Array
+): Promise<Uint8Array> {
+  requirePac(ticketChecksumInput instanceof Uint8Array && ticketChecksumInput.length > 0
+    && ticketChecksumInput.length <= MAX_PAC_SIZE, 'PAC ticket-checksum input is invalid.');
+  const signatureTypes = [
+    PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+    PAC_BUFFER_TYPE.KDC_CHECKSUM,
+    PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+    PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+  ];
+  requirePac(!baseBuffers.some(buffer => signatureTypes.includes(buffer.type)),
+    'PAC base buffers must not contain pre-existing signature buffers.');
+  const serviceSignatureType = checksumTypeForKey(keys.serviceKey);
+  const kdcSignatureType = checksumTypeForKey(keys.krbtgtKey);
+  let pac = encodePac([
+    ...baseBuffers,
+    { type: PAC_BUFFER_TYPE.SERVER_CHECKSUM, data: encodePacSignatureData(serviceSignatureType, new Uint8Array(12)) },
+    { type: PAC_BUFFER_TYPE.KDC_CHECKSUM, data: encodePacSignatureData(kdcSignatureType, new Uint8Array(12)) },
+    { type: PAC_BUFFER_TYPE.TICKET_CHECKSUM, data: encodePacSignatureData(kdcSignatureType, new Uint8Array(12)) },
+    { type: PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM, data: encodePacSignatureData(kdcSignatureType, new Uint8Array(12)) }
+  ]);
+
+  const ticketChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, ticketChecksumInput);
+  patchPacSignature(pac, PAC_BUFFER_TYPE.TICKET_CHECKSUM, kdcSignatureType, ticketChecksum);
+
+  const extendedInput = pac.slice();
+  zeroAllPacSignatures(extendedInput);
+  const extendedChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, extendedInput);
+  patchPacSignature(pac, PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM, kdcSignatureType, extendedChecksum);
+
+  const serverInput = pac.slice();
+  zeroPacSignature(serverInput, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+  zeroPacSignature(serverInput, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+  const serverChecksum = await kerberosAesChecksum(keys.serviceKey, 17, serverInput);
+  patchPacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM, serviceSignatureType, serverChecksum);
+
+  const kdcChecksum = await kerberosAesChecksum(keys.krbtgtKey, 17, serverChecksum);
+  patchPacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM, kdcSignatureType, kdcChecksum);
+  return pac;
+}
+
+export async function verifyPacSignatures(
+  pac: Uint8Array,
+  keys: { serviceKey: Uint8Array; krbtgtKey: Uint8Array },
+  ticketChecksumInput: Uint8Array
+): Promise<boolean> {
+  try {
+    const buffers = decodePac(pac);
+    for (const type of [
+      PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+      PAC_BUFFER_TYPE.KDC_CHECKSUM,
+      PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+      PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+    ]) {
+      if (!buffers.some(buffer => buffer.type === type && buffer.data.length === 16)) return false;
+    }
+    const serviceType = checksumTypeForKey(keys.serviceKey);
+    const kdcType = checksumTypeForKey(keys.krbtgtKey);
+    const server = pacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+    const kdc = pacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+    const ticket = pacSignature(pac, PAC_BUFFER_TYPE.TICKET_CHECKSUM);
+    const extended = pacSignature(pac, PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM);
+    if (server.signatureType !== serviceType || kdc.signatureType !== kdcType
+      || ticket.signatureType !== kdcType || extended.signatureType !== kdcType) return false;
+
+    const expectedTicket = await kerberosAesChecksum(keys.krbtgtKey, 17, ticketChecksumInput);
+    if (!constantTimeEqual(ticket.signature, expectedTicket)) return false;
+
+    const extendedInput = pac.slice();
+    zeroAllPacSignatures(extendedInput);
+    const expectedExtended = await kerberosAesChecksum(keys.krbtgtKey, 17, extendedInput);
+    if (!constantTimeEqual(extended.signature, expectedExtended)) return false;
+
+    const serverInput = pac.slice();
+    zeroPacSignature(serverInput, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+    zeroPacSignature(serverInput, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+    const expectedServer = await kerberosAesChecksum(keys.serviceKey, 17, serverInput);
+    if (!constantTimeEqual(server.signature, expectedServer)) return false;
+
+    const expectedKdc = await kerberosAesChecksum(keys.krbtgtKey, 17, server.signature);
+    return constantTimeEqual(kdc.signature, expectedKdc);
+  } catch {
+    return false;
+  }
 }
 
 export function encodePac(buffers: PacBuffer[]): Uint8Array {
