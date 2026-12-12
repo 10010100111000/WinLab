@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { DirectoryObjectRecord, LabRecord } from '../../types';
+import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
-import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
+import { KerberosKeyVault, MemoryKerberosKeyVaultStorage } from '../../storage/KerberosKeyVault';
 import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
@@ -76,7 +76,7 @@ describe('Kerberos KDC AS Exchange', () => {
   let network: NetworkEngine;
   let kdc: KerberosKdcEngine;
   let admin: DirectoryObjectRecord;
-  let domain: ReturnType<typeof Object.values<LabRecord['runtimeState']['domains']>[number]>;
+  let domain: DomainState;
 
   beforeEach(async () => {
     repository = new MemoryRepository();
@@ -122,9 +122,7 @@ describe('Kerberos KDC AS Exchange', () => {
   }
 
   async function timestampPadata(password: string, time = new Date(fixedNow), microseconds = 123456): Promise<KerberosPaData> {
-    const scope: KerberosKeyScope = {
-      labId, domainId: domain.id, principalSid: admin.objectSid!,
-      principalName: 'Administrator', realm: domain.dnsName, kind: 'user'
+    // Password-derived Kerberos key scope is owned by the Directory Authentication Engine.
     };
     const key = await kerberosAesStringToKey(password, 'CORP.EXAMPLE.TESTAdministrator', 32);
     const plaintext = encodePaEncTsEnc(time, microseconds);
