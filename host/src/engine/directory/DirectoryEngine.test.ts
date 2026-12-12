@@ -413,6 +413,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(concurrentEnable.filter(value=>value.ok)).toHaveLength(1);
     expect(concurrentEnable.filter(value=>!value.ok)).toHaveLength(1);
     const currentJoinArgs={...enableArgs,expectedRevision:state().directoryRevision};
+    expect(await join.join(rpc,49160,labId,'server-01',clientRuntimeId,
+      {...currentJoinArgs,expectedRevision:currentJoinArgs.expectedRevision-1},'corr-stale-join-retry'))
+      .toMatchObject({ok:false,error:{code:'DIRECTORY_REVISION_CONFLICT'}});
     const joined=await join.join(rpc,49160,labId,'server-01',clientRuntimeId,currentJoinArgs,'corr-full-domain-join');
     if(!joined.ok)throw new Error('Domain Join failed: '+JSON.stringify(joined));
     expect(joined).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
@@ -435,6 +438,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await nrpc()).toMatchObject({ok:true,result:{mutualAuthentication:true,accountRid:resolved.accountRid}});
     expect(await status()).toMatchObject({ok:true,result:{phase:'joined',accountEnabled:true,
       secureChannelState:'established',joined:true,trustEstablished:true}});
+    const idempotentJoin=await join.join(rpc,49160,labId,'server-01',clientRuntimeId,
+      {...currentJoinArgs,expectedRevision:currentJoinArgs.expectedRevision-1},'corr-idempotent-join');
+    expect(idempotentJoin).toMatchObject({ok:true,result:{phase:'joined',joined:true,trustEstablished:true}});
+    const wrongDomainGuid=domain.domainGuid.replace(/^[0-9a-f]/i,value=>value.toLowerCase()==='0'?'1':'0');
+    expect(await join.join(rpc,49160,labId,'server-01',clientRuntimeId,
+      {...currentJoinArgs,expectedDomainGuid:wrongDomainGuid},'corr-wrong-domain-join'))
+      .toMatchObject({ok:false,error:{code:'DOMAIN_JOIN_DC_UNAVAILABLE'}});
     const oldMemberRef=joinedMembership.machineTrustRef!;
     const channelResult=await establishNetlogonSecureChannel(rpc,trustVault,scope,oldMemberRef,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
