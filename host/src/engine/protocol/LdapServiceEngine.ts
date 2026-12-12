@@ -617,7 +617,7 @@ export class LdapServiceEngine {
 
     const donePayload = encodeSearchDone(
       messageId, resultCode, resultCode === LDAP_RESULT.success ? '' : 'The LDAP Search result limit was exceeded.',
-      paged ? requestedPageSize : 0, nextCookie
+      paged ? page.total : 0, nextCookie, '', paged
     );
     const doneDelivery = await this.deliverResponse(labId, delivery.result, donePayload, correlationId);
     if (!doneDelivery.ok) return doneDelivery;
