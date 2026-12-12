@@ -953,8 +953,8 @@ describe('Kerberos KDC AS Exchange', () => {
     };
     repository.lab.runtimeState.machines[clientMachineId].domainMembership = {
       kind: 'account-provisioned',
-      phase: 'joined',
-      secureChannelState: 'established',
+      phase: 'account-enabled',
+      secureChannelState: 'not-established',
       domainId: domain.id,
       domainControllerId: dc.id,
       computerObjectId: computer.id,
@@ -969,16 +969,26 @@ describe('Kerberos KDC AS Exchange', () => {
     if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
     expect(tgt.ok).toBe(true);
 
+    const computerScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: currentReplica.objects[computer.id].objectSid!,
+      principalName: machineName + '$', realm: domain.dnsName, kind: 'computer'
+    };
+    const blockedBeforeJoin = await new KerberosTgsClient(kdc, () => fixedNow + 500).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
+    });
+    expect(blockedBeforeJoin.ok).toBe(false);
+    if (!blockedBeforeJoin.ok) expect(blockedBeforeJoin.error.kerberosErrorCode).toBe(29);
+    expect(await keyVault.referenceById(computerScope, pair.dc.id)).toBeNull();
+
+    repository.lab.runtimeState.machines[clientMachineId].domainMembership!.phase = 'joined';
+    repository.lab.runtimeState.machines[clientMachineId].domainMembership!.secureChannelState = 'established';
     const firstTicket = await new KerberosTgsClient(kdc, () => fixedNow + 1000).requestServiceTicket({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
     });
     expect(firstTicket.ok).toBe(true);
     if (!firstTicket.ok) throw new Error(firstTicket.error.code + ': ' + firstTicket.error.message);
-    const computerScope: KerberosKeyScope = {
-      labId, domainId: domain.id, principalSid: currentReplica.objects[computer.id].objectSid!,
-      principalName: machineName + '$', realm: domain.dnsName, kind: 'computer'
-    };
     const firstReference = await keyVault.referenceById(computerScope, pair.dc.id);
     expect(firstReference).not.toBeNull();
     expect(firstReference?.kvno).toBe(1);
