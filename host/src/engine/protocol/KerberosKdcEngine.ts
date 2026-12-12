@@ -1,5 +1,6 @@
 import type { LabRecord, DirectoryObjectRecord, DirectoryReplicaState, DomainState, DomainControllerState } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
+import { buildTokenSids } from '../directory/DirectoryAuthenticationEngine';
 import type { NetworkEngine, HostUdpDeliveryPath } from '../network/NetworkEngine';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import {
@@ -8,8 +9,24 @@ import {
   kerberosAesVerifyChecksum
 } from './KerberosAesCrypto';
 import {
+  decodePac,
+  decodePacAuthorizationData,
+  decodeWindowsSid,
+  encodePacAuthorizationData,
+  encodePacClientInfo,
+  encodePacLogonInfo,
+  encodePacRequestorSid,
+  fileTimeFromDate,
+  PAC_BUFFER_TYPE,
+  signPac,
+  verifyPacSignatures,
+  type PacBuffer,
+  type PacLogonInfo
+} from './KerberosPac';
+import {
   decodeAsReq,
   decodeEncTicketPart,
+  encodeEncTicketPartForPacChecksum,
   decodeEncryptedData,
   decodePaEncTsEnc,
   encodeAsRep,
@@ -20,6 +37,7 @@ import {
   encodeMethodData,
   kerberosFlags,
   type KerberosAsReq,
+  type KerberosEncTicketPart,
   type KerberosPrincipalName
 } from './KerberosWire';
 import {
@@ -208,6 +226,91 @@ function krbtgtScope(labId: string, domain: DomainState, object: DirectoryObject
     labId, domainId: domain.id, principalSid: object.objectSid,
     principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
   };
+}
+
+const MAX_FILETIME = 0x7fffffffffffffffn;
+const PAC_GROUP_ATTRIBUTES = 0x00000007;
+const PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY = 'S-1-18-1';
+
+function pacLogonInfo(
+  lab: LabRecord,
+  domain: DomainState,
+  dc: DomainControllerState,
+  user: DirectoryObjectRecord,
+  now: Date
+): PacLogonInfo {
+  requireKdc(!!user.objectSid, 'PAC principal has no objectSid.');
+  const domainPrefix = domain.domainSid + '-';
+  const groupRids = new Set<number>();
+  for (const sid of buildTokenSids(lab, user, domain.domainSid)) {
+    if (!sid.startsWith(domainPrefix) || sid.toUpperCase() === user.objectSid!.toUpperCase()) continue;
+    const rid = Number(sid.slice(domainPrefix.length));
+    if (Number.isSafeInteger(rid) && rid >= 0 && rid <= 0xffffffff) groupRids.add(rid);
+  }
+  const primaryGroupId = integerAttribute(user, 'primaryGroupID') ?? 513;
+  groupRids.add(primaryGroupId);
+  const userRid = Number(user.objectSid.split('-').pop());
+  requireKdc(Number.isSafeInteger(userRid) && userRid >= 0 && userRid <= 0xffffffff,
+    'PAC principal SID does not contain a valid RID.');
+  const username = stringAttribute(user, 'sAMAccountName') || user.rdnValue;
+  const machineName = lab.blueprint.machines[dc.machineId]?.displayName || '';
+  const badPasswordCount = Math.max(0, Math.min(0xffff, integerAttribute(user, 'badPwdCount') ?? 0));
+  const logonCount = Math.max(0, Math.min(0xffff, integerAttribute(user, 'logonCount') ?? 0));
+  return {
+    logonTime: fileTimeFromDate(now),
+    logoffTime: MAX_FILETIME,
+    kickOffTime: MAX_FILETIME,
+    passwordLastSet: 0n,
+    passwordCanChange: 0n,
+    passwordMustChange: MAX_FILETIME,
+    effectiveName: username,
+    fullName: stringAttribute(user, 'displayName') || stringAttribute(user, 'cn') || username,
+    logonScript: stringAttribute(user, 'scriptPath') || '',
+    profilePath: stringAttribute(user, 'profilePath') || '',
+    homeDirectory: stringAttribute(user, 'homeDirectory') || '',
+    homeDirectoryDrive: stringAttribute(user, 'homeDrive') || '',
+    logonCount,
+    badPasswordCount,
+    userId: userRid,
+    primaryGroupId,
+    groupIds: [...groupRids].sort((left, right) => left - right)
+      .map(relativeId => ({ relativeId, attributes: PAC_GROUP_ATTRIBUTES })),
+    userFlags: 0x20,
+    userSessionKey: new Uint8Array(16),
+    logonServer: machineName.toUpperCase(),
+    logonDomainName: domain.netbiosName,
+    logonDomainId: domain.domainSid,
+    reserved1: [0, 0],
+    userAccountControl: integerAttribute(user, 'userAccountControl') ?? 512,
+    subAuthStatus: 0,
+    lastSuccessfulILogon: 0n,
+    lastFailedILogon: 0n,
+    failedLogonCount: badPasswordCount,
+    reserved3: [0, 0, 0, 0, 0, 0, 0],
+    extraSids: [{ sid: PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY, attributes: PAC_GROUP_ATTRIBUTES }],
+    resourceGroupIds: []
+  };
+}
+
+function pacBaseBuffers(
+  lab: LabRecord,
+  domain: DomainState,
+  dc: DomainControllerState,
+  user: DirectoryObjectRecord,
+  now: Date
+): PacBuffer[] {
+  const username = stringAttribute(user, 'sAMAccountName') || user.rdnValue;
+  return [
+    { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(pacLogonInfo(lab, domain, dc, user, now)) },
+    { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), username) },
+    { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(user.objectSid!) }
+  ];
+}
+
+function keyForEtype(keys: { aes128: Uint8Array; aes256: Uint8Array }, etype: number): Uint8Array {
+  if (etype === 18) return keys.aes256;
+  if (etype === 17) return keys.aes128;
+  throw new Error('PAC signing requires AES128 or AES256.');
 }
 
 function principalName(value: string): KerberosPrincipalName {
