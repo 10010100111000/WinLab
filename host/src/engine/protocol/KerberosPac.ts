@@ -122,7 +122,8 @@ export function encodeWindowsSid(value: string): Uint8Array {
 class Ndr32Writer {
   private readonly bytes: number[] = [];
   private readonly deferred: Array<() => void> = [];
-  private nextPointer = NDR_POINTER_BASE;
+  private nextPointer = NDR_POINTER_BASE + 4;
+  private deferredIndex = 0;
 
   get length(): number {
     return this.bytes.length;
@@ -177,9 +178,8 @@ class Ndr32Writer {
   }
 
   flushDeferred(): void {
-    let index = 0;
-    while (index < this.deferred.length) {
-      this.deferred[index++]();
+    while (this.deferredIndex < this.deferred.length) {
+      this.deferred[this.deferredIndex++]();
       requirePac(this.bytes.length <= MAX_PAC_SIZE, 'NDR PAC logon information exceeds the supported size.');
     }
   }
@@ -311,12 +311,14 @@ export function encodePacLogonInfo(value: PacLogonInfo): Uint8Array {
     ? () => writeSid(writer, value.resourceGroupDomainSid!)
     : undefined);
   writeGroupArray(writer, value.resourceGroupIds || []);
-  const result = writer.finish();
-  writer.patchU32(objectLengthOffset, result.length - 16);
-  return result;
+  writer.flushDeferred();
+  writer.patchU32(objectLengthOffset, writer.length - 16);
+  return writer.finish();
 }
 
 export function encodePacClientInfo(clientId: bigint, accountName: string): Uint8Array {
+  requirePac(typeof clientId === 'bigint' && clientId >= 0n && clientId <= 0xffffffffffffffffn,
+    'PAC_CLIENT_INFO ClientId is invalid.');
   const name = encodeUtf16(accountName);
   requirePac(name.length > 0 && name.length <= MAX_UNICODE_BYTES,
     'PAC_CLIENT_INFO account name length is invalid.');
