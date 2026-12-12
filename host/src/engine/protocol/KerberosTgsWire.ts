@@ -10,7 +10,8 @@ import {
   derGeneralizedTime,
   derInteger,
   derOctetString,
-  derSequence
+  derSequence,
+  derTlv
 } from './KerberosDer';
 import {
   decodeEncryptedData,
@@ -267,25 +268,21 @@ export function decodeApReq(data: Uint8Array): KerberosApReq {
       'Kerberos APOptions must contain 32 bits.');
     return flags.value;
   });
-  const ticket = readContext(sequence, 3, value => decodeTicket(value.readElement(0x61).value));
+  const ticket = readContext(sequence, 3, value => {
+    const element = value.readElement(0x61);
+    value.finish();
+    return decodeTicket(derTlv(0x61, element.value));
+  });
   const authenticator = readContext(sequence, 4, value => {
     const encoded = value.readElement(0x30);
     value.finish();
-    // Re-wrap the already parsed EncryptedData SEQUENCE for the strict shared decoder.
-    const length = encoded.value.length;
-    const prefix = length < 0x80 ? Uint8Array.of(0x30, length)
-      : length < 0x100 ? Uint8Array.of(0x30, 0x81, length)
-        : Uint8Array.of(0x30, 0x82, (length >>> 8) & 0xff, length & 0xff);
-    const der = new Uint8Array(prefix.length + length);
-    der.set(prefix);
-    der.set(encoded.value, prefix.length);
-    return decodeEncryptedData(der);
+    return decodeEncryptedData(derTlv(0x30, encoded.value));
   });
   sequence.finish();
   return { apOptions, ticket, authenticator };
 }
 
-function encodeKdcReqBody(value: KerberosKdcReqBody): Uint8Array {
+export function encodeKdcReqBody(value: KerberosKdcReqBody): Uint8Array {
   requireTgs(value.kdcOptions instanceof Uint8Array && value.kdcOptions.length === 4,
     'Kerberos KDCOptions must contain exactly 32 bits.');
   requireTgs(typeof value.realm === 'string' && value.realm.length > 0 && value.realm.length <= 253,
@@ -411,27 +408,13 @@ export function decodeTgsRep(data: Uint8Array): KerberosTgsRep {
   const cname = readContextPrincipal(sequence, 4);
   const ticket = readContext(sequence, 5, value => {
     const element = value.readElement(0x61);
-    const length = element.value.length;
-    const prefix = length < 0x80 ? Uint8Array.of(0x61, length)
-      : length < 0x100 ? Uint8Array.of(0x61, 0x81, length)
-        : Uint8Array.of(0x61, 0x82, (length >>> 8) & 0xff, length & 0xff);
-    const der = new Uint8Array(prefix.length + length);
-    der.set(prefix);
-    der.set(element.value, prefix.length);
     value.finish();
-    return decodeTicket(der);
+    return decodeTicket(derTlv(0x61, element.value));
   });
   const encryptedPart = readContext(sequence, 6, value => {
     const element = value.readElement(0x30);
-    const length = element.value.length;
-    const prefix = length < 0x80 ? Uint8Array.of(0x30, length)
-      : length < 0x100 ? Uint8Array.of(0x30, 0x81, length)
-        : Uint8Array.of(0x30, 0x82, (length >>> 8) & 0xff, length & 0xff);
-    const der = new Uint8Array(prefix.length + length);
-    der.set(prefix);
-    der.set(element.value, prefix.length);
     value.finish();
-    return decodeEncryptedData(der);
+    return decodeEncryptedData(derTlv(0x30, element.value));
   });
   sequence.finish();
   return { crealm, cname, ticket, encryptedPart, padata };
