@@ -950,8 +950,8 @@ describe('Kerberos KDC AS Exchange', () => {
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
     });
-    expect(tgt.ok).toBe(true);
     if (!tgt.ok) throw new Error(tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.ok).toBe(true);
 
     const firstTicket = await new KerberosTgsClient(kdc, () => fixedNow + 1000).requestServiceTicket({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
