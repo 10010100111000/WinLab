@@ -187,6 +187,7 @@ function encodeFilter(filter: LdapFilter): Uint8Array {
   if (filter.op === 'not') return tlv(0xa2, encodeFilter(filter.filter));
   if (filter.op === 'eq') return tlv(0xa3, octets(filter.attribute), octets(filter.value));
   if (filter.op === 'present') return tlv(0x87, encoder.encode(filter.attribute));
+  if (filter.op !== 'substring') throw new LdapWireError(18, 'The LDAP filter type is not supported.');
   const components: Uint8Array[] = [];
   if (filter.initial !== undefined) components.push(tlv(0x80, encoder.encode(filter.initial)));
   for (const value of filter.any) components.push(tlv(0x81, encoder.encode(value)));
@@ -270,7 +271,7 @@ function encodePagedControl(pageSize: number, cookie: Uint8Array): Uint8Array {
 
 function decodeControls(reader: Reader): { pageSize: number; cookie: Uint8Array } {
   let pageSize = 0;
-  let cookie = new Uint8Array();
+  let cookie: Uint8Array<ArrayBufferLike> = new Uint8Array();
   while (!reader.done) {
     const control = reader.child(0x30);
     const oid = control.str();
@@ -383,7 +384,7 @@ export function decodeLdapRequest(payload: Uint8Array): LdapRequest {
     requireWire(scopeValue <= 2 && derefAliases === 0, 2, 'The LDAP Search scope or alias dereferencing mode is not supported.');
     requireWire(attributes.length <= 128 && attributes.every(value => value.length > 0 && value.length <= 128), 2, 'Invalid LDAP attribute selection.');
     let pageSize = 0;
-    let cookie = new Uint8Array();
+    let cookie: Uint8Array<ArrayBufferLike> = new Uint8Array();
     if (!message.done) {
       const controls = message.child(0xa0);
       const parsed = decodeControls(controls);
