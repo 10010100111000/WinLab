@@ -965,7 +965,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { preflight, result, status: await ws.directory.joinStatus(), session: await ws.directory.session(), legacyDirectory: ws.state.ad };
   });
   expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
-  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', joined: false, trustEstablished: false, secureChannel: 'not-implemented' });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', joined: false, trustEstablished: false, secureChannel: 'not-established' });
   expect(preparation.status).toMatchObject({ kind: 'account-provisioned', computerObjectId: preparation.result.computerObjectId, joined: false });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();

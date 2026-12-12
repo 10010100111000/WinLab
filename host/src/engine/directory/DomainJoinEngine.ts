@@ -1,13 +1,14 @@
 import { z } from 'zod';
-import type { LabRecord, DomainState, DomainControllerState, DirectoryReplicaState, DirectoryObjectRecord } from '../../types';
+import type { LabRecord, DomainState, DomainControllerState, DirectoryReplicaState, DirectoryObjectRecord,
+  DomainMembershipPreparation } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { MachineTrustVault, type MachineTrustPair, type MachineTrustScope } from '../../storage/MachineTrustVault';
 import type { CldapDcLocator, DcValidation } from '../protocol/CldapEngine';
 import { DC_FLAGS, DOMAIN_GUID_PATTERN } from '../protocol/CldapWire';
 import { resolveJoinPrincipal, type DirectoryAuthenticationEngine, type JoinCredentialProof } from './DirectoryAuthenticationEngine';
-import { checkDirectoryObjectAccess, stageDomainJoinAccount } from './DirectoryEngine';
+import { checkDirectoryObjectAccess, stageDomainJoinAccount, enableDomainJoinMachineAccount } from './DirectoryEngine';
 import { DirectoryAccessMask } from './access-check';
-import { DIRECTORY_CLASS_CATALOG } from './schema-catalog';
+import { DIRECTORY_ATTRIBUTE_CATALOG, DIRECTORY_CLASS_CATALOG } from './schema-catalog';
 
 type JoinError = { code: string; message: string; details?: Record<string, unknown> };
 type Result<T> = { ok: true; result: T } | { ok: false; error: JoinError };
@@ -23,6 +24,8 @@ const prepareSchema = requestSchema.extend({
   password: z.string().min(1).max(1024)
 }).strict();
 type Target = { domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState; parent: DirectoryObjectRecord };
+type PendingTarget = { domain:DomainState; dc:DomainControllerState; replica:DirectoryReplicaState;
+  account:DirectoryObjectRecord; membership:DomainMembershipPreparation };
 const mask = DC_FLAGS.DS | DC_FLAGS.LDAP | DC_FLAGS.WRITABLE | DC_FLAGS.KDC;
 
 function checkCaller(lab: LabRecord, machineId: string, runtimeId: string): Result<string> {
@@ -93,6 +96,73 @@ function authorized(target: Target, proof: JoinCredentialProof): boolean {
     && checkDirectoryObjectAccess(target.replica, target.parent, proof,
       DirectoryAccessMask.CreateChild, DIRECTORY_CLASS_CATALOG.computer.schemaIdGuid).granted;
 }
+function inspectPendingTarget(lab:LabRecord,machineId:string,runtimeId:string,
+  selected:DcValidation['selected']):Result<PendingTarget>{
+  const caller=checkCaller(lab,machineId,runtimeId);
+  if(!caller.ok)return caller;
+  const state=lab.runtimeState,membership=state.machines[machineId].domainMembership;
+  if(!membership)return fail('DOMAIN_JOIN_NOT_PREPARED','Prepare the Computer account before enabling it.');
+  if((selected.flags&mask)!==mask)return fail('DOMAIN_JOIN_DC_CAPABILITY','The selected DC must advertise DS, LDAP, writable and KDC capabilities.');
+  const domain=state.domains[membership.domainId],dc=state.domainControllers[membership.domainControllerId];
+  if(!domain||!dc||dc.domainId!==domain.id||domain.domainGuid.toLowerCase()!==selected.domainGuid.toLowerCase()||
+    domain.dnsName.toLowerCase()!==selected.dnsDomainName.toLowerCase())
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The selected DC does not match the prepared Domain membership.');
+  const controllers=Object.values(state.domainControllers).filter(value=>value.domainId===domain.id&&
+    value.promotionState==='active'&&value.ntdsServiceState==='running');
+  if(controllers.length!==1||controllers[0].id!==dc.id||Object.keys(state.domainControllers).length!==1)
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The prepared Domain Controller is no longer the unique writable DC.');
+  const facts=state.machineCapabilities[dc.machineId],dcMachine=state.machines[dc.machineId];
+  const endpoint=Object.values(state.machineNetworks[dc.machineId]?.interfaces||{}).some(nic=>
+    nic.adminState==='up'&&nic.addresses.some(address=>address.address===selected.address));
+  const forest=state.forests[domain.forestId];
+  const config=forest&&Object.values(state.directoryReplicas).find(replica=>
+    replica.domainControllerId===dc.id&&replica.partitionId===forest.configurationPartitionId);
+  const server=config?.objects[dc.serverObjectId];
+  const dcName=lab.blueprint.machines[dc.machineId]?.displayName;
+  if(dcMachine?.powerState!=='running'||dcMachine.bootState!=='ready'||!endpoint||
+    !facts?.installedRoles.includes('AD-Domain-Services')||facts.windowsServices.NTDS!=='running'||
+    facts.windowsServices.Netlogon!=='running'||facts.windowsServices.Kdc!=='running'||
+    !server||server.lifecycle!=='live'||!dcName||
+    server.rdnValue.toLowerCase()!==dcName.toLowerCase()||
+    (dcName+'.'+domain.dnsName).toLowerCase()!==selected.dnsHostName.toLowerCase())
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The prepared DC identity, endpoint or service state changed.');
+  const replicas=Object.values(state.directoryReplicas).filter(replica=>
+    replica.domainControllerId===dc.id&&replica.partitionId===domain.namingContextPartitionId&&replica.mode==='writable');
+  if(replicas.length!==1)return fail('DOMAIN_JOIN_DIRECTORY_UNAVAILABLE','The writable Domain NC is missing or ambiguous.');
+  const replica=replicas[0],account=replica.objects[membership.computerObjectId];
+  const name=caller.result.toLowerCase(),sam=name+'$',fqdn=name+'.'+domain.dnsName.toLowerCase();
+  const samValue=account?.attributes.sAMAccountName?.find(value=>value.type==='string');
+  const dnsValue=account?.attributes.dNSHostName?.find(value=>value.type==='string');
+  const uac=account?.attributes.userAccountControl?.find(value=>value.type==='integer');
+  const primary=account?.attributes.primaryGroupID?.find(value=>value.type==='integer');
+  const memberRef=membership.machineTrustRef,dcRef=account?.machineTrustRef;
+  const phase=membership.phase??'account-provisioned';
+  const expectedUac=phase==='account-provisioned'?4098:4096;
+  if(!account||account.lifecycle!=='live'||!account.objectClasses.includes('computer')||
+    account.rdnValue.toLowerCase()!==name||account.partitionId!==replica.partitionId||
+    !account.objectSid?.startsWith(domain.domainSid+'-')||account.credentialRef||
+    !memberRef||memberRef.endpoint!=='member'||!dcRef||dcRef.endpoint!=='dc'||
+    memberRef.pairId!==dcRef.pairId||memberRef.generation!==dcRef.generation||memberRef.id===dcRef.id||
+    samValue?.value.toLowerCase()!==sam||dnsValue?.value.toLowerCase()!==fqdn||
+    uac?.type!=='integer'||uac.value!==expectedUac||primary?.type!=='integer'||primary.value!==515)
+    return fail('DOMAIN_JOIN_DIRECTORY_UNAVAILABLE','The prepared Computer account no longer matches its membership state.');
+  const expectedSpns=new Set([name,fqdn].flatMap(value=>['host/'+value,'restrictedkrbhost/'+value]));
+  const collisions=Object.values(replica.objects).filter(object=>object.lifecycle==='live'&&
+    (object.attributes.sAMAccountName?.some(value=>value.type==='string'&&value.value.toLowerCase()===sam)||
+     object.attributes.dNSHostName?.some(value=>value.type==='string'&&value.value.toLowerCase()===fqdn)||
+     object.attributes.servicePrincipalName?.some(value=>value.type==='string'&&expectedSpns.has(value.value.toLowerCase()))));
+  if(collisions.length!==1||collisions[0].id!==account.id)
+    return fail('DOMAIN_JOIN_ACCOUNT_EXISTS','The prepared Computer identity is no longer unique.');
+  return {ok:true,result:{domain,dc,replica,account,membership}};
+}
+function authorizedToEnable(target:PendingTarget,proof:JoinCredentialProof):boolean{
+  const definition=DIRECTORY_ATTRIBUTE_CATALOG.userAccountControl;
+  const objectTypePath=[DIRECTORY_CLASS_CATALOG.computer.schemaIdGuid,
+    definition.attributeSecurityGuid,definition.schemaIdGuid].filter((value):value is string=>!!value);
+  return proof.tokenSids.includes(target.domain.domainSid+'-512')&&
+    checkDirectoryObjectAccess(target.replica,target.account,proof,DirectoryAccessMask.WriteProperty,undefined,objectTypePath).granted;
+}
+
 function publicMembership(lab: LabRecord, machineId: string) {
   const pending = lab.runtimeState.machines[machineId].domainMembership;
   const phase=pending?.phase??'account-provisioned';
@@ -135,6 +205,60 @@ export class DomainJoinEngine {
       pendingRequirements: ['authenticated-ldap-or-rpc', 'machine-shared-secret', 'netlogon-secure-channel']
     } };
   }
+  async enableAccount(labId:string,machineId:string,runtimeId:string,request:unknown,
+    correlationId:string=crypto.randomUUID()):Promise<Result<unknown>>{
+    const parsed=prepareSchema.safeParse(request);
+    if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain, expected GUID, revision and credentials are required.');
+    const {username,password,expectedRevision,expectedDomainGuid,...dnsRequest}=parsed.data;
+    const initial=await this.repository.getLab(labId);
+    const caller=checkCaller(initial,machineId,runtimeId);
+    if(!caller.ok)return caller;
+    if(initial.runtimeState.directoryRevision!==expectedRevision)
+      return fail('DIRECTORY_REVISION_CONFLICT','Refresh the Domain Join status before enabling the account.');
+    const located=await this.locator.locate(labId,machineId,{...dnsRequest,expectedDomainGuid,service:'dc'},correlationId);
+    if(!located.ok)return located;
+    const selected=located.result.selected;
+    const target=inspectPendingTarget(initial,machineId,runtimeId,selected);
+    if(!target.ok)return target;
+    if(target.result.membership.phase&&target.result.membership.phase!=='account-provisioned')
+      return fail('DOMAIN_JOIN_ACCOUNT_ALREADY_ENABLED','The prepared Computer account is already enabled.');
+    let proof:JoinCredentialProof|null;
+    try{proof=await this.authentication.verifyJoinCredentials(initial,target.result.domain.id,target.result.dc.id,username,password);}
+    catch{return fail('DOMAIN_JOIN_CREDENTIAL_FAILURE','Credential verifier could not be read.');}
+    if(!proof)return fail('INVALID_CREDENTIALS','The user name or password is incorrect.');
+    const verifiedProof=proof;
+    if(!authorizedToEnable(target.result,verifiedProof))
+      return fail('DIRECTORY_NOT_AUTHORIZED','Account enablement requires Domain Admins membership and effective Write Property permission on userAccountControl.');
+    let result:Result<unknown>;
+    try{
+      result=await this.repository.mutateLab<Result<unknown>>(labId,current=>{
+        const reject=(value:Result<never>)=>({changed:false,value});
+        if(current.runtimeState.directoryRevision!==expectedRevision||
+          current.runtimeState.networkRevision!==initial.runtimeState.networkRevision)
+          return reject(fail('DIRECTORY_REVISION_CONFLICT','Directory or network changed before account enablement commit.'));
+        const fresh=inspectPendingTarget(current,machineId,runtimeId,selected);
+        if(!fresh.ok)return reject(fresh);
+        if(fresh.result.account.id!==target.result.account.id||
+          (fresh.result.membership.phase??'account-provisioned')!=='account-provisioned')
+          return reject(fail('DIRECTORY_REVISION_CONFLICT','The prepared Computer account changed before enablement.'));
+        const freshPrincipal=resolveJoinPrincipal(current,fresh.result.domain.id,fresh.result.dc.id,username)?.proof;
+        if(!freshPrincipal||freshPrincipal.principalObjectId!==verifiedProof.principalObjectId||
+          freshPrincipal.principalSid!==verifiedProof.principalSid||
+          freshPrincipal.credentialRefId!==verifiedProof.credentialRefId||
+          freshPrincipal.controlVersion!==verifiedProof.controlVersion||
+          !authorizedToEnable(fresh.result,freshPrincipal))
+          return reject(fail('DIRECTORY_NOT_AUTHORIZED','Credentials or Write Property authorization changed before commit.'));
+        const enabled=enableDomainJoinMachineAccount(current,machineId,fresh.result.membership.machineTrustRef!,
+          freshPrincipal.principalSid,correlationId,this.now());
+        if(!enabled.ok)return reject(fail(enabled.error.code,enabled.error.message));
+        return {changed:true,value:{ok:true,result:{
+          ...publicMembership(current,machineId),directoryRevision:enabled.directoryRevision
+        }}};
+      });
+    }catch{result=fail('DIRECTORY_PERSISTENCE_FAILED','The Computer account enablement could not be committed.');}
+    return result;
+  }
+
   async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {
     const parsed = prepareSchema.safeParse(request);
     if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain, expected GUID, revision and credentials are required.');

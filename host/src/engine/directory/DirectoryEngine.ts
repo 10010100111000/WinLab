@@ -1555,6 +1555,7 @@ export function rotateDomainJoinMachineTrust(
   const usn=++allocator.value;
   account.machineTrustRef=nextPair.dc;
   membership.machineTrustRef=nextPair.member;
+  membership.phase='account-enabled';
   membership.secureChannelState='not-established';
   account.modifiedAt=now;
   account.usnChanged=usn;
@@ -1573,6 +1574,110 @@ export function rotateDomainJoinMachineTrust(
     machineId,domainId:domain.id,computerObjectId:account.id,trustGeneration:nextPair.dc.generation
   },dc.id);
   event.actorSid=actorSid;
+  return {ok:true,result:{computerObjectId:account.id},directoryRevision:lab.runtimeState.directoryRevision};
+}
+
+// The member must first receive a disabled Computer object. Enabling it is a
+// separate authorized directory mutation, not an incidental side effect of
+// object creation or a test fixture edit.
+export function enableDomainJoinMachineAccount(
+  lab:LabRecord,machineId:string,expectedMemberReference:MachineTrustReference,
+  actorSid:string,correlationId:string,now:number
+):DirectoryEngineResult<{computerObjectId:string;userAccountControl:number}>{
+  const machine=lab.runtimeState.machines[machineId],membership=machine?.domainMembership;
+  if(!machine||!membership?.machineTrustRef)
+    return failure('DIRECTORY_NOT_FOUND','The machine has no prepared domain account.');
+  if((membership.phase??'account-provisioned')!=='account-provisioned')
+    return failure('DIRECTORY_REVISION_CONFLICT','The machine account is not awaiting enablement.');
+  if(!sameMachineTrustReference(membership.machineTrustRef,expectedMemberReference)||
+    expectedMemberReference.endpoint!=='member')
+    return failure('DIRECTORY_REVISION_CONFLICT','The member trust reference changed before account enablement.');
+  const domain=lab.runtimeState.domains[membership.domainId];
+  const dc=lab.runtimeState.domainControllers[membership.domainControllerId];
+  const replica=domain&&dc&&dc.domainId===domain.id?Object.values(lab.runtimeState.directoryReplicas).find(r=>
+    r.domainControllerId===dc.id&&r.partitionId===domain.namingContextPartitionId&&r.mode==='writable'):undefined;
+  const account=replica?.objects[membership.computerObjectId];
+  if(!domain||!dc||!replica||!account||account.lifecycle!=='live'||!account.objectClasses.includes('computer'))
+    return failure('DIRECTORY_NOT_FOUND','The prepared Computer account or writable Domain NC is unavailable.');
+  const dcReference=account.machineTrustRef;
+  if(!dcReference||dcReference.endpoint!=='dc'||dcReference.pairId!==expectedMemberReference.pairId||
+    dcReference.generation!==expectedMemberReference.generation||dcReference.id===expectedMemberReference.id||
+    account.credentialRef)
+    return failure('DIRECTORY_SCHEMA_VIOLATION','The member and DC machine-trust references are not a valid pair.');
+  const uac=account.attributes.userAccountControl?.find(value=>value.type==='integer');
+  if(!uac||uac.type!=='integer'||(uac.value&0x1000)===0||(uac.value&2)===0)
+    return failure('DIRECTORY_SCHEMA_VIOLATION','The Computer account is not in the expected disabled workstation-trust state.');
+  const metadataKey=account.id+':useraccountcontrol';
+  const metadata=replica.attributeReplicationMetadata[metadataKey];
+  if(!metadata)return failure('DIRECTORY_SCHEMA_VIOLATION','The userAccountControl replication metadata is missing.');
+  const allocator={value:Math.max(0,...Object.values(lab.runtimeState.directoryReplicas)
+    .filter(value=>value.domainControllerId===dc.id).map(value=>value.highestCommittedUsn))};
+  const usn=++allocator.value;
+  const enabledValue=uac.value&~2;
+  account.attributes.userAccountControl=[{type:'integer',value:enabledValue}];
+  account.modifiedAt=now;
+  account.usnChanged=usn;
+  metadata.version+=1;
+  metadata.originatingChangeTime=now;
+  metadata.originatingInvocationId=replica.invocationId;
+  metadata.originatingUsn=usn;
+  metadata.localUsn=usn;
+  membership.phase='account-enabled';
+  membership.secureChannelState='not-established';
+  replica.highestCommittedUsn=usn;
+  replica.revision+=1;
+  synchronizeDirectoryUsn(lab,dc.id,allocator);
+  machine.revision+=1;
+  lab.runtimeState.directoryRevision+=1;
+  lab.metadata.runtimeRevision+=1;
+  const event=appendDirectoryEvent(lab,machineId,correlationId,now,'directory.domain-join.account-enabled',{
+    machineId,domainId:domain.id,computerObjectId:account.id,
+    previousUserAccountControl:uac.value,userAccountControl:enabledValue
+  },dc.id);
+  event.actorSid=actorSid;
+  return {ok:true,result:{computerObjectId:account.id,userAccountControl:enabledValue},
+    directoryRevision:lab.runtimeState.directoryRevision};
+}
+
+// Called only after the Host has verified mutual Netlogon authentication and
+// both GetCapabilities authenticators. A new machine password invalidates
+// this state and requires the channel to be established again.
+export function markDomainJoinSecureChannelEstablished(
+  lab:LabRecord,machineId:string,expectedMemberReference:MachineTrustReference,
+  correlationId:string,now:number
+):DirectoryEngineResult<{computerObjectId:string}>{
+  const machine=lab.runtimeState.machines[machineId],membership=machine?.domainMembership;
+  if(!machine||!membership?.machineTrustRef)
+    return failure('DIRECTORY_NOT_FOUND','The machine has no prepared domain account.');
+  if((membership.phase??'account-provisioned')==='account-provisioned')
+    return failure('DIRECTORY_NOT_AUTHORIZED','A disabled Computer account cannot establish a machine secure channel.');
+  if(!sameMachineTrustReference(membership.machineTrustRef,expectedMemberReference)||
+    expectedMemberReference.endpoint!=='member')
+    return failure('DIRECTORY_REVISION_CONFLICT','The machine-trust generation changed during secure-channel establishment.');
+  const domain=lab.runtimeState.domains[membership.domainId];
+  const dc=lab.runtimeState.domainControllers[membership.domainControllerId];
+  const replica=domain&&dc&&dc.domainId===domain.id?Object.values(lab.runtimeState.directoryReplicas).find(r=>
+    r.domainControllerId===dc.id&&r.partitionId===domain.namingContextPartitionId&&r.mode==='writable'):undefined;
+  const account=replica?.objects[membership.computerObjectId];
+  const dcReference=account?.machineTrustRef;
+  const uac=account?.attributes.userAccountControl?.find(value=>value.type==='integer');
+  if(!domain||!dc||!replica||!account||account.lifecycle!=='live'||!account.objectClasses.includes('computer')||
+    !dcReference||dcReference.endpoint!=='dc'||dcReference.pairId!==expectedMemberReference.pairId||
+    dcReference.generation!==expectedMemberReference.generation||!uac||uac.type!=='integer'||(uac.value&2)!==0)
+    return failure('DIRECTORY_REVISION_CONFLICT','The enabled Computer account no longer matches the authenticated machine trust.');
+  if(membership.phase==='joined'&&membership.secureChannelState==='established')
+    return {ok:true,result:{computerObjectId:account.id},directoryRevision:lab.runtimeState.directoryRevision};
+  if(membership.phase!=='account-enabled')
+    return failure('DIRECTORY_REVISION_CONFLICT','The membership lifecycle is not ready to establish its secure channel.');
+  membership.phase='joined';
+  membership.secureChannelState='established';
+  machine.revision+=1;
+  lab.runtimeState.directoryRevision+=1;
+  lab.metadata.runtimeRevision+=1;
+  const event=appendDirectoryEvent(lab,machineId,correlationId,now,'directory.domain-join.secure-channel-established',{
+    machineId,domainId:domain.id,computerObjectId:account.id,trustGeneration:expectedMemberReference.generation
+  },dc.id);
+  event.actorSid=account.objectSid??'S-1-5-18';
   return {ok:true,result:{computerObjectId:account.id},directoryRevision:lab.runtimeState.directoryRevision};
 }
 

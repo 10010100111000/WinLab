@@ -412,7 +412,8 @@ export async function establishNetlogonSecureChannel(
   rpc: RpcEngine, vault: Vault, scope: MachineTrustScope, reference: MachineTrustReference,
   endpoint: { address: string; port: number; primaryName: string },
   names: NetlogonBindNames, computerName: string, accountRid: number,
-  correlationId: string = crypto.randomUUID(), now: () => number = () => Date.now()
+  correlationId: string = crypto.randomUUID(), now: () => number = () => Date.now(),
+  onEstablished?: () => Promise<void>
 ): Promise<SecureChannelResult> {
   const requestedFlags = NETLOGON_NEG_SUPPORTS_AES | NETLOGON_NEG_SUPPORTS_SECURE_RPC | NETLOGON_NEG_SUPPORTS_PASSWORD_SET2;
   const bound = await rpc.connect(scope.labId, scope.machineId, endpoint.address, endpoint.port, NETLOGON_INTERFACE, correlationId);
@@ -480,6 +481,13 @@ export async function establishNetlogonSecureChannel(
     const requestedCapabilities = await channel.getCapabilities(2, correlationId);
     if (requestedCapabilities !== requestedFlags) {
       channel.close(); return secureFailure('NRPC_REQUESTED_FLAGS_MISMATCH', 'QueryLevel 2 does not match the client requested flags.');
+    }
+    if(onEstablished){
+      try{await onEstablished();}
+      catch{
+        channel.close();
+        return secureFailure('NRPC_MEMBERSHIP_COMMIT_FAILED','The verified secure channel could not be committed to Machine Membership.');
+      }
     }
     return { ok: true, result: channel };
   } catch {

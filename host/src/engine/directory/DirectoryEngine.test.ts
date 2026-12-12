@@ -364,9 +364,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       labId,domainControllerId:dc.id,machineId:'server-02',interfaceId:'nic-server-02',address:'192.168.10.11',port:49160
     },()=>now);
     const rpc=new RpcEngine(network,registry);
+    let nrpcSequence=0;
     const nrpc=()=>negotiateNetlogonRpc(rpc,trustVault,scope,pending.machineTrustRef!,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
-    },'SERVER01',resolved.accountRid,'canonical-nrpc',()=>now);
+    },'SERVER01',resolved.accountRid,'canonical-nrpc-'+(++nrpcSequence),()=>now);
     const beforeNrpc=state().directoryRevision;
     expect(await nrpc()).toMatchObject({ok:false,error:{code:'NRPC_CHALLENGE_REJECTED',status:NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT}});
     expect(state().directoryRevision).toBe(beforeNrpc);
