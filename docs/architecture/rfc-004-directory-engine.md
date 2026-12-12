@@ -48,7 +48,7 @@ Directory Engine 负责：
 
 - 多 DC 之间的实际复制、冲突解决、复制拓扑和复制调度。
 - RODC、GC Partial Attribute Set 和跨站点复制。
-- 完整 LDAP Server、LDAP Bind、LDAP Search Filter 全部语法和 LDAP Extended Operation。
+- 完整 LDAP RFC 4511 Server 语义、SASL / GSSAPI / NTLM Bind、StartTLS / LDAPS、LDAP Modify / Extended Operation、Referral 和完整 Matching Rule。当前仅通过 RFC 005 实现受限 Simple Bind / Search 子集。
 - 完整 Kerberos KDC、AS/TGS、PAC、跨域票据和委派认证流程。
 - 多 Forest / External / Realm Trust 的完整认证和 SID Filtering。
 - 完整 AD Schema Extension、Schema Master 操作和任意 classSchema / attributeSchema 修改。
@@ -744,11 +744,11 @@ Host 模拟器中的 Domain Join 生命周期必须依次满足：
 
 - User 凭据只保存为 Secret Vault 的 PBKDF2-SHA256 SecretRef；SecretRef 位于 Directory Object 的受保护 Host 字段，不进入 LDAP Attribute Bag、Runtime Snapshot 或 Directory Event。
 - 凭据操作必须通过 Host Authentication Engine；活动 DC Runtime 与 expected Directory Revision 是必要条件，但不是充分授权。首次内置 Administrator 初始化和认证后管理分开检查。
-- Runtime 的 `auth.authenticate` 只接受 username / password；Host 根据 Lab、Machine、Runtime 绑定验证用户凭据。
-- 成功后 Host 在内存中创建短期 Session，绑定 LabId、MachineId、RuntimeId、DomainControllerId、Principal ObjectId、Principal SID 和 Host 派生的 Token SID 集合。
-- Runtime logout / unmount、成功身份切换、凭据变更与账户控制版本变化撤销或使 Session 失效；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合或内部凭据引用。
+- Runtime 的 `auth.authenticate` 用于调用机器本地的认证入口；Host 根据 Lab、Machine、Runtime 绑定验证用户凭据。成员机器的远程 LDAP Simple Bind 只能通过 `WS.protocol.ldap.bind` 发起，且必须由 Host 从 Network Engine 交付路径验证目标 DC，不接受 Runtime 指定 DC ID。
+- 成功后 Host 在内存中创建短期 Session，绑定 LabId、调用方 MachineId / RuntimeId、选定 DC 的 DomainControllerId / MachineId / RuntimeId、DomainId、Principal ObjectId、Principal SID 和 Host 派生的 Token SID 集合。
+- 每次目录读取都重新验证调用方 Runtime 与目标 DC Runtime、AD DS / NTDS 状态、账户凭据引用和账户控制版本。Runtime logout / unmount、成功身份切换、凭据变更、账户控制版本变化或 DC 不可用都会撤销或使 Session 失效；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合或内部凭据引用。
 - Security Token 当前展开 User SID、Everyone、Authenticated Users、Interactive、Primary Group 和嵌套 Security-enabled Group；Distribution Group 不进入 Token。
-- 此阶段不实现 Kerberos 网络票据、NTLM、跨域 Trust、MFA、账户锁定策略或 Domain Password Policy 继承；认证类型为本地密码验证，不得宣称为真实 Kerberos 协议实现。
+- LDAP Simple Bind 通过 Network Engine 发送 LDAPv3 PDU，并在 Host 使用 PBKDF2-SHA256 SecretRef 验证凭据；这不是 NTLM 或 Kerberos 网络认证。此阶段仍不实现 Kerberos Ticket / AS / TGS / PAC、NTLM、跨域 Trust、MFA、账户锁定策略或 Domain Password Policy 继承，不得宣称已完成真实 Windows 域登录。
 
 ### 13.1 请求边界
 
@@ -775,11 +775,20 @@ Host Authentication Context 由 Host / Runtime Session 派生：
 interface DirectoryAuthContext {
   labId: string;
   callerMachineId: MachineId;
-  domainControllerId?: DomainControllerId;
-  principalSid?: string;
+  runtimeId: string;
+  domainControllerId: DomainControllerId;
+  domainControllerMachineId: MachineId;
+  domainControllerRuntimeId: string;
+  domainId: DomainId;
+  principalObjectId: DirectoryObjectId;
+  principalSid: string;
   tokenSids: string[];
-  authenticationType: "local" | "kerberos" | "system";
-  correlationId: string;
+  authenticationType: "password";
+  credentialRefId: string;
+  accountControlVersion: number;
+  sessionId: string;
+  issuedAt: number;
+  expiresAt: number;
 }
 ~~~
 
@@ -1182,5 +1191,5 @@ The current Host-managed flow extends v0.1/v0.2 without claiming full native Win
 - After a successful PasswordSet2 commit, the server permits exactly the final protected response to be encoded, then retires the old RPC security context. It does not keep the previous session key usable after the password change. Failed PasswordSet2 operations do not retire a still-current association.
 - Membership phases are `account-provisioned`, `account-enabled` and `joined`; `secureChannelState` is tracked separately as `not-established` or `established`. Runtime receives only the public lifecycle projection, never either MachineTrustReference or password bytes.
 
-The end-to-end Hosted test covers Workgroup → account preparation → authorized enablement → NRPC mutual authentication → Secure RPC/GetCapabilities → joined state → PasswordSet2 rotation → re-authentication with the new generation. The simulator currently supports one writable DC in one Domain. It does not implement LDAP bind/search, Kerberos authentication, SAMR, DRS replication, native Windows OS domain membership, Windows Interactive Logon, or the Windows `Add-Computer` cmdlet / System Properties join UI. The Host-side `joined` state must not be described as complete native Windows AD domain joining.
+The end-to-end Hosted test covers Workgroup → account preparation → authorized enablement → NRPC mutual authentication → Secure RPC/GetCapabilities → joined state → PasswordSet2 rotation → re-authentication with the new generation. RFC 005 also provides a bounded LDAPv3 Simple Bind / Search subset for a member Machine to query an active DC through Network Engine delivery, with Host session validation and Directory ACL projection. The simulator still supports one writable DC in one Domain. It does not implement Kerberos authentication, SASL / GSSAPI, NTLM, LDAP Modify / Extended Operations, SAMR, DRS replication, native Windows OS domain membership, Windows Interactive Logon, or the Windows `Add-Computer` cmdlet / System Properties join UI. The Host-side `joined` state must not be described as complete native Windows AD domain joining.
 
