@@ -3,6 +3,8 @@ import {
   decodePac,
   decodePacSignatureData,
   encodePac,
+  signPac,
+  verifyPacSignatures,
   encodePacAuthorizationData,
   decodePacAuthorizationData,
   encodePacClientInfo,
@@ -133,6 +135,44 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
       const encoded = encodePacSignatureData(signatureType, signature);
       expect(decodePacSignatureData(encoded)).toEqual({ signatureType, signature });
     }
+  });
+
+  it('signs PAC buffers with separate service and KDC AES keys and rejects tampering', async () => {
+    const serviceKey = new Uint8Array(32).fill(0x31);
+    const krbtgtKey = new Uint8Array(32).fill(0x52);
+    const ticketChecksumInput = Uint8Array.from([0x30, 0x04, 0x00, 0x01]);
+    const baseBuffers = [
+      { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(logonInfo) },
+      { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), 'alice') },
+      { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(sid) }
+    ];
+    const signed = await signPac(baseBuffers, { serviceKey, krbtgtKey }, ticketChecksumInput);
+    expect(decodePac(signed).map(buffer => buffer.type)).toEqual([
+      PAC_BUFFER_TYPE.LOGON_INFO,
+      PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+      PAC_BUFFER_TYPE.KDC_CHECKSUM,
+      PAC_BUFFER_TYPE.CLIENT_INFO,
+      PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+      PAC_BUFFER_TYPE.REQUESTOR_SID,
+      PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+    ]);
+    expect(await verifyPacSignatures(signed, { serviceKey, krbtgtKey }, ticketChecksumInput)).toBe(true);
+
+    const tampered = signed.slice();
+    const clientRange = new DataView(tampered.buffer, tampered.byteOffset, tampered.byteLength);
+    const count = clientRange.getUint32(0, true);
+    let clientOffset = -1;
+    for (let index = 0; index < count; index += 1) {
+      const entry = 8 + index * 16;
+      if (clientRange.getUint32(entry, true) === PAC_BUFFER_TYPE.CLIENT_INFO) {
+        clientOffset = Number(clientRange.getBigUint64(entry + 8, true));
+      }
+    }
+    expect(clientOffset).toBeGreaterThan(0);
+    tampered[clientOffset + 10] ^= 0x01;
+    expect(await verifyPacSignatures(tampered, { serviceKey, krbtgtKey }, ticketChecksumInput)).toBe(false);
+    serviceKey.fill(0);
+    krbtgtKey.fill(0);
   });
 
   it('rejects duplicate buffer types, unsupported signature lengths and invalid PAC offsets', () => {
