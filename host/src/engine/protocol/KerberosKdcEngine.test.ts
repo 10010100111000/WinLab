@@ -9,9 +9,10 @@ import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
-import { KerberosAsClient } from './KerberosAsClient';
+import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
-import { kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
+import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey } from './KerberosAesCrypto';
+import { encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
 import {
   decodeAsRep,
   decodeEncAsRepPart,
@@ -19,6 +20,7 @@ import {
   decodeKrbError,
   decodeMethodData,
   encodeAsReq,
+  encodeEncTicketPart,
   encodeEncryptedData,
   encodePaEncTsEnc,
   type KerberosPaData
@@ -127,6 +129,51 @@ describe('Kerberos KDC AS Exchange', () => {
       nonce,
       etypes: [18, 17]
     });
+  }
+
+  async function makeTgsRequest(
+    tgt: KerberosTgt,
+    servicePrincipalName: string,
+    time = new Date(fixedNow + 1000),
+    microseconds = 123456,
+    options: { tamperChecksum?: boolean; extraPadata?: KerberosPaData[] } = {}
+  ): Promise<Uint8Array> {
+    const components = servicePrincipalName.split('/');
+    const body = {
+      kdcOptions: new Uint8Array(4),
+      cname: { nameType: 1, nameString: [tgt.clientName] },
+      realm: tgt.realm.toUpperCase(),
+      sname: { nameType: 2, nameString: components },
+      till: new Date(fixedNow + 10 * 60 * 60 * 1000),
+      nonce: 0x31415926,
+      etypes: [18, 17]
+    };
+    const checksum = await kerberosAesChecksum(
+      tgt.sessionKey.value, 6, encodeKdcReqBody(body)
+    );
+    if (options.tamperChecksum) checksum[0] ^= 0x80;
+    const authenticator = encodeAuthenticator({
+      crealm: tgt.realm.toUpperCase(),
+      cname: { nameType: 1, nameString: [tgt.clientName] },
+      checksum: { type: tgt.sessionKey.etype === 18 ? 16 : 15, value: checksum },
+      cusec: microseconds,
+      ctime: time
+    });
+    try {
+      const encryptedAuthenticator = await kerberosAesEncrypt(tgt.sessionKey.value, 7, authenticator);
+      const apReq = encodeApReq({
+        apOptions: new Uint8Array(4),
+        ticket: tgt.ticket,
+        authenticator: { etype: tgt.sessionKey.etype, cipher: encryptedAuthenticator }
+      });
+      return encodeTgsReq({
+        padata: [{ type: 1, value: apReq }, ...(options.extraPadata || [])],
+        body
+      });
+    } finally {
+      checksum.fill(0);
+      authenticator.fill(0);
+    }
   }
 
   async function timestampPadata(password: string, time = new Date(fixedNow), microseconds = 123456): Promise<KerberosPaData> {
