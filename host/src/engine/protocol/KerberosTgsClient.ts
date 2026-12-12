@@ -137,6 +137,14 @@ export class KerberosTgsClient {
         args.labId, args.callerMachineId, args.runtimeId, args.serverAddress,
         initialTransport, requestPayload
       );
+      if (!response.ok && initialTransport === 'udp' && response.error.code === 'KDC_REQUEST_TOO_BIG') {
+        // TGS requests carry the TGT and Authenticator and commonly exceed
+        // the bounded UDP datagram size; use TCP before expecting a KRB-ERROR.
+        response = await this.transport.exchangeTgs(
+          args.labId, args.callerMachineId, args.runtimeId, args.serverAddress,
+          'tcp', requestPayload
+        );
+      }
       if (!response.ok) return failure(response.error.code, response.error.message);
       if (isKrbError(response.result.response)) {
         const error = decodeKrbError(response.result.response);
