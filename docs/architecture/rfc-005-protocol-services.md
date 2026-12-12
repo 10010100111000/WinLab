@@ -69,7 +69,7 @@ DNS v1 supports:
 
 DNS over UDP uses the standard DNS message format for one IN question. The first slice supports the standard QUERY opcode and the record types listed above. The maximum UDP payload is 512 bytes.
 
-### 3.3 LDAP v0.3 — Bounded Bind and Search
+### 3.3 LDAP v0.5 — Bounded Bind, Search and linked membership attributes
 
 The LDAP endpoint is derived from a concrete active Domain Controller Machine, its bound NIC IPv4 address, AD-Domain-Services capability and running NTDS state. It listens on simulated TCP PDU delivery at port 389. It is not a generic Service Instance and is not created by a Runtime request.
 
@@ -81,16 +81,19 @@ The implemented LDAPv3 subset supports:
 - Base, One-Level and Subtree Search scopes.
 - AND, OR, NOT, Equality, Presence and Substring filters with bounded depth and condition counts.
 - Requested-attribute projection, including binary AD objectGUID and objectSid encodings.
+- Direct linked-value projection for member / memberOf, including DN equality filters and attribute-specific ACL enforcement. Primary Group membership is not fabricated as memberOf.
 - Microsoft Paged Results control with random, bounded, single-use, Host-memory cookies bound to the caller Runtime, authenticated session, DC and query.
 - Unbind and revocation when the caller Runtime is unmounted, the identity changes, credentials change, the session expires or the DC becomes unavailable.
 
-LDAP Search calls the existing Directory Engine with the Host Authentication Context. Directory visibility, filter-attribute authorization and returned attributes therefore use the same ACL-aware projection as Hosted ADUC / PowerShell reads. The Host revalidates both the calling Machine Runtime and selected DC Runtime for each Search.
+LDAP Search calls the existing Directory Engine with the Host Authentication Context. Directory visibility, filter-attribute authorization and returned attributes therefore use the same ACL-aware projection as Hosted ADUC / PowerShell reads. The Host revalidates both the calling Machine Runtime and selected DC Runtime for each Search. Linked membership attributes are resolved from DirectoryReplicaState.linkedValues; incomplete visibility fails closed for filters, including NOT and OR.
+
+Simple Bind carries the password inside the simulated LDAP BindRequest PDU and is not TLS-protected. The Network Engine persists delivery metadata only, not PDU bytes. Do not use real credentials or treat this simulator path as encrypted transport.
 
 The wire codec enforces a 4,280-byte application PDU ceiling. Each LDAP request and response PDU traverses the Network Engine in both directions. The TCP PDU delivery method remains a bounded application-PDU transport abstraction, not a complete TCP stream implementation.
 
 ### 3.4 Explicitly Deferred
 
-The following are not implemented by DNS v1 or LDAP v0.3:
+The following are not implemented by DNS v1 or the current LDAP subset:
 
 - AD-integrated zones and replication scopes. These require RFC 004 Directory Partitions and Replica ownership.
 - Secure or non-secure dynamic DNS updates. Secure updates require Kerberos authentication and Directory ACL evaluation.
@@ -402,7 +405,7 @@ Events include Lab ID, Service Instance ID, host Machine ID, correlation ID and 
 
 DNS query v1 transport acceptance is met by the two-Machine browser test: a client Machine queries a separate running DNS Service Instance through its configured NIC DNS server list, Network Engine ARP/UDP delivery and a persisted authoritative zone, then repeats the query after Host reload. The initial zone/record administration slice is also exercised through the Runtime bridge and DnsServer PowerShell cmdlets. The overall RFC remains Draft until the canonical role/service lifecycle adapter and DNS Manager administration bridge are complete. A local in-memory lookup or direct read of another Machine's Runtime Snapshot does not satisfy acceptance.
 
-DHCP, secure dynamic DNS updates, Kerberos, SMB, generic RPC services and recursive Internet DNS remain separate implementation milestones. LDAP acceptance is limited to the v0.3 subset below; it is not full Windows LDAP interoperability.
+DHCP, secure dynamic DNS updates, Kerberos, SMB, generic RPC services and recursive Internet DNS remain separate implementation milestones. LDAP acceptance is limited to the v0.5 subset below; it is not full Windows LDAP interoperability.
 
 
 ### DNS v1.1 — Directory Application Partition zones
@@ -531,3 +534,15 @@ Authenticated Search checks Read Property on the linked attribute before evaluat
 **Acceptance:** Directory Engine tests cover direct 'member' and 'memberOf' filters, returned DN values and exclusion of Primary Group from 'memberOf'. Authentication tests cover attribute-specific Read Property denial for both directions. LDAP Service tests cover remote Bind followed by member / memberOf Search through the Network Engine. The Hosted simulator still does not claim native Windows LDAP client interoperability or full AD matching-rule behavior.
 
 **Simple Bind security boundary:** LDAP Simple Bind places the supplied password in the simulated LDAP BindRequest PDU. The Network Engine persists only delivery metadata, not PDU bytes, and the Host verifies the password against its SecretVault; nevertheless this is not TLS-protected LDAP. Do not use real credentials or treat this simulated path as encrypted transport. StartTLS, LDAPS and SASL/GSSAPI remain unsupported.
+
+### 3.5 Kerberos KDC target contract (not implemented)
+
+The first KDC implementation must be a protocol-backed Host service attached to an active AD DS Domain Controller. The KDC realm is derived from the Directory DNS domain; the krbtgt principal and domain account keys are owned by the Host, not by Runtime state. Requests must traverse the Network Engine to the selected DC endpoint on the Kerberos service port. A Runtime may not submit a DC identity, principal SID, ticket contents or session key as trusted metadata.
+
+The initial cryptographic profile is AES128-CTS-HMAC-SHA1-96 (etype 17) and AES256-CTS-HMAC-SHA1-96 (etype 18), with RFC 3961 key usage separation and RFC 3962 string-to-key / CTS behavior. DES and RC4 are not to be introduced as shortcuts. KILE password conversion and account salt rules must follow MS-KILE; user and computer principals use distinct salt construction. The implementation must validate against RFC 3961 / RFC 3962 test vectors before it is used by the KDC.
+
+The first complete vertical slice must support password-based AS exchange with PA-ENC-TIMESTAMP, PREAUTH_REQUIRED / PREAUTH_FAILED KRB-ERROR responses, AS-REP with a TGT encrypted under the domain krbtgt key, and TGS exchange using a validated TGT / authenticator to issue tickets for unique registered SPNs. Ticket and reply encrypted parts must use the correct RFC 4120 key usages. Account disabled state, supported encryption types, clock skew, replay protection, ticket lifetimes and password / key rotation are enforced by the Host.
+
+Active Directory PAC is not optional for an AD-compatible KDC: PAC generation and signing must be implemented for TGTs and service tickets, using the domain krbtgt key and the appropriate service key. Until PAC structures and signatures are verified, the implementation may be called a bounded Kerberos protocol simulator, but it must not claim Windows KDC compatibility. Initial scope is one domain and one writable DC; cross-domain trust, referrals, PKINIT, FAST, delegation / S4U, password-change protocol, and legacy encryption types remain deferred.
+
+Normative implementation references: [RFC 4120](https://www.rfc-editor.org/rfc/rfc4120.html), [RFC 3961](https://www.rfc-editor.org/rfc/rfc3961.html), [RFC 3962](https://www.rfc-editor.org/rfc/rfc3962.html), [MS-KILE Cryptographic Material](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-kile/7a7b081d-c0c6-46f4-acbf-a439664270b8), [MS-KILE PAC Generation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-kile/c25d48df-67f0-4c5f-9e46-27a7d5710909).
