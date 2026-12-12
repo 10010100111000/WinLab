@@ -64,6 +64,14 @@ function resolveUser(lab: LabRecord, identity: string, selectedDomainControllerI
     : undefined;
   if (selectedDomainControllerId && !selected) return null;
   for (const domain of Object.values(lab.runtimeState.domains)) {
+    let accountName = normalized;
+    const separator = normalized.indexOf('\\\\');
+    if (separator >= 0) {
+      const qualifier = normalized.slice(0, separator);
+      if (qualifier !== domain.netbiosName.toLowerCase() && qualifier !== domain.dnsName.toLowerCase()) continue;
+      accountName = normalized.slice(separator + 1);
+      if (!accountName) continue;
+    }
     const dc = selected || Object.values(lab.runtimeState.domainControllers).find(item =>
       item.domainId === domain.id && item.promotionState === 'active' && item.ntdsServiceState === 'running'
     );
@@ -75,7 +83,7 @@ function resolveUser(lab: LabRecord, identity: string, selectedDomainControllerI
     const user = Object.values(replica.objects).find(object => {
       if (object.lifecycle !== 'live' || !object.objectClasses.includes('user') || object.objectClasses.includes('computer')) return false;
       return [stringAttribute(object, 'sAMAccountName'), stringAttribute(object, 'userPrincipalName'), object.distinguishedName]
-        .some(value => value?.toLowerCase() === normalized);
+        .some(value => value?.toLowerCase() === accountName);
     });
     if (user) return { domain, replica, user, dc };
     if (selectedDomainControllerId) return null;
