@@ -626,6 +626,45 @@ export class KerberosKdcEngine {
       if ((integerAttribute(client, 'userAccountControl') ?? 512) & 0x0002) {
         return this.error(target.domain, KDC_ERROR.clientRevoked, 'The TGT client account is disabled.');
       }
+
+      // A valid krbtgt-encrypted ticket is not enough: bind its PAC identity to
+      // the current Directory object so a renamed/deleted account cannot be
+      // silently replaced by a newly-created account with the same sAMAccountName.
+      let tgtPac: Uint8Array | null = null;
+      let tgtPacBuffers: PacBuffer[] = [];
+      try {
+        tgtPac = decodePacAuthorizationData(ticketPart.authorizationData || []);
+        if (!tgtPac) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT has no AD-WIN2K-PAC authorization data.');
+        }
+        tgtPacBuffers = decodePac(tgtPac);
+        const logonInfo = tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO);
+        const clientInfoBuffer = tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO);
+        const requestorSidBuffer = tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID);
+        if (!logonInfo || logonInfo.data.length < 20 || logonInfo.data[0] !== 1 || logonInfo.data[1] !== 0x10
+          || !clientInfoBuffer || !requestorSidBuffer || !client.objectSid) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC is missing required logon, client or requestor identity data.');
+        }
+        const pacClient = decodePacClientInfo(clientInfoBuffer.data);
+        const requestorSid = decodePacRequestorSid(requestorSidBuffer.data);
+        if (requestorSid.toUpperCase() !== client.objectSid.toUpperCase()
+          || pacClient.accountName.toLowerCase() !== clientName
+          || pacClient.clientId !== fileTimeFromDate(ticketPart.authtime)) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC identity does not match the current Directory principal.');
+        }
+        const pacSignatureValid = await this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, keys =>
+          verifyPacTgtSignatures(tgtPac!, keyForEtype(keys, ticketEtype))
+        );
+        if (!pacSignatureValid) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC server and KDC signatures are invalid.');
+        }
+      } catch {
+        return this.error(target.domain, KDC_ERROR.badIntegrity, 'The TGT PAC could not be decoded or verified.');
+      } finally {
+        tgtPac?.fill(0);
+        for (const buffer of tgtPacBuffers) buffer.data.fill(0);
+      }
+
       if (ticketPart.key.etype !== 17 && ticketPart.key.etype !== 18) {
         return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'The TGT session key uses an unsupported encryption type.');
       }
@@ -753,8 +792,11 @@ export class KerberosKdcEngine {
       const sessionKey = this.cryptoProvider.getRandomValues(new Uint8Array(serviceEtype === 18 ? 32 : 16));
       let ticketPlaintext: Uint8Array | null = null;
       let replyPlaintext: Uint8Array | null = null;
+      let ticketChecksumInput: Uint8Array | null = null;
+      let servicePac: Uint8Array | null = null;
+      let serviceAuthorizationData: ReturnType<typeof encodePacAuthorizationData> | null = null;
       try {
-        ticketPlaintext = encodeEncTicketPart({
+        const ticketPartBase: KerberosEncTicketPart = {
           flags,
           key: { etype: serviceEtype, value: sessionKey },
           crealm: ticketPart.crealm,
@@ -763,7 +805,36 @@ export class KerberosKdcEngine {
           starttime,
           endtime,
           ...(renewTill ? { renewTill } : {})
+        };
+        ticketChecksumInput = encodeEncTicketPartForPacChecksum({
+          ...ticketPartBase,
+          authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
         });
+        const baseBuffers = decodePac(ticketPart.authorizationData
+          ? (decodePacAuthorizationData(ticketPart.authorizationData) || new Uint8Array())
+          : new Uint8Array()).filter(buffer => ![
+            PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+            PAC_BUFFER_TYPE.KDC_CHECKSUM,
+            PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+            PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+          ].includes(buffer.type));
+        try {
+          servicePac = await this.keyVault.withKeySet(serviceScope, serviceReference, serviceKeys =>
+            this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, krbtgtKeys =>
+              signPac(baseBuffers, {
+                serviceKey: keyForEtype(serviceKeys, serviceEtype),
+                krbtgtKey: krbtgtKeys.aes256
+              }, ticketChecksumInput!)
+            )
+          );
+        } finally {
+          for (const buffer of baseBuffers) buffer.data.fill(0);
+        }
+        if (!servicePac) return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The KDC could not sign the service-ticket PAC.');
+        serviceAuthorizationData = encodePacAuthorizationData(servicePac);
+        servicePac.fill(0);
+        ticketPlaintext = encodeEncTicketPart({ ...ticketPartBase, authorizationData: serviceAuthorizationData });
+        for (const element of serviceAuthorizationData) element.data.fill(0);
         const ticketCipher = await this.keyVault.withKeySet(serviceScope, serviceReference, keys =>
           kerberosAesEncrypt(serviceEtype === 18 ? keys.aes256 : keys.aes128, 2,
             ticketPlaintext!, this.cryptoProvider)
@@ -815,6 +886,9 @@ export class KerberosKdcEngine {
         return response;
       } finally {
         sessionKey.fill(0);
+        ticketChecksumInput?.fill(0);
+        servicePac?.fill(0);
+        if (serviceAuthorizationData) for (const element of serviceAuthorizationData) element.data.fill(0);
         ticketPlaintext?.fill(0);
         replyPlaintext?.fill(0);
       }
