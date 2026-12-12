@@ -987,6 +987,39 @@ describe('Kerberos KDC AS Exchange', () => {
     const firstKey = await keyVault.withKeySet(computerScope, firstReference!, keys => keys.aes256.slice());
     expect(firstKey).not.toBeNull();
 
+    const krbtgtObject = Object.values(currentReplica.objects)
+      .find(object => object.objectSid === domain.domainSid + '-502')!;
+    const krbtgtScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: krbtgtObject.objectSid!,
+      principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+    };
+    const krbtgtReference = await keyVault.currentReference(krbtgtScope);
+    expect(krbtgtReference).not.toBeNull();
+    const firstPlaintext = await keyVault.withKeySet(computerScope, firstReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, firstTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(firstPlaintext).not.toBeNull();
+    if (!firstPlaintext) throw new Error('The Computer Account service ticket could not be decrypted.');
+    const firstPart = decodeEncTicketPart(firstPlaintext);
+    expect(firstPart.cname.nameString).toEqual(['Administrator']);
+    const firstPac = decodePacAuthorizationData(firstPart.authorizationData || []);
+    expect(firstPac).not.toBeNull();
+    if (!firstPac) throw new Error('The Computer Account service ticket has no PAC.');
+    const firstChecksum = encodeEncTicketPartForPacChecksum(firstPart);
+    const firstPacValid = await keyVault.withKeySet(computerScope, firstReference!, serviceKeys =>
+      keyVault.withKeySet(krbtgtScope, krbtgtReference!, krbtgtKeys =>
+        verifyPacSignatures(firstPac, {
+          serviceKey: serviceKeys.aes256,
+          krbtgtKey: krbtgtKeys.aes256
+        }, firstChecksum)
+      )
+    );
+    expect(firstPacValid).toBe(true);
+    firstChecksum.fill(0);
+    firstPac.fill(0);
+    firstPart.key.value.fill(0);
+    firstPlaintext.fill(0);
+
     const nextPassword = encodeUtf16Le('Next-Machine-Trust-Password!2026');
     const nextPair = await machineTrustVault.rotatePair(trustScope, pair, nextPassword);
     nextPassword.fill(0);
@@ -1006,6 +1039,15 @@ describe('Kerberos KDC AS Exchange', () => {
     const nextKey = await keyVault.withKeySet(computerScope, nextReference!, keys => keys.aes256.slice());
     expect(nextKey).not.toBeNull();
     expect(nextKey).not.toEqual(firstKey);
+    const rotatedPlaintext = await keyVault.withKeySet(computerScope, nextReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, rotatedTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(rotatedPlaintext).not.toBeNull();
+    if (!rotatedPlaintext) throw new Error('The rotated Computer Account key could not decrypt its service ticket.');
+    const rotatedPart = decodeEncTicketPart(rotatedPlaintext);
+    expect(rotatedPart.cname.nameString).toEqual(['Administrator']);
+    rotatedPart.key.value.fill(0);
+    rotatedPlaintext.fill(0);
     expect(await keyVault.referenceById(computerScope, pair.dc.id)).not.toBeNull();
 
     firstKey?.fill(0);
