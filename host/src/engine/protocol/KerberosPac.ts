@@ -1,3 +1,4 @@
+import { decodeAuthorizationData, encodeAuthorizationData, type KerberosAuthorizationDataElement } from './KerberosWire';
 const MAX_PAC_BUFFERS = 64;
 const MAX_PAC_BUFFER_SIZE = 1_048_576;
 const MAX_PAC_SIZE = 4_194_304;
@@ -424,4 +425,27 @@ export function decodePac(value: Uint8Array): PacBuffer[] {
     requirePac(ranges[index - 1].end <= ranges[index].start, 'PAC buffers overlap.');
   }
   return buffers;
+}
+
+export function encodePacAuthorizationData(pac: Uint8Array): KerberosAuthorizationDataElement[] {
+  requirePac(pac instanceof Uint8Array && pac.length > 0 && pac.length <= MAX_PAC_SIZE,
+    'AD-WIN2K-PAC data is empty or exceeds the supported size.');
+  const inner = encodeAuthorizationData([{ type: 128, data: pac }]);
+  return [{ type: 1, data: inner }];
+}
+
+export function decodePacAuthorizationData(values: KerberosAuthorizationDataElement[]): Uint8Array | null {
+  requirePac(Array.isArray(values) && values.length <= 64,
+    'Kerberos AuthorizationData exceeds the supported element count.');
+  for (const value of values) {
+    if (value.type !== 1) continue;
+    const inner = decodeAuthorizationData(value.data);
+    const pac = inner.find(entry => entry.type === 128);
+    if (pac) {
+      requirePac(pac.data.length > 0 && pac.data.length <= MAX_PAC_SIZE,
+        'AD-WIN2K-PAC data is empty or exceeds the supported size.');
+      return pac.data;
+    }
+  }
+  return null;
 }
