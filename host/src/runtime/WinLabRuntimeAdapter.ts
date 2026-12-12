@@ -663,7 +663,8 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
-    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'kerberos.as') {
+    if (parsed.data.engine === 'protocol'
+      && ['kerberos.as', 'kerberos.tgs'].includes(parsed.data.operation)) {
       if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', {
           ok: false, error: { code: 'InvalidReference', message: 'Kerberos selects its KDC through the delivered network endpoint, not a Service Instance or Domain ID.', retryable: false }
@@ -678,16 +679,21 @@ export class WinLabRuntimeAdapter {
         return;
       }
       try {
-        const result = await this.kerberosKdcEngine.exchangeAs(
-          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
-          args.data.serverAddress, args.data.transport, args.data.requestPayload, requestCorrelationId
-        );
+        const result = parsed.data.operation === 'kerberos.tgs'
+          ? await this.kerberosKdcEngine.exchangeTgs(
+              this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+              args.data.serverAddress, args.data.transport, args.data.requestPayload, requestCorrelationId
+            )
+          : await this.kerberosKdcEngine.exchangeAs(
+              this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+              args.data.serverAddress, args.data.transport, args.data.requestPayload, requestCorrelationId
+            );
         this.send('runtime.engine.response', result.ok
           ? { ok: true, result: result.result }
           : { ok: false, error: { ...result.error, retryable: false } }, requestId);
       } catch {
         this.send('runtime.engine.response', {
-          ok: false, error: { code: 'KDC_SERVER_UNAVAILABLE', message: 'The Host Kerberos KDC could not complete the AS exchange.', retryable: true }
+          ok: false, error: { code: 'KDC_SERVER_UNAVAILABLE', message: 'The Host Kerberos KDC could not complete the Kerberos exchange.', retryable: true }
         }, requestId);
       }
       return;
