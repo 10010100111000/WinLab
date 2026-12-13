@@ -113,7 +113,11 @@ describe('Bounded SMB2.1 NEGOTIATE and SESSION_SETUP wire codec', () => {
 
     const badDirection = sessionSetup.slice();
     new DataView(badDirection.buffer, badDirection.byteOffset, badDirection.byteLength).setUint32(16, 1, true);
-    expect(() => decodeSmb2Header(badDirection, 'client')).toThrow(/server-to-client/);
+    expect(() => decodeSmb2Header(badDirection, 'client')).toThrow(/unsupported flags/);
+
+    const signedRequest = sessionSetup.slice();
+    new DataView(signedRequest.buffer, signedRequest.byteOffset, signedRequest.byteLength).setUint32(16, 0x08, true);
+    expect(() => decodeSmb2Header(signedRequest, 'client')).toThrow(/signing/);
   });
 });
 
