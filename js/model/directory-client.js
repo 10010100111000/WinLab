@@ -214,7 +214,7 @@
       },
       exchangeTgs(serverAddress, requestPayload, transport = 'udp') {
         return request('protocol', 'kerberos.tgs', { serverAddress, requestPayload, transport }).then(response => response.result);
-      }
+      },
       kinit(principal, password) {
         return request('protocol', 'kerberos.cache.kinit', { principal, password }).then(response => response.result);
       },
