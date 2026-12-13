@@ -108,7 +108,19 @@ export function decodeSpnegoInitialToken(data: Uint8Array): KerberosSpnegoInitia
     'SPNEGO must offer Kerberos V5 as its preferred mechanism.');
 
   if (sequence.peekTag() === 0xa1) {
-    readExplicit(sequence, 1, value => value.readBitString());
+    const flags = readExplicit(sequence, 1, value => value.readBitString());
+    requireGss(flags.unusedBits >= 0 && flags.unusedBits <= 7
+      && (flags.value.length > 0 || flags.unusedBits === 0),
+      'SPNEGO request flags BIT STRING is malformed.');
+    const bitCount = flags.value.length * 8 - flags.unusedBits;
+    let requestedFlags = 0;
+    for (let index = 0; index < Math.min(bitCount, 32); index += 1) {
+      if ((flags.value[Math.floor(index / 8)] & (0x80 >>> (index % 8))) !== 0) {
+        requestedFlags |= 1 << index;
+      }
+    }
+    requireGss((requestedFlags & ~0x0c) === 0,
+      'SPNEGO requested delegation, mutual authentication or per-message GSS protection not supported by this HTTP profile.');
   }
   const mechanismToken = sequence.peekTag() === 0xa2
     ? readExplicit(sequence, 2, value => value.readOctetString())
