@@ -64,6 +64,16 @@ export function encodeSpnegoInitialToken(apReq: Uint8Array): Uint8Array {
   return derTlv(0x60, content);
 }
 
+/**
+ * RFC 4178 NegTokenResp for a single-round Kerberos acceptor which completed
+ * authentication without AP-REP or a GSS continuation token.
+ */
+export function encodeSpnegoAcceptCompleted(): Uint8Array {
+  const state = derExplicit(0, derTlv(0x0a, Uint8Array.of(0)));
+  const mechanism = derExplicit(1, derObjectIdentifier(KERBEROS_V5_OID));
+  return derExplicit(1, derSequence(state, mechanism));
+}
+
 export function decodeKerberosGssApReq(data: Uint8Array): Uint8Array {
   requireGss(data instanceof Uint8Array && data.length >= 8 && data.length <= MAX_GSS_TOKEN_LENGTH,
     'Kerberos GSS mechanism token is outside the supported size.');
