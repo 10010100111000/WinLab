@@ -223,6 +223,8 @@ export class KerberosApEngine {
       return fail('KRB_AP_SERVICE_PRINCIPAL_UNKNOWN', 'The service SPN does not resolve to one live Directory account.');
     }
     const serviceAccount = serviceMatches[0];
+    const serviceAccountSid = serviceAccount.objectSid;
+    if (!serviceAccountSid) return fail('KRB_AP_SERVICE_PRINCIPAL_UNKNOWN', 'The service account has no objectSid.');
     if (isDisabled(serviceAccount)) {
       return fail('KRB_AP_SERVICE_REVOKED', 'The service account is disabled.');
     }
@@ -232,9 +234,10 @@ export class KerberosApEngine {
     const serviceReferences = (await this.keyVault.listReferences(serviceScope)).slice(-MAX_KRBTGT_KEY_GENERATIONS);
     let currentServiceReferenceId: string | null = null;
     if (serviceScope.kind === 'computer') {
-      const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) =>
-        machine.domainMembership?.computerObjectId === serviceAccount.id
-        && machine.domainMembership.domainId === domain.id);
+      const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) => {
+        const membership = machine.domainMembership;
+        return !!membership && membership.computerObjectId === serviceAccount.id && membership.domainId === domain.id;
+      });
       if (owners.length !== 1 || owners[0][0] !== serviceMachineId) {
         return fail('KRB_AP_WRONG_SERVICE_HOST', 'A Computer Account service ticket must be accepted by its joined Machine.', AP_ERROR.notUs);
       }
@@ -304,15 +307,20 @@ export class KerberosApEngine {
     let pacBuffers: PacBuffer[] = [];
     let ticketChecksumInput: Uint8Array | null = null;
     try {
-      ticketPlaintext = await this.keyVault.withKeySet(serviceScope, serviceReference, keys =>
-        kerberosAesDecrypt(keyForEtype(keys, ticketEtype), 2,
-          apReq.ticket.encryptedPart.cipher, this.cryptoProvider)
-      );
+      try {
+        ticketPlaintext = await this.keyVault.withKeySet(serviceScope, serviceReference, keys =>
+          kerberosAesDecrypt(keyForEtype(keys, ticketEtype), 2,
+            apReq.ticket.encryptedPart.cipher, this.cryptoProvider)
+        );
+      } catch {
+        return fail('KRB_AP_TICKET_MODIFIED', 'The service ticket could not be decrypted with the configured service key.', AP_ERROR.modified);
+      }
       if (!ticketPlaintext) {
         return fail('KRB_AP_TICKET_MODIFIED', 'The service ticket could not be decrypted with the configured service key.', AP_ERROR.modified);
       }
       try { ticketPart = decodeEncTicketPart(ticketPlaintext); }
       catch { return fail('KRB_AP_TICKET_MALFORMED', 'The decrypted service ticket is malformed.', AP_ERROR.modified); }
+      if (!ticketPart) return fail('KRB_AP_TICKET_MALFORMED', 'The decrypted service ticket is unavailable.', AP_ERROR.modified);
 
       const now = this.now();
       if (isInvalidTicket(ticketPart.flags)) {
@@ -348,6 +356,7 @@ export class KerberosApEngine {
       } catch {
         return fail('KRB_AP_AUTHENTICATOR_MODIFIED', 'The AP-REQ Authenticator could not be decrypted or decoded.', AP_ERROR.modified);
       }
+      if (!authenticator) return fail('KRB_AP_AUTHENTICATOR_MALFORMED', 'The AP-REQ Authenticator is unavailable.', AP_ERROR.modified);
 
       if (authenticator.checksum || authenticator.subkey || authenticator.sequenceNumber !== undefined) {
         return fail('KRB_AP_AUTHENTICATOR_EXTENSION_UNSUPPORTED',
@@ -370,6 +379,8 @@ export class KerberosApEngine {
         return fail('KRB_AP_CLIENT_UNKNOWN', 'The service ticket client no longer resolves uniquely in the Domain.', AP_ERROR.badIntegrity);
       }
       const client = clientMatches[0];
+      const clientSid = client.objectSid;
+      if (!clientSid) return fail('KRB_AP_CLIENT_UNKNOWN', 'The client account has no objectSid.', AP_ERROR.badIntegrity);
       if (isDisabled(client)) {
         return fail('KRB_AP_CLIENT_REVOKED', 'The service ticket client account is disabled.', AP_ERROR.clientRevoked);
       }
@@ -405,7 +416,7 @@ export class KerberosApEngine {
       for (const krbtgtReference of krbtgtReferences) {
         const verified = await this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, krbtgtKeys =>
           this.keyVault.withKeySet(serviceScope, serviceReference!, serviceKeys =>
-            verifyPacForTicket(pac!, client.objectSid!, {
+            verifyPacForTicket(pac!, clientSid, {
               serviceKey: keyForEtype(serviceKeys, ticketEtype),
               krbtgtKey: krbtgtKeys.aes256
             }, ticketChecksumInput!)
@@ -418,7 +429,7 @@ export class KerberosApEngine {
       }
 
       const replayKey = [
-        labId, domain.id, serviceAccount.objectSid, client.objectSid,
+        labId, domain.id, serviceAccountSid, clientSid,
         authenticator.ctime.getTime(), authenticator.cusec
       ].join(':');
       for (const [key, expiresAt] of this.replay) {
@@ -443,7 +454,7 @@ export class KerberosApEngine {
         serviceMachineId,
         servicePrincipalName: expectedSpn,
         clientName,
-        clientSid: client.objectSid,
+        clientSid,
         realm: domain.dnsName,
         groupSids,
         extraSids: pacLogon.extraSids.map(value => value.sid).sort(),
