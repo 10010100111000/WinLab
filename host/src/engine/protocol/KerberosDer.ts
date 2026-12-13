@@ -103,6 +103,32 @@ export function derOctetString(value: Uint8Array): Uint8Array {
   return derTlv(0x04, value);
 }
 
+export function derObjectIdentifier(value: string): Uint8Array {
+  requireDer(typeof value === 'string' && value.length <= 128, 'DER OBJECT IDENTIFIER is invalid.');
+  const parts = value.split('.').map(part => {
+    requireDer(/^(0|[1-9]\\d*)$/.test(part), 'DER OBJECT IDENTIFIER arc is invalid.');
+    const arc = BigInt(part);
+    requireDer(arc >= 0n && arc <= 0xffffffffffffffffn, 'DER OBJECT IDENTIFIER arc is outside the supported range.');
+    return arc;
+  });
+  requireDer(parts.length >= 2 && parts[0] <= 2n
+    && (parts[0] === 2n || parts[1] <= 39n), 'DER OBJECT IDENTIFIER has invalid first arcs.');
+  const encoded: number[] = [];
+  const appendArc = (arc: bigint) => {
+    const bytes = [Number(arc & 0x7fn)];
+    let remaining = arc >> 7n;
+    while (remaining > 0n) {
+      bytes.unshift(Number(remaining & 0x7fn) | 0x80);
+      remaining >>= 7n;
+    }
+    encoded.push(...bytes);
+  };
+  appendArc(parts[0] * 40n + parts[1]);
+  for (const arc of parts.slice(2)) appendArc(arc);
+  return derTlv(0x06, Uint8Array.from(encoded));
+}
+
+
 export function derGeneralString(value: string): Uint8Array {
   requireDer(typeof value === 'string' && value.length <= 1024 && !value.includes('\0'),
     'Kerberos GeneralString is invalid or too long.');
@@ -251,6 +277,42 @@ export class KerberosDerReader {
     const element = this.readElement(0x04);
     requireDer(!element.constructed, 'DER OCTET STRING must be primitive.');
     return element.value;
+  }
+
+  readObjectIdentifier(): string {
+    const element = this.readElement(0x06);
+    requireDer(!element.constructed && element.value.length > 0 && element.value.length <= 128,
+      'DER OBJECT IDENTIFIER is invalid.');
+    const arcs: bigint[] = [];
+    let offset = 0;
+    while (offset < element.value.length) {
+      let arc = 0n;
+      let octets = 0;
+      let first = true;
+      while (true) {
+        requireDer(offset < element.value.length && octets < 10,
+          'DER OBJECT IDENTIFIER arc is truncated or too large.');
+        const byte = element.value[offset++];
+        if (first) requireDer(byte !== 0x80, 'DER OBJECT IDENTIFIER arc is not minimally encoded.');
+        first = false;
+        arc = (arc << 7n) | BigInt(byte & 0x7f);
+        octets += 1;
+        if ((byte & 0x80) === 0) break;
+      }
+      arcs.push(arc);
+    }
+    const firstCombined = arcs.shift()!;
+    const firstArc = firstCombined < 40n ? 0n : firstCombined < 80n ? 1n : 2n;
+    const secondArc = firstCombined - firstArc * 40n;
+    return [firstArc, secondArc, ...arcs].map(arc => arc.toString()).join('.');
+  }
+
+  readBytes(length: number): Uint8Array {
+    requireDer(Number.isInteger(length) && length >= 0 && this.offset + length <= this.data.length,
+      'DER raw byte range exceeds the available input.');
+    const value = this.data.slice(this.offset, this.offset + length);
+    this.offset += length;
+    return value;
   }
 
   readGeneralString(): string {
