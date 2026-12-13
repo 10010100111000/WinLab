@@ -285,7 +285,8 @@ export function encodePacLogonInfo(value: PacLogonInfo): Uint8Array {
   writer.u32(0xcccccccc);
   const objectLengthOffset = writer.length;
   writer.u32(0);
-  writer.u32(0xcccccccc);
+  // MS-RPCE Type Serialization 1 private-header filler is zero.
+  writer.u32(0);
 
   // Top-level unique pointer to KERB_VALIDATION_INFO. Its referent is inline.
   writer.u32(NDR_POINTER_BASE);
@@ -404,7 +405,7 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
   requirePac(value[0] === 1 && value[1] === 0x10
     && readNdrU16(view, 2) === 8
     && readNdrU32(view, 4) === 0xcccccccc
-    && readNdrU32(view, 12) === 0xcccccccc,
+    && readNdrU32(view, 12) === 0,
     'PAC_LOGON_INFO Type Serialization 1 header is invalid.');
   const objectLength = readNdrU32(view, 8);
   requirePac(objectLength === value.length - 16,

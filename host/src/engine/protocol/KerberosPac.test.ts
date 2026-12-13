@@ -105,6 +105,11 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
 
   it('decodes the NDR32 KERB_VALIDATION_INFO referent graph and account identity', () => {
     const encoded = encodePacLogonInfo(logonInfo);
+    const ndrView = new DataView(encoded.buffer, encoded.byteOffset, encoded.byteLength);
+    expect(Array.from(encoded.subarray(0, 8))).toEqual([1, 0x10, 8, 0, 0xcc, 0xcc, 0xcc, 0xcc]);
+    expect(ndrView.getUint32(8, true)).toBe(encoded.length - 16);
+    expect(ndrView.getUint32(12, true)).toBe(0);
+    expect(ndrView.getUint32(16, true)).toBe(0x00020000);
     const decoded = decodePacLogonInfo(encoded);
     expect(decoded).toMatchObject({
       accountName: 'alice',
