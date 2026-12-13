@@ -141,6 +141,81 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(() => decodePacLogonInfo(duplicatePointer)).toThrow(/duplicate/i);
   });
 
+  it('decodes the Microsoft MS-PAC KERB_VALIDATION_INFO NDR example', () => {
+    // Microsoft [MS-PAC] 3.1 example, bytes from PAC offset 0x50 through 0x2f7.
+    // The sample's trailing ExtraSids array is intentionally elided after
+    // clearing SidCount / ExtraSids and adjusting the Type Serialization length.
+    const sampleHex = \`
+      00 00 14 00 00 00 28 05 00 00 00 00 00 00 01 10
+      08 00 cc cc cc cc a0 04 00 00 00 00 00 00 00 00
+      02 00 d1 86 66 0f 65 6a c6 01 ff ff ff ff ff ff
+      ff 7f ff ff ff ff ff ff ff 7f 17 d4 39 fe 78 4a
+      c6 01 17 94 a3 28 42 4b c6 01 17 54 24 97 7a 81
+      c6 01 08 00 08 00 04 00 02 00 24 00 24 00 08 00
+      02 00 12 00 12 00 0c 00 02 00 00 00 00 00 10 00
+      02 00 00 00 00 00 14 00 02 00 00 00 00 00 18 00
+      02 00 54 10 00 00 97 79 2c 00 01 02 00 00 1a 00
+      00 00 1c 00 02 00 20 00 00 00 00 00 00 00 00 00
+      00 00 00 00 00 00 00 00 00 00 16 00 18 00 20 00
+      02 00 0a 00 0c 00 24 00 02 00 28 00 02 00 00 00
+      00 00 00 00 00 00 10 00 00 00 00 00 00 00 00 00
+      00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+      00 00 00 00 00 00 0d 00 00 00 2c 00 02 00 00 00
+      00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 00
+      00 00 04 00 00 00 6c 00 7a 00 68 00 75 00 12 00
+      00 00 00 00 00 00 12 00 00 00 4c 00 69 00 71 00
+      69 00 61 00 6e 00 67 00 28 00 4c 00 61 00 72 00
+      72 00 79 00 29 00 20 00 5a 00 68 00 75 00 09 00
+      00 00 00 00 00 00 09 00 00 00 6e 00 74 00 64 00
+      73 00 32 00 2e 00 62 00 61 00 74 00 00 00 00 00
+      00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+      00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+      00 00 1a 00 00 00 61 c4 33 00 07 00 00 00 09 c3
+      2d 00 07 00 00 00 5e b4 32 00 07 00 00 00 01 02
+      00 00 07 00 00 00 97 b9 2c 00 07 00 00 00 2b f1
+      32 00 07 00 00 00 ce 30 33 00 07 00 00 00 a7 2e
+      2e 00 07 00 00 00 2a f1 32 00 07 00 00 00 98 b9
+      2c 00 07 00 00 00 62 c4 33 00 07 00 00 00 94 01
+      33 00 07 00 00 00 76 c4 33 00 07 00 00 00 ae fe
+      2d 00 07 00 00 00 32 d2 2c 00 07 00 00 00 16 08
+      32 00 07 00 00 00 42 5b 2e 00 07 00 00 00 5f b4
+      32 00 07 00 00 00 ca 9c 35 00 07 00 00 00 85 44
+      2d 00 07 00 00 00 c2 f0 32 00 07 00 00 00 e9 ea
+      31 00 07 00 00 00 ed 8e 2e 00 07 00 00 00 b6 eb
+      31 00 07 00 00 00 ab 2e 2e 00 07 00 00 00 72 0e
+      2e 00 07 00 00 00 0c 00 00 00 00 00 00 00 0b 00
+      00 00 4e 00 54 00 44 00 45 00 56 00 2d 00 44 00
+      43 00 2d 00 30 00 35 00 00 00 06 00 00 00 00 00
+      00 00 05 00 00 00 4e 00 54 00 44 00 45 00 56 00
+      00 00 04 00 00 00 01 04 00 00 00 00 00 05 15 00
+      00 00 59 51 b8 17 66 72 5d 25 64 63 3b 0b 0d 00
+    \`;
+    const allBytes = Uint8Array.from(sampleHex.trim().split(/\s+/).map(byte => Number.parseInt(byte, 16)));
+    expect(allBytes).toHaveLength(0x2a8);
+    const ndr = allBytes.slice(0x0e);
+    const view = new DataView(ndr.buffer, ndr.byteOffset, ndr.byteLength);
+    view.setUint32(8, ndr.length - 16, true);
+    view.setUint32(216, 0, true);
+    view.setUint32(220, 0, true);
+
+    const decoded = decodePacLogonInfo(ndr);
+    expect(decoded).toMatchObject({
+      accountName: 'lzhu',
+      fullName: 'Liqiang (Larry) Zhu',
+      logonScript: 'ntds2.bat',
+      logonServer: 'NTDEV-DC-05',
+      domainNetbiosName: 'NTDEV',
+      domainSid: 'S-1-5-21-397955417-626881126-188441444',
+      userId: 0x002c7997,
+      primaryGroupId: 513,
+      groupIds: expect.arrayContaining([
+        { relativeId: 0x0033c461, attributes: 7 }
+      ]),
+      userFlags: 0x20
+    });
+    expect(decoded.groupIds).toHaveLength(26);
+  });
+
   it('encodes PAC_CLIENT_INFO and PAC_REQUESTOR_SID', () => {
     const client = encodePacClientInfo(fileTimeFromDate(now), 'alice');
     const view = new DataView(client.buffer, client.byteOffset, client.byteLength);

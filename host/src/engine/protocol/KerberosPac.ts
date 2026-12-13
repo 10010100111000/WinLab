@@ -232,13 +232,15 @@ function writeUnicodeString(writer: Ndr32Writer, value: string): void {
   requirePac(bytes.length <= MAX_UNICODE_BYTES, 'PAC RPC_UNICODE_STRING exceeds the USHORT byte length.');
   writer.u16(bytes.length);
   writer.u16(bytes.length);
-  writer.uniquePointer(bytes.length ? () => {
+  // Windows PACs may use a non-null referent for an empty RPC_UNICODE_STRING.
+  // Preserve that valid NDR representation with a zero-length conformant array.
+  writer.uniquePointer(() => {
     const count = bytes.length / 2;
     writer.u32(count);
     writer.u32(0);
     writer.u32(count);
     writer.raw(bytes);
-  } : undefined);
+  });
 }
 
 function writeGroupArray(writer: Ndr32Writer, values: PacGroupMembership[]): void {
@@ -442,7 +444,7 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
       strings[index] = '';
       return;
     }
-    requirePac(header.length > 0 && header.length % 2 === 0
+    requirePac(header.length % 2 === 0
       && header.maximumLength >= header.length && header.maximumLength % 2 === 0
       && header.maximumLength <= MAX_UNICODE_BYTES,
       'PAC_LOGON_INFO RPC_UNICODE_STRING lengths are invalid.');
