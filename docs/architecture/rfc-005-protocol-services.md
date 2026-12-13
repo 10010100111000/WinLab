@@ -659,6 +659,23 @@ The Host-side `KerberosAsClient` performs the two-step password-based AS exchang
 
 The Runtime bridge currently exposes the low-level DER exchange operations `WS.protocol.kerberos.exchangeAs()` and `WS.protocol.kerberos.exchangeTgs()`. The high-level `KerberosAsClient` and `KerberosTgsClient` drivers remain Host-side components; the Hosted browser test harness uses them to construct and validate client messages while routing every exchange through the member Machine's Runtime API and the simulated Network Engine. TGT session keys are not serialized into Runtime state. This is an explicit security and ownership boundary, not a claim that browser PowerShell or native Windows logon already exposes a complete Kerberos client.
 
+### Kerberos ticket cache v0.1 — Runtime-scoped credentials
+
+The Host maintains a volatile Kerberos ticket cache for each active Runtime identity, keyed by Lab, Machine and Runtime ID. The cache is owned by the Host Runtime adapter and is not part of `LabRecord`, Machine Provider Snapshots, IndexedDB or Runtime messages. It is cleared when the Runtime adapter is disposed. A Runtime reload creates a new Runtime ID and therefore starts with an empty cache.
+
+One Runtime currently has one active Kerberos principal context. A successful TGT acquisition for a different principal replaces and zeroes the prior TGT and service-ticket buffers. TGT and service-ticket session keys, ticket ciphertext and ticket flags remain Host-owned. Runtime cache queries return only non-secret metadata: client SID / name, realm, server principal, encryption types, kvno, ticket flags and ticket times. The Runtime cannot read or export the ticket bytes or session keys.
+
+The supported command surface is deliberately bounded:
+
+- `kinit <sAMAccountName>` is a WinLab training helper, **not** a built-in Windows command. It prompts for the password without echoing it, requires the calling Machine to be joined with an established Secure Channel, discovers a KDC through the Domain's Kerberos SRV record and validated DC Locator path, then performs the real modeled AS exchange and caches the resulting TGT. Passwords are not stored in the cache or Lab state.
+- `klist` lists the current Runtime cache, including TGT and service-ticket metadata.
+- `klist get <service/host>` uses the cached TGT to perform a real modeled TGS-REQ / TGS-REP exchange and stores the resulting service ticket.
+- `klist purge` zeroes and removes the current Runtime's cached ticket material.
+
+Expired TGTs clear the credential context; expired service tickets are removed when the cache is read. A missing or expired TGT prevents service-ticket acquisition. Cache operations are bound to the calling Runtime identity, and an operation from another Machine or Runtime cannot list, use or purge its entries.
+
+This is not a full Windows Logon Session / LUID implementation. Multiple concurrent logon sessions, `runas` ticket contexts, automatic TGT acquisition during interactive Windows logon, ticket renewal, delegation, and AP-REQ use by simulated client applications remain outside this cache milestone. In particular, the existing LDAP Simple Bind directory sign-in does not silently create a Kerberos TGT. The learner explicitly uses the WinLab `kinit` helper to bootstrap the Kerberos teaching flow.
+
 ### Kerberos simulator acceptance boundary
 
 The Kerberos implementation is a one-domain / one-writable-DC simulator profile. Its purpose is to let Lab Machines exercise the modeled AS / TGS / PAC state machines through WinLab's simulated network, with Directory-derived identity, MachineTrustVault-backed Computer Accounts and Key Vault-managed AES keys.
