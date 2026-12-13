@@ -355,7 +355,6 @@ export interface SmbServiceConfiguration {
 export interface SmbServiceRuntimeData {
   negotiateCount: number;
   sessionSetupCount: number;
-  activeSessionCount: number;
 }
 
 export interface SmbServiceInstanceState extends ServiceInstanceBase {
