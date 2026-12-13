@@ -182,7 +182,13 @@ function networkError(code: string, message: string, details?: Record<string, un
 
 function uuidBytes(value: string): Uint8Array {
   const hex = value.replace(/-/g, '');
-  return Uint8Array.from({ length: 16 }, (_, index) => Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16));
+  const canonical = Uint8Array.from({ length: 16 }, (_, index =>
+    Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16)));
+  return Uint8Array.of(
+    canonical[3], canonical[2], canonical[1], canonical[0],
+    canonical[5], canonical[4], canonical[7], canonical[6],
+    ...canonical.slice(8)
+  );
 }
 
 function base64Decode(value: string): Uint8Array | null {
