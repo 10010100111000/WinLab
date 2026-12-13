@@ -307,6 +307,11 @@
           try {
             context.guard();
             await submit(context.revision);
+            // Directory mutations notify subscribers, but notification-driven
+            // refresh is asynchronous. Complete an authoritative refresh before
+            // closing the dialog so the tree, list and toolbar cannot retain a
+            // pre-write snapshot after a successful ADUC operation.
+            await refresh();
             return { ok: true };
           } catch (cause) {
             try { context.identityGuard(); } catch (_) {
