@@ -1007,12 +1007,16 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       if (!account?.object?.objectSid) throw new Error('The HTTP service account was not created in the Domain.');
       const httpHost = 'web.integration.example.test';
       const httpSpn = 'HTTP/' + httpHost;
+      const cifsSpn = 'CIFS/' + httpHost;
       const updated = await ws.directory.update(account.object.id, {
-        servicePrincipalName: [{ type: 'string', value: httpSpn }]
+        servicePrincipalName: [
+          { type: 'string', value: httpSpn },
+          { type: 'string', value: cifsSpn }
+        ]
       }, account.directoryRevision);
-      if (!updated.ok) throw new Error('The DC rejected the HTTP servicePrincipalName update.');
+      if (!updated.ok) throw new Error('The DC rejected the HTTP/CIFS servicePrincipalName update.');
       return {
-        httpHost, httpSpn, serviceAccountSid: account.object.objectSid,
+        httpHost, httpSpn, cifsSpn, serviceAccountSid: account.object.objectSid,
         directoryRevision: updated.directoryRevision, provisioningErrors: ps.errors.length
       };
     } finally {
@@ -1020,6 +1024,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     }
   }, { password: 'Hosted-Test-Local!2026' });
   expect(httpSpnRegistration.httpSpn).toBe('HTTP/web.integration.example.test');
+  expect(httpSpnRegistration.cifsSpn).toBe('CIFS/web.integration.example.test');
   expect(httpSpnRegistration.provisioningErrors).toBe(0);
 
   const httpServiceSetup = await dcFrame.evaluate(async ({ host }) => {
@@ -1045,6 +1050,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     serviceInstanceId: 'http-server-01',
     status: 'running',
     servicePrincipalNames: [httpSpnRegistration.httpSpn]
+  });
+  const smbServiceSetup = await dcFrame.evaluate(async ({ spn }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.smb.syncService(true, 'running', [spn]);
+  }, { spn: httpSpnRegistration.cifsSpn });
+  expect(smbServiceSetup).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'smb-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.cifsSpn],
+    supportedDialects: [0x0210, 0x0202]
   });
 
   await page.locator('.machine-tab').nth(1).click();
