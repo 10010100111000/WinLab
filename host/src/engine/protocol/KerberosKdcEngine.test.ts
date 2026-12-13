@@ -1176,8 +1176,11 @@ describe('Kerberos KDC AS Exchange', () => {
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
     });
+    if (!rotatedTicket.ok) {
+      throw new Error('Computer Account ticket after machine-password rotation failed: '
+        + rotatedTicket.error.code + ': ' + rotatedTicket.error.message);
+    }
     expect(rotatedTicket.ok).toBe(true);
-    if (!rotatedTicket.ok) throw new Error(rotatedTicket.error.code + ': ' + rotatedTicket.error.message);
     const nextReference = await keyVault.referenceById(computerScope, nextPair.dc.id);
     expect(nextReference).not.toBeNull();
     expect(nextReference?.kvno).toBe(2);
