@@ -1185,4 +1185,63 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   } finally {
     await moduleServer.close();
   }
+
+  // The Windows command surface uses the same Host-owned cache API. kinit is
+  // explicitly a WinLab training helper; klist follows the Windows command
+  // shape for listing, requesting a service ticket and purging the cache.
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole({ inputs: [password] });
+    const cmd = new ws.term.CmdSession({ console });
+
+    await cmd.execute('kinit Administrator');
+    const kinitOutput = console.text();
+    const kinitExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const tgtList = console.text();
+    const listExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + serviceSpn + '"');
+    const serviceOutput = console.text();
+    const serviceExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const serviceList = console.text();
+    console.clear();
+
+    await cmd.execute('klist purge');
+    const purgeOutput = console.text();
+    const purgeExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const emptyList = console.text();
+    const emptyCache = await ws.protocol.kerberos.listCache();
+    return {
+      kinitOutput, kinitExitCode, listExitCode, tgtList,
+      serviceOutput, serviceExitCode, serviceList,
+      purgeOutput, purgeExitCode, emptyList, emptyCache
+    };
+  }, { serviceSpn: hostSpn, password: 'Hosted-Test-Local!2026' });
+
+  expect(ticketCommands.kinitExitCode).toBe(0);
+  expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
+  expect(ticketCommands.kinitOutput).not.toContain('Hosted-Test-Local!2026');
+  expect(ticketCommands.listExitCode).toBe(0);
+  expect(ticketCommands.tgtList).toContain('Cached Tickets: (1)');
+  expect(ticketCommands.tgtList).toContain('krbtgt/INTEGRATION.EXAMPLE.TEST');
+  expect(ticketCommands.serviceExitCode).toBe(0);
+  expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (2)');
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.purgeExitCode).toBe(0);
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 2');
+  expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
+  expect(ticketCommands.emptyCache).toMatchObject({
+    principalName: null, principalSid: null, realm: null, tickets: []
+  });
 });
