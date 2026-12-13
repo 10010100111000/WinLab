@@ -1969,6 +1969,125 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'gpo.link.mutate') {
+      const argumentsValue = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== argumentsValue.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: argumentsValue.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const scope = writer.replica.objects[argumentsValue.scopeObjectId];
+          const gpo = writer.replica.objects[argumentsValue.gpoObjectId];
+          if (!scope || scope.lifecycle !== 'live' || !gpo || gpo.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The GPO or target scope does not exist on the active Domain Controller.'), changed: false };
+          }
+          if (scope.partitionId !== writer.replica.partitionId || gpo.partitionId !== writer.replica.partitionId) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'GPO links must target objects in the same Domain Naming Context.'), changed: false };
+          }
+          const scopeClasses = scope.objectClasses.map(value => value.toLowerCase());
+          if (!scopeClasses.includes('domaindns') && !scopeClasses.includes('organizationalunit')) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'GPO links currently support Domain and OU scopes. AD Sites are not implemented yet.'), changed: false };
+          }
+          if (!gpo.objectClasses.some(value => value.toLowerCase() === 'grouppolicycontainer')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The target object is not a Group Policy Container.'), changed: false };
+          }
+          const permission = checkAccess(current, writer.replica, scope, DirectoryAccessMask.WriteProperty);
+          if (!permission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the target GPO scope.', permission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const links = Object.values(writer.replica.linkedValues)
+            .filter(link => link.kind === 'gpo-link' && link.sourceObjectId === scope.id)
+            .sort((a, b) => (a.order || 1) - (b.order || 1));
+          const existing = links.find(link => link.targetObjectId === gpo.id);
+          const action = argumentsValue.action;
+          if (action === 'link' && existing) {
+            return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The GPO is already linked to this scope.'), changed: false };
+          }
+          if (action !== 'link' && !existing) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested GPO link does not exist.'), changed: false };
+          }
+          if (action === 'link' && links.length >= 4096) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'The target scope has reached the supported GPO link limit.'), changed: false };
+          }
+          const currentOrder = existing ? (existing.order || 1) : undefined;
+          const requestedOrder = argumentsValue.order ?? (action === 'link' ? links.length + 1 : currentOrder || 1);
+          const maximumOrder = action === 'link' ? links.length + 1 : links.length;
+          if (requestedOrder < 1 || requestedOrder > maximumOrder) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The requested GPO link order is outside the valid range.'), changed: false };
+          }
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          const changedLinks = new Set<string>();
+          if (action === 'unlink') {
+            delete writer.replica.linkedValues[existing!.id];
+            changedLinks.add(existing!.id);
+            links.splice(links.findIndex(link => link.id === existing!.id), 1);
+          } else if (action === 'link') {
+            const flags = (argumentsValue.enabled === false ? 1 : 0) | (argumentsValue.enforced === true ? 2 : 0);
+            addLinkedValue(writer.replica, writer.replica.partitionId, writer.replica.invocationId, allocator,
+              scope.id, gpo.id, 'gpo-link', { order: requestedOrder, flags });
+            const created = Object.values(writer.replica.linkedValues).find(link =>
+              link.kind === 'gpo-link' && link.sourceObjectId === scope.id && link.targetObjectId === gpo.id)!;
+            links.splice(requestedOrder - 1, 0, created);
+          } else {
+            const flags = ((argumentsValue.enabled ?? ((existing!.options || 0) & 1) === 0) ? 0 : 1)
+              | ((argumentsValue.enforced ?? ((existing!.options || 0) & 2) !== 0) ? 2 : 0);
+            existing!.options = flags;
+            const oldIndex = links.findIndex(link => link.id === existing!.id);
+            links.splice(oldIndex, 1);
+            links.splice(requestedOrder - 1, 0, existing!);
+          }
+          for (let index = 0; index < links.length; index += 1) {
+            const link = links[index];
+            const order = index + 1;
+            const flags = link.options || 0;
+            const changed = link.order !== order || link.version === 0;
+            if (changed) {
+              link.order = order;
+              link.version += 1;
+              link.originatingUsn = ++allocator.value;
+            }
+            // Options are encoded as bit 0 = disabled and bit 1 = enforced.
+            link.options = flags;
+          }
+          writer.replica.highestCommittedUsn = Math.max(writer.replica.highestCommittedUsn, allocator.value);
+          writer.replica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          const eventType = action === 'link' ? 'directory.gpo.linked'
+            : action === 'unlink' ? 'directory.gpo.unlinked' : 'directory.gpo.link.updated';
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), eventType, {
+            scopeObjectId: scope.id,
+            gpoObjectId: gpo.id,
+            action,
+            order: action === 'unlink' ? null : requestedOrder,
+            options: action === 'unlink' ? null : (action === 'link'
+              ? ((argumentsValue.enabled === false ? 1 : 0) | (argumentsValue.enforced === true ? 2 : 0))
+              : (existing!.options || 0))
+          }, writer.dc.id);
+          const resultLink = Object.values(writer.replica.linkedValues).find(link =>
+            link.kind === 'gpo-link' && link.sourceObjectId === scope.id && link.targetObjectId === gpo.id);
+          return {
+            value: {
+              ok: true,
+              result: { action, scopeObjectId: scope.id, gpoObjectId: gpo.id, link: resultLink || null },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The GPO link mutation could not be persisted.');
+      }
+    }
+
     if (parsed.data.operation === 'object.create') {
       const createArguments = parsed.data.arguments;
       try {
