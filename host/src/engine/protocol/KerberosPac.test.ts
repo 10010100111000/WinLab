@@ -433,6 +433,26 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     krbtgtKey.fill(0);
   });
 
+  it('verifies a service-ticket PAC without a PAC_REQUESTOR_SID buffer', async () => {
+    const serviceKey = new Uint8Array(16).fill(0x41);
+    const krbtgtKey = new Uint8Array(32).fill(0x62);
+    const ticketChecksumInput = Uint8Array.of(0x30, 0x00);
+    const pac = await signPac([
+      { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(logonInfo) },
+      { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), 'alice') }
+    ], { serviceKey, krbtgtKey }, ticketChecksumInput);
+
+    expect(decodePac(pac).some(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID)).toBe(false);
+    expect(await verifyPacForTicket(pac, sid, { serviceKey, krbtgtKey }, ticketChecksumInput)).toBe(true);
+    expect(await verifyPacForTicket(
+      pac, 'S-1-5-21-111-222-333-1105', { serviceKey, krbtgtKey }, ticketChecksumInput
+    )).toBe(false);
+
+    pac.fill(0);
+    serviceKey.fill(0);
+    krbtgtKey.fill(0);
+  });
+
   it('encodes and decodes AES PAC signature data', () => {
     const signature = new Uint8Array(12).map((_, index) => index + 1);
     for (const signatureType of [15, 16]) {

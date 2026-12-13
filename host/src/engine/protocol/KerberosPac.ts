@@ -1104,9 +1104,15 @@ export async function verifyPacForTicket(
     const buffers = decodePac(pac);
     const requestor = buffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID);
     const clientInfo = buffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO);
-    const logonInfo = buffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO);
-    if (!requestor || !clientInfo || !logonInfo || logonInfo.data.length < 20) return false;
-    if (decodePacRequestorSid(requestor.data).toUpperCase() !== expectedRequestorSid.toUpperCase()) return false;
+    const logonInfoBuffer = buffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO);
+    if (!clientInfo || !logonInfoBuffer || !expectedRequestorSid) return false;
+    const expectedSid = expectedRequestorSid.toUpperCase();
+    const logonInfo = decodePacLogonInfo(logonInfoBuffer.data);
+    const logonSid = (logonInfo.domainSid + '-' + logonInfo.userId).toUpperCase();
+    if (logonSid !== expectedSid) return false;
+    // PAC_REQUESTOR_SID is expected in a TGT, but MS-KILE recommends that it
+    // appear only in TGTs. Service-ticket PACs may omit it.
+    if (requestor && decodePacRequestorSid(requestor.data).toUpperCase() !== expectedSid) return false;
     const client = decodePacClientInfo(clientInfo.data);
     if (!client.accountName) return false;
     return await verifyPacSignatures(pac, keys, ticketChecksumInput);
