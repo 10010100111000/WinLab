@@ -662,6 +662,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const created = await bootstrap();
     expect(created.ok).toBe(true);
     if (!created.ok) return;
+    const gPLinkSchema = await engine.execute(labId, 'server-02', runtimeId, 'schema.attribute.get', {
+      attribute: 'gPLink'
+    }, 'corr-gpo-gplink-schema');
+    expect(gPLinkSchema).toMatchObject({
+      ok: true,
+      result: { ldapDisplayName: 'gPLink', schemaIdGuid: 'f30e3bbe-9ff0-11d1-b603-0000f80367c1', writePolicy: 'dedicated-operation' }
+    });
+
     const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
     const facts = repository.lab.runtimeState.machineCapabilities['server-02'];
     facts.revision += 1;
@@ -688,6 +696,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-link-create');
     expect(linked).toMatchObject({ ok: true });
     if (!linked.ok) return;
+    const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'link', scopeObjectId: scope.id, gpoObjectId: dcPolicy.id,
+      expectedRevision: linked.directoryRevision
+    }, 'corr-gpo-link-duplicate');
+    expect(duplicate).toMatchObject({ ok: false, error: { code: 'DIRECTORY_OBJECT_EXISTS' } });
+    const stale = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'unlink', scopeObjectId: scope.id, gpoObjectId: dcPolicy.id,
+      expectedRevision: linked.directoryRevision - 1
+    }, 'corr-gpo-link-stale-revision');
+    expect(stale).toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
     let current = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     let links = Object.values(current.linkedValues).filter(link =>
