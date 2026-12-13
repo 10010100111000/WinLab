@@ -223,8 +223,12 @@ function sessionKey(sessionId: bigint): string {
   return sessionId.toString(16).padStart(16, '0');
 }
 
-function negotiationKey(labId: string, clientMachineId: string, serverMachineId: string): string {
-  return labId + ':' + clientMachineId + ':' + serverMachineId;
+function negotiationKey(labId: string, path: HostUdpDeliveryPath): string {
+  return [
+    labId, path.sourceMachineId, path.sourceInterfaceId, path.sourceAddress, path.sourcePort,
+    path.destinationMachineId, path.destinationInterfaceId, path.destinationAddress,
+    path.destinationPort, path.segmentId
+  ].join(':');
 }
 
 /**
@@ -432,7 +436,7 @@ export class SmbServiceEngine {
 
     const requestPath = await this.network.deliverTcpPdu(labId, {
       sourceMachineId: callerMachineId,
-      sourcePort: randomSourcePort(this.cryptoProvider),
+      sourcePort: parsed.data.sourcePort ?? randomSourcePort(this.cryptoProvider),
       destinationAddress: parsed.data.serverAddress,
       destinationPort: SMB_SERVICE_PORT,
       payload: requestPayload,
@@ -490,12 +494,14 @@ export class SmbServiceEngine {
       return { ok: false, error: error('SMB_INVALID_REQUEST', 'The SMB session setup request failed schema validation.') };
     }
     const host = parsed.data.host.toLowerCase();
+    const sourcePort = randomSourcePort(this.cryptoProvider);
     const servicePrincipalName = normalizeCifsSpn('CIFS/' + host);
     if (!servicePrincipalName) {
       return { ok: false, error: error('SMB_INVALID_REQUEST', 'The SMB host must be a valid DNS hostname.') };
     }
     const negotiated = await this.request(labId, callerMachineId, {
       serverAddress: parsed.data.serverAddress,
+      sourcePort,
       requestPayload: encodeSmb2NegotiateRequest({
         messageId: 1n,
         clientGuid: this.cryptoProvider.getRandomValues(new Uint8Array(16))
@@ -521,7 +527,7 @@ export class SmbServiceEngine {
     const requestPayload = encodeSmb2SessionSetupRequest({ messageId: 2n, securityBuffer: spnegoToken });
     try {
       const setup = await this.request(labId, callerMachineId, {
-        serverAddress: parsed.data.serverAddress, requestPayload
+        serverAddress: parsed.data.serverAddress, sourcePort, requestPayload
       }, correlationId);
       if (!setup.ok) return { ok: false, error: setup.error };
       const response = decodeSmb2SessionSetupResponse(setup.result.responsePayload);
@@ -567,7 +573,7 @@ export class SmbServiceEngine {
     if (dialect === undefined) {
       return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.negotiate.failed', { reason: 'no-common-dialect' });
     }
-    const key = negotiationKey(lab.metadata.id, path.sourceMachineId, path.destinationMachineId);
+    const key = negotiationKey(lab.metadata.id, path);
     this.pruneNegotiations();
     if (!this.negotiations.has(key) && this.negotiations.size >= MAX_NEGOTIATIONS) {
       return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.negotiate.failed', { reason: 'negotiation-cache-full' });
