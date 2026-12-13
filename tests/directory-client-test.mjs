@@ -226,3 +226,32 @@ test('Hosted LDAP client routes Bind, Search and Unbind through the Protocol Eng
     serverAddress: '192.168.10.10', identity: 'Administrator', password: 'fixture-password'
   });
 });
+
+
+test('Hosted Kerberos ticket-cache operations use the calling Machine Runtime API', async () => {
+  const { protocol, requests } = createClient(({ operation }) => ({
+    ok: true,
+    result: operation === 'kerberos.cache.kinit'
+      ? { principalName: 'alice', principalSid: 'S-1-5-21-1-2-3-1104', realm: 'corp.example.test', tickets: [{ kind: 'TGT' }] }
+      : operation === 'kerberos.cache.get'
+        ? { principalName: 'alice', realm: 'corp.example.test', tickets: [{ kind: 'TGT' }, { kind: 'Service' }] }
+        : operation === 'kerberos.cache.purge'
+          ? { purged: 2 }
+          : { principalName: 'alice', realm: 'corp.example.test', tickets: [{ kind: 'TGT' }] }
+  }));
+  const initialized = await protocol.kerberos.kinit('alice', 'fixture-password');
+  const listed = await protocol.kerberos.listCache();
+  const service = await protocol.kerberos.getServiceTicket('HOST/member.corp.example.test');
+  const purged = await protocol.kerberos.purgeCache();
+
+  assert.equal(initialized.principalName, 'alice');
+  assert.equal(listed.tickets.length, 1);
+  assert.equal(service.tickets.length, 2);
+  assert.equal(purged.purged, 2);
+  assert.deepEqual(requests.map(item => item.request.operation), [
+    'kerberos.cache.kinit', 'kerberos.cache.list', 'kerberos.cache.get', 'kerberos.cache.purge'
+  ]);
+  assert.deepEqual(requests.map(item => item.request.target), Array(4).fill({ machineId: 'server-01' }));
+  assert.deepEqual(requests[0].request.arguments, { principal: 'alice', password: 'fixture-password' });
+  assert.deepEqual(requests[2].request.arguments, { servicePrincipalName: 'HOST/member.corp.example.test' });
+});
