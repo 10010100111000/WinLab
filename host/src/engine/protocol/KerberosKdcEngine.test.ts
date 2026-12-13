@@ -13,7 +13,6 @@ import { KerberosKdcEngine } from './KerberosKdcEngine';
 import { KerberosApEngine } from './KerberosApEngine';
 import { HttpServiceEngine } from './HttpServiceEngine';
 import { decodeHttpResponse } from './HttpWire';
-import { encodeSpnegoInitialToken } from './KerberosGssWire';
 import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
 import { KerberosTicketCacheService } from './KerberosTicketCacheService';
@@ -86,11 +85,6 @@ function encodeGssAuthenticator(
   }
 }
 
-function encodeBase64(value: Uint8Array): string {
-  let binary = '';
-  for (const byte of value) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
 
 class MemoryRepository {
   lab: LabRecord;
