@@ -27,6 +27,7 @@ import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRp
 import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/LdapServiceEngine';
 import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
 import { KerberosKeyVault } from '../storage/KerberosKeyVault';
+import { KerberosTicketCacheService } from '../engine/protocol/KerberosTicketCacheService';
 import { KerberosAsExchangeRequestSchema } from '../engine/protocol/schemas';
 
 const NETLOGON_RPC_PORT = 49160;
@@ -87,6 +88,7 @@ export class WinLabRuntimeAdapter {
   private readonly authenticationEngine: DirectoryAuthenticationEngine;
   private readonly kerberosKeyVault: KerberosKeyVault;
   private readonly kerberosKdcEngine: KerberosKdcEngine;
+  private readonly kerberosTicketCacheService: KerberosTicketCacheService;
   private readonly ldapServiceEngine: LdapServiceEngine;
   private authSessionId: string | null = null;
   private ldapConnection: LdapBoundConnection | null = null;
@@ -138,6 +140,7 @@ export class WinLabRuntimeAdapter {
     this.rpcEndpointRegistry = new RpcEndpointRegistry();
     this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcEndpointRegistry);
     this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
+    this.kerberosTicketCacheService = new KerberosTicketCacheService(repository, this.cldapLocator, this.kerberosKdcEngine);
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -545,6 +548,7 @@ export class WinLabRuntimeAdapter {
           return;
         }
         await this.clearLdapConnection();
+    this.kerberosTicketCacheService.dispose();
         const result = await this.authenticationEngine.authenticate(
           this.identity.labId, this.identity.machineId, this.identity.runtimeId, username, password
         );
@@ -661,6 +665,42 @@ export class WinLabRuntimeAdapter {
         this.send('runtime.engine.response', result.ok ? { ok: true, result: result.result } : { ok: false, error: result.error }, requestId);
       } catch {
         this.send('runtime.engine.response', { ok: false, error: { code: 'DC_LOCATOR_VALIDATION_FAILURE', message: 'The Host could not complete LDAP Ping validation.', retryable: true } }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol'
+      && ['kerberos.cache.kinit', 'kerberos.cache.list', 'kerberos.cache.get', 'kerberos.cache.purge'].includes(parsed.data.operation)) {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'InvalidReference', message: 'Kerberos ticket caches are scoped to the calling Machine Runtime.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const identity = this.identity;
+        const result = parsed.data.operation === 'kerberos.cache.kinit'
+          ? await this.kerberosTicketCacheService.acquireTgt(
+              identity.labId, identity.machineId, identity.runtimeId, parsed.data.arguments, requestCorrelationId
+            )
+          : parsed.data.operation === 'kerberos.cache.get'
+            ? await this.kerberosTicketCacheService.getServiceTicket(
+                identity.labId, identity.machineId, identity.runtimeId, parsed.data.arguments
+              )
+            : parsed.data.operation === 'kerberos.cache.list'
+              ? this.kerberosTicketCacheService.list(
+                  identity.labId, identity.machineId, identity.runtimeId, parsed.data.arguments
+                )
+              : this.kerberosTicketCacheService.purge(
+                  identity.labId, identity.machineId, identity.runtimeId, parsed.data.arguments
+                );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: { ...result.error, retryable: false } }, requestId);
+      } catch {
+        this.send('runtime.engine.response', {
+          ok: false, error: { code: 'KRB_CACHE_OPERATION_FAILED', message: 'The Host Kerberos ticket-cache operation failed.', retryable: true }
+        }, requestId);
       }
       return;
     }
