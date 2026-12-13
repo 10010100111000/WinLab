@@ -803,10 +803,11 @@ export class WinLabRuntimeAdapter {
     }
 
     if (parsed.data.engine === 'protocol' && parsed.data.operation === 'smb.exchange') {
-      if (parsed.data.target?.machineId || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+      if ((parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId)
+        || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', {
           ok: false,
-          error: { code: 'InvalidReference', message: 'SMB selects the server through the delivered network endpoint, not a target Machine or Service Instance.', retryable: false }
+          error: { code: 'InvalidReference', message: 'SMB selects the server through the delivered network endpoint; only the calling Machine may appear as a request context.', retryable: false }
         }, requestId);
         return;
       }
@@ -831,10 +832,11 @@ export class WinLabRuntimeAdapter {
     }
 
     if (parsed.data.engine === 'protocol' && parsed.data.operation === 'smb.session.setup') {
-      if (parsed.data.target?.machineId || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+      if ((parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId)
+        || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', {
           ok: false,
-          error: { code: 'InvalidReference', message: 'SMB Session Setup selects the server through the network endpoint and the client ticket cache, not a target Machine or Service Instance.', retryable: false }
+          error: { code: 'InvalidReference', message: 'SMB Session Setup selects the server through the network endpoint; only the calling Machine may appear as a request context.', retryable: false }
         }, requestId);
         return;
       }
