@@ -705,9 +705,28 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }]);
     expect(result.sysvolReplicaVersion).toBe(1);
 
-    const inventory = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {});
+    const auth = new DirectoryAuthenticationEngine(repository as unknown as LabRepository, secretVault, () => now);
+    const adminPassword = 'GPO-Inventory-Admin!2026';
+    expect(await auth.setPassword(labId, 'server-02', runtimeId, undefined, adminPassword,
+      repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
+    const login = await auth.authenticate(labId, 'server-02', runtimeId, 'Administrator', adminPassword);
+    expect(login.ok).toBe(true);
+    if (!login.ok) return;
+    const context = auth.getContext(login.session.sessionId, labId, 'server-02', runtimeId);
+    expect(context).toBeTruthy();
+    if (!context) return;
+    const inventory = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {},
+      'corr-gpo-inventory-authenticated', context);
     expect(inventory.ok).toBe(true);
-    if (inventory.ok) expect((inventory.result as any[]).some(item => item.object.id === result.object.id)).toBe(true);
+    if (inventory.ok) {
+      const authenticatedInventory = inventory.result as any[];
+      const createdEntry = authenticatedInventory.find(item => item.object.id === result.object.id);
+      expect(createdEntry).toBeTruthy();
+      expect(createdEntry.object.attributes.displayName).toEqual([{ type: 'string', value: 'Workstation Security Baseline' }]);
+      expect(createdEntry.object.attributes.gPCFileSysPath?.[0]?.value).toContain('\\\\corp.example.test\\SYSVOL\\');
+      expect(createdEntry.object.attributes.versionNumber).toEqual([{ type: 'integer', value: 0 }]);
+      expect(authenticatedInventory).toHaveLength(3);
+    }
 
     const snapshot = structuredClone(repository.lab);
     const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.create', {
