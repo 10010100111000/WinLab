@@ -157,6 +157,10 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: ObjectSearchArgumentsSchema
   }).strict(),
   z.object({
+    operation: z.literal('gpo.list'),
+    arguments: z.object({ domainControllerId: id.optional() }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('object.create'),
     arguments: z.object({
       partitionId: id,
