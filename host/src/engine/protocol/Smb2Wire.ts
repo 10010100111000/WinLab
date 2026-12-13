@@ -127,7 +127,7 @@ function encodeHeader(
   return header;
 }
 
-export function decodeSmb2Header(data: Uint8Array): Smb2Header {
+export function decodeSmb2Header(data: Uint8Array, expectedDirection: 'client' | 'server' | 'any' = 'any'): Smb2Header {
   requireSmb(data instanceof Uint8Array && data.length >= HEADER_LENGTH && data.length <= MAX_SMB_PDU,
     'SMB2 PDU is outside the supported size.');
   requireSmb(PROTOCOL_ID.every((value, index) => data[index] === value),
@@ -136,7 +136,11 @@ export function decodeSmb2Header(data: Uint8Array): Smb2Header {
   const nextCommand = readU32(data, 20);
   requireSmb(nextCommand === 0, 'SMB2 compound commands are not supported.');
   const flags = readU32(data, 16);
-  requireSmb((flags & 0x00000001) === 0, 'A client SMB2 request cannot set the server-to-client flag.');
+  if (expectedDirection === 'client') {
+    requireSmb((flags & 0x00000001) === 0, 'A client SMB2 request cannot set the server-to-client flag.');
+  } else if (expectedDirection === 'server') {
+    requireSmb((flags & 0x00000001) !== 0, 'An SMB2 server response must set the server-to-client flag.');
+  }
   return {
     command: readU16(data, 12),
     status: readU32(data, 8),
@@ -322,7 +326,7 @@ export function decodeSmb2SessionSetupRequest(data: Uint8Array): Smb2SessionSetu
   const previousSessionId = readU64(body, 16);
   requireSmb(previousSessionId === 0n && header.sessionId === 0n,
     'SMB2 reauthentication and session binding are not supported.');
-  requireSmb(offset >= HEADER_LENGTH + 24 && length >= 1 && length <= MAX_SECURITY_BUFFER
+  requireSmb(offset === HEADER_LENGTH + 24 && length >= 1 && length <= MAX_SECURITY_BUFFER
     && offset + length === data.length,
     'SMB2 SESSION_SETUP security buffer offset or length is invalid.');
   return {
