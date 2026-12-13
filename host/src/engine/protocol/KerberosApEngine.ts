@@ -397,9 +397,9 @@ export class KerberosApEngine {
       }
       const pacLogon = decodePacLogonInfo(logonInfoBuffer.data);
       const pacClient = decodePacClientInfo(clientInfoBuffer.data);
-      const userRid = Number(client.objectSid.slice(domain.domainSid.length + 1));
+      const userRid = Number(clientSid.slice(domain.domainSid.length + 1));
       if (!Number.isSafeInteger(userRid) || userRid < 1
-        || (domain.domainSid + '-' + pacLogon.userId).toUpperCase() !== client.objectSid.toUpperCase()
+        || (domain.domainSid + '-' + pacLogon.userId).toUpperCase() !== clientSid.toUpperCase()
         || pacLogon.domainSid.toUpperCase() !== domain.domainSid.toUpperCase()
         || pacLogon.accountName.toLowerCase() !== clientName
         || pacClient.accountName.toLowerCase() !== clientName
