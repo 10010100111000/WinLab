@@ -241,6 +241,21 @@
       unbind() {
         return request('protocol', 'ldap.unbind', {}).then(response => response.result);
       }
+    },
+    smb: {
+      syncService(installed, status, servicePrincipalNames = []) {
+        return request('protocol', 'smb.service.sync', {
+          installed, status, servicePrincipalNames
+        }).then(response => response.result);
+      },
+      exchange(serverAddress, requestPayload) {
+        return request('protocol', 'smb.exchange', { serverAddress, requestPayload })
+          .then(response => response.result);
+      },
+      sessionSetup(serverAddress, host) {
+        return request('protocol', 'smb.session.setup', { serverAddress, host })
+          .then(response => response.result);
+      }
     }
   });
 
