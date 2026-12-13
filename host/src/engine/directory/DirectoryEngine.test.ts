@@ -658,6 +658,71 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(filtered).toMatchObject({ ok: true, result: [] });
   });
 
+  it('creates, updates, reorders and removes GPO links on the active DC replica', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const facts = repository.lab.runtimeState.machineCapabilities['server-02'];
+    facts.revision += 1;
+    facts.capturedAt = now;
+    facts.windowsServices.NTDS = 'running';
+    const activated = await engine.execute(labId, 'server-02', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-gpo-link-activate');
+    expect(activated.ok).toBe(true);
+
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const scope = Object.values(replica.objects).find(object =>
+      object.objectClasses.includes('domainDNS') && object.namingContextRoot)!;
+    const gpcs = Object.values(replica.objects).filter(object =>
+      object.objectClasses.includes('groupPolicyContainer'));
+    const domainPolicy = gpcs.find(object => object.attributes.displayName?.[0]?.value === 'Default Domain Policy')!;
+    const dcPolicy = gpcs.find(object => object.attributes.displayName?.[0]?.value === 'Default Domain Controllers Policy')!;
+
+    const linked = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'link', scopeObjectId: scope.id, gpoObjectId: dcPolicy.id, order: 1,
+      enabled: true, enforced: false, expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-link-create');
+    expect(linked).toMatchObject({ ok: true });
+    if (!linked.ok) return;
+    let current = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    let links = Object.values(current.linkedValues).filter(link =>
+      link.kind === 'gpo-link' && link.sourceObjectId === scope.id).sort((a, b) => (a.order || 1) - (b.order || 1));
+    expect(links.map(link => ({ target: link.targetObjectId, order: link.order }))).toEqual([
+      { target: dcPolicy.id, order: 1 },
+      { target: domainPolicy.id, order: 2 }
+    ]);
+
+    const updated = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'update', scopeObjectId: scope.id, gpoObjectId: dcPolicy.id,
+      enabled: false, enforced: true, expectedRevision: linked.directoryRevision
+    }, 'corr-gpo-link-update');
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    current = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const changedLink = Object.values(current.linkedValues).find(link =>
+      link.kind === 'gpo-link' && link.sourceObjectId === scope.id && link.targetObjectId === dcPolicy.id)!;
+    expect(changedLink.options).toBe(3);
+    expect(changedLink.version).toBe(2);
+
+    const removed = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'unlink', scopeObjectId: scope.id, gpoObjectId: dcPolicy.id,
+      expectedRevision: updated.directoryRevision
+    }, 'corr-gpo-link-remove');
+    expect(removed.ok).toBe(true);
+    current = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    links = Object.values(current.linkedValues).filter(link =>
+      link.kind === 'gpo-link' && link.sourceObjectId === scope.id);
+    expect(links).toHaveLength(1);
+    expect(links[0]).toMatchObject({ targetObjectId: domainPolicy.id, order: 1 });
+  });
+
   it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
     repository.lab.runtimeState.machineCapabilities['server-02'].runtimeId = 'another-runtime';
     const result = await bootstrap();
