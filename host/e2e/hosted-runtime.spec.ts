@@ -1,4 +1,6 @@
 import { expect, test, type Frame } from '@playwright/test';
+import { webcrypto } from 'node:crypto';
+import { createServer } from 'vite';
 
 async function getRuntimeFrame(page: import('@playwright/test').Page, machineId: string): Promise<Frame> {
   const iframe = page.locator('iframe.runtime-frame');
@@ -1039,4 +1041,127 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
   expect(ldap.signedOut).toMatchObject({ authenticated: false });
   expect(ldap.legacyDirectory).toBeNull();
+
+  // The joined Machine must obtain a TGT and request a service ticket through
+  // its own Runtime bridge. The high-level client drivers run in the test
+  // harness, while every AS/TGS packet traverses the Hosted Runtime API,
+  // Host adapter, simulated Network Engine and the modeled DC KDC.
+  const serviceSpns = await clientFrame.evaluate(async ({ computerObjectId, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to inspect the joined Computer account.');
+    try {
+      const computer = await ws.directory.get({ objectId: computerObjectId });
+      return ws.directory.attribute(computer.result, 'servicePrincipalName');
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, {
+    computerObjectId: preparation.result.computerObjectId,
+    password: 'Hosted-Test-Local!2026'
+  });
+  const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
+  expect(hostSpn).toBeTruthy();
+
+  const moduleServer = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    logLevel: 'error',
+    server: { middlewareMode: true },
+    appType: 'custom'
+  });
+  try {
+    const [{ KerberosAsClient }, { KerberosTgsClient }] = await Promise.all([
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosAsClient.ts'),
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosTgsClient.ts')
+    ]);
+
+    const exchange = async (
+      operation: 'as' | 'tgs',
+      serverAddress: string,
+      selectedTransport: 'udp' | 'tcp',
+      requestPayload: Uint8Array
+    ) => {
+      try {
+        const result = await clientFrame.evaluate(async args => {
+          const ws = (window as typeof window & { WS: any }).WS;
+          const response = args.operation === 'as'
+            ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
+            : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
+          return { ...response, response: Array.from(response.response as Uint8Array) };
+        }, {
+          operation,
+          serverAddress,
+          transport: selectedTransport,
+          requestPayload: Array.from(requestPayload)
+        });
+        return { ok: true as const, result: { ...result, response: Uint8Array.from(result.response) } };
+      } catch (cause) {
+        const error = cause as Error & { code?: string };
+        return {
+          ok: false as const,
+          error: {
+            code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+            message: error.message || 'Hosted Kerberos exchange failed.'
+          }
+        };
+      }
+    };
+
+    const runtimeTransport = {
+      exchangeAs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('as', serverAddress, selectedTransport, requestPayload),
+      exchangeTgs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('tgs', serverAddress, selectedTransport, requestPayload)
+    };
+
+    const clientContext = {
+      labId: 'ad-lab-default',
+      callerMachineId: 'server-02',
+      runtimeId: 'hosted-e2e-server-02',
+      serverAddress: '192.168.10.10',
+      realm: 'INTEGRATION.EXAMPLE.TEST'
+    };
+    const tgt = await new KerberosAsClient(runtimeTransport, () => Date.now(), webcrypto).requestTgt({
+      ...clientContext,
+      principal: 'Administrator',
+      password: 'Hosted-Test-Local!2026'
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error('Hosted AS exchange failed: ' + tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      sessionKey: { etype: 18 },
+      ticket: { sname: { nameString: ['krbtgt', 'INTEGRATION.EXAMPLE.TEST'] } }
+    });
+
+    const serviceTicket = await new KerberosTgsClient(runtimeTransport, () => Date.now(), webcrypto)
+      .requestServiceTicket({
+        ...clientContext,
+        tgt: tgt.result,
+        servicePrincipalName: hostSpn
+      });
+    expect(serviceTicket.ok).toBe(true);
+    if (!serviceTicket.ok) {
+      tgt.result.sessionKey.value.fill(0);
+      throw new Error('Hosted TGS exchange failed: ' + serviceTicket.error.code + ': ' + serviceTicket.error.message);
+    }
+    expect(serviceTicket.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      servicePrincipalName: hostSpn
+    });
+    expect(serviceTicket.result.ticket.sname.nameString.join('/').toLowerCase()).toBe(hostSpn.toLowerCase());
+    expect(serviceTicket.result.sessionKey.etype).toBe(18);
+    tgt.result.sessionKey.value.fill(0);
+    serviceTicket.result.sessionKey.value.fill(0);
+    serviceTicket.result.ticket.encryptedPart.cipher.fill(0);
+  } finally {
+    await moduleServer.close();
+  }
 });
