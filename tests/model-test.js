@@ -14,6 +14,19 @@
     t('ping microsoft.com times out', !WS.net.ping('microsoft.com').ok && WS.net.ping('microsoft.com').lines[0].text === 'Request timed out.');
     t('ping unknown LAN host unreachable', /Destination host unreachable/.test(WS.net.ping('192.168.1.77').lines[0].text));
     t('ping bad name', /could not find host/.test(WS.net.ping('nosuchhost.example').error || ''));
+    const client01 = WS.state.network.peers.find(peer => peer.name.toLowerCase() === 'client01');
+    const routerPool = WS.state.network.lan.dhcp;
+    const poolStart = WS.util.ipToInt(routerPool.start);
+    const poolSize = WS.util.ipToInt(routerPool.end) - poolStart + 1;
+    const clientPreferredIp = WS.util.intToIp(poolStart + WS.util.hashStr(client01.mac) % poolSize);
+    const collisionSetup = WS.net.setStatic('Ethernet', {
+      ip: clientPreferredIp, prefix: 24, gateway: '192.168.1.1'
+    });
+    t('prepare router DHCP address collision', collisionSetup.ok, collisionSetup);
+    WS.dhcp.refreshLeases();
+    t('router DHCP avoids server address collision',
+      client01.ip !== a.ip && WS.util.inSubnet(client01.ip, a.ip, a.prefix),
+      { server: a.ip, client: client01.ip });
     t('llmnr client01', WS.net.resolve('client01').source === 'llmnr');
 
     // ---------- static IP
