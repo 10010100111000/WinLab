@@ -55,6 +55,29 @@ export const HttpWhoAmIRequestSchema = z.object({
     .regex(/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)
 }).strict();
 
+export const SmbServiceSyncRequestSchema = z.object({
+  installed: z.boolean(),
+  status: z.enum(['running', 'stopped']),
+  servicePrincipalNames: z.array(z.string().trim().min(6).max(512)
+    .regex(/^CIFS\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)).max(32).default([])
+}).strict();
+
+export const SmbExchangeRequestSchema = z.object({
+  serverAddress: ipv4Text,
+  requestPayload: z.custom<Uint8Array>(value => value instanceof Uint8Array
+    && value.length >= 1 && value.length <= 4280)
+}).strict();
+
+export const SmbSessionSetupRequestSchema = z.object({
+  serverAddress: ipv4Text,
+  host: z.string().trim().min(1).max(253)
+    .regex(/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)
+}).strict();
+
+export type SmbServiceSyncRequest = z.infer<typeof SmbServiceSyncRequestSchema>;
+export type SmbExchangeRequest = z.infer<typeof SmbExchangeRequestSchema>;
+export type SmbSessionSetupRequest = z.infer<typeof SmbSessionSetupRequestSchema>;
+
 export type DcLocatorRequest = z.infer<typeof DcLocatorRequestSchema>;
 export type HttpServiceSyncRequest = z.infer<typeof HttpServiceSyncRequestSchema>;
 export type HttpExchangeRequest = z.infer<typeof HttpExchangeRequestSchema>;
