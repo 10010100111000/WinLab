@@ -151,7 +151,6 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     expect(JSON.stringify(repository.lab.runtimeState.serviceEvents)).not.toContain('authenticator');
     spnego.fill(0);
     apReq.fill(0);
-    engine.dispose();
   });
 
   it('rejects a CIFS SPN that is not configured on the receiving SMB service', async () => {
@@ -171,7 +170,6 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('SMB_SESSION_SETUP_FAILED');
     expect(apCalls).toBe(0);
-    engine.dispose();
   });
 
   it('returns STATUS_NOT_SUPPORTED when no supported SMB2 dialect overlaps', async () => {
@@ -193,7 +191,6 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message);
     expect(result.result.status).toBe(SMB2_STATUS.NOT_SUPPORTED);
     expect(decodeSmb2Header(result.result.responsePayload, 'server').status).toBe(SMB2_STATUS.NOT_SUPPORTED);
-    engine.dispose();
   });
 
   it('requires NEGOTIATE before SESSION_SETUP and clears state when the service stops', async () => {
@@ -222,6 +219,5 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     if (!unavailable.ok) expect(unavailable.error.code).toBe('SMB_SERVICE_STOPPED');
     spnego.fill(0);
     requestPayload.fill(0);
-    engine.dispose();
   });
 });
