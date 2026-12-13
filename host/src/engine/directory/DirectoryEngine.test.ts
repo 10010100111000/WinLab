@@ -658,6 +658,73 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(filtered).toMatchObject({ ok: true, result: [] });
   });
 
+  it('creates a GPC and its initial GPT.INI atomically on the active DC', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const facts = repository.lab.runtimeState.machineCapabilities['server-02'];
+    facts.revision += 1;
+    facts.capturedAt = now;
+    facts.windowsServices.NTDS = 'running';
+    const activated = await engine.execute(labId, 'server-02', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-gpo-create-activate');
+    expect(activated.ok).toBe(true);
+
+    const beforeRevision = repository.lab.runtimeState.directoryRevision;
+    const createdGpo = await engine.execute(labId, 'server-02', runtimeId, 'gpo.create', {
+      displayName: 'Workstation Security Baseline',
+      expectedRevision: beforeRevision
+    }, 'corr-gpo-create');
+    expect(createdGpo.ok).toBe(true);
+    if (!createdGpo.ok) return;
+    expect(createdGpo.directoryRevision).toBe(beforeRevision + 1);
+    const result = createdGpo.result as {
+      object: DirectoryObjectRecord;
+      sysvolFiles: Array<{ path: string; contentBase64?: string; version: number }>;
+      sysvolReplicaVersion: number;
+    };
+    expect(result.object.objectClasses).toEqual(['top', 'groupPolicyContainer']);
+    expect(result.object.attributes).toMatchObject({
+      displayName: [{ type: 'string', value: 'Workstation Security Baseline' }],
+      versionNumber: [{ type: 'integer', value: 0 }],
+      flags: [{ type: 'integer', value: 0 }]
+    });
+    const guid = result.object.objectGuid.toUpperCase();
+    expect(result.object.rdnValue).toBe('{' + guid + '}');
+    expect(result.object.attributes.gPCFileSysPath?.[0]).toEqual({
+      type: 'string',
+      value: '\\\\corp.example.test\\SYSVOL\\corp.example.test\\Policies\\{' + guid + '}'
+    });
+    expect(result.sysvolFiles).toEqual([{
+      path: 'Policies/{' + guid + '}/GPT.INI',
+      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTANCg==',
+      version: 0,
+      modifiedAt: now
+    }]);
+    expect(result.sysvolReplicaVersion).toBe(1);
+
+    const inventory = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {});
+    expect(inventory.ok).toBe(true);
+    if (inventory.ok) expect((inventory.result as any[]).some(item => item.object.id === result.object.id)).toBe(true);
+
+    const snapshot = structuredClone(repository.lab);
+    const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.create', {
+      displayName: 'workstation security baseline',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-create-duplicate');
+    expect(duplicate).toMatchObject({ ok: false, error: { code: 'DIRECTORY_OBJECT_EXISTS' } });
+    expect(repository.lab).toEqual(snapshot);
+
+    const stale = await engine.execute(labId, 'server-02', runtimeId, 'gpo.create', {
+      displayName: 'Stale Revision GPO',
+      expectedRevision: beforeRevision
+    }, 'corr-gpo-create-stale');
+    expect(stale).toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
+    expect(repository.lab).toEqual(snapshot);
+  });
+
   it('creates, updates, reorders and removes GPO links on the active DC replica', async () => {
     const created = await bootstrap();
     expect(created.ok).toBe(true);
