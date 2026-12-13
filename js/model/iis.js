@@ -829,12 +829,12 @@
         });
       },
       whoAmI(serverAddress, host, negotiateToken) {
-        const authorization = negotiateToken ? 'Authorization: Negotiate ' + negotiateToken + '\\r\\n' : '';
+        const authorization = negotiateToken ? 'Authorization: Negotiate ' + negotiateToken + '\r\n' : '';
         const requestPayload = new TextEncoder().encode(
-          'GET /__winlab/whoami HTTP/1.1\\r\\n'
-          + 'Host: ' + host + '\\r\\n'
+          'GET /__winlab/whoami HTTP/1.1\r\n'
+          + 'Host: ' + host + '\r\n'
           + authorization
-          + 'Connection: close\\r\\n\\r\\n'
+          + 'Connection: close\r\n\r\n'
         );
         return this.request(serverAddress, requestPayload);
       }
