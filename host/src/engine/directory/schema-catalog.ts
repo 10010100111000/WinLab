@@ -151,7 +151,16 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       isSingleValued: false,
       systemOnly: false,
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/0b541500-9735-42c1-ab2d-3bfe3bbd3e0f'
-    }, ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: 'f3a64788-5306-11d1-a9c5-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' }
+    }, ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: 'f3a64788-5306-11d1-a9c5-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  gPLink: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.891',
+      attributeSyntaxOid: '2.5.5.12',
+      omSyntax: 64,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/83495b95-664f-409a-ba99-8e1d4e704dd7'
+    }, ldapDisplayName: 'gPLink', attributeSyntax: 'string', singleValued: true, systemOnly: false,
+    schemaIdGuid: 'f30e3bbe-9ff0-11d1-b603-0000f80367c1', writePolicy: 'dedicated-operation' }
 };
 
 export const DIRECTORY_CLASS_CATALOG: Record<DirectoryObjectClassName, DirectoryObjectClassDefinition> = {
