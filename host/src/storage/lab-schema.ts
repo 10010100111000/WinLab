@@ -157,7 +157,6 @@ const SmbServiceConfigurationSchema = z.object({
 const SmbServiceRuntimeDataSchema = z.object({
   negotiateCount: z.number().int().nonnegative(),
   sessionSetupCount: z.number().int().nonnegative(),
-  activeSessionCount: z.number().int().nonnegative()
 }).strict();
 const ServiceInstanceBaseSchema = z.object({
   id,
