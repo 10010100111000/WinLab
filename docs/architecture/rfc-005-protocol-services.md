@@ -706,7 +706,22 @@ await WS.protocol.http.whoAmI('192.168.10.10', 'web.corp.example.test');
 
 The Host constructs the RFC 4121 Authenticator and SPNEGO token from the cached service ticket, then sends the HTTP request through the Host Network Engine. The service validates the ticket and PAC before returning the identity response. A raw `WS.protocol.http.request(serverAddress, requestPayload)` operation is also available for protocol tests.
 
-**HTTP integration boundary:** this is an authentication proof endpoint, not a general IIS content server. It does not serve the Runtime's website files or execute ASP.NET/PHP. The current transport carries one bounded HTTP/1.1 request/response PDU over the Host TCP-PDU delivery path; it is not a full TCP stream implementation. Only GET, an empty request body, HTTP on port 80 and the single whoami route are supported. HTTPS/TLS, HTTP/2, mutual authentication, AP-REP, GSS message protection and NTLM are outside this slice. The existing IIS website/content simulation remains in the Runtime. SMB remains a reserved protocol-service kind and has no SMB SessionSetup integration yet.
+**HTTP integration boundary:** this is an authentication proof endpoint, not a general IIS content server. It does not serve the Runtime's website files or execute ASP.NET/PHP. The current transport carries one bounded HTTP/1.1 request/response PDU over the Host TCP-PDU delivery path; it is not a full TCP stream implementation. Only GET, an empty request body, HTTP on port 80 and the single whoami route are supported. HTTPS/TLS, HTTP/2, mutual authentication, AP-REP, GSS message protection and NTLM are outside this slice. The existing IIS website/content simulation remains in the Runtime. SMB has a separate bounded SMB2.1 NEGOTIATE / Kerberos SESSION_SETUP slice described below; Tree Connect and file operations are not implemented.
+
+### Host SMB2.1 Kerberos Session Setup v0.1
+
+The Host protocol-service registry supports an SMB service instance bound to the Machine's active Network Interfaces on TCP port 445. Its allowed service principals use the `CIFS/hostname` form and must resolve to one live Directory service account with an available Kerberos key. The Runtime can synchronize the service through `WS.protocol.smb.syncService()`; the service instance, bindings, ServerGuid and counters are Host-owned Lab service state.
+
+The initial SMB wire profile implements:
+
+- SMB2 NEGOTIATE with dialect selection for SMB 2.1 (`0x0210`) and SMB 2.0.2 (`0x0202`). SMB 3.x negotiate contexts and requests requiring SMB signing are rejected.
+- SMB2 SESSION_SETUP with a single SPNEGO NegTokenInit offering Kerberos V5. The server extracts the CIFS SPN from the ticket, checks it against the service instance configuration, and passes the AP-REQ to the shared Host `KerberosApEngine`.
+- Successful authentication creates a volatile Host session bound to Lab, client Machine, server Machine, service instance, negotiated dialect and SessionId. The session retains the authenticated SID and PAC group SIDs server-side and expires with the service ticket. It is not persisted in Machine snapshots or exposed to the Runtime.
+- The SESSION_SETUP response returns SMB2 STATUS_SUCCESS, the assigned SessionId and a SPNEGO accept-completed response. Authentication failures return STATUS_LOGON_FAILURE and do not create a session. The Host audit event records the authenticated SID, CIFS SPN and group count; it does not record the AP-REQ, PAC bytes or session keys.
+
+The high-level `WS.protocol.smb.sessionSetup(serverAddress, host)` helper first performs NEGOTIATE, then obtains a CIFS service ticket from the caller Runtime's ticket cache and sends SESSION_SETUP through the Host Network Engine. The returned client result contains the negotiated dialect and SessionId, not the server-side user's SID or PAC groups.
+
+**SMB integration boundary:** this is not a general SMB file server. Tree Connect, share enumeration, share ACL evaluation, CREATE, READ, WRITE, CLOSE, signing, encryption, SMB 3.x, multichannel, DFS, NTLM and mutual-authentication AP-REP are not implemented. The transport carries one bounded SMB2 application PDU per Host TCP-PDU delivery; it is not a full TCP stream implementation. Native Windows SMB client interoperability is not claimed.
 
 ### Kerberos simulator acceptance boundary
 
