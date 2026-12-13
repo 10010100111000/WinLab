@@ -665,6 +665,14 @@ describe('Kerberos KDC AS Exchange', () => {
     const skewed = await apEngine.authenticate(labId, dcMachineId, spn, skewedApRequest);
     expect(skewed.ok).toBe(false);
     if (!skewed.ok) expect(skewed.error.kerberosErrorCode).toBe(37);
+
+    const tamperedApRequest = apRequestPayload.slice();
+    tamperedApRequest[tamperedApRequest.length - 1] ^= 0x01;
+    const tamperedAuthenticator = await apEngine.authenticate(labId, dcMachineId, spn, tamperedApRequest);
+    expect(tamperedAuthenticator.ok).toBe(false);
+    if (!tamperedAuthenticator.ok) expect(tamperedAuthenticator.error.kerberosErrorCode).toBe(41);
+    tamperedApRequest.fill(0);
+
     apEngine.dispose();
     apAuthenticatorPlaintext.fill(0);
     apAuthenticatorCipher.fill(0);
