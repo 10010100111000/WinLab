@@ -64,6 +64,7 @@ export const SmbServiceSyncRequestSchema = z.object({
 
 export const SmbExchangeRequestSchema = z.object({
   serverAddress: ipv4Text,
+  sourcePort: z.number().int().min(49152).max(65535).optional(),
   requestPayload: z.custom<Uint8Array>(value => value instanceof Uint8Array
     && value.length >= 1 && value.length <= 4280)
 }).strict();
