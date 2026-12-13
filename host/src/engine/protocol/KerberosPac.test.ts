@@ -202,7 +202,7 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     const decoded = decodePacLogonInfo(ndr);
     expect(decoded).toMatchObject({
       accountName: 'lzhu',
-      fullName: 'Liqiang (Larry) Zhu',
+      fullName: 'Liqiang(Larry) Zhu',
       logonScript: 'ntds2.bat',
       logonServer: 'NTDEV-DC-05',
       domainNetbiosName: 'NTDEV',
