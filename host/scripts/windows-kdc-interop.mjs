@@ -123,6 +123,7 @@ const vite = await createServer({
   configFile: false,
   root: process.cwd(),
   logLevel: 'error',
+  optimizeDeps: { noDiscovery: true, include: [] },
   server: { middlewareMode: true },
   appType: 'custom'
 });
