@@ -67,7 +67,7 @@ describe('Host HTTP Negotiate service', () => {
       ok: true,
       result: {
         installed: true, serviceInstanceId: 'http-server-01',
-        status: 'running', servicePrincipalNames: [SPN.toLowerCase()]
+        status: 'running', servicePrincipalNames: [SPN]
       }
     });
 
@@ -123,13 +123,13 @@ describe('Host HTTP Negotiate service', () => {
         receivedApReq = payload.slice();
         expect(labId).toBe(LAB_ID);
         expect(machineId).toBe(SERVER_ID);
-        expect(spn).toBe(SPN.toLowerCase());
+        expect(spn).toBe(SPN);
         return {
           ok: true,
           result: {
             authenticated: true,
             serviceMachineId: SERVER_ID,
-            servicePrincipalName: SPN.toLowerCase(),
+            servicePrincipalName: SPN,
             clientName: 'alice',
             clientSid: 'S-1-5-21-111-222-333-1101',
             realm: 'corp.example.test',
