@@ -33,6 +33,7 @@ export interface KerberosServiceTicket {
   servicePrincipalName: string;
   ticket: KerberosTicket;
   sessionKey: { etype: number; value: Uint8Array };
+  flags: Uint8Array;
   authTime: Date;
   startTime: Date;
   endTime: Date;
@@ -199,6 +200,7 @@ export class KerberosTgsClient {
             servicePrincipalName: spn,
             ticket: tgsRep.ticket,
             sessionKey: { etype: encryptedPart.key.etype, value: encryptedPart.key.value.slice() },
+            flags: encryptedPart.flags.slice(),
             authTime: encryptedPart.authtime,
             startTime: encryptedPart.starttime,
             endTime: encryptedPart.endtime,
