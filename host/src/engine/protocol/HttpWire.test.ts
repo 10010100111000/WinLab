@@ -53,6 +53,21 @@ describe('Bounded Host HTTP/1.1 PDU codec', () => {
     }
   });
 
+  it('rejects invalid DNS label boundaries in the Host header', () => {
+    for (const host of [
+      'web..corp.example.test',
+      'web.-corp.example.test',
+      'web.corp-.example.test',
+      '-web.corp.example.test',
+      'web.corp.example.test-',
+      'a'.repeat(64) + '.corp.example.test'
+    ]) {
+      expect(() => decodeHttpRequest(encoder.encode(
+        'GET /__winlab/whoami HTTP/1.1\\r\\nHost: ' + host + '\\r\\n\\r\\n'
+      ))).toThrow();
+    }
+  });
+
   it('rejects malformed response lengths and response header injection', () => {
     expect(() => decodeHttpResponse(encoder.encode(
       'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nabc'
