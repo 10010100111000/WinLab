@@ -130,14 +130,17 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
       serverMachineId: SERVER_ID,
       serviceInstanceId: 'smb-server-01',
       dialect: 0x0210,
-      authenticated: true,
-      principalSid: CLIENT_SID,
-      servicePrincipalName: SPN.toLowerCase(),
-      groupSids: [GROUP_SID],
-      ticketEndTime: '2026-12-14T10:00:00.000Z'
+      authenticated: true
     });
     expect(result.result.sessionId).toMatch(/^[0-9a-f]{16}$/);
     expect(receivedApReq()).toEqual(apReq);
+    const authEvent = repository.lab.runtimeState.serviceEvents.find(event =>
+      event.type === 'protocol.smb.session.authenticated');
+    expect(authEvent?.payload).toMatchObject({
+      principalSid: CLIENT_SID,
+      servicePrincipalName: SPN.toLowerCase(),
+      groupCount: 1
+    });
     expect(repository.lab.runtimeState.services['smb-server-01']).toMatchObject({
       serviceType: 'smb',
       status: 'running',
