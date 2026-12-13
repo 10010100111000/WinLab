@@ -344,15 +344,36 @@ export interface HttpServiceInstanceState extends ServiceInstanceBase {
   runtimeData: HttpServiceRuntimeData;
 }
 
+export interface SmbServiceConfiguration {
+  listenOn: 'bound-interfaces';
+  authentication: 'kerberos';
+  servicePrincipalNames: string[];
+  supportedDialects: number[];
+  serverGuid: string;
+}
+
+export interface SmbServiceRuntimeData {
+  negotiateCount: number;
+  sessionSetupCount: number;
+  activeSessionCount: number;
+}
+
+export interface SmbServiceInstanceState extends ServiceInstanceBase {
+  serviceType: 'smb';
+  bindings: ServiceBinding[];
+  configuration: SmbServiceConfiguration;
+  runtimeData: SmbServiceRuntimeData;
+}
+
 export interface ReservedProtocolServiceInstanceState extends ServiceInstanceBase {
-  serviceType: Exclude<ProtocolServiceKind, 'dns' | 'http'>;
+  serviceType: Exclude<ProtocolServiceKind, 'dns' | 'http' | 'smb'>;
   status: 'stopped';
   bindings: [];
   configuration: Record<string, unknown>;
   runtimeData: Record<string, unknown>;
 }
 
-export type ServiceInstanceState = DnsServiceInstanceState | HttpServiceInstanceState | ReservedProtocolServiceInstanceState;
+export type ServiceInstanceState = DnsServiceInstanceState | HttpServiceInstanceState | SmbServiceInstanceState | ReservedProtocolServiceInstanceState;
 
 export interface ProtocolServiceEvent {
   id: string;
