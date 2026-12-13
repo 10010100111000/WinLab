@@ -88,6 +88,7 @@ interface SmbSession {
   serverMachineId: string;
   serviceInstanceId: string;
   sessionId: bigint;
+  connectionKey: string;
   dialect: number;
   identity: KerberosApAuthentication;
   expiresAt: number;
@@ -669,6 +670,7 @@ export class SmbServiceEngine {
         serverMachineId: path.destinationMachineId,
         serviceInstanceId: service.id,
         sessionId,
+        connectionKey: negotiationKey(lab.metadata.id, path),
         dialect: negotiation.dialect,
         identity: authentication.result,
         expiresAt: Date.parse(authentication.result.endTime)
