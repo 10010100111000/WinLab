@@ -477,7 +477,11 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
     requirePac(count <= 15, 'PAC_LOGON_INFO SID has too many sub-authorities.');
     const length = 8 + count * 4;
     requirePac(cursor.value + length <= value.length, 'PAC_LOGON_INFO SID sub-authorities are truncated.');
-    const sid = decodeWindowsSid(value.slice(cursor.value, cursor.value + length));
+    const sidBytes = value.slice(cursor.value, cursor.value + length);
+    requirePac(sidBytes[0] === 1 && sidBytes.length === 8 + sidBytes[1] * 4,
+      'PAC_LOGON_INFO SID header is invalid at NDR offset 0x' + cursor.value.toString(16)
+        + ' (revision=' + sidBytes[0] + ', subAuthorities=' + sidBytes[1] + ').');
+    const sid = decodeWindowsSid(sidBytes);
     cursor.value = align(cursor.value + length, 4);
     return sid;
   };
