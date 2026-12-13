@@ -229,7 +229,7 @@ export class KerberosApEngine {
     const serviceScope = servicePrincipalScope(labId, domain.id, domain.dnsName, serviceAccount);
     if (!serviceScope) return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service account has no valid Kerberos key scope.');
 
-    const serviceReferences = await this.keyVault.listReferences(serviceScope);
+    const serviceReferences = (await this.keyVault.listReferences(serviceScope)).slice(-MAX_KRBTGT_KEY_GENERATIONS);
     let currentServiceReferenceId: string | null = null;
     if (serviceScope.kind === 'computer') {
       const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) =>
@@ -341,10 +341,13 @@ export class KerberosApEngine {
         return fail('KRB_AP_AUTHENTICATOR_KEY_MISMATCH', 'The AP-REQ Authenticator encryption type does not match the service ticket session key.', AP_ERROR.badIntegrity);
       }
 
-      authenticatorPlaintext = await kerberosAesDecrypt(ticketPart.key.value, 11,
-        apReq.authenticator.cipher, this.cryptoProvider);
-      try { authenticator = decodeAuthenticator(authenticatorPlaintext); }
-      catch { return fail('KRB_AP_AUTHENTICATOR_MALFORMED', 'The AP-REQ Authenticator is malformed.', AP_ERROR.modified); }
+      try {
+        authenticatorPlaintext = await kerberosAesDecrypt(ticketPart.key.value, 11,
+          apReq.authenticator.cipher, this.cryptoProvider);
+        authenticator = decodeAuthenticator(authenticatorPlaintext);
+      } catch {
+        return fail('KRB_AP_AUTHENTICATOR_MODIFIED', 'The AP-REQ Authenticator could not be decrypted or decoded.', AP_ERROR.modified);
+      }
 
       if (authenticator.checksum || authenticator.subkey || authenticator.sequenceNumber !== undefined) {
         return fail('KRB_AP_AUTHENTICATOR_EXTENSION_UNSUPPORTED',
