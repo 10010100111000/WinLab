@@ -1213,6 +1213,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const serviceList = console.text();
     console.clear();
 
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('klist');
+    const powershellList = psConsole.text();
+    const powershellErrors = ps.errors.length;
+
     await cmd.execute('klist purge');
     const purgeOutput = console.text();
     const purgeExitCode = cmd.lastExit;
@@ -1224,6 +1230,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return {
       kinitOutput, kinitExitCode, listExitCode, tgtList,
       serviceOutput, serviceExitCode, serviceList,
+      powershellList, powershellErrors,
       purgeOutput, purgeExitCode, emptyList, emptyCache
     };
   }, { serviceSpn: hostSpn, password: 'Hosted-Test-Local!2026' });
@@ -1238,6 +1245,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
   expect(ticketCommands.serviceList).toContain('Cached Tickets: (2)');
   expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.powershellErrors).toBe(0);
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (2)');
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(hostSpn.toLowerCase());
   expect(ticketCommands.purgeExitCode).toBe(0);
   expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 2');
   expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
