@@ -926,7 +926,9 @@ function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attr
     .find(attribute => attribute.ldapDisplayName.toLowerCase() === attributeName.toLowerCase());
   if (!catalogEntry) return [];
   const structuralClass = getStructuralDirectoryClass(object);
-  const classGuid = structuralClass ? DIRECTORY_CLASS_CATALOG[structuralClass].schemaIdGuid : undefined;
+  const classGuid = object.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')
+    ? 'f30e3bc2-9ff0-11d1-b603-0000f80367c1'
+    : structuralClass ? DIRECTORY_CLASS_CATALOG[structuralClass].schemaIdGuid : undefined;
   return [classGuid, catalogEntry.attributeSecurityGuid, catalogEntry.schemaIdGuid]
     .filter((guid): guid is string => !!guid);
 }
