@@ -359,7 +359,7 @@ export class SmbServiceEngine {
           serverGuid: service.configuration.serverGuid
         };
         if (statusChanged && request.status === 'stopped' || bindingsChanged || spnsChanged) {
-          this.removeMachineState(lab.metadata.id, callerMachineId, service.id);
+          this.removeMachineState(current.metadata.id, callerMachineId, service.id);
         }
         service.revision += 1;
         current.runtimeState.services[service.id] = service;
