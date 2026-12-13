@@ -586,7 +586,32 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(names).toContain('CN=Administrator,CN=Users,DC=corp,DC=example,DC=test');
     expect(names).toContain('OU=Domain Controllers,DC=corp,DC=example,DC=test');
     expect(Object.values(domainReplica.linkedValues).filter(link => link.kind === 'member').length).toBeGreaterThan(0);
-    expect(Object.values(domainReplica.linkedValues).filter(link => link.kind === 'gpo-link')).toHaveLength(2);
+    const gpoLinks = Object.values(domainReplica.linkedValues).filter(link => link.kind === 'gpo-link');
+    expect(gpoLinks).toHaveLength(2);
+
+    // The bootstrap GPOs have separate GPC (Directory) and GPT (SYSVOL)
+    // representations. Keep their identity, link metadata and version in sync.
+    const gpcs = Object.values(domainReplica.objects).filter(object =>
+      object.objectClasses.includes('groupPolicyContainer'));
+    expect(gpcs).toHaveLength(2);
+    const sysvol = Object.values(repository.lab.runtimeState.sysvolReplicas)[0];
+    for (const gpc of gpcs) {
+      const guid = gpc.objectGuid.toUpperCase();
+      const displayName = gpc.attributes.displayName?.[0]?.value;
+      const filePath = gpc.attributes.gPCFileSysPath?.[0]?.value;
+      const version = gpc.attributes.versionNumber?.[0]?.value;
+      expect(typeof displayName).toBe('string');
+      expect(filePath).toContain('\\\\corp.example.test\\SYSVOL\\corp.example.test\\Policies\\{' + guid + '}');
+      expect(version).toBe(0);
+      const relativePath = 'Policies/{' + guid + '}/GPT.INI';
+      expect(sysvol.files[relativePath]).toMatchObject({
+        path: relativePath,
+        version: 0,
+        contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTANCg=='
+      });
+      expect(Object.keys(gpc.attributes)).not.toContain('gptContent');
+      expect(gpoLinks.some(link => link.targetObjectId === gpc.id && link.order === 1 && link.options === 0)).toBe(true);
+    }
 
     const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
     expect(await secretVault.verify(labId, dc.dsrmSecretRef, 'DSRM-Lab-Pass!2026', 'server-02')).toBe(true);
