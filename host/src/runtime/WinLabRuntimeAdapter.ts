@@ -28,6 +28,7 @@ import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/
 import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
 import { KerberosApEngine } from '../engine/protocol/KerberosApEngine';
 import { HttpServiceEngine } from '../engine/protocol/HttpServiceEngine';
+import { SmbServiceEngine } from '../engine/protocol/SmbServiceEngine';
 import { KerberosKeyVault } from '../storage/KerberosKeyVault';
 import { KerberosTicketCacheService } from '../engine/protocol/KerberosTicketCacheService';
 import { KerberosAsExchangeRequestSchema } from '../engine/protocol/schemas';
@@ -92,6 +93,7 @@ export class WinLabRuntimeAdapter {
   private readonly kerberosKdcEngine: KerberosKdcEngine;
   private readonly kerberosApEngine: KerberosApEngine;
   private readonly httpServiceEngine: HttpServiceEngine;
+  private readonly smbServiceEngine: SmbServiceEngine;
   private readonly kerberosTicketCacheService: KerberosTicketCacheService;
   private readonly ldapServiceEngine: LdapServiceEngine;
   private authSessionId: string | null = null;
@@ -147,6 +149,9 @@ export class WinLabRuntimeAdapter {
     this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
     this.kerberosTicketCacheService = new KerberosTicketCacheService(repository, this.cldapLocator, this.kerberosKdcEngine);
     this.httpServiceEngine = new HttpServiceEngine(
+      repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
+    );
+    this.smbServiceEngine = new SmbServiceEngine(
       repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
     );
   }
@@ -556,7 +561,6 @@ export class WinLabRuntimeAdapter {
           return;
         }
         await this.clearLdapConnection();
-    this.kerberosTicketCacheService.dispose();
         const result = await this.authenticationEngine.authenticate(
           this.identity.labId, this.identity.machineId, this.identity.runtimeId, username, password
         );
@@ -764,6 +768,92 @@ export class WinLabRuntimeAdapter {
       } catch {
         this.send('runtime.engine.response', {
           ok: false, error: { code: 'DC_LOCATOR_DNS_FAILURE', message: 'The Host could not complete DC discovery.', retryable: true }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'smb.service.sync') {
+      if ((parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId)
+        || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'SMB service synchronization can only configure the calling Machine.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.smbServiceEngine.syncService(
+          this.identity.labId, this.identity.machineId, parsed.data.arguments, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'SMB_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The SMB service configuration failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'smb.exchange') {
+      if (parsed.data.target?.machineId || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'SMB selects the server through the delivered network endpoint, not a target Machine or Service Instance.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.smbServiceEngine.request(
+          this.identity.labId, this.identity.machineId, parsed.data.arguments, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'SMB_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The Host SMB exchange failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'smb.session.setup') {
+      if (parsed.data.target?.machineId || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'SMB Session Setup selects the server through the network endpoint and the client ticket cache, not a target Machine or Service Instance.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.smbServiceEngine.sessionSetupWithCachedTicket(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+          parsed.data.arguments, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'SMB_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The SMB Kerberos Session Setup failed.',
+            retryable: true
+          }
         }, requestId);
       }
       return;
@@ -1160,6 +1250,8 @@ export class WinLabRuntimeAdapter {
     }
 
     await this.clearLdapConnection();
+    this.kerberosTicketCacheService.dispose();
+    this.smbServiceEngine.dispose();
     for (const unregister of this.netlogonEndpointUnregister) unregister();
     this.netlogonEndpointUnregister = [];
     this.netlogonEndpointKey = null;
