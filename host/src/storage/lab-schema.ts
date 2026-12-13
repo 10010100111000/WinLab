@@ -146,6 +146,19 @@ const HttpServiceConfigurationSchema = z.object({
 const HttpServiceRuntimeDataSchema = z.object({
   requestCount: z.number().int().nonnegative()
 }).strict();
+const SmbServiceConfigurationSchema = z.object({
+  listenOn: z.literal('bound-interfaces'),
+  authentication: z.literal('kerberos'),
+  servicePrincipalNames: z.array(z.string().min(6).max(512)
+    .regex(/^CIFS\\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)).max(32),
+  supportedDialects: z.array(z.union([z.literal(0x0202), z.literal(0x0210)])).min(1).max(2),
+  serverGuid: z.string().uuid()
+}).strict();
+const SmbServiceRuntimeDataSchema = z.object({
+  negotiateCount: z.number().int().nonnegative(),
+  sessionSetupCount: z.number().int().nonnegative(),
+  activeSessionCount: z.number().int().nonnegative()
+}).strict();
 const ServiceInstanceBaseSchema = z.object({
   id,
   hostMachineId: id,
@@ -168,8 +181,17 @@ const HttpServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
   configuration: HttpServiceConfigurationSchema,
   runtimeData: HttpServiceRuntimeDataSchema
 });
+const SmbServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
+  serviceType: z.literal('smb'),
+  bindings: z.array(ServiceBindingSchema.refine(
+    binding => binding.port === 445 && binding.transport === 'tcp',
+    'SMB v1 bindings must use TCP port 445'
+  )).min(1).max(32),
+  configuration: SmbServiceConfigurationSchema,
+  runtimeData: SmbServiceRuntimeDataSchema
+});
 const ReservedProtocolServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
-  serviceType: z.enum(['dhcp', 'ldap', 'kerberos-kdc', 'smb', 'rpc', 'winrm']),
+  serviceType: z.enum(['dhcp', 'ldap', 'kerberos-kdc', 'rpc', 'winrm']),
   status: z.literal('stopped'),
   bindings: z.tuple([]),
   configuration: z.record(z.string(), z.unknown()),
@@ -178,6 +200,7 @@ const ReservedProtocolServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
 const ServiceInstanceSchema = z.discriminatedUnion('serviceType', [
   DnsServiceInstanceSchema,
   HttpServiceInstanceSchema,
+  SmbServiceInstanceSchema,
   ReservedProtocolServiceInstanceSchema
 ]);
 const ProtocolServiceEventSchema = z.object({
