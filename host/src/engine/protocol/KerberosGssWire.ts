@@ -113,6 +113,7 @@ export function decodeSpnegoInitialToken(data: Uint8Array): KerberosSpnegoInitia
       && (flags.value.length > 0 || flags.unusedBits === 0),
       'SPNEGO request flags BIT STRING is malformed.');
     const bitCount = flags.value.length * 8 - flags.unusedBits;
+    requireGss(bitCount <= 32, 'SPNEGO request flags exceed the supported size.');
     let requestedFlags = 0;
     for (let index = 0; index < Math.min(bitCount, 32); index += 1) {
       if ((flags.value[Math.floor(index / 8)] & (0x80 >>> (index % 8))) !== 0) {
