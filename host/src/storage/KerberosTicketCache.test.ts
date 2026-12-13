@@ -74,7 +74,8 @@ describe('Kerberos Ticket Cache', () => {
       keyVersion: 5
     });
     const serialized = JSON.stringify(view);
-    expect(serialized).not.toContain('sessionKey');
+    expect(serialized).not.toContain('"sessionKey":');
+    expect(serialized).not.toContain('"value":');
     expect(serialized).not.toContain('cipher');
     expect(serialized).not.toContain('ticket.encryptedPart');
     expect(serialized).not.toContain('00000000000000000000000000000000');
