@@ -78,10 +78,21 @@
       commit();
     }
   });
-  WS.features.on('uninstall', id => { if (id === 'Web-Server') { WS.state.iis = null; workers = {}; WS.store.changed('iis'); } });
+  WS.features.on('uninstall', id => {
+    if (id === 'Web-Server') {
+      WS.state.iis = null;
+      workers = {};
+      WS.store.changed('iis');
+      syncHostedHttpService();
+    }
+  });
+  WS.svc.on('status', serviceName => {
+    if (serviceName === 'W3SVC' || serviceName === 'WAS') syncHostedHttpService();
+  });
   WS.sys.on('boot', () => {
     workers = {};
     if (WS.features.isInstalled('Web-Server')) { if (!WS.state.iis) WS.state.iis = fresh(); layDown(); }
+    syncHostedHttpService();
   });
 
   /* ================================================================ lookups */
@@ -576,6 +587,7 @@
     try { if (WS.fs.isDir(INETSRV + '\\config')) WS.fs.writeFile(INETSRV + '\\config\\applicationHost.config', appHostConfig()); } catch (e) { /* ignore */ }
     if (scope) writeWebConfig(scope);
     WS.store.changed('iis');
+    syncHostedHttpService();
   }
 
   /* ================================================================ requests */
@@ -777,8 +789,61 @@
     covers(c, host) { return c.dnsNames.some(n => same(n, host) || (/^\*\./.test(n) && lc(host).endsWith(lc(n.slice(1))) && !lc(host).slice(0, -n.length + 1).includes('.'))); }
   };
 
+  function syncHostedHttpService() {
+    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine
+      && ['ready', 'dirty'].includes(WS.runtime.status))) return Promise.resolve(null);
+    const identity = WS.runtime.initPayload;
+    if (!identity || !identity.machineId) return Promise.resolve(null);
+    const installed = WS.features.isInstalled('Web-Server');
+    const activeBindings = (st()?.sites || []).filter(site => site.state === 'Started')
+      .flatMap(site => site.bindings.filter(binding =>
+        binding.protocol === 'http' && binding.port === 80 && !!binding.host));
+    const servicePrincipalNames = [...new Set(activeBindings.map(binding =>
+      'HTTP/' + binding.host.trim().toLowerCase()))];
+    const status = installed && WS.svc.isRunning('W3SVC') && WS.svc.isRunning('WAS')
+      && activeBindings.length > 0 ? 'running' : 'stopped';
+    return WS.runtime.requestEngine({
+      engine: 'protocol',
+      operation: 'http.service.sync',
+      target: { machineId: identity.machineId },
+      arguments: { installed, status, servicePrincipalNames }
+    });
+  }
+
+  WS.protocol = Object.assign(WS.protocol || {}, {
+    http: {
+      syncService: syncHostedHttpService,
+      listServices() {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('The Host HTTP Service is available only in Hosted mode.'));
+        }
+        return WS.runtime.requestEngine({ engine: 'protocol', operation: 'service.list', arguments: {} });
+      },
+      request(serverAddress, requestPayload) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('The Host HTTP Service is available only in Hosted mode.'));
+        }
+        return WS.runtime.requestEngine({
+          engine: 'protocol', operation: 'http.request',
+          arguments: { serverAddress, requestPayload }
+        });
+      },
+      whoAmI(serverAddress, host, negotiateToken) {
+        const authorization = negotiateToken ? 'Authorization: Negotiate ' + negotiateToken + '\\r\\n' : '';
+        const requestPayload = new TextEncoder().encode(
+          'GET /__winlab/whoami HTTP/1.1\\r\\n'
+          + 'Host: ' + host + '\\r\\n'
+          + authorization
+          + 'Connection: close\\r\\n\\r\\n'
+        );
+        return this.request(serverAddress, requestPayload);
+      }
+    }
+  });
+
   WS.iis = {
     installed, sites, site, pools, pool, siteState, poolState, rootPath, rootPool, appsUsing,
+    syncHostedHttpService,
     newSite, removeSite, startSite, stopSite, setSite,
     bindingInfo, bindingLabel, parseBinding, addBinding, removeBinding, setBinding, conflicts, checkBinding: b => checkBinding(normBinding(b)),
     apps, vdirs, addApp, removeApp, setApp, addVdir, removeVdir, setVdir, mapPath, normPath,
