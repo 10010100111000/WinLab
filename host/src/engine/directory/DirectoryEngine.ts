@@ -2005,8 +2005,8 @@ export class DirectoryEngine {
           }
           const guid = crypto.randomUUID().toLowerCase();
           const guidWithBraces = '{' + guid.toUpperCase() + '}';
-          const domainPath = '\\\\' + callerDomain.dnsName + '\\\\SYSVOL\\\\' + callerDomain.dnsName
-            + '\\\\Policies\\\\' + guidWithBraces;
+          const domainPath = '\\\\' + callerDomain.dnsName + '\\SYSVOL\\' + callerDomain.dnsName
+            + '\\Policies\\' + guidWithBraces;
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
@@ -2020,7 +2020,7 @@ export class DirectoryEngine {
           const relativePath = 'Policies/' + guidWithBraces + '/GPT.INI';
           sysvol.files[relativePath] = {
             path: relativePath,
-            contentBase64: encodeBase64('[General]\\r\\nVersion=0\\r\\n'),
+            contentBase64: encodeBase64('[General]\r\nVersion=0\r\n'),
             version: 0,
             modifiedAt: this.now()
           };
