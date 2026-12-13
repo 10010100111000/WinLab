@@ -469,6 +469,8 @@ export class SmbServiceEngine {
     if (service.status !== 'running') {
       return { ok: false, error: error('SMB_SERVICE_STOPPED', 'The Host SMB Service is stopped.') };
     }
+    this.pruneNegotiations();
+    this.pruneSessions();
 
     let dispatched: DispatchResult;
     try {
