@@ -94,6 +94,38 @@ describe('Directory AccessCheck', () => {
     expect(attributeMismatch.granted).toBe(false);
   });
 
+  it('requires the exact gPLink attribute GUID for delegated GPO link writes', () => {
+    const gPLinkGuid = 'f30e3bbe-9ff0-11d1-b603-0000f80367c1';
+    const otherAttributeGuid = 'f30e3bbf-9ff0-11d1-b603-0000f80367c1';
+    const scopedGrant = evaluateDirectoryAccess({
+      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.WriteProperty, {
+        objectTypeGuid: gPLinkGuid
+      })]),
+      object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.WriteProperty,
+      objectTypePath: [gPLinkGuid]
+    });
+    expect(scopedGrant.granted).toBe(true);
+
+    const unrelatedGrant = evaluateDirectoryAccess({
+      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.WriteProperty, {
+        objectTypeGuid: otherAttributeGuid
+      })]),
+      object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.WriteProperty,
+      objectTypePath: [gPLinkGuid]
+    });
+    expect(unrelatedGrant.granted).toBe(false);
+
+    const broadGrant = evaluateDirectoryAccess({
+      descriptor: descriptor([ace('allow', groupSid, DirectoryAccessMask.WriteProperty)]),
+      object, principalSid, tokenSids,
+      requestedAccessMask: DirectoryAccessMask.WriteProperty,
+      objectTypePath: [gPLinkGuid]
+    });
+    expect(broadGrant.granted).toBe(true);
+  });
+
   it('applies owner implicit READ_CONTROL, WRITE_DAC and WRITE_OWNER but not unrelated rights', () => {
     const ownerRead = evaluateDirectoryAccess({
       descriptor: descriptor([], principalSid), object, principalSid, tokenSids,
