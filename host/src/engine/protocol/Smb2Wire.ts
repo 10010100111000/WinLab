@@ -312,7 +312,7 @@ export function encodeSmb2SessionSetupRequest(options: {
 }
 
 export function decodeSmb2SessionSetupRequest(data: Uint8Array): Smb2SessionSetupRequest {
-  const header = decodeSmb2Header(data, 'server');
+  const header = decodeSmb2Header(data, 'client');
   requireSmb(header.command === SMB2_COMMAND.SESSION_SETUP, 'SMB2 command is not SESSION_SETUP.');
   requireSmb(data.length >= HEADER_LENGTH + 24, 'SMB2 SESSION_SETUP request is truncated.');
   const body = data.subarray(HEADER_LENGTH);
