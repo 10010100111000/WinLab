@@ -253,7 +253,8 @@ function pacLogonInfo(
     const rid = Number(sid.slice(domainPrefix.length));
     if (Number.isSafeInteger(rid) && rid >= 0 && rid <= 0xffffffff) groupRids.add(rid);
   }
-  const primaryGroupId = integerAttribute(user, 'primaryGroupID') ?? 513;
+  const isComputerAccount = user.objectClasses.includes('computer');
+  const primaryGroupId = integerAttribute(user, 'primaryGroupID') ?? (isComputerAccount ? 515 : 513);
   groupRids.add(primaryGroupId);
   const userRid = Number(user.objectSid.split('-').pop());
   requireKdc(Number.isSafeInteger(userRid) && userRid >= 0 && userRid <= 0xffffffff,
@@ -347,13 +348,14 @@ export class KerberosKdcEngine {
     lab: LabRecord,
     domain: DomainState,
     account: DirectoryObjectRecord,
-    keyScope: KerberosKeyScope
+    keyScope: KerberosKeyScope,
+    expectedMachineId?: string
   ): Promise<KerberosKeyReference | null> {
     const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) => {
       const membership = machine.domainMembership;
       return !!membership && membership.computerObjectId === account.id && membership.domainId === domain.id;
     });
-    if (owners.length !== 1) return null;
+    if (owners.length !== 1 || (expectedMachineId && owners[0][0] !== expectedMachineId)) return null;
     const [machineId] = owners[0];
     const membership = lab.runtimeState.machines[machineId].domainMembership;
     const memberReference = membership?.machineTrustRef;
@@ -684,8 +686,8 @@ export class KerberosKdcEngine {
 
       const clientName = ticketPart.cname.nameString[0].toLowerCase();
       const clientMatches = Object.values(target.replica.objects).filter(object =>
-        object.lifecycle === 'live' && object.objectClasses.includes('user')
-        && !object.objectClasses.includes('computer')
+        object.lifecycle === 'live'
+        && (object.objectClasses.includes('user') || object.objectClasses.includes('computer'))
         && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === clientName);
       if (clientMatches.length !== 1) {
         return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The TGT client principal no longer resolves uniquely.');
@@ -693,6 +695,18 @@ export class KerberosKdcEngine {
       const client = clientMatches[0];
       if ((integerAttribute(client, 'userAccountControl') ?? 512) & 0x0002) {
         return this.error(target.domain, KDC_ERROR.clientRevoked, 'The TGT client account is disabled.');
+      }
+      if (client.objectClasses.includes('computer')) {
+        const clientScope = servicePrincipalScope(labId, target.domain, client);
+        const clientKeyReference = clientScope
+          ? await this.computerServiceKeyReference(
+            labId, lab, target.domain, client, clientScope, path.sourceMachineId
+          )
+          : null;
+        if (!clientKeyReference) {
+          return this.error(target.domain, KDC_ERROR.clientRevoked,
+            'The Computer Account TGT is not being used by its joined Machine or its machine-trust generation is stale.');
+        }
       }
 
       // A valid krbtgt-encrypted ticket is not enough: bind its PAC identity to
@@ -1061,23 +1075,39 @@ export class KerberosKdcEngine {
     }
     const clientName = request.cname.nameString[0].toLowerCase();
     const matches = Object.values(target.replica.objects).filter(object => object.lifecycle === 'live'
-      && object.objectClasses.includes('user') && !object.objectClasses.includes('computer')
+      && (object.objectClasses.includes('user') || object.objectClasses.includes('computer'))
       && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === clientName);
     if (matches.length !== 1) {
-      return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The requested client principal does not exist.');
+      return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The requested client principal does not exist uniquely.');
     }
     const user = matches[0];
     if ((integerAttribute(user, 'userAccountControl') ?? 512) & 0x0002) {
       return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is disabled.');
     }
-    const credential = user.credentialRef;
-    const clientScope = principalScope(labId, target.domain, user);
-    if (!credential || credential.purpose !== 'directory-user-password' || !clientScope) {
-      return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client account has no usable Kerberos key.');
-    }
-    const clientReference = await this.keyVault.referenceById(clientScope, credential.id);
-    if (!clientReference) {
-      return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key reference is unavailable.');
+
+    let clientScope: KerberosKeyScope | null = null;
+    let clientReference: KerberosKeyReference | null = null;
+    if (user.objectClasses.includes('computer')) {
+      clientScope = servicePrincipalScope(labId, target.domain, user);
+      clientReference = clientScope
+        ? await this.computerServiceKeyReference(
+          labId, lab, target.domain, user, clientScope, path.sourceMachineId
+        )
+        : null;
+      if (!clientReference) {
+        return this.error(target.domain, KDC_ERROR.preauthFailed,
+          'The Computer Account must authenticate from its joined Machine with the current machine-trust password.');
+      }
+    } else {
+      const credential = user.credentialRef;
+      clientScope = principalScope(labId, target.domain, user);
+      if (!credential || credential.purpose !== 'directory-user-password' || !clientScope) {
+        return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client account has no usable Kerberos key.');
+      }
+      clientReference = await this.keyVault.referenceById(clientScope, credential.id);
+      if (!clientReference) {
+        return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key reference is unavailable.');
+      }
     }
     const offered = request.etypes.filter((etype, index) => SUPPORTED_ETYPES.includes(etype as 17 | 18)
       && request.etypes.indexOf(etype) === index);
