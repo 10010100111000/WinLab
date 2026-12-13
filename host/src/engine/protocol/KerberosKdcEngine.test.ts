@@ -1394,6 +1394,41 @@ describe('Kerberos KDC AS Exchange', () => {
     rotatedPlaintext.fill(0);
     expect(await keyVault.referenceById(computerScope, pair.dc.id)).not.toBeNull();
 
+    // A still-valid service ticket encrypted with the previous machine key
+    // remains acceptable after rotation while the old key generation is kept.
+    const oldServiceApAuthenticator = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      cusec: 555555,
+      ctime: new Date(fixedNow + 4000)
+    });
+    const oldServiceApCipher = await kerberosAesEncrypt(
+      firstTicket.result.sessionKey.value, 11, oldServiceApAuthenticator
+    );
+    const oldServiceApRequest = encodeApReq({
+      apOptions: new Uint8Array(4),
+      ticket: firstTicket.result.ticket,
+      authenticator: { etype: firstTicket.result.sessionKey.etype, cipher: oldServiceApCipher }
+    });
+    const oldServiceApEngine = new KerberosApEngine(repository as any, keyVault, () => fixedNow + 4500);
+    const oldServiceAuthenticated = await oldServiceApEngine.authenticate(
+      labId, clientMachineId, serviceSpn, oldServiceApRequest
+    );
+    expect(oldServiceAuthenticated.ok).toBe(true);
+    if (!oldServiceAuthenticated.ok) {
+      throw new Error(oldServiceAuthenticated.error.code + ': ' + oldServiceAuthenticated.error.message);
+    }
+    expect(oldServiceAuthenticated.result).toMatchObject({
+      clientSid: admin.objectSid,
+      serviceMachineId: clientMachineId,
+      servicePrincipalName: serviceSpn.toLowerCase()
+    });
+    oldServiceApEngine.dispose();
+    oldServiceApAuthenticator.fill(0);
+    oldServiceApCipher.fill(0);
+    oldServiceApRequest.fill(0);
+    firstTicket.result.sessionKey.value.fill(0);
+
     const rotatedComputerTicket = await new KerberosTgsClient(kdc, () => fixedNow + 3500).requestServiceTicket({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', tgt: rotatedComputerTgt.result, servicePrincipalName: serviceSpn
