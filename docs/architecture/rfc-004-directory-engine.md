@@ -748,7 +748,7 @@ Host 模拟器中的 Domain Join 生命周期必须依次满足：
 - 成功后 Host 在内存中创建短期 Session，绑定 LabId、调用方 MachineId / RuntimeId、选定 DC 的 DomainControllerId / MachineId / RuntimeId、DomainId、Principal ObjectId、Principal SID 和 Host 派生的 Token SID 集合。
 - 每次目录读取都重新验证调用方 Runtime 与目标 DC Runtime、AD DS / NTDS 状态、账户凭据引用和账户控制版本。Runtime logout / unmount、成功身份切换、凭据变更、账户控制版本变化或 DC 不可用都会撤销或使 Session 失效；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合或内部凭据引用。
 - Security Token 当前展开 User SID、Everyone、Authenticated Users、Interactive、Primary Group 和嵌套 Security-enabled Group；Distribution Group 不进入 Token。
-- LDAP Simple Bind 通过 Network Engine 发送 LDAPv3 PDU，并在 Host 使用 PBKDF2-SHA256 SecretRef 验证凭据；这不是 NTLM 或 Kerberos 网络认证。此阶段仍不实现 Kerberos Ticket / AS / TGS / PAC、NTLM、跨域 Trust、MFA、账户锁定策略或 Domain Password Policy 继承，不得宣称已完成真实 Windows 域登录。
+- LDAP Simple Bind 通过 Network Engine 发送 LDAPv3 PDU，并在 Host 使用 PBKDF2-SHA256 SecretRef 验证凭据；这不是 NTLM 或 Kerberos 网络认证。RFC 005 另行实现了受限的 Kerberos AS / TGS 与 PAC 协议子集，但该 LDAP Simple Bind / Host Session 不使用 Kerberos，也不等同于真实 Windows 域登录。完整 NTLM、跨域 Trust、MFA、账户锁定策略、Domain Password Policy 继承及原生 Windows 交互式登录仍未实现。
 
 ### 13.1 请求边界
 
@@ -1046,6 +1046,7 @@ Legacy AD 处理：
 
 - 单 Forest / 单 Domain / 单 DC 的 Host-managed Domain Join 生命周期已覆盖 Computer 创建、授权启用、NRPC Secure Channel 验证和机器密码轮换。
 - Hosted Runtime 的 `WS.directory.joinDomain()` 已通过 Workgroup → joined 的端到端测试。
+- RFC 005 提供单域 / 单 DC 的受限 Kerberos AS / TGS 交换、PAC 身份与签名验证，以及已加入域的 Computer Account Service Ticket；这不是完整 AD Kerberos，也未通过原生 Windows KDC 互操作验收。
 
 仍不得宣称：
 
