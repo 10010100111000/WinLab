@@ -26,6 +26,8 @@ import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRpcEngine';
 import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/LdapServiceEngine';
 import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
+import { KerberosApEngine } from '../engine/protocol/KerberosApEngine';
+import { HttpServiceEngine } from '../engine/protocol/HttpServiceEngine';
 import { KerberosKeyVault } from '../storage/KerberosKeyVault';
 import { KerberosTicketCacheService } from '../engine/protocol/KerberosTicketCacheService';
 import { KerberosAsExchangeRequestSchema } from '../engine/protocol/schemas';
@@ -88,6 +90,8 @@ export class WinLabRuntimeAdapter {
   private readonly authenticationEngine: DirectoryAuthenticationEngine;
   private readonly kerberosKeyVault: KerberosKeyVault;
   private readonly kerberosKdcEngine: KerberosKdcEngine;
+  private readonly kerberosApEngine: KerberosApEngine;
+  private readonly httpServiceEngine: HttpServiceEngine;
   private readonly kerberosTicketCacheService: KerberosTicketCacheService;
   private readonly ldapServiceEngine: LdapServiceEngine;
   private authSessionId: string | null = null;
@@ -133,6 +137,8 @@ export class WinLabRuntimeAdapter {
     this.kerberosKdcEngine = new KerberosKdcEngine(
       repository, this.networkEngine, this.kerberosKeyVault, undefined, undefined, this.machineTrustVault
     );
+    this.kerberosApEngine = new KerberosApEngine(repository, this.kerberosKeyVault);
+    this.httpServiceEngine = new HttpServiceEngine(repository, this.networkEngine, this.kerberosApEngine);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.ldapServiceEngine = new LdapServiceEngine(repository, this.networkEngine, this.directoryEngine, this.authenticationEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
@@ -756,6 +762,63 @@ export class WinLabRuntimeAdapter {
       } catch {
         this.send('runtime.engine.response', {
           ok: false, error: { code: 'DC_LOCATOR_DNS_FAILURE', message: 'The Host could not complete DC discovery.', retryable: true }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'http.service.sync') {
+      if ((parsed.data.target?.machineId && parsed.data.target.machineId !== this.identity.machineId)
+        || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'HTTP service synchronization can only configure the calling Machine.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.httpServiceEngine.syncService(
+          this.identity.labId, this.identity.machineId, parsed.data.arguments, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'HTTP_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The HTTP service configuration failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'http.request') {
+      if (parsed.data.target?.machineId || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'HTTP selects the server through the delivered network endpoint, not a target Machine or Service Instance.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.httpServiceEngine.request(
+          this.identity.labId, this.identity.machineId, parsed.data.arguments, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'HTTP_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The Host HTTP request failed.',
+            retryable: true
+          }
         }, requestId);
       }
       return;
