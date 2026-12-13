@@ -249,6 +249,7 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     expect(staleNegotiation.result.status).toBe(SMB2_STATUS.INVALID_PARAMETER);
     spnego.fill(0);
     requestPayload.fill(0);
+  });
 
   it('keeps authenticated user and group identities isolated per session and expires them with the service ticket', async () => {
     const repository = new MemoryRepository();
@@ -346,6 +347,5 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     await triggerPrune(91n);
     expect((engine as any).sessions.size).toBe(0);
     spnego.fill(0);
-  });
   });
 });
