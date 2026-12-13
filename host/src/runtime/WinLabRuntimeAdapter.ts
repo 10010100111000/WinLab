@@ -138,7 +138,6 @@ export class WinLabRuntimeAdapter {
       repository, this.networkEngine, this.kerberosKeyVault, undefined, undefined, this.machineTrustVault
     );
     this.kerberosApEngine = new KerberosApEngine(repository, this.kerberosKeyVault);
-    this.httpServiceEngine = new HttpServiceEngine(repository, this.networkEngine, this.kerberosApEngine);
     this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
     this.ldapServiceEngine = new LdapServiceEngine(repository, this.networkEngine, this.directoryEngine, this.authenticationEngine);
     this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
@@ -147,6 +146,9 @@ export class WinLabRuntimeAdapter {
     this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcEndpointRegistry);
     this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
     this.kerberosTicketCacheService = new KerberosTicketCacheService(repository, this.cldapLocator, this.kerberosKdcEngine);
+    this.httpServiceEngine = new HttpServiceEngine(
+      repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
+    );
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -789,6 +791,35 @@ export class WinLabRuntimeAdapter {
           error: {
             code: 'HTTP_SERVICE_UNAVAILABLE',
             message: cause instanceof Error ? cause.message : 'The HTTP service configuration failed.',
+            retryable: true
+          }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol' && parsed.data.operation === 'http.whoami') {
+      if (parsed.data.target?.machineId || parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'HTTP whoami selects the server through the network endpoint and the client ticket cache, not a target Machine or Service Instance.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const result = await this.httpServiceEngine.requestWithCachedTicket(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+          parsed.data.arguments, requestCorrelationId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: result.error }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'HTTP_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The Host HTTP whoami request failed.',
             retryable: true
           }
         }, requestId);
