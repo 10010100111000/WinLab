@@ -8,6 +8,7 @@ import {
   derGeneralizedTime,
   derInteger,
   derOctetString,
+  derObjectIdentifier,
   derSequence,
   derTlv,
   KerberosDerError,
@@ -102,6 +103,18 @@ describe('Bounded Kerberos ASN.1 DER codec', () => {
     expect(() => decodeSingleDerElement(Uint8Array.of(0x05, 0x00, 0x05, 0x00)))
       .toThrow(KerberosDerError);
     expect(() => new KerberosDerReader(Uint8Array.of(0x02, 0x00)).readInteger())
+      .toThrow(KerberosDerError);
+  });
+
+  it('round-trips standard OBJECT IDENTIFIER arcs and rejects malformed identifiers', () => {
+    for (const value of ['1.3.6.1.5.5.2', '1.2.840.113554.1.2.2', '2.999.3.4']) {
+      const reader = new KerberosDerReader(derObjectIdentifier(value));
+      expect(reader.readObjectIdentifier()).toBe(value);
+      reader.finish();
+    }
+    expect(() => derObjectIdentifier('1.40.1')).toThrow(KerberosDerError);
+    expect(() => derObjectIdentifier('1.02.3')).toThrow(KerberosDerError);
+    expect(() => new KerberosDerReader(Uint8Array.of(0x06, 0x02, 0x80, 0x01)).readObjectIdentifier())
       .toThrow(KerberosDerError);
   });
 
