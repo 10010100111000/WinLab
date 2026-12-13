@@ -61,10 +61,6 @@ export interface SmbExchangeResult {
   authenticated: boolean;
   dialect?: number;
   sessionId?: string;
-  principalSid?: string;
-  servicePrincipalName?: string;
-  groupSids?: string[];
-  ticketEndTime?: string;
 }
 
 export interface SmbSessionSetupResult {
@@ -74,10 +70,6 @@ export interface SmbSessionSetupResult {
   dialect: number;
   sessionId: string;
   authenticated: true;
-  principalSid: string;
-  servicePrincipalName: string;
-  groupSids: string[];
-  ticketEndTime: string;
 }
 
 interface NegotiatedClient {
@@ -108,10 +100,6 @@ interface DispatchResult {
   authenticated: boolean;
   dialect?: number;
   sessionId?: bigint;
-  principalSid?: string;
-  servicePrincipalName?: string;
-  groupSids?: string[];
-  ticketEndTime?: string;
   eventType: string;
   eventPayload: Record<string, unknown>;
 }
@@ -512,7 +500,7 @@ export class SmbServiceEngine {
       if (!setup.ok) return { ok: false, error: setup.error };
       const response = decodeSmb2SessionSetupResponse(setup.result.responsePayload);
       if (setup.result.status !== SMB2_STATUS.SUCCESS || response.header.sessionId === 0n
-        || !setup.result.authenticated || !setup.result.principalSid || !setup.result.servicePrincipalName) {
+        || !setup.result.authenticated) {
         return { ok: false, error: error('SMB_SESSION_SETUP_FAILED', 'The SMB server rejected Kerberos SESSION_SETUP.', {
           status: setup.result.status
         }) };
@@ -525,11 +513,7 @@ export class SmbServiceEngine {
           serviceInstanceId: setup.result.serviceInstanceId,
           dialect: negotiateResponse.dialect,
           sessionId: sessionKey(response.header.sessionId),
-          authenticated: true,
-          principalSid: setup.result.principalSid,
-          servicePrincipalName: setup.result.servicePrincipalName,
-          groupSids: setup.result.groupSids || [],
-          ticketEndTime: setup.result.ticketEndTime || ''
+          authenticated: true
         }
       };
     } finally {
@@ -664,10 +648,6 @@ export class SmbServiceEngine {
         authenticated: true,
         dialect: negotiation.dialect,
         sessionId,
-        principalSid: authentication.result.clientSid,
-        servicePrincipalName: authentication.result.servicePrincipalName,
-        groupSids: authentication.result.groupSids.slice(),
-        ticketEndTime: authentication.result.endTime,
         eventType: 'protocol.smb.session.authenticated',
         eventPayload: {
           serviceInstanceId: service.id,
@@ -762,11 +742,7 @@ export class SmbServiceEngine {
         responsePayloadLength: dispatched.payload.length,
         authenticated: dispatched.authenticated,
         ...(dispatched.dialect !== undefined ? { dialect: dispatched.dialect } : {}),
-        ...(dispatched.sessionId !== undefined ? { sessionId: sessionKey(dispatched.sessionId) } : {}),
-        ...(dispatched.principalSid ? { principalSid: dispatched.principalSid } : {}),
-        ...(dispatched.servicePrincipalName ? { servicePrincipalName: dispatched.servicePrincipalName } : {}),
-        ...(dispatched.groupSids ? { groupSids: dispatched.groupSids.slice() } : {}),
-        ...(dispatched.ticketEndTime ? { ticketEndTime: dispatched.ticketEndTime } : {})
+        ...(dispatched.sessionId !== undefined ? { sessionId: sessionKey(dispatched.sessionId) } : {})
       }
     };
   }
