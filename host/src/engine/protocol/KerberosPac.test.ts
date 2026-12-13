@@ -78,7 +78,7 @@ function appendSidReferent(bytes: number[], sid: string): void {
 // referent graph. It starts with a baseline KERB_VALIDATION_INFO, patches the
 // structure's count / pointer fields, then writes the conformant array and
 // nested RPC_SID referents independently from the production encoder.
-function makeExtraSidsNdrFixture(): Uint8Array {
+function makeExtraSidsNdrFixture(includeResourceGroups = false): Uint8Array {
   const base = encodePacLogonInfo({
     ...logonInfo,
     userFlags: 0,
@@ -93,20 +93,33 @@ function makeExtraSidsNdrFixture(): Uint8Array {
     bytes[offset + 2] = (value >>> 16) & 0xff;
     bytes[offset + 3] = (value >>> 24) & 0xff;
   };
-  patchU32(136, 0x20);
+  patchU32(136, includeResourceGroups ? 0x220 : 0x20);
   patchU32(216, 2);
-  patchU32(220, 0x0002f000);
+  patchU32(220, 0x0002002c);
+
+  if (includeResourceGroups) {
+    patchU32(224, 0x00020038);
+    patchU32(228, 1);
+    patchU32(232, 0x0002003c);
+  }
 
   // Deferred referent: conformant KERB_SID_AND_ATTRIBUTES array.
   appendU32(bytes, 2);
-  appendU32(bytes, 0x0002f004);
+  appendU32(bytes, 0x00020030);
   appendU32(bytes, 7);
-  appendU32(bytes, 0x0002f008);
+  appendU32(bytes, 0x00020034);
   appendU32(bytes, 0x00000020);
 
-  // Deferred referents of each KERB_SID_AND_ATTRIBUTES.Sid pointer.
+  // Nested SID referents are emitted before the following sibling fields.
   appendSidReferent(bytes, 'S-1-5-21-444-555-666-519');
   appendSidReferent(bytes, 'S-1-5-21-777-888-999-1104');
+
+  if (includeResourceGroups) {
+    appendSidReferent(bytes, 'S-1-5-21-777-888-999');
+    appendU32(bytes, 1);
+    appendU32(bytes, 2001);
+    appendU32(bytes, 7);
+  }
 
   const result = Uint8Array.from(bytes);
   const resultView = new DataView(result.buffer, result.byteOffset, result.byteLength);
@@ -207,18 +220,25 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     ]);
   });
 
-  it('decodes resource-group domain SID and resource-group membership under UserFlags H', () => {
+  it('matches an independently assembled depth-first ExtraSids and resource-group NDR graph', () => {
     const resourceInfo: PacLogonInfo = {
       ...logonInfo,
       userFlags: 0x220,
-      extraSids: [{ sid: 'S-1-18-1', attributes: 7 }],
+      extraSids: [
+        { sid: 'S-1-5-21-444-555-666-519', attributes: 7 },
+        { sid: 'S-1-5-21-777-888-999-1104', attributes: 0x20 }
+      ],
       resourceGroupDomainSid: 'S-1-5-21-777-888-999',
       resourceGroupIds: [{ relativeId: 2001, attributes: 7 }]
     };
-    const decoded = decodePacLogonInfo(encodePacLogonInfo(resourceInfo));
-    expect(decoded).toMatchObject({
+    const referenceNdr = makeExtraSidsNdrFixture(true);
+    expect(encodePacLogonInfo(resourceInfo)).toEqual(referenceNdr);
+    expect(decodePacLogonInfo(referenceNdr)).toMatchObject({
       userFlags: 0x220,
-      extraSids: [{ sid: 'S-1-18-1', attributes: 7 }],
+      extraSids: [
+        { sid: 'S-1-5-21-444-555-666-519', attributes: 7 },
+        { sid: 'S-1-5-21-777-888-999-1104', attributes: 0x20 }
+      ],
       resourceGroupDomainSid: 'S-1-5-21-777-888-999',
       resourceGroupIds: [{ relativeId: 2001, attributes: 7 }]
     });

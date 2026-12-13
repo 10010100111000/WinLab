@@ -142,7 +142,9 @@ export function decodeWindowsSid(value: Uint8Array): string {
 
 class Ndr32Writer {
   private readonly bytes: number[] = [];
-  private readonly deferred: Array<() => void> = [];
+  // Each referent owns a nested queue. NDR marshals nested pointer referents
+  // before moving to the next sibling field (depth-first referent order).
+  private readonly deferredScopes: Array<Array<() => void>> = [[]];
   private nextPointer = NDR_POINTER_BASE + 4;
   private deferredIndex = 0;
 
@@ -191,7 +193,7 @@ class Ndr32Writer {
     const reference = this.nextPointer;
     this.nextPointer += 4;
     this.u32(reference);
-    this.deferred.push(() => {
+    this.deferredScopes[this.deferredScopes.length - 1].push(() => {
       this.align(4);
       writeReferent();
     });
@@ -199,9 +201,20 @@ class Ndr32Writer {
   }
 
   flushDeferred(): void {
-    while (this.deferredIndex < this.deferred.length) {
-      this.deferred[this.deferredIndex++]();
+    const processReferent = (referent: () => void): void => {
+      const nested: Array<() => void> = [];
+      this.deferredScopes.push(nested);
+      try {
+        referent();
+      } finally {
+        this.deferredScopes.pop();
+      }
+      for (const child of nested) processReferent(child);
       requirePac(this.bytes.length <= MAX_PAC_SIZE, 'NDR PAC logon information exceeds the supported size.');
+    };
+    const root = this.deferredScopes[0];
+    while (this.deferredIndex < root.length) {
+      processReferent(root[this.deferredIndex++]);
     }
   }
 
@@ -445,13 +458,15 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
   requirePac(structureEnd <= value.length, 'PAC_LOGON_INFO KERB_VALIDATION_INFO is truncated.');
   const cursor = { value: structureEnd };
   const pointerIds = new Set<number>([topLevelReferent]);
-  const deferred: Array<() => void> = [];
+  const deferredScopes: Array<Array<() => void>> = [[]];
+  let deferredCount = 0;
   const enqueuePointer = (referent: number, decode: () => void): void => {
     requirePac(referent !== 0 && (referent & 3) === 0 && !pointerIds.has(referent),
       'PAC_LOGON_INFO contains a null, unaligned or duplicate NDR referent.');
     pointerIds.add(referent);
-    deferred.push(decode);
-    requirePac(deferred.length <= MAX_GROUPS + MAX_EXTRA_SIDS + 32,
+    deferredScopes[deferredScopes.length - 1].push(decode);
+    deferredCount += 1;
+    requirePac(deferredCount <= MAX_GROUPS + MAX_EXTRA_SIDS + 32,
       'PAC_LOGON_INFO contains too many deferred NDR referents.');
   };
 
@@ -636,11 +651,20 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
   let resourceGroupIds: PacGroupMembership[] = [];
   readGroupArray(resourceGroupReferent, resourceGroupCount, groups => { resourceGroupIds = groups; });
 
-  let deferredIndex = 0;
-  while (deferredIndex < deferred.length) {
-    deferred[deferredIndex++]();
-    requirePac(cursor.value <= value.length, 'PAC_LOGON_INFO deferred NDR data exceeds the buffer.');
-  }
+  const processDeferred = (queue: Array<() => void>): void => {
+    for (const decode of queue) {
+      const nested: Array<() => void> = [];
+      deferredScopes.push(nested);
+      try {
+        decode();
+      } finally {
+        deferredScopes.pop();
+      }
+      requirePac(cursor.value <= value.length, 'PAC_LOGON_INFO deferred NDR data exceeds the buffer.');
+      processDeferred(nested);
+    }
+  };
+  processDeferred(deferredScopes[0]);
   requirePac(cursor.value === value.length,
     'PAC_LOGON_INFO contains truncated or unexpected trailing NDR data.');
 
