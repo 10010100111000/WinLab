@@ -294,13 +294,13 @@ try {
       const requestorBuffer = findBuffer(PAC_BUFFER_TYPE.REQUESTOR_SID);
       const serverChecksumBuffer = findBuffer(PAC_BUFFER_TYPE.SERVER_CHECKSUM);
       const kdcChecksumBuffer = findBuffer(PAC_BUFFER_TYPE.KDC_CHECKSUM);
-      if (!logonBuffer || !clientBuffer || !requestorBuffer || !serverChecksumBuffer || !kdcChecksumBuffer) {
-        throw new Error('The Windows PAC is missing a required identity or signature buffer.');
+      if (!logonBuffer || !clientBuffer || !serverChecksumBuffer || !kdcChecksumBuffer) {
+        throw new Error('The Windows PAC is missing a required logon, client or signature buffer.');
       }
 
       const logonInfo = decodePacLogonInfo(logonBuffer.data);
       const clientInfo = decodePacClientInfo(clientBuffer.data);
-      const requestorSid = decodePacRequestorSid(requestorBuffer.data);
+      const requestorSid = requestorBuffer ? decodePacRequestorSid(requestorBuffer.data) : null;
       const serverChecksum = decodePacSignatureData(serverChecksumBuffer.data);
       const kdcChecksum = decodePacSignatureData(kdcChecksumBuffer.data);
       const serverChecksumValid = await verifyPacServerSignature(pacBytes, serviceKey);
@@ -311,7 +311,7 @@ try {
         || clientInfo.accountName.toLowerCase() !== principal.toLowerCase()) {
         throw new Error('PAC account identity does not match the requested sAMAccountName.');
       }
-      if (requestorSid !== logonInfo.domainSid + '-' + logonInfo.userId) {
+      if (requestorSid && requestorSid !== logonInfo.domainSid + '-' + logonInfo.userId) {
         throw new Error('PAC_REQUESTOR_SID does not match LogonDomainId + UserId.');
       }
 
@@ -335,6 +335,7 @@ try {
           resourceGroupCount: logonInfo.resourceGroupIds.length,
           clientInfoAccountName: clientInfo.accountName,
           requestorSid,
+          requestorSidBufferPresent: requestorSid !== null,
           serverChecksum: { signatureType: serverChecksum.signatureType, verified: true },
           kdcChecksum: {
             signatureType: kdcChecksum.signatureType,

@@ -7,7 +7,7 @@ This probe exercises the production WinLab Kerberos client and PAC decoder again
 1. AS exchange: WinLab client obtains a TGT from the Windows KDC using AES pre-authentication.
 2. TGS exchange: WinLab client requests a service ticket for a registered SPN.
 3. Ticket inspection: the probe derives the service account AES key, decrypts the service ticket, and decodes the Windows-issued PAC.
-4. PAC validation: the probe checks PAC identity fields and verifies PAC_SERVER_CHECKSUM with the service account key.
+4. PAC validation: the probe checks PAC identity fields and verifies PAC_SERVER_CHECKSUM with the service account key. PAC_REQUESTOR_SID is optional in the service-ticket PAC because MS-KILE recommends that it be included only in TGTs; if present, the probe validates it against LogonDomainId + UserId.
 
 This is the client-to-Windows-KDC direction only. It does **not** make the browser-hosted WinLab KDC a real UDP/TCP endpoint, and it does not test whether Windows services accept tickets issued by the simulator. That outbound direction remains deferred until the Host KDC has a real socket-facing service adapter and a controlled domain key boundary.
 

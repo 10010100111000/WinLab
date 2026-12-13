@@ -579,9 +579,10 @@ describe('Kerberos KDC AS Exchange', () => {
       PAC_BUFFER_TYPE.KDC_CHECKSUM,
       PAC_BUFFER_TYPE.CLIENT_INFO,
       PAC_BUFFER_TYPE.TICKET_CHECKSUM,
-      PAC_BUFFER_TYPE.REQUESTOR_SID,
       PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
     ]);
+    expect(servicePacBuffers.some(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID)).toBe(false);
+    expect(servicePacBuffers.some(buffer => buffer.type === PAC_BUFFER_TYPE.ATTRIBUTES_INFO)).toBe(false);
     const krbtgtObject = Object.values(currentReplica.objects)
       .find(object => object.objectSid === domain.domainSid + '-502')!;
     const krbtgtScope: KerberosKeyScope = {

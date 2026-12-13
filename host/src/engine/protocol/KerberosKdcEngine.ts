@@ -894,11 +894,16 @@ export class KerberosKdcEngine {
           ...ticketPartBase,
           authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
         });
-        const serviceSignatureTypes = new Set<number>([
+        const serviceExcludedPacTypes = new Set<number>([
           PAC_BUFFER_TYPE.SERVER_CHECKSUM,
           PAC_BUFFER_TYPE.KDC_CHECKSUM,
           PAC_BUFFER_TYPE.TICKET_CHECKSUM,
-          PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM
+          PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM,
+          // MS-KILE §3.3.5.6.4.8: PAC_REQUESTOR_SID SHOULD appear only in TGTs.
+          PAC_BUFFER_TYPE.REQUESTOR_SID,
+          // MS-KILE §3.3.5.7.9: remove PAC_ATTRIBUTES_INFO when issuing a
+          // service ticket for which domain-local group membership is processed.
+          PAC_BUFFER_TYPE.ATTRIBUTES_INFO
         ]);
         const sourceTgtPac = decodePacAuthorizationData(ticketPart.authorizationData || []);
         if (!sourceTgtPac) {
@@ -909,7 +914,7 @@ export class KerberosKdcEngine {
         try {
           decodedTgtPac = decodePac(sourceTgtPac);
           baseBuffers = decodedTgtPac
-            .filter(buffer => !serviceSignatureTypes.has(buffer.type))
+            .filter(buffer => !serviceExcludedPacTypes.has(buffer.type))
             .map(buffer => ({ type: buffer.type, data: buffer.data.slice() }));
         } finally {
           sourceTgtPac.fill(0);
