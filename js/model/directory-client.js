@@ -297,6 +297,7 @@
     resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
     changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
     get: args => read('object.get', args),
+    gpos: args => read('gpo.list', args || {}),
     create: (args, expectedRevision) => mutate('object.create', args, expectedRevision),
     update: (objectId, attributes, expectedRevision) => mutate('object.update', { objectId, attributes }, expectedRevision),
     rename: (objectId, rdnValue, expectedRevision) => mutate('object.rename', { objectId, rdnValue }, expectedRevision),
