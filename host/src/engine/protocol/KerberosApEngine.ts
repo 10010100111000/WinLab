@@ -445,7 +445,7 @@ export class KerberosApEngine {
       }
       // Retain the marker until the Authenticator timestamp is outside the
       // accepted skew window, including when the client clock is in the future.
-      this.replay.set(replayKey, authenticator.ctime.getTime() + MAX_CLOCK_SKEW_MS);
+      this.replay.set(replayKey, authenticator.ctime.getTime() + MAX_CLOCK_SKEW_MS + 1);
 
       const groupSids = groupSidsFromPac(domain.domainSid, pacLogon);
       return { ok: true, result: {
