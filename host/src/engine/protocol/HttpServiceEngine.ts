@@ -388,10 +388,10 @@ export class HttpServiceEngine {
       return { ok: false, error: error(token.error.code, token.error.message) };
     }
     const requestPayload = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\\r\\n'
-      + 'Host: ' + host + '\\r\\n'
-      + 'Authorization: ' + token.result.authorization + '\\r\\n'
-      + 'Connection: close\\r\\n\\r\\n'
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: ' + host + '\r\n'
+      + 'Authorization: ' + token.result.authorization + '\r\n'
+      + 'Connection: close\r\n\r\n'
     );
     try {
       return await this.request(labId, callerMachineId, {
