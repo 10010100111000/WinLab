@@ -674,24 +674,39 @@ The supported command surface is deliberately bounded:
 
 Expired TGTs clear the credential context; expired service tickets are removed when the cache is read. A missing or expired TGT prevents service-ticket acquisition. Cache operations are bound to the calling Runtime identity, and an operation from another Machine or Runtime cannot list, use or purge its entries.
 
-This is not a full Windows Logon Session / LUID implementation. Multiple concurrent logon sessions, `runas` ticket contexts, automatic TGT acquisition during interactive Windows logon, ticket renewal, delegation, and AP-REQ generation by simulated client applications remain outside this cache milestone. In particular, the existing LDAP Simple Bind directory sign-in does not silently create a Kerberos TGT. The learner explicitly uses the WinLab `kinit` helper to bootstrap the Kerberos teaching flow.
+This is not a full Windows Logon Session / LUID implementation. Multiple concurrent logon sessions, `runas` ticket contexts, automatic TGT acquisition during interactive Windows logon, ticket renewal and delegation remain outside this cache milestone. In particular, the existing LDAP Simple Bind directory sign-in does not silently create a Kerberos TGT. The learner explicitly uses the WinLab `kinit` helper to bootstrap the Kerberos teaching flow. The Host can construct a bounded RFC 4121 GSS AP-REQ from a cached service ticket for the HTTP Negotiate identity endpoint; this is not a general-purpose client-side GSS context API.
 
 ### Kerberos AP-REQ service verification v0.1
 
-The Host now contains a reusable `KerberosApEngine` verifier for a protocol service handler. The handler supplies its own Machine ID, configured servicePrincipalName and the AP-REQ bytes received by that service. The verifier does not accept a client-selected service identity as an authorization decision.
+The Host contains a reusable `KerberosApEngine` verifier for protocol service handlers. The handler supplies its own Machine ID, configured servicePrincipalName and AP-REQ bytes. The verifier does not accept a client-selected service identity as an authorization decision.
 
 The verifier performs the following checks before returning an authenticated identity:
 
 - The ticket realm and server principal match the service's configured SPN, and the SPN resolves to exactly one live Directory account.
 - The service ticket is decrypted with the matching service-account key version using Kerberos key usage 2. Retained service-key generations are considered so an unexpired ticket can survive a password/key rotation.
 - A Computer Account SPN is accepted only by the Machine that owns the joined computer object and has the matching established Secure Channel / machine-trust generation.
-- The AP-REQ Authenticator is decrypted with the service-ticket session key using RFC 4120 key usage 11. Its realm and client principal must match the ticket, and its timestamp must be within the five-minute clock-skew window.
-- Client identity is derived from the signed PAC and must match the ticket client principal, realm and authentication time. The PAC's userAccountControl snapshot must not mark the account disabled. The service does not re-query the client's current enabled/disabled state: a service ticket already issued by the KDC remains usable until expiry unless another validation rule rejects it. All service, KDC, ticket and extended-KDC PAC signatures are verified using the service key and an available krbtgt key generation.
-- A bounded Host replay cache rejects reuse of the same service/client Authenticator timestamp and microsecond value. The returned result contains only the authenticated SID, group SIDs and non-secret ticket metadata; ticket ciphertext, session keys and PAC bytes are not returned.
+- The AP-REQ Authenticator is decrypted with the service-ticket session key using RFC 4120 key usage 11. The verifier requires the RFC 4121 GSS checksum type `0x8003`, the 16-byte no-channel-binding value, and a sequence number. Only the replay and sequence context flags are accepted. Authenticator subkeys, non-zero channel bindings, delegation, mutual authentication and per-message GSS protection are not supported.
+- The Authenticator realm and client principal must match the ticket, and its timestamp must be within the five-minute clock-skew window.
+- Client identity is derived from the signed PAC and must match the ticket client principal, realm and authentication time. The PAC's `userAccountControl` snapshot must not mark the account disabled. The service does not re-query the client's current enabled/disabled state: a service ticket already issued by the KDC remains usable until expiry unless another validation rule rejects it. All service, KDC, ticket and extended-KDC PAC signatures are verified using the service key and an available krbtgt key generation.
+- A bounded Host replay cache rejects reuse of the same service/client Authenticator timestamp, microsecond value and sequence number. The returned result contains only the authenticated SID, group SIDs and non-secret ticket metadata; ticket ciphertext, session keys and PAC bytes are not returned.
 
-This is a deliberately bounded AP profile: AES128/AES256 only; APOptions must be zero; Authenticator checksum, subkey and sequence-number extensions are rejected; mutual authentication and AP-REP are not implemented. It is not yet a GSS-API / SPNEGO implementation.
+The Host accepts an initial SPNEGO `NegTokenInit` only when Kerberos V5 is the preferred mechanism. Mechanism-list MICs and multi-round negotiation are rejected. This is not a complete GSS-API implementation: mutual authentication / AP-REP, delegation, channel binding, GSS Wrap/MIC message tokens, NTLM fallback and general SPNEGO negotiation are not implemented.
 
-**Service integration boundary:** `KerberosApEngine` is currently a Host-side verifier tested against a service ticket issued by the modeled KDC. It is not yet connected to an HTTP or SMB listener. The Host service registry currently implements DNS; SMB remains a reserved protocol-service kind, while the existing IIS model runs inside the standalone Runtime. Do not describe HTTP Negotiate, SMB SessionSetup or network-delivered AP-REQ authentication as implemented until those Host-backed service endpoints are added and tested.
+### Host HTTP Negotiate service v0.1
+
+The Host protocol-service registry now supports an HTTP service instance. The IIS Runtime model synchronizes the service when Web Server (IIS) is installed and an HTTP site with a hostname binding on TCP port 80 is started while W3SVC and WAS are running. The service's allowed `HTTP/hostname` SPNs are derived from those active site bindings; the SPNs must also be registered on a live Directory service account with a Kerberos key.
+
+The Host endpoint deliberately has a narrow purpose: `GET /__winlab/whoami`. It returns HTTP 401 with `WWW-Authenticate: Negotiate` when no valid ticket is supplied, HTTP 421 when the Host header does not map to a configured SPN, and HTTP 200 with the authenticated principal SID and PAC group SIDs after successful AP-REQ validation. The response and service events never contain session keys, ticket plaintext, PAC bytes or the Authorization token.
+
+A joined client Machine uses its Runtime-scoped ticket cache. After obtaining a TGT and the HTTP service ticket, the client can call:
+
+```javascript
+await WS.protocol.http.whoAmI('192.168.10.10', 'web.corp.example.test');
+```
+
+The Host constructs the RFC 4121 Authenticator and SPNEGO token from the cached service ticket, then sends the HTTP request through the Host Network Engine. The service validates the ticket and PAC before returning the identity response. A raw `WS.protocol.http.request(serverAddress, requestPayload)` operation is also available for protocol tests.
+
+**HTTP integration boundary:** this is an authentication proof endpoint, not a general IIS content server. It does not serve the Runtime's website files or execute ASP.NET/PHP. The current transport carries one bounded HTTP/1.1 request/response PDU over the Host TCP-PDU delivery path; it is not a full TCP stream implementation. Only GET, an empty request body, HTTP on port 80 and the single whoami route are supported. HTTPS/TLS, HTTP/2, mutual authentication, AP-REP, GSS message protection and NTLM are outside this slice. The existing IIS website/content simulation remains in the Runtime. SMB remains a reserved protocol-service kind and has no SMB SessionSetup integration yet.
 
 ### Kerberos simulator acceptance boundary
 
