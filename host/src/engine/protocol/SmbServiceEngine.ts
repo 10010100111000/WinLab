@@ -614,12 +614,14 @@ export class SmbServiceEngine {
       return this.errorDispatch(header, SMB2_STATUS.INVALID_PARAMETER, 'protocol.smb.session.setup.failed', { reason: 'malformed-request' });
     }
     if ((request.securityMode & 0x02) !== 0) {
+      request.securityBuffer.fill(0);
       return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.session.setup.failed', { reason: 'signing-required' });
     }
     const key = negotiationKey(lab.metadata.id, path);
     const negotiation = this.negotiations.get(key);
     if (!negotiation || negotiation.expiresAt <= this.now()
       || negotiation.serviceInstanceId !== service.id) {
+      request.securityBuffer.fill(0);
       return this.errorDispatch(header, SMB2_STATUS.INVALID_PARAMETER, 'protocol.smb.session.setup.failed', { reason: 'negotiate-required' });
     }
 
