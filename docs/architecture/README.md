@@ -37,10 +37,14 @@ AD Lab 是一个以 **Windows Server 与 Active Directory 实验** 为中心的�
 - 完整 LMS、课程商城、排行榜、社交和 XP 系统。
 - 通用 IT 资产管理平台。
 - 真实 Windows 虚拟机、Hypervisor 或 RDP 服务。
+- 真实 Windows Server / Domain Controller / KDC 作为运行依赖。
+- 面向原生 Windows 客户端的域加入、Kerberos 认证或服务互操作。
 - 第一版就完整实现所有 Windows 协议和全部 AD 行为。
 - 为了展示而伪装成真实 Windows 的功能。
 
 模拟范围必须明确标注。未实现的协议或行为不能通过静态输出冒充真实功能。
+
+协议服务运行在 WinLab 自己的模拟网络和 Machine Runtime 中。目标是在明确声明的教学子集中，尽可能忠实地模拟 AD 对象、协议状态机、权限检查和错误行为；不是实现可供真实 Windows 客户端使用的 Windows Server。正常开发、CI 和发布验收不依赖真实 Windows Server 或外部域控。协议正确性通过 RFC / Microsoft Open Specifications、独立测试向量、独立构造的报文样本、异常与重放测试，以及多机器端到端实验验证。真实 Windows 互操作只能作为自愿的补充研究，不是项目门槛。
 
 ## 3. 核心交互方式
 
