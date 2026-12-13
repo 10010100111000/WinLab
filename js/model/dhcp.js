@@ -324,7 +324,32 @@
     for (const p of n.peers.filter(x => x.dhcpClient)) {
       if (n.lan.dhcp && n.lan.dhcp.enabled) {
         const lo = I(n.lan.dhcp.start), hi = I(n.lan.dhcp.end);
-        p.ip = U.intToIp(lo + (U.hashStr(p.mac) % (hi - lo + 1)));
+        const count = hi - lo + 1;
+        const reserved = new Set();
+        // The server's own DHCP lease is part of the same address pool. Reserve
+        // configured LAN-facing adapter addresses even when Windows has marked
+        // one Duplicate, otherwise the duplicate state can hide the conflict.
+        for (const adapter of n.adapters) {
+          if (adapter.segment || adapter.enabled === false || adapter.connected === false) continue;
+          if (U.isValidIp(adapter.ip) && adapter.ip !== '0.0.0.0') reserved.add(adapter.ip);
+        }
+        // Keep other clients' current leases reserved while allocating this one.
+        for (const other of n.peers) {
+          if (other === p || !U.isValidIp(other.ip) || other.ip === '0.0.0.0') continue;
+          reserved.add(other.ip);
+        }
+        const preferred = U.hashStr(p.mac) % count;
+        let address = null;
+        for (let offset = 0; offset < count; offset++) {
+          const candidate = U.intToIp(lo + ((preferred + offset) % count));
+          if (!reserved.has(candidate)) { address = candidate; break; }
+        }
+        if (!address) {
+          p.ip = '169.254.' + (1 + U.hashStr(p.mac) % 254) + '.' + (1 + U.hashStr(p.mac + 'x') % 254);
+          p.leasedFrom = null;
+          continue;
+        }
+        p.ip = address;
         p.leasedFrom = 'router';
         continue;
       }
