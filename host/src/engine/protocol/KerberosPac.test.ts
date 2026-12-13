@@ -132,6 +132,21 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(decoded.passwordLastSet).toBe(fileTimeFromDate(new Date('2026-12-01T00:00:00.000Z')));
   });
 
+  it('rejects Kerberos PAC logon data with invalid UserFlags, session keys or reserved fields', () => {
+    const encoded = encodePacLogonInfo(logonInfo);
+    const withoutD = encoded.slice();
+    new DataView(withoutD.buffer).setUint32(136, 0, true);
+    expect(() => decodePacLogonInfo(withoutD)).toThrow(/D bit/i);
+
+    const sessionKey = encoded.slice();
+    sessionKey[140] = 1;
+    expect(() => decodePacLogonInfo(sessionKey)).toThrow(/UserSessionKey/i);
+
+    const reserved = encoded.slice();
+    new DataView(reserved.buffer).setUint32(176, 1, true);
+    expect(() => decodePacLogonInfo(reserved)).toThrow(/reserved/i);
+  });
+
   it('rejects truncated NDR data and duplicate unique-pointer referents', () => {
     const encoded = encodePacLogonInfo(logonInfo);
     expect(() => decodePacLogonInfo(encoded.slice(0, -1))).toThrow(/length|truncated/i);
@@ -196,6 +211,7 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     const ndr = pacPrefix.slice(0x0e);
     const view = new DataView(ndr.buffer, ndr.byteOffset, ndr.byteLength);
     view.setUint32(8, ndr.length - 16, true);
+    view.setUint32(136, 0, true);
     view.setUint32(216, 0, true);
     view.setUint32(220, 0, true);
 

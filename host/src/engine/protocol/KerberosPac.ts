@@ -6,6 +6,8 @@ const MAX_PAC_SIZE = 4_194_304;
 const MAX_GROUPS = 4096;
 const MAX_EXTRA_SIDS = 256;
 const MAX_UNICODE_BYTES = 0xfffe;
+const PAC_USER_FLAG_EXTRA_SIDS = 0x00000020;
+const PAC_USER_FLAG_RESOURCE_GROUPS = 0x00000200;
 const NDR_POINTER_BASE = 0x00020000;
 
 export const PAC_BUFFER_TYPE = {
@@ -278,10 +280,28 @@ function writeExtraSidArray(writer: Ndr32Writer, values: PacSidAndAttributes[]):
 export function encodePacLogonInfo(value: PacLogonInfo): Uint8Array {
   requirePac(value && value.userSessionKey instanceof Uint8Array && value.userSessionKey.length === 16,
     'PAC UserSessionKey must contain exactly 16 octets.');
+  const extraSids = value.extraSids || [];
+  const resourceGroupIds = value.resourceGroupIds || [];
+  const reserved1Values = value.reserved1 || [0, 0];
+  const hasExtraSidFlag = (value.userFlags & PAC_USER_FLAG_EXTRA_SIDS) !== 0;
+  const hasResourceGroupFlag = (value.userFlags & PAC_USER_FLAG_RESOURCE_GROUPS) !== 0;
   requirePac(value.groupIds.length <= MAX_GROUPS
-    && (value.extraSids || []).length <= MAX_EXTRA_SIDS
-    && (value.resourceGroupIds || []).length <= MAX_GROUPS,
+    && extraSids.length <= MAX_EXTRA_SIDS
+    && resourceGroupIds.length <= MAX_GROUPS,
     'PAC membership arrays exceed their supported bounds.');
+  requirePac((value.userFlags & ~(PAC_USER_FLAG_EXTRA_SIDS | PAC_USER_FLAG_RESOURCE_GROUPS)) === 0,
+    'PAC UserFlags contains flags that are not valid for Kerberos authentication.');
+  requirePac(hasExtraSidFlag === (extraSids.length > 0),
+    'PAC UserFlags D bit must match the ExtraSids array.');
+  const hasResourceGroups = !!value.resourceGroupDomainSid || resourceGroupIds.length > 0;
+  requirePac(hasResourceGroupFlag === hasResourceGroups
+    && (resourceGroupIds.length === 0 || !!value.resourceGroupDomainSid),
+    'PAC UserFlags H bit must match the resource-group fields.');
+  requirePac(value.userSessionKey.every(byte => byte === 0),
+    'PAC UserSessionKey must be zero for Kerberos authentication.');
+  requirePac(reserved1Values.length === 2 && reserved1Values.every(item => item === 0)
+    && (value.reserved3 ?? 0) === 0 && value.subAuthStatus === 0,
+    'PAC reserved and subauthentication fields must be zero for this Kerberos profile.');
   const writer = new Ndr32Writer();
 
   // Type Serialization 1 common and private headers.
@@ -329,11 +349,11 @@ export function encodePacLogonInfo(value: PacLogonInfo): Uint8Array {
   writer.u32(uint32(value.failedILogonCount, 'PAC FailedILogonCount'));
   // MS-PAC KERB_VALIDATION_INFO contains one Reserved3 ULONG, not an array.
   writer.u32(uint32(value.reserved3 ?? 0, 'PAC Reserved3'));
-  writeExtraSidArray(writer, value.extraSids || []);
+  writeExtraSidArray(writer, extraSids);
   writer.uniquePointer(value.resourceGroupDomainSid
     ? () => writeSid(writer, value.resourceGroupDomainSid!)
     : undefined);
-  writeGroupArray(writer, value.resourceGroupIds || []);
+  writeGroupArray(writer, resourceGroupIds);
   writer.flushDeferred();
   writer.patchU32(objectLengthOffset, writer.length - 16);
   return writer.finish();
@@ -543,6 +563,11 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
   let groupIds: PacGroupMembership[] = [];
   readGroupArray(groupReferent, groupCount, groups => { groupIds = groups; });
   const userFlags = readNdrU32(view, structure + 116);
+  const userSessionKeyOffset = structure + 120;
+  for (let index = 0; index < 16; index += 1) {
+    requirePac(value[userSessionKeyOffset + index] === 0,
+      'PAC UserSessionKey must be zero for Kerberos authentication.');
+  }
   const logonServerOffset = structure + 136;
   const domainNameOffset = structure + 144;
   readUnicodeHeader(logonServerOffset, 6);
@@ -563,6 +588,18 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
   const resourceDomainSidReferent = readNdrU32(view, structure + 204);
   const resourceGroupCount = readNdrU32(view, structure + 208);
   const resourceGroupReferent = readNdrU32(view, structure + 212);
+  const hasExtraSidFlag = (userFlags & PAC_USER_FLAG_EXTRA_SIDS) !== 0;
+  const hasResourceGroupFlag = (userFlags & PAC_USER_FLAG_RESOURCE_GROUPS) !== 0;
+  const hasResourceGroups = resourceDomainSidReferent !== 0
+    || resourceGroupCount > 0 || resourceGroupReferent !== 0;
+  requirePac((userFlags & ~(PAC_USER_FLAG_EXTRA_SIDS | PAC_USER_FLAG_RESOURCE_GROUPS)) === 0,
+    'PAC UserFlags contains flags that are not valid for Kerberos authentication.');
+  requirePac(hasExtraSidFlag === (sidCount > 0) && hasExtraSidFlag === (extraSidsReferent !== 0),
+    'PAC UserFlags D bit does not match SidCount / ExtraSids.');
+  requirePac(hasResourceGroupFlag === hasResourceGroups,
+    'PAC UserFlags H bit does not match the resource-group fields.');
+  requirePac(reserved1[0] === 0 && reserved1[1] === 0 && reserved3 === 0 && subAuthStatus === 0,
+    'PAC reserved and subauthentication fields must be zero for this Kerberos profile.');
 
   let domainSid = '';
   if (domainSidReferent !== 0) {
