@@ -137,10 +137,6 @@ function flagsHex(flags: Uint8Array): string {
   return '0x' + [...flags].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
-function isDisabled(object: DirectoryObjectRecord): boolean {
-  return ((integerAttribute(object, 'userAccountControl') ?? 512) & 0x0002) !== 0;
-}
-
 function isInvalidTicket(flags: Uint8Array): boolean {
   return (flags[0] & (0x80 >>> 7)) !== 0;
 }
@@ -225,9 +221,6 @@ export class KerberosApEngine {
     const serviceAccount = serviceMatches[0];
     const serviceAccountSid = serviceAccount.objectSid;
     if (!serviceAccountSid) return fail('KRB_AP_SERVICE_PRINCIPAL_UNKNOWN', 'The service account has no objectSid.');
-    if (isDisabled(serviceAccount)) {
-      return fail('KRB_AP_SERVICE_REVOKED', 'The service account is disabled.');
-    }
     const serviceScope = servicePrincipalScope(labId, domain.id, domain.dnsName, serviceAccount);
     if (!serviceScope) return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service account has no valid Kerberos key scope.');
 
@@ -371,19 +364,6 @@ export class KerberosApEngine {
       }
 
       const clientName = ticketPart.cname.nameString[0].toLowerCase();
-      const clientMatches = Object.values(replica.objects).filter(object =>
-        object.lifecycle === 'live'
-        && (object.objectClasses.includes('user') || object.objectClasses.includes('computer'))
-        && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === clientName);
-      if (clientMatches.length !== 1 || !clientMatches[0].objectSid) {
-        return fail('KRB_AP_CLIENT_UNKNOWN', 'The service ticket client no longer resolves uniquely in the Domain.', AP_ERROR.badIntegrity);
-      }
-      const client = clientMatches[0];
-      const clientSid = client.objectSid;
-      if (!clientSid) return fail('KRB_AP_CLIENT_UNKNOWN', 'The client account has no objectSid.', AP_ERROR.badIntegrity);
-      if (isDisabled(client)) {
-        return fail('KRB_AP_CLIENT_REVOKED', 'The service ticket client account is disabled.', AP_ERROR.clientRevoked);
-      }
 
       pac = decodePacAuthorizationData(ticketPart.authorizationData || []);
       if (!pac) {
@@ -397,9 +377,9 @@ export class KerberosApEngine {
       }
       const pacLogon = decodePacLogonInfo(logonInfoBuffer.data);
       const pacClient = decodePacClientInfo(clientInfoBuffer.data);
-      const userRid = Number(clientSid.slice(domain.domainSid.length + 1));
+      const userRid = pacLogon.userId;
+      const clientSid = pacLogon.domainSid + '-' + userRid;
       if (!Number.isSafeInteger(userRid) || userRid < 1
-        || (domain.domainSid + '-' + pacLogon.userId).toUpperCase() !== clientSid.toUpperCase()
         || pacLogon.domainSid.toUpperCase() !== domain.domainSid.toUpperCase()
         || pacLogon.accountName.toLowerCase() !== clientName
         || pacClient.accountName.toLowerCase() !== clientName
