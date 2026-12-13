@@ -984,37 +984,68 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
 
-  // Register the HTTP SPN on the joined Computer Account from the active DC.
-  // Directory writes remain DC-owned; the member Runtime only hosts IIS.
+  // Create a dedicated HTTP service account on the DC. The member Runtime
+  // remains the client; the Host HTTP endpoint will run on the separate DC.
   await page.locator('.machine-tab').nth(0).click();
   const dcFrame = await getRuntimeFrame(page, 'server-01');
-  const httpSpnRegistration = await dcFrame.evaluate(async ({ computerObjectId, password }) => {
+  const httpSpnRegistration = await dcFrame.evaluate(async ({ password }) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const login = await ws.directory.signIn('Administrator', password);
-    if (!login.authenticated) throw new Error('Could not authenticate to register the HTTP SPN.');
+    if (!login.authenticated) throw new Error('Could not authenticate to provision the HTTP service account.');
     try {
-      const computer = await ws.directory.get({ objectId: computerObjectId });
-      const fqdn = ws.directory.attribute(computer.result, 'dNSHostName')[0];
-      if (typeof fqdn !== 'string' || !fqdn) throw new Error('The joined Computer Account has no dNSHostName.');
-      const httpSpn = 'HTTP/' + fqdn.toLowerCase();
-      const existing = ws.directory.attribute(computer.result, 'servicePrincipalName').map(String);
-      const next = existing.some((value: string) => value.toLowerCase() === httpSpn.toLowerCase())
-        ? existing : [...existing, httpSpn];
-      const updated = next.length === existing.length ? computer
-        : await ws.directory.update(computerObjectId, {
-            servicePrincipalName: next.map((value: string) => ({ type: 'string', value }))
-          }, computer.directoryRevision);
+      const domain = await ws.directory.domain();
+      const console = new ws.term.TextConsole();
+      const ps = new ws.ps.Session({ console });
+      await ps.execute("New-ADUser -Name HTTP-SVC -SamAccountName http-svc -Path 'CN=Users,DC=integration,DC=example,DC=test'");
+      await ps.execute("Set-ADAccountPassword -Identity http-svc -Reset -NewPassword (ConvertTo-SecureString 'Hosted-HTTP-Service!2026' -AsPlainText -Force)");
+      await ps.execute('Enable-ADAccount -Identity http-svc');
+      if (ps.errors.length) throw new Error('HTTP service account provisioning failed: ' + ps.errors.map((item: any) => item.message).join('; '));
+
+      const account = await ws.directory.findIdentityWithRevision(
+        'http-svc', 'user', domain.result.namingContextPartitionId
+      );
+      if (!account?.object?.objectSid) throw new Error('The HTTP service account was not created in the Domain.');
+      const httpHost = 'web.integration.example.test';
+      const httpSpn = 'HTTP/' + httpHost;
+      const updated = await ws.directory.update(account.object.id, {
+        servicePrincipalName: [{ type: 'string', value: httpSpn }]
+      }, account.directoryRevision);
       if (!updated.ok) throw new Error('The DC rejected the HTTP servicePrincipalName update.');
-      return { fqdn: fqdn.toLowerCase(), httpSpn, servicePrincipalNames: next, directoryRevision: updated.directoryRevision };
+      return {
+        httpHost, httpSpn, serviceAccountSid: account.object.objectSid,
+        directoryRevision: updated.directoryRevision, provisioningErrors: ps.errors.length
+      };
     } finally {
       await ws.directory.signOut();
     }
-  }, {
-    computerObjectId: preparation.result.computerObjectId,
-    password: 'Hosted-Test-Local!2026'
+  }, { password: 'Hosted-Test-Local!2026' });
+  expect(httpSpnRegistration.httpSpn).toBe('HTTP/web.integration.example.test');
+  expect(httpSpnRegistration.provisioningErrors).toBe(0);
+
+  const httpServiceSetup = await dcFrame.evaluate(async ({ host }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('Web-Server')
+      ? { ok: true, alreadyInstalled: true }
+      : ws.features.install(['Web-Server']);
+    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
+    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
+    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
+    const site = ws.iis.site('Default Web Site');
+    const started = site?.state === 'Started' ? { ok: true, alreadyStarted: true } : ws.iis.startSite('Default Web Site');
+    const sync = await ws.iis.syncHostedHttpService();
+    return { role, was, w3svc, binding, started, sync };
+  }, { host: httpSpnRegistration.httpHost });
+  expect(httpServiceSetup.role.ok).toBe(true);
+  expect(httpServiceSetup.was.ok).toBe(true);
+  expect(httpServiceSetup.w3svc.ok).toBe(true);
+  expect(httpServiceSetup.binding.ok).toBe(true);
+  expect(httpServiceSetup.started.ok).toBe(true);
+  expect(httpServiceSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'http-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.httpSpn]
   });
-  expect(httpSpnRegistration.httpSpn).toMatch(/^HTTP\/ws01\.integration\.example\.test$/i);
-  expect(httpSpnRegistration.servicePrincipalNames).toContain(httpSpnRegistration.httpSpn);
 
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
@@ -1097,32 +1128,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
   expect(hostSpn).toBeTruthy();
-  const httpHost = httpSpnRegistration.fqdn;
+  const httpHost = httpSpnRegistration.httpHost;
   const httpSpn = httpSpnRegistration.httpSpn;
-  expect(serviceSpns.some((value: string) => value.toLowerCase() === httpSpn.toLowerCase())).toBe(true);
-
-  // Install IIS on the joined member and bind the real HTTP SPN hostname.
-  const httpServiceSetup = await clientFrame.evaluate(async ({ host }) => {
-    const ws = (window as typeof window & { WS: any }).WS;
-    const role = ws.features.isInstalled('Web-Server')
-      ? { ok: true, alreadyInstalled: true }
-      : ws.features.install(['Web-Server']);
-    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
-    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
-    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
-    const sync = await ws.iis.syncHostedHttpService();
-    return { role, was, w3svc, binding, sync };
-  }, { host: httpHost });
-  expect(httpServiceSetup.role.ok).toBe(true);
-  expect(httpServiceSetup.was.ok).toBe(true);
-  expect(httpServiceSetup.w3svc.ok).toBe(true);
-  expect(httpServiceSetup.binding.ok).toBe(true);
-  expect(httpServiceSetup.sync).toMatchObject({
-    installed: true,
-    serviceInstanceId: 'http-server-02',
-    status: 'running',
-    servicePrincipalNames: [httpSpn]
-  });
 
   const moduleServer = await createServer({
     configFile: false,
@@ -1281,13 +1288,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       + 'Host: ' + httpHost + '\r\n'
       + 'Connection: close\r\n\r\n'
     );
-    const challenge = await ws.protocol.http.request('192.168.10.11', challengePayload);
+    const challenge = await ws.protocol.http.request('192.168.10.10', challengePayload);
     challengePayload.fill(0);
     const challengeText = new TextDecoder().decode(challenge.responsePayload);
     const challengeStatus = Number(/^HTTP\/1\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
     const challengeHeader = /\r\nWWW-Authenticate: ([^\r\n]+)/i.exec(challengeText)?.[1] || '';
 
-    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.11', httpHost);
+    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.10', httpHost);
     const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
     const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
     const httpIdentity = JSON.parse(httpBodyText);
@@ -1344,7 +1351,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ticketCommands.httpAuth).toMatchObject({
     status: 200,
     authenticated: true,
-    serverMachineId: 'server-02',
+    serverMachineId: 'server-01',
     servicePrincipalName: httpSpn.toLowerCase(),
     containsSessionKey: false
   });
