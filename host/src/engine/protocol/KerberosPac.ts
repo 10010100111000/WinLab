@@ -944,6 +944,39 @@ export async function verifyPacSignatures(
   }
 }
 
+// Verify the service-key PAC checksum when the krbtgt key is not available.
+// This is useful for inspecting a Windows-issued service ticket, but it does
+// not establish the KDC checksum or the PAC Ticket / Extended KDC checksums.
+export async function verifyPacServerSignature(
+  pac: Uint8Array,
+  serviceKey: Uint8Array
+): Promise<boolean> {
+  let server: ReturnType<typeof pacSignature> | null = null;
+  let kdc: ReturnType<typeof pacSignature> | null = null;
+  let expectedServer: Uint8Array | null = null;
+  let serverInput: Uint8Array | null = null;
+  try {
+    decodePac(pac);
+    server = pacSignature(pac, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+    kdc = pacSignature(pac, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+    if (server.signatureType !== checksumTypeForKey(serviceKey)
+      || (kdc.signatureType !== 15 && kdc.signatureType !== 16)) return false;
+
+    serverInput = pac.slice();
+    zeroPacSignature(serverInput, PAC_BUFFER_TYPE.SERVER_CHECKSUM);
+    zeroPacSignature(serverInput, PAC_BUFFER_TYPE.KDC_CHECKSUM);
+    expectedServer = await kerberosAesChecksum(serviceKey, 17, serverInput);
+    return constantTimeEqual(server.signature, expectedServer);
+  } catch {
+    return false;
+  } finally {
+    server?.signature.fill(0);
+    kdc?.signature.fill(0);
+    expectedServer?.fill(0);
+    serverInput?.fill(0);
+  }
+}
+
 export function encodePac(buffers: PacBuffer[]): Uint8Array {
   requirePac(Array.isArray(buffers) && buffers.length > 0 && buffers.length <= MAX_PAC_BUFFERS,
     'PAC must contain between 1 and 64 buffers.');

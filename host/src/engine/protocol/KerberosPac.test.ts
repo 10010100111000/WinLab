@@ -12,6 +12,7 @@ import {
   signPac,
   signPacTgt,
   verifyPacTgtSignatures,
+  verifyPacServerSignature,
   verifyPacSignatures,
   encodePacAuthorizationData,
   decodePacAuthorizationData,
@@ -464,6 +465,32 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
       const encoded = encodePacSignatureData(signatureType, signature);
       expect(decodePacSignatureData(encoded)).toEqual({ signatureType, signature });
     }
+  });
+
+  it('verifies the service-key PAC checksum without claiming KDC-key verification', async () => {
+    const serviceKey = new Uint8Array(32).fill(0x31);
+    const krbtgtKey = new Uint8Array(32).fill(0x72);
+    const ticketChecksumInput = new Uint8Array([1, 2, 3, 4, 5]);
+    const baseBuffers = [
+      { type: PAC_BUFFER_TYPE.LOGON_INFO, data: encodePacLogonInfo(logonInfo) },
+      { type: PAC_BUFFER_TYPE.CLIENT_INFO, data: encodePacClientInfo(fileTimeFromDate(now), 'alice') },
+      { type: PAC_BUFFER_TYPE.REQUESTOR_SID, data: encodePacRequestorSid(sid) }
+    ];
+    const pac = await signPac(baseBuffers, { serviceKey, krbtgtKey }, ticketChecksumInput);
+    expect(await verifyPacServerSignature(pac, serviceKey)).toBe(true);
+
+    const tampered = pac.slice();
+    const buffers = decodePac(tampered);
+    const logonIndex = buffers.findIndex(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO);
+    const view = new DataView(tampered.buffer, tampered.byteOffset, tampered.byteLength);
+    const dataOffset = Number(view.getBigUint64(8 + logonIndex * 16 + 8, true));
+    tampered[dataOffset] ^= 1;
+    expect(await verifyPacServerSignature(tampered, serviceKey)).toBe(false);
+
+    pac.fill(0);
+    tampered.fill(0);
+    serviceKey.fill(0);
+    krbtgtKey.fill(0);
   });
 
   it('signs PAC buffers with separate service and KDC AES keys and rejects tampering', async () => {
