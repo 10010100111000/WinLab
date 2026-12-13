@@ -39,6 +39,7 @@ export interface KerberosTgt {
   clientName: string;
   ticket: KerberosTicket;
   sessionKey: { etype: number; value: Uint8Array };
+  flags: Uint8Array;
   authTime: Date;
   startTime: Date;
   endTime: Date;
@@ -241,6 +242,7 @@ export class KerberosAsClient {
             clientName: principal,
             ticket: asRep.ticket,
             sessionKey: { etype: encryptedPart.key.etype, value: encryptedPart.key.value.slice() },
+            flags: encryptedPart.flags.slice(),
             authTime: encryptedPart.authtime,
             startTime: encryptedPart.starttime,
             endTime: encryptedPart.endtime,
