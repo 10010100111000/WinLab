@@ -736,10 +736,10 @@ describe('Kerberos KDC AS Exchange', () => {
     const spnegoToken = encodeSpnegoInitialToken(httpApReq);
     const spnegoBase64 = encodeBase64(spnegoToken);
     const httpRequestPayload = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\\r\\n'
-      + 'Host: web.corp.example.test\\r\\n'
-      + 'Authorization: Negotiate ' + spnegoBase64 + '\\r\\n'
-      + 'Connection: close\\r\\n\\r\\n'
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: web.corp.example.test\r\n'
+      + 'Authorization: Negotiate ' + spnegoBase64 + '\r\n'
+      + 'Connection: close\r\n\r\n'
     );
     const httpExchange = await httpService.request(labId, clientMachineId, {
       serverAddress: '192.168.10.10',
@@ -769,9 +769,9 @@ describe('Kerberos KDC AS Exchange', () => {
     }
 
     const unauthenticatedRequest = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\\r\\n'
-      + 'Host: web.corp.example.test\\r\\n'
-      + 'Connection: close\\r\\n\\r\\n'
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: web.corp.example.test\r\n'
+      + 'Connection: close\r\n\r\n'
     );
     const challenge = await httpService.request(labId, clientMachineId, {
       serverAddress: '192.168.10.10',
@@ -785,9 +785,9 @@ describe('Kerberos KDC AS Exchange', () => {
     }
 
     const wrongHostRequest = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\\r\\n'
-      + 'Host: other.corp.example.test\\r\\n'
-      + 'Connection: close\\r\\n\\r\\n'
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: other.corp.example.test\r\n'
+      + 'Connection: close\r\n\r\n'
     );
     const wrongHost = await httpService.request(labId, clientMachineId, {
       serverAddress: '192.168.10.10',
