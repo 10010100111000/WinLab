@@ -98,16 +98,16 @@ function makeExtraSidsNdrFixture(includeResourceGroups = false): Uint8Array {
   patchU32(220, 0x0002002c);
 
   if (includeResourceGroups) {
-    patchU32(224, 0x00020038);
+    patchU32(224, 0x00020030);
     patchU32(228, 1);
-    patchU32(232, 0x0002003c);
+    patchU32(232, 0x00020034);
   }
 
   // Deferred referent: conformant KERB_SID_AND_ATTRIBUTES array.
   appendU32(bytes, 2);
-  appendU32(bytes, 0x00020030);
+  appendU32(bytes, 0x00020038);
   appendU32(bytes, 7);
-  appendU32(bytes, 0x00020034);
+  appendU32(bytes, 0x0002003c);
   appendU32(bytes, 0x00000020);
 
   // Nested SID referents are emitted before the following sibling fields.
