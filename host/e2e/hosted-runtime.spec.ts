@@ -1083,19 +1083,37 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       requestPayload: Uint8Array
     ) => {
       try {
-        const result = await clientFrame.evaluate(async args => {
+        const response = await clientFrame.evaluate(async args => {
           const ws = (window as typeof window & { WS: any }).WS;
-          const response = args.operation === 'as'
-            ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
-            : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
-          return { ...response, response: Array.from(response.response as Uint8Array) };
+          try {
+            const result = args.operation === 'as'
+              ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
+              : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
+            return {
+              ok: true,
+              result: { ...result, response: Array.from(result.response as Uint8Array) }
+            };
+          } catch (cause) {
+            const error = cause as Error & { code?: string };
+            return {
+              ok: false,
+              error: {
+                code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+                message: error.message || 'Hosted Kerberos exchange failed.'
+              }
+            };
+          }
         }, {
           operation,
           serverAddress,
           transport: selectedTransport,
           requestPayload: Array.from(requestPayload)
         });
-        return { ok: true as const, result: { ...result, response: Uint8Array.from(result.response) } };
+        if (!response.ok) return response;
+        return {
+          ok: true as const,
+          result: { ...response.result, response: Uint8Array.from(response.result.response) }
+        };
       } catch (cause) {
         const error = cause as Error & { code?: string };
         return {
