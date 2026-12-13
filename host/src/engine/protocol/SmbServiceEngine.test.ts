@@ -96,9 +96,10 @@ function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: str
       return { ok: true, result: { authorization: 'Negotiate ' + base64(spnego) } };
     }
   };
+  let now = Date.parse('2026-12-14T00:00:02.000Z');
   const engine = new SmbServiceEngine(repository as any, network, ap as any, ticketCache as any,
-    () => Date.parse('2026-12-14T00:00:02.000Z'));
-  return { engine, receivedApReq: () => receivedApReq, apReq, spnego };
+    () => now);
+  return { engine, receivedApReq: () => receivedApReq, apReq, spnego, setNow: (value: number) => { now = value; } };
 }
 
 describe('Host SMB2.1 Kerberos Session Setup service', () => {
@@ -237,5 +238,103 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     if (!unavailable.ok) expect(unavailable.error.code).toBe('SMB_SERVICE_STOPPED');
     spnego.fill(0);
     requestPayload.fill(0);
+
+  it('keeps authenticated user and group identities isolated per session and expires them with the service ticket', async () => {
+    const repository = new MemoryRepository();
+    let authenticationCount = 0;
+    const { engine, spnego, setNow } = createEngine(repository, async () => {
+      authenticationCount += 1;
+      const first = authenticationCount === 1;
+      return {
+        ok: true,
+        result: {
+          authenticated: true,
+          serviceMachineId: SERVER_ID,
+          servicePrincipalName: SPN.toLowerCase(),
+          clientName: first ? 'alice' : 'bob',
+          clientSid: first ? CLIENT_SID : 'S-1-5-21-111-222-333-1102',
+          realm: 'corp.example.test',
+          groupSids: first ? [GROUP_SID] : ['S-1-5-21-111-222-333-513'],
+          extraSids: [],
+          ticketEncryptionType: 18,
+          sessionKeyType: 18,
+          ticketFlags: '0x40000000',
+          authTime: '2026-12-14T00:00:00.000Z',
+          startTime: '2026-12-14T00:00:00.000Z',
+          endTime: first ? '2026-12-14T00:01:00.000Z' : '2026-12-14T00:02:00.000Z',
+          authenticatorTime: '2026-12-14T00:00:01.000Z',
+          authenticatorMicroseconds: 123456,
+          mutualAuthentication: false
+        }
+      };
+    });
+    await engine.syncService(LAB_ID, SERVER_ID, {
+      installed: true, status: 'running', servicePrincipalNames: [SPN]
+    });
+
+    for (const sourcePort of [50101, 50102]) {
+      const negotiate = await engine.request(LAB_ID, CLIENT_ID, {
+        serverAddress: SERVER_ADDRESS,
+        sourcePort,
+        requestPayload: encodeSmb2NegotiateRequest({
+          messageId: BigInt(sourcePort),
+          clientGuid: Uint8Array.from({ length: 16 }, (_, index) => index + 1)
+        })
+      });
+      expect(negotiate.ok).toBe(true);
+      const setup = await engine.request(LAB_ID, CLIENT_ID, {
+        serverAddress: SERVER_ADDRESS,
+        sourcePort,
+        requestPayload: encodeSmb2SessionSetupRequest({
+          messageId: BigInt(sourcePort + 1),
+          securityBuffer: spnego
+        })
+      });
+      expect(setup.ok).toBe(true);
+      if (!setup.ok) throw new Error(setup.error.code + ': ' + setup.error.message);
+      expect(setup.result.authenticated).toBe(true);
+    }
+
+    const sessions = [...(engine as any).sessions.values()];
+    expect(sessions).toHaveLength(2);
+    expect(new Set(sessions.map((session: any) => session.sessionId.toString())).size).toBe(2);
+    expect(sessions.map((session: any) => ({
+      clientMachineId: session.clientMachineId,
+      serverMachineId: session.serverMachineId,
+      clientSid: session.identity.clientSid,
+      groupSids: session.identity.groupSids
+    }))).toEqual([
+      {
+        clientMachineId: CLIENT_ID,
+        serverMachineId: SERVER_ID,
+        clientSid: CLIENT_SID,
+        groupSids: [GROUP_SID]
+      },
+      {
+        clientMachineId: CLIENT_ID,
+        serverMachineId: SERVER_ID,
+        clientSid: 'S-1-5-21-111-222-333-1102',
+        groupSids: ['S-1-5-21-111-222-333-513']
+      }
+    ]);
+
+    const triggerPrune = async (messageId: bigint) => engine.request(LAB_ID, CLIENT_ID, {
+      serverAddress: SERVER_ADDRESS,
+      sourcePort: 50200,
+      requestPayload: encodeSmb2NegotiateRequest({
+        messageId,
+        clientGuid: new Uint8Array(16)
+      })
+    });
+    setNow(Date.parse('2026-12-14T00:01:00.000Z'));
+    await triggerPrune(90n);
+    expect([...(engine as any).sessions.values()].map((session: any) => session.identity.clientSid))
+      .toEqual(['S-1-5-21-111-222-333-1102']);
+
+    setNow(Date.parse('2026-12-14T00:02:00.000Z'));
+    await triggerPrune(91n);
+    expect((engine as any).sessions.size).toBe(0);
+    spnego.fill(0);
+  });
   });
 });
