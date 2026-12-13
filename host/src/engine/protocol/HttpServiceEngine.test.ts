@@ -164,7 +164,7 @@ describe('Host HTTP Negotiate service', () => {
     expect(result.result).toMatchObject({
       status: 200, authenticated: true,
       principalSid: 'S-1-5-21-111-222-333-1101',
-      servicePrincipalName: SPN.toLowerCase()
+      servicePrincipalName: SPN
     });
     const body = JSON.parse(new TextDecoder().decode(decodeHttpResponse(result.result.responsePayload).body));
     expect(body).toMatchObject({
