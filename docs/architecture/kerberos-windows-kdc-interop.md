@@ -15,7 +15,7 @@ The probe cannot verify PAC_KDC_CHECKSUM, PAC_TICKET_CHECKSUM or PAC_EXTENDED_KD
 
 ## Windows test-domain preparation
 
-Use a disposable Windows Server domain and non-privileged test accounts. The KDC must be reachable from the machine running the probe on UDP/TCP 88.
+Use a disposable Windows Server 2019 domain and non-privileged test accounts. The KDC must be reachable from the machine running the probe on UDP/TCP 88.
 
 The AS client principal can be either a user or a computer account. For a computer-account test, set WINLAB_KDC_USER to the computer sAMAccountName including its trailing $, and use that machine account's current password. To test the same machine as the service principal, also set WINLAB_KDC_SERVICE_ACCOUNT to the same sAMAccountName and WINLAB_KDC_SERVICE_KIND=computer; request a HOST/<machine-fqdn> SPN registered on that computer account.
 
@@ -35,8 +35,8 @@ From host/, set:
 
 - WINLAB_KDC_HOST: Domain Controller IPv4 address or DNS name.
 - WINLAB_KDC_REALM: AD DNS realm, e.g. CORP.EXAMPLE.TEST.
-- WINLAB_KDC_USER: test user's sAMAccountName.
-- WINLAB_KDC_PASSWORD: test user's password.
+- WINLAB_KDC_USER: test user's sAMAccountName (include trailing $ for a computer account).
+- WINLAB_KDC_PASSWORD: test user's or computer account's current password.
 - WINLAB_KDC_SPN: registered service SPN, e.g. HTTP/app.corp.example.test.
 - WINLAB_KDC_SERVICE_ACCOUNT: service account sAMAccountName.
 - WINLAB_KDC_SERVICE_PASSWORD: service account password.
@@ -56,7 +56,23 @@ Run:
 npm run interop:windows-kdc
 ~~~
 
-The probe prints a JSON summary. It never prints either password or raw ticket / PAC bytes.
+The probe prints a JSON summary. It never prints either password, request bytes, raw ticket bytes or session keys.
+
+## Optional local capture
+
+To preserve actual Windows KDC responses for independent offline analysis, explicitly set:
+
+~~~bash
+WINLAB_KDC_SERVER_LABEL=windows-server-2019-lab
+WINLAB_KDC_CAPTURE_DIR=./artifacts/windows-kdc-2019
+npm run interop:windows-kdc
+~~~
+
+The capture directory receives the KDC response DER files (including the pre-authentication challenge and final AS/TGS replies) and a manifest containing their SHA-256 hashes, lengths, transport and user-supplied server label. Request payloads and authenticators are not captured.
+
+To also save the decrypted service-ticket PAC, explicitly set WINLAB_KDC_CAPTURE_PAC=1. The PAC includes account and group identity information and must be treated as sensitive domain data. It is not saved by default. Keep captures outside source control; do not commit them, upload them to public issues, or include passwords, keys or ticket plaintext. Share a sanitized manifest and the minimum necessary sample only through an approved private channel.
+
+The raw AS/TGS response files contain encrypted tickets. The optional PAC file is decrypted authorization data. Neither capture mode exports the krbtgt key or session keys.
 
 ## Acceptance boundary
 
@@ -69,4 +85,4 @@ It does not establish:
 - Full MS-PAC coverage, all optional PAC buffers, delegation, cross-domain trust or native Windows service authorization.
 - Windows Server interoperability outside the exact version, domain configuration, encryption policy and account setup used in the test.
 
-The no-network CI check only loads the production AS, TGS, AES, ticket and PAC modules. A real interoperability result requires an explicitly configured Windows DC and test accounts.
+The no-network CI check only loads the production AS, TGS, AES, ticket and PAC modules. A real interoperability result requires an explicitly configured Windows DC and test accounts. Captured Windows Server 2019 responses must be added as independent, sanitized fixtures before claiming regression coverage for that platform.
