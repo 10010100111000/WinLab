@@ -1076,12 +1076,14 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       moduleServer.ssrLoadModule('/src/engine/protocol/KerberosTgsClient.ts')
     ]);
 
+    const exchangeLog: Array<{ operation: 'as' | 'tgs'; transport: 'udp' | 'tcp'; requestBytes: number }> = [];
     const exchange = async (
       operation: 'as' | 'tgs',
       serverAddress: string,
       selectedTransport: 'udp' | 'tcp',
       requestPayload: Uint8Array
     ) => {
+      exchangeLog.push({ operation, transport: selectedTransport, requestBytes: requestPayload.length });
       try {
         const response = await clientFrame.evaluate(async args => {
           const ws = (window as typeof window & { WS: any }).WS;
@@ -1176,6 +1178,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     });
     expect(serviceTicket.result.ticket.sname.nameString.join('/').toLowerCase()).toBe(hostSpn.toLowerCase());
     expect(serviceTicket.result.sessionKey.etype).toBe(18);
+    expect(exchangeLog.filter(entry => entry.operation === 'tgs').map(entry => entry.transport)).toEqual(['udp', 'tcp']);
     tgt.result.sessionKey.value.fill(0);
     serviceTicket.result.sessionKey.value.fill(0);
     serviceTicket.result.ticket.encryptedPart.cipher.fill(0);
