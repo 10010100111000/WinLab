@@ -134,12 +134,13 @@ export class KerberosTicketCache {
     scope: KerberosTicketCacheScope,
     principalSid: string,
     serverAddress: string,
-    tgt: KerberosTgt
+    tgt: KerberosTgt,
+    now = Date.now()
   ): KerberosTicketCacheSnapshot {
     if (!scope.labId || !scope.machineId || !scope.runtimeId
       || !/^S-1-(?:[0-9]+-)*[0-9]+$/i.test(principalSid)
       || !serverAddress || !tgt.sessionKey.value.length
-      || tgt.endTime.getTime() <= Date.now()) {
+      || tgt.endTime.getTime() <= now) {
       throw new Error('Kerberos TGT cache entry is invalid.');
     }
     this.clearState();
