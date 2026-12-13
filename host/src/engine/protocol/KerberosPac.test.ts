@@ -4,6 +4,7 @@ import {
   decodePacSignatureData,
   decodeWindowsSid,
   decodePacClientInfo,
+  decodePacLogonInfo,
   decodePacRequestorSid,
   encodePac,
   buildPacForTicket,
@@ -100,6 +101,39 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(view.getUint32(228, true)).toBe(0);
     expect(view.getUint32(232, true)).toBe(0);
     expect(encoded.length).toBeLessThan(16_384);
+  });
+
+  it('decodes the NDR32 KERB_VALIDATION_INFO referent graph and account identity', () => {
+    const encoded = encodePacLogonInfo(logonInfo);
+    const decoded = decodePacLogonInfo(encoded);
+    expect(decoded).toMatchObject({
+      accountName: 'alice',
+      fullName: 'Alice Example',
+      logonServer: 'DC01',
+      domainNetbiosName: 'CORP',
+      domainSid,
+      userId: 1104,
+      primaryGroupId: 513,
+      groupIds: [
+        { relativeId: 513, attributes: 7 },
+        { relativeId: 512, attributes: 7 }
+      ],
+      userAccountControl: 512,
+      extraSids: [{ sid: 'S-1-18-1', attributes: 7 }],
+      resourceGroupIds: []
+    });
+    expect(decoded.logonTime.getTime()).toBe(now.getTime());
+    expect(decoded.logoffTime).toBe(0x7fffffffffffffffn);
+    expect(decoded.passwordLastSet).toBe(fileTimeFromDate(new Date('2026-12-01T00:00:00.000Z')));
+  });
+
+  it('rejects truncated NDR data and duplicate unique-pointer referents', () => {
+    const encoded = encodePacLogonInfo(logonInfo);
+    expect(() => decodePacLogonInfo(encoded.slice(0, -1))).toThrow(/length|truncated/i);
+    const duplicatePointer = encoded.slice();
+    const view = new DataView(duplicatePointer.buffer, duplicatePointer.byteOffset, duplicatePointer.byteLength);
+    view.setUint32(80, view.getUint32(72, true), true);
+    expect(() => decodePacLogonInfo(duplicatePointer)).toThrow(/duplicate/i);
   });
 
   it('encodes PAC_CLIENT_INFO and PAC_REQUESTOR_SID', () => {

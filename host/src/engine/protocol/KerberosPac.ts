@@ -332,6 +332,301 @@ export function encodePacLogonInfo(value: PacLogonInfo): Uint8Array {
   return writer.finish();
 }
 
+
+export interface DecodedPacLogonInfo {
+  logonTime: Date;
+  logoffTime: bigint;
+  kickOffTime: bigint;
+  passwordLastSet: bigint;
+  passwordCanChange: bigint;
+  passwordMustChange: bigint;
+  accountName: string;
+  fullName: string;
+  logonScript: string;
+  profilePath: string;
+  homeDirectory: string;
+  homeDirectoryDrive: string;
+  logonCount: number;
+  badPasswordCount: number;
+  userId: number;
+  primaryGroupId: number;
+  groupIds: PacGroupMembership[];
+  userFlags: number;
+  logonServer: string;
+  domainNetbiosName: string;
+  domainSid: string;
+  reserved1: [number, number];
+  userAccountControl: number;
+  subAuthStatus: number;
+  lastSuccessfulILogon: bigint;
+  lastFailedILogon: bigint;
+  failedILogonCount: number;
+  reserved3: number;
+  extraSids: PacSidAndAttributes[];
+  resourceGroupDomainSid?: string;
+  resourceGroupIds: PacGroupMembership[];
+}
+
+function readNdrU16(view: DataView, offset: number): number {
+  requirePac(offset >= 0 && offset + 2 <= view.byteLength, 'PAC NDR USHORT is truncated.');
+  return view.getUint16(offset, true);
+}
+
+function readNdrU32(view: DataView, offset: number): number {
+  requirePac(offset >= 0 && offset + 4 <= view.byteLength, 'PAC NDR ULONG is truncated.');
+  return view.getUint32(offset, true);
+}
+
+function readNdrU64(view: DataView, offset: number): bigint {
+  requirePac(offset >= 0 && offset + 8 <= view.byteLength, 'PAC NDR hyper integer is truncated.');
+  return view.getBigUint64(offset, true);
+}
+
+function pacDateFromFileTime(value: bigint): Date {
+  const milliseconds = Number(value / 10000n - 11_644_473_600_000n);
+  requirePac(Number.isSafeInteger(milliseconds), 'PAC logon FILETIME is outside the supported Date range.');
+  const result = new Date(milliseconds);
+  requirePac(Number.isFinite(result.getTime()), 'PAC logon FILETIME is invalid.');
+  return result;
+}
+
+interface NdrUnicodeHeader {
+  length: number;
+  maximumLength: number;
+  referent: number;
+}
+
+/** Decode the bounded NDR32 / Type Serialization 1 KERB_VALIDATION_INFO profile emitted by this KDC. */
+export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
+  requirePac(value instanceof Uint8Array && value.length >= 16 + 4 + 216
+    && value.length <= MAX_PAC_BUFFER_SIZE, 'PAC_LOGON_INFO NDR buffer is truncated or too large.');
+  const view = new DataView(value.buffer, value.byteOffset, value.byteLength);
+  requirePac(value[0] === 1 && value[1] === 0x10
+    && readNdrU16(view, 2) === 8
+    && readNdrU32(view, 4) === 0xcccccccc
+    && readNdrU32(view, 12) === 0xcccccccc,
+    'PAC_LOGON_INFO Type Serialization 1 header is invalid.');
+  const objectLength = readNdrU32(view, 8);
+  requirePac(objectLength === value.length - 16,
+    'PAC_LOGON_INFO Type Serialization object length does not match the buffer.');
+  const topLevelReferent = readNdrU32(view, 16);
+  requirePac(topLevelReferent !== 0 && (topLevelReferent & 3) === 0,
+    'PAC_LOGON_INFO KERB_VALIDATION_INFO pointer is invalid.');
+
+  const structure = 20;
+  const structureEnd = structure + 216;
+  requirePac(structureEnd <= value.length, 'PAC_LOGON_INFO KERB_VALIDATION_INFO is truncated.');
+  const cursor = { value: structureEnd };
+  const pointerIds = new Set<number>([topLevelReferent]);
+  const deferred: Array<() => void> = [];
+  const enqueuePointer = (referent: number, decode: () => void): void => {
+    requirePac(referent !== 0 && (referent & 3) === 0 && !pointerIds.has(referent),
+      'PAC_LOGON_INFO contains a null, unaligned or duplicate NDR referent.');
+    pointerIds.add(referent);
+    deferred.push(decode);
+    requirePac(deferred.length <= MAX_GROUPS + MAX_EXTRA_SIDS + 32,
+      'PAC_LOGON_INFO contains too many deferred NDR referents.');
+  };
+
+  const strings = new Array<string>(8).fill('');
+  const readUnicodeHeader = (offset: number, index: number): void => {
+    const header: NdrUnicodeHeader = {
+      length: readNdrU16(view, offset),
+      maximumLength: readNdrU16(view, offset + 2),
+      referent: readNdrU32(view, offset + 4)
+    };
+    if (header.referent === 0) {
+      requirePac(header.length === 0 && header.maximumLength === 0,
+        'PAC_LOGON_INFO null RPC_UNICODE_STRING has nonzero lengths.');
+      strings[index] = '';
+      return;
+    }
+    requirePac(header.length > 0 && header.length % 2 === 0
+      && header.maximumLength >= header.length && header.maximumLength % 2 === 0
+      && header.maximumLength <= MAX_UNICODE_BYTES,
+      'PAC_LOGON_INFO RPC_UNICODE_STRING lengths are invalid.');
+    enqueuePointer(header.referent, () => {
+      cursor.value = align(cursor.value, 4);
+      const maximumCount = readNdrU32(view, cursor.value);
+      const arrayOffset = readNdrU32(view, cursor.value + 4);
+      const actualCount = readNdrU32(view, cursor.value + 8);
+      cursor.value += 12;
+      requirePac(arrayOffset === 0 && maximumCount * 2 === header.maximumLength
+        && actualCount * 2 === header.length && actualCount <= 32767,
+        'PAC_LOGON_INFO conformant Unicode array does not match RPC_UNICODE_STRING lengths.');
+      requirePac(cursor.value + actualCount * 2 <= value.length,
+        'PAC_LOGON_INFO Unicode string data is truncated.');
+      try {
+        strings[index] = new TextDecoder('utf-16le', { fatal: true }).decode(
+          value.subarray(cursor.value, cursor.value + actualCount * 2)
+        );
+      } catch {
+        throw new Error('PAC_LOGON_INFO Unicode string contains invalid UTF-16LE.');
+      }
+      cursor.value = align(cursor.value + actualCount * 2, 4);
+    });
+  };
+
+  const readSidAtCursor = (): string => {
+    cursor.value = align(cursor.value, 4);
+    requirePac(cursor.value + 8 <= value.length, 'PAC_LOGON_INFO SID is truncated.');
+    const count = value[cursor.value + 1];
+    requirePac(count <= 15, 'PAC_LOGON_INFO SID has too many sub-authorities.');
+    const length = 8 + count * 4;
+    requirePac(cursor.value + length <= value.length, 'PAC_LOGON_INFO SID sub-authorities are truncated.');
+    const sid = decodeWindowsSid(value.slice(cursor.value, cursor.value + length));
+    cursor.value = align(cursor.value + length, 4);
+    return sid;
+  };
+
+  const readGroupArray = (
+    referent: number,
+    count: number,
+    assign: (groups: PacGroupMembership[]) => void
+  ): void => {
+    if (referent === 0) {
+      requirePac(count === 0, 'PAC_LOGON_INFO group count has a null pointer.');
+      assign([]);
+      return;
+    }
+    requirePac(count > 0 && count <= MAX_GROUPS,
+      'PAC_LOGON_INFO group array count is outside the supported range.');
+    enqueuePointer(referent, () => {
+      cursor.value = align(cursor.value, 4);
+      const maximumCount = readNdrU32(view, cursor.value);
+      cursor.value += 4;
+      requirePac(maximumCount === count, 'PAC_LOGON_INFO group array count does not match GroupCount.');
+      requirePac(cursor.value + count * 8 <= value.length, 'PAC_LOGON_INFO group array is truncated.');
+      const groups: PacGroupMembership[] = [];
+      for (let index = 0; index < count; index += 1) {
+        groups.push({
+          relativeId: readNdrU32(view, cursor.value),
+          attributes: readNdrU32(view, cursor.value + 4)
+        });
+        cursor.value += 8;
+      }
+      assign(groups);
+    });
+  };
+
+  const logonTime = readNdrU64(view, structure);
+  const logoffTime = readNdrU64(view, structure + 8);
+  const kickOffTime = readNdrU64(view, structure + 16);
+  const passwordLastSet = readNdrU64(view, structure + 24);
+  const passwordCanChange = readNdrU64(view, structure + 32);
+  const passwordMustChange = readNdrU64(view, structure + 40);
+  for (let index = 0; index < 6; index += 1) {
+    readUnicodeHeader(structure + 48 + index * 8, index);
+  }
+
+  const logonCount = readNdrU16(view, structure + 96);
+  const badPasswordCount = readNdrU16(view, structure + 98);
+  const userId = readNdrU32(view, structure + 100);
+  const primaryGroupId = readNdrU32(view, structure + 104);
+  const groupCount = readNdrU32(view, structure + 108);
+  const groupReferent = readNdrU32(view, structure + 112);
+  let groupIds: PacGroupMembership[] = [];
+  readGroupArray(groupReferent, groupCount, groups => { groupIds = groups; });
+  const userFlags = readNdrU32(view, structure + 116);
+  const logonServerOffset = structure + 136;
+  const domainNameOffset = structure + 144;
+  readUnicodeHeader(logonServerOffset, 6);
+  readUnicodeHeader(domainNameOffset, 7);
+  const domainSidReferent = readNdrU32(view, structure + 152);
+  const reserved1: [number, number] = [
+    readNdrU32(view, structure + 156),
+    readNdrU32(view, structure + 160)
+  ];
+  const userAccountControl = readNdrU32(view, structure + 164);
+  const subAuthStatus = readNdrU32(view, structure + 168);
+  const lastSuccessfulILogon = readNdrU64(view, structure + 172);
+  const lastFailedILogon = readNdrU64(view, structure + 180);
+  const failedILogonCount = readNdrU32(view, structure + 188);
+  const reserved3 = readNdrU32(view, structure + 192);
+  const sidCount = readNdrU32(view, structure + 196);
+  const extraSidsReferent = readNdrU32(view, structure + 200);
+  const resourceDomainSidReferent = readNdrU32(view, structure + 204);
+  const resourceGroupCount = readNdrU32(view, structure + 208);
+  const resourceGroupReferent = readNdrU32(view, structure + 212);
+
+  let domainSid = '';
+  if (domainSidReferent !== 0) {
+    enqueuePointer(domainSidReferent, () => { domainSid = readSidAtCursor(); });
+  }
+  let extraSids: PacSidAndAttributes[] = [];
+  if (extraSidsReferent === 0) {
+    requirePac(sidCount === 0, 'PAC_LOGON_INFO ExtraSids count has a null pointer.');
+  } else {
+    requirePac(sidCount > 0 && sidCount <= MAX_EXTRA_SIDS,
+      'PAC_LOGON_INFO ExtraSids count is outside the supported range.');
+    enqueuePointer(extraSidsReferent, () => {
+      cursor.value = align(cursor.value, 4);
+      const maximumCount = readNdrU32(view, cursor.value);
+      cursor.value += 4;
+      requirePac(maximumCount === sidCount, 'PAC_LOGON_INFO ExtraSids array count does not match SidCount.');
+      requirePac(cursor.value + sidCount * 8 <= value.length, 'PAC_LOGON_INFO ExtraSids array is truncated.');
+      extraSids = [];
+      for (let index = 0; index < sidCount; index += 1) {
+        const sidReferent = readNdrU32(view, cursor.value);
+        const attributes = readNdrU32(view, cursor.value + 4);
+        cursor.value += 8;
+        const entry: PacSidAndAttributes = { sid: '', attributes };
+        extraSids.push(entry);
+        enqueuePointer(sidReferent, () => { entry.sid = readSidAtCursor(); });
+      }
+    });
+  }
+
+  let resourceGroupDomainSid: string | undefined;
+  if (resourceDomainSidReferent !== 0) {
+    enqueuePointer(resourceDomainSidReferent, () => { resourceGroupDomainSid = readSidAtCursor(); });
+  }
+  let resourceGroupIds: PacGroupMembership[] = [];
+  readGroupArray(resourceGroupReferent, resourceGroupCount, groups => { resourceGroupIds = groups; });
+
+  let deferredIndex = 0;
+  while (deferredIndex < deferred.length) {
+    deferred[deferredIndex++]();
+    requirePac(cursor.value <= value.length, 'PAC_LOGON_INFO deferred NDR data exceeds the buffer.');
+  }
+  requirePac(cursor.value === value.length,
+    'PAC_LOGON_INFO contains truncated or unexpected trailing NDR data.');
+
+  return {
+    logonTime: pacDateFromFileTime(logonTime),
+    logoffTime,
+    kickOffTime,
+    passwordLastSet,
+    passwordCanChange,
+    passwordMustChange,
+    accountName: strings[0],
+    fullName: strings[1],
+    logonScript: strings[2],
+    profilePath: strings[3],
+    homeDirectory: strings[4],
+    homeDirectoryDrive: strings[5],
+    logonCount,
+    badPasswordCount,
+    userId,
+    primaryGroupId,
+    groupIds,
+    userFlags,
+    logonServer: strings[6],
+    domainNetbiosName: strings[7],
+    domainSid,
+    reserved1,
+    userAccountControl,
+    subAuthStatus,
+    lastSuccessfulILogon,
+    lastFailedILogon,
+    failedILogonCount,
+    reserved3,
+    extraSids,
+    ...(resourceGroupDomainSid ? { resourceGroupDomainSid } : {}),
+    resourceGroupIds
+  };
+}
+
 export function decodePacClientInfo(value: Uint8Array): { clientId: bigint; accountName: string } {
   requirePac(value instanceof Uint8Array && value.length >= 10, 'PAC_CLIENT_INFO is truncated.');
   const view = new DataView(value.buffer, value.byteOffset, value.byteLength);

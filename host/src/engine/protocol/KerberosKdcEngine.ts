@@ -904,16 +904,16 @@ export class KerberosKdcEngine {
         if (!sourceTgtPac) {
           return this.error(target.domain, KDC_ERROR.badIntegrity, 'The verified TGT PAC is unavailable for service-ticket issuance.');
         }
-        let decodedTgtPac: Map<number, import('./KerberosPac').KerberosPacBuffer> | null = null;
+        let decodedTgtPac: PacBuffer[] | null = null;
         let baseBuffers: PacBuffer[] = [];
         try {
           decodedTgtPac = decodePac(sourceTgtPac);
-          baseBuffers = [...decodedTgtPac.values()]
+          baseBuffers = decodedTgtPac
             .filter(buffer => !serviceSignatureTypes.has(buffer.type))
             .map(buffer => ({ type: buffer.type, data: buffer.data.slice() }));
         } finally {
           sourceTgtPac.fill(0);
-          if (decodedTgtPac) for (const buffer of decodedTgtPac.values()) buffer.data.fill(0);
+          if (decodedTgtPac) for (const buffer of decodedTgtPac) buffer.data.fill(0);
         }
         try {
           servicePac = await this.keyVault.withKeySet(serviceScope, serviceReference, serviceKeys =>
