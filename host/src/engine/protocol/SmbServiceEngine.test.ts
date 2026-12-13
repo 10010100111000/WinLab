@@ -57,7 +57,7 @@ function base64(value: Uint8Array): string {
   return btoa(binary);
 }
 
-function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: string, machineId: string, spn: string, apReq: Uint8Array) => Promise<any>) {
+function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: string, machineId: string, spn: string, apReq: Uint8Array) => Promise<any>, apHost = HOST) {
   const network = new NetworkEngine(repository as any);
   let receivedApReq: Uint8Array | null = null;
   const ap = {
@@ -88,7 +88,7 @@ function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: str
       };
     }
   };
-  const apReq = makeApReq();
+  const apReq = makeApReq(apHost);
   const spnego = encodeSpnegoInitialToken(apReq);
   const ticketCache = {
     createSpnegoToken: async (_labId: string, _machineId: string, _runtimeId: string, request: any) => {
@@ -157,7 +157,7 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     const { engine } = createEngine(repository, async () => {
       apCalls += 1;
       return { ok: false, error: { code: 'SHOULD_NOT_BE_CALLED', message: 'Unexpected AP verification.' } };
-    });
+    }, 'other.corp.example.test');
     await engine.syncService(LAB_ID, SERVER_ID, {
       installed: true, status: 'running', servicePrincipalNames: [SPN]
     });
@@ -165,10 +165,9 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
       LAB_ID, CLIENT_ID, 'runtime-client-02',
       { serverAddress: SERVER_ADDRESS, host: HOST }
     );
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message);
-    expect(result.result.authenticated).toBe(true);
-    expect(apCalls).toBe(1);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('SMB_SESSION_SETUP_FAILED');
+    expect(apCalls).toBe(0);
     engine.dispose();
   });
 
