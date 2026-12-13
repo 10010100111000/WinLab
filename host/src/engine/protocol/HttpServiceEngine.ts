@@ -6,11 +6,13 @@ import type {
 import type { LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine, type HostUdpDeliveryPath } from '../network/NetworkEngine';
 import { KerberosApEngine } from './KerberosApEngine';
+import type { KerberosTicketCacheService } from './KerberosTicketCacheService';
 import { decodeSpnegoInitialToken } from './KerberosGssWire';
 import { decodeHttpRequest, encodeHttpResponse } from './HttpWire';
 import {
   HttpExchangeRequestSchema,
-  HttpServiceSyncRequestSchema
+  HttpServiceSyncRequestSchema,
+  HttpWhoAmIRequestSchema
 } from './schemas';
 
 export interface HttpServiceError {
@@ -176,6 +178,7 @@ export class HttpServiceEngine {
     private readonly repository: LabRepository,
     private readonly network: NetworkEngine,
     private readonly kerberosAp: KerberosApEngine,
+    private readonly ticketCacheService: Pick<KerberosTicketCacheService, 'createSpnegoToken'>,
     private readonly now: () => number = () => Date.now(),
     private readonly cryptoProvider: Crypto = globalThis.crypto
   ) {}
@@ -357,6 +360,46 @@ export class HttpServiceEngine {
       });
     } catch (cause) {
       return { ok: false, error: error('HTTP_SERVICE_UNAVAILABLE', cause instanceof Error ? cause.message : 'The HTTP Service state could not be updated.') };
+    }
+  }
+
+  async requestWithCachedTicket(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    argumentsValue: unknown,
+    correlationId: string = this.cryptoProvider.randomUUID()
+  ): Promise<HttpServiceResult<HttpExchangeResult>> {
+    const parsed = HttpWhoAmIRequestSchema.safeParse(argumentsValue);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: error('HTTP_INVALID_REQUEST', 'The HTTP whoami request failed schema validation.', {
+          issues: parsed.error.issues.map(issue => ({ path: issue.path, message: issue.message }))
+        })
+      };
+    }
+    const host = parsed.data.host.toLowerCase();
+    const servicePrincipalName = 'HTTP/' + host;
+    const token = await this.ticketCacheService.createSpnegoToken(
+      labId, callerMachineId, runtimeId, { servicePrincipalName }
+    );
+    if (!token.ok) {
+      return { ok: false, error: error(token.error.code, token.error.message) };
+    }
+    const requestPayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: ' + host + '\\r\\n'
+      + 'Authorization: ' + token.result.authorization + '\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
+    );
+    try {
+      return await this.request(labId, callerMachineId, {
+        serverAddress: parsed.data.serverAddress,
+        requestPayload
+      }, correlationId);
+    } finally {
+      requestPayload.fill(0);
     }
   }
 
