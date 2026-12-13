@@ -150,7 +150,7 @@ const SmbServiceConfigurationSchema = z.object({
   listenOn: z.literal('bound-interfaces'),
   authentication: z.literal('kerberos'),
   servicePrincipalNames: z.array(z.string().min(6).max(512)
-    .regex(/^CIFS\\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)).max(32),
+    .regex(/^CIFS\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)).max(32),
   supportedDialects: z.array(z.union([z.literal(0x0202), z.literal(0x0210)])).min(1).max(2),
   serverGuid: z.string().uuid()
 }).strict();
