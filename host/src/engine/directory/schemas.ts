@@ -161,6 +161,13 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ domainControllerId: id.optional() }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('gpo.create'),
+    arguments: z.object({
+      displayName: z.string().trim().min(1).max(256),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('gpo.link.mutate'),
     arguments: z.object({
       action: z.enum(['link', 'update', 'unlink']),
