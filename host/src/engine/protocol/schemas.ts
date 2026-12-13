@@ -36,7 +36,22 @@ export const KerberosAsExchangeRequestSchema = z.object({
     && value.length >= 1 && value.length <= 4280)
 }).strict();
 
+export const HttpServiceSyncRequestSchema = z.object({
+  installed: z.boolean(),
+  status: z.enum(['running', 'stopped']),
+  servicePrincipalNames: z.array(z.string().trim().min(6).max(512)
+    .regex(/^HTTP\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)).max(32).default([])
+}).strict();
+
+export const HttpExchangeRequestSchema = z.object({
+  serverAddress: ipv4Text,
+  requestPayload: z.custom<Uint8Array>(value => value instanceof Uint8Array
+    && value.length >= 1 && value.length <= 4280)
+}).strict();
+
 export type DcLocatorRequest = z.infer<typeof DcLocatorRequestSchema>;
+export type HttpServiceSyncRequest = z.infer<typeof HttpServiceSyncRequestSchema>;
+export type HttpExchangeRequest = z.infer<typeof HttpExchangeRequestSchema>;
 
 export const DnsRecordInputSchema = z.discriminatedUnion('type', [
   z.object({ ownerName, ttl, type: z.literal('A'), data: z.object({ address: ipv4Text }).strict() }).strict(),
