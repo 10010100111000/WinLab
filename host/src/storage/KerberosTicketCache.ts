@@ -15,6 +15,7 @@ export interface KerberosTicketCacheEntry {
   realm: string;
   serverName: string;
   encryptionType: number;
+  sessionKeyType: number;
   keyVersion?: number;
   ticketFlags: string;
   authTime: string;
@@ -211,6 +212,7 @@ export class KerberosTicketCache {
       realm: tgt.realm,
       serverName: tgt.ticket.sname.nameString.join('/'),
       encryptionType: tgt.ticket.encryptedPart.etype,
+      sessionKeyType: tgt.sessionKey.etype,
       ...(tgt.ticket.encryptedPart.kvno !== undefined ? { keyVersion: tgt.ticket.encryptedPart.kvno } : {}),
       ticketFlags: flagsHex(tgt.flags),
       authTime: iso(tgt.authTime),
@@ -227,6 +229,7 @@ export class KerberosTicketCache {
         realm: ticket.realm,
         serverName: ticket.ticket.sname.nameString.join('/'),
         encryptionType: ticket.ticket.encryptedPart.etype,
+        sessionKeyType: ticket.sessionKey.etype,
         ...(ticket.ticket.encryptedPart.kvno !== undefined ? { keyVersion: ticket.ticket.encryptedPart.kvno } : {}),
         ticketFlags: flagsHex(ticket.flags),
         authTime: iso(ticket.authTime),
