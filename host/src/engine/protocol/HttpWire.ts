@@ -45,6 +45,13 @@ function findHeaderEnd(value: Uint8Array): number {
   return -1;
 }
 
+function validDnsHost(value: string): boolean {
+  return value.length > 0 && value.length <= 253
+    && value.split('.').every(label =>
+      label.length >= 1 && label.length <= 63
+      && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
+}
+
 function decodeAscii(value: Uint8Array): string {
   for (const byte of value) requireHttp(byte <= 0x7f, 'HTTP v1 headers must use ASCII octets.');
   try { return ascii.decode(value); }
@@ -95,7 +102,7 @@ export function decodeHttpRequest(payload: Uint8Array): HttpWireRequest {
     requireHttp(headers['content-length'] === '0', 'HTTP request bodies are not supported.');
   }
   const hostMatch = /^([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)(?::80)?$/i.exec(hostHeader);
-  requireHttp(!!hostMatch && !hostMatch[1].includes('..'), 'HTTP Host header must be a DNS host name on port 80.');
+  requireHttp(!!hostMatch && validDnsHost(hostMatch[1]), 'HTTP Host header must be a valid DNS host name on port 80.');
   return {
     method: 'GET',
     target,
