@@ -10,6 +10,7 @@ import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
+import { KerberosApEngine } from './KerberosApEngine';
 import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
 import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey, kerberosComputerSalt } from './KerberosAesCrypto';
@@ -601,6 +602,76 @@ describe('Kerberos KDC AS Exchange', () => {
       )
     );
     expect(servicePacSignatureValid).toBe(true);
+
+    // Exercise the service-side AP exchange with the exact TGS-issued ticket.
+    // AP-REQ Authenticator encryption uses RFC 4120 key usage 11 (not the
+    // TGS-REQ usage 7 used by the KDC's PA-TGS-REQ path).
+    const apAuthenticatorPlaintext = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      cusec: 654321,
+      ctime: new Date(fixedNow + 2000)
+    });
+    const apAuthenticatorCipher = await kerberosAesEncrypt(
+      serviceTicket.result.sessionKey.value, 11, apAuthenticatorPlaintext
+    );
+    const apRequestPayload = encodeApReq({
+      apOptions: new Uint8Array(4),
+      ticket: serviceTicket.result.ticket,
+      authenticator: { etype: serviceTicket.result.sessionKey.etype, cipher: apAuthenticatorCipher }
+    });
+    const apEngine = new KerberosApEngine(repository as any, keyVault, () => fixedNow + 2500);
+    const authenticated = await apEngine.authenticate(labId, dcMachineId, spn, apRequestPayload);
+    expect(authenticated.ok).toBe(true);
+    if (!authenticated.ok) throw new Error(authenticated.error.code + ': ' + authenticated.error.message);
+    expect(authenticated.result).toMatchObject({
+      authenticated: true,
+      serviceMachineId: dcMachineId,
+      servicePrincipalName: spn.toLowerCase(),
+      clientName: 'administrator',
+      clientSid: admin.objectSid,
+      realm: domain.dnsName,
+      mutualAuthentication: false,
+      authenticatorMicroseconds: 654321
+    });
+    expect(authenticated.result.groupSids).toContain(domain.domainSid + '-513');
+    expect(JSON.stringify(authenticated.result)).not.toContain('"sessionKey":');
+    expect(JSON.stringify(authenticated.result)).not.toContain('"cipher":');
+
+    const replayedApRequest = await apEngine.authenticate(labId, dcMachineId, spn, apRequestPayload);
+    expect(replayedApRequest.ok).toBe(false);
+    if (!replayedApRequest.ok) expect(replayedApRequest.error.kerberosErrorCode).toBe(34);
+
+    const wrongService = await apEngine.authenticate(
+      labId, dcMachineId, 'HTTP/other.corp.example.test', apRequestPayload
+    );
+    expect(wrongService.ok).toBe(false);
+    if (!wrongService.ok) expect(wrongService.error.kerberosErrorCode).toBe(35);
+
+    const skewedAuthenticatorPlaintext = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      cusec: 123456,
+      ctime: new Date(fixedNow + 10 * 60 * 1000)
+    });
+    const skewedAuthenticatorCipher = await kerberosAesEncrypt(
+      serviceTicket.result.sessionKey.value, 11, skewedAuthenticatorPlaintext
+    );
+    const skewedApRequest = encodeApReq({
+      apOptions: new Uint8Array(4),
+      ticket: serviceTicket.result.ticket,
+      authenticator: { etype: serviceTicket.result.sessionKey.etype, cipher: skewedAuthenticatorCipher }
+    });
+    const skewed = await apEngine.authenticate(labId, dcMachineId, spn, skewedApRequest);
+    expect(skewed.ok).toBe(false);
+    if (!skewed.ok) expect(skewed.error.kerberosErrorCode).toBe(37);
+    apEngine.dispose();
+    apAuthenticatorPlaintext.fill(0);
+    apAuthenticatorCipher.fill(0);
+    apRequestPayload.fill(0);
+    skewedAuthenticatorPlaintext.fill(0);
+    skewedAuthenticatorCipher.fill(0);
+    skewedApRequest.fill(0);
     const tamperedServicePac = servicePac.slice();
     const clientInfoBuffer = servicePacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO)!;
     const clientInfoOffset = (() => {
