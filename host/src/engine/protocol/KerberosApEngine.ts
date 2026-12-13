@@ -8,6 +8,7 @@ import {
   decodePacClientInfo,
   decodePacLogonInfo,
   fileTimeFromDate,
+  PAC_BUFFER_TYPE,
   verifyPacForTicket,
   type PacBuffer
 } from './KerberosPac';
@@ -144,15 +145,6 @@ function isInvalidTicket(flags: Uint8Array): boolean {
   return (flags[0] & (0x80 >>> 7)) !== 0;
 }
 
-function groupSids(domainSid: string, logonInfo: ReturnType<typeof decodePacLogonInfo>): string[] {
-  const values = new Set<string>();
-  for (const group of logonInfo.groupIds) values.add(domainSid + '-' + group.relativeId);
-  const resourceDomainSid = logonInfo.resourceGroupDomainSid || domainSid;
-  for (const group of logonInfo.resourceGroupIds) values.add(resourceDomainSid + '-' + group.relativeId);
-  for (const sid of logonInfo.extraSids) values.add(sid.sid);
-  return [...values].sort((left, right) => left.localeCompare(right));
-}
-
 /**
  * Host-owned RFC 4120 AP-REQ verifier for a protocol service handler.
  *
@@ -237,7 +229,8 @@ export class KerberosApEngine {
     const serviceScope = servicePrincipalScope(labId, domain.id, domain.dnsName, serviceAccount);
     if (!serviceScope) return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service account has no valid Kerberos key scope.');
 
-    let serviceReference: KerberosKeyReference | null = null;
+    const serviceReferences = await this.keyVault.listReferences(serviceScope);
+    let currentServiceReferenceId: string | null = null;
     if (serviceScope.kind === 'computer') {
       const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) =>
         machine.domainMembership?.computerObjectId === serviceAccount.id
@@ -263,13 +256,19 @@ export class KerberosApEngine {
       if (!dc || dc.domainId !== domain.id) {
         return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service Computer Account has no matching Domain Controller binding.');
       }
-      serviceReference = await this.keyVault.referenceById(serviceScope, dcReference.id);
+      currentServiceReferenceId = dcReference.id;
     } else {
       const credential = serviceAccount.credentialRef;
-      if (credential?.purpose === 'directory-user-password') {
-        serviceReference = await this.keyVault.referenceById(serviceScope, credential.id);
+      if (credential?.purpose !== 'directory-user-password') {
+        return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service user account has no Directory password key binding.');
       }
+      currentServiceReferenceId = credential.id;
     }
+    if (!serviceReferences.some(reference => reference.id === currentServiceReferenceId)) {
+      return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The current service account key generation is not present in the Host Key Vault.', AP_ERROR.noKey);
+    }
+    const serviceReference = serviceReferences.find(reference =>
+      reference.kvno === apReq.ticket.encryptedPart.kvno);
     if (!serviceReference || serviceReference.kvno !== apReq.ticket.encryptedPart.kvno
       || !serviceReference.etypes.includes(apReq.ticket.encryptedPart.etype as 17 | 18)) {
       return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service ticket key version is not available for this SPN.', AP_ERROR.noKey);
@@ -377,8 +376,8 @@ export class KerberosApEngine {
         return fail('KRB_AP_PAC_MISSING', 'The service ticket does not contain AD-WIN2K-PAC authorization data.', AP_ERROR.badIntegrity);
       }
       pacBuffers = decodePac(pac);
-      const logonInfoBuffer = pacBuffers.find(buffer => buffer.type === 1);
-      const clientInfoBuffer = pacBuffers.find(buffer => buffer.type === 10);
+      const logonInfoBuffer = pacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO);
+      const clientInfoBuffer = pacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO);
       if (!logonInfoBuffer || !clientInfoBuffer) {
         return fail('KRB_AP_PAC_IDENTITY_MISSING', 'The service-ticket PAC is missing logon or client identity data.', AP_ERROR.badIntegrity);
       }
