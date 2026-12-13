@@ -674,7 +674,24 @@ The supported command surface is deliberately bounded:
 
 Expired TGTs clear the credential context; expired service tickets are removed when the cache is read. A missing or expired TGT prevents service-ticket acquisition. Cache operations are bound to the calling Runtime identity, and an operation from another Machine or Runtime cannot list, use or purge its entries.
 
-This is not a full Windows Logon Session / LUID implementation. Multiple concurrent logon sessions, `runas` ticket contexts, automatic TGT acquisition during interactive Windows logon, ticket renewal, delegation, and AP-REQ use by simulated client applications remain outside this cache milestone. In particular, the existing LDAP Simple Bind directory sign-in does not silently create a Kerberos TGT. The learner explicitly uses the WinLab `kinit` helper to bootstrap the Kerberos teaching flow.
+This is not a full Windows Logon Session / LUID implementation. Multiple concurrent logon sessions, `runas` ticket contexts, automatic TGT acquisition during interactive Windows logon, ticket renewal, delegation, and AP-REQ generation by simulated client applications remain outside this cache milestone. In particular, the existing LDAP Simple Bind directory sign-in does not silently create a Kerberos TGT. The learner explicitly uses the WinLab `kinit` helper to bootstrap the Kerberos teaching flow.
+
+### Kerberos AP-REQ service verification v0.1
+
+The Host now contains a reusable `KerberosApEngine` verifier for a protocol service handler. The handler supplies its own Machine ID, configured servicePrincipalName and the AP-REQ bytes received by that service. The verifier does not accept a client-selected service identity as an authorization decision.
+
+The verifier performs the following checks before returning an authenticated identity:
+
+- The ticket realm and server principal match the service's configured SPN, and the SPN resolves to exactly one live Directory account.
+- The service ticket is decrypted with the matching service-account key version using Kerberos key usage 2. Retained service-key generations are considered so an unexpired ticket can survive a password/key rotation.
+- A Computer Account SPN is accepted only by the Machine that owns the joined computer object and has the matching established Secure Channel / machine-trust generation.
+- The AP-REQ Authenticator is decrypted with the service-ticket session key using RFC 4120 key usage 11. Its realm and client principal must match the ticket, and its timestamp must be within the five-minute clock-skew window.
+- The client must still resolve uniquely in the Domain and must not be disabled. PAC LOGON_INFO and CLIENT_INFO are checked against the ticket and current Directory identity; all service, KDC, ticket and extended-KDC PAC signatures are verified using the service key and an available krbtgt key generation.
+- A bounded Host replay cache rejects reuse of the same service/client Authenticator timestamp and microsecond value. The returned result contains only the authenticated SID, group SIDs and non-secret ticket metadata; ticket ciphertext, session keys and PAC bytes are not returned.
+
+This is a deliberately bounded AP profile: AES128/AES256 only; APOptions must be zero; Authenticator checksum, subkey and sequence-number extensions are rejected; mutual authentication and AP-REP are not implemented. It is not yet a GSS-API / SPNEGO implementation.
+
+**Service integration boundary:** `KerberosApEngine` is currently a Host-side verifier tested against a service ticket issued by the modeled KDC. It is not yet connected to an HTTP or SMB listener. The Host service registry currently implements DNS; SMB remains a reserved protocol-service kind, while the existing IIS model runs inside the standalone Runtime. Do not describe HTTP Negotiate, SMB SessionSetup or network-delivered AP-REQ authentication as implemented until those Host-backed service endpoints are added and tested.
 
 ### Kerberos simulator acceptance boundary
 
