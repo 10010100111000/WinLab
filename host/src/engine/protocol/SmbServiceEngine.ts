@@ -358,6 +358,9 @@ export class SmbServiceEngine {
           supportedDialects: [...SUPPORTED_DIALECTS],
           serverGuid: service.configuration.serverGuid
         };
+        if (statusChanged && request.status === 'stopped' || bindingsChanged || spnsChanged) {
+          this.removeMachineState(lab.metadata.id, callerMachineId, service.id);
+        }
         service.revision += 1;
         current.runtimeState.services[service.id] = service;
         if (wasRegistered) {
@@ -473,7 +476,10 @@ export class SmbServiceEngine {
       return { ok: false, error: error('SMB_INVALID_REQUEST', 'The SMB session setup request failed schema validation.') };
     }
     const host = parsed.data.host.toLowerCase();
-    const servicePrincipalName = 'CIFS/' + host;
+    const servicePrincipalName = normalizeCifsSpn('CIFS/' + host);
+    if (!servicePrincipalName) {
+      return { ok: false, error: error('SMB_INVALID_REQUEST', 'The SMB host must be a valid DNS hostname.') };
+    }
     const negotiated = await this.request(labId, callerMachineId, {
       serverAddress: parsed.data.serverAddress,
       requestPayload: encodeSmb2NegotiateRequest({
@@ -628,7 +634,15 @@ export class SmbServiceEngine {
       if (this.sessions.size >= MAX_SESSIONS) {
         return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.session.setup.failed', { reason: 'session-cache-full' });
       }
-      const sessionId = randomSessionId(this.cryptoProvider);
+      let sessionId = randomSessionId(this.cryptoProvider);
+      let attempts = 0;
+      while (this.sessions.has(sessionKey(sessionId)) && attempts < 8) {
+        sessionId = randomSessionId(this.cryptoProvider);
+        attempts += 1;
+      }
+      if (this.sessions.has(sessionKey(sessionId))) {
+        return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.session.setup.failed', { reason: 'session-id-collision' });
+      }
       const session: SmbSession = {
         labId: lab.metadata.id,
         clientMachineId: path.sourceMachineId,
