@@ -87,10 +87,15 @@ function makeExtraSidsNdrFixture(): Uint8Array {
     resourceGroupIds: []
   });
   const bytes = [...base];
-  const view = new DataView(base.buffer, base.byteOffset, base.byteLength);
-  view.setUint32(136, 0x20, true);
-  view.setUint32(216, 2, true);
-  view.setUint32(220, 0x0002f000, true);
+  const patchU32 = (offset: number, value: number): void => {
+    bytes[offset] = value & 0xff;
+    bytes[offset + 1] = (value >>> 8) & 0xff;
+    bytes[offset + 2] = (value >>> 16) & 0xff;
+    bytes[offset + 3] = (value >>> 24) & 0xff;
+  };
+  patchU32(136, 0x20);
+  patchU32(216, 2);
+  patchU32(220, 0x0002f000);
 
   // Deferred referent: conformant KERB_SID_AND_ATTRIBUTES array.
   appendU32(bytes, 2);
