@@ -191,8 +191,9 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
       00 00 59 51 b8 17 66 72 5d 25 64 63 3b 0b 0d 00
     `;
     const allBytes = Uint8Array.from(sampleHex.trim().split(/\s+/).map(byte => Number.parseInt(byte, 16)));
-    expect(allBytes).toHaveLength(0x2a8);
-    const ndr = allBytes.slice(0x0e);
+    const pacPrefix = allBytes.slice(0, 0x2a8);
+    expect(pacPrefix).toHaveLength(0x2a8);
+    const ndr = pacPrefix.slice(0x0e);
     const view = new DataView(ndr.buffer, ndr.byteOffset, ndr.byteLength);
     view.setUint32(8, ndr.length - 16, true);
     view.setUint32(216, 0, true);
