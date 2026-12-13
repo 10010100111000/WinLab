@@ -104,6 +104,14 @@ interface DispatchResult {
   eventPayload: Record<string, unknown>;
 }
 
+interface SmbHostState {
+  negotiations: Map<string, NegotiatedClient>;
+  sessions: Map<string, SmbSession>;
+  serverStartedAt: number;
+}
+
+const smbHostStates = new WeakMap<object, SmbHostState>();
+
 const SMB_SERVICE_PORT = 445;
 const NEGOTIATION_TTL_MS = 5 * 60 * 1000;
 const MAX_NEGOTIATIONS = 1024;
@@ -225,8 +233,8 @@ function negotiationKey(labId: string, clientMachineId: string, serverMachineId:
  * Tree Connect, share enumeration, file operations, SMB signing or SMB 3.x.
  */
 export class SmbServiceEngine {
-  private readonly negotiations = new Map<string, NegotiatedClient>();
-  private readonly sessions = new Map<string, SmbSession>();
+  private readonly negotiations: Map<string, NegotiatedClient>;
+  private readonly sessions: Map<string, SmbSession>;
   private readonly serverStartedAt: number;
 
   constructor(
@@ -237,7 +245,19 @@ export class SmbServiceEngine {
     private readonly now: () => number = () => Date.now(),
     private readonly cryptoProvider: Crypto = globalThis.crypto
   ) {
-    this.serverStartedAt = this.now();
+    const owner = repository as object;
+    let state = smbHostStates.get(owner);
+    if (!state) {
+      state = {
+        negotiations: new Map<string, NegotiatedClient>(),
+        sessions: new Map<string, SmbSession>(),
+        serverStartedAt: this.now()
+      };
+      smbHostStates.set(owner, state);
+    }
+    this.negotiations = state.negotiations;
+    this.sessions = state.sessions;
+    this.serverStartedAt = state.serverStartedAt;
   }
 
   async syncService(
@@ -784,9 +804,4 @@ export class SmbServiceEngine {
     }
   }
 
-  dispose(): void {
-    for (const value of this.negotiations.values()) value.clientGuid.fill(0);
-    this.negotiations.clear();
-    this.sessions.clear();
-  }
 }
