@@ -50,7 +50,7 @@ function makeServiceTicket(spn = 'HOST/member-01.corp.example.test', clientName 
 describe('Kerberos Ticket Cache', () => {
   it('stores a TGT and service ticket but exposes only non-secret metadata', () => {
     const cache = new KerberosTicketCache();
-    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt());
+    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt(), now);
     expect(cache.storeServiceTicket(scope, sid, makeServiceTicket(), now)).toBe(true);
 
     const view = cache.list(scope, now);
@@ -87,7 +87,7 @@ describe('Kerberos Ticket Cache', () => {
 
   it('isolates cache reads and purges by Lab, Machine and Runtime identity', () => {
     const cache = new KerberosTicketCache();
-    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt());
+    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt(), now);
     const otherRuntime = { ...scope, runtimeId: 'runtime-member-02' };
     const otherMachine = { ...scope, machineId: 'member-02', runtimeId: 'runtime-member-02' };
 
@@ -100,10 +100,10 @@ describe('Kerberos Ticket Cache', () => {
 
   it('replaces the prior principal context and removes its service tickets', () => {
     const cache = new KerberosTicketCache();
-    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt());
+    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt(), now);
     cache.storeServiceTicket(scope, sid, makeServiceTicket(), now);
     const nextSid = 'S-1-5-21-111-222-333-1105';
-    cache.storeTgt(scope, nextSid, '192.0.2.10', makeTgt('bob'));
+    cache.storeTgt(scope, nextSid, '192.0.2.10', makeTgt('bob'), now);
 
     expect(cache.list(scope, now)).toMatchObject({
       principalName: 'bob',
@@ -114,7 +114,7 @@ describe('Kerberos Ticket Cache', () => {
 
   it('removes expired tickets and purges the whole context when its TGT expires', () => {
     const cache = new KerberosTicketCache();
-    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt('alice', now + 1000));
+    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt('alice', now + 1000), now);
     cache.storeServiceTicket(scope, sid, makeServiceTicket(), now);
     expect(cache.list(scope, now + 1001)).toEqual({
       principalName: null, principalSid: null, realm: null, tickets: []
@@ -124,7 +124,7 @@ describe('Kerberos Ticket Cache', () => {
 
   it('purges all credentials on request and reports the number of tickets removed', () => {
     const cache = new KerberosTicketCache();
-    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt());
+    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt(), now);
     cache.storeServiceTicket(scope, sid, makeServiceTicket(), now);
     expect(cache.purge(scope)).toBe(2);
     expect(cache.list(scope, now).tickets).toEqual([]);
@@ -133,7 +133,7 @@ describe('Kerberos Ticket Cache', () => {
 
   it('rejects a service ticket from another principal or realm', () => {
     const cache = new KerberosTicketCache();
-    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt());
+    cache.storeTgt(scope, sid, '192.0.2.10', makeTgt(), now);
     expect(cache.storeServiceTicket(scope, 'S-1-5-21-111-222-333-1105', makeServiceTicket(), now)).toBe(false);
     expect(cache.storeServiceTicket(scope, sid, {
       ...makeServiceTicket(),
