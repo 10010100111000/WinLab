@@ -1979,7 +1979,11 @@ export class DirectoryEngine {
               actualRevision: current.runtimeState.directoryRevision
             }), changed: false };
           }
-          const writer = findDirectoryWriter(current, callerMachineId, runtimeId);
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'GPO link writes require an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
           const scope = writer.replica.objects[argumentsValue.scopeObjectId];
           const gpo = writer.replica.objects[argumentsValue.gpoObjectId];
@@ -2023,10 +2027,11 @@ export class DirectoryEngine {
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
-          const changedLinks = new Set<string>();
+          const originalOptions = existing?.options || 0;
+          const originalOrders = new Map(links.map(link => [link.id, link.order || 1]));
           if (action === 'unlink') {
             delete writer.replica.linkedValues[existing!.id];
-            changedLinks.add(existing!.id);
+            allocator.value += 1;
             links.splice(links.findIndex(link => link.id === existing!.id), 1);
           } else if (action === 'link') {
             const flags = (argumentsValue.enabled === false ? 1 : 0) | (argumentsValue.enforced === true ? 2 : 0);
@@ -2047,7 +2052,8 @@ export class DirectoryEngine {
             const link = links[index];
             const order = index + 1;
             const flags = link.options || 0;
-            const changed = link.order !== order || link.version === 0;
+            const optionsChanged = link.id === existing?.id && action === 'update' && originalOptions !== flags;
+            const changed = originalOrders.get(link.id) !== order || optionsChanged;
             if (changed) {
               link.order = order;
               link.version += 1;
