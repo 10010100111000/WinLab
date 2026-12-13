@@ -5,7 +5,7 @@ import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { encodeSpnegoInitialToken } from './KerberosGssWire';
 import { encodeApReq } from './KerberosTgsWire';
-import { decodeSmb2Header, encodeSmb2SessionSetupRequest, SMB2_STATUS } from './Smb2Wire';
+import { decodeSmb2Header, encodeSmb2NegotiateRequest, encodeSmb2SessionSetupRequest, SMB2_STATUS } from './Smb2Wire';
 import { SmbServiceEngine } from './SmbServiceEngine';
 
 class MemoryRepository {
@@ -199,21 +199,39 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     await engine.syncService(LAB_ID, SERVER_ID, {
       installed: true, status: 'running', servicePrincipalNames: [SPN]
     });
-    const { encodeSmb2SessionSetupRequest } = await import('./Smb2Wire');
-    const requestPayload = encodeSmb2SessionSetupRequest({ messageId: 5n, securityBuffer: spnego });
-    const result = await engine.request(LAB_ID, CLIENT_ID, {
-      serverAddress: SERVER_ADDRESS, requestPayload
+    const sourcePort = 50001;
+    const negotiatePayload = encodeSmb2NegotiateRequest({
+      messageId: 4n, clientGuid: Uint8Array.from({ length: 16 }, (_, index) => index + 1)
     });
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message);
-    expect(result.result.status).toBe(SMB2_STATUS.INVALID_PARAMETER);
+    const negotiated = await engine.request(LAB_ID, CLIENT_ID, {
+      serverAddress: SERVER_ADDRESS, sourcePort, requestPayload: negotiatePayload
+    });
+    expect(negotiated.ok).toBe(true);
+    if (!negotiated.ok) throw new Error(negotiated.error.code + ': ' + negotiated.error.message);
+    expect(negotiated.result.status).toBe(SMB2_STATUS.SUCCESS);
+
+    const requestPayload = encodeSmb2SessionSetupRequest({ messageId: 5n, securityBuffer: spnego });
+    const wrongFlow = await engine.request(LAB_ID, CLIENT_ID, {
+      serverAddress: SERVER_ADDRESS, sourcePort: sourcePort + 1, requestPayload
+    });
+    expect(wrongFlow.ok).toBe(true);
+    if (!wrongFlow.ok) throw new Error(wrongFlow.error.code + ': ' + wrongFlow.error.message);
+    expect(wrongFlow.result.status).toBe(SMB2_STATUS.INVALID_PARAMETER);
+
+    const acceptedFlow = await engine.request(LAB_ID, CLIENT_ID, {
+      serverAddress: SERVER_ADDRESS, sourcePort, requestPayload
+    });
+    expect(acceptedFlow.ok).toBe(true);
+    if (!acceptedFlow.ok) throw new Error(acceptedFlow.error.code + ': ' + acceptedFlow.error.message);
+    expect(acceptedFlow.result.status).toBe(SMB2_STATUS.SUCCESS);
+    expect(acceptedFlow.result.authenticated).toBe(true);
 
     const stopped = await engine.syncService(LAB_ID, SERVER_ID, {
       installed: true, status: 'stopped', servicePrincipalNames: [SPN]
     });
     expect(stopped).toMatchObject({ ok: true, result: { status: 'stopped' } });
     const unavailable = await engine.request(LAB_ID, CLIENT_ID, {
-      serverAddress: SERVER_ADDRESS, requestPayload
+      serverAddress: SERVER_ADDRESS, sourcePort, requestPayload
     });
     expect(unavailable.ok).toBe(false);
     if (!unavailable.ok) expect(unavailable.error.code).toBe('SMB_SERVICE_STOPPED');
