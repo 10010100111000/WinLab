@@ -248,9 +248,10 @@
           installed, status, servicePrincipalNames
         }).then(response => response.result);
       },
-      exchange(serverAddress, requestPayload) {
-        return request('protocol', 'smb.exchange', { serverAddress, requestPayload })
-          .then(response => response.result);
+      exchange(serverAddress, requestPayload, sourcePort) {
+        return request('protocol', 'smb.exchange', {
+          serverAddress, requestPayload, ...(sourcePort !== undefined ? { sourcePort } : {})
+        }).then(response => response.result);
       },
       sessionSetup(serverAddress, host) {
         return request('protocol', 'smb.session.setup', { serverAddress, host })
