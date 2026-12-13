@@ -257,7 +257,7 @@ export function encodeSmb2NegotiateResponse(
 export function decodeSmb2NegotiateResponse(data: Uint8Array): Smb2NegotiateResponse {
   requireSmb(data instanceof Uint8Array && data.length === HEADER_LENGTH + 65,
     'SMB2 NEGOTIATE response length is invalid.');
-  const header = decodeSmb2Header(data);
+  const header = decodeSmb2Header(data, 'server');
   requireSmb(header.command === SMB2_COMMAND.NEGOTIATE && header.status === SMB2_STATUS.SUCCESS,
     'SMB2 NEGOTIATE response status or command is invalid.');
   const body = data.subarray(HEADER_LENGTH);
@@ -312,7 +312,7 @@ export function encodeSmb2SessionSetupRequest(options: {
 }
 
 export function decodeSmb2SessionSetupRequest(data: Uint8Array): Smb2SessionSetupRequest {
-  const header = decodeSmb2Header(data);
+  const header = decodeSmb2Header(data, 'server');
   requireSmb(header.command === SMB2_COMMAND.SESSION_SETUP, 'SMB2 command is not SESSION_SETUP.');
   requireSmb(data.length >= HEADER_LENGTH + 24, 'SMB2 SESSION_SETUP request is truncated.');
   const body = data.subarray(HEADER_LENGTH);
