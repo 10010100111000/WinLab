@@ -2781,6 +2781,52 @@ export class DirectoryEngine {
             }));
           return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
         }
+        case 'gpo.list': {
+          const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(replica =>
+            (!request.arguments.domainControllerId || replica.domainControllerId === request.arguments.domainControllerId)
+            && lab.runtimeState.directoryPartitions[replica.partitionId]?.kind === 'domain');
+          const inventory = [];
+          for (const replica of replicas) {
+            const sysvol = lab.runtimeState.sysvolReplicas[replica.domainControllerId];
+            const gpcs = Object.values(replica.objects).filter(object =>
+              object.lifecycle === 'live' && object.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer'));
+            for (const object of gpcs) {
+              const visible = projectReadableObject(lab, replica, object);
+              if (!visible) continue;
+              const links = Object.values(replica.linkedValues)
+                .filter(link => link.kind === 'gpo-link' && link.targetObjectId === object.id)
+                .map(link => {
+                  const scope = replica.objects[link.sourceObjectId];
+                  const projectedScope = scope ? projectReadableObject(lab, replica, scope) : null;
+                  return projectedScope ? {
+                    sourceObject: projectedScope,
+                    order: link.order || 1,
+                    options: link.options || 0,
+                    version: link.version
+                  } : null;
+                }).filter((link): link is NonNullable<typeof link> => link !== null)
+                .sort((a, b) => a.order - b.order);
+              const guid = object.objectGuid.toUpperCase();
+              const prefix = 'Policies/{' + guid + '}/';
+              const files = Object.values(sysvol?.files || {}).filter(file =>
+                file.path.toLowerCase().startsWith(prefix.toLowerCase()))
+                .map(file => ({
+                  path: file.path,
+                  version: file.version,
+                  modifiedAt: file.modifiedAt
+                })).sort((a, b) => a.path.localeCompare(b.path));
+              inventory.push({
+                domainControllerId: replica.domainControllerId,
+                partitionId: replica.partitionId,
+                object: visible,
+                links,
+                sysvolFiles: files,
+                sysvolReplicaVersion: sysvol?.version ?? null
+              });
+            }
+          }
+          return { ok: true, result: inventory, directoryRevision: lab.runtimeState.directoryRevision };
+        }
         case 'security-descriptor.get': {
           const objectId = request.arguments.objectId;
           const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
