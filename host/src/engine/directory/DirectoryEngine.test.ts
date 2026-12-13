@@ -619,6 +619,42 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(JSON.stringify(repository.lab)).not.toContain('DSRM-Lab-Pass!2026');
   });
 
+  it('projects GPC, ordered links and SYSVOL file metadata without exposing GPT content', async () => {
+    const created = await bootstrap();
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+
+    const result = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const inventory = result.result as Array<{
+      domainControllerId: string;
+      object: DirectoryObjectRecord;
+      links: Array<{ sourceObject: DirectoryObjectRecord; order: number; options: number }>;
+      sysvolFiles: Array<{ path: string; version: number; modifiedAt: number }>;
+      sysvolReplicaVersion: number | null;
+    }>;
+    expect(inventory).toHaveLength(2);
+    for (const item of inventory) {
+      expect(item.object.objectClasses).toContain('groupPolicyContainer');
+      expect(item.object.attributes.displayName?.[0]?.type).toBe('string');
+      expect(item.object.attributes.gPCFileSysPath?.[0]?.type).toBe('string');
+      expect(item.object.attributes.versionNumber?.[0]).toEqual({ type: 'integer', value: 0 });
+      expect(item.links).toHaveLength(1);
+      expect(item.links[0]).toMatchObject({ order: 1, options: 0 });
+      expect(item.links[0].sourceObject.objectClasses).toContain('domainDNS');
+      expect(item.sysvolFiles).toHaveLength(1);
+      expect(item.sysvolFiles[0]).toMatchObject({ version: 0 });
+      expect(item.sysvolReplicaVersion).toBe(0);
+      expect(Object.keys(item.sysvolFiles[0])).not.toContain('contentBase64');
+    }
+    expect(JSON.stringify(inventory)).not.toContain('[General]');
+    const filtered = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {
+      domainControllerId: 'missing-dc'
+    });
+    expect(filtered).toMatchObject({ ok: true, result: [] });
+  });
+
   it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
     repository.lab.runtimeState.machineCapabilities['server-02'].runtimeId = 'another-runtime';
     const result = await bootstrap();
