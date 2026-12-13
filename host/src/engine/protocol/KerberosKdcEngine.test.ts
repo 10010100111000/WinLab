@@ -57,6 +57,30 @@ function encodeUtf16Le(value: string): Uint8Array {
   return result;
 }
 
+function encodeGssAuthenticator(
+  crealm: string,
+  cname: { nameType: number; nameString: string[] },
+  cusec: number,
+  ctime: Date,
+  sequenceNumber: number
+): Uint8Array {
+  const checksum = new Uint8Array(24);
+  const view = new DataView(checksum.buffer);
+  view.setUint32(0, 16, true);
+  // GSS_C_REPLAY_FLAG | GSS_C_SEQUENCE_FLAG; no delegation, mutual
+  // authentication, channel bindings, or per-message protection requested.
+  view.setUint32(20, 0x0c, true);
+  try {
+    return encodeAuthenticator({
+      crealm, cname, cusec, ctime,
+      checksum: { type: 0x8003, value: checksum },
+      sequenceNumber
+    });
+  } finally {
+    checksum.fill(0);
+  }
+}
+
 class MemoryRepository {
   lab: LabRecord;
   constructor() {
@@ -606,12 +630,10 @@ describe('Kerberos KDC AS Exchange', () => {
     // Exercise the service-side AP exchange with the exact TGS-issued ticket.
     // AP-REQ Authenticator encryption uses RFC 4120 key usage 11 (not the
     // TGS-REQ usage 7 used by the KDC's PA-TGS-REQ path).
-    const apAuthenticatorPlaintext = encodeAuthenticator({
-      crealm: realm,
-      cname: { nameType: 1, nameString: ['Administrator'] },
-      cusec: 654321,
-      ctime: new Date(fixedNow + 2000)
-    });
+    const apAuthenticatorPlaintext = encodeGssAuthenticator(
+      realm, { nameType: 1, nameString: ['Administrator'] },
+      654321, new Date(fixedNow + 2000), 0x10203040
+    );
     const apAuthenticatorCipher = await kerberosAesEncrypt(
       serviceTicket.result.sessionKey.value, 11, apAuthenticatorPlaintext
     );
@@ -632,7 +654,9 @@ describe('Kerberos KDC AS Exchange', () => {
       clientSid: admin.objectSid,
       realm: domain.dnsName,
       mutualAuthentication: false,
-      authenticatorMicroseconds: 654321
+      authenticatorMicroseconds: 654321,
+      authenticatorSequenceNumber: 0x10203040,
+      gssContextFlags: 0x0c
     });
     expect(authenticated.result.groupSids).toContain(domain.domainSid + '-513');
     expect(JSON.stringify(authenticated.result)).not.toContain('"sessionKey":');
@@ -648,12 +672,10 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(wrongService.ok).toBe(false);
     if (!wrongService.ok) expect(wrongService.error.kerberosErrorCode).toBe(35);
 
-    const skewedAuthenticatorPlaintext = encodeAuthenticator({
-      crealm: realm,
-      cname: { nameType: 1, nameString: ['Administrator'] },
-      cusec: 123456,
-      ctime: new Date(fixedNow + 10 * 60 * 1000)
-    });
+    const skewedAuthenticatorPlaintext = encodeGssAuthenticator(
+      realm, { nameType: 1, nameString: ['Administrator'] },
+      123456, new Date(fixedNow + 10 * 60 * 1000), 0x10203041
+    );
     const skewedAuthenticatorCipher = await kerberosAesEncrypt(
       serviceTicket.result.sessionKey.value, 11, skewedAuthenticatorPlaintext
     );
@@ -1229,12 +1251,237 @@ describe('Kerberos KDC AS Exchange', () => {
 
     // A computer-account SPN may only be accepted by the Machine that owns
     // the joined computer object and its current machine-trust generation.
-    const computerApAuthenticatorPlaintext = encodeAuthenticator({
-      crealm: realm,
-      cname: { nameType: 1, nameString: [machineName + '$'] },
-      cusec: 333444,
-      ctime: new Date(fixedNow + 1000)
+    const computerApAuthenticatorPlaintext = encodeGssAuthenticator(
+      realm, { nameType: 1, nameString: [machineName + '
+    const computerApAuthenticatorCipher = await kerberosAesEncrypt(
+      computerServiceTicket.result.sessionKey.value, 11, computerApAuthenticatorPlaintext
+    );
+    const computerApRequest = encodeApReq({
+      apOptions: new Uint8Array(4),
+      ticket: computerServiceTicket.result.ticket,
+      authenticator: {
+        etype: computerServiceTicket.result.sessionKey.etype,
+        cipher: computerApAuthenticatorCipher
+      }
     });
+    const computerApEngine = new KerberosApEngine(repository as any, keyVault, () => fixedNow + 1200);
+    const computerAuthenticated = await computerApEngine.authenticate(
+      labId, clientMachineId, serviceSpn, computerApRequest
+    );
+    expect(computerAuthenticated.ok).toBe(true);
+    if (!computerAuthenticated.ok) {
+      throw new Error(computerAuthenticated.error.code + ': ' + computerAuthenticated.error.message);
+    }
+    expect(computerAuthenticated.result).toMatchObject({
+      authenticated: true,
+      serviceMachineId: clientMachineId,
+      servicePrincipalName: serviceSpn.toLowerCase(),
+      clientName: (machineName + '$').toLowerCase(),
+      clientSid: computer.objectSid,
+      realm: domain.dnsName
+    });
+    computerApEngine.dispose();
+    computerApAuthenticatorPlaintext.fill(0);
+    computerApAuthenticatorCipher.fill(0);
+    computerApRequest.fill(0);
+
+    const firstComputerKeyReference = await keyVault.referenceById(computerScope, pair.dc.id);
+    expect(firstComputerKeyReference).not.toBeNull();
+    const computerServicePlaintext = await keyVault.withKeySet(
+      computerScope, firstComputerKeyReference!,
+      keys => kerberosAesDecrypt(keys.aes256, 2, computerServiceTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(computerServicePlaintext).not.toBeNull();
+    if (!computerServicePlaintext) throw new Error('The Computer Account service ticket could not be decrypted.');
+    const computerServicePart = decodeEncTicketPart(computerServicePlaintext);
+    expect(computerServicePart.cname.nameString).toEqual([machineName + '$']);
+    const computerServicePac = decodePacAuthorizationData(computerServicePart.authorizationData || []);
+    expect(computerServicePac).not.toBeNull();
+    if (!computerServicePac) throw new Error('The Computer Account service ticket has no PAC.');
+    const computerServicePacBuffers = decodePac(computerServicePac);
+    expect(computerServicePacBuffers.some(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID)).toBe(false);
+    computerServicePac.fill(0);
+    for (const buffer of computerServicePacBuffers) buffer.data.fill(0);
+    computerServicePart.key.value.fill(0);
+    computerServicePlaintext.fill(0);
+    computerServiceTicket.result.sessionKey.value.fill(0);
+    computerTgt.result.sessionKey.value.fill(0);
+
+    const firstTicket = await new KerberosTgsClient(kdc, () => fixedNow + 1000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
+    });
+    expect(firstTicket.ok).toBe(true);
+    if (!firstTicket.ok) throw new Error(firstTicket.error.code + ': ' + firstTicket.error.message);
+    const firstReference = await keyVault.referenceById(computerScope, pair.dc.id);
+    expect(firstReference).not.toBeNull();
+    expect(firstReference?.kvno).toBe(1);
+    expect(firstReference?.salt).toBe(kerberosComputerSalt(domain.dnsName, machineName + '$'));
+    expect(firstTicket.result.ticket.encryptedPart.kvno).toBe(firstReference?.kvno);
+    const firstKey = await keyVault.withKeySet(computerScope, firstReference!, keys => keys.aes256.slice());
+    expect(firstKey).not.toBeNull();
+
+    const krbtgtObject = Object.values(currentReplica.objects)
+      .find(object => object.objectSid === domain.domainSid + '-502')!;
+    const krbtgtScope: KerberosKeyScope = {
+      labId, domainId: domain.id, principalSid: krbtgtObject.objectSid!,
+      principalName: 'krbtgt', realm: domain.dnsName, kind: 'krbtgt'
+    };
+    const krbtgtReference = await keyVault.currentReference(krbtgtScope);
+    expect(krbtgtReference).not.toBeNull();
+    const firstPlaintext = await keyVault.withKeySet(computerScope, firstReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, firstTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(firstPlaintext).not.toBeNull();
+    if (!firstPlaintext) throw new Error('The Computer Account service ticket could not be decrypted.');
+    const firstPart = decodeEncTicketPart(firstPlaintext);
+    expect(firstPart.cname.nameString).toEqual(['Administrator']);
+    const firstPac = decodePacAuthorizationData(firstPart.authorizationData || []);
+    expect(firstPac).not.toBeNull();
+    if (!firstPac) throw new Error('The Computer Account service ticket has no PAC.');
+    const firstChecksum = encodeEncTicketPartForPacChecksum(firstPart);
+    const firstPacValid = await keyVault.withKeySet(computerScope, firstReference!, serviceKeys =>
+      keyVault.withKeySet(krbtgtScope, krbtgtReference!, krbtgtKeys =>
+        verifyPacSignatures(firstPac, {
+          serviceKey: serviceKeys.aes256,
+          krbtgtKey: krbtgtKeys.aes256
+        }, firstChecksum)
+      )
+    );
+    expect(firstPacValid).toBe(true);
+    firstChecksum.fill(0);
+    firstPac.fill(0);
+    firstPart.key.value.fill(0);
+    firstPlaintext.fill(0);
+
+    const nextPassword = encodeUtf16Le('Next-Machine-Trust-Password!2026');
+    const nextPair = await machineTrustVault.rotatePair(trustScope, pair, nextPassword);
+    nextPassword.fill(0);
+    // Network delivery commits replace the in-memory Lab snapshot. Re-resolve
+    // the writable replica instead of mutating the stale pre-delivery object.
+    const rotatedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    rotatedReplica.objects[computer.id].machineTrustRef = nextPair.dc;
+    repository.lab.runtimeState.machines[clientMachineId].domainMembership!.machineTrustRef = nextPair.member;
+
+    const oldPasswordTgt = await new KerberosAsClient(kdc, () => fixedNow + 2500).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: machineName + '$', password: firstMachinePassword
+    });
+    expect(oldPasswordTgt.ok).toBe(false);
+
+    const nextMachinePassword = await machineTrustVault.withPassword(
+      trustScope, 'member', nextPair.member,
+      material => new TextDecoder('utf-16le', { fatal: true }).decode(material)
+    );
+    expect(nextMachinePassword).not.toBeNull();
+    if (!nextMachinePassword) throw new Error('The rotated member-side machine-trust password is unavailable.');
+    const rotatedComputerTgt = await new KerberosAsClient(kdc, () => fixedNow + 2600).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: machineName + '$', password: nextMachinePassword
+    });
+    expect(rotatedComputerTgt.ok).toBe(true);
+    if (!rotatedComputerTgt.ok) {
+      throw new Error(rotatedComputerTgt.error.code + ': ' + rotatedComputerTgt.error.message);
+    }
+
+    const rotatedTicket = await new KerberosTgsClient(kdc, () => fixedNow + 3000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: serviceSpn
+    });
+    if (!rotatedTicket.ok) {
+      throw new Error('Computer Account ticket after machine-password rotation failed: '
+        + rotatedTicket.error.code + ': ' + rotatedTicket.error.message);
+    }
+    expect(rotatedTicket.ok).toBe(true);
+    const nextReference = await keyVault.referenceById(computerScope, nextPair.dc.id);
+    expect(nextReference).not.toBeNull();
+    expect(nextReference?.kvno).toBe(2);
+    expect(rotatedTicket.result.ticket.encryptedPart.kvno).toBe(nextReference?.kvno);
+    const nextKey = await keyVault.withKeySet(computerScope, nextReference!, keys => keys.aes256.slice());
+    expect(nextKey).not.toBeNull();
+    expect(nextKey).not.toEqual(firstKey);
+    const rotatedPlaintext = await keyVault.withKeySet(computerScope, nextReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, rotatedTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(rotatedPlaintext).not.toBeNull();
+    if (!rotatedPlaintext) throw new Error('The rotated Computer Account key could not decrypt its service ticket.');
+    const rotatedPart = decodeEncTicketPart(rotatedPlaintext);
+    expect(rotatedPart.cname.nameString).toEqual(['Administrator']);
+    rotatedPart.key.value.fill(0);
+    rotatedPlaintext.fill(0);
+    expect(await keyVault.referenceById(computerScope, pair.dc.id)).not.toBeNull();
+
+    // A still-valid service ticket encrypted with the previous machine key
+    // remains acceptable after rotation while the old key generation is kept.
+    const oldServiceApAuthenticator = encodeGssAuthenticator(
+      realm, { nameType: 1, nameString: ['Administrator'] },
+      555555, new Date(fixedNow + 4000), 0x10203043
+    );
+    const oldServiceApCipher = await kerberosAesEncrypt(
+      firstTicket.result.sessionKey.value, 11, oldServiceApAuthenticator
+    );
+    const oldServiceApRequest = encodeApReq({
+      apOptions: new Uint8Array(4),
+      ticket: firstTicket.result.ticket,
+      authenticator: { etype: firstTicket.result.sessionKey.etype, cipher: oldServiceApCipher }
+    });
+    const oldServiceApEngine = new KerberosApEngine(repository as any, keyVault, () => fixedNow + 4500);
+    const oldServiceAuthenticated = await oldServiceApEngine.authenticate(
+      labId, clientMachineId, serviceSpn, oldServiceApRequest
+    );
+    expect(oldServiceAuthenticated.ok).toBe(true);
+    if (!oldServiceAuthenticated.ok) {
+      throw new Error(oldServiceAuthenticated.error.code + ': ' + oldServiceAuthenticated.error.message);
+    }
+    expect(oldServiceAuthenticated.result).toMatchObject({
+      clientSid: admin.objectSid,
+      serviceMachineId: clientMachineId,
+      servicePrincipalName: serviceSpn.toLowerCase()
+    });
+    oldServiceApEngine.dispose();
+    oldServiceApAuthenticator.fill(0);
+    oldServiceApCipher.fill(0);
+    oldServiceApRequest.fill(0);
+    firstTicket.result.sessionKey.value.fill(0);
+
+    const rotatedComputerTicket = await new KerberosTgsClient(kdc, () => fixedNow + 3500).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: rotatedComputerTgt.result, servicePrincipalName: serviceSpn
+    });
+    expect(rotatedComputerTicket.ok).toBe(true);
+    if (!rotatedComputerTicket.ok) {
+      throw new Error(rotatedComputerTicket.error.code + ': ' + rotatedComputerTicket.error.message);
+    }
+    const rotatedComputerPlaintext = await keyVault.withKeySet(computerScope, nextReference!, keys =>
+      kerberosAesDecrypt(keys.aes256, 2, rotatedComputerTicket.result.ticket.encryptedPart.cipher)
+    );
+    expect(rotatedComputerPlaintext).not.toBeNull();
+    if (!rotatedComputerPlaintext) throw new Error('The rotated Computer Account ticket could not be decrypted.');
+    const rotatedComputerPart = decodeEncTicketPart(rotatedComputerPlaintext);
+    expect(rotatedComputerPart.cname.nameString).toEqual([machineName + '$']);
+    rotatedComputerPart.key.value.fill(0);
+    rotatedComputerPlaintext.fill(0);
+    rotatedComputerTicket.result.sessionKey.value.fill(0);
+    rotatedComputerTgt.result.sessionKey.value.fill(0);
+
+    firstKey?.fill(0);
+    nextKey?.fill(0);
+    tgt.result.sessionKey.value.fill(0);
+  });
+
+  it('supports Kerberos TCP framing for AS-REQ and AS-REP', async () => {
+    const padata = await timestampPadata(adminPassword, new Date(fixedNow + 2000), 3);
+    const result = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata], 0x22334457)
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+  });
+});
+] },
+      333444, new Date(fixedNow + 1000), 0x10203042
+    );
     const computerApAuthenticatorCipher = await kerberosAesEncrypt(
       computerServiceTicket.result.sessionKey.value, 11, computerApAuthenticatorPlaintext
     );
