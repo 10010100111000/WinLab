@@ -111,6 +111,8 @@ export class KerberosTicketCacheService {
       return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The requested user account does not exist uniquely in the joined Domain.');
     }
     const account = matches[0];
+    const principalSid = account.objectSid;
+    if (!principalSid) return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The requested user account has no SID.');
     if ((integerAttribute(account, 'userAccountControl') ?? 512) & 0x0002) {
       return fail('KRB_CACHE_PRINCIPAL_DISABLED', 'The requested user account is disabled.');
     }
@@ -142,7 +144,7 @@ export class KerberosTicketCacheService {
     try {
       return {
         ok: true,
-        result: this.cache.storeTgt(scope, account.objectSid, located.result.selected.address, acquired.result, this.now())
+        result: this.cache.storeTgt(scope, principalSid, located.result.selected.address, acquired.result, this.now())
       };
     } catch {
       return fail('KRB_CACHE_STORE_FAILED', 'The validated TGT could not be stored in the Host credential cache.');
