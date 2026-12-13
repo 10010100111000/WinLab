@@ -53,10 +53,17 @@ function error(code: string, message: string, details?: Record<string, unknown>)
   return { code, message, ...(details ? { details } : {}) };
 }
 
+function validDnsHost(value: string): boolean {
+  return value.length > 0 && value.length <= 253
+    && value.split('.').every(label =>
+      label.length >= 1 && label.length <= 63
+      && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
+}
+
 function normalizeHttpSpn(value: string): string | null {
   if (typeof value !== 'string' || value.length > 512) return null;
-  const match = /^HTTP\/([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)$/i.exec(value.trim());
-  if (!match || match[1].includes('..')) return null;
+  const match = /^HTTP\/(.+)$/i.exec(value.trim());
+  if (!match || !validDnsHost(match[1])) return null;
   return 'HTTP/' + match[1].toLowerCase();
 }
 
