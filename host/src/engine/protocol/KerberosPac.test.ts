@@ -145,7 +145,7 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     // Microsoft [MS-PAC] 3.1 example, bytes from PAC offset 0x50 through 0x2f7.
     // The sample's trailing ExtraSids array is intentionally elided after
     // clearing SidCount / ExtraSids and adjusting the Type Serialization length.
-    const sampleHex = \`
+    const sampleHex = `
       00 00 14 00 00 00 28 05 00 00 00 00 00 00 01 10
       08 00 cc cc cc cc a0 04 00 00 00 00 00 00 00 00
       02 00 d1 86 66 0f 65 6a c6 01 ff ff ff ff ff ff
@@ -189,7 +189,7 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
       00 00 05 00 00 00 4e 00 54 00 44 00 45 00 56 00
       00 00 04 00 00 00 01 04 00 00 00 00 00 05 15 00
       00 00 59 51 b8 17 66 72 5d 25 64 63 3b 0b 0d 00
-    \`;
+    `;
     const allBytes = Uint8Array.from(sampleHex.trim().split(/\s+/).map(byte => Number.parseInt(byte, 16)));
     expect(allBytes).toHaveLength(0x2a8);
     const ndr = allBytes.slice(0x0e);
