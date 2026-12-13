@@ -1252,6 +1252,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // shape for listing, requesting a service ticket and purging the cache.
   const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, httpHost, password }) => {
     const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = (await ws.directory.domain()).result.domainSid;
     const console = new ws.term.TextConsole({ inputs: [password] });
     const cmd = new ws.term.CmdSession({ console });
 
@@ -1276,19 +1277,19 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     console.clear();
 
     const challengePayload = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\\r\\n'
-      + 'Host: ' + httpHost + '\\r\\n'
-      + 'Connection: close\\r\\n\\r\\n'
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: ' + httpHost + '\r\n'
+      + 'Connection: close\r\n\r\n'
     );
     const challenge = await ws.protocol.http.request('192.168.10.11', challengePayload);
     challengePayload.fill(0);
     const challengeText = new TextDecoder().decode(challenge.responsePayload);
-    const challengeStatus = Number(/^HTTP\\/1\\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
-    const challengeHeader = /\\r\\nWWW-Authenticate: ([^\\r\\n]+)/i.exec(challengeText)?.[1] || '';
+    const challengeStatus = Number(/^HTTP\/1\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
+    const challengeHeader = /\r\nWWW-Authenticate: ([^\r\n]+)/i.exec(challengeText)?.[1] || '';
 
     const httpAuth = await ws.protocol.http.whoAmI('192.168.10.11', httpHost);
     const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
-    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\\r\\n\\r\\n') + 4);
+    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
     const httpIdentity = JSON.parse(httpBodyText);
 
     await cmd.execute('klist');
@@ -1322,7 +1323,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
         servicePrincipalName: httpAuth.servicePrincipalName,
         containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
       },
-      httpIdentity,
+      httpIdentity, domainSid,
       powershellList, powershellErrors,
       purgeOutput, purgeExitCode, emptyList, emptyCache
     };
@@ -1354,7 +1355,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     realm: 'integration.example.test',
     servicePrincipalName: httpSpn.toLowerCase()
   });
-  expect(ticketCommands.httpIdentity.groupSids).toContain('S-1-5-21-111111111-222222222-333333333-512');
+  expect(ticketCommands.httpIdentity.groupSids).toContain(ticketCommands.domainSid + '-512');
   expect(ticketCommands.serviceList).toContain('Cached Tickets: (3)');
   expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
   expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
