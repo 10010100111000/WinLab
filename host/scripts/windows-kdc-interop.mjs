@@ -1,9 +1,7 @@
 import { createServer } from 'vite';
 import { createSocket } from 'node:dgram';
 import { createConnection } from 'node:net';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { createHash, webcrypto } from 'node:crypto';
+import { webcrypto } from 'node:crypto';
 import process from 'node:process';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
@@ -27,14 +25,10 @@ const HELP = [
   '  WINLAB_KDC_PORT                 88 (default)',
   '  WINLAB_KDC_TRANSPORT            udp (default) or tcp',
   '  WINLAB_KDC_TIMEOUT_MS           8000 (default)',
-  '  WINLAB_KDC_SERVER_LABEL         User-supplied KDC label for the capture manifest',
-  '  WINLAB_KDC_CAPTURE_DIR          Optional directory for raw KDC response captures',
-  '  WINLAB_KDC_CAPTURE_PAC          0 (default) or 1 to save the decrypted PAC',
   '',
   'Run from the host directory: npm run interop:windows-kdc',
   '',
-  'The capture contains KDC replies, not requests, passwords, session keys or decrypted ticket parts.',
-  'The optional PAC file contains account and group identity data; treat it as sensitive.',
+  'The service password is used locally to derive the service key.',
   'The krbtgt key is not requested; KDC-owned PAC checksums are not verified.'
 ].join('\n') + '\n';
 
@@ -177,7 +171,6 @@ try {
     const port = integerEnv('WINLAB_KDC_PORT', 88, 1, 65535);
     const timeoutMs = integerEnv('WINLAB_KDC_TIMEOUT_MS', 8000, 1000, 60000);
     const initialTransport = (process.env.WINLAB_KDC_TRANSPORT || 'udp').toLowerCase();
-    const capturePacSetting = process.env.WINLAB_KDC_CAPTURE_PAC || '0';
     if (initialTransport !== 'udp' && initialTransport !== 'tcp') {
       throw new Error('WINLAB_KDC_TRANSPORT must be udp or tcp.');
     }
@@ -186,83 +179,6 @@ try {
     }
     if (serviceKind === 'computer' && !serviceAccount.endsWith('$')) {
       throw new Error('Computer service accounts must include their trailing $ in WINLAB_KDC_SERVICE_ACCOUNT.');
-    }
-    if (capturePacSetting !== '0' && capturePacSetting !== '1') {
-      throw new Error('WINLAB_KDC_CAPTURE_PAC must be 0 or 1.');
-    }
-
-    const captureDirectory = process.env.WINLAB_KDC_CAPTURE_DIR
-      ? resolve(process.env.WINLAB_KDC_CAPTURE_DIR)
-      : null;
-    const capturePacEnabled = capturePacSetting === '1';
-    if (capturePacEnabled && !captureDirectory) {
-      throw new Error('WINLAB_KDC_CAPTURE_PAC=1 requires WINLAB_KDC_CAPTURE_DIR.');
-    }
-
-    const captureManifest = {
-      format: 'winlab-native-kdc-capture-v1',
-      capturedAt: new Date().toISOString(),
-      serverLabel: process.env.WINLAB_KDC_SERVER_LABEL || null,
-      serverLabelIsUserSupplied: !!process.env.WINLAB_KDC_SERVER_LABEL,
-      target: { host, port },
-      realm,
-      clientPrincipal: principal,
-      servicePrincipalName: spn,
-      serviceAccount,
-      serviceKind,
-      responses: [],
-      pac: null
-    };
-
-    async function writeCaptureManifest() {
-      if (!captureDirectory) return;
-      await mkdir(captureDirectory, { recursive: true });
-      await writeFile(
-        join(captureDirectory, 'manifest.json'),
-        JSON.stringify(captureManifest, null, 2) + '\n'
-      );
-    }
-
-    function classifyResponse(response) {
-      if (response[0] === 0x7e) return 'krb-error';
-      if (response[0] === 0x6b) return 'as-rep';
-      if (response[0] === 0x6d) return 'tgs-rep';
-      return 'unknown';
-    }
-
-    async function captureKdcResponse(stage, exchangeResult) {
-      if (!captureDirectory) return;
-      const response = exchangeResult.response;
-      const kind = classifyResponse(response);
-      const sequence = captureManifest.responses.filter(item => item.stage === stage).length + 1;
-      const fileName = stage.toLowerCase() + '-'
-        + String(sequence).padStart(2, '0') + '-' + kind + '.der';
-      const bytes = Buffer.from(response);
-      await mkdir(captureDirectory, { recursive: true });
-      await writeFile(join(captureDirectory, fileName), bytes);
-      captureManifest.responses.push({
-        stage,
-        transport: exchangeResult.transport,
-        responseType: kind,
-        byteLength: response.length,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-        file: fileName
-      });
-      await writeCaptureManifest();
-    }
-
-    async function captureServicePac(value) {
-      if (!capturePacEnabled) return;
-      const bytes = Buffer.from(value);
-      const fileName = 'service-ticket-pac.bin';
-      await mkdir(captureDirectory, { recursive: true });
-      await writeFile(join(captureDirectory, fileName), bytes);
-      captureManifest.pac = {
-        file: fileName,
-        byteLength: value.length,
-        sha256: createHash('sha256').update(bytes).digest('hex')
-      };
-      await writeCaptureManifest();
     }
 
     async function exchange(serverAddress, selectedTransport, requestPayload) {
@@ -312,21 +228,12 @@ try {
 
     const transport = {
       async exchangeAs(_labId, _callerMachineId, _runtimeId, serverAddress, selectedTransport, requestPayload) {
-        const result = await exchange(serverAddress, selectedTransport, requestPayload);
-        if (result.ok) await captureKdcResponse('AS', result.result);
-        return result;
+        return exchange(serverAddress, selectedTransport, requestPayload);
       },
       async exchangeTgs(_labId, _callerMachineId, _runtimeId, serverAddress, selectedTransport, requestPayload) {
-        const result = await exchange(serverAddress, selectedTransport, requestPayload);
-        if (result.ok) await captureKdcResponse('TGS', result.result);
-        return result;
+        return exchange(serverAddress, selectedTransport, requestPayload);
       }
     };
-    await writeCaptureManifest();
-    if (captureDirectory) {
-      process.stderr.write('Native KDC response capture enabled: ' + captureDirectory + '\n');
-    }
-
     const clientContext = {
       labId: 'native-windows-kdc-interop',
       callerMachineId: 'winlab-interop-client',
@@ -380,18 +287,7 @@ try {
       pacBytes = decodePacAuthorizationData(ticketPart.authorizationData || []);
       if (!pacBytes) throw new Error('The Windows service ticket does not contain an AD-WIN2K-PAC.');
 
-      // Save the original PAC before parsing it so a real Windows encoding
-      // that exposes a decoder gap can be inspected without regenerating it.
-      await captureServicePac(pacBytes);
       const buffers = decodePac(pacBytes);
-      if (captureManifest.pac) {
-        captureManifest.pac.buffers = buffers.map(buffer => ({
-          type: buffer.type,
-          byteLength: buffer.data.length
-        }));
-        await writeCaptureManifest();
-      }
-
       const findBuffer = type => buffers.find(buffer => buffer.type === type);
       const logonBuffer = findBuffer(PAC_BUFFER_TYPE.LOGON_INFO);
       const clientBuffer = findBuffer(PAC_BUFFER_TYPE.CLIENT_INFO);
