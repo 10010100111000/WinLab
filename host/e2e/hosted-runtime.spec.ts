@@ -930,7 +930,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // A separate Machine discovers the DC without a directory session or
   // access to the DC's Runtime snapshot. DNS must use its configured NIC.
   await page.locator('.machine-tab').nth(1).click();
-  const clientFrame = await getRuntimeFrame(page, 'server-02');
+  let clientFrame = await getRuntimeFrame(page, 'server-02');
   await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
   await expectPersistedPowerState(page, 'server-02', 'running');
   const discovered = await clientFrame.evaluate(async () => {
@@ -983,6 +983,41 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
+
+  // Register the HTTP SPN on the joined Computer Account from the active DC.
+  // Directory writes remain DC-owned; the member Runtime only hosts IIS.
+  await page.locator('.machine-tab').nth(0).click();
+  const dcFrame = await getRuntimeFrame(page, 'server-01');
+  const httpSpnRegistration = await dcFrame.evaluate(async ({ computerObjectId, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to register the HTTP SPN.');
+    try {
+      const computer = await ws.directory.get({ objectId: computerObjectId });
+      const fqdn = ws.directory.attribute(computer.result, 'dNSHostName')[0];
+      if (typeof fqdn !== 'string' || !fqdn) throw new Error('The joined Computer Account has no dNSHostName.');
+      const httpSpn = 'HTTP/' + fqdn.toLowerCase();
+      const existing = ws.directory.attribute(computer.result, 'servicePrincipalName').map(String);
+      const next = existing.some((value: string) => value.toLowerCase() === httpSpn.toLowerCase())
+        ? existing : [...existing, httpSpn];
+      const updated = next.length === existing.length ? computer
+        : await ws.directory.update(computerObjectId, {
+            servicePrincipalName: next.map((value: string) => ({ type: 'string', value }))
+          }, computer.directoryRevision);
+      if (!updated.ok) throw new Error('The DC rejected the HTTP servicePrincipalName update.');
+      return { fqdn: fqdn.toLowerCase(), httpSpn, servicePrincipalNames: next, directoryRevision: updated.directoryRevision };
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, {
+    computerObjectId: preparation.result.computerObjectId,
+    password: 'Hosted-Test-Local!2026'
+  });
+  expect(httpSpnRegistration.httpSpn).toMatch(/^HTTP\/ws01\.integration\.example\.test$/i);
+  expect(httpSpnRegistration.servicePrincipalNames).toContain(httpSpnRegistration.httpSpn);
+
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
 
   // A member Runtime must Bind to the DC over the Host Network Engine and
   // query the Directory through the same Host ACL projection as ADUC.
@@ -1062,6 +1097,32 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
   expect(hostSpn).toBeTruthy();
+  const httpHost = httpSpnRegistration.fqdn;
+  const httpSpn = httpSpnRegistration.httpSpn;
+  expect(serviceSpns.some((value: string) => value.toLowerCase() === httpSpn.toLowerCase())).toBe(true);
+
+  // Install IIS on the joined member and bind the real HTTP SPN hostname.
+  const httpServiceSetup = await clientFrame.evaluate(async ({ host }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('Web-Server')
+      ? { ok: true, alreadyInstalled: true }
+      : ws.features.install(['Web-Server']);
+    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
+    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
+    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
+    const sync = await ws.iis.syncHostedHttpService();
+    return { role, was, w3svc, binding, sync };
+  }, { host: httpHost });
+  expect(httpServiceSetup.role.ok).toBe(true);
+  expect(httpServiceSetup.was.ok).toBe(true);
+  expect(httpServiceSetup.w3svc.ok).toBe(true);
+  expect(httpServiceSetup.binding.ok).toBe(true);
+  expect(httpServiceSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'http-server-02',
+    status: 'running',
+    servicePrincipalNames: [httpSpn]
+  });
 
   const moduleServer = await createServer({
     configFile: false,
@@ -1189,7 +1250,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // The Windows command surface uses the same Host-owned cache API. kinit is
   // explicitly a WinLab training helper; klist follows the Windows command
   // shape for listing, requesting a service ticket and purging the cache.
-  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, password }) => {
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, httpHost, password }) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const console = new ws.term.TextConsole({ inputs: [password] });
     const cmd = new ws.term.CmdSession({ console });
@@ -1208,6 +1269,27 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const serviceOutput = console.text();
     const serviceExitCode = cmd.lastExit;
     console.clear();
+
+    await cmd.execute('klist get "' + httpSpn + '"');
+    const httpTicketOutput = console.text();
+    const httpTicketExitCode = cmd.lastExit;
+    console.clear();
+
+    const challengePayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: ' + httpHost + '\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
+    );
+    const challenge = await ws.protocol.http.request('192.168.10.11', challengePayload);
+    challengePayload.fill(0);
+    const challengeText = new TextDecoder().decode(challenge.responsePayload);
+    const challengeStatus = Number(/^HTTP\\/1\\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
+    const challengeHeader = /\\r\\nWWW-Authenticate: ([^\\r\\n]+)/i.exec(challengeText)?.[1] || '';
+
+    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.11', httpHost);
+    const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
+    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\\r\\n\\r\\n') + 4);
+    const httpIdentity = JSON.parse(httpBodyText);
 
     await cmd.execute('klist');
     const serviceList = console.text();
@@ -1230,10 +1312,21 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return {
       kinitOutput, kinitExitCode, listExitCode, tgtList,
       serviceOutput, serviceExitCode, serviceList,
+      httpTicketOutput, httpTicketExitCode,
+      challengeStatus, challengeHeader,
+      httpAuth: {
+        status: httpAuth.status,
+        authenticated: httpAuth.authenticated,
+        serverMachineId: httpAuth.serverMachineId,
+        principalSid: httpAuth.principalSid,
+        servicePrincipalName: httpAuth.servicePrincipalName,
+        containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
+      },
+      httpIdentity,
       powershellList, powershellErrors,
       purgeOutput, purgeExitCode, emptyList, emptyCache
     };
-  }, { serviceSpn: hostSpn, password: 'Hosted-Test-Local!2026' });
+  }, { serviceSpn: hostSpn, httpSpn, httpHost, password: 'Hosted-Test-Local!2026' });
 
   expect(ticketCommands.kinitExitCode).toBe(0);
   expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
@@ -1243,13 +1336,33 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ticketCommands.tgtList).toContain('krbtgt/INTEGRATION.EXAMPLE.TEST');
   expect(ticketCommands.serviceExitCode).toBe(0);
   expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
-  expect(ticketCommands.serviceList).toContain('Cached Tickets: (2)');
+  expect(ticketCommands.httpTicketExitCode).toBe(0);
+  expect(ticketCommands.httpTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.challengeStatus).toBe(401);
+  expect(ticketCommands.challengeHeader).toBe('Negotiate');
+  expect(ticketCommands.httpAuth).toMatchObject({
+    status: 200,
+    authenticated: true,
+    serverMachineId: 'server-02',
+    servicePrincipalName: httpSpn.toLowerCase(),
+    containsSessionKey: false
+  });
+  expect(ticketCommands.httpIdentity).toMatchObject({
+    authenticated: true,
+    principalName: 'administrator',
+    principalSid: ticketCommands.httpAuth.principalSid,
+    realm: 'integration.example.test',
+    servicePrincipalName: httpSpn.toLowerCase()
+  });
+  expect(ticketCommands.httpIdentity.groupSids).toContain('S-1-5-21-111111111-222222222-333333333-512');
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (3)');
   expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
   expect(ticketCommands.powershellErrors).toBe(0);
-  expect(ticketCommands.powershellList).toContain('Cached Tickets: (2)');
-  expect(ticketCommands.powershellList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (3)');
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpn.toLowerCase());
   expect(ticketCommands.purgeExitCode).toBe(0);
-  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 2');
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 3');
   expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
   expect(ticketCommands.emptyCache).toMatchObject({
     principalName: null, principalSid: null, realm: null, tickets: []
