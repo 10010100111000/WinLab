@@ -616,14 +616,53 @@ Authenticated Search checks Read Property on the linked attribute before evaluat
 
 ### Kerberos AES cryptography and Key Vault foundation
 
-The Host implements the RFC 3961 / RFC 3962 AES primitives and verifies them against published RFC vectors plus the Microsoft KILE AES128 key-creation vector. The Key Vault stores per-principal AES keysets with non-extractable AES-GCM wrapping keys, scope binding, kvno and callback-only access. Directory user password provisioning creates the corresponding AES keyset under the same credential-reference ID. No plaintext user or krbtgt password is persisted in the Directory or Runtime snapshot.
+The Host implements the RFC 3961 / RFC 3962 AES128-CTS-HMAC-SHA1-96 (etype 17) and AES256-CTS-HMAC-SHA1-96 (etype 18) profile. Cryptographic tests use published RFC vectors and the Microsoft KILE AES128 key-creation vector. The Key Vault stores per-principal AES keysets with non-extractable AES-GCM wrapping keys, scope binding, kvno and callback-only access. Directory user password provisioning creates the corresponding AES keyset under the credential-reference ID. Plaintext user passwords and krbtgt keys are not persisted in the Directory or Runtime snapshot.
+
+The supported encryption profile deliberately excludes RC4, DES, PKINIT, FAST and other unimplemented pre-authentication mechanisms. This is a bounded teaching implementation, not a complete Windows Kerberos implementation.
 
 ### Kerberos KDC v0.1 — Password-based AS exchange
 
-The Host KDC accepts bounded AS-REQ messages over the simulated UDP / TCP port 88 path and derives the target DC from the Network Engine delivery path. It implements ETYPE-INFO2 pre-authentication hints, PA-ENC-TIMESTAMP validation, KRB-ERROR responses, and AS-REP / TGT issuance for enabled user principals. AES key usages 1, 2 and 3 are exercised end-to-end; tests decrypt the AS-REP and TGT encrypted parts and compare their session keys. Clock skew, replay, disabled accounts, unsupported etypes, UDP response size and TCP framing are covered.
+The Host KDC accepts bounded AS-REQ messages over the simulated UDP / TCP port 88 path and derives the target DC from the Network Engine delivery path. It implements ETYPE-INFO2 pre-authentication hints, PA-ENC-TIMESTAMP validation, KRB-ERROR responses, and AS-REP / TGT issuance for enabled user principals and joined Computer Accounts. The client and ticket encryption profile is AES128 / AES256 only. AES key usages 1, 2 and 3 are exercised end-to-end; tests decrypt the AS-REP and TGT encrypted parts and compare their session keys.
 
-The implementation is a one-domain / one-writable-DC simulator profile. Kerberos AS / TGS / PAC behavior is modeled inside WinLab's simulated Network Engine and is intended for Lab Machines, not for native Windows clients connecting to an external KDC endpoint. The supported subset is judged against RFC / Microsoft protocol specifications, published cryptographic vectors, independently constructed wire and PAC fixtures, negative and replay tests, and multi-machine browser acceptance. A live Windows KDC comparison may be used as optional research, but it is not required for development, CI or release acceptance. A byte-identical retry after KRB_ERR_RESPONSE_TOO_BIG is accepted only from the same source Machine and address; modified or cross-source replays are rejected. Do not claim support beyond the explicitly tested simulator profile.
+Computer Account AS authentication is bound to the calling Lab Machine. The Computer Object must have exactly one owning Machine, the Machine must be joined to the Domain with an established Secure Channel, and its current MachineTrustReference generation must match the DC-side reference. A copied Computer Account password or a request from a different Machine is not sufficient. Password rotation creates a new machine key generation and kvno; stale member-side passwords are rejected.
 
-### Kerberos AS client driver
+The issued TGT contains a Directory-derived PAC with PAC_LOGON_INFO, PAC_CLIENT_INFO and PAC_REQUESTOR_SID. The TGT PAC carries the PAC server and KDC checksums and is signed with the krbtgt key. Clock skew, replay, disabled accounts, unsupported etypes, UDP response size and TCP framing are covered. A byte-identical retry after KRB_ERR_RESPONSE_TOO_BIG is accepted only from the same source Machine and address; modified or cross-source replays are rejected.
 
-The Host-only `KerberosAsClient` performs the complete two-step password-based exchange: it sends an initial AS-REQ, parses ETYPE-INFO2, derives the selected AES key, builds PA-ENC-TIMESTAMP, verifies the AS-REP using key usage 3, and returns the opaque TGT plus an in-memory session key. If UDP returns KRB_ERR_RESPONSE_TOO_BIG, it resends the byte-identical AS-REQ over TCP; the Host replay cache returns the cached AS-REP only for the same source Machine and address. The Runtime bridge currently exposes the low-level DER exchange API; it does not serialize a TGT session key into Runtime state.
+### Kerberos KDC v0.2 — TGS exchange and service tickets
+
+The Host KDC accepts bounded TGS-REQ messages through the same simulated Network Engine port 88 path. The request must contain exactly one PA-TGS-REQ carrying an AP-REQ. Before issuing a service ticket, the KDC:
+
+1. Decrypts the TGT using the matching krbtgt key version and validates its realm, lifetime and ticket flags.
+2. Resolves the client against the current Directory replica and rejects missing, ambiguous or disabled principals.
+3. For a Computer Account client, verifies the calling Machine and current joined Secure Channel / MachineTrustReference generation.
+4. Parses the TGT PAC, binds its account SID, account name, logon identity and requestor SID to the current Directory object, and verifies both TGT PAC signatures.
+5. Decrypts the Authenticator with the TGT session key, validates its client identity and time, verifies the keyed checksum over the DER-encoded KDC-REQ-BODY, and applies the replay policy.
+6. Resolves the requested servicePrincipalName case-insensitively. Unknown and duplicate SPNs are rejected; disabled service accounts and accounts without a usable AES key binding cannot receive tickets.
+
+The service principal may be a user service account or a Computer Account. Computer Account service keys are derived from the DC-side machine-trust password only when the owning Machine is joined and its Secure Channel is established. The issued service ticket is encrypted with the service account AES key (key usage 2). The TGS-REP encrypted part uses the TGT session key (key usage 8), or an Authenticator subkey (key usage 9) when one is supplied. The client driver verifies the TGS-REP identity, nonce, realm, service principal and ticket lifetime before returning the service ticket and its session key.
+
+The supported TGS option and ticket-lifetime behavior is intentionally bounded. The KDC enforces the TGT's validity and renewal limits, and does not silently accept unsupported options. UDP-to-TCP fallback preserves the exact same AP-REQ / Authenticator bytes. The replay cache is scoped to the Lab, Domain, client SID, Authenticator time and source Machine / address; only a byte-identical retransmission from the same source is treated as a retry.
+
+### Kerberos KDC v0.3 — PAC issuance and validation
+
+PAC generation and validation are part of the simulator's authorization path, not a separate Windows Server dependency.
+
+- TGT PAC generation creates PAC_LOGON_INFO from the current Directory principal and its security-enabled group memberships, plus PAC_CLIENT_INFO and PAC_REQUESTOR_SID. The TGT PAC is signed with the krbtgt key using the PAC server and KDC checksums.
+- TGS processing validates the TGT PAC before trusting its identity or group data. A correctly encrypted TGT with a missing, mismatched or incorrectly signed PAC is rejected.
+- Service-ticket PAC generation starts from the verified TGT PAC. It removes the old signature buffers, PAC_REQUESTOR_SID and PAC_ATTRIBUTES_INFO where required by the modeled service-ticket profile, preserves the supported authorization buffers, and signs the new PAC with the service account key and krbtgt key. The service PAC includes PAC_SERVER_CHECKSUM, PAC_KDC_CHECKSUM, PAC_TICKET_CHECKSUM and PAC_EXTENDED_KDC_CHECKSUM.
+- The PAC codec supports the bounded PAC_INFO_BUFFER layout, Windows SID representation, PAC_CLIENT_INFO, PAC_REQUESTOR_SID, and NDR32 / Type Serialization 1 KERB_VALIDATION_INFO, including the ExtraSids and resource-group pointer graphs used by the supported profile. It rejects malformed lengths, duplicate or unaligned referents, invalid counts and truncated data.
+- Tests verify TGT and service-ticket PAC signatures, reject tampering, and use independently assembled NDR fixtures. The PAC decoder also includes the published [MS-PAC] 3.1 example as a public specification fixture; it is not a capture from a user's or organization's domain.
+
+### Kerberos client drivers and Runtime boundary
+
+The Host-side `KerberosAsClient` performs the two-step password-based AS exchange: it sends an initial AS-REQ, parses ETYPE-INFO2, derives the selected AES key, builds PA-ENC-TIMESTAMP, verifies the AS-REP using key usage 3, and returns the opaque TGT plus an in-memory session key. `KerberosTgsClient` builds the AP-REQ / Authenticator, computes the KDC-REQ-BODY checksum using key usage 6, encrypts the Authenticator using key usage 7, and verifies the TGS-REP using key usage 8.
+
+The Runtime bridge currently exposes the low-level DER exchange operations `WS.protocol.kerberos.exchangeAs()` and `WS.protocol.kerberos.exchangeTgs()`. The high-level client drivers are Host-side test / orchestration components; TGT session keys are not serialized into Runtime state. This is an explicit security and ownership boundary, not a claim that browser PowerShell or native Windows logon already has a complete Kerberos client.
+
+### Kerberos simulator acceptance boundary
+
+The Kerberos implementation is a one-domain / one-writable-DC simulator profile. Its purpose is to let Lab Machines exercise the modeled AS / TGS / PAC state machines through WinLab's simulated network, with Directory-derived identity, MachineTrustVault-backed Computer Accounts and Key Vault-managed AES keys.
+
+Acceptance is based on RFC / Microsoft Open Specifications, published cryptographic vectors, independently constructed wire and PAC fixtures, negative and replay tests, key-rotation tests, and Host Network Engine integration tests. The tests cover AS and TGS exchanges, PAC identity and signatures, duplicate SPNs, cross-account replay isolation, disabled principals, expired or unknown-key-version TGTs, Computer Account authentication and machine-password rotation. A live Windows KDC comparison may be used as optional research, but it is not required for development, CI or release acceptance.
+
+This profile does **not** claim complete Kerberos or native Windows interoperability. Cross-domain referrals, delegation / S4U, FAST, PKINIT, RC4, DES, NTLM, full Windows interactive logon, multi-DC KDC behavior and acceptance of WinLab-issued tickets by native Windows services remain outside the supported teaching scope. Do not claim behavior beyond the explicitly tested simulator profile.
