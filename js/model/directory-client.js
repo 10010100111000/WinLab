@@ -215,6 +215,18 @@
       exchangeTgs(serverAddress, requestPayload, transport = 'udp') {
         return request('protocol', 'kerberos.tgs', { serverAddress, requestPayload, transport }).then(response => response.result);
       }
+      kinit(principal, password) {
+        return request('protocol', 'kerberos.cache.kinit', { principal, password }).then(response => response.result);
+      },
+      listCache() {
+        return request('protocol', 'kerberos.cache.list', {}).then(response => response.result);
+      },
+      getServiceTicket(servicePrincipalName) {
+        return request('protocol', 'kerberos.cache.get', { servicePrincipalName }).then(response => response.result);
+      },
+      purgeCache() {
+        return request('protocol', 'kerberos.cache.purge', {}).then(response => response.result);
+      }
     },
     ldap: {
       rootDse(serverAddress, attributes = []) {
