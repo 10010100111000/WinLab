@@ -635,6 +635,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       sysvolReplicaVersion: number | null;
     }>;
     expect(inventory).toHaveLength(2);
+    const linkedScopeClasses = inventory.map(item => item.links[0]?.sourceObject.objectClasses || []);
+    expect(linkedScopeClasses.some(classes => classes.includes('domainDNS'))).toBe(true);
+    expect(linkedScopeClasses.some(classes => classes.includes('organizationalUnit'))).toBe(true);
     for (const item of inventory) {
       expect(item.object.objectClasses).toContain('groupPolicyContainer');
       expect(item.object.attributes.displayName?.[0]?.type).toBe('string');
@@ -642,7 +645,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(item.object.attributes.versionNumber?.[0]).toEqual({ type: 'integer', value: 0 });
       expect(item.links).toHaveLength(1);
       expect(item.links[0]).toMatchObject({ order: 1, options: 0 });
-      expect(item.links[0].sourceObject.objectClasses).toContain('domainDNS');
+      expect(item.links[0].sourceObject.objectClasses.some(name => ['domainDNS', 'organizationalUnit'].includes(name))).toBe(true);
       expect(item.sysvolFiles).toHaveLength(1);
       expect(item.sysvolFiles[0]).toMatchObject({ version: 0 });
       expect(item.sysvolReplicaVersion).toBe(0);
