@@ -161,6 +161,25 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ domainControllerId: id.optional() }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('gpo.link.mutate'),
+    arguments: z.object({
+      action: z.enum(['link', 'update', 'unlink']),
+      scopeObjectId: id,
+      gpoObjectId: id,
+      order: z.number().int().positive().max(4096).optional(),
+      enabled: z.boolean().optional(),
+      enforced: z.boolean().optional(),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict().superRefine((value, context) => {
+      if (value.action === 'unlink' && (value.order !== undefined || value.enabled !== undefined || value.enforced !== undefined)) {
+        context.addIssue({ code: 'custom', message: 'Unlink does not accept link property changes.' });
+      }
+      if (value.action === 'update' && value.order === undefined && value.enabled === undefined && value.enforced === undefined) {
+        context.addIssue({ code: 'custom', message: 'Update requires at least one link property.' });
+      }
+    })
+  }).strict(),
+  z.object({
     operation: z.literal('object.create'),
     arguments: z.object({
       partitionId: id,
