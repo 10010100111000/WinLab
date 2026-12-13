@@ -439,14 +439,13 @@ export class KerberosApEngine {
         return fail('KRB_AP_AUTHENTICATOR_REPLAY', 'The AP-REQ Authenticator timestamp has already been used by this service.', AP_ERROR.repeat);
       }
       if (this.replay.size >= MAX_REPLAY_ENTRIES) {
-        let oldestKey: string | null = null;
-        let oldestExpiry = Number.POSITIVE_INFINITY;
-        for (const [key, expiresAt] of this.replay) {
-          if (expiresAt < oldestExpiry) { oldestKey = key; oldestExpiry = expiresAt; }
-        }
-        if (oldestKey) this.replay.delete(oldestKey);
+        // Never evict a still-valid replay marker: doing so would turn cache
+        // pressure into an authentication replay bypass.
+        return fail('KRB_AP_REPLAY_CACHE_FULL', 'The Host replay cache is full; service authentication is temporarily unavailable.');
       }
-      this.replay.set(replayKey, now + MAX_CLOCK_SKEW_MS);
+      // Retain the marker until the Authenticator timestamp is outside the
+      // accepted skew window, including when the client clock is in the future.
+      this.replay.set(replayKey, authenticator.ctime.getTime() + MAX_CLOCK_SKEW_MS);
 
       const groupSids = groupSidsFromPac(domain.domainSid, pacLogon);
       return { ok: true, result: {
