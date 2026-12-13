@@ -1273,7 +1273,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // The Windows command surface uses the same Host-owned cache API. kinit is
   // explicitly a WinLab training helper; klist follows the Windows command
   // shape for listing, requesting a service ticket and purging the cache.
-  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, httpHost, password }) => {
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, cifsSpn, httpHost, password }) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domainSid = (await ws.directory.domain()).result.domainSid;
     const console = new ws.term.TextConsole({ inputs: [password] });
@@ -1315,6 +1315,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
     const httpIdentity = JSON.parse(httpBodyText);
 
+    await cmd.execute('klist get "' + cifsSpn + '"');
+    const smbTicketOutput = console.text();
+    const smbTicketExitCode = cmd.lastExit;
+    console.clear();
+    const smbSession = await ws.protocol.smb.sessionSetup('192.168.10.10', httpHost);
+
     await cmd.execute('klist');
     const serviceList = console.text();
     console.clear();
@@ -1347,10 +1353,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
         containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
       },
       httpIdentity, domainSid,
+      smbTicketOutput, smbTicketExitCode, smbSession,
       powershellList, powershellErrors,
       purgeOutput, purgeExitCode, emptyList, emptyCache
     };
-  }, { serviceSpn: hostSpn, httpSpn, httpHost, password: 'Hosted-Test-Local!2026' });
+  }, { serviceSpn: hostSpn, httpSpn, cifsSpn: httpSpnRegistration.cifsSpn, httpHost, password: 'Hosted-Test-Local!2026' });
 
   expect(ticketCommands.kinitExitCode).toBe(0);
   expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
@@ -1379,14 +1386,29 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     servicePrincipalName: httpSpn.toLowerCase()
   });
   expect(ticketCommands.httpIdentity.groupSids).toContain(ticketCommands.domainSid + '-512');
-  expect(ticketCommands.serviceList).toContain('Cached Tickets: (3)');
+  expect(ticketCommands.smbTicketExitCode).toBe(0);
+  expect(ticketCommands.smbTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.smbSession).toMatchObject({
+    serverAddress: '192.168.10.10',
+    serverMachineId: 'server-01',
+    serviceInstanceId: 'smb-server-01',
+    dialect: 0x0210,
+    authenticated: true,
+    principalSid: ticketCommands.httpAuth.principalSid,
+    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+  });
+  expect(ticketCommands.smbSession.sessionId).toMatch(/^[0-9a-f]{16}$/);
+  expect(ticketCommands.smbSession.groupSids).toContain(ticketCommands.domainSid + '-512');
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (4)');
   expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
   expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
   expect(ticketCommands.powershellErrors).toBe(0);
-  expect(ticketCommands.powershellList).toContain('Cached Tickets: (3)');
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (4)');
   expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
   expect(ticketCommands.purgeExitCode).toBe(0);
-  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 3');
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 4');
   expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
   expect(ticketCommands.emptyCache).toMatchObject({
     principalName: null, principalSid: null, realm: null, tickets: []
