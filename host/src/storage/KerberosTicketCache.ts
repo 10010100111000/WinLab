@@ -190,6 +190,29 @@ export class KerberosTicketCache {
     return true;
   }
 
+  getServiceTicket(
+    scope: KerberosTicketCacheScope,
+    servicePrincipalName: string,
+    now = Date.now()
+  ): KerberosServiceTicket | null {
+    const state = this.state;
+    if (!state || !sameScope(state.scope, scope)) return null;
+    if (state.tgt.endTime.getTime() <= now) {
+      this.clearState();
+      return null;
+    }
+    const key = typeof servicePrincipalName === 'string' ? servicePrincipalName.trim().toLowerCase() : '';
+    if (!key) return null;
+    const entry = state.serviceTickets.get(key);
+    if (!entry) return null;
+    if (entry.ticket.endTime.getTime() <= now) {
+      zeroServiceTicket(entry.ticket);
+      state.serviceTickets.delete(key);
+      return null;
+    }
+    return cloneServiceTicket(entry.ticket);
+  }
+
   list(scope: KerberosTicketCacheScope, now = Date.now()): KerberosTicketCacheSnapshot {
     const state = this.state;
     if (!state || !sameScope(state.scope, scope)) {
