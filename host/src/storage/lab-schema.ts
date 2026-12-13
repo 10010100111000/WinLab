@@ -136,6 +136,16 @@ const DnsServiceConfigurationSchema = z.object({
 const DnsServiceRuntimeDataSchema = z.object({
   zones: z.record(z.string(), DnsZoneStateSchema)
 });
+
+const HttpServiceConfigurationSchema = z.object({
+  listenOn: z.literal('bound-interfaces'),
+  authentication: z.literal('kerberos-negotiate'),
+  servicePrincipalNames: z.array(z.string().min(6).max(512)
+    .regex(/^HTTP\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)).max(32)
+}).strict();
+const HttpServiceRuntimeDataSchema = z.object({
+  requestCount: z.number().int().nonnegative()
+}).strict();
 const ServiceInstanceBaseSchema = z.object({
   id,
   hostMachineId: id,
@@ -149,6 +159,15 @@ const DnsServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
   configuration: DnsServiceConfigurationSchema,
   runtimeData: DnsServiceRuntimeDataSchema
 });
+const HttpServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
+  serviceType: z.literal('http'),
+  bindings: z.array(ServiceBindingSchema.refine(
+    binding => binding.port === 80 && binding.transport === 'tcp',
+    'HTTP v1 bindings must use TCP port 80'
+  )).min(1).max(32),
+  configuration: HttpServiceConfigurationSchema,
+  runtimeData: HttpServiceRuntimeDataSchema
+});
 const ReservedProtocolServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
   serviceType: z.enum(['dhcp', 'ldap', 'kerberos-kdc', 'smb', 'rpc', 'winrm']),
   status: z.literal('stopped'),
@@ -158,6 +177,7 @@ const ReservedProtocolServiceInstanceSchema = ServiceInstanceBaseSchema.extend({
 });
 const ServiceInstanceSchema = z.discriminatedUnion('serviceType', [
   DnsServiceInstanceSchema,
+  HttpServiceInstanceSchema,
   ReservedProtocolServiceInstanceSchema
 ]);
 const ProtocolServiceEventSchema = z.object({
