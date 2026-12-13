@@ -142,7 +142,7 @@ export class KerberosTicketCacheService {
     try {
       return {
         ok: true,
-        result: this.cache.storeTgt(scope, account.objectSid, located.result.selected.address, acquired.result)
+        result: this.cache.storeTgt(scope, account.objectSid, located.result.selected.address, acquired.result, this.now())
       };
     } catch {
       return fail('KRB_CACHE_STORE_FAILED', 'The validated TGT could not be stored in the Host credential cache.');
