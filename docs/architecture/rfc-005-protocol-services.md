@@ -710,7 +710,7 @@ The Host constructs the RFC 4121 Authenticator and SPNEGO token from the cached 
 
 ### Host SMB2.1 Kerberos Session Setup v0.1
 
-The Host protocol-service registry supports an SMB service instance bound to the Machine's active Network Interfaces on TCP port 445. Its allowed service principals use the `CIFS/hostname` form and must resolve to one live Directory service account with an available Kerberos key. The Runtime can synchronize the service through `WS.protocol.smb.syncService()`; the service instance, bindings, ServerGuid and counters are Host-owned Lab service state.
+The Host protocol-service registry supports an SMB service instance bound to the Machine's active Network Interfaces on TCP port 445. Its allowed service principals use the `CIFS/hostname` form and must resolve to one live Directory service account with an available Kerberos key. The Runtime currently synchronizes the service explicitly through `WS.protocol.smb.syncService()`; automatic synchronization with the Windows `LanmanServer` service lifecycle is not yet wired. The service instance, bindings, ServerGuid and counters are Host-owned Lab service state.
 
 The initial SMB wire profile implements:
 
