@@ -572,6 +572,7 @@ export class SmbServiceEngine {
     if (!this.negotiations.has(key) && this.negotiations.size >= MAX_NEGOTIATIONS) {
       return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.negotiate.failed', { reason: 'negotiation-cache-full' });
     }
+    this.negotiations.get(key)?.clientGuid.fill(0);
     this.negotiations.set(key, {
       labId: lab.metadata.id,
       clientMachineId: path.sourceMachineId,
@@ -618,10 +619,11 @@ export class SmbServiceEngine {
 
     let token: Uint8Array | null = null;
     let apReq: Uint8Array | null = null;
+    let parsedApReq: ReturnType<typeof decodeApReq> | null = null;
     try {
       token = request.securityBuffer.slice();
       apReq = decodeSpnegoInitialToken(token).apReq;
-      const parsedApReq = decodeApReq(apReq);
+      parsedApReq = decodeApReq(apReq);
       if (parsedApReq.ticket.sname.nameType !== 2
         || parsedApReq.ticket.sname.nameString.length !== 2
         || parsedApReq.ticket.sname.nameString[0].toLowerCase() !== 'cifs') {
@@ -664,6 +666,7 @@ export class SmbServiceEngine {
         expiresAt: Date.parse(authentication.result.endTime)
       };
       this.sessions.set(sessionKey(sessionId), session);
+      negotiation.clientGuid.fill(0);
       this.negotiations.delete(key);
       return {
         payload: encodeSmb2SessionSetupResponse(
@@ -691,6 +694,8 @@ export class SmbServiceEngine {
     } finally {
       token?.fill(0);
       apReq?.fill(0);
+      parsedApReq?.ticket.encryptedPart.cipher.fill(0);
+      parsedApReq?.authenticator.cipher.fill(0);
       request.securityBuffer.fill(0);
     }
   }
