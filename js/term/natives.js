@@ -876,6 +876,127 @@
     return 0;
   });
 
+  /* ================================================================ Kerberos ticket cache */
+  const kerberosEtypeName = etype => ({
+    17: 'AES-128-CTS-HMAC-SHA1-96',
+    18: 'AES-256-CTS-HMAC-SHA1-96'
+  }[etype] || 'etype ' + etype);
+  const kerberosUsage = [
+    'KLIST [GET <service/host> | PURGE]',
+    '',
+    'Displays or manages tickets in the current WinLab Kerberos credential context.',
+    '  GET       Request and cache a service ticket using the current TGT.',
+    '  PURGE     Remove all tickets from the current Runtime cache.',
+    '',
+    'KINIT <sAMAccountName>',
+    '  WinLab training helper (not a built-in Windows command). Acquires a TGT',
+    '  for a joined Domain user. The password is requested securely.'
+  ].join('\n');
+  function kerberosUnavailable(io, command) {
+    if (!WS.runtime?.hosted || !WS.protocol?.kerberos) {
+      io.writeLine('ERROR: ' + command + ' requires the Hosted Kerberos service.');
+      return true;
+    }
+    return false;
+  }
+  function writeKerberosCache(io, cache) {
+    const tickets = cache && Array.isArray(cache.tickets) ? cache.tickets : [];
+    if (!tickets.length) {
+      io.writeLine('Cached Tickets: (0)');
+      return;
+    }
+    io.writeLine('Current Kerberos credential context: ' + cache.principalName + ' @ ' + cache.realm);
+    io.writeLine('Cached Tickets: (' + tickets.length + ')');
+    for (let i = 0; i < tickets.length; i++) {
+      const ticket = tickets[i];
+      io.writeLine('');
+      io.writeLine('#' + i + '> Client: ' + ticket.clientName + ' @ ' + ticket.realm);
+      io.writeLine('     Server: ' + ticket.serverName + ' @ ' + ticket.realm);
+      io.writeLine('KerbTicket Encryption Type: ' + kerberosEtypeName(ticket.encryptionType));
+      io.writeLine('Session Key Type: ' + kerberosEtypeName(ticket.sessionKeyType));
+      io.writeLine('Ticket Flags: ' + ticket.ticketFlags);
+      io.writeLine('Start Time: ' + ticket.startTime);
+      io.writeLine('End Time:   ' + ticket.endTime);
+      if (ticket.renewTill) io.writeLine('Renew Time: ' + ticket.renewTill);
+    }
+  }
+  defineNative('kinit', async (argv, io) => {
+    if (kerberosUnavailable(io, 'kinit')) return 1;
+    if (argv.length === 1 && /^\/?\?$/.test(argv[0])) {
+      io.writeLine(kerberosUsage);
+      return 0;
+    }
+    if (argv.length !== 1 || !argv[0] || /^[-/]/.test(argv[0])) {
+      io.writeLine('Usage: kinit <sAMAccountName>\nType "kinit /?" for help.');
+      return 1;
+    }
+    const principal = argv[0].trim();
+    let password = await io.readLine({ prompt: 'Password for ' + principal + ':', secure: true });
+    if (password == null) return 1;
+    let result;
+    try {
+      result = await WS.protocol.kerberos.kinit(principal, password);
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : 'The KDC request failed.';
+      io.writeLine('kinit: ' + error);
+      password = '';
+      return 1;
+    }
+    password = '';
+    if (!result || !result.principalName || !result.tickets?.some(ticket => ticket.kind === 'TGT')) {
+      io.writeLine('kinit: The KDC did not create a Ticket-Granting Ticket.');
+      return 1;
+    }
+    io.writeLine('A Ticket-Granting Ticket has been acquired for ' + result.principalName + ' @ ' + result.realm + '.');
+    io.writeLine('Use "klist" to display the current ticket cache.');
+    return 0;
+  });
+  defineNative('klist', async (argv, io) => {
+    if (kerberosUnavailable(io, 'klist')) return 1;
+    if (argv.length === 1 && /^\/?\?$/.test(argv[0])) {
+      io.writeLine(kerberosUsage);
+      return 0;
+    }
+    if (!argv.length) {
+      try {
+        writeKerberosCache(io, await WS.protocol.kerberos.listCache());
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'The ticket cache could not be read.'));
+        return 1;
+      }
+    }
+    const action = String(argv[0]).toLowerCase();
+    if (action === 'purge' && argv.length === 1) {
+      try {
+        const result = await WS.protocol.kerberos.purgeCache();
+        io.writeLine('Ticket(s) purged: ' + (result?.purged || 0));
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'The ticket cache could not be purged.'));
+        return 1;
+      }
+    }
+    if (action === 'get' && argv.length === 2) {
+      try {
+        const result = await WS.protocol.kerberos.getServiceTicket(argv[1]);
+        writeKerberosCache(io, result);
+        if (!result?.tickets?.some(ticket => ticket.kind === 'Service'
+          && ticket.serverName.toLowerCase() === argv[1].toLowerCase())) {
+          io.writeLine('ERROR: The requested service ticket was not cached.');
+          return 1;
+        }
+        io.writeLine('A service ticket for ' + argv[1] + ' has been retrieved successfully.');
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'The service ticket could not be retrieved.'));
+        return 1;
+      }
+    }
+    io.writeLine(kerberosUsage);
+    return 1;
+  });
+
   /* ================================================================ hostname / whoami / systeminfo */
   defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
   defineNative('whoami', (argv, io) => {
