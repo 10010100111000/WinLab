@@ -151,7 +151,7 @@ export class KerberosTicketCache {
       tgt: cloneTgt(tgt),
       serviceTickets: new Map()
     };
-    return this.list(scope);
+    return this.list(scope, now);
   }
 
   getTgt(scope: KerberosTicketCacheScope, now = Date.now()): CachedKerberosTgt | null {
