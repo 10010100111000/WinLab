@@ -1169,7 +1169,11 @@ describe('Kerberos KDC AS Exchange', () => {
     const nextPassword = encodeUtf16Le('Next-Machine-Trust-Password!2026');
     const nextPair = await machineTrustVault.rotatePair(trustScope, pair, nextPassword);
     nextPassword.fill(0);
-    currentReplica.objects[computer.id].machineTrustRef = nextPair.dc;
+    // Network delivery commits replace the in-memory Lab snapshot. Re-resolve
+    // the writable replica instead of mutating the stale pre-delivery object.
+    const rotatedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    rotatedReplica.objects[computer.id].machineTrustRef = nextPair.dc;
     repository.lab.runtimeState.machines[clientMachineId].domainMembership!.machineTrustRef = nextPair.member;
 
     const rotatedTicket = await new KerberosTgsClient(kdc, () => fixedNow + 3000).requestServiceTicket({
