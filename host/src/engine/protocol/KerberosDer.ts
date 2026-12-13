@@ -106,7 +106,7 @@ export function derOctetString(value: Uint8Array): Uint8Array {
 export function derObjectIdentifier(value: string): Uint8Array {
   requireDer(typeof value === 'string' && value.length <= 128, 'DER OBJECT IDENTIFIER is invalid.');
   const parts = value.split('.').map(part => {
-    requireDer(/^(0|[1-9]\\d*)$/.test(part), 'DER OBJECT IDENTIFIER arc is invalid.');
+    requireDer(/^(0|[1-9]\d*)$/.test(part), 'DER OBJECT IDENTIFIER arc is invalid.');
     const arc = BigInt(part);
     requireDer(arc >= 0n && arc <= 0xffffffffffffffffn, 'DER OBJECT IDENTIFIER arc is outside the supported range.');
     return arc;
