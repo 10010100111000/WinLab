@@ -2052,8 +2052,9 @@ export class DirectoryEngine {
             const link = links[index];
             const order = index + 1;
             const flags = link.options || 0;
+            const isNewLink = action === 'link' && link.targetObjectId === gpo.id;
             const optionsChanged = link.id === existing?.id && action === 'update' && originalOptions !== flags;
-            const changed = originalOrders.get(link.id) !== order || optionsChanged;
+            const changed = !isNewLink && (originalOrders.get(link.id) !== order || optionsChanged);
             if (changed) {
               link.order = order;
               link.version += 1;
