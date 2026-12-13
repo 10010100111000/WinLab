@@ -1969,6 +1969,87 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'gpo.create') {
+      const createArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== createArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: createArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'GPO creation requires an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const displayName = createArguments.displayName.trim();
+          const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
+          if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND', 'The active Domain Controller has no SYSVOL Replica.'), changed: false };
+          const policies = Object.values(writer.replica.objects).find(object =>
+            object.lifecycle === 'live' && object.rdnValue.toLowerCase() === 'policies'
+            && !!object.parentId && writer.replica.objects[object.parentId]?.rdnValue.toLowerCase() === 'system');
+          if (!policies) return { value: failure('DIRECTORY_NOT_FOUND', 'The domain Policies container does not exist.'), changed: false };
+          const existing = Object.values(writer.replica.objects).find(object =>
+            object.lifecycle === 'live'
+            && object.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')
+            && object.attributes.displayName?.some(value => value.type === 'string'
+              && value.value.toLowerCase() === displayName.toLowerCase()));
+          if (existing) return { value: failure('DIRECTORY_OBJECT_EXISTS', 'A Group Policy Object with this display name already exists.'), changed: false };
+          const classGuid = 'f30e3bc2-9ff0-11d1-b603-0000f80367c1';
+          const createPermission = checkAccess(current, writer.replica, policies, DirectoryAccessMask.CreateChild, classGuid);
+          if (!createPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Create Child permission for groupPolicyContainer objects in the Policies container.', createPermission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const guid = crypto.randomUUID().toLowerCase();
+          const guidWithBraces = '{' + guid.toUpperCase() + '}';
+          const domainPath = '\\\\' + callerDomain.dnsName + '\\\\SYSVOL\\\\' + callerDomain.dnsName
+            + '\\\\Policies\\\\' + guidWithBraces;
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          const object = addObject(writer.replica, writer.replica.partitionId, callerDomain.domainSid, this.now(),
+            allocator, ['top', 'groupPolicyContainer'], 'CN', guidWithBraces, policies, {
+              displayName: stringValue(displayName),
+              gPCFileSysPath: stringValue(domainPath),
+              versionNumber: integerValue(0),
+              flags: integerValue(0)
+            }, { objectGuid: guid, ownerSid: authContext?.principalSid || callerDomain.domainSid + '-512' });
+          const relativePath = 'Policies/' + guidWithBraces + '/GPT.INI';
+          sysvol.files[relativePath] = {
+            path: relativePath,
+            contentBase64: encodeBase64('[General]\\r\\nVersion=0\\r\\n'),
+            version: 0,
+            modifiedAt: this.now()
+          };
+          sysvol.version += 1;
+          writer.replica.highestCommittedUsn = allocator.value;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.gpo.created', {
+            gpoObjectId: object.id,
+            objectGuid: object.objectGuid,
+            displayName,
+            sysvolPath: relativePath,
+            versionNumber: 0
+          }, writer.dc.id);
+          return {
+            value: {
+              ok: true,
+              result: { object, sysvolFiles: [sysvol.files[relativePath]], sysvolReplicaVersion: sysvol.version },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Group Policy Object could not be created.');
+      }
+    }
+
     if (parsed.data.operation === 'gpo.link.mutate') {
       const argumentsValue = parsed.data.arguments;
       try {
