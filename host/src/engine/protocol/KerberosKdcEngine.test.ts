@@ -11,6 +11,9 @@ import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticat
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosKdcEngine } from './KerberosKdcEngine';
 import { KerberosApEngine } from './KerberosApEngine';
+import { HttpServiceEngine } from './HttpServiceEngine';
+import { decodeHttpResponse } from './HttpWire';
+import { encodeSpnegoInitialToken } from './KerberosGssWire';
 import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
 import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey, kerberosComputerSalt } from './KerberosAesCrypto';
@@ -79,6 +82,12 @@ function encodeGssAuthenticator(
   } finally {
     checksum.fill(0);
   }
+}
+
+function encodeBase64(value: Uint8Array): string {
+  let binary = '';
+  for (const byte of value) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 class MemoryRepository {
@@ -696,6 +705,109 @@ describe('Kerberos KDC AS Exchange', () => {
     tamperedApRequest.fill(0);
 
     apEngine.dispose();
+
+    // Exercise the actual Host HTTP endpoint: TCP PDU -> HTTP/1.1 ->
+    // SPNEGO NegTokenInit -> Kerberos GSS AP-REQ -> PAC-authenticated identity.
+    const httpService = new HttpServiceEngine(
+      repository as any, network,
+      new KerberosApEngine(repository as any, keyVault, () => fixedNow + 2500),
+      () => fixedNow + 2500
+    );
+    const httpSync = await httpService.syncService(labId, dcMachineId, {
+      installed: true,
+      status: 'running',
+      servicePrincipalNames: [spn]
+    });
+    expect(httpSync.ok).toBe(true);
+    if (!httpSync.ok) throw new Error(httpSync.error.code + ': ' + httpSync.error.message);
+
+    const httpAuthenticatorPlaintext = encodeGssAuthenticator(
+      realm, { nameType: 1, nameString: ['Administrator'] },
+      777777, new Date(fixedNow + 3000), 0x10203044
+    );
+    const httpAuthenticatorCipher = await kerberosAesEncrypt(
+      serviceTicket.result.sessionKey.value, 11, httpAuthenticatorPlaintext
+    );
+    const httpApReq = encodeApReq({
+      apOptions: new Uint8Array(4),
+      ticket: serviceTicket.result.ticket,
+      authenticator: { etype: serviceTicket.result.sessionKey.etype, cipher: httpAuthenticatorCipher }
+    });
+    const spnegoToken = encodeSpnegoInitialToken(httpApReq);
+    const spnegoBase64 = encodeBase64(spnegoToken);
+    const httpRequestPayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: web.corp.example.test\\r\\n'
+      + 'Authorization: Negotiate ' + spnegoBase64 + '\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
+    );
+    const httpExchange = await httpService.request(labId, clientMachineId, {
+      serverAddress: '192.168.10.10',
+      requestPayload: httpRequestPayload
+    });
+    expect(httpExchange.ok).toBe(true);
+    if (!httpExchange.ok) throw new Error(httpExchange.error.code + ': ' + httpExchange.error.message);
+    const httpResponse = decodeHttpResponse(httpExchange.result.responsePayload);
+    expect(httpResponse.status).toBe(200);
+    const whoAmI = JSON.parse(new TextDecoder().decode(httpResponse.body));
+    expect(whoAmI).toMatchObject({
+      authenticated: true,
+      principalName: 'administrator',
+      principalSid: admin.objectSid,
+      realm: domain.dnsName,
+      servicePrincipalName: spn.toLowerCase()
+    });
+    expect(whoAmI.groupSids).toContain(domain.domainSid + '-513');
+
+    const replayedHttpExchange = await httpService.request(labId, clientMachineId, {
+      serverAddress: '192.168.10.10',
+      requestPayload: httpRequestPayload
+    });
+    expect(replayedHttpExchange.ok).toBe(true);
+    if (replayedHttpExchange.ok) {
+      expect(decodeHttpResponse(replayedHttpExchange.result.responsePayload).status).toBe(401);
+    }
+
+    const unauthenticatedRequest = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: web.corp.example.test\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
+    );
+    const challenge = await httpService.request(labId, clientMachineId, {
+      serverAddress: '192.168.10.10',
+      requestPayload: unauthenticatedRequest
+    });
+    expect(challenge.ok).toBe(true);
+    if (challenge.ok) {
+      const challengeResponse = decodeHttpResponse(challenge.result.responsePayload);
+      expect(challengeResponse.status).toBe(401);
+      expect(challengeResponse.headers['www-authenticate']).toBe('Negotiate');
+    }
+
+    const wrongHostRequest = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: other.corp.example.test\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
+    );
+    const wrongHost = await httpService.request(labId, clientMachineId, {
+      serverAddress: '192.168.10.10',
+      requestPayload: wrongHostRequest
+    });
+    expect(wrongHost.ok).toBe(true);
+    if (wrongHost.ok) expect(decodeHttpResponse(wrongHost.result.responsePayload).status).toBe(421);
+
+    const httpEvents = JSON.stringify(repository.lab.runtimeState.serviceEvents);
+    expect(httpEvents).toContain('protocol.http.request.completed');
+    expect(httpEvents).not.toContain(spnegoBase64);
+    expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).toContain('"destinationPort":80');
+
+    httpAuthenticatorPlaintext.fill(0);
+    httpAuthenticatorCipher.fill(0);
+    httpApReq.fill(0);
+    spnegoToken.fill(0);
+    httpRequestPayload.fill(0);
+    unauthenticatedRequest.fill(0);
+    wrongHostRequest.fill(0);
     apAuthenticatorPlaintext.fill(0);
     apAuthenticatorCipher.fill(0);
     apRequestPayload.fill(0);
