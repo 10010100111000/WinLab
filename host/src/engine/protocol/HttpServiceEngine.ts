@@ -129,7 +129,7 @@ function base64Decode(value: string): Uint8Array | null {
   }
 }
 
-function response(status: number, headers: Record<string, string> = {}, body = new Uint8Array()): Uint8Array {
+function response(status: number, headers: Record<string, string> = {}, body: Uint8Array = new Uint8Array()): Uint8Array {
   return encodeHttpResponse({ status, headers, body });
 }
 
