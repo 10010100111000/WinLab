@@ -278,6 +278,40 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(() => decodePacLogonInfo(fixture)).toThrow(/H bit/i);
   });
 
+  it('rejects malformed ExtraSids counts, duplicate referents and truncated SID data', () => {
+    const fixture = makeExtraSidsNdrFixture();
+    const baseLength = encodePacLogonInfo({
+      ...logonInfo,
+      userFlags: 0,
+      extraSids: [],
+      resourceGroupDomainSid: undefined,
+      resourceGroupIds: []
+    }).length;
+
+    const countMismatch = fixture.slice();
+    new DataView(countMismatch.buffer).setUint32(baseLength, 1, true);
+    expect(() => decodePacLogonInfo(countMismatch)).toThrow(/ExtraSids array count/i);
+
+    const duplicateSidPointer = fixture.slice();
+    const duplicateView = new DataView(duplicateSidPointer.buffer);
+    duplicateView.setUint32(baseLength + 12, duplicateView.getUint32(baseLength + 4, true), true);
+    expect(() => decodePacLogonInfo(duplicateSidPointer)).toThrow(/duplicate NDR referent/i);
+
+    const missingDFlag = fixture.slice();
+    new DataView(missingDFlag.buffer).setUint32(136, 0, true);
+    expect(() => decodePacLogonInfo(missingDFlag)).toThrow(/D bit/i);
+
+    const truncatedSid = fixture.slice(0, -1);
+    new DataView(truncatedSid.buffer).setUint32(8, truncatedSid.length - 16, true);
+    expect(() => decodePacLogonInfo(truncatedSid)).toThrow(/SID sub-authorities are truncated/i);
+  });
+
+  it('requires UserFlags H when a resource-group SID or membership array is present', () => {
+    const fixture = makeExtraSidsNdrFixture(true);
+    new DataView(fixture.buffer).setUint32(136, 0x20, true);
+    expect(() => decodePacLogonInfo(fixture)).toThrow(/H bit/i);
+  });
+
   it('rejects truncated NDR data and duplicate unique-pointer referents', () => {
     const encoded = encodePacLogonInfo(logonInfo);
     expect(() => decodePacLogonInfo(encoded.slice(0, -1))).toThrow(/length|truncated/i);
