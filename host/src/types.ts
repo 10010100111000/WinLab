@@ -256,7 +256,7 @@ export interface NetworkSimulationEvent {
   payload: Record<string, unknown>;
 }
 
-export type ProtocolServiceKind = 'dns' | 'dhcp' | 'ldap' | 'kerberos-kdc' | 'smb' | 'rpc' | 'winrm';
+export type ProtocolServiceKind = 'dns' | 'http' | 'dhcp' | 'ldap' | 'kerberos-kdc' | 'smb' | 'rpc' | 'winrm';
 export type ProtocolServiceStatus = 'stopped' | 'starting' | 'running' | 'failed';
 
 export interface ServiceBinding {
@@ -327,15 +327,32 @@ export interface DnsServiceInstanceState extends ServiceInstanceBase {
   runtimeData: DnsServiceRuntimeData;
 }
 
+export interface HttpServiceConfiguration {
+  listenOn: 'bound-interfaces';
+  authentication: 'kerberos-negotiate';
+  servicePrincipalNames: string[];
+}
+
+export interface HttpServiceRuntimeData {
+  requestCount: number;
+}
+
+export interface HttpServiceInstanceState extends ServiceInstanceBase {
+  serviceType: 'http';
+  bindings: ServiceBinding[];
+  configuration: HttpServiceConfiguration;
+  runtimeData: HttpServiceRuntimeData;
+}
+
 export interface ReservedProtocolServiceInstanceState extends ServiceInstanceBase {
-  serviceType: Exclude<ProtocolServiceKind, 'dns'>;
+  serviceType: Exclude<ProtocolServiceKind, 'dns' | 'http'>;
   status: 'stopped';
   bindings: [];
   configuration: Record<string, unknown>;
   runtimeData: Record<string, unknown>;
 }
 
-export type ServiceInstanceState = DnsServiceInstanceState | ReservedProtocolServiceInstanceState;
+export type ServiceInstanceState = DnsServiceInstanceState | HttpServiceInstanceState | ReservedProtocolServiceInstanceState;
 
 export interface ProtocolServiceEvent {
   id: string;
