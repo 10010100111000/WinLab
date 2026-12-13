@@ -49,9 +49,16 @@ export const HttpExchangeRequestSchema = z.object({
     && value.length >= 1 && value.length <= 4280)
 }).strict();
 
+export const HttpWhoAmIRequestSchema = z.object({
+  serverAddress: ipv4Text,
+  host: z.string().trim().min(1).max(253)
+    .regex(/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i)
+}).strict();
+
 export type DcLocatorRequest = z.infer<typeof DcLocatorRequestSchema>;
 export type HttpServiceSyncRequest = z.infer<typeof HttpServiceSyncRequestSchema>;
 export type HttpExchangeRequest = z.infer<typeof HttpExchangeRequestSchema>;
+export type HttpWhoAmIRequest = z.infer<typeof HttpWhoAmIRequestSchema>;
 
 export const DnsRecordInputSchema = z.discriminatedUnion('type', [
   z.object({ ownerName, ttl, type: z.literal('A'), data: z.object({ address: ipv4Text }).strict() }).strict(),
