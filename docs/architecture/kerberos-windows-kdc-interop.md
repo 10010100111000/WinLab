@@ -17,6 +17,8 @@ The probe cannot verify PAC_KDC_CHECKSUM, PAC_TICKET_CHECKSUM or PAC_EXTENDED_KD
 
 Use a disposable Windows Server domain and non-privileged test accounts. The KDC must be reachable from the machine running the probe on UDP/TCP 88.
 
+The AS client principal can be either a user or a computer account. For a computer-account test, set WINLAB_KDC_USER to the computer sAMAccountName including its trailing $, and use that machine account's current password. To test the same machine as the service principal, also set WINLAB_KDC_SERVICE_ACCOUNT to the same sAMAccountName and WINLAB_KDC_SERVICE_KIND=computer; request a HOST/<machine-fqdn> SPN registered on that computer account.
+
 Create a test user and a service account. Register the SPN on the service account, for example:
 
 ~~~powershell
@@ -58,7 +60,7 @@ The probe prints a JSON summary. It never prints either password or raw ticket /
 
 ## Acceptance boundary
 
-A successful run establishes that the production WinLab client can complete a password-based AS exchange and a same-realm TGS exchange with the tested Windows KDC, decrypt the service ticket with the supplied service key, parse the returned PAC profile, match PAC account identity to the requested user, and verify the service-key PAC checksum.
+A successful run establishes that the production WinLab client can complete a password-based AS exchange and a same-realm TGS exchange with the tested Windows KDC, decrypt the service ticket with the supplied service key, parse the returned PAC profile, match PAC account identity to the requested user or computer principal, and verify the service-key PAC checksum. When the AS principal is a computer account, the run additionally exercises Windows machine-account pre-authentication and AES service-key derivation.
 
 It does not establish:
 

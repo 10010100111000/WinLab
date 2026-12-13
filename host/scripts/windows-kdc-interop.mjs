@@ -12,7 +12,7 @@ const HELP = [
   'Required environment:',
   '  WINLAB_KDC_HOST                 DC IPv4 address or DNS name',
   '  WINLAB_KDC_REALM                AD DNS realm, e.g. CORP.EXAMPLE.TEST',
-  '  WINLAB_KDC_USER                 Test user sAMAccountName',
+  '  WINLAB_KDC_USER                 Test user or computer sAMAccountName (include $ for computers)',
   '  WINLAB_KDC_PASSWORD             Test user password',
   '  WINLAB_KDC_SPN                  Registered service SPN',
   '  WINLAB_KDC_SERVICE_ACCOUNT      Service account sAMAccountName',
