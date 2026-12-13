@@ -63,7 +63,7 @@ describe('Bounded Host HTTP/1.1 PDU codec', () => {
       'a'.repeat(64) + '.corp.example.test'
     ]) {
       expect(() => decodeHttpRequest(encoder.encode(
-        'GET /__winlab/whoami HTTP/1.1\\r\\nHost: ' + host + '\\r\\n\\r\\n'
+        'GET /__winlab/whoami HTTP/1.1\r\nHost: ' + host + '\r\n\r\n'
       ))).toThrow();
     }
   });
