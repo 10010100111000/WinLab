@@ -607,14 +607,15 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
   const hasResourceGroupFlag = (userFlags & PAC_USER_FLAG_RESOURCE_GROUPS) !== 0;
   const hasResourceGroups = resourceDomainSidReferent !== 0
     || resourceGroupCount > 0 || resourceGroupReferent !== 0;
-  requirePac((userFlags & ~(PAC_USER_FLAG_EXTRA_SIDS | PAC_USER_FLAG_RESOURCE_GROUPS)) === 0,
-    'PAC UserFlags contains flags that are not valid for Kerberos authentication.');
+  // MS-PAC requires unknown UserFlags bits and Reserved1 / Reserved3 to be
+  // zero when sent, but explicitly says receivers MUST ignore them. Only D/H
+  // carry KILE referent-presence semantics here.
   requirePac(hasExtraSidFlag === (sidCount > 0) && hasExtraSidFlag === (extraSidsReferent !== 0),
     'PAC UserFlags D bit does not match SidCount / ExtraSids.');
   requirePac(hasResourceGroupFlag === hasResourceGroups,
     'PAC UserFlags H bit does not match the resource-group fields.');
-  requirePac(reserved1[0] === 0 && reserved1[1] === 0 && reserved3 === 0 && subAuthStatus === 0,
-    'PAC reserved and subauthentication fields must be zero for this Kerberos profile.');
+  requirePac(subAuthStatus === 0,
+    'PAC SubAuthStatus must be zero for this Kerberos profile.');
 
   let domainSid = '';
   if (domainSidReferent !== 0) {

@@ -197,7 +197,7 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     expect(decoded.passwordLastSet).toBe(fileTimeFromDate(new Date('2026-12-01T00:00:00.000Z')));
   });
 
-  it('rejects Kerberos PAC logon data with invalid UserFlags, session keys or reserved fields', () => {
+  it('enforces KILE UserFlags D/H semantics and ignores reserved or unknown fields on receipt', () => {
     const encoded = encodePacLogonInfo(logonInfo);
     const withoutD = encoded.slice();
     new DataView(withoutD.buffer).setUint32(136, 0, true);
@@ -207,9 +207,17 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     sessionKey[140] = 1;
     expect(() => decodePacLogonInfo(sessionKey)).toThrow(/UserSessionKey/i);
 
-    const reserved = encoded.slice();
-    new DataView(reserved.buffer).setUint32(176, 1, true);
-    expect(() => decodePacLogonInfo(reserved)).toThrow(/reserved/i);
+    const ignoredFields = encoded.slice();
+    const ignoredView = new DataView(ignoredFields.buffer);
+    ignoredView.setUint32(136, 0x80000020, true);
+    ignoredView.setUint32(176, 1, true);
+    ignoredView.setUint32(180, 2, true);
+    ignoredView.setUint32(212, 3, true);
+    expect(decodePacLogonInfo(ignoredFields)).toMatchObject({
+      userFlags: 0x80000020,
+      reserved1: [1, 2],
+      reserved3: 3
+    });
   });
 
   it('decodes an independently assembled ExtraSids conformant array and nested RPC_SID pointers', () => {
