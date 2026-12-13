@@ -16,6 +16,8 @@ import { decodeHttpResponse } from './HttpWire';
 import { encodeSpnegoInitialToken } from './KerberosGssWire';
 import { KerberosAsClient, type KerberosTgt } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
+import { KerberosTicketCacheService } from './KerberosTicketCacheService';
+import { KerberosTicketCache } from '../../storage/KerberosTicketCache';
 import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey, kerberosComputerSalt } from './KerberosAesCrypto';
 import { decodeTgsRep, encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
 import { decodePac, decodePacAuthorizationData, decodePacClientInfo, decodePacRequestorSid, fileTimeFromDate, PAC_BUFFER_TYPE, verifyPacSignatures, verifyPacTgtSignatures } from './KerberosPac';
@@ -708,10 +710,22 @@ describe('Kerberos KDC AS Exchange', () => {
 
     // Exercise the actual Host HTTP endpoint: TCP PDU -> HTTP/1.1 ->
     // SPNEGO NegTokenInit -> Kerberos GSS AP-REQ -> PAC-authenticated identity.
+    const ticketCache = new KerberosTicketCache();
+    const cacheScope = { labId, machineId: clientMachineId, runtimeId: clientRuntimeId };
+    ticketCache.storeTgt(cacheScope, admin.objectSid!, '192.168.10.10', tgt.result, fixedNow + 2000);
+    expect(ticketCache.storeServiceTicket(
+      cacheScope, admin.objectSid!, serviceTicket.result, fixedNow + 2000
+    )).toBe(true);
+    const ticketCacheService = new KerberosTicketCacheService(
+      repository as any,
+      { locate: async () => ({ ok: false, error: { code: 'unused', message: 'not used by the cached-token path' } }) } as any,
+      kdc, ticketCache, () => fixedNow + 3000
+    );
     const httpService = new HttpServiceEngine(
       repository as any, network,
-      new KerberosApEngine(repository as any, keyVault, () => fixedNow + 2500),
-      () => fixedNow + 2500
+      new KerberosApEngine(repository as any, keyVault, () => fixedNow + 3500),
+      ticketCacheService,
+      () => fixedNow + 3500
     );
     const httpSync = await httpService.syncService(labId, dcMachineId, {
       installed: true,
@@ -721,30 +735,12 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(httpSync.ok).toBe(true);
     if (!httpSync.ok) throw new Error(httpSync.error.code + ': ' + httpSync.error.message);
 
-    const httpAuthenticatorPlaintext = encodeGssAuthenticator(
-      realm, { nameType: 1, nameString: ['Administrator'] },
-      777777, new Date(fixedNow + 3000), 0x10203044
+    // The Host obtains the cached service ticket, builds the GSS AP-REQ,
+    // wraps it in SPNEGO, and sends the HTTP request without exposing a key.
+    const httpExchange = await httpService.requestWithCachedTicket(
+      labId, clientMachineId, clientRuntimeId,
+      { serverAddress: '192.168.10.10', host: 'web.corp.example.test' }
     );
-    const httpAuthenticatorCipher = await kerberosAesEncrypt(
-      serviceTicket.result.sessionKey.value, 11, httpAuthenticatorPlaintext
-    );
-    const httpApReq = encodeApReq({
-      apOptions: new Uint8Array(4),
-      ticket: serviceTicket.result.ticket,
-      authenticator: { etype: serviceTicket.result.sessionKey.etype, cipher: httpAuthenticatorCipher }
-    });
-    const spnegoToken = encodeSpnegoInitialToken(httpApReq);
-    const spnegoBase64 = encodeBase64(spnegoToken);
-    const httpRequestPayload = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\r\n'
-      + 'Host: web.corp.example.test\r\n'
-      + 'Authorization: Negotiate ' + spnegoBase64 + '\r\n'
-      + 'Connection: close\r\n\r\n'
-    );
-    const httpExchange = await httpService.request(labId, clientMachineId, {
-      serverAddress: '192.168.10.10',
-      requestPayload: httpRequestPayload
-    });
     expect(httpExchange.ok).toBe(true);
     if (!httpExchange.ok) throw new Error(httpExchange.error.code + ': ' + httpExchange.error.message);
     const httpResponse = decodeHttpResponse(httpExchange.result.responsePayload);
@@ -759,9 +755,28 @@ describe('Kerberos KDC AS Exchange', () => {
     });
     expect(whoAmI.groupSids).toContain(domain.domainSid + '-513');
 
+    // Reuse one generated Authorization token to prove that the service's
+    // replay cache rejects a duplicate AP-REQ rather than only a duplicate HTTP call.
+    const replayToken = await ticketCacheService.createSpnegoToken(
+      labId, clientMachineId, clientRuntimeId, { servicePrincipalName: spn }
+    );
+    expect(replayToken.ok).toBe(true);
+    if (!replayToken.ok) throw new Error(replayToken.error.code + ': ' + replayToken.error.message);
+    const replayHttpRequestPayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: web.corp.example.test\\r\\n'
+      + 'Authorization: ' + replayToken.result.authorization + '\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
+    );
+    const firstReplayDelivery = await httpService.request(labId, clientMachineId, {
+      serverAddress: '192.168.10.10', requestPayload: replayHttpRequestPayload
+    });
+    expect(firstReplayDelivery.ok).toBe(true);
+    if (firstReplayDelivery.ok) {
+      expect(decodeHttpResponse(firstReplayDelivery.result.responsePayload).status).toBe(200);
+    }
     const replayedHttpExchange = await httpService.request(labId, clientMachineId, {
-      serverAddress: '192.168.10.10',
-      requestPayload: httpRequestPayload
+      serverAddress: '192.168.10.10', requestPayload: replayHttpRequestPayload
     });
     expect(replayedHttpExchange.ok).toBe(true);
     if (replayedHttpExchange.ok) {
@@ -769,9 +784,9 @@ describe('Kerberos KDC AS Exchange', () => {
     }
 
     const unauthenticatedRequest = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\r\n'
-      + 'Host: web.corp.example.test\r\n'
-      + 'Connection: close\r\n\r\n'
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: web.corp.example.test\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
     );
     const challenge = await httpService.request(labId, clientMachineId, {
       serverAddress: '192.168.10.10',
@@ -785,9 +800,9 @@ describe('Kerberos KDC AS Exchange', () => {
     }
 
     const wrongHostRequest = new TextEncoder().encode(
-      'GET /__winlab/whoami HTTP/1.1\r\n'
-      + 'Host: other.corp.example.test\r\n'
-      + 'Connection: close\r\n\r\n'
+      'GET /__winlab/whoami HTTP/1.1\\r\\n'
+      + 'Host: other.corp.example.test\\r\\n'
+      + 'Connection: close\\r\\n\\r\\n'
     );
     const wrongHost = await httpService.request(labId, clientMachineId, {
       serverAddress: '192.168.10.10',
@@ -798,14 +813,10 @@ describe('Kerberos KDC AS Exchange', () => {
 
     const httpEvents = JSON.stringify(repository.lab.runtimeState.serviceEvents);
     expect(httpEvents).toContain('protocol.http.request.completed');
-    expect(httpEvents).not.toContain(spnegoBase64);
+    expect(httpEvents).not.toContain(replayToken.result.authorization);
     expect(JSON.stringify(repository.lab.runtimeState.networkEvents)).toContain('"destinationPort":80');
-
-    httpAuthenticatorPlaintext.fill(0);
-    httpAuthenticatorCipher.fill(0);
-    httpApReq.fill(0);
-    spnegoToken.fill(0);
-    httpRequestPayload.fill(0);
+    ticketCacheService.dispose();
+    replayHttpRequestPayload.fill(0);
     unauthenticatedRequest.fill(0);
     wrongHostRequest.fill(0);
     apAuthenticatorPlaintext.fill(0);
