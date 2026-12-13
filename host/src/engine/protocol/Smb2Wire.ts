@@ -137,9 +137,10 @@ export function decodeSmb2Header(data: Uint8Array, expectedDirection: 'client' |
   requireSmb(nextCommand === 0, 'SMB2 compound commands are not supported.');
   const flags = readU32(data, 16);
   if (expectedDirection === 'client') {
-    requireSmb((flags & 0x00000001) === 0, 'A client SMB2 request cannot set the server-to-client flag.');
+    requireSmb(flags === 0, 'The SMB2 request uses unsupported flags, including signing, DFS or replay flags.');
+    requireSmb(readU32(data, 8) === 0, 'An SMB2 client request must have a zero Status field.');
   } else if (expectedDirection === 'server') {
-    requireSmb((flags & 0x00000001) !== 0, 'An SMB2 server response must set the server-to-client flag.');
+    requireSmb(flags === 0x00000001, 'The SMB2 server response contains unsupported header flags.');
   }
   return {
     command: readU16(data, 12),
