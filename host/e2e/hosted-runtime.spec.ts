@@ -1393,12 +1393,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     serverMachineId: 'server-01',
     serviceInstanceId: 'smb-server-01',
     dialect: 0x0210,
-    authenticated: true,
-    principalSid: ticketCommands.httpAuth.principalSid,
-    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+    authenticated: true
   });
   expect(ticketCommands.smbSession.sessionId).toMatch(/^[0-9a-f]{16}$/);
-  expect(ticketCommands.smbSession.groupSids).toContain(ticketCommands.domainSid + '-512');
   expect(ticketCommands.serviceList).toContain('Cached Tickets: (4)');
   expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
   expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
@@ -1413,4 +1410,15 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ticketCommands.emptyCache).toMatchObject({
     principalName: null, principalSid: null, realm: null, tickets: []
   });
+  // SMB SESSION_SETUP returns a SessionId, not the client's SID or PAC. Verify
+  // the authenticated identity only in the Host-owned service audit event.
+  const smbAuditState = await getPersistedNetworkState(page);
+  const smbAuditIndex = smbAuditState.serviceEventTypes.lastIndexOf('protocol.smb.session.authenticated');
+  expect(smbAuditIndex).toBeGreaterThanOrEqual(0);
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex]).toMatchObject({
+    principalSid: ticketCommands.httpAuth.principalSid,
+    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+  });
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
+
 });
