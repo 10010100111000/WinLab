@@ -23,7 +23,7 @@ Create a test user and a service account. Register the SPN on the service accoun
 setspn -S HTTP/app.corp.example.test CORP\svc-http
 ~~~
 
-Use AES-enabled accounts and a service SPN that resolves to the service account whose password is supplied to the probe. For a computer service account, set WINLAB_KDC_SERVICE_KIND=computer and include the trailing $ in WINLAB_KDC_SERVICE_ACCOUNT.
+Use AES-enabled accounts and a service SPN that resolves to the service account whose password is supplied to the probe. For a computer service account, set WINLAB_KDC_SERVICE_KIND=computer and include the trailing $ in WINLAB_KDC_SERVICE_ACCOUNT. The default service salt follows the account-name convention implemented by the WinLab Kerberos crypto module. If the account uses a different salt or PBKDF2 iteration count, set WINLAB_KDC_SERVICE_SALT and WINLAB_KDC_SERVICE_ITERATIONS to the exact values used when the account's AES key was generated.
 
 Keep the user and service account passwords in environment variables. Do not put them in command-line arguments, repository files, issue comments or CI secrets for ordinary pull-request builds.
 
@@ -42,6 +42,8 @@ From host/, set:
 Optional settings:
 
 - WINLAB_KDC_SERVICE_KIND: user (default) or computer.
+- WINLAB_KDC_SERVICE_SALT: optional exact AES salt override for accounts with a non-default principal salt.
+- WINLAB_KDC_SERVICE_ITERATIONS: PBKDF2 iteration count, default 4096.
 - WINLAB_KDC_PORT: 88 (default).
 - WINLAB_KDC_TRANSPORT: udp (default) or tcp.
 - WINLAB_KDC_TIMEOUT_MS: 8000 (default).

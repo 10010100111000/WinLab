@@ -20,6 +20,8 @@ const HELP = [
   '',
   'Optional environment:',
   '  WINLAB_KDC_SERVICE_KIND         user (default) or computer',
+  '  WINLAB_KDC_SERVICE_SALT         Override the service account AES salt',
+  '  WINLAB_KDC_SERVICE_ITERATIONS   4096 (default)',
   '  WINLAB_KDC_PORT                 88 (default)',
   '  WINLAB_KDC_TRANSPORT            udp (default) or tcp',
   '  WINLAB_KDC_TIMEOUT_MS           8000 (default)',
@@ -269,14 +271,15 @@ try {
       if (etype !== 17 && etype !== 18) {
         throw new Error('Windows KDC returned an unsupported service-ticket encryption type: ' + etype);
       }
-      const salt = serviceKind === 'computer'
+      const salt = process.env.WINLAB_KDC_SERVICE_SALT || (serviceKind === 'computer'
         ? kerberosComputerSalt(realm, serviceAccount)
-        : kerberosUserSalt(realm, serviceAccount);
+        : kerberosUserSalt(realm, serviceAccount));
+      const serviceIterations = integerEnv('WINLAB_KDC_SERVICE_ITERATIONS', 4096, 1, 1_000_000);
       serviceKey = await kerberosAesStringToKey(
         servicePassword,
         salt,
         etype === 18 ? 32 : 16,
-        4096,
+        serviceIterations,
         webcrypto
       );
       ticketPlaintext = await kerberosAesDecrypt(serviceKey, 2, ticket.encryptedPart.cipher, webcrypto);
