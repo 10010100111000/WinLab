@@ -236,6 +236,17 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     });
     expect(unavailable.ok).toBe(false);
     if (!unavailable.ok) expect(unavailable.error.code).toBe('SMB_SERVICE_STOPPED');
+
+    const restarted = await engine.syncService(LAB_ID, SERVER_ID, {
+      installed: true, status: 'running', servicePrincipalNames: [SPN]
+    });
+    expect(restarted).toMatchObject({ ok: true, result: { status: 'running' } });
+    const staleNegotiation = await engine.request(LAB_ID, CLIENT_ID, {
+      serverAddress: SERVER_ADDRESS, sourcePort, requestPayload
+    });
+    expect(staleNegotiation.ok).toBe(true);
+    if (!staleNegotiation.ok) throw new Error(staleNegotiation.error.code + ': ' + staleNegotiation.error.message);
+    expect(staleNegotiation.result.status).toBe(SMB2_STATUS.INVALID_PARAMETER);
     spnego.fill(0);
     requestPayload.fill(0);
 
