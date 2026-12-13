@@ -570,7 +570,7 @@ export class SmbServiceEngine {
     const key = negotiationKey(lab.metadata.id, path.sourceMachineId, path.destinationMachineId);
     this.pruneNegotiations();
     if (!this.negotiations.has(key) && this.negotiations.size >= MAX_NEGOTIATIONS) {
-      return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.negotiate.failed', { reason: 'negotiation-cache-full' });
+      return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.negotiate.failed', { reason: 'negotiation-cache-full' });
     }
     this.negotiations.get(key)?.clientGuid.fill(0);
     this.negotiations.set(key, {
@@ -644,7 +644,7 @@ export class SmbServiceEngine {
       }
       this.pruneSessions();
       if (this.sessions.size >= MAX_SESSIONS) {
-        return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.session.setup.failed', { reason: 'session-cache-full' });
+        return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.session.setup.failed', { reason: 'session-cache-full' });
       }
       let sessionId = randomSessionId(this.cryptoProvider);
       let attempts = 0;
@@ -653,7 +653,7 @@ export class SmbServiceEngine {
         attempts += 1;
       }
       if (this.sessions.has(sessionKey(sessionId))) {
-        return this.errorDispatch(header, SMB2_STATUS.NOT_SUPPORTED, 'protocol.smb.session.setup.failed', { reason: 'session-id-collision' });
+        return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.session.setup.failed', { reason: 'session-id-collision' });
       }
       const session: SmbSession = {
         labId: lab.metadata.id,
