@@ -53,7 +53,6 @@ const MAX_REPLAY_ENTRIES = 2048;
 const MAX_KRBTGT_KEY_GENERATIONS = 16;
 const AP_ERROR = {
   badOption: 13,
-  clientRevoked: 18,
   badIntegrity: 31,
   ticketExpired: 32,
   ticketNotYetValid: 33,
@@ -80,13 +79,6 @@ function stringAttributeValues(object: DirectoryObjectRecord, name: string): str
 
 function stringAttribute(object: DirectoryObjectRecord, name: string): string | null {
   return stringAttributeValues(object, name)[0] || null;
-}
-
-function integerAttribute(object: DirectoryObjectRecord, name: string): number | null {
-  const key = Object.keys(object.attributes || {}).find(value => value.toLowerCase() === name.toLowerCase());
-  if (!key) return null;
-  const value = object.attributes[key].find(item => item.type === 'integer')?.value;
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
 }
 
 function servicePrincipalScope(
