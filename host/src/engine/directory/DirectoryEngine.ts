@@ -2000,9 +2000,14 @@ export class DirectoryEngine {
           if (!gpo.objectClasses.some(value => value.toLowerCase() === 'grouppolicycontainer')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The target object is not a Group Policy Container.'), changed: false };
           }
-          const permission = checkAccess(current, writer.replica, scope, DirectoryAccessMask.WriteProperty);
+          const gPLinkObjectTypePath = getDirectoryAttributeObjectTypePath(scope, 'gPLink');
+          if (!gPLinkObjectTypePath.length) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The gPLink attribute is missing from the supported Directory Schema catalog.'), changed: false };
+          }
+          const permission = checkAccess(current, writer.replica, scope, DirectoryAccessMask.WriteProperty,
+            undefined, gPLinkObjectTypePath);
           if (!permission.granted) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the target GPO scope.', permission.result as unknown as Record<string, unknown>), changed: false };
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the gPLink attribute of the target scope.', permission.result as unknown as Record<string, unknown>), changed: false };
           }
           const links = Object.values(writer.replica.linkedValues)
             .filter(link => link.kind === 'gpo-link' && link.sourceObjectId === scope.id)
