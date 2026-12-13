@@ -4,6 +4,9 @@ import type { LabRepository } from '../../storage/LabRepository';
 import { KerberosTicketCache, type KerberosTicketCacheScope } from '../../storage/KerberosTicketCache';
 import { KerberosAsClient } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
+import { kerberosAesEncrypt } from './KerberosAesCrypto';
+import { encodeApReq, encodeAuthenticator } from './KerberosTgsWire';
+import { encodeSpnegoInitialToken } from './KerberosGssWire';
 import type { KerberosKdcEngine } from './KerberosKdcEngine';
 import type { CldapDcLocator } from './CldapEngine';
 
@@ -49,6 +52,27 @@ function clearServiceTicket(ticket: { sessionKey: { value: Uint8Array }; flags: 
   ticket.sessionKey.value.fill(0);
   ticket.flags.fill(0);
   ticket.ticket.encryptedPart.cipher.fill(0);
+}
+
+function base64Encode(value: Uint8Array): string {
+  let binary = '';
+  for (const byte of value) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function randomMicroseconds(cryptoProvider: Crypto): number {
+  return cryptoProvider.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
+}
+
+function randomSequenceNumber(cryptoProvider: Crypto): number {
+  return cryptoProvider.getRandomValues(new Uint32Array(1))[0];
+}
+
+export interface KerberosSpnegoClientToken {
+  authorization: string;
+  servicePrincipalName: string;
+  clientName: string;
+  endTime: string;
 }
 
 /**
@@ -186,6 +210,85 @@ export class KerberosTicketCacheService {
       return { ok: true, result: this.cache.list(scope, this.now()) };
     } finally {
       clearServiceTicket(acquired.result);
+    }
+  }
+
+  async createSpnegoToken(
+    labId: string,
+    machineId: string,
+    runtimeId: string,
+    request: unknown
+  ): Promise<Result<KerberosSpnegoClientToken>> {
+    const parsed = ServiceTicketRequestSchema.safeParse(request);
+    if (!parsed.success) return fail('KRB_CACHE_INVALID_REQUEST', 'A service principal name in service/host form is required.');
+    const scope: KerberosTicketCacheScope = { labId, machineId, runtimeId };
+    const servicePrincipalName = parsed.data.servicePrincipalName;
+    const ticket = this.cache.getServiceTicket(scope, servicePrincipalName, this.now());
+    if (!ticket) {
+      return fail('KRB_CACHE_SERVICE_TICKET_REQUIRED',
+        'No valid service ticket is cached for this SPN. Run klist get first.');
+    }
+    if (ticket.servicePrincipalName.toLowerCase() !== servicePrincipalName.toLowerCase()
+      || ticket.endTime.getTime() <= this.now()
+      || ticket.startTime.getTime() > this.now() + 5 * 60 * 1000
+      || ![17, 18].includes(ticket.sessionKey.etype)
+      || (ticket.sessionKey.etype === 17 && ticket.sessionKey.value.length !== 16)
+      || (ticket.sessionKey.etype === 18 && ticket.sessionKey.value.length !== 32)) {
+      clearServiceTicket(ticket);
+      return fail('KRB_CACHE_SERVICE_TICKET_INVALID', 'The cached service ticket is not valid for GSS AP-REQ construction.');
+    }
+
+    const checksum = new Uint8Array(24);
+    const checksumView = new DataView(checksum.buffer);
+    checksumView.setUint32(0, 16, true);
+    // RFC 4121 GSS_C_REPLAY_FLAG | GSS_C_SEQUENCE_FLAG. This HTTP profile
+    // uses no channel bindings, delegation, mutual auth or GSS Wrap/MIC.
+    checksumView.setUint32(20, 0x0c, true);
+    const requestTime = new Date(Math.floor(this.now() / 1000) * 1000);
+    const sequenceNumber = randomSequenceNumber(this.cryptoProvider);
+    let authenticatorPlaintext: Uint8Array | null = null;
+    let authenticatorCipher: Uint8Array | null = null;
+    let apReq: Uint8Array | null = null;
+    let spnegoToken: Uint8Array | null = null;
+    try {
+      authenticatorPlaintext = encodeAuthenticator({
+        crealm: ticket.realm.toUpperCase(),
+        cname: { nameType: 1, nameString: [ticket.clientName] },
+        checksum: { type: 0x8003, value: checksum },
+        cusec: randomMicroseconds(this.cryptoProvider),
+        ctime: requestTime,
+        sequenceNumber
+      });
+      authenticatorCipher = await kerberosAesEncrypt(
+        ticket.sessionKey.value, 11, authenticatorPlaintext, this.cryptoProvider
+      );
+      if (!authenticatorCipher) {
+        return fail('KRB_CACHE_GSS_TOKEN_FAILED', 'The cached service session key could not encrypt a GSS Authenticator.');
+      }
+      apReq = encodeApReq({
+        apOptions: new Uint8Array(4),
+        ticket: ticket.ticket,
+        authenticator: { etype: ticket.sessionKey.etype, cipher: authenticatorCipher }
+      });
+      spnegoToken = encodeSpnegoInitialToken(apReq);
+      return {
+        ok: true,
+        result: {
+          authorization: 'Negotiate ' + base64Encode(spnegoToken),
+          servicePrincipalName: ticket.servicePrincipalName,
+          clientName: ticket.clientName,
+          endTime: ticket.endTime.toISOString()
+        }
+      };
+    } catch {
+      return fail('KRB_CACHE_GSS_TOKEN_FAILED', 'The Host could not construct a Kerberos SPNEGO AP-REQ token.');
+    } finally {
+      checksum.fill(0);
+      authenticatorPlaintext?.fill(0);
+      authenticatorCipher?.fill(0);
+      apReq?.fill(0);
+      spnegoToken?.fill(0);
+      clearServiceTicket(ticket);
     }
   }
 
