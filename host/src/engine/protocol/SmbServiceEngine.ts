@@ -63,6 +63,8 @@ export interface SmbExchangeResult {
   sessionId?: string;
   principalSid?: string;
   servicePrincipalName?: string;
+  groupSids?: string[];
+  ticketEndTime?: string;
 }
 
 export interface SmbSessionSetupResult {
@@ -108,6 +110,8 @@ interface DispatchResult {
   sessionId?: bigint;
   principalSid?: string;
   servicePrincipalName?: string;
+  groupSids?: string[];
+  ticketEndTime?: string;
   eventType: string;
   eventPayload: Record<string, unknown>;
 }
@@ -477,7 +481,7 @@ export class SmbServiceEngine {
         clientGuid: this.cryptoProvider.getRandomValues(new Uint8Array(16))
       })
     }, correlationId);
-    if (!negotiated.ok) return negotiated;
+    if (!negotiated.ok) return { ok: false, error: negotiated.error };
     if (negotiated.result.status !== SMB2_STATUS.SUCCESS) {
       return { ok: false, error: error('SMB_NEGOTIATE_FAILED', 'The SMB server rejected protocol negotiation.', {
         status: negotiated.result.status
@@ -499,7 +503,7 @@ export class SmbServiceEngine {
       const setup = await this.request(labId, callerMachineId, {
         serverAddress: parsed.data.serverAddress, requestPayload
       }, correlationId);
-      if (!setup.ok) return setup;
+      if (!setup.ok) return { ok: false, error: setup.error };
       const response = decodeSmb2SessionSetupResponse(setup.result.responsePayload);
       if (setup.result.status !== SMB2_STATUS.SUCCESS || response.header.sessionId === 0n
         || !setup.result.authenticated || !setup.result.principalSid || !setup.result.servicePrincipalName) {
@@ -648,6 +652,8 @@ export class SmbServiceEngine {
         sessionId,
         principalSid: authentication.result.clientSid,
         servicePrincipalName: authentication.result.servicePrincipalName,
+        groupSids: authentication.result.groupSids.slice(),
+        ticketEndTime: authentication.result.endTime,
         eventType: 'protocol.smb.session.authenticated',
         eventPayload: {
           serviceInstanceId: service.id,
@@ -744,7 +750,9 @@ export class SmbServiceEngine {
         ...(dispatched.dialect !== undefined ? { dialect: dispatched.dialect } : {}),
         ...(dispatched.sessionId !== undefined ? { sessionId: sessionKey(dispatched.sessionId) } : {}),
         ...(dispatched.principalSid ? { principalSid: dispatched.principalSid } : {}),
-        ...(dispatched.servicePrincipalName ? { servicePrincipalName: dispatched.servicePrincipalName } : {})
+        ...(dispatched.servicePrincipalName ? { servicePrincipalName: dispatched.servicePrincipalName } : {}),
+        ...(dispatched.groupSids ? { groupSids: dispatched.groupSids.slice() } : {}),
+        ...(dispatched.ticketEndTime ? { ticketEndTime: dispatched.ticketEndTime } : {})
       }
     };
   }
