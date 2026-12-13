@@ -1,0 +1,68 @@
+# Native Windows KDC interoperability probe
+
+## Scope
+
+This probe exercises the production WinLab Kerberos client and PAC decoder against a real Windows Domain Controller:
+
+1. AS exchange: WinLab client obtains a TGT from the Windows KDC using AES pre-authentication.
+2. TGS exchange: WinLab client requests a service ticket for a registered SPN.
+3. Ticket inspection: the probe derives the service account AES key, decrypts the service ticket, and decodes the Windows-issued PAC.
+4. PAC validation: the probe checks PAC identity fields and verifies PAC_SERVER_CHECKSUM with the service account key.
+
+This is the client-to-Windows-KDC direction only. It does **not** make the browser-hosted WinLab KDC a real UDP/TCP endpoint, and it does not test whether Windows services accept tickets issued by the simulator. That outbound direction remains deferred until the Host KDC has a real socket-facing service adapter and a controlled domain key boundary.
+
+The probe cannot verify PAC_KDC_CHECKSUM, PAC_TICKET_CHECKSUM or PAC_EXTENDED_KDC_CHECKSUM because it deliberately does not obtain or export the domain krbtgt key. A valid PAC_SERVER_CHECKSUM alone is not proof of a fully valid PAC.
+
+## Windows test-domain preparation
+
+Use a disposable Windows Server domain and non-privileged test accounts. The KDC must be reachable from the machine running the probe on UDP/TCP 88.
+
+Create a test user and a service account. Register the SPN on the service account, for example:
+
+~~~powershell
+setspn -S HTTP/app.corp.example.test CORP\svc-http
+~~~
+
+Use AES-enabled accounts and a service SPN that resolves to the service account whose password is supplied to the probe. For a computer service account, set WINLAB_KDC_SERVICE_KIND=computer and include the trailing $ in WINLAB_KDC_SERVICE_ACCOUNT.
+
+Keep the user and service account passwords in environment variables. Do not put them in command-line arguments, repository files, issue comments or CI secrets for ordinary pull-request builds.
+
+## Run
+
+From host/, set:
+
+- WINLAB_KDC_HOST: Domain Controller IPv4 address or DNS name.
+- WINLAB_KDC_REALM: AD DNS realm, e.g. CORP.EXAMPLE.TEST.
+- WINLAB_KDC_USER: test user's sAMAccountName.
+- WINLAB_KDC_PASSWORD: test user's password.
+- WINLAB_KDC_SPN: registered service SPN, e.g. HTTP/app.corp.example.test.
+- WINLAB_KDC_SERVICE_ACCOUNT: service account sAMAccountName.
+- WINLAB_KDC_SERVICE_PASSWORD: service account password.
+
+Optional settings:
+
+- WINLAB_KDC_SERVICE_KIND: user (default) or computer.
+- WINLAB_KDC_PORT: 88 (default).
+- WINLAB_KDC_TRANSPORT: udp (default) or tcp.
+- WINLAB_KDC_TIMEOUT_MS: 8000 (default).
+
+Run:
+
+~~~bash
+npm run interop:windows-kdc
+~~~
+
+The probe prints a JSON summary. It never prints either password or raw ticket / PAC bytes.
+
+## Acceptance boundary
+
+A successful run establishes that the production WinLab client can complete a password-based AS exchange and a same-realm TGS exchange with the tested Windows KDC, decrypt the service ticket with the supplied service key, parse the returned PAC profile, match PAC account identity to the requested user, and verify the service-key PAC checksum.
+
+It does not establish:
+
+- Verification of KDC-owned PAC checksums without the krbtgt key.
+- Native Windows acceptance of tickets issued by the simulator.
+- Full MS-PAC coverage, all optional PAC buffers, delegation, cross-domain trust or native Windows service authorization.
+- Windows Server interoperability outside the exact version, domain configuration, encryption policy and account setup used in the test.
+
+The no-network CI check only loads the production AS, TGS, AES, ticket and PAC modules. A real interoperability result requires an explicitly configured Windows DC and test accounts.

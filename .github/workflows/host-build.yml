@@ -69,6 +69,9 @@ jobs:
       - name: Run Host engine and storage unit tests
         working-directory: host
         run: npm run test:unit
+      - name: Validate native Windows KDC interop harness
+        working-directory: host
+        run: npm run interop:windows-kdc:check
       - name: Install Playwright Chromium
         working-directory: host
         run: npx playwright install --with-deps chromium
