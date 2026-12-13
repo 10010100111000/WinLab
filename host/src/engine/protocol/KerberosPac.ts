@@ -256,7 +256,11 @@ function writeGroupArray(writer: Ndr32Writer, values: PacGroupMembership[]): voi
 }
 
 function writeSid(writer: Ndr32Writer, sid: string): void {
-  writer.raw(encodeWindowsSid(sid));
+  const encoded = encodeWindowsSid(sid);
+  // RPC_SID contains a conformant SubAuthority array; NDR32 serializes its
+  // maximum element count before the fixed SID header.
+  writer.u32(encoded[1]);
+  writer.raw(encoded);
 }
 
 function writeExtraSidArray(writer: Ndr32Writer, values: PacSidAndAttributes[]): void {
@@ -472,9 +476,13 @@ export function decodePacLogonInfo(value: Uint8Array): DecodedPacLogonInfo {
 
   const readSidAtCursor = (): string => {
     cursor.value = align(cursor.value, 4);
-    requirePac(cursor.value + 8 <= value.length, 'PAC_LOGON_INFO SID is truncated.');
+    const maximumSubAuthorities = readNdrU32(view, cursor.value);
+    cursor.value += 4;
+    requirePac(maximumSubAuthorities <= 15 && cursor.value + 8 <= value.length,
+      'PAC_LOGON_INFO SID conformant array count is invalid.');
     const count = value[cursor.value + 1];
-    requirePac(count <= 15, 'PAC_LOGON_INFO SID has too many sub-authorities.');
+    requirePac(count === maximumSubAuthorities && count <= 15,
+      'PAC_LOGON_INFO SID conformant array count does not match its SID header.');
     const length = 8 + count * 4;
     requirePac(cursor.value + length <= value.length, 'PAC_LOGON_INFO SID sub-authorities are truncated.');
     const sidBytes = value.slice(cursor.value, cursor.value + length);
