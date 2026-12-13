@@ -828,15 +828,15 @@
           arguments: { serverAddress, requestPayload }
         });
       },
-      whoAmI(serverAddress, host, negotiateToken) {
-        const authorization = negotiateToken ? 'Authorization: Negotiate ' + negotiateToken + '\r\n' : '';
-        const requestPayload = new TextEncoder().encode(
-          'GET /__winlab/whoami HTTP/1.1\r\n'
-          + 'Host: ' + host + '\r\n'
-          + authorization
-          + 'Connection: close\r\n\r\n'
-        );
-        return this.request(serverAddress, requestPayload);
+      whoAmI(serverAddress, host) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+          return Promise.reject(new Error('The Host HTTP Negotiate service is available only in Hosted mode.'));
+        }
+        return WS.runtime.requestEngine({
+          engine: 'protocol',
+          operation: 'http.whoami',
+          arguments: { serverAddress, host }
+        });
       }
     }
   });
