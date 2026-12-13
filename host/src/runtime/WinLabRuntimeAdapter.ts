@@ -1253,7 +1253,6 @@ export class WinLabRuntimeAdapter {
 
     await this.clearLdapConnection();
     this.kerberosTicketCacheService.dispose();
-    this.smbServiceEngine.dispose();
     for (const unregister of this.netlogonEndpointUnregister) unregister();
     this.netlogonEndpointUnregister = [];
     this.netlogonEndpointKey = null;
