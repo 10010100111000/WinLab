@@ -35,6 +35,8 @@ export interface KerberosApAuthentication {
   endTime: string;
   authenticatorTime: string;
   authenticatorMicroseconds: number;
+  authenticatorSequenceNumber: number;
+  gssContextFlags: number;
   mutualAuthentication: false;
 }
 
@@ -129,6 +131,21 @@ function flagsHex(flags: Uint8Array): string {
   return '0x' + [...flags].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
+function gssAuthenticatorFlags(checksum: { type: number; value: Uint8Array } | undefined): number | null {
+  if (!checksum || checksum.type !== 0x8003 || checksum.value.length !== 24) return null;
+  const view = new DataView(checksum.value.buffer, checksum.value.byteOffset, checksum.value.byteLength);
+  if (view.getUint32(0, true) !== 16) return null;
+  // This HTTP service profile uses GSS_C_NO_CHANNEL_BINDINGS. Non-zero
+  // channel bindings require an independently verified transport binding.
+  for (let index = 4; index < 20; index += 1) if (checksum.value[index] !== 0) return null;
+  const flags = view.getUint32(20, true);
+  // Replay and sequence detection are backed by the Host AP replay cache.
+  // Delegation, mutual authentication and per-message Wrap/MIC services are
+  // deliberately outside this one-request HTTP authentication profile.
+  if ((flags & ~0x0c) !== 0) return null;
+  return flags;
+}
+
 function isInvalidTicket(flags: Uint8Array): boolean {
   return (flags[0] & (0x80 >>> 7)) !== 0;
 }
@@ -170,7 +187,7 @@ export class KerberosApEngine {
     try { apReq = decodeApReq(requestPayload); }
     catch { return fail('KRB_AP_MALFORMED', 'The service received a malformed AP-REQ.', AP_ERROR.badIntegrity); }
     if (apReq.apOptions.some(value => value !== 0)) {
-      return fail('KRB_AP_UNSUPPORTED_OPTIONS', 'This AP-REQ profile does not support delegation, mutual authentication or other APOptions.', AP_ERROR.badOption);
+      return fail('KRB_AP_UNSUPPORTED_OPTIONS', 'This AP-REQ profile requires zero APOptions; mutual authentication and delegation are not supported.', AP_ERROR.badOption);
     }
     if (apReq.authenticator.etype !== 17 && apReq.authenticator.etype !== 18) {
       return fail('KRB_AP_UNSUPPORTED_ETYPE', 'The AP-REQ Authenticator must use AES128 or AES256.', AP_ERROR.badIntegrity);
@@ -343,9 +360,11 @@ export class KerberosApEngine {
       }
       if (!authenticator) return fail('KRB_AP_AUTHENTICATOR_MALFORMED', 'The AP-REQ Authenticator is unavailable.', AP_ERROR.modified);
 
-      if (authenticator.checksum || authenticator.subkey || authenticator.sequenceNumber !== undefined) {
-        return fail('KRB_AP_AUTHENTICATOR_EXTENSION_UNSUPPORTED',
-          'This AP-REQ profile does not yet negotiate application checksums, subkeys or sequence numbers.');
+      const gssFlags = gssAuthenticatorFlags(authenticator.checksum);
+      if (gssFlags === null || authenticator.sequenceNumber === undefined || authenticator.subkey) {
+        return fail('KRB_AP_GSS_AUTHENTICATOR_UNSUPPORTED',
+          'The AP-REQ must contain the supported RFC 4121 GSS checksum and sequence number, without a subkey or unsupported context flags.',
+          AP_ERROR.badIntegrity);
       }
       if (authenticator.crealm.toLowerCase() !== ticketPart.crealm.toLowerCase()
         || !samePrincipal(authenticator.cname, ticketPart.cname)) {
@@ -402,7 +421,7 @@ export class KerberosApEngine {
 
       const replayKey = [
         labId, domain.id, serviceAccountSid, clientSid,
-        authenticator.ctime.getTime(), authenticator.cusec
+        authenticator.ctime.getTime(), authenticator.cusec, authenticator.sequenceNumber
       ].join(':');
       for (const [key, expiresAt] of this.replay) {
         if (expiresAt <= now) this.replay.delete(key);
@@ -437,6 +456,8 @@ export class KerberosApEngine {
         endTime: ticketPart.endtime.toISOString(),
         authenticatorTime: authenticator.ctime.toISOString(),
         authenticatorMicroseconds: authenticator.cusec,
+        authenticatorSequenceNumber: authenticator.sequenceNumber,
+        gssContextFlags: gssFlags,
         mutualAuthentication: false
       } };
     } catch {
