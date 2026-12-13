@@ -248,7 +248,7 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   }).strict(),
   z.object({
     operation: z.literal('schema.attribute.get'),
-    arguments: z.object({ attribute: z.enum(['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'groupType', 'dNSHostName', 'servicePrincipalName', 'gPLink']) }).strict()
+    arguments: z.object({ attribute: z.enum(['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'groupType', 'dNSHostName', 'servicePrincipalName', 'gPLink', 'gPCFileSysPath', 'versionNumber']) }).strict()
   }).strict(),
   z.object({
     operation: z.literal('security-descriptor.get'),
