@@ -63,6 +63,52 @@ const logonInfo: PacLogonInfo = {
   extraSids: [{ sid: 'S-1-18-1', attributes: 7 }]
 };
 
+function appendU32(bytes: number[], value: number): void {
+  bytes.push(value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff);
+}
+
+function appendSidReferent(bytes: number[], sid: string): void {
+  const encoded = encodeWindowsSid(sid);
+  appendU32(bytes, encoded[1]);
+  bytes.push(...encoded);
+  while (bytes.length % 4 !== 0) bytes.push(0);
+}
+
+// This fixture deliberately does not call encodePacLogonInfo for the ExtraSids
+// referent graph. It starts with a baseline KERB_VALIDATION_INFO, patches the
+// structure's count / pointer fields, then writes the conformant array and
+// nested RPC_SID referents independently from the production encoder.
+function makeExtraSidsNdrFixture(): Uint8Array {
+  const base = encodePacLogonInfo({
+    ...logonInfo,
+    userFlags: 0,
+    extraSids: [],
+    resourceGroupDomainSid: undefined,
+    resourceGroupIds: []
+  });
+  const bytes = [...base];
+  const view = new DataView(base.buffer, base.byteOffset, base.byteLength);
+  view.setUint32(136, 0x20, true);
+  view.setUint32(216, 2, true);
+  view.setUint32(220, 0x0002f000, true);
+
+  // Deferred referent: conformant KERB_SID_AND_ATTRIBUTES array.
+  appendU32(bytes, 2);
+  appendU32(bytes, 0x0002f004);
+  appendU32(bytes, 7);
+  appendU32(bytes, 0x0002f008);
+  appendU32(bytes, 0x00000020);
+
+  // Deferred referents of each KERB_SID_AND_ATTRIBUTES.Sid pointer.
+  appendSidReferent(bytes, 'S-1-5-21-444-555-666-519');
+  appendSidReferent(bytes, 'S-1-5-21-777-888-999-1104');
+
+  const result = Uint8Array.from(bytes);
+  const resultView = new DataView(result.buffer, result.byteOffset, result.byteLength);
+  resultView.setUint32(8, result.length - 16, true);
+  return result;
+}
+
 describe('MS-PAC buffer and NDR32 serialization', () => {
   it('encodes Windows SID authority and subauthorities in their specified byte order', () => {
     const encoded = encodeWindowsSid(sid);
@@ -145,6 +191,32 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
     const reserved = encoded.slice();
     new DataView(reserved.buffer).setUint32(176, 1, true);
     expect(() => decodePacLogonInfo(reserved)).toThrow(/reserved/i);
+  });
+
+  it('decodes an independently assembled ExtraSids conformant array and nested RPC_SID pointers', () => {
+    const decoded = decodePacLogonInfo(makeExtraSidsNdrFixture());
+    expect(decoded.userFlags).toBe(0x20);
+    expect(decoded.extraSids).toEqual([
+      { sid: 'S-1-5-21-444-555-666-519', attributes: 7 },
+      { sid: 'S-1-5-21-777-888-999-1104', attributes: 0x20 }
+    ]);
+  });
+
+  it('decodes resource-group domain SID and resource-group membership under UserFlags H', () => {
+    const resourceInfo: PacLogonInfo = {
+      ...logonInfo,
+      userFlags: 0x220,
+      extraSids: [{ sid: 'S-1-18-1', attributes: 7 }],
+      resourceGroupDomainSid: 'S-1-5-21-777-888-999',
+      resourceGroupIds: [{ relativeId: 2001, attributes: 7 }]
+    };
+    const decoded = decodePacLogonInfo(encodePacLogonInfo(resourceInfo));
+    expect(decoded).toMatchObject({
+      userFlags: 0x220,
+      extraSids: [{ sid: 'S-1-18-1', attributes: 7 }],
+      resourceGroupDomainSid: 'S-1-5-21-777-888-999',
+      resourceGroupIds: [{ relativeId: 2001, attributes: 7 }]
+    });
   });
 
   it('rejects truncated NDR data and duplicate unique-pointer referents', () => {
