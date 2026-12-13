@@ -1109,6 +1109,9 @@ export class KerberosKdcEngine {
         return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key reference is unavailable.');
       }
     }
+    if (!clientScope || !clientReference) {
+      return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key binding is unavailable.');
+    }
     const offered = request.etypes.filter((etype, index) => SUPPORTED_ETYPES.includes(etype as 17 | 18)
       && request.etypes.indexOf(etype) === index);
     if (!offered.length) return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type was offered.');
