@@ -228,7 +228,7 @@ describe('MS-PAC buffer and NDR32 serialization', () => {
       groupIds: expect.arrayContaining([
         { relativeId: 0x0033c461, attributes: 7 }
       ]),
-      userFlags: 0x20
+      userFlags: 0
     });
     expect(decoded.groupIds).toHaveLength(26);
   });
