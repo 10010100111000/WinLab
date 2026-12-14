@@ -736,7 +736,9 @@
         state.busy = false;
         await refresh();
       } catch (cause) {
-        await WS.ui.msgbox({ title: TITLE, icon: 'error', message: cause.message || 'The Host rejected the GPO operation.' });
+        status.textContent = cause.message || 'The Host rejected the GPO operation.';
+        status.dataset.error = cause.code || 'HOSTED_GPO_OPERATION_FAILED';
+        await WS.ui.msgbox({ title: TITLE, icon: 'error', message: status.textContent });
       } finally { state.busy = false; }
     };
     const create = async () => {
@@ -750,13 +752,19 @@
       if (result) await refresh();
     };
     const linkSelected = () => action(async () => {
-      const selected = lv.selected()[0] || state.selected;
-      if (!selected || !scopeSelect.value) return { ok: false, error: 'Select a GPO and a Domain / OU scope.' };
+      const selectedId = lv.selected()[0]?.id || state.selected?.id
+        || lv.el.querySelector('.lv-row.sel')?.dataset.id;
+      const selected = rows().find(row => row.id === selectedId);
       const domain = await D.domain();
-      return D.mutateGpoLink({
-        action: 'link', scopeObjectId: scopeSelect.value,
+      const scopeId = scopeSelect.value || state.domain?.rootObjectId || domain.result?.rootObjectId;
+      if (!selected) throw Object.assign(new Error('Select a GPO before linking it.'), { code: 'GPO_SELECTION_REQUIRED' });
+      if (!scopeId) throw Object.assign(new Error('No Domain or OU scope is available for this GPO link.'), { code: 'GPO_SCOPE_REQUIRED' });
+      const result = await D.mutateGpoLink({
+        action: 'link', scopeObjectId: scopeId,
         gpoObjectId: selected.id, expectedRevision: domain.directoryRevision
       }, domain.directoryRevision);
+      status.dataset.error = '';
+      return result;
     });
     const deleteSelected = async () => {
       const selected = lv.selected()[0];
