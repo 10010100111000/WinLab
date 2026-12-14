@@ -1223,6 +1223,21 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     sourceCopySysvol.files[sourceGptPath].contentBase64 = sourceGptOriginal;
     sourceCopyReplica.objects[result.object.id].attributes.versionNumber = sourceVersionOriginal;
 
+    const sourceRegistryPath = 'Policies/{' + guid + '}/User/Registry.pol';
+    const sourceRegistryOriginal = sourceCopySysvol.files[sourceRegistryPath].contentBase64;
+    sourceCopySysvol.files[sourceRegistryPath].contentBase64 = 'dGVzdA==';
+    const beforeRejectedRegistryCopy = structuredClone(repository.lab);
+    const rejectedRegistryCopy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.copy', {
+      sourceGpoObjectId: result.object.id,
+      displayName: 'Rejected Malformed Registry Copy',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-copy-malformed-registry');
+    expect(rejectedRegistryCopy).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_SCHEMA_VIOLATION' }
+    });
+    expect(repository.lab).toEqual(beforeRejectedRegistryCopy);
+    sourceCopySysvol.files[sourceRegistryPath].contentBase64 = sourceRegistryOriginal;
+
     const sourceBeforeCopy = sourceCopyReplica.objects[result.object.id];
     const sourceDescriptorBeforeCopy = sourceCopyReplica.securityDescriptors[sourceBeforeCopy.securityDescriptorId!];
     const sourcePrefixForCopy = 'Policies/{' + guid + '}/';
