@@ -665,6 +665,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await gpoDialog.getByRole('button', { name: 'OK', exact: true }).click();
   await expect(gpoDialog).toHaveCount(0);
   await expect(hostedGpmc).toContainText('Hosted UI Baseline');
+  await hostedGpmc.getByText('Hosted UI Baseline', { exact: true }).click();
+  await hostedGpmc.getByRole('button', { name: 'Link Existing', exact: true }).click();
   await expect.poll(async () => runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const inventory = await ws.directory.gpos();
