@@ -675,7 +675,10 @@
       WS.ui.msgbox({ title: TITLE, icon: 'warning', message: 'The Hosted Directory connection is not ready. Sign in to the Domain Controller Runtime and try again.' });
       return null;
     }
-    const frame = WS.ui.modal({ title: TITLE, width: 980, className: 'gpmc-hosted', closeValue: null });
+    // GPMC is an MMC console window, not a blocking dialog. It must be
+    // possible to keep ADUC open beside it and switch between both consoles.
+    let closed = false;
+    let unsubscribe = () => {};
     const state = { domain: null, scopes: [], inventory: [], selected: null, busy: false };
     const scopeSelect = F.select([], '', { width: 340 });
     const rows = () => state.inventory.map(entry => ({
@@ -698,7 +701,7 @@
     } });
     const status = h('div.gpmc-hosted-status', 'Connecting to Host Directory…');
     const refresh = async () => {
-      if (state.busy) return;
+      if (closed || state.busy) return;
       state.busy = true;
       status.textContent = 'Refreshing from Host Directory…';
       try {
@@ -797,18 +800,31 @@
       F.button('Link Enabled', () => changeLink(true)),
       F.button('Enforced', () => changeLink(false)),
       F.button('Delete GPO', deleteSelected), F.button('Refresh', refresh));
-    frame.body.appendChild(h('div.gpmc-hosted-body',
-      h('div.gpmc-hosted-domain', h('b', 'Active Domain: '), status),
-      h('div.gpmc-hosted-scope', F.row('Target scope:', scopeSelect, { labelWidth: 100 })),
-      toolbar, lv.el,
-      F.note('All displayed GPOs and operations are read from and written to the Host Directory and SYSVOL. Standalone WS.state.ad is not used.')));
-    frame.footer.appendChild(h('button.btn.primary', { onClick: () => frame.close(true) }, 'Close'));
-    frame.onEscape = () => frame.close(null);
-    const unsubscribe = D.subscribe(() => { if (frame.body.isConnected) refresh(); });
-    frame.promise.finally(() => unsubscribe());
+    const content = h('div.gpmc-hosted',
+      h('div.gpmc-hosted-body',
+        h('div.gpmc-hosted-domain', h('b', 'Active Domain: '), status),
+        h('div.gpmc-hosted-scope', F.row('Target scope:', scopeSelect, { labelWidth: 100 })),
+        toolbar, lv.el,
+        F.note('All displayed GPOs and operations are read from and written to the Host Directory and SYSVOL. Standalone WS.state.ad is not used.')));
+    const rootView = {
+      render(host) {
+        host.appendChild(content);
+        return { refresh: () => lv.refresh() };
+      }
+    };
+    const mmc = WS.mmc.create({
+      app: 'gpmc', title: TITLE, icon: ICON.gpmc, width: 980, height: 640,
+      showTree: false, showActions: false,
+      nodes: [{ id: 'gpmc-hosted-root', label: TITLE, icon: ICON.gpmc, view: rootView }],
+      select: 'gpmc-hosted-root',
+      onRefresh: refresh,
+      onClose: () => { closed = true; unsubscribe(); }
+    });
+    mmc.win.body.classList.add('gpmc-hosted-window');
+    unsubscribe = D.subscribe(() => { if (!closed && mmc.win.el.isConnected) refresh(); });
     await refresh();
-    if (opts.onCreate) opts.onCreate({ hosted: true, frame, refresh });
-    return frame;
+    if (opts.onCreate) opts.onCreate({ hosted: true, frame: mmc.win, mmc, refresh });
+    return mmc.win;
   }
 
   /* ---------------------------------------------------------------- console */
