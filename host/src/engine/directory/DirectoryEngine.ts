@@ -96,13 +96,13 @@ const REGISTRY_TOOL_GUID: Record<'user' | 'computer', string> = {
   user: '{0F6B957E-509E-11D1-A7CC-0000F87571E3}',
   computer: '{0F6B957D-509E-11D1-A7CC-0000F87571E3}'
 };
-const GPO_EXTENSION_PAIR = /^\\[({][0-9A-Fa-f-]{36}[})][({][0-9A-Fa-f-]{36}[})]\\]$/;
-
 function parseGpoExtensionNames(value: string): Array<{ cse: string; tool: string }> | null {
   const pairs: Array<{ cse: string; tool: string }> = [];
+  const guid = '([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})';
+  const pairPattern = new RegExp('^\\[\\{' + guid + '\\}\\{' + guid + '\\}\\]');
   let offset = 0;
   while (offset < value.length) {
-    const match = /^\\[({]([0-9A-Fa-f-]{36})[})][({]([0-9A-Fa-f-]{36})[})]\\]/.exec(value.slice(offset));
+    const match = pairPattern.exec(value.slice(offset));
     if (!match) return null;
     pairs.push({ cse: '{' + match[1].toUpperCase() + '}', tool: '{' + match[2].toUpperCase() + '}' });
     offset += match[0].length;
