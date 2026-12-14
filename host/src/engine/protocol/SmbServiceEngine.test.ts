@@ -57,7 +57,7 @@ function base64(value: Uint8Array): string {
   return btoa(binary);
 }
 
-function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: string, machineId: string, spn: string, apReq: Uint8Array) => Promise<any>, apHost = HOST) {
+function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: string, machineId: string, spn: string, apReq: Uint8Array) => Promise<any>, apHost = HOST, directoryEngine?: any) {
   const network = new NetworkEngine(repository as any);
   let receivedApReq: Uint8Array | null = null;
   const ap = {
@@ -98,7 +98,7 @@ function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: str
   };
   let now = Date.parse('2026-12-14T00:00:02.000Z');
   const engine = new SmbServiceEngine(repository as any, network, ap as any, ticketCache as any,
-    () => now);
+    () => now, undefined, directoryEngine);
   return { engine, receivedApReq: () => receivedApReq, apReq, spnego, setNow: (value: number) => { now = value; } };
 }
 
@@ -347,5 +347,51 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     await triggerPrune(91n);
     expect((engine as any).sessions.size).toBe(0);
     spnego.fill(0);
+  });
+
+  it('enforces the joined server computer GPO SeNetworkLogonRight against the Kerberos PAC token', async () => {
+    const repository = new MemoryRepository();
+    const policyEngine = {
+      execute: async (_labId: string, _machineId: string, _runtimeId: string, operation: string, args: any) => {
+        expect(operation).toBe('gpo.process');
+        expect(args).toMatchObject({ targetObjectId: 'computer-01', category: 'computer', domainControllerId: 'dc-01' });
+        return { ok: true, result: { resultantSecurityTemplate: [
+          { section: 'Privilege Rights', name: 'SeNetworkLogonRight', value: '*S-1-5-32-544' },
+          { section: 'Privilege Rights', name: 'SeDenyNetworkLogonRight', value: '*S-1-5-32-546' }
+        ] } };
+      }
+    };
+    const { engine } = createEngine(repository, undefined, HOST, policyEngine);
+    const lab: any = {
+      metadata: { id: LAB_ID },
+      runtimeState: {
+        machines: {
+          [SERVER_ID]: { domainMembership: {
+            phase: 'joined', secureChannelState: 'established', domainId: 'domain-01',
+            domainControllerId: 'dc-01', computerObjectId: 'computer-01'
+          } }
+        },
+        domains: { 'domain-01': { namingContextPartitionId: 'partition-01' } },
+        directoryReplicas: {
+          'replica-01': {
+            domainControllerId: 'dc-01', partitionId: 'partition-01',
+            objects: { 'computer-01': { id: 'computer-01', lifecycle: 'live', objectClasses: ['computer'] } }
+          }
+        },
+        machineCapabilities: { [SERVER_ID]: { runtimeId: 'runtime-server' } }
+      }
+    };
+    const service: any = { hostMachineId: SERVER_ID };
+    const identity: any = {
+      clientSid: CLIENT_SID, groupSids: [GROUP_SID], extraSids: [], realm: 'CORP.EXAMPLE.TEST'
+    };
+    const denied = await (engine as any).evaluateNetworkLogonRight(lab, service, identity);
+    expect(denied).toEqual({ allowed: false, reason: 'not-allowed' });
+    identity.groupSids = ['S-1-5-32-544', GROUP_SID];
+    const allowed = await (engine as any).evaluateNetworkLogonRight(lab, service, identity);
+    expect(allowed).toEqual({ allowed: true, reason: 'allowed' });
+    identity.groupSids = ['S-1-5-32-544', 'S-1-5-32-546'];
+    const denyOverridesAllow = await (engine as any).evaluateNetworkLogonRight(lab, service, identity);
+    expect(denyOverridesAllow).toEqual({ allowed: false, reason: 'denied' });
   });
 });

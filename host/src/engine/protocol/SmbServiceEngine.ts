@@ -728,7 +728,6 @@ export class SmbServiceEngine {
   private async evaluateNetworkLogonRight(
     lab: LabRecord,
     service: SmbServiceInstanceState,
-    serviceHost: string,
     identity: KerberosApAuthentication
   ): Promise<{ allowed: boolean; reason: string }> {
     if (!this.directoryEngine) return { allowed: true, reason: 'not-configured' };
