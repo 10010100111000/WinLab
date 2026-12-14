@@ -720,6 +720,34 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       return currentContext;
     };
     let context = await loginAdmin();
+    const gpoRecord = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(replica => replica.partitionId === domain.namingContextPartitionId)!.objects[result.object.id];
+    const originalFunctionalityVersion = structuredClone(gpoRecord.attributes.gPCFunctionalityVersion);
+    const beforeUnsupportedFunctionality = structuredClone(repository.lab);
+    gpoRecord.attributes.gPCFunctionalityVersion = [{ type: 'integer', value: 1 }];
+    const unsupportedFunctionalityRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id, category: 'user'
+    }, 'corr-gpo-read-unsupported-functionality', context);
+    expect(unsupportedFunctionalityRead).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_SUPPORTED' }
+    });
+    const unsupportedFunctionalityUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      contentBase64: 'UFJlZwEAAAA=',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-update-unsupported-functionality', context);
+    expect(unsupportedFunctionalityUpdate).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_SUPPORTED' }
+    });
+    gpoRecord.attributes.gPCFunctionalityVersion = originalFunctionalityVersion;
+    const afterUnsupportedFunctionality = structuredClone(repository.lab);
+    expect(afterUnsupportedFunctionality.runtimeState.directoryRevision)
+      .toBe(beforeUnsupportedFunctionality.runtimeState.directoryRevision);
+    expect(afterUnsupportedFunctionality.runtimeState.sysvolReplicas)
+      .toEqual(beforeUnsupportedFunctionality.runtimeState.sysvolReplicas);
+
     const beforeMalformedRegistryPolicy = structuredClone(repository.lab);
     const malformedRegistryPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
