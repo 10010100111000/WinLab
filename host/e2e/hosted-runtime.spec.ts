@@ -807,6 +807,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // The ADUC window was opened before these PowerShell mutations. It must
   // refresh from the same Host directory without copying it into WS.state.ad.
   const aduc = runtime.locator('.hosted-aduc');
+  const aducWindow = aduc.locator('xpath=..');
+  // GPMC is a separate MMC window. Activate ADUC through its visible title bar
+  // before interacting with the tree underneath the other console window.
+  await aducWindow.locator('.win-titlebar').click({ position: { x: 8, y: 8 } });
+  await expect(aducWindow).toHaveClass(/active/);
   const tree = aduc.locator('.mmc-tree');
   const list = aduc.locator('.mmc-listwrap');
   await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
