@@ -96,6 +96,20 @@ test('accepts backslashes in value names and rejects out-of-spec identifiers and
   ]), /unsupported registry data type/);
 });
 
+test('rejects empty REG_MULTI_SZ elements during decoding', () => {
+  const codec = loadCodec();
+  const key = 'Software\\Policies\\Example';
+  const value = 'Names';
+  const bytes = new Uint8Array(codec.encode([
+    { key, value, type: 'REG_MULTI_SZ', data: ['one', 'two'] }
+  ]));
+  const dataOffset = 8 + 2 + Buffer.byteLength(key + '\0', 'utf16le') + 2
+    + Buffer.byteLength(value + '\0', 'utf16le') + 2 + 4 + 2 + 4 + 2;
+  bytes[dataOffset] = 0;
+  bytes[dataOffset + 1] = 0;
+  assert.throws(() => codec.decode(bytes), /empty item/);
+});
+
 test('supports an empty policy file and canonical Base64 transport', () => {
   const codec = loadCodec();
   const empty = codec.empty();
