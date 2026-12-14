@@ -852,10 +852,37 @@
     }
     for (const def of CAT.settings.filter(item => item.side === side && item.inf && item.kind !== 'policy')) {
       const [section, name] = def.inf;
-      const entry = result.resultantSecurityTemplate.find(item =>
-        equal(item.section, section) && equal(item.name, name));
-      if (!entry) continue;
-      const normalized = normalize(def, entry.value);
+      let entry;
+      let rawValue;
+      if (section === 'Registry Values') {
+        // GptTmpl.inf stores registry settings as MACHINE\\<key>\\<value>=<REG_TYPE>,<data>.
+        // The catalog's Registry Values name is a setting key, so resolve it through
+        // the same registry path table used by the SYSVOL writer.
+        const registryPath = REG_PATH[def.key];
+        if (!registryPath) continue;
+        const fullKey = registryPath[2] ? registryPath[0] : registryPath[0] + '\\' + def.key;
+        const expectedName = 'MACHINE\\' + fullKey;
+        entry = result.resultantSecurityTemplate.find(item =>
+          equal(item.section, section) && equal(item.name, expectedName));
+        if (!entry) continue;
+        const separator = entry.value.indexOf(',');
+        if (separator < 1) continue;
+        const registryType = Number(entry.value.slice(0, separator));
+        const registryData = entry.value.slice(separator + 1);
+        if (![1, 2, 3, 4, 7].includes(registryType)) continue;
+        rawValue = registryType === 4 ? Number(registryData) : registryData;
+        if (registryType === 4 && !Number.isSafeInteger(rawValue)) continue;
+      } else {
+        entry = result.resultantSecurityTemplate.find(item =>
+          equal(item.section, section) && equal(item.name, name));
+        if (!entry) continue;
+        rawValue = entry.value;
+        if ((def.kind === 'text' || def.kind === 'multitext') && rawValue.length >= 2
+          && rawValue.startsWith('"') && rawValue.endsWith('"')) {
+          rawValue = rawValue.slice(1, -1).replace(/""/g, '"');
+        }
+      }
+      const normalized = normalize(def, rawValue);
       if (normalized.error) continue;
       settings[def.key] = {
         value: normalized.value,

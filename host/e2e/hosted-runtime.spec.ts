@@ -143,6 +143,28 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     restored: true,
     stored: ['*S-1-5-32-544']
   });
+  const hostedRegistrySecurityOption = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-1',
+      category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-security-options', displayName: 'Security Options', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [{
+        section: 'Registry Values',
+        name: 'MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\NoLMHash',
+        value: '4,1',
+        winningGpoId: 'gpo-security-options',
+        winningGpoName: 'Security Options',
+        applicationOrder: 1
+      }],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    return ws.gpo.effective('computer', 'NoLMHash');
+  });
+  expect(hostedRegistrySecurityOption).toBe(true);
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();
