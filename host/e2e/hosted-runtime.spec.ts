@@ -672,9 +672,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect.poll(async () => runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const inventory = await ws.directory.gpos();
-    return inventory.result.some((item: any) =>
-      item.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline' && item.links.length > 0);
-  })).toBe(true);
+    const item = inventory.result.find((entry: any) =>
+      entry.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline');
+    const status = document.querySelector('.gpmc-hosted-status') as HTMLElement | null;
+    return {
+      linked: !!item && item.links.length > 0,
+      linkCount: item?.links.length ?? null,
+      statusText: status?.textContent ?? null,
+      operationError: status?.dataset.error ?? null
+    };
+  }), { message: 'Hosted GPMC Link Existing must create a Host-side gPLink; inspect statusText and operationError for the actual rejection.' })
+    .toMatchObject({ linked: true });
   await expect(hostedGpmc.locator('.gpmc-hosted-status')).toHaveAttribute('data-error', '');
   const linkedOptions = async () => runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
