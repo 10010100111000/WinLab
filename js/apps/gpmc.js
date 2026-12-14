@@ -765,6 +765,24 @@
         } });
       if (result) await refresh();
     };
+    const copySelected = async () => {
+      const selected = selectedGpo();
+      if (!selected) return;
+      const name = field('name', F.text({ value: 'Copy of ' + selected.name, width: 330 }));
+      const result = await formDialog({
+        title: 'Copy Group Policy Object',
+        width: 430,
+        content: h('div', F.note('Copies the GPO settings and SYSVOL files into a new, unlinked GPO.'), F.stack('New GPO name:', name)),
+        submit: async () => {
+          const domain = await D.domain();
+          return D.copyGpo({
+            sourceGpoObjectId: selected.id,
+            displayName: name.value
+          }, domain.directoryRevision);
+        }
+      });
+      if (result) await refresh();
+    };
     const linkSelected = () => action(async () => {
       const selected = selectedGpo();
       const domain = await D.domain();
@@ -815,7 +833,7 @@
       }, domain.directoryRevision);
     });
     const toolbar = h('div.gpmc-hosted-toolbar',
-      F.button('New GPO', create), F.button('Link Existing', linkSelected),
+      F.button('New GPO', create), F.button('Copy GPO', copySelected), F.button('Link Existing', linkSelected),
       F.button('Link Enabled', () => changeLink(true)),
       F.button('Enforced', () => changeLink(false)),
       F.button('Toggle User Config', () => changeGpoStatus('user')),
