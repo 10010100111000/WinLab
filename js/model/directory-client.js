@@ -299,6 +299,7 @@
     get: args => read('object.get', args),
     gpos: args => read('gpo.list', args || {}),
     createGpo: (args, expectedRevision) => mutate('gpo.create', args, expectedRevision),
+    updateGpoPolicy: (args, expectedRevision) => mutate('gpo.gpt.update', args, expectedRevision),
     deleteGpo: (gpoObjectId, expectedRevision) => mutate('gpo.delete', { gpoObjectId }, expectedRevision),
     mutateGpoLink: (args, expectedRevision) => mutate('gpo.link.mutate', args, expectedRevision),
     create: (args, expectedRevision) => mutate('object.create', args, expectedRevision),
