@@ -668,6 +668,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const hostedGpoRow = hostedGpmc.locator('.lv-row').filter({ hasText: 'Hosted UI Baseline' });
   await hostedGpoRow.click();
   await expect(hostedGpoRow).toHaveClass(/sel/);
+  await expect.poll(async () => runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = await ws.directory.domain();
+    const scope = document.querySelector('.gpmc-hosted-scope select') as HTMLSelectElement | null;
+    return scope?.value === domain.result.rootObjectId;
+  })).toBe(true);
   await hostedGpmc.getByRole('button', { name: 'Link Existing', exact: true }).click();
   await expect.poll(async () => runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
