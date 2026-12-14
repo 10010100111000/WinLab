@@ -77,14 +77,22 @@
     for (const def of CAT.settings.filter(item => item.side === side && item.kind === 'policy')) {
       const reg = CAT.splitReg(def.reg);
       const primary = entries.find(entry => sameRegName(entry.key, reg.key) && sameRegName(entry.value, reg.value));
-      if (!primary) continue;
+      const listOptions = (def.options || []).filter(op => op.type === 'list');
+      const listEntries = listOptions.length ? entries.filter(entry =>
+        sameRegName(entry.key, reg.key) && /^\\d+$/.test(String(entry.value))) : [];
+      if (!primary && !listEntries.length) continue;
       let state = 'Enabled';
-      if (def.off != null && String(primary.data) === String(def.off)) state = 'Disabled';
-      else if (def.on != null && String(primary.data) !== String(def.on)) continue;
+      if (primary && def.off != null && String(primary.data) === String(def.off)) state = 'Disabled';
+      else if (primary && def.on != null && String(primary.data) !== String(def.on)) continue;
       const options = {};
       if (state === 'Enabled') {
         for (const op of def.options || []) {
-          if (op.type === 'list') { options[op.id] = []; continue; }
+          if (op.type === 'list') {
+            options[op.id] = listEntries
+              .sort((a, b) => Number(a.value) - Number(b.value))
+              .map(entry => String(entry.data));
+            continue;
+          }
           let raw;
           if (op.reg && def.on == null) raw = primary.data;
           else if (op.reg) raw = op.dflt;
@@ -165,10 +173,12 @@
         try { normalized = normalizeHostedPolicy(def, input); }
         catch (cause) { return { ok: false, error: cause.message || 'The policy value is invalid.' }; }
         const reg = CAT.splitReg(def.reg);
+        const hasListOption = (def.options || []).some(op => op.type === 'list');
         const ownedNames = new Set([reg.value.toLowerCase(), ...(def.options || [])
           .filter(op => !op.reg && op.type !== 'list').map(op => String(op.id).toLowerCase())]);
         const isOwnedEntry = entry => sameRegName(entry.key, reg.key)
-          && ownedNames.has(String(entry.value).toLowerCase());
+          && (ownedNames.has(String(entry.value).toLowerCase())
+            || (normalized === null && hasListOption && /^\\d+$/.test(String(entry.value))));
         const replacementEntries = registryValuesForHostedPolicy(def, normalized);
         const nextEntries = [];
         let replacedAtOriginalPosition = false;
