@@ -1971,6 +1971,104 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'gpo.delete') {
+      const deleteArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== deleteArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: deleteArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'GPO deletion requires an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const gpo = writer.replica.objects[deleteArguments.gpoObjectId];
+          if (!gpo || gpo.lifecycle !== 'live'
+            || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist.'), changed: false };
+          }
+          const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
+          if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND', 'The active Domain Controller has no SYSVOL Replica.'), changed: false };
+          const deletePermission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.Delete);
+          if (!deletePermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Deleting a GPO requires Delete permission on its Group Policy Container.', deletePermission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const relatedLinks = Object.values(writer.replica.linkedValues)
+            .filter(link => link.kind === 'gpo-link' && link.targetObjectId === gpo.id);
+          const gPLinkGuid = getDirectoryAttributeObjectTypePath(
+            relatedLinks.length ? writer.replica.objects[relatedLinks[0].sourceObjectId] : writer.replica.objects[Object.keys(writer.replica.objects)[0]],
+            'gPLink'
+          ).at(-1);
+          if (relatedLinks.length && !gPLinkGuid) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The gPLink attribute is missing from the supported Directory Schema catalog.'), changed: false };
+          }
+          for (const link of relatedLinks) {
+            const scope = writer.replica.objects[link.sourceObjectId];
+            if (!scope || scope.lifecycle !== 'live') {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A GPO link references a missing or deleted scope; deletion was aborted.'), changed: false };
+            }
+            const path = getDirectoryAttributeObjectTypePath(scope, 'gPLink');
+            const permission = checkAccess(current, writer.replica, scope, DirectoryAccessMask.WriteProperty, undefined, path);
+            if (!permission.granted) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Removing this GPO requires Write Property permission on gPLink at every linked scope.', {
+                scopeObjectId: scope.id,
+                accessCheck: permission.result
+              }), changed: false };
+            }
+          }
+          const guidWithBraces = '{' + gpo.objectGuid.toUpperCase() + '}';
+          const prefix = 'Policies/' + guidWithBraces + '/';
+          const ownedPaths = Object.keys(sysvol.files).filter(path => path.toLowerCase().startsWith(prefix.toLowerCase()));
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          for (const link of relatedLinks) {
+            delete writer.replica.linkedValues[link.id];
+            allocator.value += 1;
+          }
+          const now = this.now();
+          gpo.lifecycle = 'deleted';
+          gpo.modifiedAt = now;
+          gpo.usnChanged = ++allocator.value;
+          writer.replica.highestCommittedUsn = allocator.value;
+          writer.replica.revision += 1;
+          for (const path of ownedPaths) delete sysvol.files[path];
+          if (ownedPaths.length) sysvol.version += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.gpo.deleted', {
+            gpoObjectId: gpo.id,
+            objectGuid: gpo.objectGuid,
+            displayName: gpo.attributes.displayName?.find(value => value.type === 'string')?.value || gpo.rdnValue,
+            removedLinkIds: relatedLinks.map(link => link.id),
+            removedSysvolPaths: ownedPaths,
+            sysvolReplicaVersion: sysvol.version
+          }, writer.dc.id);
+          return {
+            value: {
+              ok: true,
+              result: {
+                gpoObjectId: gpo.id,
+                removedLinkCount: relatedLinks.length,
+                removedSysvolFileCount: ownedPaths.length,
+                sysvolReplicaVersion: sysvol.version
+              },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The Group Policy Object could not be deleted.');
+      }
+    }
+
     if (parsed.data.operation === 'gpo.create') {
       const createArguments = parsed.data.arguments;
       try {
