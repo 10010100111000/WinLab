@@ -1025,6 +1025,19 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     context = await loginAdmin();
     const beforeExtensionCleanupReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const gpoForAclCleanup = beforeExtensionCleanupReplica.objects[result.object.id];
+    const gpoDescriptor = beforeExtensionCleanupReplica.securityDescriptors[gpoForAclCleanup.securityDescriptorId];
+    const versionAceIndex = gpoDescriptor.dacl.findIndex(ace =>
+      ace.trusteeSid === ordinaryUser.objectSid && ace.objectTypeGuid === 'bf967a76-0de6-11d0-a285-00aa003049e2');
+    expect(versionAceIndex).toBeGreaterThanOrEqual(0);
+    const removeVersionOnlyAce = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.remove', {
+      objectId: result.object.id,
+      section: 'dacl',
+      index: versionAceIndex,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-remove-version-only-write', context);
+    expect(removeVersionOnlyAce.ok).toBe(true);
+    context = await loginAdmin();
     beforeExtensionCleanupReplica.objects[result.object.id].attributes.gPCUserExtensionNames = [{
       type: 'string',
       value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{11111111-1111-1111-1111-111111111111}]'
