@@ -665,7 +665,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await gpoDialog.getByRole('button', { name: 'OK', exact: true }).click();
   await expect(gpoDialog).toHaveCount(0);
   await expect(hostedGpmc).toContainText('Hosted UI Baseline');
-  await hostedGpmc.getByText('Hosted UI Baseline', { exact: true }).click();
+  const hostedGpoRow = hostedGpmc.locator('.lv-row').filter({ hasText: 'Hosted UI Baseline' });
+  await hostedGpoRow.click();
+  await expect(hostedGpoRow).toHaveClass(/sel/);
   await hostedGpmc.getByRole('button', { name: 'Link Existing', exact: true }).click();
   await expect.poll(async () => runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -673,6 +675,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return inventory.result.some((item: any) =>
       item.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline' && item.links.length > 0);
   })).toBe(true);
+  await expect(hostedGpmc.locator('.gpmc-hosted-status')).not.toHaveAttribute('data-error');
   await expect(runtime.locator('.hosted-aduc .mmc-listwrap')).toContainText('AA-Hosted-Integration');
   await expect(runtime.locator('.hosted-aduc .mmc-status')).toContainText('Directory Revision ' + result.revision);
 
