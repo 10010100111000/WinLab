@@ -206,7 +206,9 @@
         const value = decodeUtf16le(bytes);
         const body = value.slice(0, -2);
         if (!body) return [];
-        return body.split('\0');
+        const items = body.split('\0');
+        if (items.some(item => !item)) fail('REG_MULTI_SZ data contains an empty item');
+        return items;
       }
       case 11: {
         if (bytes.length !== 8) fail('REG_QWORD data must contain exactly eight bytes');
