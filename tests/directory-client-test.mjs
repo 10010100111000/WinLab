@@ -95,6 +95,36 @@ test('authentication transitions invalidate an outstanding directory read', asyn
   await assert.rejects(outstanding, { code: 'AuthenticationChanged' });
 });
 
+test('effective GPO lookup uses the target identity and policy category', async () => {
+  const { client, requests } = createClient(() => ({
+    ok: true, directoryRevision: 12,
+    result: { targetObjectId: 'computer-1', category: 'computer', appliedGpos: [], ignoredGpos: [] }
+  }));
+  const result = await client.effectiveGpos('computer-1', 'computer');
+  assert.equal(result.result.targetObjectId, 'computer-1');
+  assert.deepEqual(requests[0].request.arguments, {
+    targetObjectId: 'computer-1', category: 'computer'
+  });
+  assert.equal(requests[0].request.operation, 'gpo.effective');
+});
+
+test('Block Inheritance mutation sends the expected Directory revision', async () => {
+  const { client, requests } = createClient(() => ({
+    ok: true, directoryRevision: 13,
+    result: { scopeObjectId: 'ou-1', gPOptions: 1, blockInheritance: true, changed: true }
+  }));
+  const result = await client.setGpoBlockInheritance('ou-1', true, 12);
+  assert.equal(result.result.blockInheritance, true);
+  assert.deepEqual(requests[0].request.arguments, {
+    scopeObjectId: 'ou-1', blockInheritance: true, expectedRevision: 12
+  });
+  assert.equal(requests[0].request.operation, 'gpo.scope.options.update');
+  await assert.rejects(client.setGpoBlockInheritance('ou-1', false), {
+    code: 'DIRECTORY_REVISION_REQUIRED'
+  });
+  assert.equal(requests.length, 1);
+});
+
 test('GPO copy sends source identity, new name and exact revision', async () => {
   const { client, requests } = createClient(() => ({ ok: true, directoryRevision: 10, result: { sourceGpoObjectId: 'source', object: { id: 'copy' }, copiedLinkCount: 0 } }));
   const result = await client.copyGpo({ sourceGpoObjectId: 'source', displayName: 'Copied Baseline' }, 9);
