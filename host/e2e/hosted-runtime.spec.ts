@@ -1922,6 +1922,9 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
     await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
     await execute('Set-ItemProperty -Path ' + path + ' -Name Enabled -Value 2 -Confirm:$false');
     await execute('Get-ItemProperty -Path ' + path);
+    await execute('Get-Item -Path ' + path);
+    await execute('Test-Path ' + path);
+    await execute('Test-Path HKLM:\\Software\\Policies\\TryToPwn\\Missing');
     await execute('Get-ChildItem HKLM:\\Software\\Policies\\TryToPwn');
     await execute('Remove-ItemProperty -Path ' + path + ' -Name Enabled -Confirm:$false');
     await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
@@ -1940,7 +1943,14 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
   expect(result.commands[4].output).toContain('2');
   expect(result.commands[5].errors).toEqual([]);
   expect(result.commands[6].errors).toEqual([]);
-  expect(result.commands[7].errors).toHaveLength(1);
+  expect(result.commands[6].output).toContain('PSProvider');
+  expect(result.commands[7].errors).toEqual([]);
+  expect(result.commands[7].output).toContain('True');
+  expect(result.commands[8].errors).toEqual([]);
+  expect(result.commands[8].output).toContain('False');
+  expect(result.commands[9].errors).toEqual([]);
+  expect(result.commands[10].errors).toEqual([]);
+  expect(result.commands[11].errors).toHaveLength(1);
   expect(result.finalValue).toBeNull();
   expect(result.keyExists).toBe(true);
 });
