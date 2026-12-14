@@ -727,6 +727,11 @@
         status.textContent = cause.message || 'Unable to read GPO data from Host Directory.';
       } finally { state.busy = false; }
     };
+    const selectedGpo = () => {
+      const selected = lv.selected()[0] || state.selected;
+      const selectedId = selected?.id || lv.el.querySelector('.lv-row.sel')?.dataset.id;
+      return rows().find(row => row.id === selectedId) || null;
+    };
     const action = async callback => {
       if (state.busy) return;
       state.busy = true;
@@ -752,9 +757,7 @@
       if (result) await refresh();
     };
     const linkSelected = () => action(async () => {
-      const selectedId = lv.selected()[0]?.id || state.selected?.id
-        || lv.el.querySelector('.lv-row.sel')?.dataset.id;
-      const selected = rows().find(row => row.id === selectedId);
+      const selected = selectedGpo();
       const domain = await D.domain();
       const scopeId = scopeSelect.value || state.domain?.rootObjectId || domain.result?.rootObjectId;
       if (!selected) throw Object.assign(new Error('Select a GPO before linking it.'), { code: 'GPO_SELECTION_REQUIRED' });
@@ -767,7 +770,7 @@
       return result;
     });
     const deleteSelected = async () => {
-      const selected = lv.selected()[0];
+      const selected = selectedGpo();
       if (!selected) return;
       if (await ask('Delete this GPO, all its links and its SYSVOL files?', { icon: 'warning' }) !== 'OK') return;
       await action(async () => {
@@ -776,7 +779,7 @@
       });
     };
     const changeLink = enabled => action(async () => {
-      const selected = lv.selected()[0];
+      const selected = selectedGpo();
       const entry = selected && state.inventory.find(item => item.object.id === selected.id);
       const scopeId = scopeSelect.value;
       const link = entry?.links.find(item => item.sourceObject.id === scopeId);
@@ -784,7 +787,7 @@
       const domain = await D.domain();
       return D.mutateGpoLink({
         action: 'update', scopeObjectId: scopeId, gpoObjectId: selected.id,
-        ...(enabled ? { enabled: ((link.options || 0) & 1) === 0 } : { enforced: ((link.options || 0) & 2) === 0 }),
+        ...(enabled ? { enabled: ((link.options || 0) & 1) !== 0 } : { enforced: ((link.options || 0) & 2) === 0 }),
         expectedRevision: domain.directoryRevision
       }, domain.directoryRevision);
     });
