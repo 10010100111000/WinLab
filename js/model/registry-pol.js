@@ -51,7 +51,7 @@
 
   function validateKey(key) {
     if (typeof key !== 'string' || !key.length) fail('registry key cannot be empty');
-    const segments = key.split('\\\\');
+    const segments = key.split('\\');
     if (segments.some(segment => !segment)) fail('registry key path contains an empty segment');
     for (const segment of segments) {
       for (let i = 0; i < segment.length; i += 1) {
@@ -61,7 +61,7 @@
         }
       }
     }
-    if (/^(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)(\\\\|$)/i.test(key)) {
+    if (/^(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)(\\|$)/i.test(key)) {
       fail('registry key must not include HKLM or HKCU');
     }
     return key;
