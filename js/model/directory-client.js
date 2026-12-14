@@ -298,6 +298,9 @@
     changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
     get: args => read('object.get', args),
     gpos: args => read('gpo.list', args || {}),
+    effectiveGpos: (targetObjectId, category) => read('gpo.effective', { targetObjectId, category }),
+    setGpoBlockInheritance: (scopeObjectId, blockInheritance, expectedRevision) =>
+      mutate('gpo.scope.options.update', { scopeObjectId, blockInheritance }, expectedRevision),
     readGpoPolicy: (gpoObjectId, category) => read('gpo.gpt.read', { gpoObjectId, category }),
     createGpo: (args, expectedRevision) => mutate('gpo.create', args, expectedRevision),
     copyGpo: (args, expectedRevision) => mutate('gpo.copy', args, expectedRevision),
