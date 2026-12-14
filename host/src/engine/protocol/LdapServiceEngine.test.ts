@@ -315,7 +315,7 @@ describe('LDAP Service Engine', () => {
       baseDn: alice.distinguishedName,
       scope: 'base',
       filter: { op: 'present', attribute: 'objectClass' },
-      attributes: ['cn'],
+      attributes: ['sAMAccountName'],
       pageSize: 10
     });
     expect(auditedSearch).toMatchObject({
@@ -339,7 +339,7 @@ describe('LDAP Service Engine', () => {
     };
     const failureNotMatched = await directory.execute(
       labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
-      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'failure', attributeNames: ['cn'] },
+      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'failure', attributeNames: ['sAMAccountName'] },
       'corr-sacl-failure-not-enabled', context
     );
     expect(failureNotMatched).toMatchObject({ ok: true, result: { matched: false } });
@@ -347,13 +347,13 @@ describe('LDAP Service Engine', () => {
     currentAliceDescriptor()!.sacl[0].auditFlags = ['failure'];
     const successNotMatched = await directory.execute(
       labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
-      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'success', attributeNames: ['cn'] },
+      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'success', attributeNames: ['sAMAccountName'] },
       'corr-sacl-success-not-enabled', context
     );
     expect(successNotMatched).toMatchObject({ ok: true, result: { matched: false } });
     const failureMatched = await directory.execute(
       labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
-      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'failure', attributeNames: ['cn'] },
+      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'failure', attributeNames: ['sAMAccountName'] },
       'corr-sacl-failure-enabled', context
     );
     expect(failureMatched).toMatchObject({ ok: true, result: { matched: true } });
@@ -362,7 +362,7 @@ describe('LDAP Service Engine', () => {
     currentAliceDescriptor()!.sacl[0].objectTypeGuid = 'bf967950-0de6-11d0-a285-00aa003049e2';
     const wrongObjectType = await directory.execute(
       labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
-      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'success', attributeNames: ['cn'] },
+      { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'success', attributeNames: ['sAMAccountName'] },
       'corr-sacl-object-type-mismatch', context
     );
     expect(wrongObjectType).toMatchObject({ ok: true, result: { matched: false } });
