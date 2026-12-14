@@ -722,8 +722,9 @@
         if (root && !state.scopes.some(scope => scope.id === root.id)) state.scopes.unshift(root);
         const options = state.scopes.map(scope => ({
           value: scope.id,
-          label: (scope.objectClasses || []).some(name => name.toLowerCase() === 'domaindns')
-            ? state.domain.dnsName + ' (Domain)' : (scope.attributes.ou?.[0]?.value || scope.rdnValue)
+          label: ((scope.objectClasses || []).some(name => name.toLowerCase() === 'domaindns')
+            ? state.domain.dnsName + ' (Domain)' : (scope.attributes.ou?.[0]?.value || scope.rdnValue))
+            + (((scope.attributes.gPOptions?.[0]?.value ?? 0) & 1) !== 0 ? ' (Block Inheritance)' : '')
         }));
         const previousScope = scopeSelect.value;
         scopeSelect.replaceChildren(...options.map(option => h('option', { value: option.value }, option.label)));
