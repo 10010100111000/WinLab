@@ -658,6 +658,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(result.legacyDirectory).toBeNull();
   expect(result.hostedGpmc).toBe(true);
   const hostedGpmc = runtime.locator('.gpmc-hosted');
+  await expect(hostedGpmc).toBeVisible();
+  expect(await hostedGpmc.evaluate(element => !!element.closest('#dialogs')))
+    .toBe(false);
   await expect(hostedGpmc).toContainText('integration.example.test');
   await hostedGpmc.getByRole('button', { name: 'New GPO', exact: true }).click();
   const gpoDialog = runtime.locator('.gpmc-dlg');
