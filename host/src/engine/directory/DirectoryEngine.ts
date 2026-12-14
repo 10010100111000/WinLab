@@ -3316,7 +3316,7 @@ export class DirectoryEngine {
             return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO GPT.INI file is missing, duplicated or unavailable for reading.');
           }
           const gptIniContent = decodeBase64Utf8(gptIniFiles[0].contentBase64);
-          const iniMatch = gptIniContent?.match(/^\\[General\\]\\r?\\nVersion=(\\d+)\\r?\\n?$/);
+          const iniMatch = gptIniContent?.match(/^\[General\]\r?\nVersion=(\d+)\r?\n?$/);
           const gptIniVersion = iniMatch ? Number(iniMatch[1]) : NaN;
           if (!Number.isSafeInteger(gptIniVersion) || gptIniVersion !== gpcVersion || gptIniFiles[0].version !== gpcVersion) {
             return failure('DIRECTORY_SCHEMA_VIOLATION', 'GPC versionNumber and SYSVOL GPT.INI are inconsistent; policy data cannot be read safely.');
