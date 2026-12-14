@@ -915,7 +915,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-read-ordinary-user', ordinaryContext);
     expect(ordinaryRead).toMatchObject({
       ok: true,
-      result: { exists: true, contentBase64: 'dGVzdA==' }
+      result: { exists: true, contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==' }
     });
 
     const beforeUnauthorizedDelete = structuredClone(repository.lab);
