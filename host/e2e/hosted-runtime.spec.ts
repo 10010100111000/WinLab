@@ -1728,7 +1728,15 @@ test('Hosted computer GPO preserves unspecified local security settings across a
         enforced: false
       }],
       ignoredGpos: [],
-      resultantPolicy: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
       resultantSecurityTemplate: [
         {
           section: 'Privilege Rights',
