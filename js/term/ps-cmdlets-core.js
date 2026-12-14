@@ -163,6 +163,14 @@
     async process(ctx, p) {
       const bases = p.Path || ['.'];
       for (const b of bases) {
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(b));
+        if (registryPath && WS.registry) {
+          const full = registryPath[1].toUpperCase() + ((registryPath[2] || '').replace(/^\\+|\\+$/g, '') ? '\\' + (registryPath[2] || '').replace(/^\\+|\\+$/g, '') : '');
+          const target = p.Name ? full + '\\' + p.Name : full;
+          if (WS.registry.keyExists(target) && !p.Force) { ctx.error({ message: 'An item with the specified name already exists.', category: 'ResourceExists', target, exception: 'IOException', id: 'RegistryKeyExists,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
+          if (await ctx.confirm('Create Registry Key', target)) { WS.registry.createKey(target); ctx.out(psobj('Microsoft.Win32.RegistryKey', { Name: target, PSChildName: target.split('\\\\').pop(), PSProvider: 'Microsoft.PowerShell.Core\\\\Registry' }, { str: target })); }
+          continue;
+        }
         const path = p.Name ? resolve(ctx, b).replace(/\\$/, '') + '\\' + p.Name : resolve(ctx, b);
         const type = String(p.ItemType || 'File').toLowerCase();
         if (!['file', 'directory', 'folder', 'dir', 'd', 'f'].includes(type) && type !== 'symboliclink') ctx.throw({ message: `The type is not a known type for the file system. Only "file","directory","Junction","HardLink" or "SymbolicLink" can be specified.`, category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Argument,Microsoft.PowerShell.Commands.NewItemCommand' });
@@ -184,6 +192,17 @@
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, alias: ['FullName'] }, Recurse: { type: 'switch' }, Force: { type: 'switch' }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' } },
     async process(ctx, p) {
       for (const raw of p.Path) {
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
+        if (registryPath && WS.registry) {
+          const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+          const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
+          if (!WS.registry.keyExists(full)) { ctx.error({ message: "Cannot find path '" + raw + "' because it does not exist.", category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand' }); continue; }
+          if (await ctx.confirm('Remove Registry Key', raw)) {
+            try { WS.registry.deleteKey(full, !!p.Recurse); }
+            catch (e) { ctx.error({ message: e.message, category: 'InvalidOperation', target: raw, exception: 'InvalidOperationException', id: 'RegistryKeyHasSubkeys,Microsoft.PowerShell.Commands.RemoveItemCommand' }); }
+          }
+          continue;
+        }
         const paths = expandPaths(ctx, raw);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
