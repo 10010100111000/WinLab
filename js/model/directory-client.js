@@ -300,6 +300,8 @@
     gpos: args => read('gpo.list', args || {}),
     effectiveGpos: (targetObjectId, category, domainControllerId) =>
       read('gpo.effective', { targetObjectId, category, ...(domainControllerId ? { domainControllerId } : {}) }),
+    processGpo: (targetObjectId, category, domainControllerId) =>
+      read('gpo.process', { targetObjectId, category, ...(domainControllerId ? { domainControllerId } : {}) }),
     setGpoBlockInheritance: (scopeObjectId, blockInheritance, expectedRevision) =>
       mutate('gpo.scope.options.update', { scopeObjectId, blockInheritance }, expectedRevision),
     readGpoPolicy: (gpoObjectId, category) => read('gpo.gpt.read', { gpoObjectId, category }),

@@ -315,6 +315,29 @@ test('Hosted Kerberos ticket-cache operations use the calling Machine Runtime AP
   assert.deepEqual(requests[2].request.arguments, { servicePrincipalName: 'HOST/member.corp.example.test' });
 });
 
+test('Hosted GPO processing requests the resultant policy for the selected target identity', async () => {
+  const result = {
+    targetObjectId: 'user-object-7',
+    targetDomainControllerId: 'dc-1',
+    category: 'user',
+    appliedGpos: [{ gpoObjectId: 'gpo-1', displayName: 'User Baseline', applicationOrder: 1, enforced: false, registryPolicyEntryCount: 1 }],
+    ignoredGpos: [],
+    resultantPolicy: [{ key: 'Software\\Policies\\Example', valueName: 'Enabled', type: 4, data: 1, winningGpoId: 'gpo-1', winningGpoName: 'User Baseline', applicationOrder: 1 }],
+    deletedValues: [],
+    unsupportedDirectives: []
+  };
+  const { client, requests } = createClient(() => ({ ok: true, directoryRevision: 23, result }));
+  const response = await client.processGpo('user-object-7', 'user', 'dc-1');
+  assert.equal(response.directoryRevision, 23);
+  assert.equal(response.result.resultantPolicy[0].winningGpoId, 'gpo-1');
+  assert.deepEqual(requests[0].request, {
+    engine: 'directory',
+    operation: 'gpo.process',
+    target: { machineId: 'server-01' },
+    arguments: { targetObjectId: 'user-object-7', category: 'user', domainControllerId: 'dc-1' }
+  });
+});
+
 test('Hosted GPO policy reads use the authenticated Directory API and preserve the GPO/category identifiers', async () => {
   const { client, requests } = createClient(() => ({
     ok: true, directoryRevision: 19,
