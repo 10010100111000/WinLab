@@ -111,7 +111,8 @@ function parseGpoExtensionNames(value: string): Array<{ cse: string; tool: strin
   }
   const unique = new Map(pairs.map(pair => [pair.cse + pair.tool, pair]));
   const compareGuid = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-  return [...unique.values()].sort((a, b) => compareGuid(a.cse, b.cse));
+  return [...unique.values()].sort((a, b) =>
+    compareGuid(a.cse + a.tool, b.cse + b.tool));
 }
 
 function updateGpoExtensionNames(
@@ -126,12 +127,14 @@ function updateGpoExtensionNames(
   if (!pairs) return { ok: false };
   const tool = REGISTRY_TOOL_GUID[category];
   const exists = pairs.some(pair => pair.cse === REGISTRY_CSE_GUID && pair.tool === tool);
-  const hasRegistryExtension = pairs.some(pair => pair.cse === REGISTRY_CSE_GUID);
-  if ((enabled && exists) || (!enabled && !hasRegistryExtension)) return { ok: true, changed: false };
+  if ((enabled && exists) || (!enabled && !exists)) return { ok: true, changed: false };
   const next = enabled
-    ? [...pairs, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) =>
-      a.cse < b.cse ? -1 : a.cse > b.cse ? 1 : 0)
-    : pairs.filter(pair => pair.cse !== REGISTRY_CSE_GUID);
+    ? [...pairs, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) => {
+      const left = a.cse + a.tool;
+      const right = b.cse + b.tool;
+      return left < right ? -1 : left > right ? 1 : 0;
+    })
+    : pairs.filter(pair => !(pair.cse === REGISTRY_CSE_GUID && pair.tool === tool));
   const serialized = next.map(pair => '[' + pair.cse + pair.tool + ']').join('');
   if (serialized) gpo.attributes[attributeName] = stringValue(serialized);
   else delete gpo.attributes[attributeName];
