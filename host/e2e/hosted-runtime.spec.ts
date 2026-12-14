@@ -645,8 +645,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const identityOutput = console.text();
 
     ws.aduc.launch();
+    const gpmc = await ws.gpmc.launch();
     return { total: before.total, created: created.result, revision: created.directoryRevision,
-      conflict, psOutput, psErrors, identityOutput, legacyDirectory: ws.state.ad };
+      conflict, psOutput, psErrors, identityOutput, legacyDirectory: ws.state.ad, hostedGpmc: !!gpmc };
   });
   expect(result.total).toBeGreaterThan(2);
   expect(result.created).toMatchObject({ rdnValue: 'AA-Hosted-Integration', objectClasses: expect.arrayContaining(['organizationalUnit']) });
@@ -655,6 +656,23 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(result.psOutput).toContain('AA-Hosted-Integration');
   expect(result.identityOutput).toContain('AA-Hosted-Integration');
   expect(result.legacyDirectory).toBeNull();
+  expect(result.hostedGpmc).toBe(true);
+  const hostedGpmc = runtime.locator('.gpmc-hosted');
+  await expect(hostedGpmc).toContainText('integration.example.test');
+  await hostedGpmc.getByRole('button', { name: 'New GPO', exact: true }).click();
+  const gpoDialog = runtime.locator('.gpmc-dlg');
+  await gpoDialog.getByLabel('name', { exact: true }).fill('Hosted UI Baseline');
+  await gpoDialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(gpoDialog).toHaveCount(0);
+  await expect(hostedGpmc).toContainText('Hosted UI Baseline');
+  await hostedGpmc.getByText('Hosted UI Baseline', { exact: true }).click();
+  await hostedGpmc.getByRole('button', { name: 'Link Existing', exact: true }).click();
+  await expect.poll(async () => runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const inventory = await ws.directory.gpos();
+    return inventory.result.some((item: any) =>
+      item.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline' && item.links.length > 0);
+  })).toBe(true);
   await expect(runtime.locator('.hosted-aduc .mmc-listwrap')).toContainText('AA-Hosted-Integration');
   await expect(runtime.locator('.hosted-aduc .mmc-status')).toContainText('Directory Revision ' + result.revision);
 
