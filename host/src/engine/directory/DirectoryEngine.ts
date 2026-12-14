@@ -2150,6 +2150,11 @@ export class DirectoryEngine {
           if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'GPO policy updates require an active Domain Controller Runtime.'), changed: false };
           const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const functionalityVersion = gpo.attributes.gPCFunctionalityVersion?.find(value => value.type === 'integer')?.value;
+          if (functionalityVersion !== 2) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED',
+              'The GPO functionality version is not 2; policy updates are not supported for this GPO.'), changed: false };
+          }
           const gpo = writer.replica.objects[updateArguments.gpoObjectId];
           if (!gpo || gpo.lifecycle !== 'live'
             || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
@@ -2301,6 +2306,8 @@ export class DirectoryEngine {
                 category: updateArguments.category,
                 relativePath: path,
                 gpcVersion: nextVersion,
+                gPCUserExtensionNames: gpo.attributes.gPCUserExtensionNames?.find(value => value.type === 'string')?.value ?? null,
+                gPCMachineExtensionNames: gpo.attributes.gPCMachineExtensionNames?.find(value => value.type === 'string')?.value ?? null,
                 gptIniPath,
                 gptIniContentBase64: sysvol.files[gptIniPath].contentBase64,
                 sysvolReplicaVersion: sysvol.version
@@ -3451,6 +3458,11 @@ export class DirectoryEngine {
           if (!gpo || gpo.lifecycle !== 'live'
             || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
             return failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist on the active Domain Controller.');
+          }
+          const functionalityVersion = gpo.attributes.gPCFunctionalityVersion?.find(value => value.type === 'integer')?.value;
+          if (functionalityVersion !== 2) {
+            return failure('DIRECTORY_NOT_SUPPORTED',
+              'The GPO functionality version is not 2; Group Policy protocol processing must deny this GPO.');
           }
           const visible = projectReadableObject(lab, reader.replica, gpo);
           if (!visible) {
