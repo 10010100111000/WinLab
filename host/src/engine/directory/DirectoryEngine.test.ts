@@ -1313,7 +1313,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       version: 0,
       contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTANCg=='
     });
-    expect(copyResult.copiedSysvolPaths).toHaveLength(4);
+    expect(copyResult.copiedSysvolPaths).toHaveLength(5);
     expect(afterCopySysvol.files['Policies/' + copiedGuid + '/User/Registry.pol']).toBeTruthy();
     expect(afterCopySysvol.files['Policies/' + copiedGuid + '/Machine/Registry.pol']).toBeTruthy();
     expect(afterCopySysvol.files['Policies/' + copiedGuid + '/User/Preferences.xml']).toBeTruthy();
@@ -1331,7 +1331,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-create-test-delete', context);
     expect(deleted).toMatchObject({
       ok: true,
-      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 4 }
+      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 5 }
     });
     const persistedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
