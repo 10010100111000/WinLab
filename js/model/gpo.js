@@ -240,7 +240,16 @@
         return { value: n };
       }
       case 'bool': return { value: typeof v === 'string' ? /^(1|true|enabled|yes)$/i.test(v) : !!v };
-      case 'audit': return { value: typeof v === 'number' ? v & 3 : (/success/i.test(v) ? 1 : 0) | (/failure/i.test(v) ? 2 : 0) };
+      case 'audit': {
+        // GptTmpl.inf serializes Event Audit values as decimal strings ("0".."3"),
+        // while the local editor supplies numbers and older imports may use labels.
+        const text = String(v == null ? '' : v).trim();
+        const numeric = /^\\d+$/.test(text) ? Number(text) : null;
+        const value = typeof v === 'number' || numeric !== null
+          ? Number(v) & 3
+          : (/success/i.test(text) ? 1 : 0) | (/failure/i.test(text) ? 2 : 0);
+        return { value };
+      }
       case 'accounts': return { value: (Array.isArray(v) ? v : String(v).split(/[,;]/)).map(x => String(x).trim()).filter(Boolean) };
       case 'text': case 'multitext': return { value: String(v) };
       case 'select': {
