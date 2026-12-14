@@ -710,12 +710,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const adminPassword = 'GPO-Inventory-Admin!2026';
     expect(await auth.setPassword(labId, 'server-02', runtimeId, undefined, adminPassword,
       repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
-    const login = await auth.authenticate(labId, 'server-02', runtimeId, 'Administrator', adminPassword);
-    expect(login.ok).toBe(true);
-    if (!login.ok) return;
-    const context = auth.getContext(login.session.sessionId, labId, 'server-02', runtimeId);
-    expect(context).toBeTruthy();
-    if (!context) return;
+    const loginAdmin = async () => {
+      const currentLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'Administrator', adminPassword);
+      if (!currentLogin.ok) throw new Error(JSON.stringify(currentLogin));
+      const currentContext = auth.getContext(currentLogin.session.sessionId, labId, 'server-02', runtimeId);
+      if (!currentContext) throw new Error('Missing current administrator session.');
+      return currentContext;
+    };
+    let context = await loginAdmin();
     const inventory = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {},
       'corr-gpo-inventory-authenticated', context);
     expect(inventory.ok).toBe(true);
@@ -738,6 +740,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-update-user-policy', context);
     expect(userPolicy.ok).toBe(true);
     if (!userPolicy.ok) return;
+    context = await loginAdmin();
     expect(userPolicy.result).toMatchObject({
       gpoObjectId: result.object.id,
       category: 'user',
@@ -766,6 +769,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-update-computer-policy', context);
     expect(computerPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65537 } });
     if (!computerPolicy.ok) return;
+    context = await loginAdmin();
     currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toMatchObject({
       contentBase64: 'AP8Q', version: 65537
@@ -778,6 +782,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expectedRevision: computerPolicy.directoryRevision
     }, 'corr-gpo-update-user-policy-second', context);
     expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65538 } });
+    if (!secondUserPolicy.ok) return;
+    context = await loginAdmin();
 
     const beforeUnsafePath = structuredClone(repository.lab);
     const unsafePath = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
@@ -816,11 +822,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-create-test-link', context);
     expect(linked.ok).toBe(true);
     if (!linked.ok) return;
+    context = await loginAdmin();
 
     const defaultGpoPaths = Object.values(replica.objects)
       .filter(object => object.objectClasses.includes('groupPolicyContainer') && object.id !== result.object.id)
       .map(object => 'Policies/{' + object.objectGuid.toUpperCase() + '}/GPT.INI');
     const ordinaryUser = await createDirectoryObject('user', 'gpo-reader');
+    context = await loginAdmin();
     const ordinaryPassword = 'Gpo-Reader-Test!2026';
     expect(await auth.resetPassword(labId, 'server-02', runtimeId, context.sessionId,
       ordinaryUser.id, ordinaryPassword, repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
