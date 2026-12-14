@@ -11,6 +11,7 @@ const SecurityDescriptorAceInputSchema = z.object({
   accessMask: z.number().int().min(0).max(0xffffffff),
   objectTypeGuid: z.string().uuid().optional(),
   inheritedObjectTypeGuid: z.string().uuid().optional(),
+  auditFlags: z.array(z.enum(['success', 'failure'])).max(2).optional(),
   inheritanceFlags: z.array(z.enum(['container-inherit', 'object-inherit'])).max(2),
   propagationFlags: z.array(z.enum(['no-propagate', 'inherit-only'])).max(2),
   inherited: z.literal(false)
@@ -345,7 +346,9 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     operation: z.literal('security-descriptor.audit-check'),
     arguments: z.object({
       objectId: id,
-      requestedAccessMask: z.number().int().min(1).max(0xffffffff)
+      requestedAccessMask: z.number().int().min(1).max(0xffffffff),
+      outcome: z.enum(['success', 'failure']).default('success'),
+      attributeNames: z.array(z.string().min(1).max(128)).max(128).default([])
     }).strict()
   }).strict(),
   z.object({
