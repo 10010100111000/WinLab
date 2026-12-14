@@ -1638,6 +1638,26 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       }
     });
 
+    const authReadIndex = filteredDescriptor.dacl.findIndex(ace =>
+      ace.aceType === 'allow' && ace.trusteeSid === 'S-1-5-11'
+      && (ace.accessMask & 0x00020094) === 0x00020094);
+    expect(authReadIndex).toBeGreaterThanOrEqual(0);
+    const authReadAce = authReadIndex >= 0
+      ? structuredClone(filteredDescriptor.dacl.splice(authReadIndex, 1)[0]) : undefined;
+    const deniedRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
+      targetObjectId: targetUser.id,
+      category: 'user'
+    }, 'corr-gpo-filter-user-no-read');
+    expect(deniedRead).toMatchObject({
+      ok: true,
+      result: {
+        ignoredGpos: [expect.objectContaining({
+          gpoObjectId: filteredGpo.id, reason: 'security-filter-no-read'
+        })]
+      }
+    });
+    if (authReadAce) filteredDescriptor.dacl.splice(Math.max(0, authReadIndex), 0, authReadAce);
+
     // An explicit Deny Apply Group Policy ACE must override a later Allow.
     filteredDescriptor.dacl.unshift({
       aceType: 'deny',
