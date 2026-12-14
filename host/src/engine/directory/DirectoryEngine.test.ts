@@ -526,7 +526,6 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     name: string,
     attributes: Record<string, any> = {}
   ): Promise<DirectoryObjectRecord> {
-    const domain = Object.values(repository.lab.runtimeState.domains)[0];
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const users = Object.values(replica.objects).find(object =>
@@ -663,6 +662,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
     const facts = repository.lab.runtimeState.machineCapabilities['server-02'];
     facts.revision += 1;
     facts.capturedAt = now;
