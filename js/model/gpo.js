@@ -812,6 +812,7 @@
     if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
     if (!['computer', 'user'].includes(side) || !result || result.category !== side
       || typeof result.targetObjectId !== 'string' || !Array.isArray(result.resultantPolicy)
+      || !Array.isArray(result.resultantSecurityTemplate)
       || !Array.isArray(result.appliedGpos) || !Array.isArray(result.ignoredGpos)) {
       throw new TypeError('The Host returned an invalid resultant Group Policy document.');
     }
@@ -845,6 +846,19 @@
         value: policyValue,
         gpo: value.winningGpoId,
         gpoName: value.winningGpoName
+      };
+    }
+    for (const def of CAT.settings.filter(item => item.side === side && item.inf && item.kind !== 'policy')) {
+      const [section, name] = def.inf;
+      const entry = result.resultantSecurityTemplate.find(item =>
+        equal(item.section, section) && equal(item.name, name));
+      if (!entry) continue;
+      const normalized = normalize(def, entry.value);
+      if (normalized.error) continue;
+      settings[def.key] = {
+        value: normalized.value,
+        gpo: entry.winningGpoId,
+        gpoName: entry.winningGpoName
       };
     }
     const applied = result.appliedGpos.map(item => ({
