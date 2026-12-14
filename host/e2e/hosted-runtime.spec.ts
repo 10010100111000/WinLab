@@ -1903,3 +1903,45 @@ test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', 
   expect(result.deleted).toBeNull();
 });
 
+test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtual Registry', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Registry!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const session = new ws.ps.Session({ console: new ws.term.TextConsole() });
+    const commands = [];
+    const execute = async (command: string) => {
+      const output = await session.execute(command);
+      commands.push({ command, output: String(output), errors: session.errors.map((e: any) => e.message) });
+      session.errors.length = 0;
+    };
+    const path = 'HKLM:\\Software\\Policies\\TryToPwn\\PSProvider';
+    await execute('New-Item -Path ' + path + ' -ItemType Directory -Force -Confirm:$false');
+    await execute('New-ItemProperty -Path ' + path + ' -Name Enabled -Value 1 -PropertyType DWord -Force -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    await execute('Set-ItemProperty -Path ' + path + ' -Name Enabled -Value 2 -Confirm:$false');
+    await execute('Get-ItemProperty -Path ' + path);
+    await execute('Get-ChildItem HKLM:\\Software\\Policies\\TryToPwn');
+    await execute('Remove-ItemProperty -Path ' + path + ' -Name Enabled -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    return {
+      commands,
+      finalValue: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\PSProvider', 'Enabled'),
+      keyExists: ws.registry.keyExists('HKLM\\Software\\Policies\\TryToPwn\\PSProvider')
+    };
+  });
+  expect(result.commands[0].errors).toEqual([]);
+  expect(result.commands[1].errors).toEqual([]);
+  expect(result.commands[2].errors).toEqual([]);
+  expect(result.commands[2].output).toContain('1');
+  expect(result.commands[3].errors).toEqual([]);
+  expect(result.commands[4].errors).toEqual([]);
+  expect(result.commands[4].output).toContain('2');
+  expect(result.commands[5].errors).toEqual([]);
+  expect(result.commands[6].errors).toEqual([]);
+  expect(result.commands[7].errors).toHaveLength(1);
+  expect(result.finalValue).toBeNull();
+  expect(result.keyExists).toBe(true);
+});
+
