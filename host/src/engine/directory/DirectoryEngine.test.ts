@@ -1007,12 +1007,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         gptIniVersion: 65538
       }
     });
+    if (!readSecurityTemplate.ok) return;
     const secondUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'user',
       relativePath: 'User/Preferences.xml',
       contentBase64: 'dGVzdA==',
-      expectedRevision: computerPolicy.directoryRevision
+      expectedRevision: readSecurityTemplate.directoryRevision
     }, 'corr-gpo-update-user-policy-second', context);
     expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 131073 } });
     if (!secondUserPolicy.ok) return;
