@@ -1692,3 +1692,125 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
 
 });
+
+test('Hosted computer GPO preserves unspecified local security settings across apply, reload and revoke', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-GPO-State!2026');
+
+  const applied = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    };
+    ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [
+        {
+          section: 'Privilege Rights',
+          name: 'SeInteractiveLogonRight',
+          value: '*S-1-5-32-544',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        },
+        {
+          section: 'Event Audit',
+          name: 'AuditAccountManage',
+          value: '1',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(applied.result).toMatchObject({ ok: true, changed: true });
+  expect(applied.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(applied.baseline).toMatchObject({
+    userRights: {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  await page.reload();
+  const restoredRuntime = await getRuntimeFrame(page, 'server-01');
+  const persisted = await restoredRuntime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      applied: ws.state.gp.applied.computer?.applied,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(persisted.applied).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'gpo-user-rights-state' })
+  ]));
+  expect(persisted.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(persisted.baseline).toMatchObject({
+    userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  const revoked = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy
+    };
+  });
+  expect(revoked.result).toMatchObject({ ok: true, changed: true });
+  expect(revoked.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['S-1-5-11']
+  });
+  expect(revoked.auditPolicy).toMatchObject({ AuditLogonEvents: 3 });
+  expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
+});
+
