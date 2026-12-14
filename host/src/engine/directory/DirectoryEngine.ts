@@ -4068,6 +4068,17 @@ export class DirectoryEngine {
               targetTokenSids.add(membership.group.objectSid.toUpperCase());
             }
           }
+          // Primary-group membership is not represented by a member link.
+          // Resolve it explicitly so computer accounts include Domain Computers
+          // and users include their configured primary security group.
+          const targetPrimaryGroupRid = primaryGroupIdOf(target.object);
+          if (targetPrimaryGroupRid != null) {
+            const primaryGroup = findPrimaryGroupByRid(
+              target.replica, targetDomain.domainSid, targetPrimaryGroupRid);
+            if (primaryGroup?.objectSid && groupTypeInfo(primaryGroup)?.securityEnabled) {
+              targetTokenSids.add(primaryGroup.objectSid.toUpperCase());
+            }
+          }
           const targetToken = [...targetTokenSids].sort();
           const effective: Array<{
             gpoObject: DirectoryObjectRecord;
