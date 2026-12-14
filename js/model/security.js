@@ -236,6 +236,16 @@
   };
   WS.sec = {
     policy, checkPassword,
+    userRightAllows(allowRight, denyRight, principalGroups = []) {
+      const rights = WS.state.security.userRights || {};
+      const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
+      const token = new Set(principalGroups.map(normalize));
+      const denied = rights[denyRight];
+      if (Array.isArray(denied) && denied.some(value => token.has(normalize(value)))) return false;
+      const allowed = rights[allowRight];
+      if (Array.isArray(allowed) && !allowed.some(value => token.has(normalize(value)))) return false;
+      return true;
+    },
     setPolicy(props) {
       const p = WS.state.security.policy;
       for (const k of Object.keys(p)) if (k in props) p[k] = typeof p[k] === 'boolean' ? !!props[k] : Math.max(0, +props[k] || 0);

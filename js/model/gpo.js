@@ -775,6 +775,7 @@
     }
     return {
       securityPolicy: clonePolicyState(WS.state.security && WS.state.security.policy),
+      userRights: clonePolicyState(WS.state.security && WS.state.security.userRights || {}),
       logs, services,
       system: { rdpEnabled: !!WS.state.system.rdpEnabled, rdpNla: !!WS.state.system.rdpNla },
       firewallProfiles: clonePolicyState(WS.state.firewall && WS.state.firewall.profiles),
@@ -786,8 +787,9 @@
     const gp = WS.state.gp;
     if (!gp.hostedBaseline) gp.hostedBaseline = captureHostedComputerBaseline();
     const baseline = gp.hostedBaseline;
-    if (baseline.securityPolicy && WS.state.security) {
-      WS.state.security.policy = clonePolicyState(baseline.securityPolicy);
+    if (WS.state.security) {
+      if (baseline.securityPolicy) WS.state.security.policy = clonePolicyState(baseline.securityPolicy);
+      WS.state.security.userRights = clonePolicyState(baseline.userRights || {});
       WS.store.changed('security');
     }
     for (const [name, props] of Object.entries(baseline.logs || {})) {
@@ -904,11 +906,21 @@
       const p = A().policy;
       for (const [k, v] of Object.entries(acct)) p[ACCOUNT_MAP[k]] = v;
       WS.store.changed('ad');
-    } else if (!A()) {
+    } else if (!WS.sys.isDC() && !WS.state.system.domain) {
+      // Domain password/account policy belongs to the AD domain, not a member
+      // workstation's local SAM. Only a standalone machine applies this set locally.
       const p = WS.state.security.policy;
       for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) p[f] = S(k);
       WS.store.changed('security');
     }
+    const userRights = {};
+    for (const [key, setting] of Object.entries(rs.settings)) {
+      const definition = CAT.get('computer', key);
+      if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
+        && Array.isArray(setting.value)) userRights[key] = setting.value.slice();
+    }
+    WS.state.security.userRights = userRights;
+    WS.store.changed('security');
     // event logs
     for (const log of ['Application', 'Security', 'System']) {
       const props = {};

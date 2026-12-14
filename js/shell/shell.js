@@ -197,6 +197,11 @@
         if (!okName || pw.value !== WS.state.system.adminPassword) { msg.textContent = 'The user name or password is incorrect. Try again.'; pw.value = ''; pw.focus(); return; }
       }
       if (pw.value !== WS.state.system.adminPassword) { msg.textContent = 'The user name or password is incorrect. Try again.'; pw.value = ''; pw.focus(); return; }
+      if (WS.sec && WS.sec.userRightAllows
+        && !WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['BUILTIN\\Administrators', 'S-1-5-32-544'])) {
+        msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
+        pw.value = ''; pw.focus(); return;
+      }
       msg.textContent = 'Welcome';
       await U.sleep(900);
       if (WS.session.resume) { resumeSession(); return; }

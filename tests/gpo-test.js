@@ -42,6 +42,13 @@
     r = G.setSetting('local', 'computer', 'MinimumPasswordLength', 15);
     t('Minimum password length is limited to 14 unless relaxed', !r.ok && /between 0 and 14/.test(r.error), r);
     G.setSetting('local', 'computer', 'MinimumPasswordLength', null);
+    G.setSetting('local', 'computer', 'SeInteractiveLogonRight', ['*S-1-5-32-544']);
+    t('User Rights Assignment is applied to the local security state', WS.state.security.userRights.SeInteractiveLogonRight?.includes('*S-1-5-32-544'));
+    G.setSetting('local', 'computer', 'SeDenyInteractiveLogonRight', ['*S-1-5-32-544']);
+    t('Deny log on locally overrides the allow right for the local Administrator token', WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']) === false);
+    G.setSetting('local', 'computer', 'SeDenyInteractiveLogonRight', null);
+    t('Removing the deny right restores local Administrator interactive logon', WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']) === true);
+    G.setSetting('local', 'computer', 'SeInteractiveLogonRight', null);
 
     /* ---------------- promotion creates the default GPOs ---------------- */
     WS.features.install(['AD-Domain-Services'], { includeManagementTools: true });
