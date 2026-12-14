@@ -24,6 +24,9 @@ const SecurityDescriptorAceInputSchema = z.object({
   if (ace.propagationFlags.length && !ace.inheritanceFlags.length) {
     context.addIssue({ code: 'custom', path: ['propagationFlags'], message: 'Propagation flags require at least one inheritance flag.' });
   }
+  if (ace.auditFlags && (ace.aceType !== 'audit' || new Set(ace.auditFlags).size !== ace.auditFlags.length)) {
+    context.addIssue({ code: 'custom', path: ['auditFlags'], message: 'Audit flags must be unique and are valid only on audit ACEs.' });
+  }
 });
 
 type DirectoryFilter =

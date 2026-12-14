@@ -260,7 +260,12 @@ const AccessControlEntrySchema = z.object({
   inheritedObjectTypeGuid: directoryGuid.optional(),
   inheritanceFlags: z.array(z.enum(['container-inherit', 'object-inherit'])).max(2),
   propagationFlags: z.array(z.enum(['no-propagate', 'inherit-only'])).max(2),
-  inherited: z.boolean()
+  inherited: z.boolean(),
+  auditFlags: z.array(z.enum(['success', 'failure'])).max(2).optional()
+}).superRefine((ace, context) => {
+  if (ace.auditFlags && (ace.aceType !== 'audit' || new Set(ace.auditFlags).size !== ace.auditFlags.length)) {
+    context.addIssue({ code: 'custom', path: ['auditFlags'], message: 'Audit flags must be unique and are valid only on audit ACEs.' });
+  }
 });
 const SecurityDescriptorSchema = z.object({
   id,

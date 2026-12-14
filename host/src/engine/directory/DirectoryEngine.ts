@@ -2169,13 +2169,22 @@ export class DirectoryEngine {
           const inherited = computeInheritedAces(locatedReplica, object, 'sacl');
           if (!inherited.ok) return { value: failure('DIRECTORY_NOT_SUPPORTED', inherited.message), changed: false };
           const token = new Set([authContext.principalSid, ...authContext.tokenSids].map(value => value.toUpperCase()));
+          const objectTypeGuids = new Set(getDirectoryObjectClassGuids(object));
+          for (const attributeName of auditArguments.attributeNames) {
+            for (const guid of getDirectoryAttributeObjectTypePath(object, attributeName)) objectTypeGuids.add(guid.toLowerCase());
+          }
           const aces = [...descriptor.sacl, ...inherited.aces];
-          const matched = aces.map((ace, index) => ({ ace, index })).filter(({ ace }) =>
-            ace.aceType === 'audit'
-            && token.has(ace.trusteeSid.toUpperCase())
-            && (mapGenericRights(ace.accessMask) & auditArguments.requestedAccessMask) !== 0
-            && !ace.propagationFlags.includes('inherit-only')
-          );
+          const matched = aces.map((ace, index) => ({ ace, index })).filter(({ ace }) => {
+            const auditFlags = ace.auditFlags || ['success', 'failure'];
+            const objectTypeMatches = !ace.objectTypeGuid
+              || objectTypeGuids.has(ace.objectTypeGuid.replace(/[{}]/g, '').toLowerCase());
+            return ace.aceType === 'audit'
+              && token.has(ace.trusteeSid.toUpperCase())
+              && auditFlags.includes(auditArguments.outcome)
+              && objectTypeMatches
+              && (mapGenericRights(ace.accessMask) & auditArguments.requestedAccessMask) !== 0
+              && !ace.propagationFlags.includes('inherit-only');
+          });
           if (!matched.length) {
             return { value: { ok: true, result: { objectId: object.id, matched: false, matchedAceIndexes: [] },
               directoryRevision: current.runtimeState.directoryRevision }, changed: false };
@@ -2197,6 +2206,7 @@ export class DirectoryEngine {
               distinguishedName: object.distinguishedName,
               principalSid: authContext.principalSid,
               requestedAccessMask: auditArguments.requestedAccessMask,
+              outcome: auditArguments.outcome,
               matchedAceIndexes: matched.map(item => item.index),
               matchedTrustees: [...new Set(matched.map(item => item.ace.trusteeSid))]
             }

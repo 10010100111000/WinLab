@@ -507,6 +507,7 @@ export interface AccessControlEntry {
   accessMask: number;
   objectTypeGuid?: string;
   inheritedObjectTypeGuid?: string;
+  auditFlags?: Array<'success' | 'failure'>;
   inheritanceFlags: string[];
   propagationFlags: string[];
   inherited: boolean;

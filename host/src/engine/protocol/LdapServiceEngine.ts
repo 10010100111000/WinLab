@@ -756,7 +756,12 @@ export class LdapServiceEngine {
     for (const object of page.objects) {
       const audit = await this.directoryEngine.execute(
         labId, callerMachineId, runtimeId, 'security-descriptor.audit-check',
-        { objectId: object.id, requestedAccessMask: 0x00000010 | 0x00000004 },
+        {
+          objectId: object.id,
+          requestedAccessMask: 0x00000010 | 0x00000004,
+          outcome: 'success',
+          attributeNames: request.attributes
+        },
         correlationId, authContext
       );
       if (!audit.ok) {
