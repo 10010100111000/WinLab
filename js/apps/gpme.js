@@ -229,7 +229,8 @@
       const v = t.get(side, def.key);
       state = v ? v.state : 'Not Configured';
       const radios = ['Not Configured', 'Enabled', 'Disabled'].map(s => field(s === 'Not Configured' ? 'notConfigured' : s.toLowerCase(), F.radio('gpme-state', s, state === s, { disabled: !!t.readOnly, onChange: on => { if (on) { state = s; paintOptions(); markDirty(); } } })));
-      comment = field('comment', F.textarea({ value: v ? v.comment || '' : '', rows: 3, readOnly: !!t.readOnly }));
+      const hostedComment = t.kind === 'hosted';
+      comment = field('comment', F.textarea({ value: v ? v.comment || '' : '', rows: 3, readOnly: !!t.readOnly || hostedComment }));
       comment.addEventListener('input', markDirty);
       optEls = {};
       const opts = h('div.gpme-opts');
@@ -250,7 +251,9 @@
       const prev = F.button('Previous Setting', () => go(-1), { disabled: idx <= 0 }), next = F.button('Next Setting', () => go(1), { disabled: idx >= list.length - 1 });
       host.append(
         h('div.gpme-polhead', h('span', { html: ICON.setting }), h('span.gpme-pname', def.name), prev, next),
-        h('div.gpme-top', h('div.gpme-radios', ...radios), h('div.gpme-right', h('div', 'Comment:'), comment, h('div', 'Supported on:'), h('div.gpme-supported', def.supported))),
+        h('div.gpme-top', h('div.gpme-radios', ...radios), h('div.gpme-right', h('div', 'Comment:'), comment,
+          hostedComment ? F.note('Per-policy comments are not stored in Registry.pol and are read-only in Hosted mode.') : null,
+          h('div', 'Supported on:'), h('div.gpme-supported', def.supported))),
         h('div.gpme-bottom', h('div', { style: 'flex:1;display:flex;flex-direction:column' }, h('div.gpme-cap', 'Options:'), opts), h('div', { style: 'flex:1;display:flex;flex-direction:column' }, h('div.gpme-cap', 'Help:'), h('div.gpme-help', def.explain))));
       paintOptions();
       dirty = false; applyBtn.disabled = true;
@@ -265,7 +268,7 @@
     async function apply() {
       if (t.readOnly) return true;
       if (!dirty) return true;
-      const r = t.set(side, def.key, value());
+      const r = await t.set(side, def.key, value());
       if (!r.ok) { await WS.ui.msgbox({ title: def.name, icon: 'error', message: r.error }); return false; }
       applied = true; dirty = false; applyBtn.disabled = true;
       return true;
