@@ -76,7 +76,7 @@
   cmdlet({ name: 'Set-Location', module: MGMT, synopsis: 'Sets the current working location to a specified location.',
     params: { Path: { pos: 0, pipe: 'both' }, LiteralPath: {}, PassThru: { type: 'switch' } },
     process(ctx, p) {
-      let target = p.Path == null ? ctx.session.getVar('HOME') : p.Path;
+      let target = p.Path == null ? (p.LiteralPath == null ? ctx.session.getVar('HOME') : p.LiteralPath) : p.Path;
       const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):(?:\\)?(.*)$/i.exec(String(target));
       if (registryPath && WS.registry) {
         const hive = registryPath[1].toUpperCase();
