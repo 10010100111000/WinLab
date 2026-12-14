@@ -720,6 +720,19 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       return currentContext;
     };
     let context = await loginAdmin();
+    const beforeMalformedRegistryPolicy = structuredClone(repository.lab);
+    const malformedRegistryPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      contentBase64: 'dGVzdA==',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-reject-malformed-registry-policy', context);
+    expect(malformedRegistryPolicy).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_SCHEMA_VIOLATION' }
+    });
+    expect(repository.lab).toEqual(beforeMalformedRegistryPolicy);
+
     const emptyUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
       gpoObjectId: result.object.id,
       category: 'user'
