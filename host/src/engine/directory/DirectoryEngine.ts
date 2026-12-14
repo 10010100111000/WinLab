@@ -4038,15 +4038,16 @@ export class DirectoryEngine {
                 'A Group Policy scope has an invalid gPOptions attribute.');
             }
             if ((options & 1) !== 0) {
+              const blockedLinks = effective.filter(entry => !entry.enforced);
+              for (const entry of blockedLinks) {
+                ignored.push({
+                  gpoObjectId: entry.gpoObject.id,
+                  scopeObjectId: entry.scopeObject.id,
+                  reason: 'blocked-by-inheritance'
+                });
+              }
               for (let index = effective.length - 1; index >= 0; index -= 1) {
-                if (!effective[index].enforced) {
-                  ignored.push({
-                    gpoObjectId: effective[index].gpoObject.id,
-                    scopeObjectId: effective[index].scopeObject.id,
-                    reason: 'blocked-by-inheritance'
-                  });
-                  effective.splice(index, 1);
-                }
+                if (!effective[index].enforced) effective.splice(index, 1);
               }
             }
             const links = Object.values(target.replica.linkedValues)
