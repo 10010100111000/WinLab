@@ -175,6 +175,14 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('gpo.copy'),
+    arguments: z.object({
+      sourceGpoObjectId: id,
+      displayName: z.string().trim().min(1).max(256),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('gpo.delete'),
     arguments: z.object({
       gpoObjectId: id,
