@@ -526,6 +526,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     name: string,
     attributes: Record<string, any> = {}
   ): Promise<DirectoryObjectRecord> {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const users = Object.values(replica.objects).find(object =>
@@ -804,7 +805,6 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(stale).toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
     expect(repository.lab).toEqual(snapshot);
 
-    const domain = Object.values(repository.lab.runtimeState.domains)[0];
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const domainRoot = replica.objects[domain.rootObjectId];
