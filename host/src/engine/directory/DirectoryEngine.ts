@@ -4006,6 +4006,8 @@ export class DirectoryEngine {
         }
         case 'gpo.effective': {
           const target = Object.values(lab.runtimeState.directoryReplicas)
+            .filter(replica => !request.arguments.domainControllerId
+              || replica.domainControllerId === request.arguments.domainControllerId)
             .flatMap(replica => Object.values(replica.objects).map(object => ({ replica, object })))
             .find(entry => entry.object.id === request.arguments.targetObjectId);
           if (!target || target.object.lifecycle !== 'live') {
