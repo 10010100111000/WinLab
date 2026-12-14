@@ -175,6 +175,16 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('gpo.gpt.update'),
+    arguments: z.object({
+      gpoObjectId: id,
+      category: z.enum(['user', 'computer']),
+      relativePath: z.string().min(1).max(1024),
+      contentBase64: z.string().min(1).max(4_000_000),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('gpo.link.mutate'),
     arguments: z.object({
       action: z.enum(['link', 'update', 'unlink']),
