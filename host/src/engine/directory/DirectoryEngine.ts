@@ -2545,13 +2545,17 @@ export class DirectoryEngine {
           }
           let totalBytes = 0;
           const copiedFiles: Array<{ relativePath: string; contentBase64: string; version: number }> = [];
+          const seenRelativePaths = new Set<string>();
           for (const [path, file] of sourceFiles) {
             const relativePath = path.slice(sourcePrefix.length);
+            const normalizedPath = relativePath.toLowerCase();
             if (!relativePath || relativePath.split('/').some(segment =>
-              !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
+              !segment || segment === '.' || segment === '..' || segment.includes('\\'))
+              || seenRelativePaths.has(normalizedPath)) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
-                'The source SYSVOL file tree contains an unsafe relative path.'), changed: false };
+                'The source SYSVOL file tree contains an unsafe or duplicate case-insensitive relative path.'), changed: false };
             }
+            seenRelativePaths.add(normalizedPath);
             if (typeof file.contentBase64 !== 'string' || typeof file.version !== 'number'
               || !Number.isInteger(file.version) || file.version < 0) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
@@ -2560,6 +2564,11 @@ export class DirectoryEngine {
             const bytes = decodeBase64Bytes(file.contentBase64);
             if (!bytes) return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
               'The source SYSVOL file tree contains non-canonical Base64 content.'), changed: false };
+            if ((normalizedPath === 'user/registry.pol' || normalizedPath === 'machine/registry.pol')
+              && !isValidRegistryPolicyFile(bytes)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+                'The source GPO contains a Registry.pol file that does not conform to MS-GPREG.'), changed: false };
+            }
             totalBytes += bytes.length;
             if (totalBytes > 20_000_000 || copiedFiles.length >= 2048) {
               return { value: failure('DIRECTORY_NOT_SUPPORTED',
