@@ -75,6 +75,8 @@ export interface RegistryPolicySource {
   displayName: string;
   applicationOrder: number;
   enforced: boolean;
+  scopeOrder?: number;
+  linkOrder?: number;
   entries: RegistryPolicyEntry[];
 }
 export interface ResultantRegistryPolicyValue {
@@ -96,13 +98,24 @@ export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
   const unsupportedDirectives: Array<{ key: string; valueName: string; gpoObjectId: string; displayName: string }> = [];
   const keyId = (key: string) => key.toLowerCase();
   const valueId = (key: string, name: string) => keyId(key) + '\\u0000' + name.toLowerCase();
-  for (const source of [...sources].sort((a, b) => a.applicationOrder - b.applicationOrder)) {
+  // Apply ordinary links first, then Enforced links. Within each class,
+  // process scopes from domain toward the target and lower-precedence links
+  // before link order 1, so the highest-precedence value is written last.
+  const orderedSources = [...sources].sort((a, b) => {
+    const enforcement = Number(a.enforced) - Number(b.enforced);
+    if (enforcement) return enforcement;
+    const scope = (a.scopeOrder ?? a.applicationOrder) - (b.scopeOrder ?? b.applicationOrder);
+    if (scope) return scope;
+    const link = (b.linkOrder ?? 0) - (a.linkOrder ?? 0);
+    return link || a.applicationOrder - b.applicationOrder;
+  });
+  orderedSources.forEach((source, sourceIndex) => {
     for (const entry of source.entries) {
       if (entry.action === 'set') {
         values.set(valueId(entry.key, entry.valueName), {
           key: entry.key, valueName: entry.valueName, type: entry.type, data: entry.data,
           winningGpoId: source.gpoObjectId, winningGpoName: source.displayName,
-          applicationOrder: source.applicationOrder
+          applicationOrder: sourceIndex + 1
         });
         continue;
       }
@@ -131,6 +144,6 @@ export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
         gpoObjectId: source.gpoObjectId, displayName: source.displayName
       });
     }
-  }
+  });
   return { values: [...values.values()], deletedValues, unsupportedDirectives };
 }

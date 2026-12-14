@@ -4021,7 +4021,8 @@ export class DirectoryEngine {
             targetObjectId: string;
             targetDomainControllerId: string;
             category: 'user' | 'computer';
-            appliedGpos: Array<{ gpoObject: DirectoryObjectRecord; applicationOrder: number; scopeObjectId: string; enforced: boolean }>;
+            scopeChain: Array<{ objectId: string }>;
+            appliedGpos: Array<{ gpoObject: DirectoryObjectRecord; applicationOrder: number; scopeObjectId: string; linkOrder: number; enforced: boolean }>;
             ignoredGpos: Array<{ gpoObjectId: string; scopeObjectId: string; reason: string }>;
           };
           const policySources: Array<{
@@ -4029,6 +4030,8 @@ export class DirectoryEngine {
             displayName: string;
             applicationOrder: number;
             enforced: boolean;
+            scopeOrder: number;
+            linkOrder: number;
             entries: ReturnType<typeof decodeRegistryPolicyBase64>;
           }> = [];
           for (const applied of effectiveResult.appliedGpos) {
@@ -4049,6 +4052,8 @@ export class DirectoryEngine {
               displayName,
               applicationOrder: applied.applicationOrder,
               enforced: applied.enforced,
+              scopeOrder: effectiveResult.scopeChain.findIndex(scope => scope.objectId === applied.scopeObjectId),
+              linkOrder: applied.linkOrder,
               entries: gpt.exists && gpt.contentBase64 ? decodeRegistryPolicyBase64(gpt.contentBase64) : []
             });
           }

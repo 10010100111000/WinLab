@@ -30,6 +30,28 @@ describe('Registry.pol parser', () => {
     expect(merged.values).toHaveLength(1);
     expect(merged.values[0]).toMatchObject({ data: 2, winningGpoId: 'ou', winningGpoName: 'OU Policy', applicationOrder: 2 });
   });
+  it('gives Enforced parent policy precedence over ordinary child policy', () => {
+    const merged = mergeRegistryPolicyEntries([
+      { gpoObjectId: 'domain-enforced', displayName: 'Enforced Domain', applicationOrder: 1, enforced: true, scopeOrder: 0, linkOrder: 1, entries: [
+        { key: 'Software\\Policies\\Example', valueName: 'Mode', type: 4, data: 1, action: 'set' }
+      ] },
+      { gpoObjectId: 'child', displayName: 'Child OU', applicationOrder: 2, enforced: false, scopeOrder: 1, linkOrder: 1, entries: [
+        { key: 'Software\\Policies\\Example', valueName: 'Mode', type: 4, data: 2, action: 'set' }
+      ] }
+    ]);
+    expect(merged.values[0]).toMatchObject({ data: 1, winningGpoId: 'domain-enforced' });
+  });
+  it('honours link order 1 as the highest-precedence link within a scope', () => {
+    const merged = mergeRegistryPolicyEntries([
+      { gpoObjectId: 'link-1', displayName: 'Link 1', applicationOrder: 1, enforced: false, scopeOrder: 0, linkOrder: 1, entries: [
+        { key: 'Software\\Policies\\Example', valueName: 'Mode', type: 4, data: 1, action: 'set' }
+      ] },
+      { gpoObjectId: 'link-2', displayName: 'Link 2', applicationOrder: 2, enforced: false, scopeOrder: 0, linkOrder: 2, entries: [
+        { key: 'Software\\Policies\\Example', valueName: 'Mode', type: 4, data: 2, action: 'set' }
+      ] }
+    ]);
+    expect(merged.values[0]).toMatchObject({ data: 1, winningGpoId: 'link-1' });
+  });
   it('applies value deletion and delete-all-values directives from later GPOs', () => {
     const merged = mergeRegistryPolicyEntries([
       { gpoObjectId: 'base', displayName: 'Base', applicationOrder: 1, enforced: false, entries: [
