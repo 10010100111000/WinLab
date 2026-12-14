@@ -782,7 +782,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(unknownFlagsUpdate).toMatchObject({
       ok: true, result: { flags: 0x80000001, userDisabled: true, computerDisabled: false }
     });
-    for (const replica of flagsReplicas) {
+    for (const replica of Object.values(repository.lab.runtimeState.directoryReplicas)
+      .filter(item => item.partitionId === domain.namingContextPartitionId
+        && !!item.objects[result.object.id])) {
       replica.objects[result.object.id].attributes.flags = [{ type: 'integer', value: 0 }];
     }
 
