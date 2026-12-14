@@ -32,6 +32,7 @@ import {
 } from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
 import { decodeRegistryPolicyBase64, mergeRegistryPolicyEntries } from './RegistryPolicyFile';
+import { decodeSecurityTemplateBase64, mergeSecurityTemplateEntries } from './SecurityTemplateFile';
 import { canonicalizeDnsName } from '../protocol/DnsWire';
 
 export type DirectoryEngineErrorCode =
@@ -3988,6 +3989,21 @@ export class DirectoryEngine {
           }
           const policyEntries = policyFile && typeof policyFile.contentBase64 === 'string'
             ? decodeRegistryPolicyBase64(policyFile.contentBase64) : [];
+          const securityTemplatePath = prefix + 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
+          const securityTemplateFiles = args.category === 'computer'
+            ? Object.values(sysvol.files).filter(file => file.path.toLowerCase() === securityTemplatePath.toLowerCase()) : [];
+          if (securityTemplateFiles.length > 1) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO contains duplicate GptTmpl.inf paths with different casing.');
+          }
+          const securityTemplateFile = securityTemplateFiles[0];
+          if (securityTemplateFile?.contentRef) {
+            return failure('DIRECTORY_NOT_SUPPORTED', 'The GptTmpl.inf content is stored in an external content reference that this Host cannot materialize.');
+          }
+          const securityTemplateEntries = securityTemplateFile
+            ? typeof securityTemplateFile.contentBase64 === 'string'
+              ? decodeSecurityTemplateBase64(securityTemplateFile.contentBase64)
+              : (() => { throw new Error('GptTmpl.inf content is missing or is not canonical Base64.'); })()
+            : [];
           return {
             ok: true,
             result: {
@@ -3998,6 +4014,10 @@ export class DirectoryEngine {
               exists: !!policyFile,
               contentBase64: policyFile?.contentBase64 ?? null,
               policyEntries,
+              securityTemplatePath: securityTemplateFile?.path || securityTemplatePath,
+              securityTemplateExists: !!securityTemplateFile,
+              securityTemplateEntries,
+              securityTemplateFileVersion: securityTemplateFile?.version ?? null,
               fileVersion: policyFile?.version ?? null,
               modifiedAt: policyFile?.modifiedAt ?? null,
               gpcVersion,
@@ -4033,6 +4053,7 @@ export class DirectoryEngine {
             scopeOrder: number;
             linkOrder: number;
             entries: ReturnType<typeof decodeRegistryPolicyBase64>;
+            securityEntries: ReturnType<typeof decodeSecurityTemplateBase64>;
           }> = [];
           for (const applied of effectiveResult.appliedGpos) {
             const read = await this.execute(labId, callerMachineId, runtimeId, 'gpo.gpt.read', {
@@ -4040,7 +4061,10 @@ export class DirectoryEngine {
               category: args.category
             }, correlationId + ':gpt:' + applied.gpoObject.id);
             if (!read.ok) return read;
-            const gpt = read.result as { exists: boolean; contentBase64: string | null; domainControllerId: string };
+            const gpt = read.result as {
+              exists: boolean; contentBase64: string | null; domainControllerId: string;
+              securityTemplateEntries?: ReturnType<typeof decodeSecurityTemplateBase64>;
+            };
             if (gpt.domainControllerId !== effectiveResult.targetDomainControllerId) {
               return failure('DIRECTORY_REPLICA_UNAVAILABLE',
                 'The GPO scope result and SYSVOL policy data were read from different Domain Controller replicas.');
@@ -4054,22 +4078,30 @@ export class DirectoryEngine {
               enforced: applied.enforced,
               scopeOrder: effectiveResult.scopeChain.findIndex(scope => scope.objectId === applied.scopeObjectId),
               linkOrder: applied.linkOrder,
-              entries: gpt.exists && gpt.contentBase64 ? decodeRegistryPolicyBase64(gpt.contentBase64) : []
+              entries: gpt.exists && gpt.contentBase64 ? decodeRegistryPolicyBase64(gpt.contentBase64) : [],
+              securityEntries: gpt.securityTemplateEntries || []
             });
           }
           const merged = mergeRegistryPolicyEntries(policySources);
+          const resultantSecurityTemplate = mergeSecurityTemplateEntries(policySources.map(source => ({
+            gpoObjectId: source.gpoObjectId, displayName: source.displayName,
+            applicationOrder: source.applicationOrder, enforced: source.enforced,
+            scopeOrder: source.scopeOrder, linkOrder: source.linkOrder,
+            entries: source.securityEntries
+          })));
           return {
             ok: true,
             result: {
               targetObjectId: effectiveResult.targetObjectId,
               targetDomainControllerId: effectiveResult.targetDomainControllerId,
               category: effectiveResult.category,
-              appliedGpos: policySources.map(({ entries, ...source }) => ({
+              appliedGpos: policySources.map(({ entries, securityEntries, ...source }) => ({
                 ...source,
                 registryPolicyEntryCount: entries.length
               })),
               ignoredGpos: effectiveResult.ignoredGpos,
               resultantPolicy: merged.values,
+              resultantSecurityTemplate,
               deletedValues: merged.deletedValues,
               unsupportedDirectives: merged.unsupportedDirectives
             },
