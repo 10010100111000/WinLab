@@ -49,7 +49,7 @@
     };
     const canonical = aliases[name] || name;
     const code = TYPE_CODES[canonical];
-    if (!code) fail('unsupported registry data type ' + type);
+    if (code === undefined) fail('unsupported registry data type ' + type);
     return code;
   }
 
