@@ -776,6 +776,7 @@
     return {
       securityPolicy: clonePolicyState(WS.state.security && WS.state.security.policy),
       userRights: clonePolicyState(WS.state.security && WS.state.security.userRights || {}),
+      auditPolicy: clonePolicyState(WS.state.events && WS.state.events.auditPolicy || {}),
       logs, services,
       system: { rdpEnabled: !!WS.state.system.rdpEnabled, rdpNla: !!WS.state.system.rdpNla },
       firewallProfiles: clonePolicyState(WS.state.firewall && WS.state.firewall.profiles),
@@ -791,6 +792,10 @@
       if (baseline.securityPolicy) WS.state.security.policy = clonePolicyState(baseline.securityPolicy);
       WS.state.security.userRights = clonePolicyState(baseline.userRights || {});
       WS.store.changed('security');
+    }
+    if (WS.state.events) {
+      WS.state.events.auditPolicy = clonePolicyState(baseline.auditPolicy || {});
+      WS.store.changed('events');
     }
     for (const [name, props] of Object.entries(baseline.logs || {})) {
       if (WS.evt && WS.evt.setLogProps) WS.evt.setLogProps(name, props);
@@ -948,6 +953,15 @@
     }
     WS.state.security.userRights = userRights;
     WS.store.changed('security');
+    const auditPolicy = {};
+    for (const [key, setting] of Object.entries(rs.settings)) {
+      const definition = CAT.get('computer', key);
+      if (definition && definition.kind === 'audit' && definition.inf?.[0] === 'Event Audit') {
+        auditPolicy[key] = Number(setting.value) & 3;
+      }
+    }
+    WS.state.events.auditPolicy = auditPolicy;
+    WS.store.changed('events');
     // event logs
     for (const log of ['Application', 'Security', 'System']) {
       const props = {};

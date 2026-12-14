@@ -165,6 +165,33 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     return ws.gpo.effective('computer', 'NoLMHash');
   });
   expect(hostedRegistrySecurityOption).toBe(true);
+  const hostedAuditPolicy = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1', category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-audit', displayName: 'Audit Policy', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [], resultantPolicy: [], deletedValues: [], unsupportedDirectives: []
+    };
+    const entry = (value: string) => ({
+      section: 'Event Audit', name: 'AuditAccountManage', value,
+      winningGpoId: 'gpo-audit', winningGpoName: 'Audit Policy', applicationOrder: 1
+    });
+    const count = () => ws.state.events.logs.Security.filter((event: any) => event.id === 4720).length;
+    const before = count();
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('0')] });
+    ws.evt.audit(4720, 'User Account Management', 'Hosted audit suppression test.');
+    const suppressed = count() === before;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('1')] });
+    ws.evt.audit(4720, 'User Account Management', 'Hosted audit success test.');
+    const recorded = count() === before + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [] });
+    ws.evt.audit(4720, 'User Account Management', 'Hosted audit revocation test.');
+    const restored = count() === before + 2;
+    return { suppressed, recorded, restored, policy: ws.state.events.auditPolicy };
+  });
+  expect(hostedAuditPolicy).toMatchObject({
+    suppressed: true, recorded: true, restored: true, policy: {}
+  });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();

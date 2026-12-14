@@ -56,7 +56,7 @@
   const sysTime = d => new Date(d).toISOString().replace(/\.(\d{3})Z$/, '.$1000000Z');
 
   WS.store.init('events', s => {
-    s.events = { nextRecord: 1, logs: { Application: [], Security: [], Setup: [], System: [], 'Windows PowerShell': [] } };
+    s.events = { nextRecord: 1, auditPolicy: {}, logs: { Application: [], Security: [], Setup: [], System: [], 'Windows PowerShell': [] } };
     seed(s);
   });
 
@@ -206,7 +206,20 @@
     const user = (WS.session && WS.session.user) || 'Administrator';
     return `Subject:\n\tSecurity ID:\t\t${dom}\\${user}\n\tAccount Name:\t\t${user}\n\tAccount Domain:\t\t${dom}\n\tLogon ID:\t\t0x${(0x3E7 + (WS.state.meta.bootCount || 1) * 4099).toString(16).toUpperCase()}`;
   }
+  const AUDIT_ACCOUNT_MANAGEMENT_IDS = new Set([
+    4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
+    4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
+  ]);
   function audit(id, task, text, fields) {
+    const configured = WS.state.events.auditPolicy || {};
+    const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(Number(id)) ? 'AuditAccountManage'
+      : Number(id) === 4719 ? 'AuditPolicyChange' : null;
+    if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
+      const mode = Number(configured[category]) & 3;
+      // Current audit() call sites represent successful operations. Failure-only
+      // auditing must not record them; failure events are emitted by their own paths.
+      if ((mode & 1) === 0) return null;
+    }
     const body = [text, '', subjectBlock()];
     for (const [title, rows] of fields || []) {
       body.push('', title + ':');

@@ -49,6 +49,20 @@
     G.setSetting('local', 'computer', 'SeDenyInteractiveLogonRight', null);
     t('Removing the deny right restores local Administrator interactive logon', WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']) === true);
     G.setSetting('local', 'computer', 'SeInteractiveLogonRight', null);
+    const auditLog = () => WS.state.events.logs.Security.filter(e => e.id === 4720).length;
+    const auditBefore = auditLog();
+    G.setSetting('local', 'computer', 'AuditAccountManage', 0);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy suppression test.');
+    t('AuditAccountManage=0 suppresses successful account-management auditing', auditLog() === auditBefore);
+    G.setSetting('local', 'computer', 'AuditAccountManage', 1);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy success test.');
+    t('AuditAccountManage success bit records account-management events', auditLog() === auditBefore + 1);
+    G.setSetting('local', 'computer', 'AuditAccountManage', 2);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy failure-only test.');
+    t('AuditAccountManage failure-only does not record successful operations', auditLog() === auditBefore + 1);
+    G.setSetting('local', 'computer', 'AuditAccountManage', null);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy undefined restores legacy auditing.');
+    t('Not Configured audit policy leaves existing audit behavior unchanged', auditLog() === auditBefore + 2);
 
     /* ---------------- promotion creates the default GPOs ---------------- */
     WS.features.install(['AD-Domain-Services'], { includeManagementTools: true });
