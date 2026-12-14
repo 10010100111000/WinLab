@@ -79,7 +79,7 @@
       const primary = entries.find(entry => sameRegName(entry.key, reg.key) && sameRegName(entry.value, reg.value));
       const listOptions = (def.options || []).filter(op => op.type === 'list');
       const listEntries = listOptions.length ? entries.filter(entry =>
-        sameRegName(entry.key, reg.key) && /^\\d+$/.test(String(entry.value))) : [];
+        sameRegName(entry.key, reg.key) && /^\d+$/.test(String(entry.value))) : [];
       if (!primary && !listEntries.length) continue;
       let state = 'Enabled';
       if (primary && def.off != null && String(primary.data) === String(def.off)) state = 'Disabled';
@@ -178,7 +178,7 @@
           .filter(op => !op.reg && op.type !== 'list').map(op => String(op.id).toLowerCase())]);
         const isOwnedEntry = entry => sameRegName(entry.key, reg.key)
           && (ownedNames.has(String(entry.value).toLowerCase())
-            || (normalized === null && hasListOption && /^\\d+$/.test(String(entry.value))));
+            || (normalized === null && hasListOption && /^\d+$/.test(String(entry.value))));
         const replacementEntries = registryValuesForHostedPolicy(def, normalized);
         const nextEntries = [];
         let replacedAtOriginalPosition = false;
