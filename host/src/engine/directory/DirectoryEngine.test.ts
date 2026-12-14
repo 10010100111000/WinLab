@@ -760,19 +760,19 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       gpoObjectId: result.object.id,
       category: 'user',
       relativePath: 'User/Registry.pol',
-      gpcVersion: 1,
+      gpcVersion: 65536,
       gptIniPath: 'Policies/{' + guid + '}/GPT.INI'
     });
     let currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
-    expect(currentReplica.objects[result.object.id].attributes.versionNumber).toEqual([{ type: 'integer', value: 1 }]);
+    expect(currentReplica.objects[result.object.id].attributes.versionNumber).toEqual([{ type: 'integer', value: 65536 }]);
     let currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/User/Registry.pol']).toMatchObject({
-      contentBase64: 'dGVzdA==', version: 1
+      contentBase64: 'dGVzdA==', version: 65536
     });
     expect(currentSysvol.files['Policies/{' + guid + '}/GPT.INI']).toMatchObject({
-      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTENCg==',
-      version: 1
+      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTY1NTM2DQ o=',
+      version: 65536
     });
     const readUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
       gpoObjectId: result.object.id,
@@ -785,7 +785,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         exists: true,
         contentBase64: 'dGVzdA==',
         gpcVersion: 1,
-        gptIniVersion: 1
+        gptIniVersion: 65536
       }
     });
 
@@ -824,7 +824,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'dGVzdA==',
       expectedRevision: computerPolicy.directoryRevision
     }, 'corr-gpo-update-user-policy-second', context);
-    expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65538 } });
+    expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 131073 } });
     if (!secondUserPolicy.ok) return;
     context = await loginAdmin();
 
