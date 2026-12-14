@@ -2030,7 +2030,7 @@ export class DirectoryEngine {
           const gptIniPath = 'Policies/' + guidWithBraces + '/GPT.INI';
           const gptIniFile = sysvol.files[gptIniPath];
           const gptIniContent = gptIniFile?.contentBase64 ? decodeBase64Utf8(gptIniFile.contentBase64) : null;
-          const iniMatch = gptIniContent?.match(/^\\[General\\]\\r?\\nVersion=(\\d+)\\r?\\n?$/);
+          const iniMatch = gptIniContent?.match(/^\[General\]\r?\nVersion=(\d+)\r?\n?$/);
           if (!gptIniFile || gptIniFile.contentRef || !iniMatch || Number(iniMatch[1]) !== currentVersion
             || gptIniFile.version !== currentVersion) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'GPC versionNumber and SYSVOL GPT.INI are inconsistent; policy updates are blocked until repaired.'), changed: false };
@@ -2062,7 +2062,7 @@ export class DirectoryEngine {
           };
           sysvol.files[gptIniPath] = {
             path: gptIniPath,
-            contentBase64: encodeBase64('[General]\\r\\nVersion=' + nextVersion + '\\r\\n'),
+            contentBase64: encodeBase64('[General]\r\nVersion=' + nextVersion + '\r\n'),
             version: nextVersion,
             modifiedAt: now
           };
