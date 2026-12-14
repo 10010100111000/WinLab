@@ -742,6 +742,43 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-create-stale');
     expect(stale).toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
     expect(repository.lab).toEqual(snapshot);
+
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const domainRoot = replica.objects[domain.rootObjectId];
+    const linked = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'link',
+      scopeObjectId: domainRoot.id,
+      gpoObjectId: result.object.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-create-test-link', context);
+    expect(linked.ok).toBe(true);
+    if (!linked.ok) return;
+
+    const defaultGpoPaths = Object.values(replica.objects)
+      .filter(object => object.objectClasses.includes('groupPolicyContainer') && object.id !== result.object.id)
+      .map(object => 'Policies/{' + object.objectGuid.toUpperCase() + '}/GPT.INI');
+    const deleted = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
+      gpoObjectId: result.object.id,
+      expectedRevision: linked.directoryRevision
+    }, 'corr-gpo-create-test-delete', context);
+    expect(deleted).toMatchObject({
+      ok: true,
+      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 1 }
+    });
+    const persistedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    expect(persistedReplica.objects[result.object.id].lifecycle).toBe('deleted');
+    const persistedSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    expect(persistedSysvol.files['Policies/{' + guid + '}/GPT.INI']).toBeUndefined();
+    for (const path of defaultGpoPaths) expect(persistedSysvol.files[path]).toBeTruthy();
+    expect(Object.values(persistedReplica.linkedValues).some(link =>
+      link.kind === 'gpo-link' && link.targetObjectId === result.object.id)).toBe(false);
+    const afterDelete = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {});
+    expect(afterDelete).toMatchObject({ ok: true, result: expect.arrayContaining([
+      expect.objectContaining({ object: expect.objectContaining({ id: expect.not.stringMatching(result.object.id) }) })
+    ]) });
   });
 
   it('creates, updates, reorders and removes GPO links on the active DC replica', async () => {
