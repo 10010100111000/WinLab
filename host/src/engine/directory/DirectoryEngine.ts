@@ -2386,9 +2386,9 @@ export class DirectoryEngine {
           // Only bits 0 and 1 are defined by MS-GPOL. Preserve any
           // implementation-specific bits so changing one known state does
           // not silently destroy flags owned by a future extension.
-          const nextFlags = (previousFlags & ~3)
+          const nextFlags = ((previousFlags & ~3)
             | (statusArguments.userDisabled ? 1 : 0)
-            | (statusArguments.computerDisabled ? 2 : 0);
+            | (statusArguments.computerDisabled ? 2 : 0)) >>> 0;
           if (nextFlags === previousFlags) {
             return {
               value: { ok: true, result: {
