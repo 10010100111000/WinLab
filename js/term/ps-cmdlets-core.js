@@ -77,22 +77,33 @@
     params: { Path: { pos: 0, pipe: 'both' }, LiteralPath: {}, PassThru: { type: 'switch' } },
     process(ctx, p) {
       let target = p.Path == null ? ctx.session.getVar('HOME') : p.Path;
+      const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):(?:\\)?(.*)$/i.exec(String(target));
+      if (registryPath && WS.registry) {
+        const hive = registryPath[1].toUpperCase();
+        const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+        const full = hive + (tail ? '\\' + tail : '');
+        if (!WS.registry.keyExists(full)) ctx.throw({ message: "Cannot find path '" + target + "' because it does not exist.", category: 'ObjectNotFound', target, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        ctx.session.registryLocation = { hive, full };
+        if (p.PassThru) ctx.out(ctx.session.getVar('PWD'));
+        return;
+      }
       if (/^env:\\?$/i.test(target)) ctx.throw({ message: 'The Environment provider is read-only in the lab simulator. Use Get-ChildItem Env: instead.', category: 'NotImplemented', target, exception: 'NotSupportedException', id: 'NotSupported,Microsoft.PowerShell.Commands.SetLocationCommand' });
-      if (/^[a-z]{2,}:/i.test(target)) ctx.throw({ message: `Cannot find drive. A drive with the name '${target.split(':')[0]}' does not exist.`, category: 'ObjectNotFound', target: target.split(':')[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+      if (/^[a-z]{2,}:/i.test(target)) ctx.throw({ message: "Cannot find drive. A drive with the name '" + target.split(':')[0] + "' does not exist.", category: 'ObjectNotFound', target: target.split(':')[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
       const path = resolve(ctx, target);
       const st = WS.fs.stat(path);
       if (!st) {
         if (WS.storage.isCdrom(path[0])) ctx.throw({ message: 'The device is not ready.', category: 'ReadError', target: path, exception: 'IOException', id: 'DriveNotReady,Microsoft.PowerShell.Commands.SetLocationCommand' });
-        if (/^[a-z]:/i.test(path) && !WS.fs.hasDrive(path[0])) ctx.throw({ message: `Cannot find drive. A drive with the name '${path[0]}' does not exist.`, category: 'ObjectNotFound', target: path[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
-        ctx.throw({ message: `Cannot find path '${path}' because it does not exist.`, category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        if (/^[a-z]:/i.test(path) && !WS.fs.hasDrive(path[0])) ctx.throw({ message: "Cannot find drive. A drive with the name '" + path[0] + "' does not exist.", category: 'ObjectNotFound', target: path[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        ctx.throw({ message: "Cannot find path '" + path + "' because it does not exist.", category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
       }
-      if (st.type !== 'dir') ctx.throw({ message: `Cannot find path '${path}' because it does not exist.`, category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+      if (st.type !== 'dir') ctx.throw({ message: "Cannot find path '" + path + "' because it does not exist.", category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+      ctx.session.registryLocation = null;
       ctx.session.cwd = path.length === 2 ? path + '\\' : path;
       if (p.PassThru) ctx.out(ctx.session.getVar('PWD'));
     } });
   cmdlet({ name: 'Push-Location', module: MGMT, params: { Path: { pos: 0 } },
-    async process(ctx, p) { ctx.session.locStack.push(ctx.session.cwd); if (p.Path) await PS.findCmdlet('Set-Location').process(ctx, { Path: p.Path }); } });
-  cmdlet({ name: 'Pop-Location', module: MGMT, process(ctx) { const l = ctx.session.locStack.pop(); if (l) ctx.session.cwd = l; } });
+    async process(ctx, p) { ctx.session.locStack.push({ cwd: ctx.session.cwd, registryLocation: ctx.session.registryLocation || null }); if (p.Path) await PS.findCmdlet('Set-Location').process(ctx, { Path: p.Path }); } });
+  cmdlet({ name: 'Pop-Location', module: MGMT, process(ctx) { const l = ctx.session.locStack.pop(); if (l) { if (typeof l === 'string') { ctx.session.cwd = l; ctx.session.registryLocation = null; } else { ctx.session.cwd = l.cwd; ctx.session.registryLocation = l.registryLocation || null; } } } });
 
   cmdlet({ name: 'Get-ChildItem', module: MGMT, aliases: [], synopsis: 'Gets the items and child items in one or more specified locations.',
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName'] }, LiteralPath: { type: 'string[]', alias: ['PSPath'] }, Filter: { pos: 1 }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' },
