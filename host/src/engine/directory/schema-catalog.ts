@@ -152,6 +152,15 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       systemOnly: false,
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/0b541500-9735-42c1-ab2d-3bfe3bbd3e0f'
     }, ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: 'f3a64788-5306-11d1-a9c5-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  gPOptions: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.892',
+      attributeSyntaxOid: '2.5.5.9',
+      omSyntax: 2,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/c49c0ddf-aa21-42fd-a0a7-d95d9007b81a'
+    }, ldapDisplayName: 'gPOptions', attributeSyntax: 'integer', singleValued: true, systemOnly: false,
+    schemaIdGuid: 'f30e3bbf-9ff0-11d1-b603-0000f80367c1', writePolicy: 'dedicated-operation' },
   gPLink: { adSchema: {
       attributeId: '1.2.840.113556.1.4.891',
       attributeSyntaxOid: '2.5.5.12',
