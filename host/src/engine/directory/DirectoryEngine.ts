@@ -207,7 +207,7 @@ function isValidRegistryPolicyFile(bytes: Uint8Array): boolean {
       offset += 2;
       if (code === 0) return value;
       const valid = kind === 'key'
-        ? (code >= 0x20 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e)
+        ? (code >= 0x20 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e) || code === 0x5c
         : code >= 0x20 && code <= 0x7e;
       if (!valid) return null;
       value += String.fromCharCode(code);
@@ -218,7 +218,11 @@ function isValidRegistryPolicyFile(bytes: Uint8Array): boolean {
   while (offset < bytes.length) {
     if (!expectWide('[')) return false;
     const key = readIdentifier('key');
-    if (!key || key.split('\\').some(segment => !segment)
+    if (!key || key.split('\\').some(segment => !segment
+      || [...segment].some(character => {
+        const code = character.charCodeAt(0);
+        return !((code >= 0x20 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e));
+      }))
       || /^(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)(\\|$)/i.test(key)) return false;
     if (!expectWide(';')) return false;
     const value = readIdentifier('value');
