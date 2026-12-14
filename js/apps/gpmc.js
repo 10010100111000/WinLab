@@ -686,6 +686,9 @@
       name: D.attribute(entry.object, 'displayName')[0] || entry.object.rdnValue,
       guid: entry.object.objectGuid,
       version: D.attribute(entry.object, 'versionNumber')[0] ?? 0,
+      flags: D.attribute(entry.object, 'flags')[0] ?? 0,
+      userDisabled: ((D.attribute(entry.object, 'flags')[0] ?? 0) & 1) !== 0,
+      computerDisabled: ((D.attribute(entry.object, 'flags')[0] ?? 0) & 2) !== 0,
       links: entry.links.length,
       files: entry.sysvolFiles.length,
       entry
@@ -693,6 +696,8 @@
     const lv = list({ columns: [
       { key: 'name', label: 'Group Policy Object', width: 300 },
       { key: 'version', label: 'Version', width: 90, type: 'num' },
+      { key: 'userDisabled', label: 'User Config', width: 100, value: row => row.userDisabled ? 'Disabled' : 'Enabled' },
+      { key: 'computerDisabled', label: 'Computer Config', width: 120, value: row => row.computerDisabled ? 'Disabled' : 'Enabled' },
       { key: 'links', label: 'Links', width: 70, type: 'num' },
       { key: 'files', label: 'GPT Files', width: 80, type: 'num' },
       { key: 'guid', label: 'GPO GUID', width: 300 }
@@ -782,6 +787,20 @@
         return D.deleteGpo(selected.id, domain.directoryRevision);
       });
     };
+    const changeGpoStatus = side => action(async () => {
+      const selected = selectedGpo();
+      if (!selected) return { ok: false, error: 'Select a GPO before changing its status.' };
+      const domain = await D.domain();
+      const userDisabled = side === 'user'
+        ? !selected.userDisabled : selected.userDisabled;
+      const computerDisabled = side === 'computer'
+        ? !selected.computerDisabled : selected.computerDisabled;
+      return D.updateGpoStatus({
+        gpoObjectId: selected.id,
+        userDisabled,
+        computerDisabled
+      }, domain.directoryRevision);
+    });
     const changeLink = enabled => action(async () => {
       const selected = selectedGpo();
       const entry = selected && state.inventory.find(item => item.object.id === selected.id);
@@ -799,6 +818,8 @@
       F.button('New GPO', create), F.button('Link Existing', linkSelected),
       F.button('Link Enabled', () => changeLink(true)),
       F.button('Enforced', () => changeLink(false)),
+      F.button('Toggle User Config', () => changeGpoStatus('user')),
+      F.button('Toggle Computer Config', () => changeGpoStatus('computer')),
       F.button('Delete GPO', deleteSelected), F.button('Refresh', refresh));
     const content = h('div.gpmc-hosted',
       h('div.gpmc-hosted-body',
