@@ -167,9 +167,22 @@
         const reg = CAT.splitReg(def.reg);
         const ownedNames = new Set([reg.value.toLowerCase(), ...(def.options || [])
           .filter(op => !op.reg && op.type !== 'list').map(op => String(op.id).toLowerCase())]);
-        const kept = cache[side].entries.filter(entry =>
-          !sameRegName(entry.key, reg.key) || !ownedNames.has(String(entry.value).toLowerCase()));
-        const nextEntries = kept.concat(registryValuesForHostedPolicy(def, normalized));
+        const isOwnedEntry = entry => sameRegName(entry.key, reg.key)
+          && ownedNames.has(String(entry.value).toLowerCase());
+        const replacementEntries = registryValuesForHostedPolicy(def, normalized);
+        const nextEntries = [];
+        let replacedAtOriginalPosition = false;
+        for (const entry of cache[side].entries) {
+          if (isOwnedEntry(entry)) {
+            if (!replacedAtOriginalPosition) {
+              nextEntries.push(...replacementEntries);
+              replacedAtOriginalPosition = true;
+            }
+            continue;
+          }
+          nextEntries.push(entry);
+        }
+        if (!replacedAtOriginalPosition) nextEntries.push(...replacementEntries);
         if (!cache[side].exists && nextEntries.length === 0) {
           if (normalized) settings[side][key] = normalized; else delete settings[side][key];
           return { ok: true, changed: false };
@@ -200,6 +213,16 @@
           if (normalized) settings[side][key] = normalized; else delete settings[side][key];
           const version = target.obj.attributes.versionNumber?.find(value => value.type === 'integer');
           if (version) version.value = result.gpcVersion;
+          for (const [attribute, value] of [
+            ['gPCUserExtensionNames', result.gPCUserExtensionNames],
+            ['gPCMachineExtensionNames', result.gPCMachineExtensionNames]
+          ]) {
+            if (typeof value === 'string' && value.length) {
+              target.obj.attributes[attribute] = [{ type: 'string', value }];
+            } else {
+              delete target.obj.attributes[attribute];
+            }
+          }
           if (typeof target.onChanged === 'function') target.onChanged();
           return { ok: true, changed: true, directoryRevision: response.directoryRevision };
         } catch (cause) {
