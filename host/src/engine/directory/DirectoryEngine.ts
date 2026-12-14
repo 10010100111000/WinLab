@@ -92,8 +92,8 @@ function integerValue(value: number) {
 }
 
 const REGISTRY_CSE_GUID = '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}';
-// The D02B1F7x tool-extension GUIDs are the modern Administrative
-// Templates editor assignments; 0F6B957x are the legacy Windows 2000/XP pair.
+// MS-GPREG defines both D02B1F7x and 0F6B957x assignments. The latter
+// are the older Administrative Plug-in assignment (Windows 2000 through Vista).
 const REGISTRY_TOOL_GUID: Record<'user' | 'computer', string> = {
   user: '{D02B1F73-3407-48AE-BA88-E8213C6761F1}',
   computer: '{D02B1F72-3407-48AE-BA88-E8213C6761F1}'
