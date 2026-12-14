@@ -805,6 +805,14 @@
         return D.deleteGpo(selected.id, domain.directoryRevision);
       });
     };
+    const toggleBlockInheritance = () => action(async () => {
+      const scopeId = scopeSelect.value;
+      const scope = state.scopes.find(item => item.id === scopeId);
+      if (!scope) return { ok: false, error: 'Select a Domain or OU scope first.' };
+      const currentOptions = D.attribute(scope, 'gPOptions')[0] ?? 0;
+      const domain = await D.domain();
+      return D.setGpoBlockInheritance(scope.id, (currentOptions & 1) === 0, domain.directoryRevision);
+    });
     const changeGpoStatus = side => action(async () => {
       const selected = selectedGpo();
       if (!selected) return { ok: false, error: 'Select a GPO before changing its status.' };
@@ -836,6 +844,7 @@
       F.button('New GPO', create), F.button('Copy GPO', copySelected), F.button('Link Existing', linkSelected),
       F.button('Link Enabled', () => changeLink(true)),
       F.button('Enforced', () => changeLink(false)),
+      F.button('Toggle Block Inheritance', toggleBlockInheritance),
       F.button('Toggle User Config', () => changeGpoStatus('user')),
       F.button('Toggle Computer Config', () => changeGpoStatus('computer')),
       F.button('Delete GPO', deleteSelected), F.button('Refresh', refresh));
