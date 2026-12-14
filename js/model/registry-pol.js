@@ -8,18 +8,14 @@
   'use strict';
 
   const WS = window.WS;
+  // MS-GPREG 2.2.1 permits only these Registry Policy data types.
   const TYPE_CODES = Object.freeze({
-    REG_NONE: 0,
     REG_SZ: 1,
     REG_EXPAND_SZ: 2,
     REG_BINARY: 3,
     REG_DWORD: 4,
     REG_DWORD_BIG_ENDIAN: 5,
-    REG_LINK: 6,
     REG_MULTI_SZ: 7,
-    REG_RESOURCE_LIST: 8,
-    REG_FULL_RESOURCE_DESCRIPTOR: 9,
-    REG_RESOURCE_REQUIREMENTS_LIST: 10,
     REG_QWORD: 11
   });
   const TYPE_NAMES = Object.freeze(Object.fromEntries(
@@ -32,7 +28,7 @@
   function fail(message) { throw new TypeError('Invalid Registry.pol: ' + message); }
 
   function normalizeType(type) {
-    if (typeof type === 'number' && Number.isInteger(type) && type >= 0 && type <= 0xffffffff) return type;
+    if (typeof type === 'number' && Number.isInteger(type) && TYPE_NAMES[type]) return type;
     if (typeof type !== 'string') fail('the registry data type is unsupported');
     const name = type.trim().toUpperCase();
     const aliases = {
@@ -53,39 +49,34 @@
     return code;
   }
 
-  function validateRegistryString(value, label, allowBackslash, allowEmpty) {
-    if (typeof value !== 'string' || value.includes('\0')) fail(label + ' must be a string without embedded NULs');
-    if (!allowEmpty && !value.length) fail(label + ' cannot be empty');
-    for (let i = 0; i < value.length; i += 1) {
-      const code = value.charCodeAt(i);
-      if (code < 0x20 || code === 0x7f || (!allowBackslash && code === 0x5c)) {
-        fail(label + ' contains a character that is not valid in a Registry.pol identifier');
-      }
-      if (code >= 0xd800 && code <= 0xdbff) {
-        const next = value.charCodeAt(i + 1);
-        if (!(next >= 0xdc00 && next <= 0xdfff)) fail(label + ' contains an unpaired UTF-16 high surrogate');
-        i += 1;
-      } else if (code >= 0xdc00 && code <= 0xdfff) {
-        fail(label + ' contains an unpaired UTF-16 low surrogate');
+  function validateKey(key) {
+    if (typeof key !== 'string' || !key.length) fail('registry key cannot be empty');
+    const segments = key.split('\\\\');
+    if (segments.some(segment => !segment)) fail('registry key path contains an empty segment');
+    for (const segment of segments) {
+      for (let i = 0; i < segment.length; i += 1) {
+        const code = segment.charCodeAt(i);
+        if (!((code >= 0x20 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e))) {
+          fail('registry key contains a character outside the MS-GPREG IdCharacter range');
+        }
       }
     }
-    return value;
-  }
-
-  function validateKey(key) {
-    validateRegistryString(key, 'Registry key', true, false);
-    const segments = key.split('\\');
-    if (segments.some(segment => !segment)) fail('registry key path contains an empty segment');
-    for (const segment of segments) validateRegistryString(segment, 'Registry key segment', false, false);
-    if (/^(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)(\\|$)/i.test(key)) {
+    if (/^(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)(\\\\|$)/i.test(key)) {
       fail('registry key must not include HKLM or HKCU');
     }
     return key;
   }
 
   function validateValue(value) {
-    validateRegistryString(value, 'Registry value name', true, true);
-    if (value.length > 259) fail('registry value name exceeds 259 characters');
+    if (typeof value !== 'string' || value.length < 1 || value.length > 259) {
+      fail('registry value name must contain 1 to 259 characters');
+    }
+    for (let i = 0; i < value.length; i += 1) {
+      const code = value.charCodeAt(i);
+      if (code < 0x20 || code > 0x7e) {
+        fail('registry value name contains a character outside the MS-GPREG ValueCharacter range');
+      }
+    }
     return value;
   }
 
@@ -180,7 +171,7 @@
         return bytes;
       }
       default:
-        return asBytes(value, 'Registry raw data');
+        fail('unsupported registry data type ' + type);
     }
   }
 
@@ -221,7 +212,7 @@
         return value;
       }
       default:
-        return new Uint8Array(bytes);
+        fail('unsupported registry data type ' + type);
     }
   }
 
@@ -313,7 +304,7 @@
       const dataBytes = new Uint8Array(bytes.subarray(cursor.offset, cursor.offset + size));
       cursor.offset += size;
       expectWide(']');
-      entries.push({ key, value, type, typeName: TYPE_NAMES[type] || ('REG_TYPE_' + type), data: decodeData(type, dataBytes), dataBytes });
+      entries.push({ key, value, type, typeName: TYPE_NAMES[type], data: decodeData(type, dataBytes), dataBytes });
     }
     return entries;
   }
