@@ -95,6 +95,25 @@ test('authentication transitions invalidate an outstanding directory read', asyn
   await assert.rejects(outstanding, { code: 'AuthenticationChanged' });
 });
 
+test('GPO status updates use the dedicated Host operation and exact directory revision', async () => {
+  const { client, requests } = createClient(() => ({
+    ok: true, directoryRevision: 9,
+    result: { gpoObjectId: 'gpo-1', flags: 3, userDisabled: true, computerDisabled: true, changed: true }
+  }));
+  const result = await client.updateGpoStatus({
+    gpoObjectId: 'gpo-1', userDisabled: true, computerDisabled: true
+  }, 8);
+  assert.equal(result.result.flags, 3);
+  assert.deepEqual(requests[0].request.arguments, {
+    gpoObjectId: 'gpo-1', userDisabled: true, computerDisabled: true, expectedRevision: 8
+  });
+  assert.equal(requests[0].request.operation, 'gpo.status.update');
+  await assert.rejects(client.updateGpoStatus({
+    gpoObjectId: 'gpo-1', userDisabled: false, computerDisabled: false
+  }), { code: 'DIRECTORY_REVISION_REQUIRED' });
+  assert.equal(requests.length, 1);
+});
+
 test('Standalone never contacts Host or silently invokes local model methods', async () => {
   const { client, requests } = createClient(() => { throw new Error('Unexpected Host call'); }, false);
   assert.equal(client.hosted(), false);
