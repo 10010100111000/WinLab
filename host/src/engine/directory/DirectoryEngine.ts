@@ -2350,6 +2350,93 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'gpo.scope.options.update') {
+      const optionsArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== optionsArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: optionsArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+            'Block Inheritance changes require an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const scope = writer.replica.objects[optionsArguments.scopeObjectId];
+          if (!scope || scope.lifecycle !== 'live'
+            || !scope.objectClasses.some(name => ['domaindns', 'organizationalunit'].includes(name.toLowerCase()))) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED',
+              'Block Inheritance is supported only on Domain and Organizational Unit scopes.'), changed: false };
+          }
+          const optionsPath = getDirectoryAttributeObjectTypePath(scope, 'gPOptions');
+          if (!optionsPath.length) return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+            'The gPOptions attribute is missing from the supported Directory Schema catalog.'), changed: false };
+          const permission = checkAccess(current, writer.replica, scope,
+            DirectoryAccessMask.WriteProperty, undefined, optionsPath);
+          if (!permission.granted) return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+            'Changing Block Inheritance requires Write Property permission on gPOptions.',
+            permission.result as unknown as Record<string, unknown>), changed: false };
+          const previousOptions = scope.attributes.gPOptions?.find(value => value.type === 'integer')?.value ?? 0;
+          if (typeof previousOptions !== 'number' || !Number.isInteger(previousOptions)
+            || previousOptions < 0 || previousOptions > 0xffffffff) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The scope gPOptions value is invalid.'), changed: false };
+          }
+          const nextOptions = (previousOptions & ~1) | (optionsArguments.blockInheritance ? 1 : 0);
+          if (nextOptions === previousOptions) {
+            return { value: { ok: true, result: {
+              scopeObjectId: scope.id, gPOptions: previousOptions,
+              blockInheritance: (previousOptions & 1) !== 0, changed: false
+            }, directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+          }
+          const now = this.now();
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          scope.attributes.gPOptions = integerValue(nextOptions);
+          scope.modifiedAt = now;
+          scope.usnChanged = ++allocator.value;
+          const metadataKey = scope.id + ':gpoptions';
+          const previousMetadata = writer.replica.attributeReplicationMetadata[metadataKey];
+          writer.replica.attributeReplicationMetadata[metadataKey] = {
+            objectId: scope.id,
+            attributeName: 'gPOptions',
+            version: (previousMetadata?.version || 0) + 1,
+            originatingChangeTime: now,
+            originatingInvocationId: writer.replica.invocationId,
+            originatingUsn: allocator.value,
+            localUsn: allocator.value
+          };
+          writer.replica.highestCommittedUsn = allocator.value;
+          writer.replica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now,
+            'directory.gpo.scope.options.updated', {
+              scopeObjectId: scope.id,
+              previousOptions,
+              gPOptions: nextOptions,
+              blockInheritance: optionsArguments.blockInheritance
+            }, writer.dc.id);
+          return {
+            value: { ok: true, result: {
+              scopeObjectId: scope.id, gPOptions: nextOptions,
+              blockInheritance: optionsArguments.blockInheritance, changed: true
+            }, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED',
+          cause instanceof Error ? cause.message : 'The Group Policy scope options could not be persisted.');
+      }
+    }
+
     if (parsed.data.operation === 'gpo.status.update') {
       const statusArguments = parsed.data.arguments;
       try {
