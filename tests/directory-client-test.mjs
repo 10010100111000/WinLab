@@ -95,6 +95,16 @@ test('authentication transitions invalidate an outstanding directory read', asyn
   await assert.rejects(outstanding, { code: 'AuthenticationChanged' });
 });
 
+test('GPO copy sends source identity, new name and exact revision', async () => {
+  const { client, requests } = createClient(() => ({ ok: true, directoryRevision: 10, result: { sourceGpoObjectId: 'source', object: { id: 'copy' }, copiedLinkCount: 0 } }));
+  const result = await client.copyGpo({ sourceGpoObjectId: 'source', displayName: 'Copied Baseline' }, 9);
+  assert.equal(result.result.object.id, 'copy');
+  assert.deepEqual(requests[0].request.arguments, { sourceGpoObjectId: 'source', displayName: 'Copied Baseline', expectedRevision: 9 });
+  assert.equal(requests[0].request.operation, 'gpo.copy');
+  await assert.rejects(client.copyGpo({ sourceGpoObjectId: 'source', displayName: 'No Revision' }), { code: 'DIRECTORY_REVISION_REQUIRED' });
+  assert.equal(requests.length, 1);
+});
+
 test('GPO status updates use the dedicated Host operation and exact directory revision', async () => {
   const { client, requests } = createClient(() => ({
     ok: true, directoryRevision: 9,
