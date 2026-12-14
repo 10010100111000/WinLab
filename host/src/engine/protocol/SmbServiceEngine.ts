@@ -657,7 +657,7 @@ export class SmbServiceEngine {
         });
       }
       const networkLogon = await this.evaluateNetworkLogonRight(
-        lab, service, parsedApReq.ticket.sname.nameString[1], authentication.result
+        lab, service, authentication.result
       );
       if (!networkLogon.allowed) {
         return this.errorDispatch(header, SMB2_STATUS.LOGON_FAILURE, 'protocol.smb.session.setup.failed', {
@@ -732,31 +732,31 @@ export class SmbServiceEngine {
     identity: KerberosApAuthentication
   ): Promise<{ allowed: boolean; reason: string }> {
     if (!this.directoryEngine) return { allowed: true, reason: 'not-configured' };
-    const normalizedHost = serviceHost.toLowerCase().replace(/\.$/, '');
+    const machine = lab.runtimeState.machines[service.hostMachineId];
+    const membership = machine?.domainMembership;
+    // Account provisioning alone is not a domain join. Enforce domain policy
+    // only after the Host records the machine's completed membership.
+    if (!membership || membership.phase !== 'joined') return { allowed: true, reason: 'not-domain-joined' };
+    if (membership.secureChannelState === 'not-established') {
+      return { allowed: false, reason: 'machine-secure-channel-unavailable' };
+    }
+    const domain = lab.runtimeState.domains[membership.domainId];
+    const targetReplica = domain && Object.values(lab.runtimeState.directoryReplicas).find(replica =>
+      replica.domainControllerId === membership.domainControllerId
+      && replica.partitionId === domain.namingContextPartitionId);
+    const targetObject = targetReplica?.objects[membership.computerObjectId];
+    if (!domain || !targetReplica || !targetObject || targetObject.lifecycle !== 'live'
+      || !targetObject.objectClasses.some(name => name.toLowerCase() === 'computer')) {
+      return { allowed: false, reason: 'joined-computer-object-unavailable' };
+    }
     const facts = lab.runtimeState.machineCapabilities[service.hostMachineId];
     if (!facts?.runtimeId) return { allowed: false, reason: 'machine-runtime-unavailable' };
-    const target = Object.values(lab.runtimeState.directoryReplicas).flatMap(replica => {
-      const domain = Object.values(lab.runtimeState.domains).find(item =>
-        item.namingContextPartitionId === replica.partitionId
-        && item.dnsName.toLowerCase() === identity.realm.toLowerCase());
-      if (!domain) return [];
-      return Object.values(replica.objects).map(object => ({ replica, object, domain }));
-    }).find(({ object }) => {
-      if (object.lifecycle !== 'live' || !object.objectClasses.some(name => name.toLowerCase() === 'computer')) return false;
-      const dnsName = object.attributes.dNSHostName?.find(value => value.type === 'string');
-      const accountName = object.attributes.sAMAccountName?.find(value => value.type === 'string');
-      return (dnsName?.type === 'string' && dnsName.value.toLowerCase().replace(/\.$/, '') === normalizedHost)
-        || (accountName?.type === 'string' && accountName.value.toLowerCase() === normalizedHost.split('.')[0] + '$');
-    });
-    // Standalone/workgroup SMB servers have no AD computer object to which a
-    // domain GPO can be applied; retain their existing local authorization path.
-    if (!target) return { allowed: true, reason: 'not-domain-joined' };
     const processed = await this.directoryEngine.execute(
       lab.metadata.id,
       service.hostMachineId,
       facts.runtimeId,
       'gpo.process',
-      { targetObjectId: target.object.id, category: 'computer', domainControllerId: target.replica.domainControllerId },
+      { targetObjectId: targetObject.id, category: 'computer', domainControllerId: targetReplica.domainControllerId },
       'smb-user-rights:' + identity.clientSid
     );
     if (!processed.ok) return { allowed: false, reason: 'computer-policy-unavailable' };
