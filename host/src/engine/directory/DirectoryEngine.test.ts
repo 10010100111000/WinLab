@@ -1208,7 +1208,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const sourceCopySysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     const sourceGptPath = 'Policies/{' + guid + '}/GPT.INI';
     const sourceGptOriginal = sourceCopySysvol.files[sourceGptPath].contentBase64;
-    sourceCopySysvol.files[sourceGptPath].contentBase64 = 'W0dlbmVyYWxdDQpWZXJzaW9uPTk5DQ o=';
+    const sourceVersionOriginal = sourceCopyReplica.objects[result.object.id].attributes.versionNumber;
+    sourceCopyReplica.objects[result.object.id].attributes.versionNumber = [{ type: 'integer', value: 99 }];
     const beforeRejectedCopy = structuredClone(repository.lab);
     const rejectedVersionCopy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.copy', {
       sourceGpoObjectId: result.object.id,
@@ -1220,6 +1221,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(repository.lab).toEqual(beforeRejectedCopy);
     sourceCopySysvol.files[sourceGptPath].contentBase64 = sourceGptOriginal;
+    sourceCopyReplica.objects[result.object.id].attributes.versionNumber = sourceVersionOriginal;
 
     const sourceBeforeCopy = sourceCopyReplica.objects[result.object.id];
     const sourceDescriptorBeforeCopy = sourceCopyReplica.securityDescriptors[sourceBeforeCopy.securityDescriptorId!];
