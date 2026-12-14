@@ -1697,6 +1697,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       propagationFlags: [],
       inherited: false
     });
+    expect(computer.attributes.primaryGroupID).toEqual([{ type: 'integer', value: 515 }]);
+    const computerMembershipProjection = await engine.execute(labId, 'server-02', runtimeId, 'object.memberOf.list', {
+      objectId: computer.id,
+      recursive: true
+    }, 'corr-gpo-filter-computer-memberships');
+    expect(computerMembershipProjection.ok).toBe(true);
+    if (!computerMembershipProjection.ok) throw new Error('Computer membership projection failed.');
+    expect((computerMembershipProjection.result as { groups: Array<{ group: DirectoryObjectRecord }> })
+      .groups.some(item => item.group.objectSid === domain.domainSid + '-515')).toBe(true);
+
     const allowedComputerByPrimaryGroup = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: computer.id,
       category: 'computer'
