@@ -244,10 +244,21 @@ function isValidRegistryPolicyFile(bytes: Uint8Array): boolean {
     const dataLength = size;
     if ((type === 1 || type === 2) && (dataLength < 2 || dataLength % 2
       || bytes[offset - 2] !== 0 || bytes[offset - 1] !== 0)) return false;
+    if (type === 1 || type === 2) {
+      for (let index = dataStart; index < offset - 2; index += 2) {
+        if (bytes[index] === 0 && bytes[index + 1] === 0) return false;
+      }
+    }
     if ((type === 4 || type === 5) && dataLength !== 4) return false;
     if (type === 7 && (dataLength < 4 || dataLength % 2
       || bytes[offset - 4] !== 0 || bytes[offset - 3] !== 0
       || bytes[offset - 2] !== 0 || bytes[offset - 1] !== 0)) return false;
+    if (type === 7 && dataLength > 4) {
+      for (let index = dataStart; index < offset - 4; index += 2) {
+        if (bytes[index] === 0 && bytes[index + 1] === 0
+          && bytes[index + 2] === 0 && bytes[index + 3] === 0) return false;
+      }
+    }
     if (type === 11 && dataLength !== 8) return false;
     if (dataStart + dataLength !== offset || !expectWide(']')) return false;
   }
