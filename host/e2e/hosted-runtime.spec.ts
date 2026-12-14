@@ -150,7 +150,15 @@ test('two WinLab Server runtimes keep independent state across switch and reload
       category: 'computer',
       appliedGpos: [{ gpoObjectId: 'gpo-security-options', displayName: 'Security Options', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
       ignoredGpos: [],
-      resultantPolicy: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
       resultantSecurityTemplate: [{
         section: 'Registry Values',
         name: 'MACHINE\\System\\CurrentControlSet\\Control\\Lsa\\NoLMHash',
@@ -1701,50 +1709,13 @@ test('Hosted computer GPO preserves unspecified local security settings across a
 
   const applied = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
-    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
-    const result = ws.gpo.applyHostedResultantPolicy('computer', {
-      targetObjectId: 'computer-object-gpo-state',
-      category: 'computer',
-      appliedGpos: [{
-        gpoObjectId: 'gpo-user-rights-state',
-        displayName: 'User Rights State Test',
-        applicationOrder: 1,
-        scopeObjectId: 'domain-root',
-        linkOrder: 1,
-        enforced: false
-      }],
-      ignoredGpos: [],
-      resultantPolicy: [{
-        key: 'Software\\Policies\\TryToPwn\\GpoState',
-        valueName: 'Managed',
-        type: 4,
-        data: 1,
-        winningGpoId: 'gpo-user-rights-state',
-        winningGpoName: 'User Rights State Test',
-        applicationOrder: 1
-      }],
-      resultantSecurityTemplate: [],
-      deletedValues: [],
-      unsupportedDirectives: []
-    });
-    return {
-      result,
-      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
-      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly')
-    };
-  });
-  expect(applied.result).toMatchObject({ ok: true, changed: true });
-  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
-  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
-
-  const applied = await runtime.evaluate(async () => {
-    const ws = (window as typeof window & { WS: any }).WS;
     ws.state.security.userRights = {
       SeDebugPrivilege: ['S-1-5-32-544'],
       SeInteractiveLogonRight: ['S-1-5-11']
     };
     ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
     const result = ws.gpo.applyHostedResultantPolicy('computer', {
       targetObjectId: 'computer-object-gpo-state',
       category: 'computer',
@@ -1784,6 +1755,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
       result,
       userRights: ws.state.security.userRights,
       auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
       baseline: ws.state.gp.hostedBaseline
     };
   });
@@ -1793,6 +1766,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     SeInteractiveLogonRight: ['*S-1-5-32-544']
   });
   expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
   expect(applied.baseline).toMatchObject({
     userRights: {
       SeDebugPrivilege: ['S-1-5-32-544'],
@@ -1809,6 +1784,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
       applied: ws.state.gp.applied.computer?.applied,
       userRights: ws.state.security.userRights,
       auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
       baseline: ws.state.gp.hostedBaseline
     };
   });
@@ -1820,6 +1797,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     SeInteractiveLogonRight: ['*S-1-5-32-544']
   });
   expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(persisted.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(persisted.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
   expect(persisted.baseline).toMatchObject({
     userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
     auditPolicy: { AuditLogonEvents: 3 }
@@ -1841,7 +1820,9 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     return {
       result,
       userRights: ws.state.security.userRights,
-      auditPolicy: ws.state.events.auditPolicy
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly')
     };
   });
   expect(revoked.result).toMatchObject({ ok: true, changed: true });
@@ -1851,5 +1832,7 @@ test('Hosted computer GPO preserves unspecified local security settings across a
   });
   expect(revoked.auditPolicy).toMatchObject({ AuditLogonEvents: 3 });
   expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
+  expect(revoked.managed).toMatchObject({ type: 'REG_DWORD', data: 7 });
+  expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
 });
 
