@@ -91,6 +91,50 @@ function integerValue(value: number) {
   return [{ type: 'integer' as const, value }];
 }
 
+const REGISTRY_CSE_GUID = '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}';
+const REGISTRY_TOOL_GUID: Record<'user' | 'computer', string> = {
+  user: '{0F6B957E-509E-11D1-A7CC-0000F87571E3}',
+  computer: '{0F6B957D-509E-11D1-A7CC-0000F87571E3}'
+};
+const GPO_EXTENSION_PAIR = /^\\[({][0-9A-Fa-f-]{36}[})][({][0-9A-Fa-f-]{36}[})]\\]$/;
+
+function parseGpoExtensionNames(value: string): Array<{ cse: string; tool: string }> | null {
+  const pairs: Array<{ cse: string; tool: string }> = [];
+  let offset = 0;
+  while (offset < value.length) {
+    const match = /^\\[({]([0-9A-Fa-f-]{36})[})][({]([0-9A-Fa-f-]{36})[})]\\]/.exec(value.slice(offset));
+    if (!match) return null;
+    pairs.push({ cse: '{' + match[1].toUpperCase() + '}', tool: '{' + match[2].toUpperCase() + '}' });
+    offset += match[0].length;
+  }
+  const unique = new Map(pairs.map(pair => [pair.cse + pair.tool, pair]));
+  return [...unique.values()].sort((a, b) =>
+    a.cse.localeCompare(b.cse) || a.tool.localeCompare(b.tool));
+}
+
+function updateGpoExtensionNames(
+  gpo: DirectoryObjectRecord,
+  attributeName: 'gPCUserExtensionNames' | 'gPCMachineExtensionNames',
+  category: 'user' | 'computer',
+  enabled: boolean
+): { ok: true; changed: boolean } | { ok: false } {
+  const current = gpo.attributes[attributeName];
+  if (current && (current.length !== 1 || current[0].type !== 'string')) return { ok: false };
+  const pairs = parseGpoExtensionNames(current?.[0]?.type === 'string' ? current[0].value : '');
+  if (!pairs) return { ok: false };
+  const tool = REGISTRY_TOOL_GUID[category];
+  const exists = pairs.some(pair => pair.cse === REGISTRY_CSE_GUID && pair.tool === tool);
+  if (exists === enabled) return { ok: true, changed: false };
+  const next = enabled
+    ? [...pairs, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) =>
+      a.cse.localeCompare(b.cse) || a.tool.localeCompare(b.tool))
+    : pairs.filter(pair => !(pair.cse === REGISTRY_CSE_GUID && pair.tool === tool));
+  const serialized = next.map(pair => '[' + pair.cse + pair.tool + ']').join('');
+  if (serialized) gpo.attributes[attributeName] = stringValue(serialized);
+  else delete gpo.attributes[attributeName];
+  return { ok: true, changed: true };
+}
+
 function escapeRdnValue(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
