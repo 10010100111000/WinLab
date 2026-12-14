@@ -762,8 +762,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const ordinaryUser = await createDirectoryObject('user', 'gpo-reader');
     const ordinaryPassword = 'Gpo-Reader-Test!2026';
     const ordinaryAuth = new DirectoryAuthenticationEngine(repository as unknown as LabRepository, secretVault, () => now);
-    expect(await ordinaryAuth.setPassword(labId, 'server-02', runtimeId, ordinaryUser.id,
-      ordinaryPassword, repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
+    expect(await ordinaryAuth.resetPassword(labId, 'server-02', runtimeId, context.sessionId,
+      ordinaryUser.id, ordinaryPassword, repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
     const ordinaryLogin = await ordinaryAuth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
     expect(ordinaryLogin.ok).toBe(true);
     if (!ordinaryLogin.ok) return;
