@@ -848,12 +848,18 @@
       };
     }
     const applied = result.appliedGpos.map(item => ({
-      id: item.gpoObjectId, name: item.displayName, som: '',
+      id: item.gpoObjectId, name: item.displayName,
+      som: item.scopeDistinguishedName || item.scopeObjectId || '',
+      scopeObjectId: item.scopeObjectId || null,
+      linkOrder: item.linkOrder ?? null,
+      applicationOrder: item.applicationOrder ?? null,
       enforced: !!item.enforced
     }));
     const filtered = result.ignoredGpos.map(item => ({
       id: item.gpoObjectId, name: item.displayName || item.gpoObjectId,
-      som: '', reason: item.reason
+      som: item.scopeDistinguishedName || item.scopeObjectId || '',
+      scopeObjectId: item.scopeObjectId || null,
+      reason: item.reason
     }));
     const signature = JSON.stringify({
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry
