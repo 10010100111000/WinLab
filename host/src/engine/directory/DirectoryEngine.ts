@@ -124,11 +124,12 @@ function updateGpoExtensionNames(
   if (!pairs) return { ok: false };
   const tool = REGISTRY_TOOL_GUID[category];
   const exists = pairs.some(pair => pair.cse === REGISTRY_CSE_GUID && pair.tool === tool);
-  if (exists === enabled) return { ok: true, changed: false };
+  const hasRegistryExtension = pairs.some(pair => pair.cse === REGISTRY_CSE_GUID);
+  if ((enabled && exists) || (!enabled && !hasRegistryExtension)) return { ok: true, changed: false };
   const next = enabled
     ? [...pairs, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) =>
       a.cse.localeCompare(b.cse) || a.tool.localeCompare(b.tool))
-    : pairs.filter(pair => !(pair.cse === REGISTRY_CSE_GUID && pair.tool === tool));
+    : pairs.filter(pair => pair.cse !== REGISTRY_CSE_GUID);
   const serialized = next.map(pair => '[' + pair.cse + pair.tool + ']').join('');
   if (serialized) gpo.attributes[attributeName] = stringValue(serialized);
   else delete gpo.attributes[attributeName];
