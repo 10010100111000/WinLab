@@ -142,6 +142,19 @@
     process(ctx, p) {
       for (const raw of p.Path) {
         if (/^env:/i.test(raw)) { const k = raw.slice(4).replace(/^\\/, ''); const v = ctx.session.getVar('env:' + k); if (v == null) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: v })); continue; }
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
+        if (registryPath && WS.registry) {
+          const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+          const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
+          if (!WS.registry.keyExists(full)) { ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); continue; }
+          ctx.out(psobj('Microsoft.Win32.RegistryKey', {
+            Name: full, PSChildName: tail ? tail.split('\\\\').pop() : registryPath[1].toUpperCase(),
+            PSPath: 'Microsoft.PowerShell.Core\\\\Registry::' + full,
+            PSProvider: 'Microsoft.PowerShell.Core\\\\Registry',
+            SubKeyCount: WS.registry.listSubKeys(full).length, ValueCount: WS.registry.listValues(full).length
+          }, { str: full }));
+          continue;
+        }
         const paths = expandPaths(ctx, raw);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) { const st = WS.fs.stat(path); if (st) ctx.out(itemObj(st)); else fsError(ctx, { code: 'NotFound' }, path); }
@@ -152,6 +165,14 @@
     process(ctx, p) {
       for (const raw of p.Path) {
         if (/^env:/i.test(raw)) { ctx.out(ctx.session.getVar('env:' + raw.slice(4).replace(/^\\/, '')) != null); continue; }
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
+        if (registryPath && WS.registry && !p.IsValid) {
+          const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+          const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
+          const exists = WS.registry.keyExists(full);
+          ctx.out(exists && (!p.PathType || p.PathType === 'Any' || p.PathType === 'Container'));
+          continue;
+        }
         if (p.IsValid) { ctx.out(!/[<>"|?*]/.test(raw.replace(/^[A-Za-z]:/, ''))); continue; }
         const paths = expandPaths(ctx, raw);
         const sts = paths.map(x => WS.fs.stat(x)).filter(Boolean);
