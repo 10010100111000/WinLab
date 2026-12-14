@@ -741,22 +741,11 @@
     };
     const create = async () => {
       const name = field('name', F.text({ value: 'New Group Policy Object', width: 330 }));
-      const link = F.checkbox('Link the new GPO to the selected Domain / OU', true);
       const result = await formDialog({ title: 'New Group Policy Object', width: 430,
-        content: h('div', F.stack('Name:', name), link),
+        content: h('div', F.stack('Name:', name)),
         submit: async () => {
           const domain = await D.domain();
-          const created = await D.createGpo({ displayName: name.value }, domain.directoryRevision);
-          if (!created.ok) return created;
-          if (link.checked && scopeSelect.value) {
-            const linked = await D.mutateGpoLink({
-              action: 'link', scopeObjectId: scopeSelect.value,
-              gpoObjectId: created.result.object.id, order: 1,
-              expectedRevision: created.directoryRevision
-            }, created.directoryRevision);
-            if (!linked.ok) return linked;
-          }
-          return created;
+          return D.createGpo({ displayName: name.value }, domain.directoryRevision);
         } });
       if (result) await refresh();
     };
