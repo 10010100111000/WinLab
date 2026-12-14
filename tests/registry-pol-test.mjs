@@ -79,14 +79,14 @@ test('preserves default value names, Unicode identifiers and opaque registry typ
   const codec = loadCodec();
   const entries = [
     { key: 'Software\\Policies\\示例', value: '', type: 'REG_NONE', dataBytes: new Uint8Array([0, 1, 255]) },
-    { key: 'Software\\Policies\\示例', value: 'Emoji-😀', type: 42, dataBytes: new Uint8Array([7, 0, 9]) }
+    { key: 'Software\\Policies\\示例', value: 'Emoji-😀\\Value', type: 42, dataBytes: new Uint8Array([7, 0, 9]) }
   ];
   const encoded = codec.encode(entries);
   const decoded = codec.decode(encoded);
   assert.equal(decoded[0].value, '');
   assert.equal(decoded[0].typeName, 'REG_NONE');
   assert.deepEqual(Array.from(decoded[0].dataBytes), [0, 1, 255]);
-  assert.equal(decoded[1].value, 'Emoji-😀');
+  assert.equal(decoded[1].value, 'Emoji-😀\\Value');
   assert.equal(decoded[1].typeName, 'REG_TYPE_42');
   assert.deepEqual(Array.from(decoded[1].dataBytes), [7, 0, 9]);
   assert.deepEqual(Buffer.from(codec.encode(decoded)), Buffer.from(encoded));
