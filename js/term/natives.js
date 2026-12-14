@@ -208,7 +208,7 @@
           if (recursive) for (const child of R.listSubKeys(path)) visit(path.replace(/\\+$/, '') + '\\' + child);
           return true;
         };
-        if (!R.listSubKeys(key).length && !R.listValues(key).length && !R.resolve(key).path) {
+        if (!R.keyExists(key)) {
           io.writeLine('ERROR: The system was unable to find the specified registry key or value.');
           return 1;
         }
