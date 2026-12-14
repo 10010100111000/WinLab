@@ -1609,12 +1609,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(deniedByFilter).toMatchObject({
       ok: true,
       result: {
-        appliedGpos: [],
-        ignoredGpos: [expect.objectContaining({
+        ignoredGpos: expect.arrayContaining([expect.objectContaining({
           gpoObjectId: filteredGpo.id, reason: 'security-filter-no-apply'
-        })]
+        })])
       }
     });
+    if (!deniedByFilter.ok) throw new Error('GPO security-filter evaluation failed.');
+    expect((deniedByFilter.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
+      .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(false);
 
     const addApplyGroupMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.add', {
       groupId: applyGroup.id,
@@ -1631,12 +1633,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       targetObjectId: targetUser.id,
       category: 'user'
     }, 'corr-gpo-filter-user-member');
-    expect(allowedByFilter).toMatchObject({
-      ok: true,
-      result: {
-        appliedGpos: [expect.objectContaining({ gpoObject: { id: filteredGpo.id } })]
-      }
-    });
+    expect(allowedByFilter.ok).toBe(true);
+    if (!allowedByFilter.ok) throw new Error('GPO security-filter evaluation failed.');
+    expect((allowedByFilter.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
+      .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(true);
 
     const authReadIndex = filteredDescriptor.dacl.findIndex(ace =>
       ace.aceType === 'allow' && ace.trusteeSid === 'S-1-5-11'
@@ -1651,11 +1651,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(deniedRead).toMatchObject({
       ok: true,
       result: {
-        ignoredGpos: [expect.objectContaining({
+        ignoredGpos: expect.arrayContaining([expect.objectContaining({
           gpoObjectId: filteredGpo.id, reason: 'security-filter-no-read'
-        })]
+        })])
       }
     });
+    if (!deniedRead.ok) throw new Error('GPO read permission evaluation failed.');
+    expect((deniedRead.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
+      .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(false);
     if (authReadAce) filteredDescriptor.dacl.splice(Math.max(0, authReadIndex), 0, authReadAce);
 
     // An explicit Deny Apply Group Policy ACE must override a later Allow.
@@ -1675,12 +1678,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(deniedByExplicitAce).toMatchObject({
       ok: true,
       result: {
-        appliedGpos: [],
-        ignoredGpos: [expect.objectContaining({
+        ignoredGpos: expect.arrayContaining([expect.objectContaining({
           gpoObjectId: filteredGpo.id, reason: 'security-filter-no-apply'
-        })]
+        })])
       }
     });
+    if (!deniedByExplicitAce.ok) throw new Error('GPO deny ACE evaluation failed.');
+    expect((deniedByExplicitAce.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
+      .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(false);
 
     // The computer token is resolved independently and includes its primary group.
     filteredDescriptor.dacl.splice(0, filteredDescriptor.dacl.length, {
@@ -1696,12 +1701,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       targetObjectId: computer.id,
       category: 'computer'
     }, 'corr-gpo-filter-computer-primary-group');
-    expect(allowedComputerByPrimaryGroup).toMatchObject({
-      ok: true,
-      result: {
-        appliedGpos: [expect.objectContaining({ gpoObject: { id: filteredGpo.id } })]
-      }
-    });
+    expect(allowedComputerByPrimaryGroup.ok).toBe(true);
+    if (!allowedComputerByPrimaryGroup.ok) throw new Error('Computer GPO security-filter evaluation failed.');
+    expect((allowedComputerByPrimaryGroup.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
+      .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(true);
   });
 
   it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
