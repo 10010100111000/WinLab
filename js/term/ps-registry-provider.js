@@ -25,7 +25,7 @@
       id: id + ',Microsoft.PowerShell.Commands.RegistryProviderCommand' });
   }
   PS.providers = PS.providers || {};
-  PS.providers.registry = {
+  const registryProvider = {
     childItems(ctx, raw, options) {
       const p = parse(raw);
       if (!p) return;
@@ -38,6 +38,8 @@
       walk(p.full);
     }
   };
+  PS.providers.registry = registryProvider;
+  ['hklm', 'hkcu', 'hku', 'hkcr', 'hkcc'].forEach(name => { PS.providers[name] = registryProvider; });
   cmdlet({ name: 'Get-ItemProperty', module: 'Microsoft.PowerShell.Management',
     params: { Path: { type: 'string[]', pos: 0, mandatory: true, alias: ['PSPath'] }, Name: { type: 'string[]' }, LiteralPath: { type: 'string[]' }, ExpandProperty: { type: 'switch' } },
     process(ctx, p) {
