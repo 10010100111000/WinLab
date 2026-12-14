@@ -99,15 +99,15 @@ test('LDAP SACL audit results become Security Event 4662 in the Runtime', async 
   assert.equal(auditCalls[0][0], 4662);
   assert.equal(auditCalls[0][1], 'Directory Service Access');
   assert.match(auditCalls[0][2], /operation was performed/i);
-  assert.deepEqual(auditCalls[0][3][0][1], [
+  assert.deepEqual(JSON.parse(JSON.stringify(auditCalls[0][3][0][1])), [
     ['Object Name', 'CN=alice,DC=corp,DC=example'],
     ['Object ID', 'user-01']
   ]);
-  assert.deepEqual(auditCalls[0][3][1][1], [
+  assert.deepEqual(JSON.parse(JSON.stringify(auditCalls[0][3][1][1])), [
     ['Access Mask', '0x00000014'],
     ['Properties', 'sAMAccountName']
   ]);
-  assert.deepEqual(auditCalls[0][3][2][1], [
+  assert.deepEqual(JSON.parse(JSON.stringify(auditCalls[0][3][2][1])), [
     ['Security ID', 'S-1-5-21-1-2-3-1100']
   ]);
 });
