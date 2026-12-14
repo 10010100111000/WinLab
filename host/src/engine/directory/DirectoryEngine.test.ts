@@ -21,6 +21,7 @@ import {
   type SecretVaultStorage
 } from '../../storage/SecretVault';
 import { DirectoryEngine, rotateDomainJoinMachineTrust, type DirectoryEngineResult } from './DirectoryEngine';
+import { DirectoryAccessMask } from './access-check';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
