@@ -1860,6 +1860,10 @@ test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', 
     const cmdQuery = cmdConsole.text();
     const cmdAddExit = cmd.lastExit;
     cmdConsole.clear();
+    await cmd.execute('reg add ' + key + '\\Invalid /v Bad /t REG_DWORD /d not-a-number /f');
+    const invalidAddExit = cmd.lastExit;
+    const invalidKeyCreated = ws.registry.keyExists(key + '\\Invalid');
+    cmdConsole.clear();
 
     const psConsole = new ws.term.TextConsole();
     const ps = new ws.ps.Session({ console: psConsole });
@@ -1876,13 +1880,15 @@ test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', 
     await cmd.execute('reg delete ' + key + ' /v Enabled /f');
     const cmdDelete = cmdConsole.text();
     return {
-      cmdAdd, cmdQuery, cmdAddExit, psQuery, psErrors, psAdd, psAddErrors,
+      cmdAdd, cmdQuery, cmdAddExit, invalidAddExit, invalidKeyCreated, psQuery, psErrors, psAdd, psAddErrors,
       values, cmdDelete,
       deleted: ws.registry.getValue(key, 'Enabled')
     };
   });
   expect(result.cmdAdd).toContain('The operation completed successfully.');
   expect(result.cmdAddExit).toBe(0);
+  expect(result.invalidAddExit).toBe(1);
+  expect(result.invalidKeyCreated).toBe(false);
   expect(result.cmdQuery).toContain('REG_DWORD');
   expect(result.cmdQuery).toContain('0x00000001 (1)');
   expect(result.psErrors).toEqual([]);
