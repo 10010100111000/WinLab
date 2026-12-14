@@ -65,7 +65,7 @@ test('round-trips all Registry Extension Encoding data types without changing in
   assert.deepEqual(Array.from(decoded, entry => Array.isArray(entry.data) || ArrayBuffer.isView(entry.data) ? Array.from(entry.data) : entry.data), [
     'hello',
     '%SystemRoot%\\Temp',
-    Uint8Array.from([0, 1, 127, 255]),
+    [0, 1, 127, 255],
     0x12345678,
     0x12345678,
     ['one', 'two'],
