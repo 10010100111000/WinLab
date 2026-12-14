@@ -759,7 +759,7 @@ export class LdapServiceEngine {
       nextOffset: number | null;
     };
     const entries: LdapSearchEntry[] = [];
-    const auditEvents: Array<{ objectId: string; eventId: string }> = [];
+    const auditEvents: NonNullable<LdapSearchPublicResult['auditEvents']> = [];
     for (const object of page.objects) {
       const audit = await this.directoryEngine.execute(
         labId, callerMachineId, runtimeId, 'security-descriptor.audit-check',
