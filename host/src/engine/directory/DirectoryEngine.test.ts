@@ -776,9 +776,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(Object.values(persistedReplica.linkedValues).some(link =>
       link.kind === 'gpo-link' && link.targetObjectId === result.object.id)).toBe(false);
     const afterDelete = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {});
-    expect(afterDelete).toMatchObject({ ok: true, result: expect.arrayContaining([
-      expect.objectContaining({ object: expect.objectContaining({ id: expect.not.stringMatching(result.object.id) }) })
-    ]) });
+    expect(afterDelete.ok).toBe(true);
+    if (afterDelete.ok) {
+      const remaining = afterDelete.result as Array<{ object: DirectoryObjectRecord }>;
+      expect(remaining).toHaveLength(2);
+      expect(remaining.some(item => item.object.id === result.object.id)).toBe(false);
+    }
   });
 
   it('creates, updates, reorders and removes GPO links on the active DC replica', async () => {
