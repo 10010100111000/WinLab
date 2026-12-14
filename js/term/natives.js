@@ -166,11 +166,12 @@
     };
     const op = String(argv[0] || '').toLowerCase();
     const args = argv.slice(1);
+    const normalizeFlag = item => String(item).toLowerCase().replace(/^-/, '/');
     const valueOf = (flag, fallback = null) => {
-      const index = args.findIndex(item => item.toLowerCase() === flag);
+      const index = args.findIndex(item => normalizeFlag(item) === flag);
       return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
     };
-    const has = flag => args.some(item => item.toLowerCase() === flag);
+    const has = flag => args.some(item => normalizeFlag(item) === flag);
     const key = args.find(item => !item.startsWith('/') && !/^(query|add|delete)$/i.test(item));
     if (!key || has('/?') || !op) return usage();
     const typeNames = {
