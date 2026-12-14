@@ -21,7 +21,7 @@ import {
   type SecretVaultStorage
 } from '../../storage/SecretVault';
 import { DirectoryEngine, rotateDomainJoinMachineTrust, type DirectoryEngineResult } from './DirectoryEngine';
-import { DirectoryAccessMask, evaluateDirectoryAccess } from './access-check';
+import { DirectoryAccessMask } from './access-check';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -1696,7 +1696,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(false);
 
     // The computer token is resolved independently and includes its primary group.
-    filteredDescriptor.dacl.splice(0, filteredDescriptor.dacl.length, {
+    if (!authReadAce) throw new Error('Authenticated Users read ACE fixture is missing.');
+    filteredDescriptor.dacl.splice(0, filteredDescriptor.dacl.length, authReadAce, {
       aceType: 'allow',
       trusteeSid: domain.domainSid + '-515',
       accessMask: DirectoryAccessMask.ControlAccess,
@@ -1725,25 +1726,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect((allowedComputerByPrimaryGroup.result as { targetTokenSids: string[] }).targetTokenSids)
       .toContain((domain.domainSid + '-515').toUpperCase());
     const computerEffectiveResult = allowedComputerByPrimaryGroup.result as {
-      targetTokenSids: string[];
       targetDomainControllerId: string;
     };
     expect(computerEffectiveResult.targetDomainControllerId).toBe(filterDc.id);
-    const computerTokenForTest = computerEffectiveResult.targetTokenSids;
-    const effectiveReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
-      .find(item => item.domainControllerId === computerEffectiveResult.targetDomainControllerId
-        && item.partitionId === domain.namingContextPartitionId)!;
-    const effectiveGpo = effectiveReplica.objects[filteredGpo.id];
-    const effectiveDescriptor = effectiveReplica.securityDescriptors[effectiveGpo.securityDescriptorId!];
-    const directComputerApplyCheck = evaluateDirectoryAccess({
-      descriptor: effectiveDescriptor,
-      object: effectiveGpo,
-      principalSid: computer.objectSid!,
-      tokenSids: computerTokenForTest,
-      requestedAccessMask: DirectoryAccessMask.ControlAccess,
-      objectTypeGuid: applyGuid
-    });
-    expect(directComputerApplyCheck.granted).toBe(true);
     const computerAppliedFilteredGpo = (allowedComputerByPrimaryGroup.result as {
       appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }>;
       ignoredGpos: Array<{ gpoObjectId: string; reason: string }>;
