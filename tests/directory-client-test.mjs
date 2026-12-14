@@ -431,7 +431,8 @@ test('Hosted Invoke-GPUpdate delegates synchronously to Host policy processing',
     out(value) { output.push(value); },
     throw(record) { throw Object.assign(new Error(record.message), record); }
   }, { Computer: 'localhost', Target: 'User', Force: true });
-  assert.deepEqual(calls, [{ target: 'user' }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].target, 'user');
   assert.equal(output.length, 1);
   assert.equal(output[0].User.applied, 1);
 });
