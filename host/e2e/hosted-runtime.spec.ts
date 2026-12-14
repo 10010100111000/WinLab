@@ -1701,6 +1701,45 @@ test('Hosted computer GPO preserves unspecified local security settings across a
 
   const applied = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    return {
+      result,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly')
+    };
+  });
+  expect(applied.result).toMatchObject({ ok: true, changed: true });
+  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+
+  const applied = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
     ws.state.security.userRights = {
       SeDebugPrivilege: ['S-1-5-32-544'],
       SeInteractiveLogonRight: ['S-1-5-11']
