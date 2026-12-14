@@ -720,6 +720,7 @@
         const previousScope = scopeSelect.value;
         scopeSelect.replaceChildren(...options.map(option => h('option', { value: option.value }, option.label)));
         if (options.some(option => option.value === previousScope)) scopeSelect.value = previousScope;
+        else if (root && options.some(option => option.value === root.id)) scopeSelect.value = root.id;
         else if (options.length) scopeSelect.value = options[0].value;
         lv.refresh();
         status.textContent = state.domain.dnsName + ' · ' + state.inventory.length + ' GPO(s) · Directory Revision ' + domainResponse.directoryRevision;
