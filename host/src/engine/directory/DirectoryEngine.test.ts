@@ -1176,7 +1176,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'UFJlZwEAAAA=',
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-gpo-clear-user-registry-policy', context);
-    expect(clearedUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 196609 } });
+    expect(clearedUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 196610 } });
     if (!clearedUserPolicy.ok) return;
     const afterClearReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
