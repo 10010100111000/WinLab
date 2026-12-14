@@ -1015,7 +1015,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'dGVzdA==',
       expectedRevision: readSecurityTemplate.directoryRevision
     }, 'corr-gpo-update-user-policy-second', context);
-    expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 131073 } });
+    expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 131074 } });
     if (!secondUserPolicy.ok) return;
     context = await loginAdmin();
 
