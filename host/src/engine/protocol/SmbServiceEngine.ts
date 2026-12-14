@@ -735,123 +735,18 @@ export class SmbServiceEngine {
     const normalizedHost = serviceHost.toLowerCase().replace(/\\.$/, '');
     const facts = lab.runtimeState.machineCapabilities[service.hostMachineId];
     if (!facts?.runtimeId) return { allowed: false, reason: 'machine-runtime-unavailable' };
-    const target = Object.values(lab.runtimeState.directoryReplicas).flatMap(replica =>
-      Object.values(replica.objects).map(object => ({ replica, object }))
-    ).find(({ object }) => {
+    const target = Object.values(lab.runtimeState.directoryReplicas).flatMap(replica => {
+      const domain = Object.values(lab.runtimeState.domains).find(item =>
+        item.namingContextPartitionId === replica.partitionId
+        && item.dnsName.toLowerCase() === identity.realm.toLowerCase());
+      if (!domain) return [];
+      return Object.values(replica.objects).map(object => ({ replica, object, domain }));
+    }).find(({ object }) => {
       if (object.lifecycle !== 'live' || !object.objectClasses.some(name => name.toLowerCase() === 'computer')) return false;
       const dnsName = object.attributes.dNSHostName?.find(value => value.type === 'string');
       const accountName = object.attributes.sAMAccountName?.find(value => value.type === 'string');
       return (dnsName?.type === 'string' && dnsName.value.toLowerCase().replace(/\\.$/, '') === normalizedHost)
-        || (accountName?.type === 'string' && accountName.value.toLowerCase() === normalizedHost.split('.')[0] + '
-    status: number,
-    eventType: string,
-    eventPayload: Record<string, unknown>
-  ): DispatchResult {
-    return {
-      payload: encodeSmb2ErrorResponse(header, status),
-      status,
-      command: header.command,
-      authenticated: false,
-      eventType,
-      eventPayload
-    };
-  }
-
-  private async deliverResponse(
-    labId: string,
-    callerMachineId: string,
-    requestPath: HostUdpDeliveryPath,
-    service: SmbServiceInstanceState,
-    dispatched: DispatchResult,
-    correlationId: string,
-    requestHeader: ReturnType<typeof decodeSmb2Header>
-  ): Promise<SmbServiceResult<SmbExchangeResult>> {
-    const reversePath = await this.network.deliverTcpPdu(labId, {
-      sourceMachineId: requestPath.destinationMachineId,
-      sourcePort: requestPath.destinationPort,
-      destinationAddress: requestPath.sourceAddress,
-      destinationPort: requestPath.sourcePort,
-      payload: dispatched.payload,
-      correlationId
-    });
-    if (!reversePath.ok) {
-      return { ok: false, error: error('SMB_RESPONSE_UNREACHABLE', reversePath.error.message, reversePath.error.details) };
-    }
-    if (!sameReversePath(requestPath, reversePath.result)) {
-      return { ok: false, error: error('SMB_RESPONSE_PATH_MISMATCH', 'The SMB2 response was delivered through a different reverse network path.') };
-    }
-
-    try {
-      await this.repository.mutateLab(labId, current => {
-        const simulatedAt = current.runtimeState.clock.mode === 'manual'
-          ? current.runtimeState.clock.simulatedNow : this.now();
-        const recordedAt = this.now();
-        const currentService = current.runtimeState.services[service.id];
-        if (currentService?.serviceType === 'smb') {
-          if (dispatched.command === SMB2_COMMAND.NEGOTIATE) currentService.runtimeData.negotiateCount += 1;
-          if (dispatched.command === SMB2_COMMAND.SESSION_SETUP) currentService.runtimeData.sessionSetupCount += 1;
-          currentService.revision += 1;
-        }
-        appendServiceEvent(current, requestPath.destinationMachineId, service.id, correlationId,
-          simulatedAt, recordedAt, dispatched.eventType, dispatched.eventPayload);
-        current.runtimeState.serviceRevision += 1;
-        current.metadata.runtimeRevision += 1;
-        return { changed: true, value: undefined };
-      });
-    } catch {
-      return { ok: false, error: error('SMB_SERVICE_UNAVAILABLE', 'The SMB service event could not be recorded.') };
-    }
-
-    return {
-      ok: true,
-      result: {
-        serverAddress: requestPath.destinationAddress,
-        serverMachineId: requestPath.destinationMachineId,
-        serviceInstanceId: service.id,
-        command: requestHeader.command,
-        status: dispatched.status,
-        responsePayload: dispatched.payload,
-        responsePayloadLength: dispatched.payload.length,
-        authenticated: dispatched.authenticated,
-        ...(dispatched.dialect !== undefined ? { dialect: dispatched.dialect } : {}),
-        ...(dispatched.sessionId !== undefined ? { sessionId: sessionKey(dispatched.sessionId) } : {})
-      }
-    };
-  }
-
-  private pruneNegotiations(): void {
-    const now = this.now();
-    for (const [key, value] of this.negotiations) {
-      if (value.expiresAt <= now) {
-        value.clientGuid.fill(0);
-        this.negotiations.delete(key);
-      }
-    }
-  }
-
-  private pruneSessions(): void {
-    const now = this.now();
-    for (const [key, value] of this.sessions) {
-      if (value.expiresAt <= now) this.sessions.delete(key);
-    }
-  }
-
-  private removeMachineState(labId: string, machineId: string, serviceInstanceId: string): void {
-    for (const [key, value] of this.negotiations) {
-      if (value.labId === labId && value.serverMachineId === machineId && value.serviceInstanceId === serviceInstanceId) {
-        value.clientGuid.fill(0);
-        this.negotiations.delete(key);
-      }
-    }
-    for (const [key, value] of this.sessions) {
-      if (value.labId === labId && value.serverMachineId === machineId && value.serviceInstanceId === serviceInstanceId) {
-        this.sessions.delete(key);
-      }
-    }
-  }
-
-}
-);
+        || (accountName?.type === 'string' && accountName.value.toLowerCase() === normalizedHost.split('.')[0] + '$');
     });
     // Standalone/workgroup SMB servers have no AD computer object to which a
     // domain GPO can be applied; retain their existing local authorization path.
