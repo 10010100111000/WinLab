@@ -2082,15 +2082,20 @@ export class DirectoryEngine {
           if (!permission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the GPC versionNumber attribute.', permission.result as unknown as Record<string, unknown>), changed: false };
           }
-          const userVersion = currentVersion & 0xffff;
-          const computerVersion = Math.floor(currentVersion / 0x10000);
-          if ((updateArguments.category === 'user' && userVersion === 0xffff)
-            || (updateArguments.category === 'computer' && computerVersion === 0xffff)) {
-            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'The selected GPO version counter has reached its maximum value.'), changed: false };
-          }
-          const nextUserVersion = userVersion + (updateArguments.category === 'user' ? 1 : 0);
-          const nextComputerVersion = computerVersion + (updateArguments.category === 'computer' ? 1 : 0);
-          const nextVersion = nextComputerVersion * 0x10000 + nextUserVersion;
+          // MS-GPOL stores the User version in the upper 16 bits and the
+          // Computer version in the lower 16 bits. A counter that wraps to
+          // zero is reset to one (MS-GPOL 3.3.4.5 / 3.3.5.4).
+          const userVersion = Math.floor(currentVersion / 0x10000);
+          const computerVersion = currentVersion & 0xffff;
+          const incrementVersion = (version: number) => {
+            const next = (version + 1) & 0xffff;
+            return next === 0 ? 1 : next;
+          };
+          const nextUserVersion = updateArguments.category === 'user'
+            ? incrementVersion(userVersion) : userVersion;
+          const nextComputerVersion = updateArguments.category === 'computer'
+            ? incrementVersion(computerVersion) : computerVersion;
+          const nextVersion = nextUserVersion * 0x10000 + nextComputerVersion;
           const now = this.now();
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
