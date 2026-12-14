@@ -301,6 +301,7 @@
     readGpoPolicy: (gpoObjectId, category) => read('gpo.gpt.read', { gpoObjectId, category }),
     createGpo: (args, expectedRevision) => mutate('gpo.create', args, expectedRevision),
     updateGpoPolicy: (args, expectedRevision) => mutate('gpo.gpt.update', args, expectedRevision),
+    updateGpoStatus: (args, expectedRevision) => mutate('gpo.status.update', args, expectedRevision),
     deleteGpo: (gpoObjectId, expectedRevision) => mutate('gpo.delete', { gpoObjectId }, expectedRevision),
     mutateGpoLink: (args, expectedRevision) => mutate('gpo.link.mutate', args, expectedRevision),
     create: (args, expectedRevision) => mutate('object.create', args, expectedRevision),
