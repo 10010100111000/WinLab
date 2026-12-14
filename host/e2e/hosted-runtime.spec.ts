@@ -1844,3 +1844,56 @@ test('Hosted computer GPO preserves unspecified local security settings across a
   expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
 });
 
+test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Hosted-Registry-CLI!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const key = 'HKLM\\Software\\Policies\\TryToPwn\\CliIntegration';
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('reg add ' + key + ' /v Enabled /t REG_DWORD /d 1 /f');
+    const cmdAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('reg query ' + key + ' /v Enabled');
+    const cmdQuery = cmdConsole.text();
+    const cmdAddExit = cmd.lastExit;
+    cmdConsole.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('reg query ' + key + ' /v Enabled');
+    const psQuery = psConsole.text();
+    const psErrors = ps.errors.map((item: any) => item.message);
+    psConsole.clear();
+    await ps.execute('reg add ' + key + ' /v FromPowerShell /t REG_SZ /d shared -f');
+    const psAdd = psConsole.text();
+    const psAddErrors = ps.errors.map((item: any) => item.message);
+
+    const values = ws.registry.listValues(key);
+    cmdConsole.clear();
+    await cmd.execute('reg delete ' + key + ' /v Enabled /f');
+    const cmdDelete = cmdConsole.text();
+    return {
+      cmdAdd, cmdQuery, cmdAddExit, psQuery, psErrors, psAdd, psAddErrors,
+      values, cmdDelete,
+      deleted: ws.registry.getValue(key, 'Enabled')
+    };
+  });
+  expect(result.cmdAdd).toContain('The operation completed successfully.');
+  expect(result.cmdAddExit).toBe(0);
+  expect(result.cmdQuery).toContain('REG_DWORD');
+  expect(result.cmdQuery).toContain('0x00000001 (1)');
+  expect(result.psErrors).toEqual([]);
+  expect(result.psQuery).toContain('0x00000001 (1)');
+  expect(result.psAddErrors).toEqual([]);
+  expect(result.psAdd).toContain('The operation completed successfully.');
+  expect(result.values).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Enabled', type: 'REG_DWORD', data: 1 }),
+    expect.objectContaining({ name: 'FromPowerShell', type: 'REG_SZ', data: 'shared' })
+  ]));
+  expect(result.cmdDelete).toContain('The operation completed successfully.');
+  expect(result.deleted).toBeNull();
+});
+
