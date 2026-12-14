@@ -104,6 +104,45 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   // SERVER01 first boot and local machine identity change.
   let runtime = await getRuntimeFrame(page, 'server-01');
   await finishOobe(runtime, 'Simulated-Only-DC01!');
+  const hostedUserRights = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1',
+      category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-user-rights', displayName: 'User Rights Baseline', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    };
+    const entry = (name: string, value: string) => ({
+      section: 'Privilege Rights', name, value,
+      winningGpoId: 'gpo-user-rights', winningGpoName: 'User Rights Baseline', applicationOrder: 1
+    });
+    const allow = entry('SeInteractiveLogonRight', '*S-1-5-32-544');
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      ...base, resultantSecurityTemplate: [allow]
+    });
+    const allowed = ws.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']);
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      ...base, resultantSecurityTemplate: [
+        allow,
+        entry('SeDenyInteractiveLogonRight', '*S-1-5-32-544')
+      ]
+    });
+    const denied = ws.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']);
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      ...base, resultantSecurityTemplate: [allow]
+    });
+    const restored = ws.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']);
+    return { allowed, denied, restored, stored: ws.state.security.userRights.SeInteractiveLogonRight };
+  });
+  expect(hostedUserRights).toMatchObject({
+    allowed: true,
+    denied: false,
+    restored: true,
+    stored: ['*S-1-5-32-544']
+  });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();
