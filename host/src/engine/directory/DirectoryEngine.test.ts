@@ -752,7 +752,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'dGVzdA==', version: 1
     });
     expect(currentSysvol.files['Policies/{' + guid + '}/GPT.INI']).toMatchObject({
-      contentBase64: Buffer.from('[General]\\r\\nVersion=1\\r\\n').toString('base64'),
+      contentBase64: Buffer.from('[General]\r\nVersion=1\r\n').toString('base64'),
       version: 1
     });
 
