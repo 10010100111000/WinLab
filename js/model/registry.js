@@ -115,6 +115,10 @@
     WS.store.changed('registry');
     return true;
   }
+  function keyExists(path) {
+    const ref = resolve(path), map = keyMap(ref, false);
+    return !!(map && (map.entry || !ref.path));
+  }
   function listValues(path) {
     const ref = resolve(path), map = keyMap(ref, false);
     return map && map.entry ? Object.values(map.entry.values).map(clone).sort((a, b) => a.name.localeCompare(b.name)) : [];
@@ -143,6 +147,6 @@
   function listHives() { return ['HKEY_CLASSES_ROOT', 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE', 'HKEY_USERS', 'HKEY_CURRENT_CONFIG']; }
   WS.registry = Object.freeze({
     types: Object.freeze([...TYPES]), resolve, createKey, setValue, getValue, deleteValue, deleteKey,
-    listValues, listSubKeys, snapshotValue, restoreValue, listHives
+    listValues, listSubKeys, keyExists, snapshotValue, restoreValue, listHives
   });
 })();
