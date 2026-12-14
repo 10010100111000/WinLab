@@ -1654,6 +1654,27 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         })]
       }
     });
+
+    // The computer token is resolved independently and includes its primary group.
+    filteredDescriptor.dacl.splice(0, filteredDescriptor.dacl.length, {
+      aceType: 'allow',
+      trusteeSid: domain.domainSid + '-515',
+      accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
+    const allowedComputerByPrimaryGroup = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
+      targetObjectId: computer.id,
+      category: 'computer'
+    }, 'corr-gpo-filter-computer-primary-group');
+    expect(allowedComputerByPrimaryGroup).toMatchObject({
+      ok: true,
+      result: {
+        appliedGpos: [expect.objectContaining({ gpoObject: { id: filteredGpo.id } })]
+      }
+    });
   });
 
   it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
