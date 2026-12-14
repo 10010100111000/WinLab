@@ -92,9 +92,11 @@ function integerValue(value: number) {
 }
 
 const REGISTRY_CSE_GUID = '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}';
+// The D02B1F7x tool-extension GUIDs are the modern Administrative
+// Templates editor assignments; 0F6B957x are the legacy Windows 2000/XP pair.
 const REGISTRY_TOOL_GUID: Record<'user' | 'computer', string> = {
-  user: '{0F6B957E-509E-11D1-A7CC-0000F87571E3}',
-  computer: '{0F6B957D-509E-11D1-A7CC-0000F87571E3}'
+  user: '{D02B1F73-3407-48AE-BA88-E8213C6761F1}',
+  computer: '{D02B1F72-3407-48AE-BA88-E8213C6761F1}'
 };
 function parseGpoExtensionNames(value: string): Array<{ cse: string; tool: string }> | null {
   const pairs: Array<{ cse: string; tool: string }> = [];
