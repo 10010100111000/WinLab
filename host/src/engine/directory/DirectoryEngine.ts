@@ -108,8 +108,9 @@ function parseGpoExtensionNames(value: string): Array<{ cse: string; tool: strin
     offset += match[0].length;
   }
   const unique = new Map(pairs.map(pair => [pair.cse + pair.tool, pair]));
+  const compareGuid = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   return [...unique.values()].sort((a, b) =>
-    a.cse.localeCompare(b.cse) || a.tool.localeCompare(b.tool));
+    compareGuid(a.cse, b.cse) || compareGuid(a.tool, b.tool));
 }
 
 function updateGpoExtensionNames(
@@ -128,7 +129,8 @@ function updateGpoExtensionNames(
   if ((enabled && exists) || (!enabled && !hasRegistryExtension)) return { ok: true, changed: false };
   const next = enabled
     ? [...pairs, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) =>
-      a.cse.localeCompare(b.cse) || a.tool.localeCompare(b.tool))
+      (a.cse < b.cse ? -1 : a.cse > b.cse ? 1 : 0)
+        || (a.tool < b.tool ? -1 : a.tool > b.tool ? 1 : 0))
     : pairs.filter(pair => pair.cse !== REGISTRY_CSE_GUID);
   const serialized = next.map(pair => '[' + pair.cse + pair.tool + ']').join('');
   if (serialized) gpo.attributes[attributeName] = stringValue(serialized);
