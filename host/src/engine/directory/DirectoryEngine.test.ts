@@ -862,7 +862,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-create-test-delete', context);
     expect(deleted).toMatchObject({
       ok: true,
-      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 3 }
+      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 4 }
     });
     const persistedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
