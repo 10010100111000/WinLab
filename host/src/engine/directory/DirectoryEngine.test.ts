@@ -1225,6 +1225,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     const sourceBeforeCopy = sourceCopyReplica.objects[result.object.id];
     const sourceDescriptorBeforeCopy = sourceCopyReplica.securityDescriptors[sourceBeforeCopy.securityDescriptorId!];
+    const sourcePrefixForCopy = 'Policies/{' + guid + '}/';
+    const sourceFileContents = Object.entries(sourceCopySysvol.files)
+      .filter(([path]) => path.startsWith(sourcePrefixForCopy))
+      .map(([path, file]) => [path.slice(sourcePrefixForCopy.length), file.contentBase64] as const);
     const copiedGpo = await engine.execute(labId, 'server-02', runtimeId, 'gpo.copy', {
       sourceGpoObjectId: result.object.id,
       displayName: 'Workstation Security Baseline Copy',
@@ -1267,6 +1271,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(afterCopySysvol.files['Policies/' + copiedGuid + '/User/Registry.pol']).toBeTruthy();
     expect(afterCopySysvol.files['Policies/' + copiedGuid + '/Machine/Registry.pol']).toBeTruthy();
     expect(afterCopySysvol.files['Policies/' + copiedGuid + '/User/Preferences.xml']).toBeTruthy();
+    for (const [relativePath, contentBase64] of sourceFileContents) {
+      if (relativePath.toLowerCase() === 'gpt.ini') continue;
+      expect(afterCopySysvol.files['Policies/' + copiedGuid + '/' + relativePath]?.contentBase64)
+        .toBe(contentBase64);
+    }
     expect(Object.values(afterCopyReplica.linkedValues).some(link =>
       link.kind === 'gpo-link' && link.targetObjectId === copyResult.object.id)).toBe(false);
 
