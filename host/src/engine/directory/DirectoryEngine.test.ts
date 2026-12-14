@@ -1186,6 +1186,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(unauthorizedPolicyUpdate).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
     expect(repository.lab).toEqual(beforeUnauthorizedDelete);
 
+    const unauthorizedCopy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.copy', {
+      sourceGpoObjectId: result.object.id,
+      displayName: 'Unauthorized GPO Copy',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-create-test-copy-denied', ordinaryContext);
+    expect(unauthorizedCopy).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    });
+    expect(repository.lab).toEqual(beforeUnauthorizedDelete);
+
     const unauthorizedDelete = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
       gpoObjectId: result.object.id,
       expectedRevision: repository.lab.runtimeState.directoryRevision
