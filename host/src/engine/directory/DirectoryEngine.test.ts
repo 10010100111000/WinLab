@@ -780,7 +780,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     const deleted = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
       gpoObjectId: result.object.id,
-      expectedRevision: linked.directoryRevision
+      expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-gpo-create-test-delete', context);
     expect(deleted).toMatchObject({
       ok: true,
