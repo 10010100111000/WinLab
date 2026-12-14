@@ -3281,6 +3281,77 @@ export class DirectoryEngine {
             }));
           return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
         }
+        case 'gpo.gpt.read': {
+          const args = request.arguments;
+          const callerDc = Object.values(lab.runtimeState.domainControllers).find(candidate =>
+            candidate.machineId === callerMachineId && candidate.promotionState === 'active' && candidate.ntdsServiceState === 'running');
+          if (!callerDc) return failure('DIRECTORY_NOT_AUTHORIZED', 'GPO policy reads require an active Domain Controller Runtime.');
+          const callerDomain = lab.runtimeState.domains[callerDc.domainId];
+          if (!callerDomain) return failure('DIRECTORY_PARTITION_NOT_FOUND', 'The caller Domain Controller has no active Domain.');
+          const reader = findDirectoryReader(lab, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!reader.ok) return { ok: false, error: reader.error };
+          const gpo = reader.replica.objects[args.gpoObjectId];
+          if (!gpo || gpo.lifecycle !== 'live'
+            || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
+            return failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist on the active Domain Controller.');
+          }
+          const visible = projectReadableObject(lab, reader.replica, gpo);
+          if (!visible) {
+            return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading GPO policy data requires Read access to the Group Policy Container.');
+          }
+          const visibleVersion = visible.attributes.versionNumber?.find(value => value.type === 'integer');
+          const versionAttribute = gpo.attributes.versionNumber?.find(value => value.type === 'integer');
+          const gpcVersion = versionAttribute?.value;
+          if (!visibleVersion || typeof gpcVersion !== 'number' || !Number.isInteger(gpcVersion)
+            || gpcVersion < 0 || gpcVersion > 0xffffffff || visibleVersion.value !== gpcVersion) {
+            return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading GPO policy data requires permission to read the GPC versionNumber attribute.');
+          }
+          const sysvol = lab.runtimeState.sysvolReplicas[reader.dc.id];
+          if (!sysvol) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The active Domain Controller has no SYSVOL Replica.');
+          const guid = gpo.objectGuid.toUpperCase();
+          const prefix = 'Policies/{' + guid + '}/';
+          const gptIniPath = prefix + 'GPT.INI';
+          const gptIniFiles = Object.values(sysvol.files).filter(file => file.path.toLowerCase() === gptIniPath.toLowerCase());
+          if (gptIniFiles.length !== 1 || gptIniFiles[0].contentRef || typeof gptIniFiles[0].contentBase64 !== 'string') {
+            return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO GPT.INI file is missing, duplicated or unavailable for reading.');
+          }
+          const gptIniContent = decodeBase64Utf8(gptIniFiles[0].contentBase64);
+          const iniMatch = gptIniContent?.match(/^\\[General\\]\\r?\\nVersion=(\\d+)\\r?\\n?$/);
+          const gptIniVersion = iniMatch ? Number(iniMatch[1]) : NaN;
+          if (!Number.isSafeInteger(gptIniVersion) || gptIniVersion !== gpcVersion || gptIniFiles[0].version !== gpcVersion) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION', 'GPC versionNumber and SYSVOL GPT.INI are inconsistent; policy data cannot be read safely.');
+          }
+          const policyPath = prefix + (args.category === 'user' ? 'User' : 'Machine') + '/Registry.pol';
+          const policyFiles = Object.values(sysvol.files).filter(file => file.path.toLowerCase() === policyPath.toLowerCase());
+          if (policyFiles.length > 1) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO contains duplicate Registry.pol paths with different casing.');
+          }
+          const policyFile = policyFiles[0];
+          if (policyFile?.contentRef) {
+            return failure('DIRECTORY_NOT_SUPPORTED', 'The Registry.pol content is stored in an external content reference that this Host cannot materialize.');
+          }
+          if (policyFile && (typeof policyFile.contentBase64 !== 'string' || !decodeBase64Bytes(policyFile.contentBase64))) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO Registry.pol content is missing or is not canonical Base64.');
+          }
+          return {
+            ok: true,
+            result: {
+              object: visible,
+              domainControllerId: reader.dc.id,
+              category: args.category,
+              path: policyFile?.path || policyPath,
+              exists: !!policyFile,
+              contentBase64: policyFile?.contentBase64 ?? null,
+              fileVersion: policyFile?.version ?? null,
+              modifiedAt: policyFile?.modifiedAt ?? null,
+              gpcVersion,
+              gptIniVersion,
+              gptIniPath,
+              sysvolReplicaVersion: sysvol.version
+            },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
+        }
         case 'gpo.list': {
           const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(replica =>
             (!request.arguments.domainControllerId || replica.domainControllerId === request.arguments.domainControllerId)
