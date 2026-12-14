@@ -1580,8 +1580,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const filteredLink = await mutateLink('link', childOu.id, filteredGpo.id,
       { enabled: true, enforced: false });
     expect(filteredLink.ok).toBe(true);
+    const filterDc = Object.values(repository.lab.runtimeState.domainControllers)
+      .find(item => item.machineId === 'server-02')!;
     const filterReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
-      .find(item => item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
+      .find(item => item.domainControllerId === filterDc.id && item.partitionId === domain.namingContextPartitionId)!;
     const filteredGpoRecord = filterReplica.objects[filteredGpo.id];
     const filteredDescriptor = filterReplica.securityDescriptors[filteredGpoRecord.securityDescriptorId!];
     const applyGuid = 'edacfd8f-ffb3-11d1-b41d-00a0c968f939';
