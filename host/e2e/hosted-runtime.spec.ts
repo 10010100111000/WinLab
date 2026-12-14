@@ -192,6 +192,31 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   expect(hostedAuditPolicy).toMatchObject({
     suppressed: true, recorded: true, restored: true, policy: {}
   });
+  const hostedLogonAudit = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1', category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-logon-audit', displayName: 'Logon Audit', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [], resultantPolicy: [], deletedValues: [], unsupportedDirectives: []
+    };
+    const entry = (value: string) => ({
+      section: 'Event Audit', name: 'AuditLogonEvents', value,
+      winningGpoId: 'gpo-logon-audit', winningGpoName: 'Logon Audit', applicationOrder: 1
+    });
+    const count = (id: number) => ws.state.events.logs.Security.filter((event: any) => event.id === id).length;
+    const successBefore = count(4624), failureBefore = count(4625);
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('2')] });
+    ws.evt.audit(4624, 'Logon', 'Success bit should be suppressed.');
+    ws.evt.audit(4625, 'Logon', 'Failure bit should be recorded.');
+    const failureOnly = count(4624) === successBefore && count(4625) === failureBefore + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('1')] });
+    ws.evt.audit(4624, 'Logon', 'Success bit should be recorded.');
+    ws.evt.audit(4625, 'Logon', 'Failure bit should be suppressed.');
+    const successOnly = count(4624) === successBefore + 1 && count(4625) === failureBefore + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [] });
+    return { failureOnly, successOnly, policy: ws.state.events.auditPolicy };
+  });
+  expect(hostedLogonAudit).toMatchObject({ failureOnly: true, successOnly: true, policy: {} });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();

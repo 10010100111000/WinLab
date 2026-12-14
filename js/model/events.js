@@ -212,13 +212,14 @@
   ]);
   function audit(id, task, text, fields) {
     const configured = WS.state.events.auditPolicy || {};
-    const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(Number(id)) ? 'AuditAccountManage'
-      : Number(id) === 4719 ? 'AuditPolicyChange' : null;
+    const eventId = Number(id);
+    const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
+      : eventId === 4719 ? 'AuditPolicyChange'
+        : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents' : null;
     if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
       const mode = Number(configured[category]) & 3;
-      // Current audit() call sites represent successful operations. Failure-only
-      // auditing must not record them; failure events are emitted by their own paths.
-      if ((mode & 1) === 0) return null;
+      const requiredBit = eventId === 4625 ? 2 : 1;
+      if ((mode & requiredBit) === 0) return null;
     }
     const body = [text, '', subjectBlock()];
     for (const [title, rows] of fields || []) {

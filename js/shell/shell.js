@@ -191,17 +191,34 @@
     const hideLast = gpComp('DontDisplayLastUserName') === true;
     const name = hideLast ? h('input', { type: 'text', placeholder: 'User name', spellcheck: false }) : null;
     const submit = async () => {
+      const attemptedName = name ? name.value.trim() : 'Administrator';
+      const recordLogon = (id, account, message) => {
+        if (WS.evt && WS.evt.audit) WS.evt.audit(id, 'Logon', message, [[
+          id === 4624 ? 'New Logon' : 'Account For Which Logon Failed',
+          [['Account Name', account || 'Administrator'], ['Account Domain', WS.state.system.domain || WS.state.system.computerName]]
+        ]]);
+      };
       if (name) {
         const n = name.value.trim().toLowerCase(), d = WS.state.system.domain ? WS.state.system.domain.split('.')[0].toLowerCase() : null;
         const okName = n === 'administrator' || (d && (n === `${d}\\administrator` || n === `administrator@${WS.state.system.domain.toLowerCase()}`)) || n === `${WS.state.system.computerName.toLowerCase()}\\administrator` || n === '.\\administrator';
-        if (!okName || pw.value !== WS.state.system.adminPassword) { msg.textContent = 'The user name or password is incorrect. Try again.'; pw.value = ''; pw.focus(); return; }
+        if (!okName || pw.value !== WS.state.system.adminPassword) {
+          recordLogon(4625, attemptedName, 'An account failed to log on.');
+          msg.textContent = 'The user name or password is incorrect. Try again.';
+          pw.value = ''; pw.focus(); return;
+        }
       }
-      if (pw.value !== WS.state.system.adminPassword) { msg.textContent = 'The user name or password is incorrect. Try again.'; pw.value = ''; pw.focus(); return; }
+      if (pw.value !== WS.state.system.adminPassword) {
+        recordLogon(4625, attemptedName, 'An account failed to log on.');
+        msg.textContent = 'The user name or password is incorrect. Try again.';
+        pw.value = ''; pw.focus(); return;
+      }
       if (WS.sec && WS.sec.userRightAllows
         && !WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['BUILTIN\\Administrators', 'S-1-5-32-544'])) {
+        recordLogon(4625, attemptedName, 'An account failed to log on because the account was not granted the requested logon type.');
         msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
         pw.value = ''; pw.focus(); return;
       }
+      recordLogon(4624, attemptedName, 'An account was successfully logged on.');
       msg.textContent = 'Welcome';
       await U.sleep(900);
       if (WS.session.resume) { resumeSession(); return; }
