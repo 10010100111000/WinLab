@@ -779,16 +779,24 @@
         equal(entry.key, spec.key) && equal(entry.valueName, spec.value));
       if (!value) continue;
       const raw = value.data;
+      let policyValue;
       if (def.on != null && equal(raw, def.on)) {
-        settings[def.key] = { state: 'Enabled', options: {} };
+        policyValue = { state: 'Enabled', options: {} };
       } else if (def.off != null && equal(raw, def.off)) {
-        settings[def.key] = { state: 'Disabled', options: {} };
+        policyValue = { state: 'Disabled', options: {} };
       } else {
         const optionDefs = (def.options || []).filter(option => option.reg === true || (typeof option.reg === 'string' && equal(option.reg, spec.value)));
         const options = {};
         if (optionDefs.length === 1) options[optionDefs[0].id] = raw;
-        settings[def.key] = { state: 'Enabled', options };
+        policyValue = { state: 'Enabled', options };
       }
+      // Match rsopSide()/snapshot() shape: effective() and policyOption()
+      // deliberately read the nested .value member.
+      settings[def.key] = {
+        value: policyValue,
+        gpo: value.winningGpoId,
+        gpoName: value.winningGpoName
+      };
     }
     const applied = result.appliedGpos.map(item => ({
       id: item.gpoObjectId, name: item.displayName, som: '',
@@ -807,6 +815,7 @@
       time: now(), sig: signature, dn: null, name: result.targetObjectId,
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry, groups: []
     };
+    if (side === 'computer') applyComputer({ settings });
     WS.store.changed('gp', 'gpresult');
     return {
       ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
