@@ -170,6 +170,15 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/6eb770b7-0c89-4a3e-a41e-2807d46880d8'
     }, ldapDisplayName: 'gPCFileSysPath', attributeSyntax: 'string', singleValued: true, systemOnly: false,
     schemaIdGuid: 'f30e3bc1-9ff0-11d1-b603-0000f80367c1', writePolicy: 'dedicated-operation' },
+  gPCFunctionalityVersion: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.893',
+      attributeSyntaxOid: '2.5.5.9',
+      omSyntax: 2,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/a5f64bc0-42b7-42b4-8289-9dea23ff8adf'
+    }, ldapDisplayName: 'gPCFunctionalityVersion', attributeSyntax: 'integer', singleValued: true, systemOnly: false,
+    schemaIdGuid: 'f30e3bc0-9ff0-11d1-b603-0000f80367c1', writePolicy: 'dedicated-operation' },
   gPCMachineExtensionNames: { adSchema: {
       attributeId: '1.2.840.113556.1.4.1348',
       attributeSyntaxOid: '2.5.5.12',
