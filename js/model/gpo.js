@@ -824,7 +824,45 @@
     }
   }
 
-  function applyHostedResultantPolicy(side, result) {
+  const REGISTRY_POLICY_TYPES = {
+    1: 'REG_SZ', 2: 'REG_EXPAND_SZ', 3: 'REG_BINARY', 4: 'REG_DWORD',
+    5: 'REG_DWORD_BIG_ENDIAN', 7: 'REG_MULTI_SZ', 11: 'REG_QWORD'
+  };
+  function applyHostedRegistryPolicy(side, previousEntries, nextEntries, userSid) {
+    if (!WS.registry) throw new Error('The virtual Windows Registry engine is not loaded.');
+    const gp = WS.state.gp;
+    gp.hostedRegistryBaseline = gp.hostedRegistryBaseline || { computer: {}, user: {} };
+    const baseline = gp.hostedRegistryBaseline[side] || (gp.hostedRegistryBaseline[side] = {});
+    const hive = side === 'computer' ? 'HKLM' : userSid ? 'HKU\\' + userSid : 'HKCU';
+    const pathOf = entry => hive + '\\' + entry.key;
+    const idOf = entry => String(entry.key).toLowerCase() + '\\u0000' + String(entry.valueName).toLowerCase();
+    const nextIds = new Set(nextEntries.map(idOf));
+    // Capture the original value only once, before the first policy write.
+    for (const entry of nextEntries) {
+      const id = idOf(entry);
+      if (!Object.prototype.hasOwnProperty.call(baseline, id)) {
+        baseline[id] = WS.registry.snapshotValue(pathOf(entry), entry.valueName);
+      }
+    }
+    // Remove the previous resultant set by restoring each value's original state.
+    for (const entry of previousEntries) {
+      const id = idOf(entry);
+      if (Object.prototype.hasOwnProperty.call(baseline, id)) {
+        WS.registry.restoreValue(pathOf(entry), entry.valueName, baseline[id]);
+      }
+    }
+    // Apply the newly calculated resultant set to the virtual hive.
+    for (const entry of nextEntries) {
+      const type = REGISTRY_POLICY_TYPES[entry.type];
+      if (!type) throw new TypeError('The resultant Registry.pol contains an unsupported registry type.');
+      WS.registry.setValue(pathOf(entry), entry.valueName, type, entry.data);
+    }
+    // Keep only baselines for values that remain policy-managed.
+    for (const id of Object.keys(baseline)) if (!nextIds.has(id)) delete baseline[id];
+    WS.store.changed('registry', 'gp');
+  }
+
+  function applyHostedResultantPolicy(side, result, userSid = null) {
     if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
     if (!['computer', 'user'].includes(side) || !result || result.category !== side
       || typeof result.targetObjectId !== 'string' || !Array.isArray(result.resultantPolicy)
@@ -922,6 +960,7 @@
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry
     });
     const current = WS.state.gp.applied[side];
+    const previousRegistry = current && Array.isArray(current.registry) ? current.registry : [];
     const changedNow = !current || current.sig !== signature;
     WS.state.gp.applied[side] = {
       time: now(), sig: signature, dn: null, name: result.targetObjectId,
@@ -931,6 +970,7 @@
       restoreHostedComputerBaseline();
       applyComputer({ settings }, true);
     }
+    if (changedNow) applyHostedRegistryPolicy(side, previousRegistry, registry, userSid);
     WS.store.changed('gp', 'gpresult');
     return {
       ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
