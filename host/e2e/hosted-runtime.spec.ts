@@ -810,7 +810,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const aducWindow = aduc.locator('xpath=..');
   // GPMC is a separate MMC window. Activate ADUC through its visible title bar
   // before interacting with the tree underneath the other console window.
-  await aducWindow.locator('.win-titlebar').click({ position: { x: 8, y: 8 } });
+  // Avoid the 12px top-left resize hit target; click the actual title label.
+  await aducWindow.locator('.win-titlebar .win-title').click();
   await expect(aducWindow).toHaveClass(/active/);
   const tree = aduc.locator('.mmc-tree');
   const list = aduc.locator('.mmc-listwrap');
