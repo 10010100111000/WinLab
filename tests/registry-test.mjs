@@ -25,6 +25,7 @@ test('creates hierarchical machine keys and performs case-insensitive typed valu
   assert.deepEqual(registry.getValue('hklm\\software\\policies\\example', 'enabled'), {
     name: 'Enabled', type: 'REG_DWORD', data: 1
   });
+  assert.deepEqual(Array.from(registry.listSubKeys('HKLM\\Software')), ['Policies']);
   assert.deepEqual(Array.from(registry.listSubKeys('HKLM\\Software\\Policies')), ['Example']);
 });
 
