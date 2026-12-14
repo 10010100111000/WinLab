@@ -804,6 +804,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       category: 'user',
       relativePath: 'User/Registry.pol',
       gpcVersion: 65536,
+      gPCUserExtensionNames: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957E-509E-11D1-A7CC-0000F87571E3}]',
+      gPCMachineExtensionNames: null,
       gptIniPath: 'Policies/{' + guid + '}/GPT.INI'
     });
     let currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
