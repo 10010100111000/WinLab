@@ -733,6 +733,7 @@
       try {
         const result = await callback();
         if (result && result.ok === false) await error(result);
+        state.busy = false;
         await refresh();
       } catch (cause) {
         await WS.ui.msgbox({ title: TITLE, icon: 'error', message: cause.message || 'The Host rejected the GPO operation.' });
@@ -786,7 +787,7 @@
       const domain = await D.domain();
       return D.mutateGpoLink({
         action: 'update', scopeObjectId: scopeId, gpoObjectId: selected.id,
-        [enabled ? 'enabled' : 'enforced']: enabled ? true : !((link.options || 0) & 2),
+        ...(enabled ? { enabled: ((link.options || 0) & 1) === 0 } : { enforced: ((link.options || 0) & 2) === 0 }),
         expectedRevision: domain.directoryRevision
       }, domain.directoryRevision);
     });
