@@ -909,14 +909,28 @@
 
   /* background refresh: every 5 minutes on a DC (or the GPO's interval); 90 minutes elsewhere */
   setInterval(() => {
-    if (!WS.session || !WS.session.loggedIn || !WS.state.gp) return;
+    if (!WS.state.gp || !WS.runtime?.hosted && (!WS.session || !WS.session.loggedIn)) return;
     if (policyEnabled('computer', 'DisableBkGndGroupPolicy')) return;
     const a = WS.state.gp.applied.computer;
     const dcMin = policyOption('computer', 'GroupPolicyRefreshTimeDC', 'GroupPolicyRefreshTimeDC');
     const minutes = WS.sys.isDC() ? (dcMin != null ? dcMin : 5) : (policyOption('computer', 'GroupPolicyRefreshTime', 'GroupPolicyRefreshTime') || 90);
-    if (!a || Date.now() - new Date(a.time).getTime() >= Math.max(1, minutes) * 60000) refresh({ reason: 'background' });
+    if (a && Date.now() - new Date(a.time).getTime() < Math.max(1, minutes) * 60000) return;
+    if (WS.runtime?.hosted) {
+      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: WS.session?.loggedIn ? 'both' : 'computer' })
+        .catch(error => console.error('Hosted Group Policy background refresh failed', error));
+      return;
+    }
+    refresh({ reason: 'background' });
   }, 60000);
-  WS.sys.on('boot', () => { try { refresh({ target: 'computer', reason: 'boot' }); } catch (e) { console.error('Group Policy processing failed at boot', e); } });
+  WS.sys.on('boot', () => {
+    if (WS.runtime?.hosted) {
+      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'computer' })
+        .catch(error => console.error('Hosted computer Group Policy processing failed at boot', error));
+      return;
+    }
+    try { refresh({ target: 'computer', reason: 'boot' }); }
+    catch (error) { console.error('Group Policy processing failed at boot', error); }
+  });
 
   /* ---------------------------------------------------------------- SYSVOL */
   function policiesRoot() {

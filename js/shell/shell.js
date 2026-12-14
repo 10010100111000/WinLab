@@ -233,8 +233,15 @@
     if (WS.proc) WS.proc.onLogon();
     const shellUp = !WS.proc || WS.proc.explorerRunning();
     document.getElementById('taskbar').style.display = shellUp ? '' : 'none';
-    // user policy is processed at sign-in (the computer's at boot)
-    if (WS.gpo) { try { WS.gpo.refresh({ target: 'user', reason: 'logon' }); } catch (e) { console.error('Group Policy processing failed at sign-in', e); } }
+    // User policy is processed at sign-in. Hosted mode must ask the Host
+    // Directory for the authenticated principal; it must never consult a local AD snapshot.
+    if (WS.runtime?.hosted) {
+      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
+        .catch(error => console.error('Hosted user Group Policy processing failed at sign-in', error));
+    } else if (WS.gpo) {
+      try { WS.gpo.refresh({ target: 'user', reason: 'logon' }); }
+      catch (error) { console.error('Group Policy processing failed at sign-in', error); }
+    }
     if (shellUp) { renderDesktop(); renderTaskbar(); }
     // Server Manager opens at sign-in, as on a real server (unless its Properties or Group Policy say not to)
     if (!(WS.state.servermanager && WS.state.servermanager.noAutoStart) && !gpOn('computer', 'DoNotOpenAtLogon')) WS.apps.launch('servermanager');
