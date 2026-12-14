@@ -789,6 +789,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(authenticatedInventory).toHaveLength(3);
     }
 
+    const beforeLegacyToolMigration = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    beforeLegacyToolMigration.objects[result.object.id].attributes.gPCUserExtensionNames = [{
+      type: 'string',
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957E-509E-11D1-A7CC-0000F87571E3}]'
+        + '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{11111111-1111-1111-1111-111111111111}]'
+    }];
     const userPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'user',
@@ -804,7 +811,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       category: 'user',
       relativePath: 'User/Registry.pol',
       gpcVersion: 65536,
-      gPCUserExtensionNames: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]',
+      gPCUserExtensionNames: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{11111111-1111-1111-1111-111111111111}]'
+        + '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]',
       gPCMachineExtensionNames: null,
       gptIniPath: 'Policies/{' + guid + '}/GPT.INI'
     });
@@ -813,7 +821,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(currentReplica.objects[result.object.id].attributes.versionNumber).toEqual([{ type: 'integer', value: 65536 }]);
     expect(currentReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toEqual([{
       type: 'string',
-      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]'
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{11111111-1111-1111-1111-111111111111}]'
+        + '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]'
     }]);
     expect(currentReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toBeUndefined();
     let currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
