@@ -603,6 +603,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(typeof displayName).toBe('string');
       expect(filePath).toContain('\\\\corp.example.test\\SYSVOL\\corp.example.test\\Policies\\{' + guid + '}');
       expect(version).toBe(0);
+      expect(gpc.attributes.gPCFunctionalityVersion).toEqual([{ type: 'integer', value: 2 }]);
       const relativePath = 'Policies/{' + guid + '}/GPT.INI';
       expect(sysvol.files[relativePath]).toMatchObject({
         path: relativePath,
@@ -690,6 +691,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(result.object.attributes).toMatchObject({
       displayName: [{ type: 'string', value: 'Workstation Security Baseline' }],
       versionNumber: [{ type: 'integer', value: 0 }],
+      gPCFunctionalityVersion: [{ type: 'integer', value: 2 }],
       flags: [{ type: 'integer', value: 0 }]
     });
     const guid = result.object.objectGuid.toUpperCase();
