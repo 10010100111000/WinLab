@@ -953,6 +953,7 @@
     }
     WS.state.security.userRights = userRights;
     WS.store.changed('security');
+    const previousAuditPolicy = clonePolicyState(WS.state.events.auditPolicy || {});
     const auditPolicy = {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
@@ -962,6 +963,12 @@
     }
     WS.state.events.auditPolicy = auditPolicy;
     WS.store.changed('events');
+    if (JSON.stringify(previousAuditPolicy) !== JSON.stringify(auditPolicy)
+      && Object.prototype.hasOwnProperty.call(auditPolicy, 'AuditPolicyChange')) {
+      WS.evt.audit(4719, 'Audit Policy Change', 'The system audit policy was changed.', [
+        ['Audit Policy', Object.entries(auditPolicy).map(([name, value]) => [name, value])]
+      ]);
+    }
     // event logs
     for (const log of ['Application', 'Security', 'System']) {
       const props = {};

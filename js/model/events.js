@@ -215,10 +215,13 @@
     const eventId = Number(id);
     const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
       : eventId === 4719 ? 'AuditPolicyChange'
-        : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents' : null;
+        : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents'
+          : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
+            : eventId === 4673 || eventId === 4674 ? 'AuditPrivilegeUse'
+              : eventId === 4662 ? 'AuditDSAccess' : null;
     if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
       const mode = Number(configured[category]) & 3;
-      const requiredBit = eventId === 4625 ? 2 : 1;
+      const requiredBit = eventId === 4625 || eventId === 4673 || eventId === 4674 ? 2 : 1;
       if ((mode & requiredBit) === 0) return null;
     }
     const body = [text, '', subjectBlock()];
@@ -226,7 +229,20 @@
       body.push('', title + ':');
       for (const [k, v] of rows) body.push(`\t${k}:\t\t${v == null || v === '' ? '-' : v}`);
     }
-    return write('Security', { id, source: 'Microsoft-Windows-Security-Auditing', task, message: body.join('\n') });
+    return write('Security', {
+      id, source: 'Microsoft-Windows-Security-Auditing', task,
+      level: eventId === 4625 || eventId === 4673 || eventId === 4674 ? 'Audit Failure' : 'Audit Success',
+      message: body.join('\n')
+    });
+  }
+
+  // System lifecycle audit records are emitted by the simulated OS lifecycle,
+  // then filtered through the currently effective AuditSystemEvents policy.
+  if (WS.sys && WS.sys.on) {
+    WS.sys.on('boot', () => audit(4608, 'System', 'Windows is starting up.'));
+    WS.sys.on('shutdown', detail => audit(4609, 'System', 'The Windows shutdown process has started.', [
+      ['Shutdown', [['Restart', detail && detail.restart ? 'Yes' : 'No']]]
+    ]));
   }
 
   /* ---- filtering (Event Viewer's Filter Current Log / custom views) ---- */

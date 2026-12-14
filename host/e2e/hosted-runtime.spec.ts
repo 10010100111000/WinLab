@@ -217,6 +217,51 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     return { failureOnly, successOnly, policy: ws.state.events.auditPolicy };
   });
   expect(hostedLogonAudit).toMatchObject({ failureOnly: true, successOnly: true, policy: {} });
+  const hostedSystemAudit = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1', category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-system-audit', displayName: 'System Audit', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [], resultantPolicy: [], deletedValues: [], unsupportedDirectives: []
+    };
+    const entry = (name: string, value: string) => ({
+      section: 'Event Audit', name, value,
+      winningGpoId: 'gpo-system-audit', winningGpoName: 'System Audit', applicationOrder: 1
+    });
+    const count = (id: number) => ws.state.events.logs.Security.filter((event: any) => event.id === id).length;
+    const before = count(4608);
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('AuditSystemEvents', '0')] });
+    ws.evt.audit(4608, 'System', 'Suppressed startup audit test.');
+    const suppressed = count(4608) === before;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('AuditSystemEvents', '1')] });
+    ws.evt.audit(4608, 'System', 'Enabled startup audit test.');
+    const recorded = count(4608) === before + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [] });
+    ws.evt.audit(4608, 'System', 'Restored default startup audit test.');
+    const restored = count(4608) === before + 2;
+    return { suppressed, recorded, restored, policy: ws.state.events.auditPolicy };
+  });
+  expect(hostedSystemAudit).toMatchObject({ suppressed: true, recorded: true, restored: true, policy: {} });
+  const hostedPolicyChangeAudit = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1', category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-policy-audit', displayName: 'Policy Change Audit', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [], resultantPolicy: [], deletedValues: [], unsupportedDirectives: []
+    };
+    const entry = (name: string, value: string) => ({
+      section: 'Event Audit', name, value,
+      winningGpoId: 'gpo-policy-audit', winningGpoName: 'Policy Change Audit', applicationOrder: 1
+    });
+    const before = ws.state.events.logs.Security.filter((event: any) => event.id === 4719).length;
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      ...base, resultantSecurityTemplate: [entry('AuditPolicyChange', '1'), entry('AuditSystemEvents', '1')]
+    });
+    const emitted = ws.state.events.logs.Security.filter((event: any) => event.id === 4719).length === before + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [] });
+    return { emitted, restored: Object.keys(ws.state.events.auditPolicy).length === 0 };
+  });
+  expect(hostedPolicyChangeAudit).toEqual({ emitted: true, restored: true });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();
