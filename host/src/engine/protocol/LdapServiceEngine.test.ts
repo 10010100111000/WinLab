@@ -338,7 +338,7 @@ describe('LDAP Service Engine', () => {
         ? currentReplica.securityDescriptors[currentObject.securityDescriptorId] : undefined;
     };
     const failureNotMatched = await directory.execute(
-      labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
+      labId, clientMachineId, clientRuntimeId, 'security-descriptor.audit-check',
       { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'failure', attributeNames: ['sAMAccountName'] },
       'corr-sacl-failure-not-enabled', context
     );
@@ -346,13 +346,13 @@ describe('LDAP Service Engine', () => {
 
     currentAliceDescriptor()!.sacl[0].auditFlags = ['failure'];
     const successNotMatched = await directory.execute(
-      labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
+      labId, clientMachineId, clientRuntimeId, 'security-descriptor.audit-check',
       { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'success', attributeNames: ['sAMAccountName'] },
       'corr-sacl-success-not-enabled', context
     );
     expect(successNotMatched).toMatchObject({ ok: true, result: { matched: false } });
     const failureMatched = await directory.execute(
-      labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
+      labId, clientMachineId, clientRuntimeId, 'security-descriptor.audit-check',
       { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'failure', attributeNames: ['sAMAccountName'] },
       'corr-sacl-failure-enabled', context
     );
@@ -361,7 +361,7 @@ describe('LDAP Service Engine', () => {
     currentAliceDescriptor()!.sacl[0].auditFlags = ['success'];
     currentAliceDescriptor()!.sacl[0].objectTypeGuid = 'bf967950-0de6-11d0-a285-00aa003049e2';
     const wrongObjectType = await directory.execute(
-      labId, dcMachineId, dcRuntimeId, 'security-descriptor.audit-check',
+      labId, clientMachineId, clientRuntimeId, 'security-descriptor.audit-check',
       { objectId: alice.id, requestedAccessMask: 0x10, outcome: 'success', attributeNames: ['sAMAccountName'] },
       'corr-sacl-object-type-mismatch', context
     );
