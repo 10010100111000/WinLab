@@ -87,6 +87,7 @@ export interface LdapSearchPublicResult {
   entries: LdapSearchEntry[];
   total: number;
   nextCookie: string | null;
+  auditEvents?: Array<{ objectId: string; eventId: string }>;
 }
 
 interface DirectoryTarget {
