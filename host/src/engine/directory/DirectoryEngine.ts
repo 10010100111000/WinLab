@@ -4075,7 +4075,9 @@ export class DirectoryEngine {
           if (targetPrimaryGroupRid != null) {
             const primaryGroup = findPrimaryGroupByRid(
               target.replica, targetDomain.domainSid, targetPrimaryGroupRid);
-            if (primaryGroup?.objectSid && groupTypeInfo(primaryGroup)?.securityEnabled) {
+            // primaryGroupID is validated on write to reference a
+            // security-enabled Global Group, so its SID belongs in the token.
+            if (primaryGroup?.objectSid) {
               targetTokenSids.add(primaryGroup.objectSid.toUpperCase());
             }
           }
