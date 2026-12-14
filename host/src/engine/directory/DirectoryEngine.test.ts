@@ -1644,6 +1644,35 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect((allowedByFilter.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
       .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(true);
 
+    const filteredUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: filteredGpo.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-filter-write-user-policy');
+    expect(filteredUserPolicy.ok, JSON.stringify(filteredUserPolicy)).toBe(true);
+    if (!filteredUserPolicy.ok) throw new Error('Could not write the filtered GPO test policy.');
+    const processedUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.process', {
+      targetObjectId: targetUser.id,
+      category: 'user',
+      domainControllerId: gpoTestDc.id
+    }, 'corr-gpo-process-filtered-user-policy');
+    expect(processedUserPolicy.ok, JSON.stringify(processedUserPolicy)).toBe(true);
+    if (!processedUserPolicy.ok) throw new Error('GPO policy processing failed.');
+    expect(processedUserPolicy.result).toMatchObject({
+      targetObjectId: targetUser.id,
+      category: 'user',
+      resultantPolicy: [{
+        key: 'Software\\Policies\\Example',
+        valueName: 'Enabled',
+        type: 4,
+        data: 1,
+        winningGpoId: filteredGpo.id,
+        winningGpoName: 'Security Filtered User Policy'
+      }]
+    });
+
     const authReadIndex = filteredDescriptor.dacl.findIndex(ace =>
       ace.aceType === 'allow' && ace.trusteeSid === 'S-1-5-11'
       && (ace.accessMask & 0x00020094) === 0x00020094);
