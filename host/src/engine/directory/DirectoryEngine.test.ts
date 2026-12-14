@@ -1713,6 +1713,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-filter-computer-primary-group');
     expect(allowedComputerByPrimaryGroup.ok).toBe(true);
     if (!allowedComputerByPrimaryGroup.ok) throw new Error('Computer GPO security-filter evaluation failed.');
+    expect((allowedComputerByPrimaryGroup.result as { targetTokenSids: string[] }).targetTokenSids)
+      .toContain((domain.domainSid + '-515').toUpperCase());
     expect((allowedComputerByPrimaryGroup.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
       .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(true);
   });
