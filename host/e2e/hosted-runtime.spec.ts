@@ -676,6 +676,22 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       item.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline' && item.links.length > 0);
   })).toBe(true);
   await expect(hostedGpmc.locator('.gpmc-hosted-status')).toHaveAttribute('data-error', '');
+  const linkedOptions = async () => runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const inventory = await ws.directory.gpos();
+    const item = inventory.result.find((entry: any) =>
+      entry.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline');
+    return item?.links.find((link: any) => link.sourceObject.objectClasses.some((name: string) =>
+      name.toLowerCase() === 'domaindns'))?.options ?? null;
+  });
+  await hostedGpmc.getByRole('button', { name: 'Link Enabled', exact: true }).click();
+  await expect.poll(async () => (await linkedOptions()) & 1).toBe(1);
+  await hostedGpmc.getByRole('button', { name: 'Link Enabled', exact: true }).click();
+  await expect.poll(async () => (await linkedOptions()) & 1).toBe(0);
+  await hostedGpmc.getByRole('button', { name: 'Enforced', exact: true }).click();
+  await expect.poll(async () => (await linkedOptions()) & 2).toBe(2);
+  await hostedGpmc.getByRole('button', { name: 'Enforced', exact: true }).click();
+  await expect.poll(async () => (await linkedOptions()) & 2).toBe(0);
   await expect(runtime.locator('.hosted-aduc .mmc-listwrap')).toContainText('AA-Hosted-Integration');
   await expect(runtime.locator('.hosted-aduc .mmc-status')).toContainText('Directory Revision ' + result.revision);
 
