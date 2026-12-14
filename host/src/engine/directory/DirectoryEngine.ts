@@ -2021,7 +2021,7 @@ export class DirectoryEngine {
           if (path !== updateArguments.relativePath || segments.length < 2
             || segments.some(segment => !segment || segment === '.' || segment === '..'
               || !/^[A-Za-z0-9_.-]{1,128}$/.test(segment))
-            || segments[0].toLowerCase() !== updateArguments.category
+            || segments[0].toLowerCase() !== (updateArguments.category === 'user' ? 'user' : 'machine')
             || segments.some(segment => segment.toLowerCase() === 'gpt.ini')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'GPO policy paths must be relative to the selected User or Machine GPT folder and cannot contain traversal or reserved file names.'), changed: false };
           }
