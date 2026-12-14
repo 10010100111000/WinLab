@@ -1193,8 +1193,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(unauthorizedDelete).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
     expect(repository.lab).toEqual(beforeUnauthorizedDelete);
 
-    const sourceBeforeCopy = persistedReplica.objects[result.object.id];
-    const sourceDescriptorBeforeCopy = persistedReplica.securityDescriptors[sourceBeforeCopy.securityDescriptorId!];
+    const sourceCopyReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const sourceBeforeCopy = sourceCopyReplica.objects[result.object.id];
+    const sourceDescriptorBeforeCopy = sourceCopyReplica.securityDescriptors[sourceBeforeCopy.securityDescriptorId!];
     const copiedGpo = await engine.execute(labId, 'server-02', runtimeId, 'gpo.copy', {
       sourceGpoObjectId: result.object.id,
       displayName: 'Workstation Security Baseline Copy',
