@@ -750,7 +750,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       gpoObjectId: result.object.id,
       category: 'user',
       relativePath: 'User/Registry.pol',
-      contentBase64: 'dGVzdA==',
+      contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==',
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-gpo-update-user-policy', context);
     expect(userPolicy.ok).toBe(true);
@@ -766,9 +766,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     let currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     expect(currentReplica.objects[result.object.id].attributes.versionNumber).toEqual([{ type: 'integer', value: 65536 }]);
+    expect(currentReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toEqual([{
+      type: 'string',
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957E-509E-11D1-A7CC-0000F87571E3}]'
+    }]);
+    expect(currentReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toBeUndefined();
     let currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/User/Registry.pol']).toMatchObject({
-      contentBase64: 'dGVzdA==', version: 65536
+      contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==', version: 65536
     });
     expect(currentSysvol.files['Policies/{' + guid + '}/GPT.INI']).toMatchObject({
       contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTY1NTM2DQo=',
@@ -783,7 +788,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       result: {
         path: 'Policies/{' + guid + '}/User/Registry.pol',
         exists: true,
-        contentBase64: 'dGVzdA==',
+        contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==',
         gpcVersion: 65536,
         gptIniVersion: 65536
       }
@@ -793,15 +798,19 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       gpoObjectId: result.object.id,
       category: 'computer',
       relativePath: 'Machine/Registry.pol',
-      contentBase64: 'AP8Q',
+      contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==',
       expectedRevision: userPolicy.directoryRevision
     }, 'corr-gpo-update-computer-policy', context);
     expect(computerPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65537 } });
     if (!computerPolicy.ok) return;
     context = await loginAdmin();
+    expect(currentReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toEqual([{
+      type: 'string',
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957D-509E-11D1-A7CC-0000F87571E3}]'
+    }]);
     currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toMatchObject({
-      contentBase64: 'AP8Q', version: 65537
+      contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==', version: 65537
     });
     const readComputerPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
       gpoObjectId: result.object.id,
@@ -812,7 +821,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       result: {
         path: 'Policies/{' + guid + '}/Machine/Registry.pol',
         exists: true,
-        contentBase64: 'AP8Q',
+        contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==',
         gpcVersion: 65537,
         gptIniVersion: 65537
       }
