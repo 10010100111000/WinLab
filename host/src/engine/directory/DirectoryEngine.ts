@@ -4022,6 +4022,29 @@ export class DirectoryEngine {
             return failure('DIRECTORY_SCHEMA_VIOLATION',
               'The Group Policy target is not beneath a Domain scope.');
           }
+          const targetDomain = Object.values(lab.runtimeState.domains)
+            .find(domain => domain.namingContextPartitionId === target.replica.partitionId);
+          if (!targetDomain || !target.object.objectSid) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The Group Policy target must have a valid domain SID and objectSid.');
+          }
+          // Build the target principal's security token from this DC replica,
+          // never from the administrator who happens to be querying GPMC.
+          const targetTokenSids = new Set<string>([
+            'S-1-1-0',       // Everyone
+            'S-1-5-11'       // Authenticated Users
+          ]);
+          targetTokenSids.add(target.object.objectSid.toUpperCase());
+          if (request.arguments.category === 'user') targetTokenSids.add('S-1-5-4'); // Interactive
+          const targetMemberships = listObjectMemberOfGroups(
+            target.replica, target.object, targetDomain.domainSid, true);
+          for (const membership of targetMemberships) {
+            const groupType = groupTypeInfo(membership.group);
+            if (groupType?.securityEnabled && membership.group.objectSid) {
+              targetTokenSids.add(membership.group.objectSid.toUpperCase());
+            }
+          }
+          const targetToken = [...targetTokenSids].sort();
           const effective: Array<{
             gpoObject: DirectoryObjectRecord;
             scopeObject: DirectoryObjectRecord;
@@ -4084,9 +4107,38 @@ export class DirectoryEngine {
                 ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'unsupported-gpo-functionality' });
                 continue;
               }
+              const descriptor = gpo.securityDescriptorId
+                ? target.replica.securityDescriptors[gpo.securityDescriptorId] : undefined;
+              if (!descriptor) {
+                return failure('DIRECTORY_SCHEMA_VIOLATION',
+                  'A linked GPO has no Security Descriptor; security filtering cannot be evaluated safely.');
+              }
+              const readAccess = evaluateDirectoryAccess({
+                descriptor,
+                object: gpo,
+                principalSid: target.object.objectSid!,
+                tokenSids: targetToken,
+                requestedAccessMask: DirectoryAccessMask.GenericRead
+              });
+              if (!readAccess.granted) {
+                ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'security-filter-no-read' });
+                continue;
+              }
+              const applyAccess = evaluateDirectoryAccess({
+                descriptor,
+                object: gpo,
+                principalSid: target.object.objectSid!,
+                tokenSids: targetToken,
+                requestedAccessMask: DirectoryAccessMask.ControlAccess,
+                objectTypeGuid: 'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
+              });
+              if (!applyAccess.granted) {
+                ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'security-filter-no-apply' });
+                continue;
+              }
               const visible = projectReadableObject(lab, target.replica, gpo);
               if (!visible) {
-                ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'not-readable' });
+                ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'query-principal-cannot-read' });
                 continue;
               }
               effective.push({
@@ -4104,6 +4156,8 @@ export class DirectoryEngine {
             result: {
               targetObjectId: target.object.id,
               category: request.arguments.category,
+              targetPrincipalSid: target.object.objectSid,
+              targetTokenSids: targetToken,
               scopeChain: scopes.map(scope => ({
                 objectId: scope.id,
                 distinguishedName: scope.distinguishedName,
