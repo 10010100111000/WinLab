@@ -707,7 +707,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await hostedGpmc.getByRole('button', { name: 'Enforced', exact: true }).click();
   await expect.poll(async () => (await linkedOptions()) & 2).toBe(0);
   await expect(runtime.locator('.hosted-aduc .mmc-listwrap')).toContainText('AA-Hosted-Integration');
-  await expect(runtime.locator('.hosted-aduc .mmc-status')).toContainText('Directory Revision ' + result.revision);
+  const latestDirectoryRevision = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return (await ws.directory.domain()).directoryRevision;
+  });
+  await expect(runtime.locator('.hosted-aduc .mmc-status'))
+    .toContainText('Directory Revision ' + latestDirectoryRevision);
 
   const writes = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
