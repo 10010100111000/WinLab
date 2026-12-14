@@ -862,13 +862,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-gpo-create-test-delete', context);
     expect(deleted).toMatchObject({
       ok: true,
-      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 1 }
+      result: { gpoObjectId: result.object.id, removedLinkCount: 1, removedSysvolFileCount: 3 }
     });
     const persistedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     expect(persistedReplica.objects[result.object.id].lifecycle).toBe('deleted');
     const persistedSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(persistedSysvol.files['Policies/{' + guid + '}/GPT.INI']).toBeUndefined();
+    expect(persistedSysvol.files['Policies/{' + guid + '}/User/Registry.pol']).toBeUndefined();
+    expect(persistedSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toBeUndefined();
+    expect(persistedSysvol.files['Policies/{' + guid + '}/User/Preferences.xml']).toBeUndefined();
     for (const path of defaultGpoPaths) expect(persistedSysvol.files[path]).toBeTruthy();
     expect(Object.values(persistedReplica.linkedValues).some(link =>
       link.kind === 'gpo-link' && link.targetObjectId === result.object.id)).toBe(false);
