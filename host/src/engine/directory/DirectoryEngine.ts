@@ -2152,15 +2152,15 @@ export class DirectoryEngine {
           if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'GPO policy updates require an active Domain Controller Runtime.'), changed: false };
           const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
-          const functionalityVersion = gpo.attributes.gPCFunctionalityVersion?.find(value => value.type === 'integer')?.value;
-          if (functionalityVersion !== 2) {
-            return { value: failure('DIRECTORY_NOT_SUPPORTED',
-              'The GPO functionality version is not 2; policy updates are not supported for this GPO.'), changed: false };
-          }
           const gpo = writer.replica.objects[updateArguments.gpoObjectId];
           if (!gpo || gpo.lifecycle !== 'live'
             || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist.'), changed: false };
+          }
+          const functionalityVersion = gpo.attributes.gPCFunctionalityVersion?.find(value => value.type === 'integer')?.value;
+          if (functionalityVersion !== 2) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED',
+              'The GPO functionality version is not 2; policy updates are not supported for this GPO.'), changed: false };
           }
           const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
           if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND', 'The active Domain Controller has no SYSVOL Replica.'), changed: false };
