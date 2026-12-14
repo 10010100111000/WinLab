@@ -71,7 +71,7 @@ test('captures and restores values for policy rollback without overwriting unrel
 
 test('rejects unsupported hives and malformed typed data', () => {
   const { registry } = loadRegistry();
-  assert.throws(() => registry.getValue('HKLM', 'x') === null ? null : null);
+  assert.throws(() => registry.getValue('HKXX\\Software\\Example', 'x'), /Unsupported registry hive/);
   assert.throws(() => registry.setValue('HKLM\\Software\\Example', 'x', 'REG_DWORD', -1), /unsigned 32-bit/);
   assert.throws(() => registry.setValue('HKLM\\Software\\Example', 'x', 'REG_BINARY', [256]), /array of bytes/);
   assert.throws(() => registry.getValue('HKLM\\Software\\Example', 'x'), /unsupported registry hive/i);
