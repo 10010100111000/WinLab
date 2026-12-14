@@ -10,10 +10,11 @@
   const G = WS.gpo;
   const MOD = 'GroupPolicy';
   const cls = n => 'Microsoft.GroupPolicy.Commands.' + n.replace('-', '') + 'Command';
+  const HOSTED_COMMANDS = new Set(['Invoke-GPUpdate']);
   const gpCmd = def => PS.cmdlet({ module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
     process(ctx, p, item) {
-      if (WS.runtime?.hosted) ctx.throw({
-        message: 'Hosted domain Group Policy cmdlets are not implemented yet.',
+      if (WS.runtime?.hosted && !HOSTED_COMMANDS.has(def.name)) ctx.throw({
+        message: 'This GroupPolicy cmdlet still requires the standalone GPO model. Hosted mode supports local Invoke-GPUpdate only.',
         category: 'NotImplemented', exception: 'NotSupportedException',
         target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(def.name)
       });
@@ -230,10 +231,26 @@
       writeReport(ctx, p.Path, p.ReportType === 'Xml' ? G.rsopXml(rs) : G.rsopHtml(rs));
       ctx.out(psobj('Microsoft.GroupPolicy.RsopReport', { RsopMode: 'Logging', Namespace: '\\\\' + WS.sys.name + '\\Root\\Rsop\\NS' + WS.util.randInt(1e7, 9e7), LoggingComputer: WS.sys.name, LoggingUser: rs.user ? rs.user.name : '', LoggingMode: 'UserAndComputer' }));
     } });
-  gpCmd({ name: 'Invoke-GPUpdate', synopsis: 'Schedules a remote Group Policy refresh (gpupdate) on the specified computer.', params: { Computer: { pos: 0 }, Target: { type: 'enum', values: ['Computer', 'User'] }, Force: { type: 'switch' }, RandomDelayInMinutes: { type: 'int' }, AsJob: { type: 'switch' }, Boot: { type: 'switch' }, LogOff: { type: 'switch' }, Sync: { type: 'switch' } },
-    process(ctx, p) {
+  gpCmd({ name: 'Invoke-GPUpdate', synopsis: 'Refreshes Group Policy on the local computer or current user.', params: { Computer: { pos: 0 }, Target: { type: 'enum', values: ['Computer', 'User'] }, Force: { type: 'switch' }, RandomDelayInMinutes: { type: 'int' }, AsJob: { type: 'switch' }, Boot: { type: 'switch' }, LogOff: { type: 'switch' }, Sync: { type: 'switch' } },
+    async process(ctx, p) {
       if (p.Computer && toStr(p.Computer).split('.')[0].toLowerCase() !== WS.sys.name.toLowerCase() && toStr(p.Computer) !== 'localhost') {
         ctx.throw({ message: `Computer "${p.Computer}" is not responding. The target computer is either turned off or Remote Scheduled Tasks Management Firewall rules are disabled.`, category: 'OperationTimeout', target: toStr(p.Computer), exception: 'COMException', id: `COMException,${cls(ctx.name)}` });
+      }
+      if (WS.runtime?.hosted) {
+        if (p.AsJob || p.Boot || p.LogOff || (p.RandomDelayInMinutes != null && p.RandomDelayInMinutes !== 0)) {
+          ctx.throw({ message: 'Hosted Runtime currently supports synchronous local Group Policy refresh only; scheduled, delayed and post-boot/logoff refresh are not implemented.', category: 'NotImplemented', exception: 'NotSupportedException', target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(ctx.name) });
+        }
+        if (!WS.directory || typeof WS.directory.refreshPolicies !== 'function') {
+          ctx.throw({ message: 'The Host Directory policy-processing endpoint is unavailable.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(ctx.name) });
+        }
+        const result = await WS.directory.refreshPolicies({ target: p.Target ? p.Target.toLowerCase() : 'both' });
+        if (!result || result.ok !== true) {
+          ctx.throw({ message: 'The Host could not complete Group Policy processing.', category: 'InvalidOperation', exception: 'InvalidOperationException', target: '', id: 'DIRECTORY_POLICY_PROCESSING_FAILED,' + cls(ctx.name) });
+        }
+        ctx.out(psobj('WinLab.GroupPolicy.RefreshResult', {
+          Computer: result.computer, User: result.user, Synchronous: true
+        }, { str: 'WinLab Group Policy refresh' }));
+        return;
       }
       G.refresh({ target: p.Target ? p.Target.toLowerCase() : 'both', force: !!p.Force, reason: 'manual' });
     } });

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../js/model/directory-client.js', import.meta.url), 'utf8');
+const gpCmdletSource = fs.readFileSync(new URL('../js/term/ps-cmdlets-gp.js', import.meta.url), 'utf8');
 
 function createClient(handler, hosted = true, extras = {}) {
   const requests = [];
@@ -400,4 +401,57 @@ test('Hosted GPO policy reads use the authenticated Directory API and preserve t
     target: { machineId: 'server-01' },
     arguments: { gpoObjectId: 'gpo-object-1', category: 'computer' }
   });
+});
+
+
+test('Hosted Invoke-GPUpdate delegates synchronously to Host policy processing', async () => {
+  const commands = [];
+  const calls = [];
+  const WS = {
+    runtime: { hosted: true },
+    sys: { name: 'MEMBER01' },
+    directory: { async refreshPolicies(args) {
+      calls.push(args);
+      return { ok: true, computer: { ok: true, applied: 2 }, user: { ok: true, applied: 1 } };
+    } },
+    ps: {
+      cmdlet(definition) { commands.push(definition); return definition; },
+      psobj(type, properties) { return { type, ...properties }; },
+      toStr(value) { return String(value); },
+      helpers: { wild: () => false, hasWild: () => false }
+    },
+    gpo: {}
+  };
+  vm.runInNewContext(gpCmdletSource, { window: { WS } });
+  const command = commands.find(item => item.name === 'Invoke-GPUpdate');
+  assert.ok(command);
+  const output = [];
+  await command.process({
+    name: 'Invoke-GPUpdate',
+    out(value) { output.push(value); },
+    throw(record) { throw Object.assign(new Error(record.message), record); }
+  }, { Computer: 'localhost', Target: 'User', Force: true });
+  assert.deepEqual(calls, [{ target: 'user' }]);
+  assert.equal(output.length, 1);
+  assert.equal(output[0].User.applied, 1);
+});
+
+test('Hosted Invoke-GPUpdate rejects unsupported scheduled and remote execution modes', async () => {
+  const commands = [];
+  const WS = {
+    runtime: { hosted: true }, sys: { name: 'MEMBER01' },
+    directory: { async refreshPolicies() { throw new Error('must not run'); } },
+    ps: {
+      cmdlet(definition) { commands.push(definition); return definition; },
+      psobj(type, properties) { return { type, ...properties }; },
+      toStr(value) { return String(value); },
+      helpers: { wild: () => false, hasWild: () => false }
+    },
+    gpo: {}
+  };
+  vm.runInNewContext(gpCmdletSource, { window: { WS } });
+  const command = commands.find(item => item.name === 'Invoke-GPUpdate');
+  const ctx = { name: 'Invoke-GPUpdate', out() {}, throw(record) { throw Object.assign(new Error(record.message), record); } };
+  await assert.rejects(command.process(ctx, { AsJob: true }), { category: 'NotImplemented' });
+  await assert.rejects(command.process(ctx, { Computer: 'OTHER01' }), { category: 'OperationTimeout' });
 });
