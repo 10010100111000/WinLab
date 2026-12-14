@@ -182,6 +182,15 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('gpo.status.update'),
+    arguments: z.object({
+      gpoObjectId: id,
+      userDisabled: z.boolean(),
+      computerDisabled: z.boolean(),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('gpo.gpt.update'),
     arguments: z.object({
       gpoObjectId: id,
