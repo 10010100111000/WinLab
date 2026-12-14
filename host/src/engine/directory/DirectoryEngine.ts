@@ -131,13 +131,22 @@ function encodeBase64(value: string): string {
   return btoa(binary);
 }
 
-function decodeBase64Utf8(value: string): string | null {
+function decodeBase64Bytes(value: string): Uint8Array | null {
   try {
     const binary = atob(value);
     let canonical = '';
     for (let index = 0; index < binary.length; index += 1) canonical += String.fromCharCode(binary.charCodeAt(index));
     if (btoa(canonical) !== value) return null;
-    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    return Uint8Array.from(binary, character => character.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64Utf8(value: string): string | null {
+  const bytes = decodeBase64Bytes(value);
+  if (!bytes) return null;
+  try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
     return null;
@@ -2016,9 +2025,9 @@ export class DirectoryEngine {
             || segments.some(segment => segment.toLowerCase() === 'gpt.ini')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'GPO policy paths must be relative to the selected User or Machine GPT folder and cannot contain traversal or reserved file names.'), changed: false };
           }
-          const decodedContent = decodeBase64Utf8(updateArguments.contentBase64);
-          if (decodedContent === null) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The policy content must be canonical Base64 containing valid UTF-8 text.'), changed: false };
+          const decodedContent = decodeBase64Bytes(updateArguments.contentBase64);
+          if (!decodedContent || decodedContent.length > 3_000_000) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The policy content must be canonical Base64 and no larger than 3 MB.'), changed: false };
           }
           const versionAttribute = gpo.attributes.versionNumber?.find(value => value.type === 'integer');
           const currentVersion = versionAttribute?.value;
