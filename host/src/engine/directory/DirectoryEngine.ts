@@ -768,6 +768,7 @@ function createForest(
     displayName: stringValue('Default Domain Policy'),
     gPCFileSysPath: stringValue(domainPolicyPath),
     versionNumber: integerValue(0),
+    gPCFunctionalityVersion: integerValue(2),
     flags: integerValue(0)
   }, { objectGuid: defaultDomainPolicyGuid });
   const defaultDcPolicy = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'groupPolicyContainer'], 'CN', '{' + defaultDcPolicyGuid.toUpperCase() + '}', policies, {
