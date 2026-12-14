@@ -100,7 +100,9 @@ test('rejects invalid keys, hive-qualified paths, unsupported types and oversize
   const codec = loadCodec();
   assert.throws(() => codec.encode([{ key: 'HKLM\\Software\\Policies', value: 'X', type: 4, data: 1 }]), /must not include HKLM/);
   assert.throws(() => codec.encode([{ key: 'Software\\Policies\\Example', value: 'X', type: 6, data: 1 }]), /registry data type is unsupported/);
+  assert.throws(() => codec.encode([{ key: 'Software\\Policies\\Example', value: '', type: 1, data: 'x' }]), /value name cannot be empty/);
   assert.throws(() => codec.encode([{ key: 'Software\\Policies\\Example', value: 'X'.repeat(260), type: 1, data: 'x' }]), /259 characters/);
+  assert.throws(() => codec.encode([{ key: 'Software\\Policies\\Example', value: 'Names', type: 7, data: ['one', ''] }]), /non-empty strings/);
   assert.throws(() => codec.encode([{ key: 'Software\\Policies\\Example', value: 'Blob', type: 3, data: new Uint8Array(65536) }]), /65535-byte limit/);
 });
 
