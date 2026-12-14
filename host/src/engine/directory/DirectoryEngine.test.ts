@@ -1585,7 +1585,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const filterReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.domainControllerId === filterDc.id && item.partitionId === domain.namingContextPartitionId)!;
     const filteredGpoRecord = filterReplica.objects[filteredGpo.id];
-    const filteredDescriptor = filterReplica.securityDescriptors[filteredGpoRecord.securityDescriptorId!];
+    let filteredDescriptor = filterReplica.securityDescriptors[filteredGpoRecord.securityDescriptorId!];
     const applyGuid = 'edacfd8f-ffb3-11d1-b41d-00a0c968f939';
     const authApplyIndex = filteredDescriptor.dacl.findIndex(ace =>
       ace.aceType === 'allow' && ace.trusteeSid === 'S-1-5-11'
@@ -1622,6 +1622,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-gpo-filter-add-user-to-group');
     expect(addApplyGroupMember.ok).toBe(true);
+    const refreshedFilterReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.domainControllerId === filterDc.id && item.partitionId === domain.namingContextPartitionId)!;
+    filteredDescriptor = refreshedFilterReplica.securityDescriptors[
+      refreshedFilterReplica.objects[filteredGpo.id].securityDescriptorId!
+    ];
     const allowedByFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
       category: 'user'
