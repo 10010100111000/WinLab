@@ -52,15 +52,21 @@
     }
     return { root, id, entry };
   }
-  function createKey(path) {
-    const ref = resolve(path), parts = ref.path ? ref.path.split('\\') : [];
+  function ensureKeyPath(ref) {
+    const parts = ref.path ? ref.path.split('\\') : [];
+    if (!parts.length) throw new TypeError('A registry value must belong to a key below its hive.');
     for (let i = 1; i <= parts.length; i++) keyMap({ ...ref, path: parts.slice(0, i).join('\\') }, true);
+    return keyMap(ref, true);
+  }
+  function createKey(path) {
+    const ref = resolve(path);
+    if (ref.path) ensureKeyPath(ref);
     WS.store.changed('registry');
     return { ok: true, path: norm(path) };
   }
   function setValue(path, name, type, data) {
     if (!TYPES.has(type)) throw new TypeError('Unsupported registry value type: ' + type);
-    const ref = resolve(path), map = keyMap(ref, true);
+    const ref = resolve(path), map = ensureKeyPath(ref);
     const valueName = String(name == null ? '' : name);
     const stored = clone(data);
     if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') {
