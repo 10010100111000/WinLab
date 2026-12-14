@@ -306,8 +306,23 @@
       bind(serverAddress, identity, password) {
         return request('protocol', 'ldap.bind', { serverAddress, identity, password }).then(response => response.result);
       },
-      search(args) {
-        return request('protocol', 'ldap.search', args || {}).then(response => response.result);
+      async search(args) {
+        const result = (await request('protocol', 'ldap.search', args || {})).result;
+        for (const event of result.auditEvents || []) {
+          if (!WS.evt || !WS.evt.audit) continue;
+          WS.evt.audit(4662, 'Directory Service Access', 'An operation was performed on an object.', [
+            ['Object', [
+              ['Object Name', event.distinguishedName],
+              ['Object ID', event.objectId]
+            ]],
+            ['Access Request Information', [
+              ['Access Mask', '0x' + (event.requestedAccessMask >>> 0).toString(16).padStart(8, '0')],
+              ['Properties', event.attributeNames.join(', ')]
+            ]],
+            ['Subject', [['Security ID', event.principalSid]]]
+          ]);
+        }
+        return result;
       },
       unbind() {
         return request('protocol', 'ldap.unbind', {}).then(response => response.result);

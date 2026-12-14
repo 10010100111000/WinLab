@@ -87,7 +87,14 @@ export interface LdapSearchPublicResult {
   entries: LdapSearchEntry[];
   total: number;
   nextCookie: string | null;
-  auditEvents?: Array<{ objectId: string; eventId: string }>;
+  auditEvents?: Array<{
+    objectId: string;
+    eventId: string;
+    distinguishedName: string;
+    principalSid: string;
+    requestedAccessMask: number;
+    attributeNames: string[];
+  }>;
 }
 
 interface DirectoryTarget {
@@ -770,7 +777,14 @@ export class LdapServiceEngine {
           audit.error.message, entries, page.total, new Uint8Array(), correlationId);
       }
       const auditResult = audit.result as { matched: boolean; eventId?: string };
-      if (auditResult.matched && auditResult.eventId) auditEvents.push({ objectId: object.id, eventId: auditResult.eventId });
+      if (auditResult.matched && auditResult.eventId) auditEvents.push({
+        objectId: object.id,
+        eventId: auditResult.eventId,
+        distinguishedName: object.distinguishedName,
+        principalSid: authContext.principalSid,
+        requestedAccessMask: 0x00000010 | 0x00000004,
+        attributeNames: request.attributes.slice()
+      });
       let entryPayload: Uint8Array;
       try {
         entryPayload = encodeSearchEntry(messageId, object.distinguishedName,

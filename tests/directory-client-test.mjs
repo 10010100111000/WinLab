@@ -73,6 +73,45 @@ test('joined member sign-in locates a DC and authenticates through LDAP Simple B
   assert.equal(requests[2].request.arguments.password, 'fixture-password');
 });
 
+test('LDAP SACL audit results become Security Event 4662 in the Runtime', async () => {
+  const auditCalls = [];
+  const { protocol, requests } = createClient(({ engine, operation }) => {
+    assert.equal(engine, 'protocol');
+    assert.equal(operation, 'ldap.search');
+    return { ok: true, result: {
+      resultCode: 0, diagnosticMessage: '', entries: [], total: 1, nextCookie: null,
+      auditEvents: [{
+        objectId: 'user-01',
+        eventId: 'directory-event-01',
+        distinguishedName: 'CN=alice,DC=corp,DC=example',
+        principalSid: 'S-1-5-21-1-2-3-1100',
+        requestedAccessMask: 0x14,
+        attributeNames: ['sAMAccountName']
+      }]
+    } };
+  }, true, {
+    evt: { audit(...args) { auditCalls.push(args); } }
+  });
+  const result = await protocol.ldap.search({ baseDn: 'CN=alice,DC=corp,DC=example' });
+  assert.equal(result.resultCode, 0);
+  assert.equal(requests[0].request.operation, 'ldap.search');
+  assert.equal(auditCalls.length, 1);
+  assert.equal(auditCalls[0][0], 4662);
+  assert.equal(auditCalls[0][1], 'Directory Service Access');
+  assert.match(auditCalls[0][2], /operation was performed/i);
+  assert.deepEqual(auditCalls[0][3][0][1], [
+    ['Object Name', 'CN=alice,DC=corp,DC=example'],
+    ['Object ID', 'user-01']
+  ]);
+  assert.deepEqual(auditCalls[0][3][1][1], [
+    ['Access Mask', '0x00000014'],
+    ['Properties', 'sAMAccountName']
+  ]);
+  assert.deepEqual(auditCalls[0][3][2][1], [
+    ['Security ID', 'S-1-5-21-1-2-3-1100']
+  ]);
+});
+
 test('writes require the exact caller-supplied revision and never replay conflicts', async () => {
   const { client, requests } = createClient(() => {
     throw Object.assign(new Error('Conflict'), { code: 'DIRECTORY_REVISION_CONFLICT' });
