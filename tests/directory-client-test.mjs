@@ -5,9 +5,10 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../js/model/directory-client.js', import.meta.url), 'utf8');
 
-function createClient(handler, hosted = true) {
+function createClient(handler, hosted = true, extras = {}) {
   const requests = [];
   const WS = {
+    ...extras,
     runtime: {
       hosted, status: 'ready', initPayload: { machineId: 'server-01' },
       async requestEngine(request, options) {
@@ -313,6 +314,53 @@ test('Hosted Kerberos ticket-cache operations use the calling Machine Runtime AP
   assert.deepEqual(requests.map(item => item.request.target), Array(4).fill({ machineId: 'server-01' }));
   assert.deepEqual(requests[0].request.arguments, { principal: 'alice', password: 'fixture-password' });
   assert.deepEqual(requests[2].request.arguments, { servicePrincipalName: 'HOST/member.corp.example.test' });
+});
+
+test('Hosted policy refresh resolves the logged-on user and joined computer, then applies both resultant sets', async () => {
+  const applied = [];
+  const extras = {
+    sys: { name: 'MEMBER01' },
+    gpo: { applyHostedResultantPolicy(side, result) {
+      applied.push({ side, result });
+      return { ok: true, side, applied: result.appliedGpos.length, configuredSettings: result.resultantPolicy.length };
+    } }
+  };
+  const { client, requests } = createClient(({ engine, operation, arguments: args }) => {
+    if (engine === 'directory' && operation === 'domain.get') {
+      return { ok: true, directoryRevision: 30, result: { namingContextPartitionId: 'domain-1' } };
+    }
+    if (engine === 'protocol' && operation === 'domain.join.status') {
+      return { ok: true, result: { joined: true, computerObjectId: 'computer-1' } };
+    }
+    if (engine === 'directory' && operation === 'object.get') {
+      return { ok: true, directoryRevision: 31, result: {
+        id: args.objectId || 'user-1', objectClasses: [args.objectId ? 'computer' : 'user']
+      } };
+    }
+    if (engine === 'auth' && operation === 'session.get') {
+      return { ok: true, result: { authenticated: true, principalSid: 'S-1-5-21-1-2-3-1104' } };
+    }
+    if (engine === 'directory' && operation === 'gpo.process') {
+      return { ok: true, directoryRevision: 32, result: {
+        targetObjectId: args.targetObjectId, category: args.category,
+        appliedGpos: [{ gpoObjectId: 'gpo-' + args.category, displayName: 'Baseline', applicationOrder: 1, enforced: false, registryPolicyEntryCount: 1 }],
+        ignoredGpos: [], resultantPolicy: [{ key: 'Software\\Policies\\Example', valueName: 'Enabled', type: 4, data: 1,
+          winningGpoId: 'gpo-' + args.category, winningGpoName: 'Baseline', applicationOrder: 1 }],
+        deletedValues: [], unsupportedDirectives: []
+      } };
+    }
+    throw new Error('Unexpected request: ' + engine + '/' + operation);
+  }, true, extras);
+  const result = await client.refreshPolicies();
+  assert.equal(result.ok, true);
+  assert.equal(result.computer.ok, true);
+  assert.equal(result.user.ok, true);
+  assert.deepEqual(applied.map(item => item.side), ['computer', 'user']);
+  assert.deepEqual(applied.map(item => item.result.targetObjectId), ['computer-1', 'user-1']);
+  assert.deepEqual(requests.filter(item => item.request.operation === 'gpo.process').map(item => item.request.arguments), [
+    { targetObjectId: 'computer-1', category: 'computer' },
+    { targetObjectId: 'user-1', category: 'user' }
+  ]);
 });
 
 test('Hosted GPO processing requests the resultant policy for the selected target identity', async () => {

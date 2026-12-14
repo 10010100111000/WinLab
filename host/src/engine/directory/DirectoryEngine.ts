@@ -4035,7 +4035,7 @@ export class DirectoryEngine {
             const read = await this.execute(labId, callerMachineId, runtimeId, 'gpo.gpt.read', {
               gpoObjectId: applied.gpoObject.id,
               category: args.category
-            }, correlationId + ':gpt:' + applied.gpoObject.id, authContext);
+            }, correlationId + ':gpt:' + applied.gpoObject.id);
             if (!read.ok) return read;
             const gpt = read.result as { exists: boolean; contentBase64: string | null; domainControllerId: string };
             if (gpt.domainControllerId !== effectiveResult.targetDomainControllerId) {

@@ -753,6 +753,68 @@
     else WS.evt.write('System', { id: side === 'computer' ? 1500 : 1501, source: GP_SRC, message: `The Group Policy settings for the ${who} were processed successfully. There were no changes detected since the last successful processing of Group Policy.` });
   }
   /** What the client-side extensions do with the computer's resultant settings. */
+
+  /* Hosted policy application consumes the Host's resultant policy. It never
+   * reads WS.state.ad or reconstructs GPO links locally. The catalog translates
+   * known ADMX registry values into the same effective-setting shape used by
+   * existing shell / PowerShell policy checks. Unknown values remain visible
+   * in the applied registry projection without being guessed into a setting. */
+  function applyHostedResultantPolicy(side, result) {
+    if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
+    if (!['computer', 'user'].includes(side) || !result || result.category !== side
+      || typeof result.targetObjectId !== 'string' || !Array.isArray(result.resultantPolicy)
+      || !Array.isArray(result.appliedGpos) || !Array.isArray(result.ignoredGpos)) {
+      throw new TypeError('The Host returned an invalid resultant Group Policy document.');
+    }
+    const equal = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+    const registry = result.resultantPolicy.map(entry => ({
+      key: entry.key, value: entry.valueName, type: entry.type, data: entry.data,
+      winningGpoId: entry.winningGpoId, winningGpoName: entry.winningGpoName
+    }));
+    const settings = {};
+    for (const def of CAT.settings.filter(item => item.side === side && item.kind === 'policy' && item.reg)) {
+      let spec;
+      try { spec = CAT.splitReg(def.reg); } catch (_) { continue; }
+      const value = result.resultantPolicy.find(entry =>
+        equal(entry.key, spec.key) && equal(entry.valueName, spec.value));
+      if (!value) continue;
+      const raw = value.data;
+      if (def.on != null && equal(raw, def.on)) {
+        settings[def.key] = { state: 'Enabled', options: {} };
+      } else if (def.off != null && equal(raw, def.off)) {
+        settings[def.key] = { state: 'Disabled', options: {} };
+      } else {
+        const optionDefs = (def.options || []).filter(option => option.reg === true || (typeof option.reg === 'string' && equal(option.reg, spec.value)));
+        const options = {};
+        if (optionDefs.length === 1) options[optionDefs[0].id] = raw;
+        settings[def.key] = { state: 'Enabled', options };
+      }
+    }
+    const applied = result.appliedGpos.map(item => ({
+      id: item.gpoObjectId, name: item.displayName, som: '',
+      enforced: !!item.enforced
+    }));
+    const filtered = result.ignoredGpos.map(item => ({
+      id: item.gpoObjectId, name: item.displayName || item.gpoObjectId,
+      som: '', reason: item.reason
+    }));
+    const signature = JSON.stringify({
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry
+    });
+    const current = WS.state.gp.applied[side];
+    const changedNow = !current || current.sig !== signature;
+    WS.state.gp.applied[side] = {
+      time: now(), sig: signature, dn: null, name: result.targetObjectId,
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry, groups: []
+    };
+    WS.store.changed('gp', 'gpresult');
+    return {
+      ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
+      applied: applied.length, filtered: filtered.length,
+      configuredSettings: Object.keys(settings).length,
+      registryValues: registry.length
+    };
+  }
   function applyComputer(rs) {
     const S = k => (rs.settings[k] ? rs.settings[k].value : undefined);
     // account policies: domain-linked GPOs on a DC, the local policy on a workgroup server
@@ -1035,7 +1097,7 @@
     permissions, filtering, setPermission, principal, resolvePrincipal, tokenSids,
     wmiFilters, wmiFilter, createWmiFilter, setWmiFilterProps, removeWmiFilter, setGpoWmiFilter, evalWql, wmiPass,
     starters, starter, createStarterFolder, createStarter, removeStarter, setStarterSetting,
-    rsop, loggedRsop, refresh, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
+    rsop, loggedRsop, refresh, applyHostedResultantPolicy, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
     applied: side => (WS.state.gp.applied || {})[side] || null,
     gpoDir, policiesRoot, backup, backups, restore, importSettings, restoreDefaults,
     statusLabel: s => STATUS_LABEL[s] || s

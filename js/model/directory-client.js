@@ -207,6 +207,205 @@
       if (authPending || epoch !== authEpoch) throw error('AuthenticationChanged', 'The directory identity changed. Repeat the operation after signing in.');
     };
   }
+  async function refreshHostedPolicies(options = {}) {
+    if (!hosted()) throw error('NotSupported', 'Hosted policy refresh is available only in Hosted mode.');
+    if (!WS.gpo || typeof WS.gpo.applyHostedResultantPolicy !== 'function') {
+      throw error('RuntimeNotReady', 'The Group Policy client-side policy adapter is not loaded.');
+    }
+    const requested = options.target || 'both';
+    if (!['computer', 'user', 'both'].includes(requested)) {
+      throw error('InvalidMessage', 'Policy refresh target must be computer, user or both.');
+    }
+    const guard = captureIdentityGuard();
+    const results = { computer: null, user: null };
+    const domain = await read('domain.get').then(response => response.result).catch(cause => {
+      if (cause && cause.code === 'DIRECTORY_NOT_FOUND') return null;
+      throw cause;
+    });
+    if (!domain) return { ok: true, computer: null, user: null, reason: 'domain-unavailable' };
+
+    if (requested !== 'user') {
+      const membership = await request('protocol', 'domain.join.status', {}).then(response => response.result).catch(cause => {
+        if (cause && cause.code === 'DOMAIN_JOIN_NOT_SUPPORTED') return { joined: false };
+        throw cause;
+      });
+      let computer = membership && membership.joined && membership.computerObjectId
+        ? await read('object.get', { objectId: membership.computerObjectId }).then(response => response.result)
+        : null;
+      if (!computer) {
+        const machineName = WS.sys && WS.sys.name;
+        if (machineName) {
+          const query = await searchAll({
+            partitionId: domain.namingContextPartitionId,
+            scope: 'subtree',
+            filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: machineName + '
+  WS.protocol = Object.assign(WS.protocol || {}, {
+    kerberos: {
+      exchangeAs(serverAddress, requestPayload, transport = 'udp') {
+        return request('protocol', 'kerberos.as', { serverAddress, requestPayload, transport }).then(response => response.result);
+      },
+      exchangeTgs(serverAddress, requestPayload, transport = 'udp') {
+        return request('protocol', 'kerberos.tgs', { serverAddress, requestPayload, transport }).then(response => response.result);
+      },
+      kinit(principal, password) {
+        return request('protocol', 'kerberos.cache.kinit', { principal, password }).then(response => response.result);
+      },
+      listCache() {
+        return request('protocol', 'kerberos.cache.list', {}).then(response => response.result);
+      },
+      getServiceTicket(servicePrincipalName) {
+        return request('protocol', 'kerberos.cache.get', { servicePrincipalName }).then(response => response.result);
+      },
+      purgeCache() {
+        return request('protocol', 'kerberos.cache.purge', {}).then(response => response.result);
+      }
+    },
+    ldap: {
+      rootDse(serverAddress, attributes = []) {
+        return request('protocol', 'ldap.rootdse', { serverAddress, attributes }).then(response => response.result);
+      },
+      bind(serverAddress, identity, password) {
+        return request('protocol', 'ldap.bind', { serverAddress, identity, password }).then(response => response.result);
+      },
+      search(args) {
+        return request('protocol', 'ldap.search', args || {}).then(response => response.result);
+      },
+      unbind() {
+        return request('protocol', 'ldap.unbind', {}).then(response => response.result);
+      }
+    },
+    smb: {
+      syncService(installed, status, servicePrincipalNames = []) {
+        return request('protocol', 'smb.service.sync', {
+          installed, status, servicePrincipalNames
+        }).then(response => response.result);
+      },
+      exchange(serverAddress, requestPayload, sourcePort) {
+        return request('protocol', 'smb.exchange', {
+          serverAddress, requestPayload, ...(sourcePort !== undefined ? { sourcePort } : {})
+        }).then(response => response.result);
+      },
+      sessionSetup(serverAddress, host) {
+        return request('protocol', 'smb.session.setup', { serverAddress, host })
+          .then(response => response.result);
+      }
+    }
+  });
+
+  WS.directory = {
+    hosted, available, read, mutate, searchAll, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    domain: () => read('domain.get'),
+    forest: () => read('forest.get'),
+    controllers: args => read('dc.list', args),
+    discoverControllers: async args => (await request('protocol', 'dc.locate', args)).result,
+    locateController: async args => (await request('protocol', 'dc.validate', args)).result,
+    joinPreflight: async args => (await request('protocol', 'domain.join.preflight', args)).result,
+    prepareJoin: async args => {
+      const result = (await request('protocol', 'domain.join.prepare', args)).result;
+      notify();
+      return result;
+    },
+    enableJoinAccount: async args => {
+      const result = (await request('protocol', 'domain.join.enable', args)).result;
+      notify();
+      return result;
+    },
+    joinDomain: async args => {
+      const result = (await request('protocol', 'domain.join', args)).result;
+      notify();
+      return result;
+    },
+    joinStatus: async () => (await request('protocol', 'domain.join.status', {})).result,
+    partitions: args => read('partition.list', args),
+    preflight: args => read('forest.preflight', args),
+    bootstrap: args => read('forest.bootstrap', args),
+    activate: domainControllerId => read('dc.activate', { domainControllerId }),
+    registerDns: (domainControllerId, expectedRevision) => mutate('dc.dns.register', { domainControllerId }, expectedRevision),
+    session: () => auth('session.get'),
+    signIn,
+    signOut: () => auth('logout'),
+    initializeAdministrator: (password, expectedRevision) => auth('password.set', revisionArgs({ password }, expectedRevision)),
+    resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
+    changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
+    get: args => read('object.get', args),
+    gpos: args => read('gpo.list', args || {}),
+    effectiveGpos: (targetObjectId, category, domainControllerId) =>
+      read('gpo.effective', { targetObjectId, category, ...(domainControllerId ? { domainControllerId } : {}) }),
+    processGpo: (targetObjectId, category, domainControllerId) =>
+      read('gpo.process', { targetObjectId, category, ...(domainControllerId ? { domainControllerId } : {}) }),
+    refreshPolicies: refreshHostedPolicies,
+    setGpoBlockInheritance: (scopeObjectId, blockInheritance, expectedRevision) =>
+      mutate('gpo.scope.options.update', { scopeObjectId, blockInheritance }, expectedRevision),
+    readGpoPolicy: (gpoObjectId, category) => read('gpo.gpt.read', { gpoObjectId, category }),
+    createGpo: (args, expectedRevision) => mutate('gpo.create', args, expectedRevision),
+    copyGpo: (args, expectedRevision) => mutate('gpo.copy', args, expectedRevision),
+    updateGpoPolicy: (args, expectedRevision) => mutate('gpo.gpt.update', args, expectedRevision),
+    updateGpoStatus: (args, expectedRevision) => mutate('gpo.status.update', args, expectedRevision),
+    deleteGpo: (gpoObjectId, expectedRevision) => mutate('gpo.delete', { gpoObjectId }, expectedRevision),
+    mutateGpoLink: (args, expectedRevision) => mutate('gpo.link.mutate', args, expectedRevision),
+    create: (args, expectedRevision) => mutate('object.create', args, expectedRevision),
+    update: (objectId, attributes, expectedRevision) => mutate('object.update', { objectId, attributes }, expectedRevision),
+    rename: (objectId, rdnValue, expectedRevision) => mutate('object.rename', { objectId, rdnValue }, expectedRevision),
+    move: (objectId, newParentId, expectedRevision) => mutate('object.move', { objectId, newParentId }, expectedRevision),
+    remove: (objectId, expectedRevision) => mutate('object.delete', { objectId }, expectedRevision),
+    members: (groupId, recursive = false) => read('group.members.list', { groupId, recursive }),
+    memberOf: (objectId, recursive = false) => read('object.memberOf.list', { objectId, recursive }),
+    addMember: (groupId, memberId, expectedRevision) => mutate('group.member.add', { groupId, memberId }, expectedRevision),
+    removeMember: (groupId, memberId, expectedRevision) => mutate('group.member.remove', { groupId, memberId }, expectedRevision),
+    securityDescriptor: objectId => read('security-descriptor.get', { objectId }),
+    effectiveSecurity: objectId => read('security-descriptor.effective.get', { objectId }),
+    checkAccess: (objectId, requestedAccessMask, objectTypeGuid) => read('security-descriptor.access-check', {
+      objectId, requestedAccessMask, ...(objectTypeGuid ? { objectTypeGuid } : {})
+    }),
+    addAce: (objectId, section, ace, index, expectedRevision) => mutate('security-descriptor.ace.add', {
+      objectId, section, ace, ...(index !== undefined ? { index } : {})
+    }, expectedRevision),
+    removeAce: (objectId, section, index, expectedRevision) => mutate('security-descriptor.ace.remove', { objectId, section, index }, expectedRevision),
+    setSecurityControlFlags: (objectId, controlFlags, expectedRevision) => mutate('security-descriptor.control-flags.set', { objectId, controlFlags }, expectedRevision),
+    takeOwnership: (objectId, expectedRevision) => mutate('security-descriptor.owner.take', { objectId }, expectedRevision)
+  };
+})();
+ } }
+          });
+          computer = query.objects.find(object => structuralClass(object) === 'computer') || null;
+        }
+      }
+      guard();
+      if (computer) {
+        const response = await read('gpo.process', {
+          targetObjectId: computer.id, category: 'computer'
+        });
+        guard();
+        results.computer = WS.gpo.applyHostedResultantPolicy('computer', response.result);
+      } else {
+        results.computer = { ok: false, skipped: true, reason: 'computer-account-not-found' };
+      }
+    }
+
+    if (requested !== 'computer') {
+      const session = await auth('session.get');
+      guard();
+      if (session && session.authenticated && typeof session.principalSid === 'string') {
+        const user = await findIdentityWithRevision(session.principalSid, 'user', domain.namingContextPartitionId);
+        guard();
+        if (!user) {
+          results.user = { ok: false, skipped: true, reason: 'directory-user-not-found' };
+        } else {
+          const response = await read('gpo.process', {
+            targetObjectId: user.object.id, category: 'user'
+          });
+          guard();
+          results.user = WS.gpo.applyHostedResultantPolicy('user', response.result);
+        }
+      } else {
+        results.user = { ok: false, skipped: true, reason: 'user-not-authenticated' };
+      }
+    }
+    notify();
+    return { ok: true, ...results };
+  }
+
   WS.protocol = Object.assign(WS.protocol || {}, {
     kerberos: {
       exchangeAs(serverAddress, requestPayload, transport = 'udp') {
