@@ -763,6 +763,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expectedRevision: noOpStatusRevision
     }, 'corr-gpo-status-noop', context);
     expect(noOpStatus).toMatchObject({ ok: true, result: { flags: 0, changed: false } });
+    if (!noOpStatus.ok) return;
     expect(noOpStatus.directoryRevision).toBe(noOpStatusRevision);
 
     const flagsReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
