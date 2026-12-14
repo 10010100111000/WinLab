@@ -2486,6 +2486,16 @@ export class DirectoryEngine {
               'Copying a GPO requires Read Property and Read Control on the source Group Policy Container.',
               { readProperty: sourceRead.result, readControl: sourceControlRead.result }), changed: false };
           }
+          const sourceFunctionalityVersion = source.attributes.gPCFunctionalityVersion?.find(value => value.type === 'integer')?.value;
+          const sourceFlags = source.attributes.flags?.find(value => value.type === 'integer')?.value;
+          const sourceDescriptor = source.securityDescriptorId
+            ? writer.replica.securityDescriptors[source.securityDescriptorId] : undefined;
+          if (sourceFunctionalityVersion !== 2 || typeof sourceFlags !== 'number'
+            || !Number.isInteger(sourceFlags) || sourceFlags < 0 || sourceFlags > 0xffffffff
+            || !sourceDescriptor) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source GPO functionality version, flags or Security Descriptor is invalid.'), changed: false };
+          }
           const policies = source.parentId ? writer.replica.objects[source.parentId] : undefined;
           if (!policies || policies.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The domain Policies container does not exist.'), changed: false };
@@ -2570,7 +2580,7 @@ export class DirectoryEngine {
             gPCFileSysPath: stringValue(domainPath),
             versionNumber: integerValue(0),
             gPCFunctionalityVersion: integerValue(2),
-            flags: integerValue(source.attributes.flags?.find(value => value.type === 'integer')?.value ?? 0)
+            flags: integerValue(sourceFlags)
           };
           for (const attribute of ['description', 'gPCUserExtensionNames', 'gPCMachineExtensionNames'] as const) {
             const values = source.attributes[attribute];
@@ -2579,13 +2589,11 @@ export class DirectoryEngine {
           const copied = addObject(writer.replica, writer.replica.partitionId, callerDomain.domainSid, now,
             allocator, ['top', 'groupPolicyContainer'], 'CN', guidWithBraces, policies, copiedAttributes,
             { objectGuid: guid, ownerSid: authContext?.principalSid || callerDomain.domainSid + '-512' });
-          const sourceDescriptor = source.securityDescriptorId
-            ? writer.replica.securityDescriptors[source.securityDescriptorId] : undefined;
           const targetDescriptor = copied.securityDescriptorId
             ? writer.replica.securityDescriptors[copied.securityDescriptorId] : undefined;
-          if (!sourceDescriptor || !targetDescriptor) {
+          if (!targetDescriptor) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
-              'The source or newly created GPO has no Security Descriptor.'), changed: false };
+              'The newly created GPO has no Security Descriptor.'), changed: false };
           }
           writer.replica.securityDescriptors[targetDescriptor.id] = {
             ...structuredClone(sourceDescriptor),
