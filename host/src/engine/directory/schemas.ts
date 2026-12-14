@@ -164,7 +164,8 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     operation: z.literal('gpo.effective'),
     arguments: z.object({
       targetObjectId: id,
-      category: z.enum(['user', 'computer'])
+      category: z.enum(['user', 'computer']),
+      domainControllerId: id.optional()
     }).strict()
   }).strict(),
   z.object({
