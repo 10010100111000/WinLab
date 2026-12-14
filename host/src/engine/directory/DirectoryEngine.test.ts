@@ -1724,10 +1724,20 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!allowedComputerByPrimaryGroup.ok) throw new Error('Computer GPO security-filter evaluation failed.');
     expect((allowedComputerByPrimaryGroup.result as { targetTokenSids: string[] }).targetTokenSids)
       .toContain((domain.domainSid + '-515').toUpperCase());
-    const computerTokenForTest = (allowedComputerByPrimaryGroup.result as { targetTokenSids: string[] }).targetTokenSids;
+    const computerEffectiveResult = allowedComputerByPrimaryGroup.result as {
+      targetTokenSids: string[];
+      targetDomainControllerId: string;
+    };
+    expect(computerEffectiveResult.targetDomainControllerId).toBe(filterDc.id);
+    const computerTokenForTest = computerEffectiveResult.targetTokenSids;
+    const effectiveReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.domainControllerId === computerEffectiveResult.targetDomainControllerId
+        && item.partitionId === domain.namingContextPartitionId)!;
+    const effectiveGpo = effectiveReplica.objects[filteredGpo.id];
+    const effectiveDescriptor = effectiveReplica.securityDescriptors[effectiveGpo.securityDescriptorId!];
     const directComputerApplyCheck = evaluateDirectoryAccess({
-      descriptor: filteredDescriptor,
-      object: filteredGpoRecord,
+      descriptor: effectiveDescriptor,
+      object: effectiveGpo,
       principalSid: computer.objectSid!,
       tokenSids: computerTokenForTest,
       requestedAccessMask: DirectoryAccessMask.ControlAccess,
