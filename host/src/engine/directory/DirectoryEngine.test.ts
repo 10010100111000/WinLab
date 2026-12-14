@@ -908,7 +908,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const ordinaryLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
     expect(ordinaryLogin.ok).toBe(true);
     if (!ordinaryLogin.ok) return;
-    const ordinaryContext = auth.getContext(ordinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
+    let ordinaryContext = auth.getContext(ordinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
     expect(ordinaryContext).toBeTruthy();
     if (!ordinaryContext) return;
     const ordinaryRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
@@ -919,6 +919,30 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ok: true,
       result: { exists: true, contentBase64: 'UFJlZwEAAABbAFMAbwBmAHQAdwBhAHIAZQBcAFAAbwBsAGkAYwBpAGUAcwBcAEUAeABhAG0AcABsAGUAAAA7AEUAbgBhAGIAbABlAGQAAAA7AAQAAAA7AAQAAAA7AAEAAABdAA==' }
     });
+
+    context = await loginAdmin();
+    const clearedUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      contentBase64: 'UFJlZwEAAAA=',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-clear-user-registry-policy', context);
+    expect(clearedUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 196609 } });
+    if (!clearedUserPolicy.ok) return;
+    const afterClearReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    expect(afterClearReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toBeUndefined();
+    expect(afterClearReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toEqual([{
+      type: 'string',
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957D-509E-11D1-A7CC-0000F87571E3}]'
+    }]);
+    const refreshedOrdinaryLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
+    expect(refreshedOrdinaryLogin.ok).toBe(true);
+    if (!refreshedOrdinaryLogin.ok) return;
+    ordinaryContext = auth.getContext(refreshedOrdinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
+    expect(ordinaryContext).toBeTruthy();
+    if (!ordinaryContext) return;
 
     const beforeUnauthorizedDelete = structuredClone(repository.lab);
     const unauthorizedPolicyUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
