@@ -21,7 +21,7 @@ import {
   type SecretVaultStorage
 } from '../../storage/SecretVault';
 import { DirectoryEngine, rotateDomainJoinMachineTrust, type DirectoryEngineResult } from './DirectoryEngine';
-import { DirectoryAccessMask } from './access-check';
+import { DirectoryAccessMask, evaluateDirectoryAccess } from './access-check';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -1724,6 +1724,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!allowedComputerByPrimaryGroup.ok) throw new Error('Computer GPO security-filter evaluation failed.');
     expect((allowedComputerByPrimaryGroup.result as { targetTokenSids: string[] }).targetTokenSids)
       .toContain((domain.domainSid + '-515').toUpperCase());
+    const computerTokenForTest = (allowedComputerByPrimaryGroup.result as { targetTokenSids: string[] }).targetTokenSids;
+    const directComputerApplyCheck = evaluateDirectoryAccess({
+      descriptor: filteredDescriptor,
+      object: filteredGpoRecord,
+      principalSid: computer.objectSid!,
+      tokenSids: computerTokenForTest,
+      requestedAccessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid
+    });
+    expect(directComputerApplyCheck.granted).toBe(true);
     expect((allowedComputerByPrimaryGroup.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
       .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(true);
   });
