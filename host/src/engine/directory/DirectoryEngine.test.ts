@@ -718,6 +718,21 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       return currentContext;
     };
     let context = await loginAdmin();
+    const emptyUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id,
+      category: 'user'
+    }, 'corr-gpo-read-user-empty', context);
+    expect(emptyUserPolicy).toMatchObject({
+      ok: true,
+      result: {
+        category: 'user',
+        path: 'Policies/{' + guid + '}/User/Registry.pol',
+        exists: false,
+        contentBase64: null,
+        gpcVersion: 0,
+        gptIniVersion: 0
+      }
+    });
     const inventory = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {},
       'corr-gpo-inventory-authenticated', context);
     expect(inventory.ok).toBe(true);
@@ -759,6 +774,20 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTENCg==',
       version: 1
     });
+    const readUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id,
+      category: 'user'
+    }, 'corr-gpo-read-user-policy', context);
+    expect(readUserPolicy).toMatchObject({
+      ok: true,
+      result: {
+        path: 'Policies/{' + guid + '}/User/Registry.pol',
+        exists: true,
+        contentBase64: 'dGVzdA==',
+        gpcVersion: 1,
+        gptIniVersion: 1
+      }
+    });
 
     const computerPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
@@ -773,6 +802,20 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toMatchObject({
       contentBase64: 'AP8Q', version: 65537
+    });
+    const readComputerPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id,
+      category: 'computer'
+    }, 'corr-gpo-read-computer-policy', context);
+    expect(readComputerPolicy).toMatchObject({
+      ok: true,
+      result: {
+        path: 'Policies/{' + guid + '}/Machine/Registry.pol',
+        exists: true,
+        contentBase64: 'AP8Q',
+        gpcVersion: 65537,
+        gptIniVersion: 65537
+      }
     });
     const secondUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
@@ -855,6 +898,15 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const ordinaryContext = auth.getContext(ordinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
     expect(ordinaryContext).toBeTruthy();
     if (!ordinaryContext) return;
+    const ordinaryRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id,
+      category: 'user'
+    }, 'corr-gpo-read-ordinary-user', ordinaryContext);
+    expect(ordinaryRead).toMatchObject({
+      ok: true,
+      result: { exists: true, contentBase64: 'dGVzdA==' }
+    });
+
     const beforeUnauthorizedDelete = structuredClone(repository.lab);
     const unauthorizedPolicyUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
