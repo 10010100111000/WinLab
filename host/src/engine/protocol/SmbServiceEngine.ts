@@ -732,7 +732,7 @@ export class SmbServiceEngine {
     identity: KerberosApAuthentication
   ): Promise<{ allowed: boolean; reason: string }> {
     if (!this.directoryEngine) return { allowed: true, reason: 'not-configured' };
-    const normalizedHost = serviceHost.toLowerCase().replace(/\\.$/, '');
+    const normalizedHost = serviceHost.toLowerCase().replace(/\.$/, '');
     const facts = lab.runtimeState.machineCapabilities[service.hostMachineId];
     if (!facts?.runtimeId) return { allowed: false, reason: 'machine-runtime-unavailable' };
     const target = Object.values(lab.runtimeState.directoryReplicas).flatMap(replica => {
@@ -745,7 +745,7 @@ export class SmbServiceEngine {
       if (object.lifecycle !== 'live' || !object.objectClasses.some(name => name.toLowerCase() === 'computer')) return false;
       const dnsName = object.attributes.dNSHostName?.find(value => value.type === 'string');
       const accountName = object.attributes.sAMAccountName?.find(value => value.type === 'string');
-      return (dnsName?.type === 'string' && dnsName.value.toLowerCase().replace(/\\.$/, '') === normalizedHost)
+      return (dnsName?.type === 'string' && dnsName.value.toLowerCase().replace(/\.$/, '') === normalizedHost)
         || (accountName?.type === 'string' && accountName.value.toLowerCase() === normalizedHost.split('.')[0] + '$');
     });
     // Standalone/workgroup SMB servers have no AD computer object to which a
