@@ -766,12 +766,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!noOpStatus.ok) return;
     expect(noOpStatus.directoryRevision).toBe(noOpStatusRevision);
 
-    const activeTestDc = Object.values(repository.lab.runtimeState.domainControllers)
-      .find(candidate => candidate.machineId === 'server-02')!;
-    const flagsReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
-      .find(replica => replica.domainControllerId === activeTestDc.id)!;
-    const flagsGpo = flagsReplica.objects[result.object.id];
-    flagsGpo.attributes.flags = [{ type: 'integer', value: 0x80000000 }];
+    const flagsReplicas = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .filter(replica => replica.partitionId === domain.namingContextPartitionId
+        && !!replica.objects[result.object.id]);
+    expect(flagsReplicas.length).toBeGreaterThan(0);
+    for (const replica of flagsReplicas) {
+      replica.objects[result.object.id].attributes.flags = [{ type: 'integer', value: 0x80000000 }];
+    }
     const unknownFlagsUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.status.update', {
       gpoObjectId: result.object.id,
       userDisabled: true,
@@ -781,7 +782,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(unknownFlagsUpdate).toMatchObject({
       ok: true, result: { flags: 0x80000001, userDisabled: true, computerDisabled: false }
     });
-    flagsGpo.attributes.flags = [{ type: 'integer', value: 0 }];
+    for (const replica of flagsReplicas) {
+      replica.objects[result.object.id].attributes.flags = [{ type: 'integer', value: 0 }];
+    }
 
     const gpoRecord = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(replica => replica.partitionId === domain.namingContextPartitionId)!.objects[result.object.id];
