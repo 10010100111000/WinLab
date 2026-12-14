@@ -262,6 +262,37 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     return { emitted, restored: Object.keys(ws.state.events.auditPolicy).length === 0 };
   });
   expect(hostedPolicyChangeAudit).toEqual({ emitted: true, restored: true });
+  const hostedPrivilegeAudit = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1', category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-privilege-audit', displayName: 'Privilege Audit', applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [], resultantPolicy: [], deletedValues: [], unsupportedDirectives: []
+    };
+    const entry = (value: string) => ({
+      section: 'Event Audit', name: 'AuditPrivilegeUse', value,
+      winningGpoId: 'gpo-privilege-audit', winningGpoName: 'Privilege Audit', applicationOrder: 1
+    });
+    const count = (id: number) => ws.state.events.logs.Security.filter((event: any) => event.id === id).length;
+    const before = { success: count(4673), failure: count(4674) };
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('1')] });
+    ws.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    ws.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    const successOnly = count(4673) === before.success + 1 && count(4674) === before.failure;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('2')] });
+    ws.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    ws.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    const failureOnly = count(4673) === before.success + 1 && count(4674) === before.failure + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('3')] });
+    ws.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    ws.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    const both = count(4673) === before.success + 2 && count(4674) === before.failure + 2;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [] });
+    return { successOnly, failureOnly, both, restored: Object.keys(ws.state.events.auditPolicy).length === 0 };
+  });
+  expect(hostedPrivilegeAudit).toEqual({
+    successOnly: true, failureOnly: true, both: true, restored: true
+  });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
   await page.getByRole('button', { name: '保存' }).click();

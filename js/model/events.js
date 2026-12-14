@@ -210,7 +210,7 @@
     4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
     4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
   ]);
-  function audit(id, task, text, fields) {
+  function audit(id, task, text, fields, outcome) {
     const configured = WS.state.events.auditPolicy || {};
     const eventId = Number(id);
     const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
@@ -221,7 +221,8 @@
               : eventId === 4662 ? 'AuditDSAccess' : null;
     if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
       const mode = Number(configured[category]) & 3;
-      const requiredBit = eventId === 4625 || eventId === 4673 || eventId === 4674 ? 2 : 1;
+      const auditOutcome = outcome || (eventId === 4625 ? 'failure' : 'success');
+      const requiredBit = auditOutcome === 'failure' ? 2 : 1;
       if ((mode & requiredBit) === 0) return null;
     }
     const body = [text, '', subjectBlock()];
@@ -231,7 +232,7 @@
     }
     return write('Security', {
       id, source: 'Microsoft-Windows-Security-Auditing', task,
-      level: eventId === 4625 || eventId === 4673 || eventId === 4674 ? 'Audit Failure' : 'Audit Success',
+      level: (outcome || (eventId === 4625 ? 'failure' : 'success')) === 'failure' ? 'Audit Failure' : 'Audit Success',
       message: body.join('\n')
     });
   }
@@ -306,6 +307,23 @@
     info: name => LOGS[name] || null,
     write,
     audit,
+    auditPrivilegeUse(kind, outcome, privilege, operation, fields) {
+      if (!['service', 'object'].includes(kind) || !['success', 'failure'].includes(outcome)
+        || typeof privilege !== 'string' || !privilege.trim()
+        || typeof operation !== 'string' || !operation.trim()) {
+        throw new TypeError('Privilege audit requires a service/object kind, success/failure outcome, privilege and operation.');
+      }
+      const id = kind === 'service' ? 4673 : 4674;
+      return audit(id, 'Sensitive Privilege Use',
+        kind === 'service'
+          ? 'An attempt was made to perform a privileged system service operation.'
+          : 'An operation was attempted on a privileged object.',
+        [
+          ['Privilege', [['Privilege Name', privilege]]],
+          ['Operation', [['Operation', operation]]],
+          ...(fields || [])
+        ], outcome);
+    },
     list(log, opts = {}) {
       let l = (WS.state.events.logs[log] || []).slice().reverse();
       if (opts.id != null) l = l.filter(e => [].concat(opts.id).includes(e.id));

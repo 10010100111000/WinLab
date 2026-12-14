@@ -63,6 +63,21 @@
     G.setSetting('local', 'computer', 'AuditAccountManage', null);
     WS.evt.audit(4720, 'User Account Management', 'Audit policy undefined restores legacy auditing.');
     t('Not Configured audit policy leaves existing audit behavior unchanged', auditLog() === auditBefore + 2);
+    const privilegeLog = () => WS.state.events.logs.Security.filter(e => e.id === 4673 || e.id === 4674).length;
+    const privilegeBefore = privilegeLog();
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', 1);
+    WS.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    WS.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    t('AuditPrivilegeUse success-only records successful privileged service use', privilegeLog() === privilegeBefore + 1);
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', 2);
+    WS.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    WS.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    t('AuditPrivilegeUse failure-only records failed privileged object use', privilegeLog() === privilegeBefore + 2);
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', 3);
+    WS.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    WS.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    t('AuditPrivilegeUse success-and-failure records both outcomes', privilegeLog() === privilegeBefore + 4);
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', null);
 
     /* ---------------- promotion creates the default GPOs ---------------- */
     WS.features.install(['AD-Domain-Services'], { includeManagementTools: true });
