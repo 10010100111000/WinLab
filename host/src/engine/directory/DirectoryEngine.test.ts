@@ -1411,6 +1411,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
   it('resolves GPO inheritance, Block Inheritance and Enforced precedence for computer targets', async () => {
     await activateDirectoryWriter();
     const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const gpoTestDc = Object.values(repository.lab.runtimeState.domainControllers)
+      .find(item => item.machineId === 'server-02')!;
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const domainPolicy = Object.values(replica.objects).find(object =>
@@ -1477,7 +1479,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     const effectiveBlocked = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: computer.id,
-      category: 'computer'
+      category: 'computer',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-inheritance-effective-blocked');
     expect(effectiveBlocked).toMatchObject({
       ok: true,
@@ -1508,7 +1511,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(removeEnforced.ok).toBe(true);
     const effectiveWithoutEnforced = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: computer.id,
-      category: 'computer'
+      category: 'computer',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-inheritance-effective-nonenforced');
     expect(effectiveWithoutEnforced).toMatchObject({
       ok: true,
@@ -1531,7 +1535,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     const effectiveRestored = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: computer.id,
-      category: 'computer'
+      category: 'computer',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-inheritance-effective-restored');
     expect(effectiveRestored).toMatchObject({
       ok: true,
@@ -1580,8 +1585,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const filteredLink = await mutateLink('link', childOu.id, filteredGpo.id,
       { enabled: true, enforced: false });
     expect(filteredLink.ok).toBe(true);
-    const filterDc = Object.values(repository.lab.runtimeState.domainControllers)
-      .find(item => item.machineId === 'server-02')!;
+    const filterDc = gpoTestDc;
     const filterReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.domainControllerId === filterDc.id && item.partitionId === domain.namingContextPartitionId)!;
     const filteredGpoRecord = filterReplica.objects[filteredGpo.id];
@@ -1604,7 +1608,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     const deniedByFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
-      category: 'user'
+      category: 'user',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-filter-user-not-member');
     expect(deniedByFilter).toMatchObject({
       ok: true,
@@ -1631,7 +1636,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     ];
     const allowedByFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
-      category: 'user'
+      category: 'user',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-filter-user-member');
     expect(allowedByFilter.ok).toBe(true);
     if (!allowedByFilter.ok) throw new Error('GPO security-filter evaluation failed.');
@@ -1646,7 +1652,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ? structuredClone(filteredDescriptor.dacl.splice(authReadIndex, 1)[0]) : undefined;
     const deniedRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
-      category: 'user'
+      category: 'user',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-filter-user-no-read');
     expect(deniedRead).toMatchObject({
       ok: true,
@@ -1673,7 +1680,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     const deniedByExplicitAce = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
-      category: 'user'
+      category: 'user',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-filter-explicit-deny');
     expect(deniedByExplicitAce).toMatchObject({
       ok: true,
@@ -1709,7 +1717,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     const allowedComputerByPrimaryGroup = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: computer.id,
-      category: 'computer'
+      category: 'computer',
+      domainControllerId: gpoTestDc.id
     }, 'corr-gpo-filter-computer-primary-group');
     expect(allowedComputerByPrimaryGroup.ok).toBe(true);
     if (!allowedComputerByPrimaryGroup.ok) throw new Error('Computer GPO security-filter evaluation failed.');
