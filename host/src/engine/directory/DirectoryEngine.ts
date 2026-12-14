@@ -2587,6 +2587,14 @@ export class DirectoryEngine {
           }
           const guid = crypto.randomUUID().toLowerCase();
           const guidWithBraces = '{' + guid.toUpperCase() + '}';
+          const destinationPrefix = 'Policies/' + guidWithBraces + '/';
+          const guidCollision = Object.values(writer.replica.objects).some(object =>
+            object.objectGuid.toLowerCase() === guid)
+            || Object.keys(sysvol.files).some(path => path.toLowerCase().startsWith(destinationPrefix.toLowerCase()));
+          if (guidCollision) {
+            return { value: failure('DIRECTORY_OBJECT_EXISTS',
+              'The generated GPO identifier already exists in the Directory or SYSVOL.'), changed: false };
+          }
           const domainPath = '\\\\' + callerDomain.dnsName + '\\SYSVOL\\' + callerDomain.dnsName
             + '\\Policies\\' + guidWithBraces;
           const now = this.now();
