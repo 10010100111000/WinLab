@@ -765,6 +765,21 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(noOpStatus).toMatchObject({ ok: true, result: { flags: 0, changed: false } });
     expect(noOpStatus.directoryRevision).toBe(noOpStatusRevision);
 
+    const flagsReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(replica => replica.partitionId === domain.namingContextPartitionId)!;
+    const flagsGpo = flagsReplica.objects[result.object.id];
+    flagsGpo.attributes.flags = [{ type: 'integer', value: 0x80000000 }];
+    const unknownFlagsUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.status.update', {
+      gpoObjectId: result.object.id,
+      userDisabled: true,
+      computerDisabled: false,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-status-preserve-unknown-bits', context);
+    expect(unknownFlagsUpdate).toMatchObject({
+      ok: true, result: { flags: 0x80000001, userDisabled: true, computerDisabled: false }
+    });
+    flagsGpo.attributes.flags = [{ type: 'integer', value: 0 }];
+
     const gpoRecord = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(replica => replica.partitionId === domain.namingContextPartitionId)!.objects[result.object.id];
     const originalFunctionalityVersion = structuredClone(gpoRecord.attributes.gPCFunctionalityVersion);
@@ -1131,6 +1146,17 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!ordinaryContext) return;
 
     const beforeUnauthorizedDelete = structuredClone(repository.lab);
+    const unauthorizedStatusUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.status.update', {
+      gpoObjectId: result.object.id,
+      userDisabled: true,
+      computerDisabled: true,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-status-update-denied', ordinaryContext);
+    expect(unauthorizedStatusUpdate).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    });
+    expect(repository.lab).toEqual(beforeUnauthorizedDelete);
+
     const unauthorizedPolicyUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'user',
