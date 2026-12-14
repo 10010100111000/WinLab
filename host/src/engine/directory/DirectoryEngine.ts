@@ -2394,6 +2394,7 @@ export class DirectoryEngine {
               displayName: stringValue(displayName),
               gPCFileSysPath: stringValue(domainPath),
               versionNumber: integerValue(0),
+              gPCFunctionalityVersion: integerValue(2),
               flags: integerValue(0)
             }, { objectGuid: guid, ownerSid: authContext?.principalSid || callerDomain.domainSid + '-512' });
           const relativePath = 'Policies/' + guidWithBraces + '/GPT.INI';
