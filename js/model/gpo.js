@@ -929,7 +929,7 @@
     };
     if (side === 'computer' && changedNow) {
       restoreHostedComputerBaseline();
-      applyComputer({ settings });
+      applyComputer({ settings }, true);
     }
     WS.store.changed('gp', 'gpresult');
     return {
@@ -939,7 +939,7 @@
       registryValues: registry.length
     };
   }
-  function applyComputer(rs) {
+  function applyComputer(rs, preserveUnspecified = false) {
     const S = k => (rs.settings[k] ? rs.settings[k].value : undefined);
     // account policies: domain-linked GPOs on a DC, the local policy on a workgroup server
     if (WS.sys.isDC() && A()) {
@@ -954,7 +954,8 @@
       for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) p[f] = S(k);
       WS.store.changed('security');
     }
-    const userRights = {};
+    const userRights = preserveUnspecified
+      ? clonePolicyState(WS.state.security.userRights || {}) : {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
@@ -963,7 +964,8 @@
     WS.state.security.userRights = userRights;
     WS.store.changed('security');
     const previousAuditPolicy = clonePolicyState(WS.state.events.auditPolicy || {});
-    const auditPolicy = {};
+    const auditPolicy = preserveUnspecified
+      ? clonePolicyState(WS.state.events.auditPolicy || {}) : {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.kind === 'audit' && definition.inf?.[0] === 'Event Audit') {
