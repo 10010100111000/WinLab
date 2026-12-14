@@ -978,6 +978,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         gptIniVersion: 65537
       }
     });
+    if (!readComputerPolicy.ok) return;
     context = await loginAdmin();
     const securityTemplateContent = btoa('[Privilege Rights]\r\nSeNetworkLogonRight = *S-1-5-32-544\r\n');
     const securityTemplate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
