@@ -2000,13 +2000,6 @@ export class DirectoryEngine {
           }
           const relatedLinks = Object.values(writer.replica.linkedValues)
             .filter(link => link.kind === 'gpo-link' && link.targetObjectId === gpo.id);
-          const gPLinkGuid = getDirectoryAttributeObjectTypePath(
-            relatedLinks.length ? writer.replica.objects[relatedLinks[0].sourceObjectId] : writer.replica.objects[Object.keys(writer.replica.objects)[0]],
-            'gPLink'
-          ).at(-1);
-          if (relatedLinks.length && !gPLinkGuid) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The gPLink attribute is missing from the supported Directory Schema catalog.'), changed: false };
-          }
           for (const link of relatedLinks) {
             const scope = writer.replica.objects[link.sourceObjectId];
             if (!scope || scope.lifecycle !== 'live') {
