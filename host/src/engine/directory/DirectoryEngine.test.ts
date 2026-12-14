@@ -978,6 +978,34 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         gptIniVersion: 65537
       }
     });
+    context = await loginAdmin();
+    const securityTemplateContent = btoa('[Privilege Rights]\r\nSeNetworkLogonRight = *S-1-5-32-544\r\n');
+    const securityTemplate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'computer',
+      relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+      contentBase64: securityTemplateContent,
+      expectedRevision: readComputerPolicy.directoryRevision
+    }, 'corr-gpo-update-security-template', context);
+    expect(securityTemplate).toMatchObject({ ok: true, result: { gpcVersion: 65538 } });
+    if (!securityTemplate.ok) return;
+    context = await loginAdmin();
+    const readSecurityTemplate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id,
+      category: 'computer'
+    }, 'corr-gpo-read-security-template', context);
+    expect(readSecurityTemplate).toMatchObject({
+      ok: true,
+      result: {
+        securityTemplateExists: true,
+        securityTemplateEntries: [
+          { section: 'Privilege Rights', name: 'SeNetworkLogonRight', value: '*S-1-5-32-544' }
+        ],
+        securityTemplateFileVersion: 65538,
+        gpcVersion: 65538,
+        gptIniVersion: 65538
+      }
+    });
     const secondUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'user',
