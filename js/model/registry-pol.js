@@ -84,7 +84,7 @@
   }
 
   function validateValue(value) {
-    validateRegistryString(value, 'Registry value name', false, true);
+    validateRegistryString(value, 'Registry value name', true, true);
     if (value.length > 259) fail('registry value name exceeds 259 characters');
     return value;
   }
