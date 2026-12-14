@@ -170,6 +170,24 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/6eb770b7-0c89-4a3e-a41e-2807d46880d8'
     }, ldapDisplayName: 'gPCFileSysPath', attributeSyntax: 'string', singleValued: true, systemOnly: false,
     schemaIdGuid: 'f30e3bc1-9ff0-11d1-b603-0000f80367c1', writePolicy: 'dedicated-operation' },
+  gPCMachineExtensionNames: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.1348',
+      attributeSyntaxOid: '2.5.5.12',
+      omSyntax: 64,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/5776d1ab-6b54-47c9-954b-bc49556c0b3e'
+    }, ldapDisplayName: 'gPCMachineExtensionNames', attributeSyntax: 'string', singleValued: true, systemOnly: false,
+    schemaIdGuid: '32ff8ecc-783f-11d2-9916-0000f87a57d4', writePolicy: 'dedicated-operation' },
+  gPCUserExtensionNames: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.1349',
+      attributeSyntaxOid: '2.5.5.12',
+      omSyntax: 64,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/7579880c-4bd9-447b-99cf-7b5e17514482'
+    }, ldapDisplayName: 'gPCUserExtensionNames', attributeSyntax: 'string', singleValued: true, systemOnly: false,
+    schemaIdGuid: '42a75fc6-783f-11d2-9916-0000f87a57d4', writePolicy: 'dedicated-operation' },
   versionNumber: { adSchema: {
       attributeId: '1.2.840.113556.1.4.141',
       attributeSyntaxOid: '2.5.5.9',
