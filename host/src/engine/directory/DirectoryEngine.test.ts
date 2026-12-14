@@ -862,6 +862,18 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .files['Policies/{' + guid + '}/GPT.INI'];
     computerWrapGpt.contentBase64 = 'W0dlbmVyYWxdDQpWZXJzaW9uPTEzMTA3MQ0K';
     computerWrapGpt.version = 0x0001ffff;
+    const userRegistryPath = 'Policies/{' + guid + '}/User/Registry.pol';
+    const validUserRegistryContent = currentSysvol.files[userRegistryPath].contentBase64;
+    currentSysvol.files[userRegistryPath].contentBase64 = 'dGVzdA==';
+    const malformedRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
+      gpoObjectId: result.object.id,
+      category: 'user'
+    }, 'corr-gpo-read-malformed-registry-policy', context);
+    expect(malformedRead).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_SCHEMA_VIOLATION' }
+    });
+    currentSysvol.files[userRegistryPath].contentBase64 = validUserRegistryContent;
+
     const computerPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'computer',
