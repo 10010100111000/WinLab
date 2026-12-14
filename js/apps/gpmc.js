@@ -750,7 +750,7 @@
       if (result) await refresh();
     };
     const linkSelected = () => action(async () => {
-      const selected = lv.selected()[0];
+      const selected = lv.selected()[0] || state.selected;
       if (!selected || !scopeSelect.value) return { ok: false, error: 'Select a GPO and a Domain / OU scope.' };
       const domain = await D.domain();
       return D.mutateGpoLink({
