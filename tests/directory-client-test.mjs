@@ -255,3 +255,19 @@ test('Hosted Kerberos ticket-cache operations use the calling Machine Runtime AP
   assert.deepEqual(requests[0].request.arguments, { principal: 'alice', password: 'fixture-password' });
   assert.deepEqual(requests[2].request.arguments, { servicePrincipalName: 'HOST/member.corp.example.test' });
 });
+
+test('Hosted GPO policy reads use the authenticated Directory API and preserve the GPO/category identifiers', async () => {
+  const { client, requests } = createClient(() => ({
+    ok: true, directoryRevision: 19,
+    result: { category: 'computer', exists: true, contentBase64: 'UFJlZwEAAAA=', gpcVersion: 65536 }
+  }));
+  const response = await client.readGpoPolicy('gpo-object-1', 'computer');
+  assert.equal(response.directoryRevision, 19);
+  assert.equal(response.result.exists, true);
+  assert.deepEqual(requests[0].request, {
+    engine: 'directory',
+    operation: 'gpo.gpt.read',
+    target: { machineId: 'server-01' },
+    arguments: { gpoObjectId: 'gpo-object-1', category: 'computer' }
+  });
+});
