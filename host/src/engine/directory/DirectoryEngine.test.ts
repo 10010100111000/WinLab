@@ -728,6 +728,62 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(authenticatedInventory).toHaveLength(3);
     }
 
+    const userPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      contentBase64: 'dGVzdA==',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-update-user-policy', context);
+    expect(userPolicy.ok).toBe(true);
+    if (!userPolicy.ok) return;
+    expect(userPolicy.result).toMatchObject({
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      gpcVersion: 1,
+      gptIniPath: 'Policies/{' + guid + '}/GPT.INI'
+    });
+    let currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    expect(currentReplica.objects[result.object.id].attributes.versionNumber).toEqual([{ type: 'integer', value: 1 }]);
+    let currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    expect(currentSysvol.files['Policies/{' + guid + '}/User/Registry.pol']).toMatchObject({
+      contentBase64: 'dGVzdA==', version: 1
+    });
+    expect(currentSysvol.files['Policies/{' + guid + '}/GPT.INI']).toMatchObject({
+      contentBase64: Buffer.from('[General]\\r\\nVersion=1\\r\\n').toString('base64'),
+      version: 1
+    });
+
+    const computerPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'computer',
+      relativePath: 'Machine/Registry.pol',
+      contentBase64: 'dGVzdA==',
+      expectedRevision: userPolicy.directoryRevision
+    }, 'corr-gpo-update-computer-policy', context);
+    expect(computerPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65537 } });
+    const secondUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Preferences.xml',
+      contentBase64: 'dGVzdA==',
+      expectedRevision: computerPolicy.directoryRevision
+    }, 'corr-gpo-update-user-policy-second', context);
+    expect(secondUserPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65538 } });
+
+    const beforeUnsafePath = structuredClone(repository.lab);
+    const unsafePath = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/../../outside.txt',
+      contentBase64: 'dGVzdA==',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-update-unsafe-path', context);
+    expect(unsafePath).toMatchObject({ ok: false, error: { code: 'DIRECTORY_SCHEMA_VIOLATION' } });
+    expect(repository.lab).toEqual(beforeUnsafePath);
+
     const snapshot = structuredClone(repository.lab);
     const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.create', {
       displayName: 'workstation security baseline',
