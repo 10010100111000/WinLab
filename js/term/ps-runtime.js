@@ -533,7 +533,7 @@
       switch (lower) {
         case '?': return this.lastSuccess;
         case 'lastexitcode': { const v = this.findVar('LASTEXITCODE'); return v ? v.value : null; }
-        case 'pwd': return psobj('System.Management.Automation.PathInfo', { Drive: this.cwd[0], Provider: 'Microsoft.PowerShell.Core\\FileSystem', ProviderPath: this.cwd, Path: this.cwd }, { str: this.cwd });
+        case 'pwd': { const loc = this.registryLocation; const path = loc ? loc.full.slice(loc.hive.length) || '\\\\' : this.cwd; const provider = loc ? 'Microsoft.PowerShell.Core\\Registry' : 'Microsoft.PowerShell.Core\\FileSystem'; return psobj('System.Management.Automation.PathInfo', { Drive: loc ? loc.hive : this.cwd[0], Provider: provider, ProviderPath: path, Path: path }, { str: (loc ? loc.hive + ':' : this.cwd[0]) + path }); }
         case 'home': return 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator');
         case 'error': return this.errors.slice();
         case 'psitem': name = '_'; break;
