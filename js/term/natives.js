@@ -221,7 +221,6 @@
         const type = typeNames[String(valueOf('/t', 'REG_SZ')).toLowerCase()];
         const raw = valueOf('/d', '');
         if (!type) { io.writeLine('ERROR: Invalid data type.'); return 1; }
-        R.createKey(key);
         if (valueName !== null || has('/ve')) {
           let data = raw;
           if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') {
@@ -237,7 +236,10 @@
             if (compact.length % 2 || !/^[0-9a-f]*$/i.test(compact)) { io.writeLine('ERROR: Invalid binary data.'); return 1; }
             data = compact.match(/../g)?.map(byte => parseInt(byte, 16)) || [];
           } else if (type === 'REG_MULTI_SZ') data = raw ? raw.split('\\0') : [];
+          R.createKey(key);
           R.setValue(key, valueName == null ? '' : valueName, type, data);
+        } else {
+          R.createKey(key);
         }
         io.writeLine('The operation completed successfully.');
         return 0;
