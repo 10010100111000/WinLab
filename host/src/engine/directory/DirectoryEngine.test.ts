@@ -804,6 +804,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(computerPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65537 } });
     if (!computerPolicy.ok) return;
     context = await loginAdmin();
+    currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
     expect(currentReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toEqual([{
       type: 'string',
       value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957D-509E-11D1-A7CC-0000F87571E3}]'
