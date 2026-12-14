@@ -3527,8 +3527,15 @@ export class DirectoryEngine {
           if (policyFile?.contentRef) {
             return failure('DIRECTORY_NOT_SUPPORTED', 'The Registry.pol content is stored in an external content reference that this Host cannot materialize.');
           }
-          if (policyFile && (typeof policyFile.contentBase64 !== 'string' || !decodeBase64Bytes(policyFile.contentBase64))) {
-            return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO Registry.pol content is missing or is not canonical Base64.');
+          if (policyFile) {
+            const policyBytes = typeof policyFile.contentBase64 === 'string'
+              ? decodeBase64Bytes(policyFile.contentBase64) : null;
+            if (!policyBytes) {
+              return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO Registry.pol content is missing or is not canonical Base64.');
+            }
+            if (!isValidRegistryPolicyFile(policyBytes)) {
+              return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO Registry.pol file does not conform to the MS-GPREG version 1 message syntax.');
+            }
           }
           return {
             ok: true,
