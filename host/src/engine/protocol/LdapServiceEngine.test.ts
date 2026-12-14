@@ -278,6 +278,8 @@ describe('LDAP Service Engine', () => {
       aceType: 'audit',
       trusteeSid: 'S-1-5-11',
       accessMask: 0x10,
+      auditFlags: ['success'],
+      objectTypeGuid: '3e0abfd0-126a-11d0-a060-00aa006c33ed',
       inheritanceFlags: [],
       propagationFlags: [],
       inherited: false
