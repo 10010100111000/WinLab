@@ -300,6 +300,7 @@
     gpos: args => read('gpo.list', args || {}),
     readGpoPolicy: (gpoObjectId, category) => read('gpo.gpt.read', { gpoObjectId, category }),
     createGpo: (args, expectedRevision) => mutate('gpo.create', args, expectedRevision),
+    copyGpo: (args, expectedRevision) => mutate('gpo.copy', args, expectedRevision),
     updateGpoPolicy: (args, expectedRevision) => mutate('gpo.gpt.update', args, expectedRevision),
     updateGpoStatus: (args, expectedRevision) => mutate('gpo.status.update', args, expectedRevision),
     deleteGpo: (gpoObjectId, expectedRevision) => mutate('gpo.delete', { gpoObjectId }, expectedRevision),
