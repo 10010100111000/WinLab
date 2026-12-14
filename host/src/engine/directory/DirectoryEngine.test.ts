@@ -785,6 +785,23 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!secondUserPolicy.ok) return;
     context = await loginAdmin();
 
+    const beforeMismatch = structuredClone(repository.lab);
+    repository.lab.runtimeState.sysvolReplicas[dc.id].files['Policies/{' + guid + '}/GPT.INI'].version = 1;
+    const inconsistentSnapshot = structuredClone(repository.lab);
+    const inconsistentVersionUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Blocked.pol',
+      contentBase64: 'dGVzdA==',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-update-version-mismatch', context);
+    expect(inconsistentVersionUpdate).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_SCHEMA_VIOLATION' }
+    });
+    expect(repository.lab).toEqual(inconsistentSnapshot);
+    repository.lab.runtimeState.sysvolReplicas[dc.id].files['Policies/{' + guid + '}/GPT.INI'].version =
+      beforeMismatch.runtimeState.sysvolReplicas[dc.id].files['Policies/{' + guid + '}/GPT.INI'].version;
+
     const beforeUnsafePath = structuredClone(repository.lab);
     const unsafePath = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
