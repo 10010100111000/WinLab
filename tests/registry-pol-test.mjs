@@ -75,21 +75,25 @@ test('round-trips all Registry Extension Encoding data types without changing in
 });
 
 
-test('preserves default value names, Unicode identifiers and opaque registry types', () => {
+test('accepts backslashes in value names and rejects out-of-spec identifiers and types', () => {
   const codec = loadCodec();
   const entries = [
-    { key: 'Software\\Policies\\示例', value: '', type: 'REG_NONE', dataBytes: new Uint8Array([0, 1, 255]) },
-    { key: 'Software\\Policies\\示例', value: 'Emoji-😀\\Value', type: 42, dataBytes: new Uint8Array([7, 0, 9]) }
+    { key: 'Software\\Policies\\Example', value: 'Value\\Name', type: 'REG_SZ', data: 'ok' }
   ];
   const encoded = codec.encode(entries);
   const decoded = codec.decode(encoded);
-  assert.equal(decoded[0].value, '');
-  assert.equal(decoded[0].typeName, 'REG_NONE');
-  assert.deepEqual(Array.from(decoded[0].dataBytes), [0, 1, 255]);
-  assert.equal(decoded[1].value, 'Emoji-😀\\Value');
-  assert.equal(decoded[1].typeName, 'REG_TYPE_42');
-  assert.deepEqual(Array.from(decoded[1].dataBytes), [7, 0, 9]);
+  assert.equal(decoded[0].value, 'Value\\Name');
+  assert.equal(decoded[0].data, 'ok');
   assert.deepEqual(Buffer.from(codec.encode(decoded)), Buffer.from(encoded));
+  assert.throws(() => codec.encode([
+    { key: 'Software\\Policies\\示例', value: 'Enabled', type: 4, data: 1 }
+  ]), /IdCharacter range/);
+  assert.throws(() => codec.encode([
+    { key: 'Software\\Policies\\Example', value: '', type: 1, data: 'x' }
+  ]), /1 to 259 characters/);
+  assert.throws(() => codec.encode([
+    { key: 'Software\\Policies\\Example', value: 'Enabled', type: 42, data: new Uint8Array([1]) }
+  ]), /unsupported registry data type/);
 });
 
 test('supports an empty policy file and canonical Base64 transport', () => {
