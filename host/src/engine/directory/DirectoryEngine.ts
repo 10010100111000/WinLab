@@ -4196,7 +4196,6 @@ export class DirectoryEngine {
               targetObjectId: target.object.id,
               targetDomainControllerId: target.replica.domainControllerId,
               category: request.arguments.category,
-              targetTokenSids: targetToken,
               scopeChain: scopes.map(scope => ({
                 objectId: scope.id,
                 distinguishedName: scope.distinguishedName,
