@@ -55,6 +55,11 @@ describe('AD Schema reference catalog', () => {
       adSchema: { attributeId: '1.2.840.113556.1.4.893', omSyntax: 2 },
       schemaIdGuid: 'f30e3bc0-9ff0-11d1-b603-0000f80367c1'
     });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.flags).toMatchObject({
+      ldapDisplayName: 'flags',
+      adSchema: { attributeId: '1.2.840.113556.1.4.38', omSyntax: 2, isSingleValued: true },
+      schemaIdGuid: 'bf967976-0de6-11d0-a285-00aa003049e2'
+    });
   });
 
   it('keeps linked membership metadata separate from the writable catalog', () => {
