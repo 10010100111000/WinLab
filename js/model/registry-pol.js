@@ -154,8 +154,17 @@
       case 11: {
         let number;
         try {
+          if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+            fail('REG_QWORD numeric input must be a safe integer; use BigInt or a decimal string for larger values');
+          }
+          if (typeof value !== 'bigint' && typeof value !== 'number' && typeof value !== 'string') {
+            fail('REG_QWORD data must be an unsigned 64-bit integer');
+          }
           number = typeof value === 'bigint' ? value : BigInt(value);
-        } catch (_) { fail('REG_QWORD data must be an unsigned 64-bit integer'); }
+        } catch (cause) {
+          if (cause instanceof TypeError && cause.message.startsWith('Invalid Registry.pol:')) throw cause;
+          fail('REG_QWORD data must be an unsigned 64-bit integer');
+        }
         if (number < 0n || number > 0xffffffffffffffffn) fail('REG_QWORD data is outside the unsigned 64-bit range');
         const bytes = new Uint8Array(8);
         for (let i = 0; i < 8; i += 1) bytes[i] = Number((number >> BigInt(i * 8)) & 0xffn);
