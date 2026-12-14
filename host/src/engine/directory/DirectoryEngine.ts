@@ -2532,6 +2532,10 @@ export class DirectoryEngine {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
               'The source GPO versionNumber attribute is missing or invalid.'), changed: false };
           }
+          if (typeof gptIni[1].contentBase64 !== 'string') {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source GPT.INI content is missing.'), changed: false };
+          }
           const gptBytes = decodeBase64Bytes(gptIni[1].contentBase64);
           const gptText = gptBytes ? new TextDecoder().decode(gptBytes) : '';
           const gptMatch = /^\[General\]\r?\nVersion=(\d+)\r?\n?$/.exec(gptText);
@@ -2547,6 +2551,11 @@ export class DirectoryEngine {
               !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
                 'The source SYSVOL file tree contains an unsafe relative path.'), changed: false };
+            }
+            if (typeof file.contentBase64 !== 'string' || typeof file.version !== 'number'
+              || !Number.isInteger(file.version) || file.version < 0) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+                'The source SYSVOL file tree contains missing content or invalid file metadata.'), changed: false };
             }
             const bytes = decodeBase64Bytes(file.contentBase64);
             if (!bytes) return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
