@@ -845,6 +845,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       const createdEntry = authenticatedInventory.find(item => item.object.id === result.object.id);
       expect(createdEntry).toBeTruthy();
       expect(createdEntry.object.attributes.displayName).toEqual([{ type: 'string', value: 'Workstation Security Baseline' }]);
+      expect(createdEntry.object.attributes.flags).toEqual([{ type: 'integer', value: 0 }]);
       expect(createdEntry.object.attributes.gPCFileSysPath?.[0]?.value).toContain('\\\\corp.example.test\\SYSVOL\\');
       expect(createdEntry.object.attributes.versionNumber).toEqual([{ type: 'integer', value: 0 }]);
       expect(authenticatedInventory).toHaveLength(3);
