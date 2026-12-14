@@ -7,6 +7,8 @@ import type { LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine, type HostUdpDeliveryPath } from '../network/NetworkEngine';
 import { KerberosApEngine, type KerberosApAuthentication } from './KerberosApEngine';
 import type { KerberosTicketCacheService } from './KerberosTicketCacheService';
+import type { DirectoryEngine } from '../directory/DirectoryEngine';
+import { evaluateUserRight, parseUserRightSidList } from '../directory/UserRights';
 import { decodeSpnegoInitialToken, encodeSpnegoAcceptCompleted } from './KerberosGssWire';
 import { decodeApReq } from './KerberosTgsWire';
 import {
@@ -248,7 +250,8 @@ export class SmbServiceEngine {
     private readonly kerberosAp: KerberosApEngine,
     private readonly ticketCacheService: Pick<KerberosTicketCacheService, 'createSpnegoToken'>,
     private readonly now: () => number = () => Date.now(),
-    private readonly cryptoProvider: Crypto = globalThis.crypto
+    private readonly cryptoProvider: Crypto = globalThis.crypto,
+    private readonly directoryEngine?: DirectoryEngine
   ) {
     const owner = repository as object;
     let state = smbHostStates.get(owner);
@@ -653,6 +656,16 @@ export class SmbServiceEngine {
           kerberosErrorCode: authentication.error.kerberosErrorCode
         });
       }
+      const networkLogon = await this.evaluateNetworkLogonRight(
+        lab, service, parsedApReq.ticket.sname.nameString[1], authentication.result
+      );
+      if (!networkLogon.allowed) {
+        return this.errorDispatch(header, SMB2_STATUS.LOGON_FAILURE, 'protocol.smb.session.setup.failed', {
+          reason: networkLogon.reason,
+          userRight: 'SeNetworkLogonRight',
+          principalSid: authentication.result.clientSid
+        });
+      }
       this.pruneSessions();
       if (this.sessions.size >= MAX_SESSIONS) {
         return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.session.setup.failed', { reason: 'session-cache-full' });
@@ -710,6 +723,170 @@ export class SmbServiceEngine {
       parsedApReq?.authenticator.cipher.fill(0);
       request.securityBuffer.fill(0);
     }
+  }
+
+  private async evaluateNetworkLogonRight(
+    lab: LabRecord,
+    service: SmbServiceInstanceState,
+    serviceHost: string,
+    identity: KerberosApAuthentication
+  ): Promise<{ allowed: boolean; reason: string }> {
+    if (!this.directoryEngine) return { allowed: true, reason: 'not-configured' };
+    const normalizedHost = serviceHost.toLowerCase().replace(/\\.$/, '');
+    const facts = lab.runtimeState.machineCapabilities[service.hostMachineId];
+    if (!facts?.runtimeId) return { allowed: false, reason: 'machine-runtime-unavailable' };
+    const target = Object.values(lab.runtimeState.directoryReplicas).flatMap(replica =>
+      Object.values(replica.objects).map(object => ({ replica, object }))
+    ).find(({ object }) => {
+      if (object.lifecycle !== 'live' || !object.objectClasses.some(name => name.toLowerCase() === 'computer')) return false;
+      const dnsName = object.attributes.dNSHostName?.find(value => value.type === 'string');
+      const accountName = object.attributes.sAMAccountName?.find(value => value.type === 'string');
+      return (dnsName?.type === 'string' && dnsName.value.toLowerCase().replace(/\\.$/, '') === normalizedHost)
+        || (accountName?.type === 'string' && accountName.value.toLowerCase() === normalizedHost.split('.')[0] + '
+    status: number,
+    eventType: string,
+    eventPayload: Record<string, unknown>
+  ): DispatchResult {
+    return {
+      payload: encodeSmb2ErrorResponse(header, status),
+      status,
+      command: header.command,
+      authenticated: false,
+      eventType,
+      eventPayload
+    };
+  }
+
+  private async deliverResponse(
+    labId: string,
+    callerMachineId: string,
+    requestPath: HostUdpDeliveryPath,
+    service: SmbServiceInstanceState,
+    dispatched: DispatchResult,
+    correlationId: string,
+    requestHeader: ReturnType<typeof decodeSmb2Header>
+  ): Promise<SmbServiceResult<SmbExchangeResult>> {
+    const reversePath = await this.network.deliverTcpPdu(labId, {
+      sourceMachineId: requestPath.destinationMachineId,
+      sourcePort: requestPath.destinationPort,
+      destinationAddress: requestPath.sourceAddress,
+      destinationPort: requestPath.sourcePort,
+      payload: dispatched.payload,
+      correlationId
+    });
+    if (!reversePath.ok) {
+      return { ok: false, error: error('SMB_RESPONSE_UNREACHABLE', reversePath.error.message, reversePath.error.details) };
+    }
+    if (!sameReversePath(requestPath, reversePath.result)) {
+      return { ok: false, error: error('SMB_RESPONSE_PATH_MISMATCH', 'The SMB2 response was delivered through a different reverse network path.') };
+    }
+
+    try {
+      await this.repository.mutateLab(labId, current => {
+        const simulatedAt = current.runtimeState.clock.mode === 'manual'
+          ? current.runtimeState.clock.simulatedNow : this.now();
+        const recordedAt = this.now();
+        const currentService = current.runtimeState.services[service.id];
+        if (currentService?.serviceType === 'smb') {
+          if (dispatched.command === SMB2_COMMAND.NEGOTIATE) currentService.runtimeData.negotiateCount += 1;
+          if (dispatched.command === SMB2_COMMAND.SESSION_SETUP) currentService.runtimeData.sessionSetupCount += 1;
+          currentService.revision += 1;
+        }
+        appendServiceEvent(current, requestPath.destinationMachineId, service.id, correlationId,
+          simulatedAt, recordedAt, dispatched.eventType, dispatched.eventPayload);
+        current.runtimeState.serviceRevision += 1;
+        current.metadata.runtimeRevision += 1;
+        return { changed: true, value: undefined };
+      });
+    } catch {
+      return { ok: false, error: error('SMB_SERVICE_UNAVAILABLE', 'The SMB service event could not be recorded.') };
+    }
+
+    return {
+      ok: true,
+      result: {
+        serverAddress: requestPath.destinationAddress,
+        serverMachineId: requestPath.destinationMachineId,
+        serviceInstanceId: service.id,
+        command: requestHeader.command,
+        status: dispatched.status,
+        responsePayload: dispatched.payload,
+        responsePayloadLength: dispatched.payload.length,
+        authenticated: dispatched.authenticated,
+        ...(dispatched.dialect !== undefined ? { dialect: dispatched.dialect } : {}),
+        ...(dispatched.sessionId !== undefined ? { sessionId: sessionKey(dispatched.sessionId) } : {})
+      }
+    };
+  }
+
+  private pruneNegotiations(): void {
+    const now = this.now();
+    for (const [key, value] of this.negotiations) {
+      if (value.expiresAt <= now) {
+        value.clientGuid.fill(0);
+        this.negotiations.delete(key);
+      }
+    }
+  }
+
+  private pruneSessions(): void {
+    const now = this.now();
+    for (const [key, value] of this.sessions) {
+      if (value.expiresAt <= now) this.sessions.delete(key);
+    }
+  }
+
+  private removeMachineState(labId: string, machineId: string, serviceInstanceId: string): void {
+    for (const [key, value] of this.negotiations) {
+      if (value.labId === labId && value.serverMachineId === machineId && value.serviceInstanceId === serviceInstanceId) {
+        value.clientGuid.fill(0);
+        this.negotiations.delete(key);
+      }
+    }
+    for (const [key, value] of this.sessions) {
+      if (value.labId === labId && value.serverMachineId === machineId && value.serviceInstanceId === serviceInstanceId) {
+        this.sessions.delete(key);
+      }
+    }
+  }
+
+}
+);
+    });
+    // Standalone/workgroup SMB servers have no AD computer object to which a
+    // domain GPO can be applied; retain their existing local authorization path.
+    if (!target) return { allowed: true, reason: 'not-domain-joined' };
+    const processed = await this.directoryEngine.execute(
+      lab.metadata.id,
+      service.hostMachineId,
+      facts.runtimeId,
+      'gpo.process',
+      { targetObjectId: target.object.id, category: 'computer', domainControllerId: target.replica.domainControllerId },
+      'smb-user-rights:' + identity.clientSid
+    );
+    if (!processed.ok) return { allowed: false, reason: 'computer-policy-unavailable' };
+    const result = processed.result as {
+      resultantSecurityTemplate?: Array<{ section: string; name: string; value: string }>;
+    };
+    const entries = result.resultantSecurityTemplate || [];
+    const findRight = (name: string) => entries.find(entry =>
+      entry.section.toLowerCase() === 'privilege rights' && entry.name.toLowerCase() === name.toLowerCase());
+    const allowEntry = findRight('SeNetworkLogonRight');
+    const denyEntry = findRight('SeDenyNetworkLogonRight');
+    const policy = {
+      ...(allowEntry ? { allow: parseUserRightSidList(allowEntry.value) } : {}),
+      ...(denyEntry ? { deny: parseUserRightSidList(denyEntry.value) } : {})
+    };
+    const tokenSids = [
+      identity.clientSid,
+      ...identity.groupSids,
+      ...identity.extraSids,
+      'S-1-1-0',  // Everyone
+      'S-1-5-11', // Authenticated Users
+      'S-1-5-2'   // Network
+    ];
+    const decision = evaluateUserRight(policy, tokenSids);
+    return { allowed: decision.allowed, reason: decision.reason };
   }
 
   private errorDispatch(

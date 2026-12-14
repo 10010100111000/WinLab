@@ -152,7 +152,8 @@ export class WinLabRuntimeAdapter {
       repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
     );
     this.smbServiceEngine = new SmbServiceEngine(
-      repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
+      repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService,
+      undefined, undefined, this.directoryEngine
     );
   }
 
