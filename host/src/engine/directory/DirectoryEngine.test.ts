@@ -1543,6 +1543,116 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         ignoredGpos: []
       }
     });
+
+    // Security filtering uses the target user's token, not the GPMC operator.
+    const userResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: childOu.id,
+      objectClass: 'user',
+      rdnValue: 'GPO-USER-01',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'gpo-user-01' }],
+        userPrincipalName: [{ type: 'string', value: 'gpo-user-01@corp.example.test' }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-filter-create-user');
+    expect(userResult.ok, JSON.stringify(userResult)).toBe(true);
+    if (!userResult.ok) return;
+    const targetUser = userResult.result as DirectoryObjectRecord;
+
+    const groupResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'group',
+      rdnValue: 'GPO-Apply-Readers',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'GPO-Apply-Readers' }],
+        groupType: [{ type: 'integer', value: -2147483646 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-filter-create-group');
+    expect(groupResult.ok, JSON.stringify(groupResult)).toBe(true);
+    if (!groupResult.ok) return;
+    const applyGroup = groupResult.result as DirectoryObjectRecord;
+
+    const filteredGpo = await createGpo('Security Filtered User Policy');
+    const filteredLink = await mutateLink('link', childOu.id, filteredGpo.id,
+      { enabled: true, enforced: false });
+    expect(filteredLink.ok).toBe(true);
+    const filterReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
+    const filteredGpoRecord = filterReplica.objects[filteredGpo.id];
+    const filteredDescriptor = filterReplica.securityDescriptors[filteredGpoRecord.securityDescriptorId!];
+    const applyGuid = 'edacfd8f-ffb3-11d1-b41d-00a0c968f939';
+    const authApplyIndex = filteredDescriptor.dacl.findIndex(ace =>
+      ace.aceType === 'allow' && ace.trusteeSid === 'S-1-5-11'
+      && ace.objectTypeGuid?.replace(/[{}]/g, '').toLowerCase() === applyGuid);
+    expect(authApplyIndex).toBeGreaterThanOrEqual(0);
+    if (authApplyIndex >= 0) filteredDescriptor.dacl.splice(authApplyIndex, 1);
+    filteredDescriptor.dacl.push({
+      aceType: 'allow',
+      trusteeSid: applyGroup.objectSid!,
+      accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
+
+    const deniedByFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
+      targetObjectId: targetUser.id,
+      category: 'user'
+    }, 'corr-gpo-filter-user-not-member');
+    expect(deniedByFilter).toMatchObject({
+      ok: true,
+      result: {
+        appliedGpos: [],
+        ignoredGpos: [expect.objectContaining({
+          gpoObjectId: filteredGpo.id, reason: 'security-filter-no-apply'
+        })]
+      }
+    });
+
+    const addApplyGroupMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.add', {
+      groupId: applyGroup.id,
+      memberId: targetUser.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-filter-add-user-to-group');
+    expect(addApplyGroupMember.ok).toBe(true);
+    const allowedByFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
+      targetObjectId: targetUser.id,
+      category: 'user'
+    }, 'corr-gpo-filter-user-member');
+    expect(allowedByFilter).toMatchObject({
+      ok: true,
+      result: {
+        appliedGpos: [expect.objectContaining({ gpoObject: { id: filteredGpo.id } })]
+      }
+    });
+
+    // An explicit Deny Apply Group Policy ACE must override a later Allow.
+    filteredDescriptor.dacl.unshift({
+      aceType: 'deny',
+      trusteeSid: applyGroup.objectSid!,
+      accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
+    const deniedByExplicitAce = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
+      targetObjectId: targetUser.id,
+      category: 'user'
+    }, 'corr-gpo-filter-explicit-deny');
+    expect(deniedByExplicitAce).toMatchObject({
+      ok: true,
+      result: {
+        appliedGpos: [],
+        ignoredGpos: [expect.objectContaining({
+          gpoObjectId: filteredGpo.id, reason: 'security-filter-no-apply'
+        })]
+      }
+    });
   });
 
   it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
