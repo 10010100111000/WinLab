@@ -2383,7 +2383,11 @@ export class DirectoryEngine {
             || previousFlags < 0 || previousFlags > 0xffffffff) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO flags attribute is missing or invalid.'), changed: false };
           }
-          const nextFlags = (statusArguments.userDisabled ? 1 : 0)
+          // Only bits 0 and 1 are defined by MS-GPOL. Preserve any
+          // implementation-specific bits so changing one known state does
+          // not silently destroy flags owned by a future extension.
+          const nextFlags = (previousFlags & ~3)
+            | (statusArguments.userDisabled ? 1 : 0)
             | (statusArguments.computerDisabled ? 2 : 0);
           if (nextFlags === previousFlags) {
             return {
