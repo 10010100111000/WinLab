@@ -31,7 +31,7 @@ import {
   type DirectoryObjectClassName
 } from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
-import { decodeRegistryPolicyBase64 } from './RegistryPolicyFile';
+import { decodeRegistryPolicyBase64, mergeRegistryPolicyEntries } from './RegistryPolicyFile';
 import { canonicalizeDnsName } from '../protocol/DnsWire';
 
 export type DirectoryEngineErrorCode =
@@ -4004,6 +4004,69 @@ export class DirectoryEngine {
               gptIniVersion,
               gptIniPath,
               sysvolReplicaVersion: sysvol.version
+            },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
+        }
+        case 'gpo.process': {
+          const args = request.arguments;
+          // Reuse the authoritative target-token, scope, inheritance and ACL evaluation.
+          const effective = await this.execute(labId, callerMachineId, runtimeId, 'gpo.effective', {
+            targetObjectId: args.targetObjectId,
+            category: args.category,
+            domainControllerId: args.domainControllerId
+          }, correlationId + ':effective', authContext);
+          if (!effective.ok) return effective;
+          const effectiveResult = effective.result as {
+            targetObjectId: string;
+            targetDomainControllerId: string;
+            category: 'user' | 'computer';
+            appliedGpos: Array<{ gpoObject: DirectoryObjectRecord; applicationOrder: number; scopeObjectId: string; enforced: boolean }>;
+            ignoredGpos: Array<{ gpoObjectId: string; scopeObjectId: string; reason: string }>;
+          };
+          const policySources: Array<{
+            gpoObjectId: string;
+            displayName: string;
+            applicationOrder: number;
+            enforced: boolean;
+            entries: ReturnType<typeof decodeRegistryPolicyBase64>;
+          }> = [];
+          for (const applied of effectiveResult.appliedGpos) {
+            const read = await this.execute(labId, callerMachineId, runtimeId, 'gpo.gpt.read', {
+              gpoObjectId: applied.gpoObject.id,
+              category: args.category
+            }, correlationId + ':gpt:' + applied.gpoObject.id, authContext);
+            if (!read.ok) return read;
+            const gpt = read.result as { exists: boolean; contentBase64: string | null; domainControllerId: string };
+            if (gpt.domainControllerId !== effectiveResult.targetDomainControllerId) {
+              return failure('DIRECTORY_REPLICA_UNAVAILABLE',
+                'The GPO scope result and SYSVOL policy data were read from different Domain Controller replicas.');
+            }
+            const displayName = applied.gpoObject.attributes.displayName?.find(value => value.type === 'string')?.value
+              || applied.gpoObject.objectGuid;
+            policySources.push({
+              gpoObjectId: applied.gpoObject.id,
+              displayName,
+              applicationOrder: applied.applicationOrder,
+              enforced: applied.enforced,
+              entries: gpt.exists && gpt.contentBase64 ? decodeRegistryPolicyBase64(gpt.contentBase64) : []
+            });
+          }
+          const merged = mergeRegistryPolicyEntries(policySources);
+          return {
+            ok: true,
+            result: {
+              targetObjectId: effectiveResult.targetObjectId,
+              targetDomainControllerId: effectiveResult.targetDomainControllerId,
+              category: effectiveResult.category,
+              appliedGpos: policySources.map(({ entries, ...source }) => ({
+                ...source,
+                registryPolicyEntryCount: entries.length
+              })),
+              ignoredGpos: effectiveResult.ignoredGpos,
+              resultantPolicy: merged.values,
+              deletedValues: merged.deletedValues,
+              unsupportedDirectives: merged.unsupportedDirectives
             },
             directoryRevision: lab.runtimeState.directoryRevision
           };

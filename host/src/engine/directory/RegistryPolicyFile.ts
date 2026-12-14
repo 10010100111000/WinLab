@@ -55,7 +55,9 @@ export function parseRegistryPolicyFile(bytes: Uint8Array): RegistryPolicyEntry[
       data = decodeUtf16(dataBytes).split('\u0000').filter(Boolean);
     } else data = Array.from(dataBytes);
     const directive = valueName.toLowerCase();
-    const action: RegistryPolicyEntry['action'] = directive === '**del.' ? 'delete-value' : directive === '**delvals.' ? 'delete-values' : directive === '**deletekeys' ? 'delete-key' : directive.startsWith('**') ? 'unsupported-directive' : 'set';
+    const action: RegistryPolicyEntry['action'] = directive.startsWith('**del.') && valueName.length > 6
+      ? 'delete-value' : directive === '**delvals' || directive === '**delvals.'
+        ? 'delete-values' : directive.startsWith('**') ? 'unsupported-directive' : 'set';
     entries.push({ key, valueName, type: type as RegistryPolicyValueType, data, action });
   }
   return entries;
@@ -65,4 +67,70 @@ export function decodeRegistryPolicyBase64(value: string): RegistryPolicyEntry[]
   let canonical = ''; for (let i = 0; i < binary.length; i += 1) canonical += String.fromCharCode(binary.charCodeAt(i));
   if (btoa(canonical) !== value) throw new Error('Registry.pol Base64 is not canonical.');
   return parseRegistryPolicyFile(Uint8Array.from(binary, character => character.charCodeAt(0)));
+}
+
+
+export interface RegistryPolicySource {
+  gpoObjectId: string;
+  displayName: string;
+  applicationOrder: number;
+  enforced: boolean;
+  entries: RegistryPolicyEntry[];
+}
+export interface ResultantRegistryPolicyValue {
+  key: string;
+  valueName: string;
+  type: RegistryPolicyValueType;
+  data: RegistryPolicyEntry['data'];
+  winningGpoId: string;
+  winningGpoName: string;
+  applicationOrder: number;
+}
+export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
+  values: ResultantRegistryPolicyValue[];
+  deletedValues: Array<{ key: string; valueName: string; deletedByGpoId: string; deletedByGpoName: string }>;
+  unsupportedDirectives: Array<{ key: string; valueName: string; gpoObjectId: string; displayName: string }>;
+} {
+  const values = new Map<string, ResultantRegistryPolicyValue>();
+  const deletedValues: Array<{ key: string; valueName: string; deletedByGpoId: string; deletedByGpoName: string }> = [];
+  const unsupportedDirectives: Array<{ key: string; valueName: string; gpoObjectId: string; displayName: string }> = [];
+  const keyId = (key: string) => key.toLowerCase();
+  const valueId = (key: string, name: string) => keyId(key) + '\\u0000' + name.toLowerCase();
+  for (const source of [...sources].sort((a, b) => a.applicationOrder - b.applicationOrder)) {
+    for (const entry of source.entries) {
+      if (entry.action === 'set') {
+        values.set(valueId(entry.key, entry.valueName), {
+          key: entry.key, valueName: entry.valueName, type: entry.type, data: entry.data,
+          winningGpoId: source.gpoObjectId, winningGpoName: source.displayName,
+          applicationOrder: source.applicationOrder
+        });
+        continue;
+      }
+      if (entry.action === 'delete-value') {
+        const targetName = entry.valueName.slice(6);
+        const id = valueId(entry.key, targetName);
+        if (values.delete(id)) deletedValues.push({
+          key: entry.key, valueName: targetName,
+          deletedByGpoId: source.gpoObjectId, deletedByGpoName: source.displayName
+        });
+        continue;
+      }
+      if (entry.action === 'delete-values') {
+        for (const [id, existing] of [...values.entries()]) {
+          if (keyId(existing.key) !== keyId(entry.key)) continue;
+          values.delete(id);
+          deletedValues.push({
+            key: existing.key, valueName: existing.valueName,
+            deletedByGpoId: source.gpoObjectId, deletedByGpoName: source.displayName
+          });
+        }
+        continue;
+      }
+      unsupportedDirectives.push({
+        key: entry.key, valueName: entry.valueName,
+        gpoObjectId: source.gpoObjectId, displayName: source.displayName
+      });
+    }
+  }
+  return { values: [...values.values()], deletedValues, unsupportedDirectives };
 }

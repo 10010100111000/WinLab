@@ -169,6 +169,14 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('gpo.process'),
+    arguments: z.object({
+      targetObjectId: id,
+      category: z.enum(['user', 'computer']),
+      domainControllerId: id.optional()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('gpo.gpt.read'),
     arguments: z.object({
       gpoObjectId: id,

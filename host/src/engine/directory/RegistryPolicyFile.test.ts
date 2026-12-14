@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRegistryPolicyFile } from './RegistryPolicyFile';
+import { mergeRegistryPolicyEntries, parseRegistryPolicyFile } from './RegistryPolicyFile';
 function utf16(value: string): number[] { const out: number[] = []; for (let i = 0; i < value.length; i++) { const n = value.charCodeAt(i); out.push(n & 255, n >>> 8); } return [...out, 0, 0]; }
 function makePol(records: Array<{ key: string; name: string; type: number; data: number[] }>): Uint8Array {
   const out = [0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0];
@@ -16,7 +16,32 @@ describe('Registry.pol parser', () => {
     ]))).toMatchObject([{ valueName: 'Banner', data: 'hello', action: 'set' }, { valueName: 'Enabled', data: 1, action: 'set' }]);
   });
   it('preserves deletion directives as operations', () => {
-    expect(parseRegistryPolicyFile(makePol([{ key: 'Software\\Policies\\Example', name: '**Del.', type: 1, data: utf16('') }]))[0].action).toBe('delete-value');
+    expect(parseRegistryPolicyFile(makePol([{ key: 'Software\\Policies\\Example', name: '**Del.LegacyValue', type: 1, data: utf16('') }]))[0].action).toBe('delete-value');
+  });
+  it('merges GPO values by application order and records the winning GPO', () => {
+    const merged = mergeRegistryPolicyEntries([
+      { gpoObjectId: 'domain', displayName: 'Domain Policy', applicationOrder: 1, enforced: false, entries: [
+        { key: 'Software\\Policies\\Example', valueName: 'Mode', type: 4, data: 1, action: 'set' }
+      ] },
+      { gpoObjectId: 'ou', displayName: 'OU Policy', applicationOrder: 2, enforced: false, entries: [
+        { key: 'software\\policies\\example', valueName: 'mode', type: 4, data: 2, action: 'set' }
+      ] }
+    ]);
+    expect(merged.values).toHaveLength(1);
+    expect(merged.values[0]).toMatchObject({ data: 2, winningGpoId: 'ou', winningGpoName: 'OU Policy', applicationOrder: 2 });
+  });
+  it('applies value deletion and delete-all-values directives from later GPOs', () => {
+    const merged = mergeRegistryPolicyEntries([
+      { gpoObjectId: 'base', displayName: 'Base', applicationOrder: 1, enforced: false, entries: [
+        { key: 'Software\\Policies\\Example', valueName: 'Keep', type: 4, data: 1, action: 'set' },
+        { key: 'Software\\Policies\\Example', valueName: 'Remove', type: 4, data: 2, action: 'set' }
+      ] },
+      { gpoObjectId: 'later', displayName: 'Later', applicationOrder: 2, enforced: false, entries: [
+        { key: 'Software\\Policies\\Example', valueName: '**Del.Remove', type: 1, data: '', action: 'delete-value' }
+      ] }
+    ]);
+    expect(merged.values.map(value => value.valueName)).toEqual(['Keep']);
+    expect(merged.deletedValues).toMatchObject([{ valueName: 'Remove', deletedByGpoId: 'later' }]);
   });
   it('rejects invalid signatures, unsupported types and truncated records', () => {
     expect(() => parseRegistryPolicyFile(new Uint8Array([1, 2, 3]))).toThrow(/signature/);
