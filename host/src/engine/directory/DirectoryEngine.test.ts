@@ -761,13 +761,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .map(object => 'Policies/{' + object.objectGuid.toUpperCase() + '}/GPT.INI');
     const ordinaryUser = await createDirectoryObject('user', 'gpo-reader');
     const ordinaryPassword = 'Gpo-Reader-Test!2026';
-    const ordinaryAuth = new DirectoryAuthenticationEngine(repository as unknown as LabRepository, secretVault, () => now);
-    expect(await ordinaryAuth.resetPassword(labId, 'server-02', runtimeId, context.sessionId,
+    expect(await auth.resetPassword(labId, 'server-02', runtimeId, context.sessionId,
       ordinaryUser.id, ordinaryPassword, repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
-    const ordinaryLogin = await ordinaryAuth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
+    const ordinaryLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
     expect(ordinaryLogin.ok).toBe(true);
     if (!ordinaryLogin.ok) return;
-    const ordinaryContext = ordinaryAuth.getContext(ordinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
+    const ordinaryContext = auth.getContext(ordinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
     expect(ordinaryContext).toBeTruthy();
     if (!ordinaryContext) return;
     const beforeUnauthorizedDelete = structuredClone(repository.lab);
