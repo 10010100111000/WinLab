@@ -752,7 +752,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'dGVzdA==', version: 1
     });
     expect(currentSysvol.files['Policies/{' + guid + '}/GPT.INI']).toMatchObject({
-      contentBase64: Buffer.from('[General]\r\nVersion=1\r\n').toString('base64'),
+      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTENCg==',
       version: 1
     });
 
@@ -764,6 +764,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expectedRevision: userPolicy.directoryRevision
     }, 'corr-gpo-update-computer-policy', context);
     expect(computerPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65537 } });
+    if (!computerPolicy.ok) return;
     currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toMatchObject({
       contentBase64: 'AP8Q', version: 65537
