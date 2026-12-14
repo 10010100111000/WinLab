@@ -298,6 +298,27 @@ function defaultDacl(domainSid: string): AccessControlEntry[] {
   ];
 }
 
+function addDefaultGpoApplyAce(replica: DirectoryReplicaState, gpo: DirectoryObjectRecord): void {
+  const descriptor = gpo.securityDescriptorId
+    ? replica.securityDescriptors[gpo.securityDescriptorId] : undefined;
+  if (!descriptor) throw new Error('A Group Policy Object has no Security Descriptor.');
+  const applyGuid = 'edacfd8f-ffb3-11d1-b41d-00a0c968f939';
+  if (!descriptor.dacl.some(ace => ace.aceType === 'allow'
+    && ace.trusteeSid.toUpperCase() === 'S-1-5-11'
+    && ace.objectTypeGuid?.replace(/^\\{|\\}$/g, '').toLowerCase() === applyGuid)) {
+    descriptor.dacl.push({
+      aceType: 'allow',
+      trusteeSid: 'S-1-5-11',
+      accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
+    descriptor.revision += 1;
+  }
+}
+
 function addObject(
   replica: DirectoryReplicaState,
   partitionId: string,
@@ -865,6 +886,8 @@ function createForest(
     gPCFunctionalityVersion: integerValue(2),
     flags: integerValue(0)
   }, { objectGuid: defaultDcPolicyGuid });
+  addDefaultGpoApplyAce(domainReplica, defaultDomainPolicy);
+  addDefaultGpoApplyAce(domainReplica, defaultDcPolicy);
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainRoot.id, defaultDomainPolicy.id, 'gpo-link', { order: 1, flags: 0 });
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllersOu.id, defaultDcPolicy.id, 'gpo-link', { order: 1, flags: 0 });
 
@@ -2921,6 +2944,7 @@ export class DirectoryEngine {
               gPCFunctionalityVersion: integerValue(2),
               flags: integerValue(0)
             }, { objectGuid: guid, ownerSid: authContext?.principalSid || callerDomain.domainSid + '-512' });
+          addDefaultGpoApplyAce(writer.replica, object);
           const relativePath = 'Policies/' + guidWithBraces + '/GPT.INI';
           sysvol.files[relativePath] = {
             path: relativePath,
