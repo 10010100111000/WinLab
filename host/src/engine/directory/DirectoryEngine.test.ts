@@ -720,6 +720,51 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       return currentContext;
     };
     let context = await loginAdmin();
+    const initialGptVersion = repository.lab.runtimeState.sysvolReplicas[dc.id]
+      .files['Policies/{' + guid + '}/GPT.INI'].version;
+    const statusCases = [
+      { userDisabled: true, computerDisabled: false, flags: 1 },
+      { userDisabled: false, computerDisabled: true, flags: 2 },
+      { userDisabled: true, computerDisabled: true, flags: 3 },
+      { userDisabled: false, computerDisabled: false, flags: 0 }
+    ];
+    for (const status of statusCases) {
+      const statusResult = await engine.execute(labId, 'server-02', runtimeId, 'gpo.status.update', {
+        gpoObjectId: result.object.id,
+        userDisabled: status.userDisabled,
+        computerDisabled: status.computerDisabled,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      }, 'corr-gpo-status-' + status.flags, context);
+      expect(statusResult).toMatchObject({
+        ok: true,
+        result: {
+          flags: status.flags,
+          userDisabled: status.userDisabled,
+          computerDisabled: status.computerDisabled,
+          changed: true
+        }
+      });
+      if (!statusResult.ok) return;
+      context = await loginAdmin();
+      const statusReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+        .find(replica => replica.partitionId === domain.namingContextPartitionId)!;
+      expect(statusReplica.objects[result.object.id].attributes.flags)
+        .toEqual([{ type: 'integer', value: status.flags }]);
+      expect(statusReplica.objects[result.object.id].attributes.versionNumber)
+        .toEqual([{ type: 'integer', value: 0 }]);
+      expect(repository.lab.runtimeState.sysvolReplicas[dc.id]
+        .files['Policies/{' + guid + '}/GPT.INI'].version).toBe(initialGptVersion);
+    }
+    const noOpStatusRevision = repository.lab.runtimeState.directoryRevision;
+    const noOpStatus = await engine.execute(labId, 'server-02', runtimeId, 'gpo.status.update', {
+      gpoObjectId: result.object.id,
+      userDisabled: false,
+      computerDisabled: false,
+      expectedRevision: noOpStatusRevision
+    }, 'corr-gpo-status-noop', context);
+    expect(noOpStatus).toMatchObject({ ok: true, result: { flags: 0, changed: false } });
+    expect(noOpStatus.directoryRevision).toBe(noOpStatusRevision);
+
     const gpoRecord = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(replica => replica.partitionId === domain.namingContextPartitionId)!.objects[result.object.id];
     const originalFunctionalityVersion = structuredClone(gpoRecord.attributes.gPCFunctionalityVersion);
