@@ -1265,8 +1265,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(afterDelete.ok).toBe(true);
     if (afterDelete.ok) {
       const remaining = afterDelete.result as Array<{ object: DirectoryObjectRecord }>;
-      expect(remaining).toHaveLength(2);
+      expect(remaining).toHaveLength(3);
       expect(remaining.some(item => item.object.id === result.object.id)).toBe(false);
+      expect(remaining.some(item => item.object.attributes.displayName?.[0]?.value
+        === 'Workstation Security Baseline Copy')).toBe(true);
     }
   });
 
