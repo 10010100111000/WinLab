@@ -1994,9 +1994,16 @@ export class DirectoryEngine {
           }
           const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
           if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND', 'The active Domain Controller has no SYSVOL Replica.'), changed: false };
-          const deletePermission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.Delete);
-          if (!deletePermission.granted) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Deleting a GPO requires Delete permission on its Group Policy Container.', deletePermission.result as unknown as Record<string, unknown>), changed: false };
+          const gpoParent = gpo.parentId ? writer.replica.objects[gpo.parentId] : undefined;
+          const deleteObjectPermission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.Delete);
+          const deleteChildPermission = gpoParent
+            ? checkAccess(current, writer.replica, gpoParent, DirectoryAccessMask.DeleteChild,
+              'f30e3bc2-9ff0-11d1-b603-0000f80367c1')
+            : { granted: false };
+          if (!deleteObjectPermission.granted && !deleteChildPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+              'Deleting a GPO requires Delete on the Group Policy Container or Delete Child for groupPolicyContainer on its parent.',
+              { deleteObject: deleteObjectPermission.result, deleteChild: deleteChildPermission.result }), changed: false };
           }
           const relatedLinks = Object.values(writer.replica.linkedValues)
             .filter(link => link.kind === 'gpo-link' && link.targetObjectId === gpo.id);
