@@ -1909,11 +1909,13 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
   await finishOobe(runtime, 'PowerShell-Registry!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    const session = new ws.ps.Session({ console: new ws.term.TextConsole() });
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
     const commands = [];
     const execute = async (command: string) => {
-      const output = await session.execute(command);
-      commands.push({ command, output: String(output), errors: session.errors.map((e: any) => e.message) });
+      await session.execute(command);
+      commands.push({ command, output: console.text(), errors: session.errors.map((e: any) => e.message) });
+      console.clear();
       session.errors.length = 0;
     };
     const path = 'HKLM:\\Software\\Policies\\TryToPwn\\PSProvider';
