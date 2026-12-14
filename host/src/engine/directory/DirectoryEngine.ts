@@ -188,6 +188,63 @@ function decodeBase64Bytes(value: string): Uint8Array | null {
   }
 }
 
+function isValidRegistryPolicyFile(bytes: Uint8Array): boolean {
+  if (bytes.length < 8 || bytes[0] !== 0x50 || bytes[1] !== 0x52
+    || bytes[2] !== 0x65 || bytes[3] !== 0x67) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(4, true) !== 1) return false;
+  const allowedTypes = new Set([1, 2, 3, 4, 5, 7, 11]);
+  let offset = 8;
+  const expectWide = (character: string) => {
+    if (offset + 2 > bytes.length || bytes[offset] !== character.charCodeAt(0) || bytes[offset + 1] !== 0) return false;
+    offset += 2;
+    return true;
+  };
+  const readIdentifier = (kind: 'key' | 'value'): string | null => {
+    let value = '';
+    while (offset + 1 < bytes.length) {
+      const code = bytes[offset] | (bytes[offset + 1] << 8);
+      offset += 2;
+      if (code === 0) return value;
+      const valid = kind === 'key'
+        ? (code >= 0x20 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e)
+        : code >= 0x20 && code <= 0x7e;
+      if (!valid) return null;
+      value += String.fromCharCode(code);
+      if (kind === 'value' && value.length > 259) return null;
+    }
+    return null;
+  };
+  while (offset < bytes.length) {
+    if (!expectWide('[')) return false;
+    const key = readIdentifier('key');
+    if (!key || key.split('\\').some(segment => !segment)
+      || /^(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)(\\|$)/i.test(key)) return false;
+    if (!expectWide(';')) return false;
+    const value = readIdentifier('value');
+    if (!value || value.length > 259) return false;
+    if (!expectWide(';') || offset + 4 > bytes.length) return false;
+    const type = view.getUint32(offset, true);
+    offset += 4;
+    if (!allowedTypes.has(type) || !expectWide(';') || offset + 4 > bytes.length) return false;
+    const size = view.getUint32(offset, true);
+    offset += 4;
+    if (size > 0xffff || !expectWide(';') || offset + size > bytes.length) return false;
+    const dataStart = offset;
+    offset += size;
+    const dataLength = size;
+    if ((type === 1 || type === 2) && (dataLength < 2 || dataLength % 2
+      || bytes[offset - 2] !== 0 || bytes[offset - 1] !== 0)) return false;
+    if ((type === 4 || type === 5) && dataLength !== 4) return false;
+    if (type === 7 && (dataLength < 4 || dataLength % 2
+      || bytes[offset - 4] !== 0 || bytes[offset - 3] !== 0
+      || bytes[offset - 2] !== 0 || bytes[offset - 1] !== 0)) return false;
+    if (type === 11 && dataLength !== 8) return false;
+    if (dataStart + dataLength !== offset || !expectWide(']')) return false;
+  }
+  return offset === bytes.length;
+}
+
 function decodeBase64Utf8(value: string): string | null {
   const bytes = decodeBase64Bytes(value);
   if (!bytes) return null;
@@ -2114,11 +2171,8 @@ export class DirectoryEngine {
           let extensionAttribute: 'gPCUserExtensionNames' | 'gPCMachineExtensionNames' | null = null;
           let extensionEnabled = false;
           if (isRegistryPolicyFile) {
-            if (decodedContent.length < 8 || decodedContent[0] !== 0x50 || decodedContent[1] !== 0x52
-              || decodedContent[2] !== 0x65 || decodedContent[3] !== 0x67
-              || decodedContent[4] !== 1 || decodedContent[5] !== 0
-              || decodedContent[6] !== 0 || decodedContent[7] !== 0) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Registry.pol must use the PReg signature and version 1 header.'), changed: false };
+            if (!isValidRegistryPolicyFile(decodedContent)) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Registry.pol does not conform to the MS-GPREG version 1 message syntax.'), changed: false };
             }
             extensionAttribute = updateArguments.category === 'user'
               ? 'gPCUserExtensionNames' : 'gPCMachineExtensionNames';
