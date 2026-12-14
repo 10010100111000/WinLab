@@ -254,6 +254,7 @@ function isValidRegistryPolicyFile(bytes: Uint8Array): boolean {
       || bytes[offset - 4] !== 0 || bytes[offset - 3] !== 0
       || bytes[offset - 2] !== 0 || bytes[offset - 1] !== 0)) return false;
     if (type === 7 && dataLength > 4) {
+      if (bytes[dataStart] === 0 && bytes[dataStart + 1] === 0) return false;
       for (let index = dataStart; index < offset - 4; index += 2) {
         if (bytes[index] === 0 && bytes[index + 1] === 0
           && bytes[index + 2] === 0 && bytes[index + 3] === 0) return false;
