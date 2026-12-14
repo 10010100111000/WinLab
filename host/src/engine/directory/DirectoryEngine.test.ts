@@ -760,10 +760,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       gpoObjectId: result.object.id,
       category: 'computer',
       relativePath: 'Machine/Registry.pol',
-      contentBase64: 'dGVzdA==',
+      contentBase64: 'AP8Q',
       expectedRevision: userPolicy.directoryRevision
     }, 'corr-gpo-update-computer-policy', context);
     expect(computerPolicy).toMatchObject({ ok: true, result: { gpcVersion: 65537 } });
+    currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    expect(currentSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toMatchObject({
+      contentBase64: 'AP8Q', version: 65537
+    });
     const secondUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'user',
