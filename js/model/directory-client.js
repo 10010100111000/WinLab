@@ -268,7 +268,7 @@
             targetObjectId: user.object.id, category: 'user'
           });
           guard();
-          results.user = WS.gpo.applyHostedResultantPolicy('user', response.result);
+          results.user = WS.gpo.applyHostedResultantPolicy('user', response.result, session.principalSid);
         }
       } else {
         results.user = { ok: false, skipped: true, reason: 'user-not-authenticated' };
