@@ -804,7 +804,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       category: 'user',
       relativePath: 'User/Registry.pol',
       gpcVersion: 65536,
-      gPCUserExtensionNames: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957E-509E-11D1-A7CC-0000F87571E3}]',
+      gPCUserExtensionNames: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]',
       gPCMachineExtensionNames: null,
       gptIniPath: 'Policies/{' + guid + '}/GPT.INI'
     });
@@ -813,7 +813,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(currentReplica.objects[result.object.id].attributes.versionNumber).toEqual([{ type: 'integer', value: 65536 }]);
     expect(currentReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toEqual([{
       type: 'string',
-      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957E-509E-11D1-A7CC-0000F87571E3}]'
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]'
     }]);
     expect(currentReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toBeUndefined();
     let currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
@@ -853,7 +853,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     expect(currentReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toEqual([{
       type: 'string',
-      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957D-509E-11D1-A7CC-0000F87571E3}]'
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]'
     }]);
     currentSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(currentSysvol.files['Policies/{' + guid + '}/Machine/Registry.pol']).toMatchObject({
@@ -978,7 +978,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(afterClearReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toBeUndefined();
     expect(afterClearReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toEqual([{
       type: 'string',
-      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957D-509E-11D1-A7CC-0000F87571E3}]'
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]'
     }]);
     const refreshedOrdinaryLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
     expect(refreshedOrdinaryLogin.ok).toBe(true);
