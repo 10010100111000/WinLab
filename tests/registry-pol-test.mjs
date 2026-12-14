@@ -62,7 +62,7 @@ test('round-trips all Registry Extension Encoding data types without changing in
   const decoded = codec.decode(encoded);
   assert.deepEqual(Array.from(decoded, entry => entry.value), entries.map(entry => entry.value));
   assert.deepEqual(Array.from(decoded, entry => entry.typeName), entries.map(entry => entry.type));
-  assert.deepEqual(Array.from(decoded, entry => entry.data), [
+  assert.deepEqual(Array.from(decoded, entry => Array.isArray(entry.data) ? Array.from(entry.data) : entry.data), [
     'hello',
     '%SystemRoot%\\Temp',
     Uint8Array.from([0, 1, 127, 255]),
