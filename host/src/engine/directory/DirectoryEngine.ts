@@ -2106,6 +2106,21 @@ export class DirectoryEngine {
           if (!decodedContent || decodedContent.length > 3_000_000) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The policy content must be canonical Base64 and no larger than 3 MB.'), changed: false };
           }
+          const registryPolicyPath = (updateArguments.category === 'user' ? 'User/Registry.pol' : 'Machine/Registry.pol');
+          const isRegistryPolicyFile = path.toLowerCase() === registryPolicyPath.toLowerCase();
+          let extensionAttribute: 'gPCUserExtensionNames' | 'gPCMachineExtensionNames' | null = null;
+          let extensionEnabled = false;
+          if (isRegistryPolicyFile) {
+            if (decodedContent.length < 8 || decodedContent[0] !== 0x50 || decodedContent[1] !== 0x52
+              || decodedContent[2] !== 0x65 || decodedContent[3] !== 0x67
+              || decodedContent[4] !== 1 || decodedContent[5] !== 0
+              || decodedContent[6] !== 0 || decodedContent[7] !== 0) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Registry.pol must use the PReg signature and version 1 header.'), changed: false };
+            }
+            extensionAttribute = updateArguments.category === 'user'
+              ? 'gPCUserExtensionNames' : 'gPCMachineExtensionNames';
+            extensionEnabled = decodedContent.length > 8;
+          }
           const versionAttribute = gpo.attributes.versionNumber?.find(value => value.type === 'integer');
           const currentVersion = versionAttribute?.value;
           if (typeof currentVersion !== 'number' || !Number.isInteger(currentVersion)
@@ -2125,6 +2140,14 @@ export class DirectoryEngine {
           const permission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.WriteProperty, undefined, versionPath);
           if (!permission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the GPC versionNumber attribute.', permission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          let extensionListChanged = false;
+          if (extensionAttribute) {
+            const extensionUpdate = updateGpoExtensionNames(gpo, extensionAttribute, updateArguments.category, extensionEnabled);
+            if (!extensionUpdate.ok) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO extension list is malformed; the Registry policy update was aborted.'), changed: false };
+            }
+            extensionListChanged = extensionUpdate.changed;
           }
           // MS-GPOL stores the User version in the upper 16 bits and the
           // Computer version in the lower 16 bits. A counter that wraps to
@@ -2172,6 +2195,21 @@ export class DirectoryEngine {
             originatingUsn: allocator.value,
             localUsn: allocator.value
           };
+          if (extensionAttribute && extensionListChanged) {
+            const extensionMetadataKey = gpo.id + ':' + extensionAttribute.toLowerCase();
+            const previousExtension = writer.replica.attributeReplicationMetadata[extensionMetadataKey];
+            allocator.value += 1;
+            writer.replica.attributeReplicationMetadata[extensionMetadataKey] = {
+              objectId: gpo.id,
+              attributeName: extensionAttribute,
+              version: (previousExtension?.version || 0) + 1,
+              originatingChangeTime: now,
+              originatingInvocationId: writer.replica.invocationId,
+              originatingUsn: allocator.value,
+              localUsn: allocator.value
+            };
+          }
+          gpo.usnChanged = allocator.value;
           writer.replica.highestCommittedUsn = allocator.value;
           writer.replica.revision += 1;
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
