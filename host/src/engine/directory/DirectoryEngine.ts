@@ -1079,6 +1079,39 @@ function findDirectoryWriter(
   return { ok: true, domain, dc, replica };
 }
 
+function findDirectoryReader(
+  lab: LabRecord,
+  callerMachineId: string,
+  runtimeId: string,
+  partitionId: string
+): { ok: true; domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState } | { ok: false; error: DirectoryEngineError } {
+  const machine = lab.blueprint.machines[callerMachineId];
+  const machineRuntime = lab.runtimeState.machines[callerMachineId];
+  if (!machine || !machineRuntime) return { ok: false, error: { code: 'DIRECTORY_MACHINE_NOT_FOUND', message: 'The caller Machine does not exist.' } };
+  if (machineRuntime.powerState !== 'running' || machineRuntime.bootState !== 'ready') {
+    return { ok: false, error: { code: 'DIRECTORY_MACHINE_NOT_READY', message: 'GPO reads require a running, ready Domain Controller.' } };
+  }
+  const facts = lab.runtimeState.machineCapabilities[callerMachineId];
+  if (!facts || facts.runtimeId !== runtimeId) {
+    return { ok: false, error: { code: 'DIRECTORY_RUNTIME_MISMATCH', message: 'The capability snapshot does not belong to the calling Runtime.' } };
+  }
+  if (!facts.installedRoles.includes('AD-Domain-Services') || facts.windowsServices.NTDS !== 'running') {
+    return { ok: false, error: { code: 'DIRECTORY_NTDS_NOT_RUNNING', message: 'The caller Runtime has not reported an active AD DS / NTDS service.' } };
+  }
+  const dc = Object.values(lab.runtimeState.domainControllers)
+    .find(candidate => candidate.machineId === callerMachineId && candidate.promotionState === 'active' && candidate.ntdsServiceState === 'running');
+  if (!dc) return { ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED', message: 'GPO reads are restricted to an active Domain Controller Runtime.' } };
+  const domain = lab.runtimeState.domains[dc.domainId];
+  const partition = lab.runtimeState.directoryPartitions[partitionId];
+  if (!domain || !partition || partition.kind !== 'domain' || partition.domainId !== domain.id || partition.forestId !== domain.forestId) {
+    return { ok: false, error: { code: 'DIRECTORY_PARTITION_NOT_FOUND', message: 'The selected Domain Naming Context does not exist.' } };
+  }
+  const replica = Object.values(lab.runtimeState.directoryReplicas)
+    .find(candidate => candidate.domainControllerId === dc.id && candidate.partitionId === partitionId);
+  if (!replica) return { ok: false, error: { code: 'DIRECTORY_REPLICA_UNAVAILABLE', message: 'The Domain Controller has no Replica for this Naming Context.' } };
+  return { ok: true, domain, dc, replica };
+}
+
 function validateUniqueDirectoryAttributes(
   lab: LabRecord,
   partitionId: string,
