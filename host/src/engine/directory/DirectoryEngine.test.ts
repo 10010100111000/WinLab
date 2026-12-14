@@ -1026,8 +1026,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const beforeExtensionCleanupReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const gpoForAclCleanup = beforeExtensionCleanupReplica.objects[result.object.id];
+    expect(gpoForAclCleanup.securityDescriptorId).toBeTruthy();
+    if (!gpoForAclCleanup.securityDescriptorId) return;
     const gpoDescriptor = beforeExtensionCleanupReplica.securityDescriptors[gpoForAclCleanup.securityDescriptorId];
-    const versionAceIndex = gpoDescriptor.dacl.findIndex(ace =>
+    expect(gpoDescriptor).toBeTruthy();
+    if (!gpoDescriptor) return;
+    const versionAceIndex = gpoDescriptor.dacl.findIndex((ace: AccessControlEntry) =>
       ace.trusteeSid === ordinaryUser.objectSid && ace.objectTypeGuid === 'bf967a76-0de6-11d0-a285-00aa003049e2');
     expect(versionAceIndex).toBeGreaterThanOrEqual(0);
     const removeVersionOnlyAce = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.remove', {
