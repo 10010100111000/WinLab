@@ -973,6 +973,42 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
 
     context = await loginAdmin();
+    const versionOnlyAce = {
+      aceType: 'allow' as const,
+      trusteeSid: ordinaryUser.objectSid!,
+      accessMask: 0x20,
+      objectTypeGuid: 'bf967a76-0de6-11d0-a285-00aa003049e2',
+      inheritanceFlags: [],
+      propagationFlags: [] as Array<'no-propagate' | 'inherit-only'>,
+      inherited: false as const
+    };
+    const grantVersionOnly = await engine.execute(labId, 'server-02', runtimeId, 'security-descriptor.ace.add', {
+      objectId: result.object.id,
+      section: 'dacl',
+      ace: versionOnlyAce,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-grant-version-only-write', context);
+    expect(grantVersionOnly.ok).toBe(true);
+    context = await loginAdmin();
+    const versionOnlyLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
+    expect(versionOnlyLogin.ok).toBe(true);
+    if (!versionOnlyLogin.ok) return;
+    const versionOnlyContext = auth.getContext(versionOnlyLogin.session.sessionId, labId, 'server-02', runtimeId);
+    expect(versionOnlyContext).toBeTruthy();
+    if (!versionOnlyContext) return;
+    const extensionWriteDenied = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
+      gpoObjectId: result.object.id,
+      category: 'user',
+      relativePath: 'User/Registry.pol',
+      contentBase64: 'UFJlZwEAAAA=',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-extension-write-denied', versionOnlyContext);
+    expect(extensionWriteDenied).toMatchObject({
+      ok: false,
+      error: { code: 'DIRECTORY_NOT_AUTHORIZED', message: expect.stringContaining('gPCUserExtensionNames') }
+    });
+
+    context = await loginAdmin();
     const beforeExtensionCleanupReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     beforeExtensionCleanupReplica.objects[result.object.id].attributes.gPCUserExtensionNames = [{
