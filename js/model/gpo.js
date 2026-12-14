@@ -244,7 +244,7 @@
         // GptTmpl.inf serializes Event Audit values as decimal strings ("0".."3"),
         // while the local editor supplies numbers and older imports may use labels.
         const text = String(v == null ? '' : v).trim();
-        const numeric = /^\\d+$/.test(text) ? Number(text) : null;
+        const numeric = /^\d+$/.test(text) ? Number(text) : null;
         const value = typeof v === 'number' || numeric !== null
           ? Number(v) & 3
           : (/success/i.test(text) ? 1 : 0) | (/failure/i.test(text) ? 2 : 0);
