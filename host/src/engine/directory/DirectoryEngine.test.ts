@@ -964,6 +964,13 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
 
     context = await loginAdmin();
+    const beforeExtensionCleanupReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    beforeExtensionCleanupReplica.objects[result.object.id].attributes.gPCUserExtensionNames = [{
+      type: 'string',
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{11111111-1111-1111-1111-111111111111}]'
+        + '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F73-3407-48AE-BA88-E8213C6761F1}]'
+    }];
     const clearedUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'user',
@@ -975,7 +982,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!clearedUserPolicy.ok) return;
     const afterClearReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
-    expect(afterClearReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toBeUndefined();
+    expect(afterClearReplica.objects[result.object.id].attributes.gPCUserExtensionNames).toEqual([{
+      type: 'string',
+      value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{11111111-1111-1111-1111-111111111111}]'
+    }]);
     expect(afterClearReplica.objects[result.object.id].attributes.gPCMachineExtensionNames).toEqual([{
       type: 'string',
       value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]'
