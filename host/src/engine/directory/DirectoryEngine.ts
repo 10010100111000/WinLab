@@ -4180,8 +4180,6 @@ export class DirectoryEngine {
             result: {
               targetObjectId: target.object.id,
               category: request.arguments.category,
-              targetPrincipalSid: target.object.objectSid,
-              targetTokenSids: targetToken,
               scopeChain: scopes.map(scope => ({
                 objectId: scope.id,
                 distinguishedName: scope.distinguishedName,
