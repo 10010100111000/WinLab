@@ -775,6 +775,7 @@ function createForest(
     displayName: stringValue('Default Domain Controllers Policy'),
     gPCFileSysPath: stringValue(dcPolicyPath),
     versionNumber: integerValue(0),
+    gPCFunctionalityVersion: integerValue(2),
     flags: integerValue(0)
   }, { objectGuid: defaultDcPolicyGuid });
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainRoot.id, defaultDomainPolicy.id, 'gpo-link', { order: 1, flags: 0 });
