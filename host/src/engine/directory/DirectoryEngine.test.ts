@@ -1744,8 +1744,20 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       objectTypeGuid: applyGuid
     });
     expect(directComputerApplyCheck.granted).toBe(true);
-    expect((allowedComputerByPrimaryGroup.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
-      .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(true);
+    const computerAppliedFilteredGpo = (allowedComputerByPrimaryGroup.result as {
+      appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }>;
+      ignoredGpos: Array<{ gpoObjectId: string; reason: string }>;
+    }).appliedGpos.some(item => item.gpoObject.id === filteredGpo.id);
+    if (!computerAppliedFilteredGpo) {
+      const ignoredFiltered = (allowedComputerByPrimaryGroup.result as {
+        ignoredGpos: Array<{ gpoObjectId: string; reason: string }>;
+      }).ignoredGpos.filter(item => item.gpoObjectId === filteredGpo.id);
+      throw new Error('Computer GPO security filtering diagnostics: ' + JSON.stringify({
+        targetDomainControllerId: computerEffectiveResult.targetDomainControllerId,
+        filteredGpoId: filteredGpo.id,
+        ignoredFiltered
+      }));
+    }
   });
 
   it('requires fresh Host-bound AD DS capability facts from the calling Runtime', async () => {
