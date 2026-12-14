@@ -1672,6 +1672,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         winningGpoName: 'Security Filtered User Policy'
       }]
     });
+    const refreshedPolicyReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.domainControllerId === filterDc.id && item.partitionId === domain.namingContextPartitionId)!;
+    filteredDescriptor = refreshedPolicyReplica.securityDescriptors[
+      refreshedPolicyReplica.objects[filteredGpo.id].securityDescriptorId!
+    ];
 
     const authReadIndex = filteredDescriptor.dacl.findIndex(ace =>
       ace.aceType === 'allow' && ace.trusteeSid === 'S-1-5-11'
