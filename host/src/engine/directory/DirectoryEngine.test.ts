@@ -791,6 +791,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     const beforeLegacyToolMigration = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    // Force the User half to its maximum to verify MS-GPOL counter wrap.
+    beforeLegacyToolMigration.objects[result.object.id].attributes.versionNumber = [{ type: 'integer', value: 0xffff0000 }];
+    const userWrapGpt = repository.lab.runtimeState.sysvolReplicas[dc.id]
+      .files['Policies/{' + guid + '}/GPT.INI'];
+    userWrapGpt.contentBase64 = 'W0dlbmVyYWxdDQpWZXJzaW9uPTQyOTQ5MDE3NjANCg==';
+    userWrapGpt.version = 0xffff0000;
     beforeLegacyToolMigration.objects[result.object.id].attributes.gPCUserExtensionNames = [{
       type: 'string',
       value: '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{0F6B957E-509E-11D1-A7CC-0000F87571E3}]'
@@ -848,6 +854,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       }
     });
 
+    // Force the Computer half to its maximum while preserving User=1.
+    const beforeComputerWrapReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    beforeComputerWrapReplica.objects[result.object.id].attributes.versionNumber = [{ type: 'integer', value: 0x0001ffff }];
+    const computerWrapGpt = repository.lab.runtimeState.sysvolReplicas[dc.id]
+      .files['Policies/{' + guid + '}/GPT.INI'];
+    computerWrapGpt.contentBase64 = 'W0dlbmVyYWxdDQpWZXJzaW9uPTEzMTA3MQ0K';
+    computerWrapGpt.version = 0x0001ffff;
     const computerPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: result.object.id,
       category: 'computer',
