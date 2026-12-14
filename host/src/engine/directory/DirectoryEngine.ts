@@ -2350,6 +2350,103 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'gpo.status.update') {
+      const statusArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== statusArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: statusArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+            'GPO status changes require an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const gpo = writer.replica.objects[statusArguments.gpoObjectId];
+          if (!gpo || gpo.lifecycle !== 'live'
+            || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist.'), changed: false };
+          }
+          const permission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.WriteProperty);
+          if (!permission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+              'Changing GPO status requires Write Property permission on the Group Policy Container.',
+              permission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const previousFlags = gpo.attributes.flags?.find(value => value.type === 'integer')?.value;
+          if (typeof previousFlags !== 'number' || !Number.isInteger(previousFlags)
+            || previousFlags < 0 || previousFlags > 0xffffffff) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO flags attribute is missing or invalid.'), changed: false };
+          }
+          const nextFlags = (statusArguments.userDisabled ? 1 : 0)
+            | (statusArguments.computerDisabled ? 2 : 0);
+          if (nextFlags === previousFlags) {
+            return {
+              value: { ok: true, result: {
+                gpoObjectId: gpo.id, flags: previousFlags,
+                userDisabled: (previousFlags & 1) !== 0,
+                computerDisabled: (previousFlags & 2) !== 0,
+                changed: false
+              }, directoryRevision: current.runtimeState.directoryRevision },
+              changed: false
+            };
+          }
+          const now = this.now();
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          gpo.attributes.flags = integerValue(nextFlags);
+          gpo.modifiedAt = now;
+          gpo.usnChanged = ++allocator.value;
+          const metadataKey = gpo.id + ':flags';
+          const previousMetadata = writer.replica.attributeReplicationMetadata[metadataKey];
+          writer.replica.attributeReplicationMetadata[metadataKey] = {
+            objectId: gpo.id,
+            attributeName: 'flags',
+            version: (previousMetadata?.version || 0) + 1,
+            originatingChangeTime: now,
+            originatingInvocationId: writer.replica.invocationId,
+            originatingUsn: allocator.value,
+            localUsn: allocator.value
+          };
+          writer.replica.highestCommittedUsn = allocator.value;
+          writer.replica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.gpo.status.updated', {
+            gpoObjectId: gpo.id,
+            previousFlags,
+            flags: nextFlags,
+            userDisabled: statusArguments.userDisabled,
+            computerDisabled: statusArguments.computerDisabled
+          }, writer.dc.id);
+          return {
+            value: {
+              ok: true,
+              result: {
+                gpoObjectId: gpo.id,
+                flags: nextFlags,
+                userDisabled: statusArguments.userDisabled,
+                computerDisabled: statusArguments.computerDisabled,
+                changed: true
+              },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED',
+          cause instanceof Error ? cause.message : 'The GPO status could not be persisted.');
+      }
+    }
+
     if (parsed.data.operation === 'gpo.delete') {
       const deleteArguments = parsed.data.arguments;
       try {
