@@ -105,7 +105,7 @@
           Object.keys(env).filter(k => env[k] != null).sort((a, b) => a.localeCompare(b)).forEach(k => ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: env[k], Key: k })));
           continue;
         }
-        if (/^(hklm|hkcu|cert|variable|alias|function|wsman):/i.test(raw)) {
+        if (/^(hklm|hkcu|hku|hkcr|hkcc|cert|variable|alias|function|wsman):/i.test(raw)) {
           if (/^variable:/i.test(raw)) { for (let s = ctx.session.scope; s; s = s.parent) for (const v of s.vars.values()) ctx.out(psobj('System.Management.Automation.PSVariable', { Name: v.name, Value: v.value })); continue; }
           if (/^alias:/i.test(raw)) { for (const [k, v] of Object.entries(PS.aliases)) ctx.out(aliasObj(k, v)); continue; }
           const prov = (PS.providers || {})[raw.split(':')[0].toLowerCase()]; // other files add providers (cert: in ps-cmdlets-iis.js)
