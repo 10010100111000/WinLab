@@ -1221,20 +1221,23 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .toEqual(sourceBeforeCopy.attributes.gPCUserExtensionNames);
     expect(copyResult.object.attributes.gPCMachineExtensionNames)
       .toEqual(sourceBeforeCopy.attributes.gPCMachineExtensionNames);
-    const copiedDescriptor = persistedReplica.securityDescriptors[copyResult.object.securityDescriptorId!];
+    const afterCopyReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const afterCopySysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    const copiedDescriptor = afterCopyReplica.securityDescriptors[copyResult.object.securityDescriptorId!];
     expect(copiedDescriptor.dacl).toEqual(sourceDescriptorBeforeCopy.dacl);
     expect(copiedDescriptor.ownerSid).toBe(sourceDescriptorBeforeCopy.ownerSid);
     const copiedGuid = '{' + copyResult.object.objectGuid.toUpperCase() + '}';
-    const copiedGptIni = persistedSysvol.files['Policies/' + copiedGuid + '/GPT.INI'];
+    const copiedGptIni = afterCopySysvol.files['Policies/' + copiedGuid + '/GPT.INI'];
     expect(copiedGptIni).toMatchObject({
       version: 0,
       contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTANCg=='
     });
     expect(copyResult.copiedSysvolPaths).toHaveLength(4);
-    expect(persistedSysvol.files['Policies/' + copiedGuid + '/User/Registry.pol']).toBeTruthy();
-    expect(persistedSysvol.files['Policies/' + copiedGuid + '/Machine/Registry.pol']).toBeTruthy();
-    expect(persistedSysvol.files['Policies/' + copiedGuid + '/User/Preferences.xml']).toBeTruthy();
-    expect(Object.values(persistedReplica.linkedValues).some(link =>
+    expect(afterCopySysvol.files['Policies/' + copiedGuid + '/User/Registry.pol']).toBeTruthy();
+    expect(afterCopySysvol.files['Policies/' + copiedGuid + '/Machine/Registry.pol']).toBeTruthy();
+    expect(afterCopySysvol.files['Policies/' + copiedGuid + '/User/Preferences.xml']).toBeTruthy();
+    expect(Object.values(afterCopyReplica.linkedValues).some(link =>
       link.kind === 'gpo-link' && link.targetObjectId === copyResult.object.id)).toBe(false);
 
     const deleted = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
