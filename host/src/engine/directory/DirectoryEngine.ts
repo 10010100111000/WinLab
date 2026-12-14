@@ -2372,10 +2372,16 @@ export class DirectoryEngine {
             || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist.'), changed: false };
           }
-          const permission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.WriteProperty);
+          const flagsPath = getDirectoryAttributeObjectTypePath(gpo, 'flags');
+          if (!flagsPath.length) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The flags attribute is missing from the supported Directory Schema catalog.'), changed: false };
+          }
+          const permission = checkAccess(current, writer.replica, gpo,
+            DirectoryAccessMask.WriteProperty, undefined, flagsPath);
           if (!permission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED',
-              'Changing GPO status requires Write Property permission on the Group Policy Container.',
+              'Changing GPO status requires Write Property permission on the flags attribute.',
               permission.result as unknown as Record<string, unknown>), changed: false };
           }
           const previousFlags = gpo.attributes.flags?.find(value => value.type === 'integer')?.value;
