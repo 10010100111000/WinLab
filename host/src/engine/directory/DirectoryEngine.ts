@@ -2457,6 +2457,202 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'gpo.copy') {
+      const copyArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== copyArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: copyArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+            'GPO copying requires an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const source = writer.replica.objects[copyArguments.sourceGpoObjectId];
+          if (!source || source.lifecycle !== 'live'
+            || !source.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The source Group Policy Container does not exist.'), changed: false };
+          }
+          const sourceRead = checkAccess(current, writer.replica, source, DirectoryAccessMask.ReadProperty);
+          const sourceControlRead = checkAccess(current, writer.replica, source, DirectoryAccessMask.ReadControl);
+          if (!sourceRead.granted || !sourceControlRead.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+              'Copying a GPO requires Read Property and Read Control on the source Group Policy Container.',
+              { readProperty: sourceRead.result, readControl: sourceControlRead.result }), changed: false };
+          }
+          const policies = source.parentId ? writer.replica.objects[source.parentId] : undefined;
+          if (!policies || policies.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The domain Policies container does not exist.'), changed: false };
+          }
+          const createPermission = checkAccess(current, writer.replica, policies, DirectoryAccessMask.CreateChild,
+            'f30e3bc2-9ff0-11d1-b603-0000f80367c1');
+          if (!createPermission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+              'The authenticated principal lacks Create Child permission for groupPolicyContainer objects in the Policies container.',
+              createPermission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const displayName = copyArguments.displayName.trim();
+          if (Object.values(writer.replica.objects).some(object =>
+            object.lifecycle === 'live'
+            && object.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')
+            && object.attributes.displayName?.some(value => value.type === 'string'
+              && value.value.toLowerCase() === displayName.toLowerCase()))) {
+            return { value: failure('DIRECTORY_OBJECT_EXISTS',
+              'A Group Policy Object with this display name already exists.'), changed: false };
+          }
+          const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
+          if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND',
+            'The active Domain Controller has no SYSVOL Replica.'), changed: false };
+          const sourceGuid = '{' + source.objectGuid.toUpperCase() + '}';
+          const sourcePrefix = 'Policies/' + sourceGuid + '/';
+          const sourceFiles = Object.entries(sysvol.files)
+            .filter(([path]) => path.toLowerCase().startsWith(sourcePrefix.toLowerCase()));
+          const gptIni = sourceFiles.find(([path]) => path.toLowerCase() === (sourcePrefix + 'GPT.INI').toLowerCase());
+          if (!gptIni) return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+            'The source GPO has no GPT.INI file in the active SYSVOL Replica.'), changed: false };
+          const sourceVersion = source.attributes.versionNumber?.find(value => value.type === 'integer')?.value;
+          if (typeof sourceVersion !== 'number' || !Number.isInteger(sourceVersion)
+            || sourceVersion < 0 || sourceVersion > 0xffffffff) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source GPO versionNumber attribute is missing or invalid.'), changed: false };
+          }
+          const gptBytes = decodeBase64Bytes(gptIni[1].contentBase64);
+          const gptText = gptBytes ? new TextDecoder().decode(gptBytes) : '';
+          const gptMatch = /^\[General\]\r?\nVersion=(\d+)\r?\n?$/.exec(gptText);
+          if (!gptMatch || Number(gptMatch[1]) !== sourceVersion) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source GPC versionNumber and GPT.INI Version do not match.'), changed: false };
+          }
+          let totalBytes = 0;
+          const copiedFiles: Array<{ relativePath: string; contentBase64: string; version: number }> = [];
+          for (const [path, file] of sourceFiles) {
+            const relativePath = path.slice(sourcePrefix.length);
+            if (!relativePath || relativePath.split('/').some(segment =>
+              !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
+              return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+                'The source SYSVOL file tree contains an unsafe relative path.'), changed: false };
+            }
+            const bytes = decodeBase64Bytes(file.contentBase64);
+            if (!bytes) return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source SYSVOL file tree contains non-canonical Base64 content.'), changed: false };
+            totalBytes += bytes.length;
+            if (totalBytes > 20_000_000 || copiedFiles.length >= 2048) {
+              return { value: failure('DIRECTORY_NOT_SUPPORTED',
+                'The source GPO exceeds the supported copy limits (20 MB / 2048 files).'), changed: false };
+            }
+            copiedFiles.push({
+              relativePath,
+              contentBase64: relativePath.toLowerCase() === 'gpt.ini'
+                ? encodeBase64('[General]\r\nVersion=0\r\n') : file.contentBase64,
+              version: relativePath.toLowerCase() === 'gpt.ini' ? 0 : file.version
+            });
+          }
+          if (!copiedFiles.some(file => file.relativePath.toLowerCase() === 'gpt.ini')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source GPO file tree does not contain a valid GPT.INI entry.'), changed: false };
+          }
+          const guid = crypto.randomUUID().toLowerCase();
+          const guidWithBraces = '{' + guid.toUpperCase() + '}';
+          const domainPath = '\\\\' + callerDomain.dnsName + '\\SYSVOL\\' + callerDomain.dnsName
+            + '\\Policies\\' + guidWithBraces;
+          const now = this.now();
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          const copiedAttributes: DirectoryObjectRecord['attributes'] = {
+            displayName: stringValue(displayName),
+            gPCFileSysPath: stringValue(domainPath),
+            versionNumber: integerValue(0),
+            gPCFunctionalityVersion: integerValue(2),
+            flags: integerValue(source.attributes.flags?.find(value => value.type === 'integer')?.value ?? 0)
+          };
+          for (const attribute of ['description', 'gPCUserExtensionNames', 'gPCMachineExtensionNames'] as const) {
+            const values = source.attributes[attribute];
+            if (values) copiedAttributes[attribute] = structuredClone(values);
+          }
+          const copied = addObject(writer.replica, writer.replica.partitionId, callerDomain.domainSid, now,
+            allocator, ['top', 'groupPolicyContainer'], 'CN', guidWithBraces, policies, copiedAttributes,
+            { objectGuid: guid, ownerSid: authContext?.principalSid || callerDomain.domainSid + '-512' });
+          const sourceDescriptor = source.securityDescriptorId
+            ? writer.replica.securityDescriptors[source.securityDescriptorId] : undefined;
+          const targetDescriptor = copied.securityDescriptorId
+            ? writer.replica.securityDescriptors[copied.securityDescriptorId] : undefined;
+          if (!sourceDescriptor || !targetDescriptor) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The source or newly created GPO has no Security Descriptor.'), changed: false };
+          }
+          writer.replica.securityDescriptors[targetDescriptor.id] = {
+            ...structuredClone(sourceDescriptor),
+            id: targetDescriptor.id,
+            revision: 1,
+            sacl: canReadSacl() ? structuredClone(sourceDescriptor.sacl) : []
+          };
+          for (const [attribute, values] of Object.entries(copiedAttributes)) {
+            const metadataKey = copied.id + ':' + attribute.toLowerCase();
+            writer.replica.attributeReplicationMetadata[metadataKey] = {
+              objectId: copied.id,
+              attributeName: attribute,
+              version: 1,
+              originatingChangeTime: now,
+              originatingInvocationId: writer.replica.invocationId,
+              originatingUsn: copied.usnChanged,
+              localUsn: copied.usnChanged
+            };
+          }
+          const copiedPaths: string[] = [];
+          for (const file of copiedFiles) {
+            const path = sourcePrefix.replace(sourceGuid, guidWithBraces) + file.relativePath;
+            sysvol.files[path] = {
+              path,
+              contentBase64: file.contentBase64,
+              version: file.version,
+              modifiedAt: now
+            };
+            copiedPaths.push(path);
+          }
+          sysvol.version += 1;
+          writer.replica.highestCommittedUsn = allocator.value;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.gpo.copied', {
+            sourceGpoObjectId: source.id,
+            gpoObjectId: copied.id,
+            sourceObjectGuid: source.objectGuid,
+            objectGuid: copied.objectGuid,
+            displayName,
+            copiedSysvolPaths: copiedPaths,
+            copiedLinkCount: 0,
+            versionNumber: 0,
+            flags: copied.attributes.flags?.[0]?.value ?? 0
+          }, writer.dc.id);
+          return {
+            value: {
+              ok: true,
+              result: {
+                sourceGpoObjectId: source.id,
+                object: copied,
+                copiedSysvolPaths: copiedPaths,
+                copiedLinkCount: 0,
+                sysvolReplicaVersion: sysvol.version
+              },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED',
+          cause instanceof Error ? cause.message : 'The Group Policy Object could not be copied.');
+      }
+    }
+
     if (parsed.data.operation === 'gpo.delete') {
       const deleteArguments = parsed.data.arguments;
       try {
