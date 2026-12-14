@@ -807,6 +807,22 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const tree = aduc.locator('.mmc-tree');
   const list = aduc.locator('.mmc-listwrap');
   await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
+  const usersTreeDiagnostics = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = (await ws.directory.domain()).result;
+    const objects = await ws.directory.searchAll({ partitionId: domain.namingContextPartitionId, scope: 'subtree' });
+    const users = objects.objects.filter((object: any) => object.rdnValue.toLowerCase() === 'users');
+    const tree = document.querySelector('.hosted-aduc .mmc-tree');
+    return {
+      treeText: tree?.textContent || '',
+      users: users.map((object: any) => ({
+        id: object.id, objectClasses: object.objectClasses,
+        parentId: object.parentId, distinguishedName: object.distinguishedName
+      }))
+    };
+  });
+  if (!usersTreeDiagnostics.users.length) throw new Error('Host Directory has no Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  if (!usersTreeDiagnostics.treeText.includes('Users')) throw new Error('ADUC tree did not render the Host Users container: ' + JSON.stringify(usersTreeDiagnostics));
   await tree.getByText('Users', { exact: true }).click();
   await expect(list).toContainText('PS-Alice-Renamed');
   await tree.getByText('PS-Engineering', { exact: true }).click();
