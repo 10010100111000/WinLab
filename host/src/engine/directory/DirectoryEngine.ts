@@ -2148,6 +2148,14 @@ export class DirectoryEngine {
           }
           let extensionListChanged = false;
           if (extensionAttribute) {
+            const extensionPath = getDirectoryAttributeObjectTypePath(gpo, extensionAttribute);
+            const extensionPermission = checkAccess(current, writer.replica, gpo,
+              DirectoryAccessMask.WriteProperty, undefined, extensionPath);
+            if (!extensionPermission.granted) {
+              return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+                'The authenticated principal lacks Write Property permission on the GPC ' + extensionAttribute + ' attribute.',
+                extensionPermission.result as unknown as Record<string, unknown>), changed: false };
+            }
             const extensionUpdate = updateGpoExtensionNames(gpo, extensionAttribute, updateArguments.category, extensionEnabled);
             if (!extensionUpdate.ok) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO extension list is malformed; the Registry policy update was aborted.'), changed: false };
