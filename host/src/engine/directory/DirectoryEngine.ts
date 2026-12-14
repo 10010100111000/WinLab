@@ -3980,6 +3980,151 @@ export class DirectoryEngine {
             directoryRevision: lab.runtimeState.directoryRevision
           };
         }
+        case 'gpo.effective': {
+          const target = Object.values(lab.runtimeState.directoryReplicas)
+            .flatMap(replica => Object.values(replica.objects).map(object => ({ replica, object })))
+            .find(entry => entry.object.id === request.arguments.targetObjectId);
+          if (!target || target.object.lifecycle !== 'live') {
+            return failure('DIRECTORY_NOT_FOUND', 'The Group Policy target object does not exist.');
+          }
+          const targetClasses = target.object.objectClasses.map(name => name.toLowerCase());
+          const isComputer = targetClasses.includes('computer');
+          const isUser = targetClasses.includes('user') && !isComputer;
+          if ((request.arguments.category === 'computer' && !isComputer)
+            || (request.arguments.category === 'user' && !isUser)) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The requested policy category does not match the target object class.');
+          }
+          if (lab.runtimeState.directoryPartitions[target.replica.partitionId]?.kind !== 'domain') {
+            return failure('DIRECTORY_NOT_SUPPORTED',
+              'Group Policy scope resolution is currently supported for domain naming contexts only.');
+          }
+          const scopes: typeof target.object[] = [];
+          const visited = new Set<string>([target.object.id]);
+          let parentId = target.object.parentId;
+          while (parentId) {
+            if (visited.has(parentId)) return failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The Group Policy target parent chain contains a cycle.');
+            visited.add(parentId);
+            const parent = target.replica.objects[parentId];
+            if (!parent || parent.lifecycle !== 'live') return failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The Group Policy target parent chain references a missing or deleted object.');
+            const parentClasses = parent.objectClasses.map(name => name.toLowerCase());
+            if (parentClasses.includes('domaindns') || parentClasses.includes('organizationalunit')) {
+              scopes.push(parent);
+            }
+            parentId = parent.parentId;
+            if (visited.size > 257) return failure('DIRECTORY_NOT_SUPPORTED',
+              'The Group Policy target parent chain exceeds the supported depth limit.');
+          }
+          scopes.reverse();
+          if (!scopes.some(scope => scope.objectClasses.some(name => name.toLowerCase() === 'domaindns'))) {
+            return failure('DIRECTORY_SCHEMA_VIOLATION',
+              'The Group Policy target is not beneath a Domain scope.');
+          }
+          const effective: Array<{
+            gpoObject: DirectoryObjectRecord;
+            scopeObject: DirectoryObjectRecord;
+            linkOrder: number;
+            linkOptions: number;
+            enforced: boolean;
+            precedence: number;
+          }> = [];
+          const ignored: Array<{ gpoObjectId: string; scopeObjectId: string; reason: string }> = [];
+          for (const scope of scopes) {
+            const options = scope.attributes.gPOptions?.find(value => value.type === 'integer')?.value ?? 0;
+            if (typeof options !== 'number' || !Number.isInteger(options) || options < 0 || options > 0xffffffff) {
+              return failure('DIRECTORY_SCHEMA_VIOLATION',
+                'A Group Policy scope has an invalid gPOptions attribute.');
+            }
+            if ((options & 1) !== 0) {
+              for (let index = effective.length - 1; index >= 0; index -= 1) {
+                if (!effective[index].enforced) {
+                  ignored.push({
+                    gpoObjectId: effective[index].gpoObject.id,
+                    scopeObjectId: effective[index].scopeObject.id,
+                    reason: 'blocked-by-inheritance'
+                  });
+                  effective.splice(index, 1);
+                }
+              }
+            }
+            const links = Object.values(target.replica.linkedValues)
+              .filter(link => link.kind === 'gpo-link' && link.sourceObjectId === scope.id)
+              .sort((a, b) => (b.order || 1) - (a.order || 1));
+            for (const link of links) {
+              const linkOptions = link.options || 0;
+              if ((linkOptions & 1) !== 0) {
+                ignored.push({ gpoObjectId: link.targetObjectId, scopeObjectId: scope.id, reason: 'link-disabled' });
+                continue;
+              }
+              const gpo = target.replica.objects[link.targetObjectId];
+              if (!gpo || gpo.lifecycle !== 'live'
+                || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
+                ignored.push({ gpoObjectId: link.targetObjectId, scopeObjectId: scope.id, reason: 'gpo-unavailable' });
+                continue;
+              }
+              const flags = gpo.attributes.flags?.find(value => value.type === 'integer')?.value ?? 0;
+              if (typeof flags !== 'number' || !Number.isInteger(flags) || flags < 0 || flags > 0xffffffff) {
+                return failure('DIRECTORY_SCHEMA_VIOLATION', 'A linked GPO has an invalid flags attribute.');
+              }
+              const categoryDisabled = request.arguments.category === 'user'
+                ? (flags & 1) !== 0 : (flags & 2) !== 0;
+              if (categoryDisabled) {
+                ignored.push({
+                  gpoObjectId: gpo.id, scopeObjectId: scope.id,
+                  reason: request.arguments.category + '-configuration-disabled'
+                });
+                continue;
+              }
+              const functionalityVersion = gpo.attributes.gPCFunctionalityVersion
+                ?.find(value => value.type === 'integer')?.value;
+              if (functionalityVersion !== 2) {
+                ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'unsupported-gpo-functionality' });
+                continue;
+              }
+              const visible = projectReadableObject(lab, target.replica, gpo);
+              if (!visible) {
+                ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'not-readable' });
+                continue;
+              }
+              effective.push({
+                gpoObject: visible,
+                scopeObject: scope,
+                linkOrder: link.order || 1,
+                linkOptions,
+                enforced: (linkOptions & 2) !== 0,
+                precedence: effective.length + 1
+              });
+            }
+          }
+          return {
+            ok: true,
+            result: {
+              targetObjectId: target.object.id,
+              category: request.arguments.category,
+              scopeChain: scopes.map(scope => ({
+                objectId: scope.id,
+                distinguishedName: scope.distinguishedName,
+                objectClass: scope.objectClasses.find(name =>
+                  ['domainDNS', 'organizationalUnit'].includes(name)) || 'unknown',
+                gPOptions: scope.attributes.gPOptions?.find(value => value.type === 'integer')?.value ?? 0,
+                blockInheritance: ((scope.attributes.gPOptions?.find(value => value.type === 'integer')?.value ?? 0) & 1) !== 0
+              })),
+              appliedGpos: effective.map((entry, index) => ({
+                gpoObject: entry.gpoObject,
+                scopeObjectId: entry.scopeObject.id,
+                scopeDistinguishedName: entry.scopeObject.distinguishedName,
+                linkOrder: entry.linkOrder,
+                linkOptions: entry.linkOptions,
+                enforced: entry.enforced,
+                applicationOrder: index + 1
+              })),
+              ignoredGpos: ignored
+            },
+            directoryRevision: lab.runtimeState.directoryRevision
+          };
+        }
         case 'gpo.list': {
           const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(replica =>
             (!request.arguments.domainControllerId || replica.domainControllerId === request.arguments.domainControllerId)
