@@ -76,6 +76,7 @@
 
   function validateValue(value) {
     validateAscii(value, 'Registry value name', false);
+    if (!value.length) fail('registry value name cannot be empty');
     if (value.length > 259) fail('registry value name exceeds 259 characters');
     return value;
   }
@@ -146,8 +147,8 @@
         if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) fail('REG_DWORD_BIG_ENDIAN data must be an unsigned 32-bit integer');
         return u32be(value);
       case 7: {
-        if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || item.includes('\0'))) {
-          fail('REG_MULTI_SZ data must be an array of strings without embedded NULs');
+        if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.length || item.includes('\0'))) {
+          fail('REG_MULTI_SZ data must be an array of non-empty strings without embedded NULs');
         }
         return utf16le(value.length ? value.join('\0') + '\0\0' : '\0\0', false);
       }
