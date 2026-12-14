@@ -157,6 +157,112 @@
     return out;
   }
 
+  defineNative('reg', (argv, io) => {
+    const R = WS.registry;
+    if (!R) { io.writeLine('ERROR: The virtual Registry service is unavailable.'); return 1; }
+    const usage = () => {
+      io.writeLine('\nREG Operation [Parameters]\n\n  query  [KeyName] [/v ValueName | /ve] [/s]\n  add    KeyName [/v ValueName] [/t Type] [/d Data] [/f]\n  delete KeyName [/v ValueName | /ve | /va] [/f]\n');
+      return 1;
+    };
+    const op = String(argv[0] || '').toLowerCase();
+    const args = argv.slice(1);
+    const valueOf = (flag, fallback = null) => {
+      const index = args.findIndex(item => item.toLowerCase() === flag);
+      return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
+    };
+    const has = flag => args.some(item => item.toLowerCase() === flag);
+    const key = args.find(item => !item.startsWith('/') && !/^(query|add|delete)$/i.test(item));
+    if (!key || has('/?') || !op) return usage();
+    const typeNames = {
+      reg_none: 'REG_NONE', reg_sz: 'REG_SZ', reg_expand_sz: 'REG_EXPAND_SZ',
+      reg_binary: 'REG_BINARY', reg_dword: 'REG_DWORD',
+      reg_dword_big_endian: 'REG_DWORD_BIG_ENDIAN', reg_multi_sz: 'REG_MULTI_SZ',
+      reg_qword: 'REG_QWORD'
+    };
+    const format = value => {
+      const type = value.type;
+      let data = value.data;
+      if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') data = '0x' + Number(data).toString(16).padStart(8, '0') + ' (' + data + ')';
+      else if (type === 'REG_BINARY') data = (data || []).map(byte => Number(byte).toString(16).padStart(2, '0')).join(',');
+      else if (type === 'REG_MULTI_SZ') data = (data || []).join('\\0');
+      io.writeLine('    ' + (value.name || '(Default)') + '    ' + type + '    ' + data);
+    };
+    try {
+      if (op === 'query') {
+        const valueName = valueOf('/v');
+        const defaultValue = has('/ve');
+        const recursive = has('/s');
+        const visit = path => {
+          const values = R.listValues(path);
+          if (valueName != null || defaultValue) {
+            const wanted = defaultValue ? '' : valueName;
+            const value = values.find(item => item.name.toLowerCase() === wanted.toLowerCase());
+            if (!value) return false;
+            io.writeLine(path);
+            format(value);
+            return true;
+          }
+          io.writeLine(path);
+          if (!values.length) io.writeLine('    (Default)    REG_SZ    (value not set)');
+          else values.forEach(format);
+          if (recursive) for (const child of R.listSubKeys(path)) visit(path.replace(/\\+$/, '') + '\\' + child);
+          return true;
+        };
+        if (!R.listSubKeys(key).length && !R.listValues(key).length && !R.resolve(key).path) {
+          io.writeLine('ERROR: The system was unable to find the specified registry key or value.');
+          return 1;
+        }
+        if (!visit(key)) { io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1; }
+        return 0;
+      }
+      if (op === 'add') {
+        const valueName = valueOf('/v', has('/ve') ? '' : null);
+        const type = typeNames[String(valueOf('/t', 'REG_SZ')).toLowerCase()];
+        const raw = valueOf('/d', '');
+        if (!type) { io.writeLine('ERROR: Invalid data type.'); return 1; }
+        R.createKey(key);
+        if (valueName !== null || has('/ve')) {
+          let data = raw;
+          if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') {
+            const parsed = /^0x[0-9a-f]+$/i.test(raw) ? parseInt(raw.slice(2), 16) : Number(raw);
+            if (!Number.isInteger(parsed) || parsed < 0 || parsed > 0xffffffff) { io.writeLine('ERROR: Invalid DWORD data.'); return 1; }
+            data = parsed;
+          } else if (type === 'REG_QWORD') {
+            const parsed = /^0x[0-9a-f]+$/i.test(raw) ? BigInt(raw).toString() : raw;
+            if (!/^\d+$/.test(parsed)) { io.writeLine('ERROR: Invalid QWORD data.'); return 1; }
+            data = parsed;
+          } else if (type === 'REG_BINARY') {
+            const compact = raw.replace(/[\s,]/g, '');
+            if (compact.length % 2 || !/^[0-9a-f]*$/i.test(compact)) { io.writeLine('ERROR: Invalid binary data.'); return 1; }
+            data = compact.match(/../g)?.map(byte => parseInt(byte, 16)) || [];
+          } else if (type === 'REG_MULTI_SZ') data = raw ? raw.split('\\0') : [];
+          R.setValue(key, valueName == null ? '' : valueName, type, data);
+        }
+        io.writeLine('The operation completed successfully.');
+        return 0;
+      }
+      if (op === 'delete') {
+        const valueName = valueOf('/v');
+        if (valueName != null || has('/ve')) {
+          const deleted = R.deleteValue(key, has('/ve') ? '' : valueName);
+          if (!deleted) { io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1; }
+        } else if (has('/va')) {
+          const values = R.listValues(key);
+          for (const item of values) R.deleteValue(key, item.name);
+          if (!values.length) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
+        } else {
+          if (!R.deleteKey(key, has('/s'))) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
+        }
+        io.writeLine('The operation completed successfully.');
+        return 0;
+      }
+      return usage();
+    } catch (error) {
+      io.writeLine('ERROR: ' + (error instanceof Error ? error.message : String(error)));
+      return 1;
+    }
+  });
+
   defineNative('ipconfig', async (argv, io) => {
     const a = argv.map(lc);
     const flag = a.find(x => /^[/-]/.test(x));
