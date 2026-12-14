@@ -63,7 +63,7 @@ jobs:
           node --check js/core/runtime-bootstrap.js
           for file in js/core/state.js js/core/labs.js js/shell/shell.js js/model/gpo.js js/apps/gpmc.js js/apps/gpme.js js/term/*.js; do node --check "$file"; done
       - name: Test Hosted Runtime transport and Directory client
-        run: node --test tests/runtime-bootstrap-test.mjs tests/directory-client-test.mjs tests/registry-pol-test.mjs
+        run: node --test tests/runtime-bootstrap-test.mjs tests/directory-client-test.mjs tests/registry-pol-test.mjs tests/registry-test.mjs
       - name: Build Host
         working-directory: host
         run: npm run build
