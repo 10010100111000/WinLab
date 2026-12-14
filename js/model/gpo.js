@@ -16,7 +16,7 @@
   const WS = window.WS, U = WS.util, CAT = WS.gpoCatalog;
 
   WS.store.init('gp', s => {
-    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null }, prefs: {} };
+    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null }, prefs: {}, hostedBaseline: null };
   });
 
   const DDP = '{31B2F340-016D-11D2-945F-00C04FB984F9}', DDCP = '{6AC1786C-016F-11D2-945F-00C04fB984F9}';
@@ -759,6 +759,55 @@
    * known ADMX registry values into the same effective-setting shape used by
    * existing shell / PowerShell policy checks. Unknown values remain visible
    * in the applied registry projection without being guessed into a setting. */
+  function clonePolicyState(value) {
+    return value == null ? value : JSON.parse(JSON.stringify(value));
+  }
+  function captureHostedComputerBaseline() {
+    const logs = {};
+    for (const name of ['Application', 'Security', 'System']) {
+      const props = WS.evt && WS.evt.logProps ? WS.evt.logProps(name) : null;
+      if (props) logs[name] = { maxKB: props.maxKB, retention: props.retention, retainDays: props.retainDays, enabled: props.enabled };
+    }
+    const services = {};
+    for (const name of ['TermService', 'UmRdpService']) {
+      const item = WS.svc && WS.svc.get(name);
+      if (item) services[name] = { startup: item.startup, status: item.status };
+    }
+    return {
+      securityPolicy: clonePolicyState(WS.state.security && WS.state.security.policy),
+      logs, services,
+      system: { rdpEnabled: !!WS.state.system.rdpEnabled, rdpNla: !!WS.state.system.rdpNla },
+      firewallProfiles: clonePolicyState(WS.state.firewall && WS.state.firewall.profiles),
+      remoteDesktopRules: clonePolicyState((WS.state.firewall && WS.state.firewall.rules || []).filter(rule =>
+        String(rule.group || '').toLowerCase() === 'remote desktop'))
+    };
+  }
+  function restoreHostedComputerBaseline() {
+    const gp = WS.state.gp;
+    if (!gp.hostedBaseline) gp.hostedBaseline = captureHostedComputerBaseline();
+    const baseline = gp.hostedBaseline;
+    if (baseline.securityPolicy && WS.state.security) {
+      WS.state.security.policy = clonePolicyState(baseline.securityPolicy);
+      WS.store.changed('security');
+    }
+    for (const [name, props] of Object.entries(baseline.logs || {})) {
+      if (WS.evt && WS.evt.setLogProps) WS.evt.setLogProps(name, props);
+    }
+    for (const [name, service] of Object.entries(baseline.services || {})) {
+      if (!WS.svc) continue;
+      if (service.startup) WS.svc.setStartup(name, service.startup);
+      if (service.status === 'Running') WS.svc.start(name); else WS.svc.stop(name);
+    }
+    if (WS.sys && WS.sys.setRemoteDesktop) WS.sys.setRemoteDesktop(baseline.system.rdpEnabled, baseline.system.rdpNla);
+    if (baseline.firewallProfiles && WS.state.firewall) {
+      WS.state.firewall.profiles = clonePolicyState(baseline.firewallProfiles);
+      const savedRules = new Map((baseline.remoteDesktopRules || []).map(rule => [rule.name, rule]));
+      WS.state.firewall.rules = (WS.state.firewall.rules || []).map(rule =>
+        savedRules.has(rule.name) ? clonePolicyState(savedRules.get(rule.name)) : rule);
+      WS.store.changed('firewall');
+    }
+  }
+
   function applyHostedResultantPolicy(side, result) {
     if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
     if (!['computer', 'user'].includes(side) || !result || result.category !== side
@@ -815,7 +864,10 @@
       time: now(), sig: signature, dn: null, name: result.targetObjectId,
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry, groups: []
     };
-    if (side === 'computer') applyComputer({ settings });
+    if (side === 'computer' && changedNow) {
+      restoreHostedComputerBaseline();
+      applyComputer({ settings });
+    }
     WS.store.changed('gp', 'gpresult');
     return {
       ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
