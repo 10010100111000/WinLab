@@ -31,6 +31,7 @@ import {
   type DirectoryObjectClassName
 } from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
+import { decodeRegistryPolicyBase64 } from './RegistryPolicyFile';
 import { canonicalizeDnsName } from '../protocol/DnsWire';
 
 export type DirectoryEngineErrorCode =
@@ -3985,6 +3986,8 @@ export class DirectoryEngine {
               return failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPO Registry.pol file does not conform to the MS-GPREG version 1 message syntax.');
             }
           }
+          const policyEntries = policyFile && typeof policyFile.contentBase64 === 'string'
+            ? decodeRegistryPolicyBase64(policyFile.contentBase64) : [];
           return {
             ok: true,
             result: {
@@ -3994,6 +3997,7 @@ export class DirectoryEngine {
               path: policyFile?.path || policyPath,
               exists: !!policyFile,
               contentBase64: policyFile?.contentBase64 ?? null,
+              policyEntries,
               fileVersion: policyFile?.version ?? null,
               modifiedAt: policyFile?.modifiedAt ?? null,
               gpcVersion,
