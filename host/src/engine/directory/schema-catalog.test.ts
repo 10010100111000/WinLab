@@ -39,6 +39,24 @@ describe('AD Schema reference catalog', () => {
     expect(DIRECTORY_CLASS_CATALOG.user.adSchema.subClassOf).toBe('organizationalPerson');
   });
 
+  it('matches the native GPO extension and functionality attributes', () => {
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.gPCMachineExtensionNames).toMatchObject({
+      ldapDisplayName: 'gPCMachineExtensionNames',
+      adSchema: { attributeId: '1.2.840.113556.1.4.1348', isSingleValued: true },
+      schemaIdGuid: '32ff8ecc-783f-11d2-9916-0000f87a57d4'
+    });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.gPCUserExtensionNames).toMatchObject({
+      ldapDisplayName: 'gPCUserExtensionNames',
+      adSchema: { attributeId: '1.2.840.113556.1.4.1349', isSingleValued: true },
+      schemaIdGuid: '42a75fc6-783f-11d2-9916-0000f87a57d4'
+    });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.gPCFunctionalityVersion).toMatchObject({
+      ldapDisplayName: 'gPCFunctionalityVersion',
+      adSchema: { attributeId: '1.2.840.113556.1.4.893', omSyntax: 2 },
+      schemaIdGuid: 'f30e3bc0-9ff0-11d1-b603-0000f80367c1'
+    });
+  });
+
   it('keeps linked membership metadata separate from the writable catalog', () => {
     expect(DIRECTORY_ATTRIBUTE_CATALOG.member).toBeUndefined();
     expect(DIRECTORY_ATTRIBUTE_CATALOG.memberOf).toBeUndefined();
