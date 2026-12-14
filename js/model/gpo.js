@@ -872,7 +872,7 @@
     }
     const equal = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
     const registry = result.resultantPolicy.map(entry => ({
-      key: entry.key, value: entry.valueName, type: entry.type, data: entry.data,
+      key: entry.key, value: entry.valueName, valueName: entry.valueName, type: entry.type, data: entry.data,
       winningGpoId: entry.winningGpoId, winningGpoName: entry.winningGpoName
     }));
     const settings = {};
@@ -962,15 +962,15 @@
     const current = WS.state.gp.applied[side];
     const previousRegistry = current && Array.isArray(current.registry) ? current.registry : [];
     const changedNow = !current || current.sig !== signature;
-    WS.state.gp.applied[side] = {
-      time: now(), sig: signature, dn: null, name: result.targetObjectId,
-      targetObjectId: result.targetObjectId, applied, filtered, settings, registry, groups: []
-    };
     if (side === 'computer' && changedNow) {
       restoreHostedComputerBaseline();
       applyComputer({ settings }, true);
     }
     if (changedNow) applyHostedRegistryPolicy(side, previousRegistry, registry, userSid);
+    WS.state.gp.applied[side] = {
+      time: now(), sig: signature, dn: null, name: result.targetObjectId,
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry, groups: []
+    };
     WS.store.changed('gp', 'gpresult');
     return {
       ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
