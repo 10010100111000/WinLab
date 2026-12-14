@@ -131,6 +131,19 @@ function encodeBase64(value: string): string {
   return btoa(binary);
 }
 
+function decodeBase64Utf8(value: string): string | null {
+  try {
+    const binary = atob(value);
+    let canonical = '';
+    for (let index = 0; index < binary.length; index += 1) canonical += String.fromCharCode(binary.charCodeAt(index));
+    if (btoa(canonical) !== value) return null;
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 function defaultDacl(domainSid: string): AccessControlEntry[] {
   const full = 0x000f01ff;
   const read = 0x00020094;
@@ -1968,6 +1981,139 @@ export class DirectoryEngine {
         return { ok: true, result: { ...result, objectId: located.object.id, principalSid: authContext.principalSid }, directoryRevision: lab.runtimeState.directoryRevision };
       } catch (cause) {
         return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'AccessCheck could not be completed.');
+      }
+    }
+
+    if (parsed.data.operation === 'gpo.gpt.update') {
+      const updateArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== updateArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: updateArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const callerDc = Object.values(current.runtimeState.domainControllers)
+            .find(candidate => candidate.machineId === callerMachineId);
+          const callerDomain = callerDc ? current.runtimeState.domains[callerDc.domainId] : undefined;
+          if (!callerDomain) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'GPO policy updates require an active Domain Controller Runtime.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, callerDomain.namingContextPartitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const gpo = writer.replica.objects[updateArguments.gpoObjectId];
+          if (!gpo || gpo.lifecycle !== 'live'
+            || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist.'), changed: false };
+          }
+          const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
+          if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND', 'The active Domain Controller has no SYSVOL Replica.'), changed: false };
+          const path = updateArguments.relativePath.replace(/\\/g, '/');
+          const segments = path.split('/');
+          if (path !== updateArguments.relativePath || segments.length < 2
+            || segments.some(segment => !segment || segment === '.' || segment === '..'
+              || !/^[A-Za-z0-9_.-]{1,128}$/.test(segment))
+            || segments[0].toLowerCase() !== updateArguments.category
+            || segments.some(segment => segment.toLowerCase() === 'gpt.ini')) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'GPO policy paths must be relative to the selected User or Machine GPT folder and cannot contain traversal or reserved file names.'), changed: false };
+          }
+          const decodedContent = decodeBase64Utf8(updateArguments.contentBase64);
+          if (decodedContent === null) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The policy content must be canonical Base64 containing valid UTF-8 text.'), changed: false };
+          }
+          const versionAttribute = gpo.attributes.versionNumber?.find(value => value.type === 'integer');
+          const currentVersion = versionAttribute?.value;
+          if (typeof currentVersion !== 'number' || !Number.isInteger(currentVersion)
+            || currentVersion < 0 || currentVersion > 0xffffffff) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The GPC versionNumber is missing or invalid.'), changed: false };
+          }
+          const guidWithBraces = '{' + gpo.objectGuid.toUpperCase() + '}';
+          const gptIniPath = 'Policies/' + guidWithBraces + '/GPT.INI';
+          const gptIniFile = sysvol.files[gptIniPath];
+          const gptIniContent = gptIniFile?.contentBase64 ? decodeBase64Utf8(gptIniFile.contentBase64) : null;
+          const iniMatch = gptIniContent?.match(/^\\[General\\]\\r?\\nVersion=(\\d+)\\r?\\n?$/);
+          if (!gptIniFile || gptIniFile.contentRef || !iniMatch || Number(iniMatch[1]) !== currentVersion
+            || gptIniFile.version !== currentVersion) {
+            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'GPC versionNumber and SYSVOL GPT.INI are inconsistent; policy updates are blocked until repaired.'), changed: false };
+          }
+          const versionPath = getDirectoryAttributeObjectTypePath(gpo, 'versionNumber');
+          const permission = checkAccess(current, writer.replica, gpo, DirectoryAccessMask.WriteProperty, undefined, versionPath);
+          if (!permission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the GPC versionNumber attribute.', permission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const userVersion = currentVersion & 0xffff;
+          const computerVersion = Math.floor(currentVersion / 0x10000);
+          if ((updateArguments.category === 'user' && userVersion === 0xffff)
+            || (updateArguments.category === 'computer' && computerVersion === 0xffff)) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'The selected GPO version counter has reached its maximum value.'), changed: false };
+          }
+          const nextUserVersion = userVersion + (updateArguments.category === 'user' ? 1 : 0);
+          const nextComputerVersion = computerVersion + (updateArguments.category === 'computer' ? 1 : 0);
+          const nextVersion = nextComputerVersion * 0x10000 + nextUserVersion;
+          const now = this.now();
+          const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+            .filter(replica => replica.domainControllerId === writer.dc.id)
+            .map(replica => replica.highestCommittedUsn)) };
+          const relativeFilePath = 'Policies/' + guidWithBraces + '/' + path;
+          sysvol.files[relativeFilePath] = {
+            path: relativeFilePath,
+            contentBase64: updateArguments.contentBase64,
+            version: nextVersion,
+            modifiedAt: now
+          };
+          sysvol.files[gptIniPath] = {
+            path: gptIniPath,
+            contentBase64: encodeBase64('[General]\\r\\nVersion=' + nextVersion + '\\r\\n'),
+            version: nextVersion,
+            modifiedAt: now
+          };
+          sysvol.version += 1;
+          gpo.attributes.versionNumber = integerValue(nextVersion);
+          gpo.modifiedAt = now;
+          gpo.usnChanged = ++allocator.value;
+          const metadataKey = gpo.id + ':versionnumber';
+          const previous = writer.replica.attributeReplicationMetadata[metadataKey];
+          writer.replica.attributeReplicationMetadata[metadataKey] = {
+            objectId: gpo.id,
+            attributeName: 'versionNumber',
+            version: (previous?.version || 0) + 1,
+            originatingChangeTime: now,
+            originatingInvocationId: writer.replica.invocationId,
+            originatingUsn: allocator.value,
+            localUsn: allocator.value
+          };
+          writer.replica.highestCommittedUsn = allocator.value;
+          writer.replica.revision += 1;
+          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.gpo.policy.updated', {
+            gpoObjectId: gpo.id,
+            objectGuid: gpo.objectGuid,
+            category: updateArguments.category,
+            relativePath: path,
+            gpcVersion: nextVersion,
+            sysvolPath: relativeFilePath,
+            sysvolReplicaVersion: sysvol.version
+          }, writer.dc.id);
+          return {
+            value: {
+              ok: true,
+              result: {
+                gpoObjectId: gpo.id,
+                category: updateArguments.category,
+                relativePath: path,
+                gpcVersion: nextVersion,
+                gptIniPath,
+                gptIniContentBase64: sysvol.files[gptIniPath].contentBase64,
+                sysvolReplicaVersion: sysvol.version
+              },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'The GPO policy update could not be persisted.');
       }
     }
 
