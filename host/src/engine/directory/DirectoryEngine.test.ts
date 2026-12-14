@@ -759,6 +759,25 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const defaultGpoPaths = Object.values(replica.objects)
       .filter(object => object.objectClasses.includes('groupPolicyContainer') && object.id !== result.object.id)
       .map(object => 'Policies/{' + object.objectGuid.toUpperCase() + '}/GPT.INI');
+    const ordinaryUser = await createDirectoryObject('user', 'gpo-reader');
+    const ordinaryPassword = 'Gpo-Reader-Test!2026';
+    const ordinaryAuth = new DirectoryAuthenticationEngine(repository as unknown as LabRepository, secretVault, () => now);
+    expect(await ordinaryAuth.setPassword(labId, 'server-02', runtimeId, ordinaryUser.id,
+      ordinaryPassword, repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
+    const ordinaryLogin = await ordinaryAuth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);
+    expect(ordinaryLogin.ok).toBe(true);
+    if (!ordinaryLogin.ok) return;
+    const ordinaryContext = ordinaryAuth.getContext(ordinaryLogin.session.sessionId, labId, 'server-02', runtimeId);
+    expect(ordinaryContext).toBeTruthy();
+    if (!ordinaryContext) return;
+    const beforeUnauthorizedDelete = structuredClone(repository.lab);
+    const unauthorizedDelete = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
+      gpoObjectId: result.object.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-create-test-delete-denied', ordinaryContext);
+    expect(unauthorizedDelete).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeUnauthorizedDelete);
+
     const deleted = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
       gpoObjectId: result.object.id,
       expectedRevision: linked.directoryRevision
