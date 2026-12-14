@@ -373,6 +373,7 @@
       read('gpo.effective', { targetObjectId, category, ...(domainControllerId ? { domainControllerId } : {}) }),
     processGpo: (targetObjectId, category, domainControllerId) =>
       read('gpo.process', { targetObjectId, category, ...(domainControllerId ? { domainControllerId } : {}) }),
+    refreshPolicies: refreshHostedPolicies,
     setGpoBlockInheritance: (scopeObjectId, blockInheritance, expectedRevision) =>
       mutate('gpo.scope.options.update', { scopeObjectId, blockInheritance }, expectedRevision),
     readGpoPolicy: (gpoObjectId, category) => read('gpo.gpt.read', { gpoObjectId, category }),
