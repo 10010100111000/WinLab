@@ -1094,6 +1094,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ok: false,
       error: { code: 'DIRECTORY_NOT_AUTHORIZED', message: expect.stringContaining('gPCUserExtensionNames') }
     });
+    const statusWriteDenied = await engine.execute(labId, 'server-02', runtimeId, 'gpo.status.update', {
+      gpoObjectId: result.object.id,
+      userDisabled: true,
+      computerDisabled: false,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-flags-write-denied', versionOnlyContext);
+    expect(statusWriteDenied).toMatchObject({
+      ok: false,
+      error: { code: 'DIRECTORY_NOT_AUTHORIZED', message: expect.stringContaining('flags') }
+    });
 
     context = await loginAdmin();
     const beforeExtensionCleanupReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
