@@ -98,6 +98,10 @@ const REGISTRY_TOOL_GUID: Record<'user' | 'computer', string> = {
   user: '{D02B1F73-3407-48AE-BA88-E8213C6761F1}',
   computer: '{D02B1F72-3407-48AE-BA88-E8213C6761F1}'
 };
+const REGISTRY_LEGACY_TOOL_GUID: Record<'user' | 'computer', string> = {
+  user: '{0F6B957E-509E-11D1-A7CC-0000F87571E3}',
+  computer: '{0F6B957D-509E-11D1-A7CC-0000F87571E3}'
+};
 function parseGpoExtensionNames(value: string): Array<{ cse: string; tool: string }> | null {
   const pairs: Array<{ cse: string; tool: string }> = [];
   const guid = '([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})';
@@ -126,15 +130,22 @@ function updateGpoExtensionNames(
   const pairs = parseGpoExtensionNames(current?.[0]?.type === 'string' ? current[0].value : '');
   if (!pairs) return { ok: false };
   const tool = REGISTRY_TOOL_GUID[category];
-  const exists = pairs.some(pair => pair.cse === REGISTRY_CSE_GUID && pair.tool === tool);
-  if ((enabled && exists) || (!enabled && !exists)) return { ok: true, changed: false };
+  const supportedTools = [tool, REGISTRY_LEGACY_TOOL_GUID[category]];
+  const currentRegistryPairs = pairs.filter(pair =>
+    pair.cse === REGISTRY_CSE_GUID && supportedTools.includes(pair.tool));
+  const alreadyCurrent = currentRegistryPairs.length === 1 && currentRegistryPairs[0].tool === tool;
+  if ((enabled && alreadyCurrent) || (!enabled && currentRegistryPairs.length === 0)) {
+    return { ok: true, changed: false };
+  }
+  const retained = pairs.filter(pair =>
+    !(pair.cse === REGISTRY_CSE_GUID && supportedTools.includes(pair.tool)));
   const next = enabled
-    ? [...pairs, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) => {
+    ? [...retained, { cse: REGISTRY_CSE_GUID, tool }].sort((a, b) => {
       const left = a.cse + a.tool;
       const right = b.cse + b.tool;
       return left < right ? -1 : left > right ? 1 : 0;
     })
-    : pairs.filter(pair => !(pair.cse === REGISTRY_CSE_GUID && pair.tool === tool));
+    : retained;
   const serialized = next.map(pair => '[' + pair.cse + pair.tool + ']').join('');
   if (serialized) gpo.attributes[attributeName] = stringValue(serialized);
   else delete gpo.attributes[attributeName];
