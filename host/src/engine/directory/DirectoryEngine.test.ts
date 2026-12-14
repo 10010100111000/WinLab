@@ -771,7 +771,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       contentBase64: 'dGVzdA==', version: 65536
     });
     expect(currentSysvol.files['Policies/{' + guid + '}/GPT.INI']).toMatchObject({
-      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTY1NTM2DQ o=',
+      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTY1NTM2DQo=',
       version: 65536
     });
     const readUserPolicy = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.read', {
@@ -784,7 +784,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         path: 'Policies/{' + guid + '}/User/Registry.pol',
         exists: true,
         contentBase64: 'dGVzdA==',
-        gpcVersion: 1,
+        gpcVersion: 65536,
         gptIniVersion: 65536
       }
     });
