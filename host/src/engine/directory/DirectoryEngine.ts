@@ -21,7 +21,7 @@ import type { MachineTrustPair, MachineTrustReference } from '../../storage/Mach
 import { SecretVault } from '../../storage/SecretVault';
 import { DirectoryEngineRequestSchema, type DirectoryEngineRequest } from './schemas';
 import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
-import { DirectoryAccessMask, DirectoryPasswordRight, evaluateDirectoryAccess } from './access-check';
+import { DirectoryAccessMask, DirectoryPasswordRight, evaluateDirectoryAccess, mapGenericRights } from './access-check';
 import {
   DIRECTORY_ATTRIBUTE_CATALOG,
   DIRECTORY_CLASS_CATALOG,
@@ -2140,6 +2140,77 @@ export class DirectoryEngine {
       if (memberOfValues !== null) attributes.memberOf = memberOfValues;
       return { ...projected, attributes };
     };
+
+    if (parsed.data.operation === 'security-descriptor.audit-check') {
+      const auditArguments = parsed.data.arguments;
+      if (!authContext) return failure('DIRECTORY_NOT_AUTHORIZED', 'An authenticated Host Principal Context is required for SACL auditing.');
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (!isDirectoryAuthContextCurrent(current, authContext, callerMachineId, runtimeId, this.now())) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The Host Authentication Context is invalid or expired.'), changed: false };
+          }
+          const domain = current.runtimeState.domains[authContext.domainId];
+          const locatedReplica = domain ? Object.values(current.runtimeState.directoryReplicas).find(candidate =>
+            candidate.domainControllerId === authContext.domainControllerId
+            && candidate.partitionId === domain.namingContextPartitionId
+            && !!candidate.objects[auditArguments.objectId]
+          ) : undefined;
+          const object = locatedReplica?.objects[auditArguments.objectId];
+          if (!locatedReplica || !object || object.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The audited Directory Object does not exist on the authenticated Domain Controller.'), changed: false };
+          }
+          const descriptor = object.securityDescriptorId
+            ? locatedReplica.securityDescriptors[object.securityDescriptorId] : undefined;
+          if (!descriptor) return { value: failure('DIRECTORY_NOT_FOUND', 'The audited object has no Security Descriptor.'), changed: false };
+          if (!descriptor.controlFlags.includes('SACL_PRESENT')) {
+            return { value: { ok: true, result: { objectId: object.id, matched: false, matchedAceIndexes: [] },
+              directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+          }
+          const inherited = computeInheritedAces(locatedReplica, object, 'sacl');
+          if (!inherited.ok) return { value: failure('DIRECTORY_NOT_SUPPORTED', inherited.message), changed: false };
+          const token = new Set([authContext.principalSid, ...authContext.tokenSids].map(value => value.toUpperCase()));
+          const aces = [...descriptor.sacl, ...inherited.aces];
+          const matched = aces.map((ace, index) => ({ ace, index })).filter(({ ace }) =>
+            ace.aceType === 'audit'
+            && token.has(ace.trusteeSid.toUpperCase())
+            && (mapGenericRights(ace.accessMask) & auditArguments.requestedAccessMask) !== 0
+            && !ace.propagationFlags.includes('inherit-only')
+          );
+          if (!matched.length) {
+            return { value: { ok: true, result: { objectId: object.id, matched: false, matchedAceIndexes: [] },
+              directoryRevision: current.runtimeState.directoryRevision }, changed: false };
+          }
+          const sequence = current.runtimeState.directoryEventSequence + 1;
+          current.runtimeState.directoryEventSequence = sequence;
+          const event = {
+            id: makeId('directory-event'),
+            labId: current.metadata.id,
+            domainControllerId: authContext.domainControllerId,
+            actorSid: authContext.principalSid,
+            correlationId,
+            sequence,
+            simulatedAt: this.now(),
+            recordedAt: this.now(),
+            type: 'directory.object.access.audited',
+            payload: {
+              objectId: object.id,
+              distinguishedName: object.distinguishedName,
+              principalSid: authContext.principalSid,
+              requestedAccessMask: auditArguments.requestedAccessMask,
+              matchedAceIndexes: matched.map(item => item.index),
+              matchedTrustees: [...new Set(matched.map(item => item.ace.trusteeSid))]
+            }
+          };
+          current.runtimeState.directoryEvents.push(event);
+          if (current.runtimeState.directoryEvents.length > 2000) current.runtimeState.directoryEvents.shift();
+          return { value: { ok: true, result: { objectId: object.id, matched: true,
+            matchedAceIndexes: matched.map(item => item.index), eventId: event.id },
+            directoryRevision: current.runtimeState.directoryRevision }, changed: true };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'SACL audit evaluation could not be persisted.');
+      }
+    }
 
     if (parsed.data.operation === 'security-descriptor.access-check') {
       const accessArguments = parsed.data.arguments;

@@ -751,7 +751,20 @@ export class LdapServiceEngine {
       nextOffset: number | null;
     };
     const entries: LdapSearchEntry[] = [];
+    const auditEvents: Array<{ objectId: string; eventId: string }> = [];
     for (const object of page.objects) {
+      const audit = await this.directoryEngine.execute(
+        labId, callerMachineId, runtimeId, 'security-descriptor.audit-check',
+        { objectId: object.id, requestedAccessMask: 0x00000010 | 0x00000004 },
+        correlationId, authContext
+      );
+      if (!audit.ok) {
+        const code = mapDirectoryFailure(audit);
+        return this.sendSearchDone(labId, delivery.result, messageId, code,
+          audit.error.message, entries, page.total, new Uint8Array(), correlationId);
+      }
+      const auditResult = audit.result as { matched: boolean; eventId?: string };
+      if (auditResult.matched && auditResult.eventId) auditEvents.push({ objectId: object.id, eventId: auditResult.eventId });
       let entryPayload: Uint8Array;
       try {
         entryPayload = encodeSearchEntry(messageId, object.distinguishedName,
@@ -807,7 +820,8 @@ export class LdapServiceEngine {
         diagnosticMessage: done.diagnosticMessage,
         entries,
         total: page.total,
-        nextCookie: nextCookie.length ? bytesToBase64(nextCookie) : null
+        nextCookie: nextCookie.length ? bytesToBase64(nextCookie) : null,
+        auditEvents
       }
     };
   }

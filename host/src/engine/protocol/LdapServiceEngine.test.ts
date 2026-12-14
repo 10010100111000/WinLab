@@ -267,6 +267,21 @@ describe('LDAP Service Engine', () => {
     expect(context).not.toBeNull();
     if (!context) return;
 
+    const aliceReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(replica => replica.domainControllerId === context.domainControllerId
+        && !!replica.objects[alice.id]);
+    const aliceDescriptor = aliceReplica?.securityDescriptors[
+      aliceReplica.objects[alice.id].securityDescriptorId!
+    ];
+    expect(aliceDescriptor).toBeTruthy();
+    aliceDescriptor!.sacl.push({
+      aceType: 'audit',
+      trusteeSid: 'S-1-5-11',
+      accessMask: 0x10,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
     const members = await ldap.search(labId, clientMachineId, clientRuntimeId, connection, context, {
       baseDn: groupObject.distinguishedName,
       scope: 'base',
@@ -296,6 +311,22 @@ describe('LDAP Service Engine', () => {
         attributes: { memberOf: [groupObject.distinguishedName] }
       }] }
     });
+    const auditedSearch = await ldap.search(labId, clientMachineId, clientRuntimeId, connection, context, {
+      baseDn: alice.distinguishedName,
+      scope: 'base',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn'],
+      pageSize: 10
+    });
+    expect(auditedSearch).toMatchObject({
+      ok: true,
+      result: { resultCode: 0, total: 1, auditEvents: [{ objectId: alice.id }] }
+    });
+    expect(repository.lab.runtimeState.directoryEvents.some(event =>
+      event.type === 'directory.object.access.audited'
+      && event.actorSid === context.principalSid
+      && event.payload.objectId === alice.id
+    )).toBe(true);
     await ldap.unbind(labId, clientMachineId, clientRuntimeId, connection);
   });
 

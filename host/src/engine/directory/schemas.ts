@@ -339,6 +339,13 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('security-descriptor.audit-check'),
+    arguments: z.object({
+      objectId: id,
+      requestedAccessMask: z.number().int().min(1).max(0xffffffff)
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('security-descriptor.ace.add'),
     arguments: z.object({
       objectId: id,
