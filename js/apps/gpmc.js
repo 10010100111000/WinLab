@@ -667,12 +667,151 @@
       F.row('Value:', h('div.gpmc-inline', value, F.button('Find Now', go)), { labelWidth: 150 }), F.note('Search results:'), lv.el), buttons: [{ label: 'Close', primary: true }] });
   }
 
-  /* ---------------------------------------------------------------- console */
-  function launch(opts = {}) {
-    if (WS.runtime?.hosted) {
-      WS.ui.msgbox({ title: TITLE, icon: 'warning', message: 'Hosted domain Group Policy management is not implemented yet. Use Local Group Policy Editor for machine-local policy.' });
+  /* Hosted GPMC deliberately uses only the Host Directory API. It does not
+   * hydrate or mutate the Standalone WS.state.ad / WS.gpo model. */
+  async function launchHosted(opts = {}) {
+    const D = WS.directory;
+    if (!D || !D.available()) {
+      WS.ui.msgbox({ title: TITLE, icon: 'warning', message: 'The Hosted Directory connection is not ready. Sign in to the Domain Controller Runtime and try again.' });
       return null;
     }
+    const frame = WS.ui.modal({ title: TITLE, width: 980, className: 'gpmc-hosted', closeValue: null });
+    const state = { domain: null, scopes: [], inventory: [], selected: null, busy: false };
+    const scopeSelect = F.select([], '', { width: 340 });
+    const rows = () => state.inventory.map(entry => ({
+      id: entry.object.id,
+      name: D.attribute(entry.object, 'displayName')[0] || entry.object.rdnValue,
+      guid: entry.object.objectGuid,
+      version: D.attribute(entry.object, 'versionNumber')[0] ?? 0,
+      links: entry.links.length,
+      files: entry.sysvolFiles.length,
+      entry
+    }));
+    const lv = list({ columns: [
+      { key: 'name', label: 'Group Policy Object', width: 300 },
+      { key: 'version', label: 'Version', width: 90, type: 'num' },
+      { key: 'links', label: 'Links', width: 70, type: 'num' },
+      { key: 'files', label: 'GPT Files', width: 80, type: 'num' },
+      { key: 'guid', label: 'GPO GUID', width: 300 }
+    ], rows, getId: row => row.id, icon: () => ICON.gpo, onSelect: selected => {
+      state.selected = selected[0] || null;
+    } });
+    const status = h('div.gpmc-hosted-status', 'Connecting to Host Directory…');
+    const refresh = async () => {
+      if (state.busy) return;
+      state.busy = true;
+      status.textContent = 'Refreshing from Host Directory…';
+      try {
+        const [domainResponse, inventory, objects] = await Promise.all([
+          D.domain(), D.gpos(), D.searchAll({ pageSize: 500 })
+        ]);
+        state.domain = domainResponse.result;
+        state.inventory = inventory.result || [];
+        const root = objects.objects.find(object => object.id === state.domain.rootObjectId);
+        state.scopes = objects.objects.filter(object =>
+          object.lifecycle === 'live' && (object.objectClasses || []).some(name =>
+            ['domaindns', 'organizationalunit'].includes(name.toLowerCase())));
+        if (root && !state.scopes.some(scope => scope.id === root.id)) state.scopes.unshift(root);
+        const options = state.scopes.map(scope => ({
+          value: scope.id,
+          label: (scope.objectClasses || []).some(name => name.toLowerCase() === 'domaindns')
+            ? state.domain.dnsName + ' (Domain)' : (scope.attributes.ou?.[0]?.value || scope.rdnValue)
+        }));
+        const previousScope = scopeSelect.value;
+        scopeSelect.replaceChildren(...options.map(option => h('option', { value: option.value }, option.label)));
+        if (options.some(option => option.value === previousScope)) scopeSelect.value = previousScope;
+        else if (options.length) scopeSelect.value = options[0].value;
+        lv.refresh();
+        status.textContent = state.domain.dnsName + ' · ' + state.inventory.length + ' GPO(s) · Directory Revision ' + domainResponse.directoryRevision;
+      } catch (cause) {
+        status.textContent = cause.message || 'Unable to read GPO data from Host Directory.';
+      } finally { state.busy = false; }
+    };
+    const action = async callback => {
+      if (state.busy) return;
+      state.busy = true;
+      try {
+        const result = await callback();
+        if (result && result.ok === false) await error(result);
+        await refresh();
+      } catch (cause) {
+        await WS.ui.msgbox({ title: TITLE, icon: 'error', message: cause.message || 'The Host rejected the GPO operation.' });
+      } finally { state.busy = false; }
+    };
+    const create = async () => {
+      const name = field('name', F.text({ value: 'New Group Policy Object', width: 330 }));
+      const link = F.checkbox('Link the new GPO to the selected Domain / OU', true);
+      const result = await formDialog({ title: 'New Group Policy Object', width: 430,
+        content: h('div', F.stack('Name:', name), link),
+        submit: async () => {
+          const domain = await D.domain();
+          const created = await D.createGpo({ displayName: name.value }, domain.directoryRevision);
+          if (!created.ok) return created;
+          if (link.checked && scopeSelect.value) {
+            const linked = await D.mutateGpoLink({
+              action: 'link', scopeObjectId: scopeSelect.value,
+              gpoObjectId: created.result.object.id, order: 1,
+              expectedRevision: created.directoryRevision
+            }, created.directoryRevision);
+            if (!linked.ok) return linked;
+          }
+          return created;
+        } });
+      if (result) await refresh();
+    };
+    const linkSelected = () => action(async () => {
+      const selected = lv.selected()[0];
+      if (!selected || !scopeSelect.value) return { ok: false, error: 'Select a GPO and a Domain / OU scope.' };
+      const domain = await D.domain();
+      return D.mutateGpoLink({
+        action: 'link', scopeObjectId: scopeSelect.value,
+        gpoObjectId: selected.id, expectedRevision: domain.directoryRevision
+      }, domain.directoryRevision);
+    });
+    const deleteSelected = async () => {
+      const selected = lv.selected()[0];
+      if (!selected) return;
+      if (await ask('Delete this GPO, all its links and its SYSVOL files?', { icon: 'warning' }) !== 'OK') return;
+      await action(async () => {
+        const domain = await D.domain();
+        return D.deleteGpo(selected.id, domain.directoryRevision);
+      });
+    };
+    const changeLink = enabled => action(async () => {
+      const selected = lv.selected()[0];
+      const entry = selected && state.inventory.find(item => item.object.id === selected.id);
+      const scopeId = scopeSelect.value;
+      const link = entry?.links.find(item => item.sourceObject.id === scopeId);
+      if (!link) return { ok: false, error: 'The selected GPO is not linked to the selected Domain / OU.' };
+      const domain = await D.domain();
+      return D.mutateGpoLink({
+        action: 'update', scopeObjectId: scopeId, gpoObjectId: selected.id,
+        [enabled ? 'enabled' : 'enforced']: enabled ? true : !((link.options || 0) & 2),
+        expectedRevision: domain.directoryRevision
+      }, domain.directoryRevision);
+    });
+    const toolbar = h('div.gpmc-hosted-toolbar',
+      F.button('New GPO', create), F.button('Link Existing', linkSelected),
+      F.button('Link Enabled', () => changeLink(true)),
+      F.button('Enforced', () => changeLink(false)),
+      F.button('Delete GPO', deleteSelected), F.button('Refresh', refresh));
+    frame.body.appendChild(h('div.gpmc-hosted-body',
+      h('div.gpmc-hosted-domain', h('b', 'Active Domain: '), status),
+      h('div.gpmc-hosted-scope', F.row('Target scope:', scopeSelect, { labelWidth: 100 })),
+      toolbar, lv.el,
+      F.note('All displayed GPOs and operations are read from and written to the Host Directory and SYSVOL. Standalone WS.state.ad is not used.')));
+    frame.footer.appendChild(h('button.btn.primary', { onClick: () => frame.close(true) }, 'Close'));
+    frame.onEscape = () => frame.close(null);
+    const unsubscribe = D.subscribe(() => { if (frame.body.isConnected) refresh(); });
+    frame.promise.finally(() => unsubscribe());
+    await refresh();
+    if (opts.onCreate) opts.onCreate({ hosted: true, frame, refresh });
+    return frame;
+  }
+
+  /* ---------------------------------------------------------------- console */
+  function launch(opts = {}) {
+    if (WS.runtime?.hosted) return launchHosted(opts);
     let mmc = null;
     const ctl = { tabs: {}, get mmc() { return mmc; }, open: id => { if (!mmc.tree.node(id)) mmc.tree.refresh(); if (mmc.tree.node(id)) mmc.select(id); else mmc.selectPath(pathTo(id)); }, tab: label => ctl.showTab && ctl.showTab(label), current: () => mmc.current(),
       dialogs: WS.gpmc };
@@ -752,7 +891,7 @@
     return formDialog({ title: 'New Starter GPO', width: 400, onCreate: o.onCreate, content: h('div', F.stack('Name:', name), F.stack('Comment:', comment)), submit: () => G.createStarter(name.value, comment.value) });
   }
 
-  WS.gpmc = { launch, newGpo, linkExisting, deleteLink, deleteGpo, renameGpo, newOU, deleteOU, saveReport, linkNotice, addFiltering, addDelegation, removeDelegation,
+  WS.gpmc = { launch, launchHosted, newGpo, linkExisting, deleteLink, deleteGpo, renameGpo, newOU, deleteOU, saveReport, linkNotice, addFiltering, addDelegation, removeDelegation,
     wmiFilterDialog, wmiQueryDialog, backupDialog, manageBackups, restoreWizard, importWizard, pasteGpo, remoteUpdate, resultsWizard, modelingWizard, chooseContainer,
     newStarter, search, clipboard, results, ICON, reportView, somMenu: (som, ctl) => somMenu(ctl, som), linkMenu: (som, g, ctl) => linkMenu(ctl, som, g), gpoMenu: (g, ctl) => gpoMenu(ctl, g) };
   WS.apps.register({ id: 'gpmc', name: TITLE, icon: ICON.gpmc, launch, keywords: ['gpmc', 'gpmc.msc', 'group policy', 'gpo'] });
