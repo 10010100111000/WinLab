@@ -28,7 +28,10 @@
   function fail(message) { throw new TypeError('Invalid Registry.pol: ' + message); }
 
   function normalizeType(type) {
-    if (typeof type === 'number' && Number.isInteger(type) && TYPE_NAMES[type]) return type;
+    if (typeof type === 'number' && Number.isInteger(type)) {
+      if (TYPE_NAMES[type]) return type;
+      fail('unsupported registry data type ' + type);
+    }
     if (typeof type !== 'string') fail('the registry data type is unsupported');
     const name = type.trim().toUpperCase();
     const aliases = {
