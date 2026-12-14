@@ -1193,6 +1193,50 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(unauthorizedDelete).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
     expect(repository.lab).toEqual(beforeUnauthorizedDelete);
 
+    const sourceBeforeCopy = persistedReplica.objects[result.object.id];
+    const sourceDescriptorBeforeCopy = persistedReplica.securityDescriptors[sourceBeforeCopy.securityDescriptorId!];
+    const copiedGpo = await engine.execute(labId, 'server-02', runtimeId, 'gpo.copy', {
+      sourceGpoObjectId: result.object.id,
+      displayName: 'Workstation Security Baseline Copy',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-copy-source');
+    expect(copiedGpo).toMatchObject({
+      ok: true,
+      result: { sourceGpoObjectId: result.object.id, copiedLinkCount: 0 }
+    });
+    if (!copiedGpo.ok) return;
+    const copyResult = copiedGpo.result as {
+      object: DirectoryObjectRecord;
+      copiedSysvolPaths: string[];
+      sysvolReplicaVersion: number;
+    };
+    expect(copyResult.object.id).not.toBe(result.object.id);
+    expect(copyResult.object.objectGuid).not.toBe(sourceBeforeCopy.objectGuid);
+    expect(copyResult.object.attributes.displayName).toEqual([{
+      type: 'string', value: 'Workstation Security Baseline Copy'
+    }]);
+    expect(copyResult.object.attributes.versionNumber).toEqual([{ type: 'integer', value: 0 }]);
+    expect(copyResult.object.attributes.flags).toEqual(sourceBeforeCopy.attributes.flags);
+    expect(copyResult.object.attributes.gPCUserExtensionNames)
+      .toEqual(sourceBeforeCopy.attributes.gPCUserExtensionNames);
+    expect(copyResult.object.attributes.gPCMachineExtensionNames)
+      .toEqual(sourceBeforeCopy.attributes.gPCMachineExtensionNames);
+    const copiedDescriptor = persistedReplica.securityDescriptors[copyResult.object.securityDescriptorId!];
+    expect(copiedDescriptor.dacl).toEqual(sourceDescriptorBeforeCopy.dacl);
+    expect(copiedDescriptor.ownerSid).toBe(sourceDescriptorBeforeCopy.ownerSid);
+    const copiedGuid = '{' + copyResult.object.objectGuid.toUpperCase() + '}';
+    const copiedGptIni = persistedSysvol.files['Policies/' + copiedGuid + '/GPT.INI'];
+    expect(copiedGptIni).toMatchObject({
+      version: 0,
+      contentBase64: 'W0dlbmVyYWxdDQpWZXJzaW9uPTANCg=='
+    });
+    expect(copyResult.copiedSysvolPaths).toHaveLength(4);
+    expect(persistedSysvol.files['Policies/' + copiedGuid + '/User/Registry.pol']).toBeTruthy();
+    expect(persistedSysvol.files['Policies/' + copiedGuid + '/Machine/Registry.pol']).toBeTruthy();
+    expect(persistedSysvol.files['Policies/' + copiedGuid + '/User/Preferences.xml']).toBeTruthy();
+    expect(Object.values(persistedReplica.linkedValues).some(link =>
+      link.kind === 'gpo-link' && link.targetObjectId === copyResult.object.id)).toBe(false);
+
     const deleted = await engine.execute(labId, 'server-02', runtimeId, 'gpo.delete', {
       gpoObjectId: result.object.id,
       expectedRevision: repository.lab.runtimeState.directoryRevision
