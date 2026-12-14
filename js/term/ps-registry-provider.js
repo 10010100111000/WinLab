@@ -98,23 +98,4 @@
         }
       }
     } });
-  cmdlet({ name: 'New-Item', module: 'Microsoft.PowerShell.Management', shouldProcess: true,
-    params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: {}, ItemType: { alias: ['Type'] }, Force: { type: 'switch' } },
-    async process(ctx, p) {
-      for (const raw of p.Path) {
-        const x = parse(raw); if (!x) { error(ctx, 'Only Registry PSDrives are supported by this provider.', raw, 'NotSupported'); continue; }
-        const full = p.Name ? x.full + '\\' + p.Name : x.full;
-        if (R().keyExists(full) && !p.Force) { ctx.error({ message: 'An item with the specified name already exists.', category: 'ResourceExists', target: full, exception: 'IOException', id: 'RegistryKeyExists,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
-        if (await ctx.confirm('Create Registry Key', full)) { R().createKey(full); ctx.out(keyObject(x.hive, full)); }
-      }
-    } });
-  cmdlet({ name: 'Remove-Item', module: 'Microsoft.PowerShell.Management', shouldProcess: true,
-    params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Recurse: { type: 'switch' }, Force: { type: 'switch' } },
-    async process(ctx, p) {
-      for (const raw of p.Path) {
-        const x = parse(raw); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
-        if (await ctx.confirm('Remove Registry Key', raw)) try { R().deleteKey(x.full, !!p.Recurse); }
-        catch (e) { ctx.error({ message: e.message, category: 'InvalidOperation', target: raw, exception: 'InvalidOperationException', id: 'RegistryKeyHasSubkeys,Microsoft.PowerShell.Commands.RemoveItemCommand' }); }
-      }
-    } });
 })();
