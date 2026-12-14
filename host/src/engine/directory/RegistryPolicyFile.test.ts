@@ -3,8 +3,9 @@ import { parseRegistryPolicyFile } from './RegistryPolicyFile';
 function utf16(value: string): number[] { const out: number[] = []; for (let i = 0; i < value.length; i++) { const n = value.charCodeAt(i); out.push(n & 255, n >>> 8); } return [...out, 0, 0]; }
 function makePol(records: Array<{ key: string; name: string; type: number; data: number[] }>): Uint8Array {
   const out = [0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0];
-  const wide = (s: string) => out.push(...utf16(s));
-  for (const r of records) { wide('['); wide(r.key); wide(';'); wide(r.name); wide(';'); out.push(r.type & 255, (r.type >>> 8) & 255, 0, 0); wide(';'); const n = r.data.length; out.push(n & 255, (n >>> 8) & 255, 0, 0); wide(';'); out.push(...r.data); wide(']'); }
+  const wideChar = (s: string) => { for (let i = 0; i < s.length; i++) { const n = s.charCodeAt(i); out.push(n & 255, n >>> 8); } };
+  const wideText = (s: string) => out.push(...utf16(s));
+  for (const r of records) { wideChar('['); wideText(r.key); wideChar(';'); wideText(r.name); wideChar(';'); out.push(r.type & 255, (r.type >>> 8) & 255, 0, 0); wideChar(';'); const n = r.data.length; out.push(n & 255, (n >>> 8) & 255, 0, 0); wideChar(';'); out.push(...r.data); wideChar(']'); }
   return Uint8Array.from(out);
 }
 describe('Registry.pol parser', () => {
