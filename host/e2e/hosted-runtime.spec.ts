@@ -675,7 +675,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return inventory.result.some((item: any) =>
       item.object.attributes.displayName?.[0]?.value === 'Hosted UI Baseline' && item.links.length > 0);
   })).toBe(true);
-  await expect(hostedGpmc.locator('.gpmc-hosted-status')).not.toHaveAttribute('data-error');
+  await expect(hostedGpmc.locator('.gpmc-hosted-status')).toHaveAttribute('data-error', '');
   await expect(runtime.locator('.hosted-aduc .mmc-listwrap')).toContainText('AA-Hosted-Integration');
   await expect(runtime.locator('.hosted-aduc .mmc-status')).toContainText('Directory Revision ' + result.revision);
 
