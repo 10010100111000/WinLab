@@ -1014,7 +1014,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     if (!defaultDomainPolicy) throw new Error('Default Domain Policy was not found.');
     const lockoutTemplate = '[System Access]\r\nLockoutBadCount = 5\r\nLockoutDuration = 15\r\nResetLockoutCount = 15\r\n';
     const policyWrite = await D.updateGpoPolicy({
-      gpoObjectId: defaultDomainPolicy.object.id, category: 'machine',
+      gpoObjectId: defaultDomainPolicy.object.id, category: 'computer',
       relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
       contentBase64: btoa(lockoutTemplate)
     }, await revision());
