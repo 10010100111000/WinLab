@@ -1782,6 +1782,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const leave = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const originalDialog = ws.ui.dialog, originalMsgbox = ws.ui.msgbox;
+    const originalLeaveDomain = ws.directory.leaveDomain;
+    let leaveResult: any = null;
+    ws.directory.leaveDomain = async (args: any) => {
+      leaveResult = await originalLeaveDomain(args);
+      return leaveResult;
+    };
     ws.ui.dialog = async (options: any) => {
       if (options.title === 'Computer Name/Domain Changes') {
         const fields = Array.from(options.content.querySelectorAll('input[type="text"]')) as HTMLInputElement[];
@@ -1807,9 +1813,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
         workgroup: ws.state.system.workgroup };
       await ws.shell.restart();
       await ws.runtime.publishMachineFactsAndWait();
-      return { uiResult, local: { ...local, pendingReboot: [...ws.state.system.pendingReboot] },
+      return { uiResult, result: leaveResult, local: { ...local, pendingReboot: [...ws.state.system.pendingReboot] },
         status: await ws.directory.joinStatus() };
     } finally {
+      ws.directory.leaveDomain = originalLeaveDomain;
       ws.ui.dialog = originalDialog;
       ws.ui.msgbox = originalMsgbox;
     }
