@@ -5,6 +5,7 @@ import { checkDirectoryObjectAccess, synchronizeDirectoryUsn } from './Directory
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { accountControlVersion, isDirectoryAuthContextCurrent } from './session-validation';
+import { DEFAULT_ACCOUNT_LOCKOUT_POLICY, evaluateAccountLockout, recordBadPassword, type AccountLockoutPolicy, type AccountLockoutState } from './AccountLockoutPolicy';
 
 export interface DirectoryAuthContext {
   labId: string;
@@ -174,8 +175,54 @@ export class DirectoryAuthenticationEngine {
     private readonly secretVault: SecretVault,
     private readonly now: () => number = () => Date.now(),
     private readonly sessionTtlMs: number = DEFAULT_SESSION_TTL,
-    private readonly kerberosKeyVault: KerberosKeyVault = new KerberosKeyVault()
+    private readonly kerberosKeyVault: KerberosKeyVault = new KerberosKeyVault(),
+    private readonly accountLockoutPolicy: AccountLockoutPolicy = { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY }
   ) {}
+
+  private async updateAccountLockout(
+    labId: string, domainId: string, dcId: string, userId: string,
+    update: (state: AccountLockoutState) => AccountLockoutState
+  ): Promise<AccountLockoutState | null> {
+    return this.repository.mutateLab(labId, lab => {
+      const domain = lab.runtimeState.domains[domainId];
+      const replica = domain && Object.values(lab.runtimeState.directoryReplicas).find(item =>
+        item.domainControllerId === dcId && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
+      const user = replica?.objects[userId];
+      if (!replica || !user || user.lifecycle !== 'live') return { value: null, changed: false };
+      const read = (name: string) => integerAttribute(user, name) ?? 0;
+      const previous: AccountLockoutState = {
+        badPwdCount: read('badPwdCount'),
+        badPasswordTime: read('badPasswordTime'),
+        lockoutTime: read('lockoutTime')
+      };
+      const next = update(previous);
+      const changed = previous.badPwdCount !== next.badPwdCount
+        || previous.badPasswordTime !== next.badPasswordTime || previous.lockoutTime !== next.lockoutTime;
+      if (!changed) return { value: previous, changed: false };
+      for (const [name, value] of Object.entries({
+        badPwdCount: next.badPwdCount,
+        badPasswordTime: next.badPasswordTime,
+        lockoutTime: next.lockoutTime
+      })) {
+        user.attributes[name] = [{ type: 'integer', value }];
+        const key = user.id + ':' + name.toLowerCase();
+        const prior = replica.attributeReplicationMetadata[key];
+        const usn = replica.highestCommittedUsn + 1;
+        replica.attributeReplicationMetadata[key] = {
+          objectId: user.id, attributeName: name, version: (prior?.version || 0) + 1,
+          originatingChangeTime: this.now(), originatingInvocationId: replica.invocationId,
+          originatingUsn: usn, localUsn: usn
+        };
+        replica.highestCommittedUsn = usn;
+        user.usnChanged = usn;
+      }
+      user.modifiedAt = this.now();
+      replica.revision += 1;
+      lab.runtimeState.directoryRevision += 1;
+      lab.metadata.runtimeRevision += 1;
+      return { value: next, changed: true };
+    });
+  }
 
   // Preparation only: not LDAP bind, Kerberos, or remote domain logon.
   async verifyJoinCredentials(lab: LabRecord, domainId: string, dcId: string, identity: string, password: string): Promise<JoinCredentialProof | null> {
@@ -390,8 +437,27 @@ export class DirectoryAuthenticationEngine {
     if (!user.objectSid || !user.credentialRef || user.credentialRef.purpose !== 'directory-user-password') {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     }
+    const lockoutState: AccountLockoutState = {
+      badPwdCount: integerAttribute(user, 'badPwdCount') ?? 0,
+      badPasswordTime: integerAttribute(user, 'badPasswordTime') ?? 0,
+      lockoutTime: integerAttribute(user, 'lockoutTime') ?? 0
+    };
+    const lockout = evaluateAccountLockout(lockoutState, this.accountLockoutPolicy, this.now());
+    if (lockout.locked) return { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' };
     const valid = await this.secretVault.verify(labId, user.credentialRef, password);
-    if (!valid) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    if (!valid) {
+      const next = await this.updateAccountLockout(labId, domain.id, dc.id, user.id, state =>
+        recordBadPassword(state, this.accountLockoutPolicy, this.now()));
+      if (next && evaluateAccountLockout(next, this.accountLockoutPolicy, this.now()).locked) {
+        return { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' };
+      }
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    }
+    if (lockoutState.badPwdCount || lockoutState.badPasswordTime || lockoutState.lockoutTime) {
+      await this.updateAccountLockout(labId, domain.id, dc.id, user.id, () => ({
+        badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0
+      }));
+    }
     const sessionId = crypto.randomUUID();
     const issuedAt = this.now();
     const context: DirectoryAuthContext = {
