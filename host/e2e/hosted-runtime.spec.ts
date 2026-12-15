@@ -1340,6 +1340,31 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
 
+  // The member computer must accept a real Domain interactive logon after
+  // restart, not only a local Administrator password.
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const memberLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(memberLogin).toBeVisible();
+  await memberLogin.locator('input[type="text"]').fill('INTEGRATION\\Administrator');
+  await memberLogin.locator('input[type="password"]').fill('Hosted-Test-Local!2026');
+  await memberLogin.locator('input[type="password"]').press('Enter');
+  await expect(memberLogin).toHaveCount(0);
+  const domainInteractiveLogon = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const session = { ...ws.session };
+    const directorySession = await ws.directory.session();
+    await ws.directory.signOut();
+    return { session, directorySession };
+  });
+  expect(domainInteractiveLogon.session).toMatchObject({
+    loggedIn: true, principalName: 'administrator', domain: 'integration.example.test',
+    logonType: 'domain', authenticationType: 'ldap-simple-bind'
+  });
+  expect(domainInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
+  expect(domainInteractiveLogon.directorySession).toMatchObject({
+    authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
+  });
+
   // Create a dedicated HTTP service account on the DC. The member Runtime
   // remains the client; the Host HTTP endpoint will run on the separate DC.
   await page.locator('.machine-tab').nth(0).click();
