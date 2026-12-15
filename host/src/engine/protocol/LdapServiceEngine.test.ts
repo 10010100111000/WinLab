@@ -206,7 +206,7 @@ describe('LDAP Service Engine', () => {
     expect(freshPage.ok && freshPage.result.nextCookie).toBeTruthy();
     const secondBind = await ldap.bind(labId, clientMachineId, clientRuntimeId, {
       serverAddress: '192.168.10.10',
-      identity: 'CORP\\Administrator',
+      identity: 'Administrator@corp.example.test',
       password: 'LDAP-Admin-Password!2026'
     });
     expect(secondBind.ok && secondBind.result.connection).toBeTruthy();

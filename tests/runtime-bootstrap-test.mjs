@@ -149,6 +149,49 @@ test('member-local logon derives BUILTIN alias membership from the local group c
   assert.equal(dcToken.length, 5, 'The original Host token must remain untouched');
 });
 
+test('replacing or clearing a lock screen removes stale keyboard handlers and timers', () => {
+  const listeners = new Map(), timeouts = new Map(), intervals = new Set(), nodes = new Map();
+  let nextId = 0;
+  const document = {
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, { style: {}, children: [], appendChild(child) { this.children.push(child); } });
+      return nodes.get(id);
+    },
+    addEventListener(type, listener) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) { listeners.get(type)?.delete(listener); }
+  };
+  const WS = {
+    h() { return { addEventListener() {}, removeEventListener() {} }; },
+    icons: {}, util: { clear(node) { node.children = []; }, fmtTime: () => '12:00', fmtLongDate: () => 'Today' },
+    sys: {}, session: {}, store: { on() {} }
+  };
+  vm.runInNewContext(shellSource, {
+    window: { WS }, document, getComputedStyle: () => ({ background: '' }),
+    setTimeout(fn) { const id = ++nextId; timeouts.set(id, fn); return id; },
+    clearTimeout(id) { timeouts.delete(id); },
+    setInterval() { const id = ++nextId; intervals.add(id); return id; },
+    clearInterval(id) { intervals.delete(id); }
+  }, { filename: 'shell.js' });
+  const baseline = listeners.get('keydown').size;
+  const activate = () => { for (const [id, fn] of [...timeouts]) { timeouts.delete(id); fn(); } };
+  WS.shell.lock();
+  activate();
+  assert.equal(listeners.get('keydown').size, baseline + 1);
+  assert.equal(intervals.size, 1);
+  WS.shell.lock();
+  activate();
+  assert.equal(listeners.get('keydown').size, baseline + 1);
+  assert.equal(intervals.size, 1);
+  assert.equal(WS.shell.isLocked(), true);
+  WS.shell.clearOverlay();
+  assert.equal(listeners.get('keydown').size, baseline);
+  assert.equal(intervals.size, 0);
+  assert.equal(WS.shell.isLocked(), false);
+});
+
 test('standalone mode does not start a Host handshake', () => {
   const runtime = createRuntime({ search: '?hosted=0', hostOrigins: [] });
   assert.equal(runtime.window.WS.runtime.hosted, false);

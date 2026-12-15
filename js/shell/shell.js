@@ -66,13 +66,16 @@
 
   /* ---------------- overlays ---------------- */
   const overlays = () => document.getElementById('overlays');
+  let lockGo = null, cleanupLock = null;
+  function disposeLock() { if (cleanupLock) cleanupLock(); }
   function showOverlay(cls, ...children) {
+    disposeLock();
     U.clear(overlays());
     const el = h('div.overlay.' + cls, ...children);
     overlays().appendChild(el);
     return el;
   }
-  function clearOverlay() { U.clear(overlays()); }
+  function clearOverlay() { disposeLock(); U.clear(overlays()); }
 
   function wallpaperStyle() { return getComputedStyle(document.getElementById('wallpaper')).background; }
   const now = () => (WS.sys.now ? WS.sys.now() : new Date());
@@ -147,8 +150,8 @@
   }
 
   /* Lock screen: Ctrl+Alt+Del can't be captured by a browser, so any key/click, Ctrl+Alt+End or the host bar's Ctrl+Alt+Delete unlocks. */
-  let lockGo = null;
   function lock() {
+    disposeLock();
     closeFlyouts();
     WS.session.loggedIn = false;
     publishRuntimeLifecycle('running', 'ready', 'locked');
@@ -163,12 +166,24 @@
     const el = showOverlay('lock', h('div.bg', { style: { background: wallpaperStyle() } }), time, date,
       noCad ? h('div.hint', 'Click or press any key to sign in.') : h('div.hint', 'Press Ctrl+Alt+Delete to unlock.', h('small', '(In the browser: click, press any key, or use Ctrl+Alt+End)')));
     const go = e => {
-      if (e && e.type === 'keydown' && ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return; // wait for the full Ctrl+Alt+End chord
-      clearInterval(timer); document.removeEventListener('keydown', go); lockGo = null; legalNotice();
+      if (lockGo !== go) return; // Never react to a replaced lock overlay.
+      if (e && e.type === 'keydown' && ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+      disposeLock();
+      legalNotice();
     };
     lockGo = go;
     el.addEventListener('click', go);
-    setTimeout(() => { if (lockGo === go) document.addEventListener('keydown', go); }, 300);
+    const activationTimer = setTimeout(() => {
+      if (lockGo === go) document.addEventListener('keydown', go);
+    }, 300);
+    cleanupLock = () => {
+      clearInterval(timer);
+      clearTimeout(activationTimer);
+      document.removeEventListener('keydown', go);
+      el.removeEventListener('click', go);
+      lockGo = null;
+      cleanupLock = null;
+    };
   }
 
   /** Interactive logon: Message title/text for users attempting to log on - shown after Ctrl+Alt+Del, before the sign-in screen. */
