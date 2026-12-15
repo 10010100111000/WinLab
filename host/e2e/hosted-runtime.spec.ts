@@ -1291,43 +1291,51 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(discovered.legacyDirectory).toBeNull();
   const preparation = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    const preflight = await ws.directory.joinPreflight({ domainDnsName: 'integration.example.test' });
-    const result = await ws.directory.prepareJoin({
-      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
-      expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
-    });
-    const preparedStatus = await ws.directory.joinStatus();
-    const joined = await ws.directory.joinDomain({
-      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
-      expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
-    });
-    const localMembership = ws.sys.setDomainMembership(preflight.domainDnsName);
-    if (!localMembership.ok) throw new Error(localMembership.error);
-    await ws.shell.restart();
-    await ws.runtime.publishMachineFactsAndWait();
-    const postRestartStatus = await ws.directory.joinStatus();
-    const postRestartSystem = { domain: ws.state.system.domain, role: ws.state.system.domainRole,
-      pendingReboot: [...ws.state.system.pendingReboot] };
-    return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
-      postRestartStatus, postRestartSystem, session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+    const originalDialog = ws.ui.dialog, originalMsgbox = ws.ui.msgbox;
+    ws.ui.dialog = async (options: any) => {
+      if (options.title === 'Computer Name/Domain Changes') {
+        const fields = Array.from(options.content.querySelectorAll('input[type="text"]')) as HTMLInputElement[];
+        const radios = Array.from(options.content.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
+        fields[1].value = 'integration.example.test';
+        radios[0].checked = true;
+        radios[0].dispatchEvent(new Event('change', { bubbles: true }));
+        return 'OK';
+      }
+      if (options.title === 'Windows Security') {
+        const fields = Array.from(options.content.querySelectorAll('input')) as HTMLInputElement[];
+        fields[0].value = 'Administrator';
+        fields[1].value = 'Hosted-Test-Local!2026';
+        return 'OK';
+      }
+      throw new Error('Unexpected System Properties dialog: ' + options.title);
+    };
+    ws.ui.msgbox = async () => 'OK';
+    try {
+      const uiResult = await ws.cpl.nameDialog();
+      if (!uiResult) throw new Error('System Properties did not complete Domain Join.');
+      const joinedStatus = await ws.directory.joinStatus();
+      const localMembership = { domain: ws.state.system.domain, role: ws.state.system.domainRole };
+      await ws.shell.restart();
+      await ws.runtime.publishMachineFactsAndWait();
+      const postRestartStatus = await ws.directory.joinStatus();
+      const postRestartSystem = { domain: ws.state.system.domain, role: ws.state.system.domainRole,
+        pendingReboot: [...ws.state.system.pendingReboot] };
+      return { uiResult, joinedStatus, localMembership, postRestartStatus, postRestartSystem,
+        session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+    } finally {
+      ws.ui.dialog = originalDialog;
+      ws.ui.msgbox = originalMsgbox;
+    }
   });
-  expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
-  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
-    joined: false, trustEstablished: false, secureChannel: 'not-established' });
-  expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
-    computerObjectId: preparation.result.computerObjectId, joined: false,
+  expect(preparation.uiResult).toBe(true);
+  expect(preparation.joinedStatus).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    joined: true, trustEstablished: true, secureChannelState: 'established',
     domainDnsName: 'integration.example.test' });
-  expect(preparation.preparedStatus.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
-  expect(Number.isSafeInteger(preparation.preparedStatus.directoryRevision)).toBe(true);
-  expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
-    accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
-  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
-    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true,
-    domainDnsName: 'integration.example.test' });
-  expect(preparation.status.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
-  expect(Number.isSafeInteger(preparation.status.directoryRevision)).toBe(true);
+  expect(preparation.joinedStatus.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(Number.isSafeInteger(preparation.joinedStatus.directoryRevision)).toBe(true);
+  expect(preparation.localMembership).toEqual({ domain: 'integration.example.test', role: 'MemberServer' });
   expect(preparation.postRestartStatus).toMatchObject({ joined: true, trustEstablished: true,
-    domainDnsName: 'integration.example.test', computerObjectId: preparation.result.computerObjectId });
+    domainDnsName: 'integration.example.test', computerObjectId: preparation.joinedStatus.computerObjectId });
   expect(preparation.postRestartSystem).toMatchObject({ domain: 'integration.example.test', role: 'MemberServer', pendingReboot: [] });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
