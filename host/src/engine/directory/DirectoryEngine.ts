@@ -1144,7 +1144,7 @@ function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attr
 // Identity metadata is a separate, minimal projection in the simulator.
 // Only cataloged attributes are exposed through the authenticated attribute bag.
 const DIRECTORY_IDENTITY_READ_FIELDS = new Set([
-  'name', 'cn', 'ou', 'dc', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid'
+  'name', 'cn', 'ou', 'dc', 'distinguishedname', 'objectclass', 'objectcategory', 'objectguid', 'objectsid'
 ]);
 
 
