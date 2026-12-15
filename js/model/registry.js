@@ -28,7 +28,15 @@
       ? (session.user.name || session.user.username || session.user.samAccountName)
       : session.user;
     const name = typeof rawUser === 'string' && rawUser.trim() ? rawUser.trim() : 'Administrator';
-    const localName = name.includes('\\') ? name.slice(name.lastIndexOf('\\') + 1) : name;
+    const separator = name.lastIndexOf('\\');
+    const qualifier = separator >= 0 ? name.slice(0, separator) : null;
+    const localName = separator >= 0 ? name.slice(separator + 1) : name;
+    const machineName = WS.sys && typeof WS.sys.name === 'string' ? WS.sys.name : '';
+    // Never resolve DOMAIN\\User by the leaf name against the local SAM:
+    // a domain user and a local user may share the same sAMAccountName.
+    if (qualifier != null && qualifier !== '.' && qualifier.toLowerCase() !== machineName.toLowerCase()) {
+      throw new Error('The qualified interactive identity is not a local account. Resolve its domain SID from the Windows logon token before using HKCU.');
+    }
     const local = WS.local && typeof WS.local.user === 'function' ? WS.local.user(localName) : null;
     if (local && typeof local.sid === 'string' && SID_PATTERN.test(local.sid)) return local.sid;
     throw new Error('Cannot resolve the current interactive user SID for HKCU. The active Windows session must provide a valid user SID or a resolvable local account.');
