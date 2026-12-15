@@ -1959,12 +1959,12 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
   expect(result.commands[8].output).toContain('PSProvider');
   expect(result.commands[9].errors).toEqual([]);
   expect(result.commands[10].errors).toEqual([]);
+  expect(result.commands[10].output).toContain('HKLM:');
   expect(result.commands[11].errors).toEqual([]);
-  expect(result.commands[11].output).toContain('HKLM:');
+  expect(result.commands[11].output).toContain('2');
   expect(result.commands[12].errors).toEqual([]);
-  expect(result.commands[12].output).toContain('2');
   expect(result.commands[13].errors).toEqual([]);
-  expect(result.commands[13].output).toContain('HKLM');
+  expect(result.commands[13].output).toContain('HKLM:');
   expect(result.commands[14].errors).toEqual([]);
   expect(result.commands[15].errors).toEqual([]);
   expect(result.commands[15].output).toContain('2');
