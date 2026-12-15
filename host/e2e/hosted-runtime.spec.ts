@@ -1380,6 +1380,37 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInteractiveLogon.directorySession).toMatchObject({
     authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
   });
+  // Domain Admins membership in the Domain token does not itself grant local
+  // Administrators membership on this member computer.
+  expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
+  expect(domainInteractiveLogon.session.tokenSids).not.toContain('S-1-5-32-544');
+  const localAdminMembership = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = (await ws.directory.domain()).result;
+    const sid = domain.domainSid + '-512';
+    const added = ws.local.addDomainMember('Administrators', sid, domain.netbiosName + String.fromCharCode(92) + 'Domain Admins');
+    await ws.directory.signOut();
+    ws.shell.signOut();
+    return { added, sid };
+  });
+  expect(localAdminMembership.added.ok).toBe(true);
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const explicitAdminLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(explicitAdminLogin).toBeVisible();
+  await explicitAdminLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await explicitAdminLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await explicitAdminLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(explicitAdminLogin).toHaveCount(0);
+  const explicitAdminToken = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(explicitAdminToken.tokenSids).toContain('S-1-5-32-544');
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.shell.signOut();
+    ws.local.removeDomainMember('Administrators', (await ws.directory.domain()).result.domainSid + '-512');
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
 
   // UPN is an alternate name for the same domain identity, not a local account.
   await clientFrame.evaluate(async () => {
