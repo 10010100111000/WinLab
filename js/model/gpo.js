@@ -990,8 +990,9 @@
       scopeObjectId: item.scopeObjectId || null,
       reason: item.reason
     }));
+    const deletedValues = Array.isArray(result.deletedValues) ? result.deletedValues : [];
     const signature = JSON.stringify({
-      targetObjectId: result.targetObjectId, applied, filtered, settings, registry
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry, deletedValues
     });
     const current = WS.state.gp.applied[side];
     const previousRegistry = current && Array.isArray(current.registry) ? current.registry : [];
