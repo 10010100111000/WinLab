@@ -16,7 +16,7 @@
   const WS = window.WS, U = WS.util, CAT = WS.gpoCatalog;
 
   WS.store.init('gp', s => {
-    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null }, prefs: {}, hostedBaseline: null };
+    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null, users: {} }, prefs: {}, hostedBaseline: null };
   });
 
   const DDP = '{31B2F340-016D-11D2-945F-00C04FB984F9}', DDCP = '{6AC1786C-016F-11D2-945F-00C04fB984F9}';
@@ -994,7 +994,13 @@
     const signature = JSON.stringify({
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry, deletedValues
     });
-    const current = WS.state.gp.applied[side];
+    const appliedState = WS.state.gp.applied;
+    appliedState.users = appliedState.users || {};
+    const userKey = side === 'user' ? String(userSid || '') : null;
+    if (side === 'user' && !userKey) {
+      throw new Error('User Group Policy cannot be applied without an authenticated target user SID.');
+    }
+    const current = side === 'user' ? (appliedState.users[userKey] || null) : appliedState[side];
     const previousRegistry = current && Array.isArray(current.registry) ? current.registry : [];
     const previousDeletedRegistry = current && Array.isArray(current.registryDeleted) ? current.registryDeleted : [];
     const previousUserSid = current && current.userSid || null;
@@ -1007,11 +1013,17 @@
       ? applyHostedRegistryPolicy(side, previousRegistry, previousDeletedRegistry, registry,
         Array.isArray(result.deletedValues) ? result.deletedValues : [], previousUserSid, userSid)
       : previousDeletedRegistry;
-    WS.state.gp.applied[side] = {
+    const appliedRecord = {
       time: now(), sig: signature, dn: null, name: result.targetObjectId,
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry,
       registryDeleted: deletedRegistry, userSid, groups: []
     };
+    if (side === 'user') {
+      appliedState.users[userKey] = appliedRecord;
+      appliedState.user = appliedRecord;
+    } else {
+      appliedState.computer = appliedRecord;
+    }
     WS.store.changed('gp', 'gpresult');
     return {
       ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
@@ -1020,6 +1032,15 @@
       registryValues: registry.length
     };
   }
+  function activateHostedUserPolicy(userSid = null) {
+    const applied = WS.state.gp.applied;
+    applied.users = applied.users || {};
+    const key = typeof userSid === 'string' && userSid ? userSid : null;
+    applied.user = key ? (applied.users[key] || null) : null;
+    WS.store.changed('gpresult');
+    return applied.user;
+  }
+
   function applyComputer(rs, preserveUnspecified = false) {
     const S = k => (rs.settings[k] ? rs.settings[k].value : undefined);
     // account policies: domain-linked GPOs on a DC, the local policy on a workgroup server
@@ -1344,7 +1365,7 @@
     permissions, filtering, setPermission, principal, resolvePrincipal, tokenSids,
     wmiFilters, wmiFilter, createWmiFilter, setWmiFilterProps, removeWmiFilter, setGpoWmiFilter, evalWql, wmiPass,
     starters, starter, createStarterFolder, createStarter, removeStarter, setStarterSetting,
-    rsop, loggedRsop, refresh, applyHostedResultantPolicy, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
+    rsop, loggedRsop, refresh, applyHostedResultantPolicy, activateHostedUserPolicy, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
     applied: side => (WS.state.gp.applied || {})[side] || null,
     gpoDir, policiesRoot, backup, backups, restore, importSettings, restoreDefaults,
     statusLabel: s => STATUS_LABEL[s] || s
