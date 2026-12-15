@@ -2640,3 +2640,121 @@ test('System Properties joins and leaves a Hosted Domain through the native memb
   expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11, expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff' });
   expect(result.calls[3][1]).toMatchObject({ expectedRevision: 13, expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff' });
 });
+
+
+test('member logon rights derive local Administrators only from this Machine alias membership', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(runtime, 'Member-Local-Group-Test!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = 'S-1-5-21-101-202-303';
+    const domainAdminSid = domainSid + '-512';
+    const domainToken = [domainSid + '-500', domainAdminSid, 'S-1-5-11', 'S-1-5-32-544', 'S-1-5-32-545'];
+    const before = ws.sec.memberLogonTokenSids(domainToken);
+    const added = ws.local.addDomainMember('Administrators', domainAdminSid, 'CORP\\Domain Admins');
+    const after = ws.sec.memberLogonTokenSids(domainToken);
+    ws.state.security.userRights = {
+      SeInteractiveLogonRight: ['*S-1-5-32-544'],
+      SeDenyInteractiveLogonRight: ['S-1-5-32-545']
+    };
+    const allowedByLocalAlias = ws.sec.userRightAllows(
+      'SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', after
+    );
+    const deniedWithoutLocalAlias = ws.sec.userRightAllows(
+      'SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', before
+    );
+    const denyOverridesAllow = ws.sec.userRightAllows(
+      'SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight',
+      [...after, 'S-1-5-32-545']
+    );
+    const removed = ws.local.removeDomainMember('Administrators', domainAdminSid);
+    const afterRemoval = ws.sec.memberLogonTokenSids(domainToken);
+    return {
+      before,
+      added,
+      after,
+      allowedByLocalAlias,
+      deniedWithoutLocalAlias,
+      denyOverridesAllow,
+      removed,
+      afterRemoval
+    };
+  });
+  expect(result.before).not.toContain('S-1-5-32-544');
+  expect(result.before).not.toContain('S-1-5-32-545');
+  expect(result.added.ok).toBe(true);
+  expect(result.after).toContain('S-1-5-32-544');
+  expect(result.allowedByLocalAlias).toBe(true);
+  expect(result.deniedWithoutLocalAlias).toBe(false);
+  expect(result.denyOverridesAllow).toBe(false);
+  expect(result.removed.ok).toBe(true);
+  expect(result.afterRemoval).not.toContain('S-1-5-32-544');
+});
+
+test('cached domain logons enforce the cached-logon count, replace old verifiers and have no wall-clock TTL', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(runtime, 'Cached-Logon-Policy-Test!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = 'cache.example.test';
+    const identity = (name: string, sid: string) => ({
+      logonType: 'domain',
+      domain,
+      principalName: name,
+      loginName: name + '@' + domain,
+      principalSid: sid,
+      tokenSids: [sid, 'S-1-5-11', 'S-1-5-32-544']
+    });
+    const setLimit = (count: number) => ws.sec.setPolicy({ cachedLogonsCount: count });
+    setLimit(2);
+    await ws.sec.cacheDomainLogon(identity('cache-one', 'S-1-5-21-1-2-3-1101'), 'Cache-One!Password2026');
+    await ws.sec.cacheDomainLogon(identity('cache-two', 'S-1-5-21-1-2-3-1102'), 'Cache-Two!Password2026');
+    await ws.sec.cacheDomainLogon(identity('cache-three', 'S-1-5-21-1-2-3-1103'), 'Cache-Three!Password2026');
+    const afterEviction = ws.state.domainLogonCache.map((record: any) => record.principalName);
+    const evicted = await ws.sec.verifyCachedDomainLogon('cache-one', 'Cache-One!Password2026', domain);
+    const secondValid = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two!Password2026', domain);
+    const thirdValid = await ws.sec.verifyCachedDomainLogon('cache-three@' + domain, 'Cache-Three!Password2026', domain);
+    await ws.sec.cacheDomainLogon(identity('cache-two', 'S-1-5-21-1-2-3-1102'), 'Cache-Two-Updated!Password2026');
+    const afterUpdate = ws.state.domainLogonCache.filter((record: any) => record.principalName === 'cache-two').length;
+    const oldPassword = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two!Password2026', domain);
+    const newPassword = await ws.sec.verifyCachedDomainLogon('cache-two@' + domain, 'Cache-Two-Updated!Password2026', domain);
+    const updatedRecord = ws.state.domainLogonCache.find((record: any) => record.principalName === 'cache-two');
+    updatedRecord.cachedAt = 1;
+    const oldTimestampStillValid = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain);
+    setLimit(0);
+    await ws.sec.cacheDomainLogon(identity('cache-four', 'S-1-5-21-1-2-3-1104'), 'Cache-Four!Password2026');
+    const zeroLimit = {
+      count: ws.state.domainLogonCache.length,
+      fourth: await ws.sec.verifyCachedDomainLogon('cache-four', 'Cache-Four!Password2026', domain)
+    };
+    const serialized = JSON.stringify(ws.state.domainLogonCache);
+    return {
+      afterEviction,
+      evicted,
+      secondValid: !!secondValid,
+      thirdValid: !!thirdValid,
+      afterUpdate,
+      oldPassword,
+      newPassword: !!newPassword,
+      oldTimestampStillValid: !!oldTimestampStillValid,
+      zeroLimit,
+      containsPlaintext: serialized.includes('Cache-One!Password2026')
+        || serialized.includes('Cache-Two-Updated!Password2026')
+        || serialized.includes('Cache-Three!Password2026'),
+      localBuiltinSidStored: ws.state.domainLogonCache.some((record: any) => record.tokenSids.includes('S-1-5-32-544'))
+    };
+  });
+  expect(result.afterEviction).toEqual(['cache-three', 'cache-two']);
+  expect(result.evicted).toBeNull();
+  expect(result.secondValid).toBe(true);
+  expect(result.thirdValid).toBe(true);
+  expect(result.afterUpdate).toBe(1);
+  expect(result.oldPassword).toBeNull();
+  expect(result.newPassword).toBe(true);
+  expect(result.oldTimestampStillValid).toBe(true);
+  expect(result.zeroLimit).toEqual({ count: 2, fourth: null });
+  expect(result.containsPlaintext).toBe(false);
+  expect(result.localBuiltinSidStored).toBe(false);
+});
