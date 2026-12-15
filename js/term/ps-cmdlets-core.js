@@ -1266,6 +1266,7 @@
   cmdlet({ name: 'Add-Computer', module: MGMT, shouldProcess: true, params: { DomainName: { pos: 0, mandatory: true, alias: ['DN', 'Domain'] }, Credential: { type: 'object' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, OUPath: {} },
     async process(ctx, p) {
       if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already a domain controller.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if (p.OUPath) ctx.throw({ message: 'The hosted Domain Join workflow currently places new Computer accounts in the default Computers container; -OUPath is not implemented.', category: 'NotImplemented', target: p.OUPath, exception: 'NotSupportedException', id: 'AddComputerOUPathNotSupported,Microsoft.PowerShell.Commands.AddComputerCommand' });
       if (WS.state.system.domain && WS.state.system.domain.toLowerCase() === String(p.DomainName).toLowerCase()) {
         ctx.throw({ message: `The computer '${WS.sys.name}' is already joined to domain '${p.DomainName}'.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
       }
