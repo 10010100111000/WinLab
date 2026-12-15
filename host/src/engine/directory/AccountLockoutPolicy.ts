@@ -20,10 +20,12 @@ export interface AccountLockoutEvaluation {
   lockoutTime: number;
 }
 
+// Matches the Default Domain Policy catalog defaults. A zero threshold means
+// that accounts are not locked out until an administrator configures a policy.
 export const DEFAULT_ACCOUNT_LOCKOUT_POLICY: Readonly<AccountLockoutPolicy> = Object.freeze({
-  threshold: 5,
-  durationMs: 15 * 60 * 1000,
-  observationWindowMs: 15 * 60 * 1000
+  threshold: 0,
+  durationMs: 10 * 60 * 1000,
+  observationWindowMs: 10 * 60 * 1000
 });
 
 /**
