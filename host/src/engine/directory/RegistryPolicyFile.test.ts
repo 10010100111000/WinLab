@@ -68,14 +68,14 @@ describe('Registry.pol parser', () => {
   it('retains delete operations for values not configured by earlier GPOs', () => {
     const merged = mergeRegistryPolicyEntries([{
       gpoObjectId: 'cleanup', displayName: 'Cleanup', applicationOrder: 1, enforced: false, entries: [
-        { key: 'Software\\\\Policies\\\\Example', valueName: '**Del.LocalOnly', type: 1, data: '', action: 'delete-value' },
-        { key: 'Software\\\\Policies\\\\Example', valueName: '**DelVals', type: 1, data: '', action: 'delete-values' }
+        { key: 'Software\\Policies\\Example', valueName: '**Del.LocalOnly', type: 1, data: '', action: 'delete-value' },
+        { key: 'Software\\Policies\\Example', valueName: '**DelVals', type: 1, data: '', action: 'delete-values' }
       ]
     }]);
     expect(merged.values).toEqual([]);
     expect(merged.deletedValues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: 'Software\\\\Policies\\\\Example', valueName: 'LocalOnly', deleteAll: false }),
-      expect.objectContaining({ key: 'Software\\\\Policies\\\\Example', valueName: '*', deleteAll: true })
+      expect.objectContaining({ key: 'Software\\Policies\\Example', valueName: 'LocalOnly', deleteAll: false }),
+      expect.objectContaining({ key: 'Software\\Policies\\Example', valueName: '*', deleteAll: true })
     ]));
   });
   it('rejects invalid signatures, unsupported types and truncated records', () => {
