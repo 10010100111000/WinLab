@@ -202,12 +202,58 @@
   function groupProperties(name, opts = {}) {
     const gr = L.group(name);
     if (!gr) return Promise.resolve(false);
-    let desc = null, mem = null;
-    return WS.ui.propertySheet({ title: `${gr.name} Properties`, width: 410, errorTitle: TITLE, onCreate: sh => { if (opts.onCreate) opts.onCreate(sh, () => mem); },
+    let desc = null, mem = null, domainBox = null, selectedDomainSid = null;
+    const paintDomainMembers = () => {
+      if (!domainBox) return;
+      U.clear(domainBox);
+      for (const item of gr.domainMembers || []) {
+        domainBox.appendChild(h('div.lu-mem' + (selectedDomainSid === item.sid ? '.sel' : ''), {
+          dataset: { sid: item.sid }, onPointerdown: () => { selectedDomainSid = item.sid; paintDomainMembers(); }
+        }, h('span.lu-mic', { html: ICON.group }), h('span', item.name)));
+      }
+    };
+    const addDomainPrincipal = async () => {
+      if (!WS.directory || !WS.directory.hosted() || !WS.state.system.domain) {
+        await err('Join this computer to a Domain before adding Domain principals.');
+        return;
+      }
+      const defaultName = WS.state.system.domain.split('.')[0].toUpperCase() + String.fromCharCode(92) + 'Domain Admins';
+      const input = await WS.ui.inputBox({ title: 'Add Domain Principal', prompt: 'Enter a Domain user or security group:', value: defaultName });
+      if (!input) return;
+      try {
+        const domain = (await WS.directory.domain()).result;
+        const identity = String(input).slice(String(input).lastIndexOf(String.fromCharCode(92)) + 1);
+        const object = await WS.directory.findIdentity(identity, null, domain.namingContextPartitionId);
+        if (!object || !['user', 'group', 'computer'].includes(WS.directory.structuralClass(object)) || !object.objectSid) {
+          await err('The Domain user or security group could not be found.');
+          return;
+        }
+        const sam = WS.directory.attribute(object, 'sAMAccountName')[0] || object.rdnValue;
+        const result = L.addDomainMember(gr.name, object.objectSid, domain.netbiosName + String.fromCharCode(92) + sam);
+        if (!result.ok) { await err(result); return; }
+        paintDomainMembers();
+      } catch (cause) { await err(cause.message || String(cause)); }
+    };
+    const removeDomainPrincipal = async () => {
+      if (!selectedDomainSid) return;
+      const result = L.removeDomainMember(gr.name, selectedDomainSid);
+      if (!result.ok) { await err(result); return; }
+      selectedDomainSid = null;
+      paintDomainMembers();
+    };
+    return WS.ui.propertySheet({ title: `${gr.name} Properties`, width: 430, errorTitle: TITLE, onCreate: sh => { if (opts.onCreate) opts.onCreate(sh, () => mem); },
       tabs: [{ label: 'General', render: sh => {
         desc = field('description', F.text({ value: gr.description, readOnly: false }));
         mem = memberList(gr.members, { key: 'members', types: ['user'], pickTitle: 'Select Users', icon: memberIcon, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
-        return h('div', h('div.lu-head', h('span.lu-hic', { html: ICON.group }), h('span', gr.name)), F.sep(), F.row('Description:', desc, lw), h('div', 'Members:'), mem.el, h('p.lu-note', MEMBERSHIP_NOTE));
+        domainBox = h('div.lu-members', { style: 'min-height:42px' });
+        paintDomainMembers();
+        return h('div', h('div.lu-head', h('span.lu-hic', { html: ICON.group }), h('span', gr.name)), F.sep(),
+          F.row('Description:', desc, lw), h('div', 'Local members:'), mem.el,
+          h('div', { style: 'margin-top:10px;font-weight:600' }, 'Domain members:'),
+          domainBox,
+          h('div.lu-mbtns', F.button('Add Domain Principal...', addDomainPrincipal),
+            F.button('Remove', removeDomainPrincipal)),
+          h('p.lu-note', MEMBERSHIP_NOTE));
       },
       apply: () => {
         if (desc.value !== gr.description) { const r = L.setGroup(gr.name, { description: desc.value }); if (!r.ok) return r; }
