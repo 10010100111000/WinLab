@@ -1707,34 +1707,66 @@ export function stageDomainJoinAccount(
     servicePrincipalName: ['HOST/' + machineName, 'HOST/' + fqdn, 'RestrictedKrbHost/' + machineName, 'RestrictedKrbHost/' + fqdn].map(value => ({ type: 'string' as const, value })),
     userAccountControl: integerValue(4098), primaryGroupID: integerValue(515)
   };
-  const unique = validateUniqueDirectoryAttributes(lab, replica.partitionId, attributes);
-  if (unique) return { ok: false, error: unique };
   const spns = new Set(attributes.servicePrincipalName.map(v => v.value.toLowerCase()));
-  if (Object.values(replica.objects).some(o => o.lifecycle === 'live' &&
-    ((o.parentId === parent.id && o.rdnValue.toLowerCase() === machineName.toLowerCase()) ||
-    o.attributes.dNSHostName?.some(v => v.type === 'string' && v.value.toLowerCase() === fqdn) ||
-    o.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase()))))) {
-    return failure('DIRECTORY_OBJECT_EXISTS', 'A Computer identity already exists. Account reuse is deferred.');
-  }
+  const candidates = Object.values(replica.objects).filter(object => object.lifecycle === 'live' &&
+    ((object.parentId === parent.id && object.rdnValue.toLowerCase() === machineName.toLowerCase()) ||
+      object.attributes.sAMAccountName?.some(v => v.type === 'string' && v.value.toLowerCase() === (machineName + '$').toLowerCase()) ||
+      object.attributes.dNSHostName?.some(v => v.type === 'string' && v.value.toLowerCase() === fqdn) ||
+      object.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase()))));
+  if (candidates.length > 1) return failure('DIRECTORY_OBJECT_EXISTS', 'Multiple Computer objects match this machine identity.');
+  const existing = candidates[0];
   const primary = findPrimaryGroupByRid(replica, domain.domainSid, 515);
   const groupType = primary && groupTypeInfo(primary);
   if (!primary || !groupType || groupType.scope !== 'global' || !groupType.securityEnabled) {
     return failure('DIRECTORY_SCHEMA_VIOLATION', 'Domain Computers must be a live security-enabled Global Group.');
   }
-  const rid = domain.ridAllocation.nextRid;
-  if (rid > (domain.ridAllocation.poolEnd || 0xffffffff)) return failure('DIRECTORY_RID_POOL_EXHAUSTED', 'The Domain RID pool is exhausted.');
-  domain.ridAllocation.nextRid = rid + 1;
   const allocator = { value: Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas)
     .filter(r => r.domainControllerId === dc.id).map(r => r.highestCommittedUsn)) };
-  const object = addObject(replica, replica.partitionId, domain.domainSid, now, allocator,
-    DIRECTORY_CLASS_CATALOG.computer.objectClasses, 'CN', machineName, parent, attributes,
-    { objectSid: domain.domainSid + '-' + rid });
-  object.machineTrustRef = credential.dc;
-  replica.attributeReplicationMetadata[object.id + ':unicodepwd'] = {
-    objectId: object.id, attributeName: 'unicodePwd', version: 1,
-    originatingChangeTime: now, originatingInvocationId: replica.invocationId,
-    originatingUsn: object.usnChanged, localUsn: object.usnChanged
-  };
+  let object: DirectoryObjectRecord;
+  let reusedExistingAccount = false;
+  if (existing) {
+    const existingSam = existing.attributes.sAMAccountName?.find(v => v.type === 'string');
+    const existingDns = existing.attributes.dNSHostName?.find(v => v.type === 'string');
+    const existingUac = existing.attributes.userAccountControl?.find(v => v.type === 'integer');
+    const metadata = replica.attributeReplicationMetadata[existing.id + ':unicodepwd'];
+    if (!existing.objectClasses.includes('computer') || existing.parentId !== parent.id ||
+      existing.rdnValue.toLowerCase() !== machineName.toLowerCase() ||
+      existingSam?.value.toLowerCase() !== (machineName + '$').toLowerCase() ||
+      existingDns?.value.toLowerCase() !== fqdn ||
+      existingUac?.type !== 'integer' || (existingUac.value & 0x1000) === 0 || (existingUac.value & 2) === 0 ||
+      existing.machineTrustRef || existing.credentialRef || !metadata) {
+      return failure('DIRECTORY_OBJECT_EXISTS', 'A matching Computer object exists but is not a reusable disabled domain member account.');
+    }
+    const unique = validateUniqueDirectoryAttributes(lab, replica.partitionId, attributes, existing.id);
+    if (unique) return { ok: false, error: unique };
+    const usn = ++allocator.value;
+    existing.attributes = { ...existing.attributes, ...attributes };
+    existing.machineTrustRef = credential.dc;
+    existing.modifiedAt = now;
+    existing.usnChanged = usn;
+    metadata.version += 1;
+    metadata.originatingChangeTime = now;
+    metadata.originatingInvocationId = replica.invocationId;
+    metadata.originatingUsn = usn;
+    metadata.localUsn = usn;
+    object = existing;
+    reusedExistingAccount = true;
+  } else {
+    const unique = validateUniqueDirectoryAttributes(lab, replica.partitionId, attributes);
+    if (unique) return { ok: false, error: unique };
+    const rid = domain.ridAllocation.nextRid;
+    if (rid > (domain.ridAllocation.poolEnd || 0xffffffff)) return failure('DIRECTORY_RID_POOL_EXHAUSTED', 'The Domain RID pool is exhausted.');
+    domain.ridAllocation.nextRid = rid + 1;
+    object = addObject(replica, replica.partitionId, domain.domainSid, now, allocator,
+      DIRECTORY_CLASS_CATALOG.computer.objectClasses, 'CN', machineName, parent, attributes,
+      { objectSid: domain.domainSid + '-' + rid });
+    object.machineTrustRef = credential.dc;
+    replica.attributeReplicationMetadata[object.id + ':unicodepwd'] = {
+      objectId: object.id, attributeName: 'unicodePwd', version: 1,
+      originatingChangeTime: now, originatingInvocationId: replica.invocationId,
+      originatingUsn: object.usnChanged, localUsn: object.usnChanged
+    };
+  }
   machine.domainMembership = { kind: 'account-provisioned', phase:'account-provisioned',
     secureChannelState:'not-established',domainId: domain.id,
     domainControllerId: dc.id, computerObjectId: object.id, preparedAt: now, machineTrustRef: credential.member };
@@ -1743,7 +1775,7 @@ export function stageDomainJoinAccount(
   lab.runtimeState.directoryRevision += 1;
   lab.metadata.runtimeRevision += 1;
   const event = appendDirectoryEvent(lab, machineId, correlationId, now, 'directory.domain-join.account-provisioned',
-    { machineId, domainId: domain.id, computerObjectId: object.id, trustEstablished: false }, dc.id);
+    { machineId, domainId: domain.id, computerObjectId: object.id, trustEstablished: false, reusedExistingAccount }, dc.id);
   event.actorSid = actorSid;
   return { ok: true, result: { computerObjectId: object.id }, directoryRevision: lab.runtimeState.directoryRevision };
 }
@@ -1754,6 +1786,73 @@ function sameMachineTrustReference(a:MachineTrustReference|undefined,b:MachineTr
 
 // Internal transaction helper. The caller must have authenticated the existing
 // secure channel and atomically rotated the encrypted member/DC vault pair.
+export function disableDomainJoinMachineAccount(
+  lab: LabRecord, machineId: string, expectedMemberReference: MachineTrustReference,
+  expectedDcReference: MachineTrustReference, actorSid: string, correlationId: string, now: number
+): DirectoryEngineResult<{ computerObjectId: string; userAccountControl: number; accountRetained: true }> {
+  const machine = lab.runtimeState.machines[machineId], membership = machine?.domainMembership;
+  if (!machine || !membership?.machineTrustRef) return failure('DIRECTORY_NOT_FOUND', 'The machine has no domain membership.');
+  if (membership.phase !== 'joined' || membership.secureChannelState !== 'established') {
+    return failure('DIRECTORY_REVISION_CONFLICT', 'Only a joined machine with an established secure channel can leave the Domain.');
+  }
+  if (!sameMachineTrustReference(membership.machineTrustRef, expectedMemberReference) ||
+    !sameMachineTrustReference(expectedDcReference, membership.machineTrustRef && {
+      ...membership.machineTrustRef, endpoint: 'dc', id: expectedDcReference.id
+    } as MachineTrustReference) ||
+    expectedMemberReference.endpoint !== 'member' || expectedDcReference.endpoint !== 'dc' ||
+    expectedMemberReference.pairId !== expectedDcReference.pairId ||
+    expectedMemberReference.generation !== expectedDcReference.generation ||
+    expectedMemberReference.id === expectedDcReference.id) {
+    return failure('DIRECTORY_REVISION_CONFLICT', 'The member/DC machine-trust pair changed before Domain Leave.');
+  }
+  const domain = lab.runtimeState.domains[membership.domainId];
+  const dc = lab.runtimeState.domainControllers[membership.domainControllerId];
+  const replica = domain && dc && dc.domainId === domain.id
+    ? Object.values(lab.runtimeState.directoryReplicas).find(value =>
+      value.domainControllerId === dc.id && value.partitionId === domain.namingContextPartitionId && value.mode === 'writable')
+    : undefined;
+  const account = replica?.objects[membership.computerObjectId];
+  if (!domain || !dc || !replica || !account || account.lifecycle !== 'live' || !account.objectClasses.includes('computer')) {
+    return failure('DIRECTORY_NOT_FOUND', 'The joined Computer account or writable Domain NC is unavailable.');
+  }
+  if (!account.machineTrustRef || !sameMachineTrustReference(account.machineTrustRef, expectedDcReference) || account.credentialRef) {
+    return failure('DIRECTORY_REVISION_CONFLICT', 'The Domain Computer account no longer matches the established machine-trust pair.');
+  }
+  const uac = account.attributes.userAccountControl?.find(value => value.type === 'integer');
+  const metadata = replica.attributeReplicationMetadata[account.id + ':useraccountcontrol'];
+  if (!uac || uac.type !== 'integer' || (uac.value & 0x1000) === 0 || (uac.value & 2) !== 0 || !metadata) {
+    return failure('DIRECTORY_SCHEMA_VIOLATION', 'The Computer account is not an enabled workstation-trust account with replication metadata.');
+  }
+  const allocator = { value: Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas)
+    .filter(value => value.domainControllerId === dc.id).map(value => value.highestCommittedUsn)) };
+  const usn = ++allocator.value;
+  const disabledValue = uac.value | 2;
+  account.attributes.userAccountControl = [{ type: 'integer', value: disabledValue }];
+  account.modifiedAt = now;
+  account.usnChanged = usn;
+  metadata.version += 1;
+  metadata.originatingChangeTime = now;
+  metadata.originatingInvocationId = replica.invocationId;
+  metadata.originatingUsn = usn;
+  metadata.localUsn = usn;
+  delete account.machineTrustRef;
+  delete machine.domainMembership;
+  replica.highestCommittedUsn = usn;
+  replica.revision += 1;
+  synchronizeDirectoryUsn(lab, dc.id, allocator);
+  machine.revision += 1;
+  lab.runtimeState.directoryRevision += 1;
+  lab.metadata.runtimeRevision += 1;
+  const event = appendDirectoryEvent(lab, machineId, correlationId, now, 'directory.domain-leave.completed', {
+    machineId, domainId: domain.id, computerObjectId: account.id,
+    previousUserAccountControl: uac.value, userAccountControl: disabledValue,
+    computerAccountDeleted: false, machineTrustInvalidated: true
+  }, dc.id);
+  event.actorSid = actorSid;
+  return { ok: true, result: { computerObjectId: account.id, userAccountControl: disabledValue, accountRetained: true },
+    directoryRevision: lab.runtimeState.directoryRevision };
+}
+
 export function rotateDomainJoinMachineTrust(
   lab:LabRecord,machineId:string,currentPair:MachineTrustPair,nextPair:MachineTrustPair,
   actorSid:string,correlationId:string,now:number
