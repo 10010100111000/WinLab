@@ -790,7 +790,6 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // Windows desktop. Complete the ordinary interactive logon first.
   await runtime.locator('#overlays .overlay.lock').click();
   const login = runtime.locator('#overlays .overlay.login');
-  await login.getByPlaceholder('User name', { exact: true }).fill('Administrator');
   await login.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await login.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(login).toHaveCount(0);
