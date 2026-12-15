@@ -97,7 +97,7 @@ test('does not resolve a domain-qualified user to a same-named local account', (
 
 test('does not silently map an unknown interactive user to SYSTEM', () => {
   const { WS, registry } = loadRegistry();
-  WS.session.user = 'CONTOSO\\unknown-user';
+  WS.session.user = 'unknown-user';
   WS.local = { user: () => null };
   assert.throws(() => registry.currentUserSid(), /Cannot resolve the current interactive user SID/);
 });
