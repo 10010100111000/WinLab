@@ -2140,3 +2140,71 @@ test('Hosted user GPO records and Registry baselines are isolated by principal S
   ]);
 });
 
+test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecycle client', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Domain-Lifecycle!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalDirectory = ws.directory;
+    const calls: any[] = [];
+    ws.directory = {
+      available: () => true,
+      joinPreflight: async (args: any) => {
+        calls.push(['preflight', args]);
+        return { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', directoryRevision: 10 };
+      },
+      prepareJoin: async (args: any) => {
+        calls.push(['prepare', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 11 };
+      },
+      enableJoinAccount: async (args: any) => {
+        calls.push(['enable', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 12 };
+      },
+      joinDomain: async (args: any) => {
+        calls.push(['join', args]);
+        return { joined: true, trustEstablished: true, computerObjectId: 'computer-object-1' };
+      },
+      joinStatus: async () => ({ joined: true, domainId: 'domain-1' }),
+      domain: async (args: any) => {
+        calls.push(['domain', args]);
+        return { result: { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', dnsName: 'corp.example.test' }, directoryRevision: 13 };
+      },
+      leaveDomain: async (args: any) => {
+        calls.push(['leave', args]);
+        return { joined: false, computerAccountRetained: true };
+      }
+    };
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    session.setVar('domainCred', {
+      UserName: 'CORP\\Administrator',
+      Password: new ws.ps.SecureString('Domain-Join-Test!2026')
+    });
+    await session.execute("Add-Computer -DomainName 'corp.example.test' -Credential $domainCred");
+    const addErrors = session.errors.map((error: any) => error.message);
+    const joinedLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, pendingReboot: [...ws.state.system.pendingReboot] };
+    session.errors.length = 0;
+    await session.execute("Remove-Computer -UnjoinDomainCredential $domainCred -WorkgroupName 'LAB' -PassThru");
+    const removeErrors = session.errors.map((error: any) => error.message);
+    const leftLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+    ws.directory = originalDirectory;
+    return { calls, addErrors, removeErrors, joinedLocal, leftLocal };
+  });
+  expect(result.addErrors).toEqual([]);
+  expect(result.removeErrors).toEqual([]);
+  expect(result.joinedLocal).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
+  expect(result.leftLocal).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
+  expect(result.calls.map((call: any[]) => call[0])).toEqual([
+    'preflight', 'prepare', 'enable', 'join', 'domain', 'leave'
+  ]);
+  expect(result.calls[1][1]).toMatchObject({ expectedRevision: 10, username: 'CORP\\Administrator' });
+  expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11 });
+  expect(result.calls[3][1]).toMatchObject({ expectedRevision: 12 });
+  expect(result.calls[5][1]).toMatchObject({
+    domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff',
+    expectedRevision: 13, username: 'CORP\\Administrator'
+  });
+});
+
