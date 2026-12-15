@@ -828,7 +828,7 @@
     1: 'REG_SZ', 2: 'REG_EXPAND_SZ', 3: 'REG_BINARY', 4: 'REG_DWORD',
     5: 'REG_DWORD_BIG_ENDIAN', 7: 'REG_MULTI_SZ', 11: 'REG_QWORD'
   };
-  function applyHostedRegistryPolicy(side, previousEntries, nextEntries, previousUserSid, userSid) {
+  function applyHostedRegistryPolicy(side, previousEntries, previousDeletedEntries, nextEntries, nextDeletedEntries, previousUserSid, userSid) {
     if (!WS.registry) throw new Error('The virtual Windows Registry engine is not loaded.');
     const gp = WS.state.gp;
     gp.hostedRegistryBaseline = gp.hostedRegistryBaseline || { computer: {}, user: {} };
@@ -837,33 +837,64 @@
     const pathOf = (entry, sid) => hiveFor(sid) + '\\' + entry.key;
     const idOf = (entry, sid) => (side === 'user' ? String(sid || 'HKCU').toLowerCase() + '\\u0000' : '')
       + String(entry.key).toLowerCase() + '\\u0000' + String(entry.valueName).toLowerCase();
-    const nextIds = new Set(nextEntries.map(entry => idOf(entry, userSid)));
-    // Capture each user's or computer's original value once, before its first policy write.
-    for (const entry of nextEntries) {
-      const id = idOf(entry, userSid);
-      if (!Object.prototype.hasOwnProperty.call(baseline, id)) {
-        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName);
+    const previousManaged = [...previousEntries, ...previousDeletedEntries];
+    const nextDeleted = [];
+    const nextDeletedIds = new Set();
+    const addDeleted = entry => {
+      const normalized = { key: entry.key, valueName: entry.valueName };
+      const id = idOf(normalized, userSid);
+      if (!nextDeletedIds.has(id)) {
+        nextDeletedIds.add(id);
+        nextDeleted.push(normalized);
       }
-    }
-    // Restore the previous user's resultant set before processing the current one.
-    for (const entry of previousEntries) {
+    };
+
+    // Restore the old resultant set before taking a new baseline. This is
+    // essential when a value changes from Set to Delete, or the user SID changes.
+    for (const entry of previousManaged) {
       const id = idOf(entry, previousUserSid);
       if (Object.prototype.hasOwnProperty.call(baseline, id)) {
         WS.registry.restoreValue(pathOf(entry, previousUserSid), entry.valueName, baseline[id]);
       }
     }
-    // Apply the new resultant set to the appropriate virtual hive.
+
+    // Expand delete-all directives against the virtual key after restoring the
+    // previous policy. Keep the expanded names so a later refresh can restore them.
+    for (const directive of nextDeletedEntries) {
+      if (directive.deleteAll === true || directive.valueName === '*') {
+        const keyPath = pathOf(directive, userSid);
+        for (const value of WS.registry.listValues(keyPath)) addDeleted({ key: directive.key, valueName: value.name });
+      } else {
+        addDeleted(directive);
+      }
+    }
+
+    const nextManaged = [...nextEntries, ...nextDeleted];
+    const nextIds = new Set(nextManaged.map(entry => idOf(entry, userSid)));
+
+    // Capture original values before either deletion or policy writes. A null
+    // baseline means the value did not exist and must remain absent on revoke.
+    for (const entry of nextManaged) {
+      const id = idOf(entry, userSid);
+      if (!Object.prototype.hasOwnProperty.call(baseline, id)) {
+        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName);
+      }
+    }
+
+    for (const entry of nextDeleted) {
+      WS.registry.deleteValue(pathOf(entry, userSid), entry.valueName);
+    }
     for (const entry of nextEntries) {
       const type = REGISTRY_POLICY_TYPES[entry.type];
       if (!type) throw new TypeError('The resultant Registry.pol contains an unsupported registry type.');
       WS.registry.setValue(pathOf(entry, userSid), entry.valueName, type, entry.data);
     }
-    // Retain baselines only for values still managed by this target.
-    const previousIds = new Set(previousEntries.map(entry => idOf(entry, previousUserSid)));
+
+    const previousIds = new Set(previousManaged.map(entry => idOf(entry, previousUserSid)));
     for (const id of previousIds) if (!nextIds.has(id)) delete baseline[id];
     WS.store.changed('registry', 'gp');
+    return nextDeleted;
   }
-
 
   function applyHostedResultantPolicy(side, result, userSid = null) {
     if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
@@ -964,16 +995,21 @@
     });
     const current = WS.state.gp.applied[side];
     const previousRegistry = current && Array.isArray(current.registry) ? current.registry : [];
+    const previousDeletedRegistry = current && Array.isArray(current.registryDeleted) ? current.registryDeleted : [];
     const previousUserSid = current && current.userSid || null;
     const changedNow = !current || current.sig !== signature;
     if (side === 'computer' && changedNow) {
       restoreHostedComputerBaseline();
       applyComputer({ settings }, true);
     }
-    if (changedNow) applyHostedRegistryPolicy(side, previousRegistry, registry, previousUserSid, userSid);
+    const deletedRegistry = changedNow
+      ? applyHostedRegistryPolicy(side, previousRegistry, previousDeletedRegistry, registry,
+        Array.isArray(result.deletedValues) ? result.deletedValues : [], previousUserSid, userSid)
+      : previousDeletedRegistry;
     WS.state.gp.applied[side] = {
       time: now(), sig: signature, dn: null, name: result.targetObjectId,
-      targetObjectId: result.targetObjectId, applied, filtered, settings, registry, userSid, groups: []
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry,
+      registryDeleted: deletedRegistry, userSid, groups: []
     };
     WS.store.changed('gp', 'gpresult');
     return {
