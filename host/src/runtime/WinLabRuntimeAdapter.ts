@@ -575,6 +575,21 @@ export class WinLabRuntimeAdapter {
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
         return;
       }
+      if (parsed.data.operation === 'account.policy.get') {
+        if (!this.authSessionId) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'AuthenticationRequired', message: 'Sign in before reading Domain account policy.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.authenticationEngine.getAccountLockoutPolicy(
+          this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
+        return;
+      }
       if (parsed.data.operation === 'authenticate') {
         const username = parsed.data.arguments.username;
         const password = parsed.data.arguments.password;
