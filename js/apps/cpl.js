@@ -186,7 +186,6 @@
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'info',
             message: 'Welcome to the ' + d + ' domain.',
             detail: 'The computer must restart before the domain membership change takes effect.' });
-          restartNeeded = true;
           paintName();
           return true;
         } catch (cause) {
@@ -226,7 +225,6 @@
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes',
             message: 'This computer has left the ' + s.domain + ' domain and joined the ' + (newWg || 'WORKGROUP') + ' workgroup.',
             detail: 'The computer must restart before the membership change takes effect.' });
-          restartNeeded = true;
           paintName();
           return true;
         } catch (cause) {
