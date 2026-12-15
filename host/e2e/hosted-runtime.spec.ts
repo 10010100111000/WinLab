@@ -1411,6 +1411,48 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInteractiveLogon.directorySession).toMatchObject({
     authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
   });
+
+  // The member's actual Windows sign-in UI must reject both a locked account
+  // and a disabled account even when each supplied password is correct.
+  const rejectedDomainLogons = [];
+  for (const attempt of [
+    { username: 'INTEGRATION\\ps-locked', password: 'Hosted-Locked-User!2026', label: 'locked' },
+    { username: 'INTEGRATION\\ps-alice', password: 'Hosted-PS-User!2026', label: 'disabled' }
+  ]) {
+    await clientFrame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      await ws.directory.signOut();
+      ws.shell.signOut();
+    });
+    await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+    await clientFrame.locator('#overlays .overlay.lock').click();
+    const rejected = clientFrame.locator('#overlays .overlay.login');
+    await rejected.getByPlaceholder('User name', { exact: true }).fill(attempt.username);
+    await rejected.getByPlaceholder('Password', { exact: true }).fill(attempt.password);
+    await rejected.getByPlaceholder('Password', { exact: true }).press('Enter');
+    await expect(rejected).toBeVisible();
+    const message = await rejected.locator('.msg').textContent();
+    if (!message || !/incorrect|locked|disabled|unavailable/i.test(message)) {
+      throw new Error('Expected ' + attempt.label + ' account to be rejected by interactive logon, got: ' + message);
+    }
+    rejectedDomainLogons.push({ label: attempt.label, message });
+  }
+  expect(rejectedDomainLogons).toHaveLength(2);
+
+  // Restore a valid Domain logon before continuing the group-membership tests.
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const restoreDomainLogin = clientFrame.locator('#overlays .overlay.login');
+  await restoreDomainLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await restoreDomainLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await restoreDomainLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(restoreDomainLogin).toHaveCount(0);
+
   // Domain Admins membership in the Domain token does not itself grant local
   // Administrators membership on this member computer.
   expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
@@ -1635,6 +1677,51 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     servicePrincipalNames: [httpSpnRegistration.cifsSpn],
     supportedDialects: [0x0210, 0x0202]
   });
+
+  // Prepare a separate locked account so the member's interactive logon
+  // path is tested against a real Host lockout state, not only Directory API.
+  const lockedAccountSetup = await dcFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    try {
+      const console = new ws.term.TextConsole();
+      const ps = new ws.ps.Session({ console });
+      await ps.execute("New-ADUser -Name PS-Locked -SamAccountName ps-locked -Path 'CN=Users,DC=integration,DC=example,DC=test'");
+      await ps.execute("Set-ADAccountPassword -Identity ps-locked -Reset -NewPassword (ConvertTo-SecureString 'Hosted-Locked-User!2026' -AsPlainText -Force)");
+      await ps.execute('Enable-ADAccount -Identity ps-locked');
+      if (ps.errors.length) throw new Error(ps.errors.map((item: any) => item.message).join('; '));
+      await ws.directory.signOut();
+      const failures = [];
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          await ws.directory.signIn('ps-locked', 'Wrong-Locked-User!2026');
+          failures.push('unexpected-success');
+        } catch (cause: any) {
+          failures.push(cause.code);
+        }
+      }
+      const account = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+      if (!account.authenticated) throw new Error('Administrator could not inspect locked test account.');
+      const domain = (await ws.directory.domain()).result;
+      const user = await ws.directory.findIdentity('ps-locked', 'user', domain.namingContextPartitionId);
+      const attributes = {
+        lockoutTime: ws.directory.attribute(user, 'lockoutTime')[0],
+        badPwdCount: ws.directory.attribute(user, 'badPwdCount')[0],
+        disabled: !!(ws.directory.attribute(user, 'userAccountControl')[0] & 2)
+      };
+      await ws.directory.signOut();
+      return { failures, attributes };
+    } finally {
+      const session = await ws.directory.session();
+      if (session.authenticated) await ws.directory.signOut();
+    }
+  });
+  expect(lockedAccountSetup.failures).toEqual([
+    'INVALID_CREDENTIALS', 'INVALID_CREDENTIALS', 'INVALID_CREDENTIALS',
+    'INVALID_CREDENTIALS', 'ACCOUNT_LOCKED'
+  ]);
+  expect(lockedAccountSetup.attributes).toMatchObject({ badPwdCount: 5, disabled: false });
+  expect(lockedAccountSetup.attributes.lockoutTime).toBeGreaterThan(0);
 
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
@@ -2041,6 +2128,34 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(leave.result).toMatchObject({ joined: false, trustEstablished: false, computerAccountRetained: true });
   expect(leave.local).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'WORKGROUP', pendingReboot: [] });
   expect(leave.status).toMatchObject({ kind: 'workgroup', joined: false, trustEstablished: false });
+
+  // After leaving the Domain and restarting, the local SAM account must still
+  // sign in normally; it must not depend on a Domain session or DC availability.
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const postLeaveLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(postLeaveLogin).toBeVisible();
+  await postLeaveLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
+  await postLeaveLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
+  await postLeaveLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(postLeaveLogin).toHaveCount(0);
+  const postLeaveIdentity = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      session: { ...ws.session },
+      domainStatus: ws.state.system.domain,
+      role: ws.state.system.domainRole,
+      workgroup: ws.state.system.workgroup
+    };
+  });
+  expect(postLeaveIdentity.session).toMatchObject({
+    loggedIn: true, principalName: 'Administrator',
+    logonType: 'local', authenticationType: 'local'
+  });
+  expect(postLeaveIdentity.session.principalSid).toMatch(/^S-1-5-21-/);
+  expect(postLeaveIdentity).toMatchObject({
+    domainStatus: null, role: 'StandaloneServer', workgroup: 'WORKGROUP'
+  });
 
 });
 
