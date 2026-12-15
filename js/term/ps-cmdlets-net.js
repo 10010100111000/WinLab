@@ -1296,8 +1296,25 @@
       for (const m of p.Member) {
         const n = toStr(getProp(m, 'Name') || m);
         if (!(await ctx.confirm(add ? 'Add member' : 'Remove member', `${n} ${add ? 'to' : 'from'} ${g.name}`))) continue;
-        const r = add ? WS.local.addMember(g.name, n) : WS.local.removeMember(g.name, n);
-        if (!r.ok) laErr(ctx, r.code === 'MemberExists' ? { code: 'MemberExists', error: `${WS.sys.name}\\${n.replace(/^.*\\/, '')} is already a member of group ${g.name}.` } : r.code === 'PrincipalNotFound' ? { code: 'PrincipalNotFound', error: `Principal ${n} was not found.` } : r, r.code === 'PrincipalNotFound' ? n : g.name);
+        let r;
+        const domainQualified = n.includes('\\\\') && !/^NT AUTHORITY\\\\/i.test(n);
+        if (domainQualified && WS.directory && WS.directory.hosted()) {
+          const domain = (await WS.directory.domain()).result;
+          const identity = n.slice(n.lastIndexOf('\\\\') + 1);
+          const principal = await WS.directory.findIdentity(identity, null, domain.namingContextPartitionId);
+          if (!principal || !['user', 'group', 'computer'].includes(WS.directory.structuralClass(principal)) || !principal.objectSid) {
+            r = { ok: false, code: 'PrincipalNotFound', error: `Principal ${n} was not found in the Domain.` };
+          } else {
+            const sam = WS.directory.attribute(principal, 'sAMAccountName')[0] || principal.rdnValue;
+            const display = domain.netbiosName + '\\\\' + sam;
+            r = add
+              ? WS.local.addDomainMember(g.name, principal.objectSid, display)
+              : WS.local.removeDomainMember(g.name, principal.objectSid);
+          }
+        } else {
+          r = add ? WS.local.addMember(g.name, n) : WS.local.removeMember(g.name, n);
+        }
+        if (!r.ok) laErr(ctx, r.code === 'MemberExists' ? { code: 'MemberExists', error: `${n} is already a member of group ${g.name}.` } : r.code === 'PrincipalNotFound' ? { code: 'PrincipalNotFound', error: `Principal ${n} was not found.` } : r, r.code === 'PrincipalNotFound' ? n : g.name);
       }
     } });
   memberCmd('Add-LocalGroupMember', true);
@@ -1311,6 +1328,12 @@
         if (p.Member && !wild(p.Member, m)) continue;
         const isGroup = !!WS.local.group(m) || /^NT AUTHORITY\\/i.test(m);
         ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: (WS.local.user(m) || WS.local.group(m) || {}).sid || 'S-1-5-11' }, { str: m }));
+      }
+      for (const member of g.domainMembers || []) {
+        if (p.Member && !wild(p.Member, member.name)) continue;
+        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', {
+          ObjectClass: 'Group', Name: member.name, PrincipalSource: 'ActiveDirectory', SID: member.sid
+        }, { str: member.name }));
       }
     } });
 
