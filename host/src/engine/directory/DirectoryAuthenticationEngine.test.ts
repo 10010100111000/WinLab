@@ -615,12 +615,12 @@ describe('Directory Authentication Engine', () => {
     const userPassword = 'Alice-User!2026';
     expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id, adminPassword,
       repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
-    expect((await auth.setPassword(labId, machineId, runtimeId, alice.id, userPassword,
-      repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
-
     const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
     expect(adminLogin.ok).toBe(true);
     if (!adminLogin.ok) return;
+    const reset = await auth.resetPassword(labId, machineId, runtimeId, adminLogin.session.sessionId,
+      alice.id, userPassword, repository.lab.runtimeState.directoryRevision);
+    expect(reset.ok).toBe(true);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026');
     }
