@@ -56,7 +56,10 @@
     };
   });
   WS.store.init('security', s => {
-    s.security = { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10 } };
+    s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
+    s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
+    if (!Number.isSafeInteger(s.security.policy.cachedLogonsCount)) s.security.policy.cachedLogonsCount = 10;
+    if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
   });
 
   const L = () => WS.state.local;
@@ -75,6 +78,70 @@
   function checkPassword(pw, ctx = {}) {
     const p = policy();
     return U.checkPassword(pw, { minLength: p.minLength, complexity: p.complexity, sam: ctx.sam, displayName: ctx.displayName, message: ctx.message });
+  }
+
+  const CACHE_ITERATIONS = 120000;
+  const CACHE_MAX = 50;
+  const cacheState = () => WS.state.domainLogonCache;
+  const bytesToBase64 = bytes => {
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  };
+  const base64ToBytes = value => Uint8Array.from(atob(value), ch => ch.charCodeAt(0));
+  async function deriveCachedVerifier(password, salt, iterations) {
+    if (!window.crypto || !window.crypto.subtle) throw new Error('Secure credential caching is unavailable in this browser.');
+    const key = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await window.crypto.subtle.deriveBits({
+      name: 'PBKDF2', hash: 'SHA-256', salt, iterations
+    }, key, 256));
+  }
+  async function cacheDomainLogon(identity, password) {
+    const count = Math.max(0, Math.min(CACHE_MAX, Number(policy().cachedLogonsCount ?? 10) || 0));
+    if (!count || !identity || identity.logonType !== 'domain' || !identity.domain || !identity.principalSid || !password) {
+      return { ok: true, cached: false };
+    }
+    const salt = window.crypto.getRandomValues(new Uint8Array(16));
+    const verifier = await deriveCachedVerifier(password, salt, CACHE_ITERATIONS);
+    const domainDnsName = String(identity.domain).toLowerCase();
+    const principalName = String(identity.principalName || '').toLowerCase();
+    const loginNames = [...new Set([identity.loginName, identity.principalName].filter(Boolean).map(value => String(value).toLowerCase()))];
+    const record = {
+      domainDnsName, principalName, loginNames, principalSid: identity.principalSid,
+      tokenSids: Array.isArray(identity.tokenSids) ? identity.tokenSids.slice(0, 256) : [identity.principalSid],
+      salt: bytesToBase64(salt), verifier: bytesToBase64(verifier),
+      iterations: CACHE_ITERATIONS, cachedAt: Date.now(), lastUsed: Date.now()
+    };
+    const records = cacheState().filter(item => !(item.domainDnsName === domainDnsName
+      && (item.principalName === principalName || item.loginNames.some(name => loginNames.includes(name)))));
+    records.unshift(record);
+    WS.state.domainLogonCache = records.slice(0, count);
+    WS.store.changed('security');
+    return { ok: true, cached: true };
+  }
+  async function verifyCachedDomainLogon(username, password, domainDnsName) {
+    if (!username || !password || !domainDnsName) return null;
+    const domain = String(domainDnsName).toLowerCase();
+    const name = String(username).toLowerCase();
+    const record = cacheState().find(item => item.domainDnsName === domain
+      && (item.principalName === name || item.loginNames.includes(name)));
+    if (!record || record.iterations !== CACHE_ITERATIONS) return null;
+    try {
+      const actual = await deriveCachedVerifier(password, base64ToBytes(record.salt), record.iterations);
+      const expected = base64ToBytes(record.verifier);
+      if (actual.length !== expected.length) return null;
+      let difference = 0;
+      for (let i = 0; i < actual.length; i++) difference |= actual[i] ^ expected[i];
+      if (difference !== 0) return null;
+      record.lastUsed = Date.now();
+      WS.store.changed('security');
+      return {
+        principalSid: record.principalSid, principalName: record.principalName,
+        domain: record.domainDnsName, tokenSids: record.tokenSids.slice(),
+        authenticationType: 'cached-interactive', logonType: 'domain',
+        isCachedLogon: true
+      };
+    } catch { return null; }
   }
 
   function createUser(name, opts = {}) {
@@ -235,7 +302,7 @@
     groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name)
   };
   WS.sec = {
-    policy, checkPassword,
+    policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon,
     userRightAllows(allowRight, denyRight, principalGroups = []) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
