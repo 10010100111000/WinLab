@@ -185,6 +185,7 @@
     const adsieditWin = WS.apps.launch('adsiedit');
     const adsiedit = adsieditWin && adsieditWin.adsiedit && adsieditWin.adsiedit.mmc;
     t('ADSI Edit is registered as a separate MMC console', !!adsiedit && adsieditWin.app === 'adsiedit');
+    t('adsiedit.msc resolves from Run and command launchers', WS.term.resolveLaunch('adsiedit.msc')?.app === 'adsiedit');
     t('ADSI Edit browses the same directory objects as ADUC', !!adsiedit && adsiedit.list.rows().some(o => o.id === sales.id));
     if (adsiedit) {
       adsiedit.select(sales.id);
