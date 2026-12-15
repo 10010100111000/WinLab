@@ -964,10 +964,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const ldapPresence = await run("Get-ADUser -LDAPFilter '(description=*)'");
     const ldapSubstring = await run("Get-ADUser -LDAPFilter '(description=*S write*)'");
     const ldapScope = await run("Get-ADObject -LDAPFilter '(objectClass=*)' -SearchBase '" + ouDn + "' -SearchScope OneLevel");
+    const ldapBase = await run("Get-ADObject -LDAPFilter '(objectClass=organizationalUnit)' -SearchBase '" + ouDn + "' -SearchScope Base");
+    const ldapSubtree = await run("Get-ADObject -LDAPFilter '(objectClass=*)' -SearchBase '" + ouDn + "' -SearchScope Subtree");
     if (!ldapAnd.output.includes('ps-alice') || !ldapOr.output.includes('ps-alice')
       || !ldapNot.output.includes('ps-alice') || !ldapPresence.output.includes('ps-alice')
-      || !ldapSubstring.output.includes('ps-alice') || !ldapScope.output.includes('PS-Readers')) {
-      throw new Error('Hosted LDAPFilter AND/OR/NOT/presence/substring or SearchBase/Scope returned unexpected results.');
+      || !ldapSubstring.output.includes('ps-alice') || !ldapScope.output.includes('PS-Readers')
+      || !ldapBase.output.includes('PS-Engineering') || !ldapSubtree.output.includes('PS-Readers')) {
+      throw new Error('Hosted LDAPFilter AND/OR/NOT/presence/substring or Base/OneLevel/Subtree search returned unexpected results.');
     }
 
     const beforeBatch = await revision();
