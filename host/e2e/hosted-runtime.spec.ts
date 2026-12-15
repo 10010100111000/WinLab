@@ -1914,7 +1914,12 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
     const commands = [];
     const execute = async (command: string) => {
       await session.execute(command);
-      commands.push({ command, output: console.text(), errors: session.errors.map((e: any) => e.message) });
+      const location = session.getVar('PWD');
+      commands.push({
+        command, output: console.text(), errors: session.errors.map((e: any) => e.message),
+        locationDrive: location && location.Drive,
+        locationProvider: location && location.Provider
+      });
       console.clear();
       session.errors.length = 0;
     };
@@ -1959,12 +1964,14 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
   expect(result.commands[8].output).toContain('PSProvider');
   expect(result.commands[9].errors).toEqual([]);
   expect(result.commands[10].errors).toEqual([]);
-  expect(result.commands[10].output).toContain('HKLM:');
+  expect(result.commands[10].locationDrive).toBe('HKLM');
+  expect(result.commands[10].locationProvider).toContain('Registry');
   expect(result.commands[11].errors).toEqual([]);
   expect(result.commands[11].output).toContain('2');
   expect(result.commands[12].errors).toEqual([]);
   expect(result.commands[13].errors).toEqual([]);
-  expect(result.commands[13].output).toContain('HKLM:');
+  expect(result.commands[13].locationDrive).toBe('HKLM');
+  expect(result.commands[13].locationProvider).toContain('Registry');
   expect(result.commands[14].errors).toEqual([]);
   expect(result.commands[15].errors).toEqual([]);
   expect(result.commands[15].output).toContain('2');
