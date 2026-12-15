@@ -1826,6 +1826,50 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     auditPolicy: { AuditLogonEvents: 3 }
   });
 
+  const deletionRemoved = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        { section: 'Privilege Rights', name: 'SeInteractiveLogonRight', value: '*S-1-5-32-544', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 },
+        { section: 'Event Audit', name: 'AuditAccountManage', value: '1', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(deletionRemoved.result).toMatchObject({ ok: true, changed: true });
+  expect(deletionRemoved.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(deletionRemoved.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+
   const revoked = await restoredRuntime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const result = ws.gpo.applyHostedResultantPolicy('computer', {
