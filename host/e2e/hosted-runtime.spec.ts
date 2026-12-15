@@ -842,9 +842,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const identityOutput = console.text();
 
     ws.aduc.launch();
+    const adsiedit = ws.adsiedit.launch();
     const gpmc = await ws.gpmc.launch();
     return { total: before.total, created: created.result, revision: created.directoryRevision,
-      conflict, psOutput, psErrors, identityOutput, legacyDirectory: ws.state.ad, hostedGpmc: !!gpmc };
+      conflict, psOutput, psErrors, identityOutput, legacyDirectory: ws.state.ad, hostedGpmc: !!gpmc, hostedAdsiedit: !!adsiedit };
   });
   expect(result.total).toBeGreaterThan(2);
   expect(result.created).toMatchObject({ rdnValue: 'AA-Hosted-Integration', objectClasses: expect.arrayContaining(['organizationalUnit']) });
@@ -854,6 +855,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(result.identityOutput).toContain('AA-Hosted-Integration');
   expect(result.legacyDirectory).toBeNull();
   expect(result.hostedGpmc).toBe(true);
+  expect(result.hostedAdsiedit).toBe(true);
+  const hostedAdsiedit = runtime.locator('.hosted-adsiedit');
+  await expect(hostedAdsiedit).toBeVisible();
+  const adsieditTree = hostedAdsiedit.locator('.mmc-tree');
+  await expect(adsieditTree).toContainText('DC=integration,DC=example,DC=test');
+  await expect(adsieditTree).toContainText('CN=Configuration,DC=integration,DC=example,DC=test');
+  await expect(adsieditTree).toContainText('CN=Schema,CN=Configuration,DC=integration,DC=example,DC=test');
   const hostedGpmc = runtime.locator('.gpmc-hosted');
   await expect(hostedGpmc).toBeVisible();
   expect(await hostedGpmc.evaluate(element => !!element.closest('#dialogs')))
