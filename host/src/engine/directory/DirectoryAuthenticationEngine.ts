@@ -6,6 +6,7 @@ import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { accountControlVersion, isDirectoryAuthContextCurrent } from './session-validation';
 import { DEFAULT_ACCOUNT_LOCKOUT_POLICY, evaluateAccountLockout, recordBadPassword, type AccountLockoutPolicy, type AccountLockoutState } from './AccountLockoutPolicy';
+import { decodeSecurityTemplateBase64 } from './SecurityTemplateFile';
 
 export interface DirectoryAuthContext {
   labId: string;
@@ -168,6 +169,62 @@ export function resolveJoinPrincipal(lab: LabRecord, domainId: string, dcId: str
   } };
 }
 
+function resolveDomainAccountLockoutPolicy(
+  lab: LabRecord, domain: DomainState, domainControllerId: string
+): AccountLockoutPolicy {
+  const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
+    item.domainControllerId === domainControllerId
+      && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
+  const sysvol = lab.runtimeState.sysvolReplicas[domainControllerId];
+  if (!replica || !sysvol) return { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY };
+
+  // Account lockout is a domain account policy. Read computer-side security
+  // templates linked directly to the domain root; OU and local policies do
+  // not redefine the domain account lockout policy.
+  const links = Object.values(replica.linkedValues)
+    .filter(link => link.kind === 'gpo-link' && link.sourceObjectId === domain.rootObjectId
+      && ((link.options || 0) & 1) === 0)
+    .sort((a, b) => (b.order || 0) - (a.order || 0));
+  const effective = new Map<string, string>();
+  for (const link of links) {
+    const gpo = replica.objects[link.targetObjectId];
+    if (!gpo || gpo.lifecycle !== 'live') continue;
+    const flags = integerAttribute(gpo, 'flags') ?? 0;
+    if ((flags & 2) !== 0 || !gpo.objectGuid) continue;
+    const guid = '{' + gpo.objectGuid.toUpperCase() + '}';
+    const expectedPath = ('Policies/' + guid + '/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf').toLowerCase();
+    const file = Object.values(sysvol.files).find(item => item.path.toLowerCase() === expectedPath);
+    if (!file?.contentBase64) continue;
+    let entries;
+    try { entries = decodeSecurityTemplateBase64(file.contentBase64); }
+    catch { continue; }
+    for (const entry of entries) {
+      if (entry.section.toLowerCase() !== 'system access') continue;
+      const name = entry.name.toLowerCase();
+      if (name === 'lockoutbadcount' || name === 'lockoutduration' || name === 'resetlockoutcount') {
+        // Link order 1 is highest precedence. Sorting in reverse order and
+        // overwriting reproduces the GPO link precedence for this setting.
+        effective.set(name, entry.value);
+      }
+    }
+  }
+
+  const read = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = effective.get(name.toLowerCase());
+    if (raw === undefined || !/^\d+$/.test(raw)) return fallback;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback;
+  };
+  const threshold = read('LockoutBadCount', DEFAULT_ACCOUNT_LOCKOUT_POLICY.threshold, 0, 999);
+  const durationMinutes = read('LockoutDuration', DEFAULT_ACCOUNT_LOCKOUT_POLICY.durationMs / 60000, 0, 99999);
+  const observationMinutes = read('ResetLockoutCount', DEFAULT_ACCOUNT_LOCKOUT_POLICY.observationWindowMs / 60000, 1, 99999);
+  return {
+    threshold,
+    durationMs: durationMinutes * 60 * 1000,
+    observationWindowMs: observationMinutes * 60 * 1000
+  };
+}
+
 export class DirectoryAuthenticationEngine {
   private readonly sessions = new Map<string, DirectoryAuthContext>();
   constructor(
@@ -176,7 +233,7 @@ export class DirectoryAuthenticationEngine {
     private readonly now: () => number = () => Date.now(),
     private readonly sessionTtlMs: number = DEFAULT_SESSION_TTL,
     private readonly kerberosKeyVault: KerberosKeyVault = new KerberosKeyVault(),
-    private readonly accountLockoutPolicy: AccountLockoutPolicy = { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY }
+    private readonly accountLockoutPolicy?: AccountLockoutPolicy
   ) {}
 
   private async updateAccountLockout(
@@ -422,6 +479,7 @@ export class DirectoryAuthenticationEngine {
     const resolved = resolveUser(lab, identity, selectedDomainControllerId);
     if (!resolved) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     const { domain, user, dc, replica } = resolved;
+    const lockoutPolicy = this.accountLockoutPolicy || resolveDomainAccountLockoutPolicy(lab, domain, dc.id);
     const dcMachine = lab.runtimeState.machines[dc.machineId];
     const dcFacts = lab.runtimeState.machineCapabilities[dc.machineId];
     if (!dcMachine || dcMachine.powerState !== 'running' || dcMachine.bootState !== 'ready'
@@ -442,13 +500,13 @@ export class DirectoryAuthenticationEngine {
       badPasswordTime: integerAttribute(user, 'badPasswordTime') ?? 0,
       lockoutTime: integerAttribute(user, 'lockoutTime') ?? 0
     };
-    const lockout = evaluateAccountLockout(lockoutState, this.accountLockoutPolicy, this.now());
+    const lockout = evaluateAccountLockout(lockoutState, lockoutPolicy, this.now());
     if (lockout.locked) return { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' };
     const valid = await this.secretVault.verify(labId, user.credentialRef, password);
     if (!valid) {
       const next = await this.updateAccountLockout(labId, domain.id, dc.id, user.id, state =>
-        recordBadPassword(state, this.accountLockoutPolicy, this.now()));
-      if (next && evaluateAccountLockout(next, this.accountLockoutPolicy, this.now()).locked) {
+        recordBadPassword(state, lockoutPolicy, this.now()));
+      if (next && evaluateAccountLockout(next, lockoutPolicy, this.now()).locked) {
         return { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' };
       }
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
