@@ -958,6 +958,18 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const description = D.attribute(changed, 'description')[0];
     const displayName = D.attribute(changed, 'displayName')[0];
 
+    const ldapAnd = await run("Get-ADUser -LDAPFilter '(&(objectClass=user)(sAMAccountName=ps-*)(description=PS*))'");
+    const ldapOr = await run("Get-ADUser -LDAPFilter '(|(sAMAccountName=ps-alice)(sAMAccountName=missing))'");
+    const ldapNot = await run("Get-ADUser -LDAPFilter '(!(description=not-this*))'");
+    const ldapPresence = await run("Get-ADUser -LDAPFilter '(description=*)'");
+    const ldapSubstring = await run("Get-ADUser -LDAPFilter '(description=*S write*)'");
+    const ldapScope = await run("Get-ADObject -LDAPFilter '(objectClass=*)' -SearchBase '" + ouDn + "' -SearchScope OneLevel");
+    if (!ldapAnd.output.includes('ps-alice') || !ldapOr.output.includes('ps-alice')
+      || !ldapNot.output.includes('ps-alice') || !ldapPresence.output.includes('ps-alice')
+      || !ldapSubstring.output.includes('ps-alice') || !ldapScope.output.includes('PS-Readers')) {
+      throw new Error('Hosted LDAPFilter AND/OR/NOT/presence/substring or SearchBase/Scope returned unexpected results.');
+    }
+
     const beforeBatch = await revision();
     await run("Add-ADGroupMember -Identity PS-Readers -Members ps-alice,PS-CLIENT$", true);
     if (await revision() !== beforeBatch) throw new Error('Unsupported batch membership partially committed');
