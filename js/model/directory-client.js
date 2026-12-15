@@ -352,7 +352,7 @@
   WS.directory = {
     hosted, available, read, mutate, searchAll, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    domain: () => read('domain.get'),
+    domain: args => read('domain.get', args || {}),
     forest: () => read('forest.get'),
     controllers: args => read('dc.list', args),
     discoverControllers: async args => (await request('protocol', 'dc.locate', args)).result,
