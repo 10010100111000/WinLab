@@ -86,6 +86,15 @@ test('resolves HKCU from a local interactive account name instead of SYSTEM', ()
   assert.equal(registry.getValue('HKU\\S-1-5-21-100-200-300-500\\Software\\Identity', 'Owner').data, 'Administrator');
 });
 
+test('does not resolve a domain-qualified user to a same-named local account', () => {
+  const { WS, registry } = loadRegistry();
+  WS.session.user = 'CONTOSO\\Administrator';
+  WS.sys = { name: 'WINLAB-01' };
+  WS.local = { user: name => name === 'Administrator'
+    ? { name: 'Administrator', sid: 'S-1-5-21-100-200-300-500' } : null };
+  assert.throws(() => registry.currentUserSid(), /qualified interactive identity is not a local account/);
+});
+
 test('does not silently map an unknown interactive user to SYSTEM', () => {
   const { WS, registry } = loadRegistry();
   WS.session.user = 'CONTOSO\\unknown-user';
