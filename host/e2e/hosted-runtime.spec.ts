@@ -2080,3 +2080,63 @@ test('HKCU resolves the active local account SID and isolates user profiles', as
   expect(result.administratorAfterSwitch).toMatchObject({ type: 'REG_SZ', data: 'administrator' });
 });
 
+test('Hosted user GPO records and Registry baselines are isolated by principal SID', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Per-User-GPO-State!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const sidA = 'S-1-5-21-100-200-300-1101';
+    const sidB = 'S-1-5-21-100-200-300-1102';
+    const policy = (sid: string, objectId: string, data: number) => ws.gpo.applyHostedResultantPolicy('user', {
+      targetObjectId: objectId,
+      category: 'user',
+      appliedGpos: [{ gpoObjectId: 'gpo-' + objectId, displayName: 'User Policy ' + objectId, applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\PerUser',
+        valueName: 'Marker',
+        type: 4,
+        data,
+        winningGpoId: 'gpo-' + objectId,
+        winningGpoName: 'User Policy ' + objectId,
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    }, sid);
+    const a = policy(sidA, 'user-object-a', 1);
+    const b = policy(sidB, 'user-object-b', 2);
+    const aValue = ws.registry.getValue('HKU\\' + sidA + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    const bValue = ws.registry.getValue('HKU\\' + sidB + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    ws.gpo.activateHostedUserPolicy(sidA);
+    const activeA = ws.state.gp.applied.user;
+    const effectiveA = ws.gpo.effective('user', 'nonexistent');
+    ws.gpo.activateHostedUserPolicy(sidB);
+    const activeB = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(null);
+    const noActiveUser = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(sidA);
+    return {
+      a, b, aValue, bValue,
+      activeASid: activeA && activeA.userSid,
+      activeBSid: activeB && activeB.userSid,
+      effectiveA,
+      noActiveUser,
+      storedUsers: Object.keys(ws.state.gp.applied.users).sort()
+    };
+  });
+  expect(result.a).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.b).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.aValue).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(result.bValue).toMatchObject({ type: 'REG_DWORD', data: 2 });
+  expect(result.activeASid).toBe('S-1-5-21-100-200-300-1101');
+  expect(result.activeBSid).toBe('S-1-5-21-100-200-300-1102');
+  expect(result.noActiveUser).toBeNull();
+  expect(result.storedUsers).toEqual([
+    'S-1-5-21-100-200-300-1101',
+    'S-1-5-21-100-200-300-1102'
+  ]);
+});
+
