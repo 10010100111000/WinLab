@@ -6,7 +6,7 @@ import {
 } from './AccountLockoutPolicy';
 
 describe('domain account lockout policy', () => {
-  const policy = { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY };
+  const policy = { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY, threshold: 5 };
   const now = 1_800_000_000_000;
 
   it('counts failures only within the observation window', () => {
