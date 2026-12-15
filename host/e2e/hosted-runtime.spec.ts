@@ -1022,6 +1022,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(writes.disabled).toBe(true);
   expect(writes.legacyDirectory).toBeNull();
   // ADSI Edit must expose the same objects and paths written by PowerShell.
+  // GPMC is a separate MMC window and may currently be the active top-level window.
+  const adsieditWindow = hostedAdsiedit.locator('xpath=..');
+  await adsieditWindow.locator('.win-titlebar .win-title').click();
+  await expect(adsieditWindow).toHaveClass(/active/);
   await adsieditTree.getByText('DC=integration,DC=example,DC=test', { exact: true }).click();
   const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
   await expect(adsieditList).toContainText('AA-Hosted-Integration');
