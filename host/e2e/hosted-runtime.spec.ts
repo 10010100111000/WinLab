@@ -2268,3 +2268,89 @@ test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecy
   });
 });
 
+
+
+test('System Properties joins and leaves a Hosted Domain through the native membership dialog', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(runtime, 'System-Properties-Domain!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalDirectory = ws.directory;
+    const originalDialog = ws.ui.dialog;
+    const originalMsgbox = ws.ui.msgbox;
+    const calls: any[] = [];
+    let joined = false;
+    const guid = '00112233-4455-6677-8899-aabbccddeeff';
+    ws.directory = {
+      available: () => true,
+      joinStatus: async () => joined
+        ? { kind: 'account-provisioned', joined: true, trustEstablished: true,
+            domainDnsName: 'corp.example.test', domainGuid: guid, directoryRevision: 13 }
+        : { kind: 'workgroup', joined: false, domainDnsName: null, directoryRevision: 10 },
+      joinPreflight: async (args: any) => {
+        calls.push(['preflight', args]);
+        return { readyForPreparation: true, domainDnsName: args.domainDnsName, domainGuid: guid, directoryRevision: 10 };
+      },
+      prepareJoin: async (args: any) => {
+        calls.push(['prepare', args]);
+        return { directoryRevision: 11, computerObjectId: 'computer-1' };
+      },
+      joinDomain: async (args: any) => {
+        calls.push(['join', args]);
+        joined = true;
+        return { joined: true, trustEstablished: true, secureChannelState: 'established' };
+      },
+      leaveDomain: async (args: any) => {
+        calls.push(['leave', args]);
+        joined = false;
+        return { joined: false, trustEstablished: false, computerAccountRetained: true };
+      }
+    };
+    const radioSnapshots: boolean[][] = [];
+    ws.ui.dialog = async (options: any) => {
+      const inputs = Array.from(options.content.querySelectorAll('input')) as HTMLInputElement[];
+      if (options.title === 'Computer Name/Domain Changes') {
+        const radios = Array.from(options.content.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
+        radioSnapshots.push(radios.map(input => input.checked));
+        if (radioSnapshots.length === 1) {
+          inputs[1].value = 'corp.example.test';
+          radios[0].checked = true;
+          radios[0].dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          inputs[2].value = 'LAB';
+          radios[1].checked = true;
+          radios[1].dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return 'OK';
+      }
+      if (options.title === 'Windows Security') {
+        inputs[0].value = 'CORP\\Administrator';
+        inputs[1].value = 'Synthetic-Domain-Join!2026';
+        return 'OK';
+      }
+      throw new Error('Unexpected dialog: ' + options.title);
+    };
+    ws.ui.msgbox = async () => 'OK';
+    try {
+      const joinedResult = await ws.cpl.nameDialog();
+      const afterJoin = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+      const leftResult = await ws.cpl.nameDialog();
+      const afterLeave = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+      return { joinedResult, leftResult, afterJoin, afterLeave, calls, radioSnapshots };
+    } finally {
+      ws.directory = originalDirectory;
+      ws.ui.dialog = originalDialog;
+      ws.ui.msgbox = originalMsgbox;
+    }
+  });
+  expect(result.joinedResult).toBe(true);
+  expect(result.leftResult).toBe(true);
+  expect(result.afterJoin).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
+  expect(result.afterLeave).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
+  expect(result.radioSnapshots).toEqual([[false, true], [true, false]]);
+  expect(result.calls.map((call: any[]) => call[0])).toEqual(['preflight', 'prepare', 'join', 'leave']);
+  expect(result.calls[1][1]).toMatchObject({ expectedRevision: 10, username: 'CORP\\Administrator' });
+  expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11, expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff' });
+  expect(result.calls[3][1]).toMatchObject({ expectedRevision: 13, expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff' });
+});
