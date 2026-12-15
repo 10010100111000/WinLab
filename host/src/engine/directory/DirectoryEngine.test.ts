@@ -510,6 +510,55 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await status()).toMatchObject({ok:true,result:{phase:'joined',
       secureChannelState:'established',joined:true,trustEstablished:true}});
     newPassword.fill(0);
+    const leaveArgs = {
+      domainDnsName: domain.dnsName, expectedDomainGuid: domain.domainGuid,
+      expectedRevision: state().directoryRevision,
+      username: 'CORP\\\\Administrator', password: adminPassword
+    };
+    expect(await join.leave(labId, 'server-01', clientRuntimeId,
+      { ...leaveArgs, password: 'Wrong-Password!2026' }, 'corr-leave-invalid-credentials'))
+      .toMatchObject({ ok: false, error: { code: 'INVALID_CREDENTIALS' } });
+    expect(await join.leave(labId, 'server-01', clientRuntimeId,
+      { ...leaveArgs, expectedRevision: leaveArgs.expectedRevision - 1 }, 'corr-leave-stale-revision'))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' } });
+    const left = await join.leave(labId, 'server-01', clientRuntimeId, leaveArgs, 'corr-domain-leave');
+    if (!left.ok) throw new Error('Domain Leave failed: ' + JSON.stringify(left));
+    expect(left).toMatchObject({ ok: true, result: {
+      kind: 'workgroup', joined: false, trustEstablished: false,
+      computerAccountRetained: true, computerAccountUserAccountControl: 4098
+    } });
+    expect(state().machines['server-01'].domainMembership).toBeUndefined();
+    expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup', joined: false } });
+    const leftAccount = state().directoryReplicas[enabledReplica.id].objects[enabledAccount.id];
+    expect(leftAccount).toMatchObject({ lifecycle: 'live', attributes: {
+      userAccountControl: [{ type: 'integer', value: 4098 }]
+    } });
+    expect(leftAccount.machineTrustRef).toBeUndefined();
+    expect(leftAccount.credentialRef).toBeUndefined();
+    expect(state().directoryReplicas[enabledReplica.id].attributeReplicationMetadata[enabledAccount.id + ':useraccountcontrol'])
+      .toMatchObject({ version: 3, originatingChangeTime: now });
+    expect(resolveDirectoryNetlogonAccount(repository.lab, peer)).toBeNull();
+    expect(await trustVault.withPassword(scope, 'member', rotatedMembership.machineTrustRef!, value => value.length)).toBeNull();
+
+    // Rejoin reuses the retained disabled Computer object instead of creating
+    // a duplicate object or allocating a second RID.
+    const rejoinArgs = { ...enableArgs, expectedRevision: state().directoryRevision };
+    const rejoinedPreparation = await join.prepare(labId, 'server-01', clientRuntimeId, rejoinArgs, 'corr-domain-rejoin-prepare');
+    if (!rejoinedPreparation.ok) throw new Error('Domain rejoin preparation failed: ' + JSON.stringify(rejoinedPreparation));
+    expect(rejoinedPreparation.result).toMatchObject({ computerObjectId: enabledAccount.id, phase: 'account-provisioned' });
+    const reuseEvent = state().directoryEvents.find(event =>
+      event.type === 'directory.domain-join.account-provisioned' &&
+      event.payload.computerObjectId === enabledAccount.id && event.payload.reusedExistingAccount === true);
+    expect(reuseEvent).toBeDefined();
+    const rejoinEnableArgs = { ...enableArgs, expectedRevision: state().directoryRevision };
+    expect(await join.enableAccount(labId, 'server-01', clientRuntimeId, rejoinEnableArgs, 'corr-domain-rejoin-enable'))
+      .toMatchObject({ ok: true });
+    const rejoinArgsFinal = { ...rejoinEnableArgs, expectedRevision: state().directoryRevision };
+    const rejoined = await join.join(rpc, 49160, labId, 'server-01', clientRuntimeId, rejoinArgsFinal, 'corr-domain-rejoin');
+    if (!rejoined.ok) throw new Error('Domain rejoin failed: ' + JSON.stringify(rejoined));
+    expect(rejoined).toMatchObject({ ok: true, result: { phase: 'joined', secureChannelState: 'established', joined: true } });
+    expect(state().directoryReplicas[enabledReplica.id].objects[enabledAccount.id].attributes.userAccountControl)
+      .toEqual([{ type: 'integer', value: 4096 }]);
     unregister();
     expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_PREPARED' } });
     expect(await join.status(labId, 'server-01', 'wrong-runtime', {})).toMatchObject({ ok: false });
