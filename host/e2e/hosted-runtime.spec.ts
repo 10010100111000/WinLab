@@ -1397,9 +1397,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await localLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
   await localLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(localLogin).toHaveCount(0);
-  const localInteractiveLogon = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
-  expect(localInteractiveLogon).toMatchObject({ principalName: 'Administrator', domain: 'SERVER02',
-    logonType: 'local', authenticationType: 'local' });
+  const localInteractiveLogon = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return { session: { ...ws.session }, computerName: ws.sys.name };
+  });
+  expect(localInteractiveLogon.session).toMatchObject({ principalName: 'Administrator',
+    domain: localInteractiveLogon.computerName, logonType: 'local', authenticationType: 'local' });
   expect(localInteractiveLogon.principalSid).toMatch(/^S-1-5-21-/);
   expect(localInteractiveLogon.principalSid).not.toBe(domainInteractiveLogon.session.principalSid);
 
