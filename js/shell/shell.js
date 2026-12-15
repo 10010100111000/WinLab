@@ -196,7 +196,7 @@
       value: isMember ? defaultUser : ''
     }) : null;
     const submit = async () => {
-      const attemptedName = name ? name.value.trim() : 'Administrator';
+      const attemptedName = name ? name.value.trim() : defaultUser;
       const recordLogon = (id, account, accountDomain) => {
         if (WS.evt && WS.evt.audit) WS.evt.audit(id, 'Logon',
           id === 4624 ? 'An account was successfully logged on.' : 'An account failed to log on.',
