@@ -652,7 +652,7 @@ describe('Directory Authentication Engine', () => {
     expect(policyGpo).toBeTruthy();
     const guid = '{' + policyGpo!.objectGuid.toUpperCase() + '}';
     const path = 'Policies/' + guid + '/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
-    const content = '[System Access]\\r\\nLockoutBadCount = 3\\r\\nLockoutDuration = 2\\r\\nResetLockoutCount = 1\\r\\n';
+    const content = '[System Access]\r\nLockoutBadCount = 3\r\nLockoutDuration = 2\r\nResetLockoutCount = 1\r\n';
     sysvol.files[path] = { path, contentBase64: btoa(content), version: 1, modifiedAt: fixedNow };
 
     const password = 'Gpo-Lockout-Test!2026';
