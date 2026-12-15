@@ -93,7 +93,7 @@ function inspectTarget(lab: LabRecord, machineId: string, runtimeId: string, sel
     ((object.parentId === parent.id && object.rdnValue.toLowerCase() === caller.result.toLowerCase()) ||
     object.attributes.sAMAccountName?.some(v => v.type === 'string' && v.value.toLowerCase() === sam) ||
     object.attributes.dNSHostName?.some(v => v.type === 'string' && v.value.toLowerCase() === fqdn) ||
-    object.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase())));
+    object.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase()))));
   if (matches.length > 1) return fail('DOMAIN_JOIN_ACCOUNT_EXISTS', 'Multiple Computer identities match this machine.');
   if (matches.length === 1) {
     const account = matches[0];
