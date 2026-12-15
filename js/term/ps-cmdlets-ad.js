@@ -229,7 +229,8 @@
         if (ch === '\\') {
           const hex = text.slice(offset, offset + 2);
           if (!/^[0-9a-f]{2}$/i.test(hex)) invalid();
-          value += String.fromCharCode(parseInt(hex, 16));
+          const decoded = String.fromCharCode(parseInt(hex, 16));
+          value += decoded === '*' ? '\u0001' : decoded;
           offset += 2;
         } else if (ch === '(') invalid();
         else value += ch;
@@ -267,11 +268,12 @@
       let current = '';
       for (let i = 0; i < raw.length; i++) {
         if (raw[i] === '*') { parts.push(current); current = ''; }
-        else current += raw[i];
+        else current += raw[i] === '\u0001' ? '*' : raw[i];
       }
       const wildcard = raw.includes('*');
       if (!wildcard) {
-        const value = type === 'integer' ? Number(raw) : raw;
+        const decoded = raw.replace(/\u0001/g, '*');
+        const value = type === 'integer' ? Number(decoded) : decoded;
         if (type === 'integer' && (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(value))) invalid();
         return { op: 'eq', attribute, value: { type, value } };
       }
