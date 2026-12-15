@@ -1393,6 +1393,23 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(localInteractiveLogon.principalSid).toMatch(/^S-1-5-21-/);
   expect(localInteractiveLogon.principalSid).not.toBe(domainInteractiveLogon.session.principalSid);
 
+  const standardLocalUser = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.local.createUser('local-standard', { password: 'Local-Standard!2026' });
+  });
+  expect(standardLocalUser.ok).toBe(true);
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const standardLocalLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(standardLocalLogin).toBeVisible();
+  await standardLocalLogin.getByPlaceholder('User name', { exact: true }).fill('.\\local-standard');
+  await standardLocalLogin.getByPlaceholder('Password', { exact: true }).fill('Local-Standard!2026');
+  await standardLocalLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(standardLocalLogin).toHaveCount(0);
+  const standardLocalSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(standardLocalSession).toMatchObject({ principalName: 'local-standard', logonType: 'local', authenticationType: 'local' });
+  expect(standardLocalSession.tokenSids).toContain('S-1-5-32-545');
+  expect(standardLocalSession.tokenSids).not.toContain('S-1-5-32-544');
+
   // A previously successful domain interactive logon may use the local
   // cached verifier when the DC is unavailable; no plaintext password is stored.
   await clientFrame.evaluate(async () => {
