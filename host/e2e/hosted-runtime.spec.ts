@@ -1404,12 +1404,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(explicitAdminLogin).toHaveCount(0);
   const explicitAdminToken = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(explicitAdminToken.tokenSids).toContain('S-1-5-32-544');
-  await clientFrame.evaluate(async () => {
+  await clientFrame.evaluate(async (domainAdminSid: string) => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.directory.signOut();
     ws.shell.signOut();
-    ws.local.removeDomainMember('Administrators', (await ws.directory.domain()).result.domainSid + '-512');
-  });
+    ws.local.removeDomainMember('Administrators', domainAdminSid);
+  }, localAdminMembership.sid);
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
 
   // UPN is an alternate name for the same domain identity, not a local account.
