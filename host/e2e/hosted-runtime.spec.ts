@@ -1781,19 +1781,38 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // has completed LDAP and Kerberos work. The DC retains a disabled account.
   const leave = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    const status = await ws.directory.joinStatus();
-    const result = await ws.directory.leaveDomain({
-      domainDnsName: status.domainDnsName, expectedDomainGuid: status.domainGuid,
-      expectedRevision: status.directoryRevision, username: 'Administrator',
-      password: 'Hosted-Test-Local!2026'
-    });
-    const local = ws.sys.leaveDomainMembership('WORKGROUP');
-    if (!local.ok) throw new Error(local.error);
-    await ws.shell.restart();
-    await ws.runtime.publishMachineFactsAndWait();
-    return { result, local: { domain: ws.state.system.domain, role: ws.state.system.domainRole,
-      workgroup: ws.state.system.workgroup, pendingReboot: [...ws.state.system.pendingReboot] },
-      status: await ws.directory.joinStatus() };
+    const originalDialog = ws.ui.dialog, originalMsgbox = ws.ui.msgbox;
+    ws.ui.dialog = async (options: any) => {
+      if (options.title === 'Computer Name/Domain Changes') {
+        const fields = Array.from(options.content.querySelectorAll('input[type="text"]')) as HTMLInputElement[];
+        const radios = Array.from(options.content.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
+        fields[2].value = 'WORKGROUP';
+        radios[1].checked = true;
+        radios[1].dispatchEvent(new Event('change', { bubbles: true }));
+        return 'OK';
+      }
+      if (options.title === 'Windows Security') {
+        const fields = Array.from(options.content.querySelectorAll('input')) as HTMLInputElement[];
+        fields[0].value = 'Administrator';
+        fields[1].value = 'Hosted-Test-Local!2026';
+        return 'OK';
+      }
+      throw new Error('Unexpected System Properties dialog: ' + options.title);
+    };
+    ws.ui.msgbox = async () => 'OK';
+    try {
+      const uiResult = await ws.cpl.nameDialog();
+      if (!uiResult) throw new Error('System Properties did not complete Domain Leave.');
+      const local = { domain: ws.state.system.domain, role: ws.state.system.domainRole,
+        workgroup: ws.state.system.workgroup };
+      await ws.shell.restart();
+      await ws.runtime.publishMachineFactsAndWait();
+      return { uiResult, local: { ...local, pendingReboot: [...ws.state.system.pendingReboot] },
+        status: await ws.directory.joinStatus() };
+    } finally {
+      ws.ui.dialog = originalDialog;
+      ws.ui.msgbox = originalMsgbox;
+    }
   });
   expect(leave.result).toMatchObject({ joined: false, trustEstablished: false, computerAccountRetained: true });
   expect(leave.local).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'WORKGROUP', pendingReboot: [] });
