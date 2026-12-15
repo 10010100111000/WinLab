@@ -994,7 +994,5071 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     await run("Rename-ADObject -Identity '" + changed.distinguishedName + "' -NewName PS-Alice-Renamed");
     await run("Move-ADObject -Identity '" + (await find('ps-alice', 'user')).distinguishedName + "' -TargetPath 'CN=Users," + root.distinguishedName + "'");
     const moved = await find('ps-alice', 'user');
-    const computer = await find('PS-CLIENT -Identity '" + computer.distinguishedName + "' -Description 'Managed computer'");
+    const computer = await find('PS-CLIENT
+    await run("Remove-ADComputer -Identity 'PS-CLIENT$' -Confirm:$false");
+    const deletedComputer = await find('PS-CLIENT$', 'computer');
+
+    // Credential creation and enabling are intentionally separate Host commits.
+    // Use a synthetic Lab password only, never an actual user credential.
+    const alicePassword = 'Hosted-PS-User!2026';
+    await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
+    await run("Enable-ADAccount -Identity ps-alice");
+    await D.signIn('ps-alice', alicePassword);
+    const beforeDenied = await revision();
+    const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
+    if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    await run("Disable-ADAccount -Identity ps-alice");
+    const disabled = await find('ps-alice', 'user');
+    return {
+      whatIf: whatIf.output, unsupported: unsupported.errors.length, denied: denied.errors,
+      displayName, description, memberAdded: members.includes(createdUser.id),
+      memberRemoved: !removedMembers.includes(createdUser.id), movedDn: moved.distinguishedName,
+      deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
+      revision: await revision(), legacyDirectory: ws.state.ad
+    };
+  });
+  expect(writes.whatIf).toContain('What if:');
+  expect(writes.unsupported).toBeGreaterThan(0);
+  expect(writes.denied.some((error: any) => /DIRECTORY_NOT_AUTHORIZED|Write Property/i.test(JSON.stringify(error)))).toBe(true);
+  expect(writes.displayName).toBe('Alice Engineering');
+  expect(writes.description).toBe('PS write');
+  expect(writes.memberAdded).toBe(true);
+  expect(writes.memberRemoved).toBe(true);
+  expect(writes.movedDn).toMatch(/^CN=PS-Alice-Renamed,CN=Users,/i);
+  expect(writes.deletedComputer).toBeNull();
+  expect(writes.disabled).toBe(true);
+  expect(writes.legacyDirectory).toBeNull();
+  // ADSI Edit must expose the same objects and paths written by PowerShell.
+  // GPMC is a separate MMC window and may currently be the active top-level window.
+  const adsieditWindow = hostedAdsiedit.locator('xpath=..');
+  await adsieditWindow.locator('.win-titlebar .win-title').click();
+  await expect(adsieditWindow).toHaveClass(/active/);
+  await adsieditTree.getByText('DC=integration,DC=example,DC=test', { exact: true }).click();
+  const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
+  await expect(adsieditList).toContainText('AA-Hosted-Integration');
+  await expect(adsieditList).toContainText('PS-Engineering');
+  await adsieditTree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(adsieditList).toContainText('PS-Readers');
+  await adsieditList.getByText('PS-Readers', { exact: true }).dblclick();
+  const adsieditProperties = runtime.locator('.adsiedit-properties');
+  await expect(adsieditProperties).toBeVisible();
+  await expect(adsieditProperties).toContainText('CN=PS-Readers,OU=PS-Engineering,DC=integration,DC=example,DC=test');
+  await expect(adsieditProperties).toContainText('groupType');
+  await expect(adsieditProperties).toContainText('objectClass');
+  await expect(adsieditProperties).toContainText('CN=Group,CN=Schema,CN=Configuration,DC=integration,DC=example,DC=test');
+  await adsieditProperties.locator('button.btn-sm').filter({ hasText: 'Close' }).click();
+  await expect(adsieditProperties).toHaveCount(0);
+
+  // The ADUC window was opened before these PowerShell mutations. It must
+  // refresh from the same Host directory without copying it into WS.state.ad.
+  const aduc = runtime.locator('.hosted-aduc');
+  const aducWindow = aduc.locator('xpath=..');
+  // GPMC is a separate MMC window. Activate ADUC through its visible title bar
+  // before interacting with the tree underneath the other console window.
+  // Avoid the 12px top-left resize hit target; click the actual title label.
+  await aducWindow.locator('.win-titlebar .win-title').click();
+  await expect(aducWindow).toHaveClass(/active/);
+  const tree = aduc.locator('.mmc-tree');
+  const list = aduc.locator('.mmc-listwrap');
+  await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
+  const usersTreeDiagnostics = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = (await ws.directory.domain()).result;
+    const objects = await ws.directory.searchAll({ partitionId: domain.namingContextPartitionId, scope: 'subtree' });
+    const users = objects.objects.filter((object: any) => object.rdnValue.toLowerCase() === 'users');
+    const tree = document.querySelector('.hosted-aduc .mmc-tree');
+    return {
+      treeText: tree?.textContent || '',
+      users: users.map((object: any) => ({
+        id: object.id, objectClasses: object.objectClasses,
+        parentId: object.parentId, distinguishedName: object.distinguishedName
+      }))
+    };
+  });
+  if (!usersTreeDiagnostics.users.length) throw new Error('Host Directory has no Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  if (!usersTreeDiagnostics.treeText.includes('Users')) throw new Error('ADUC tree did not render the Host Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  await tree.getByText('Users', { exact: true }).click();
+  await expect(list).toContainText('PS-Alice-Renamed');
+  await tree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(list).toContainText('PS-Readers');
+  await expect(list).not.toContainText('PS-CLIENT');
+
+  // Exercise the production MMC tree and Win32 dialogs, not direct fixture
+  // writes. PowerShell must immediately observe the objects created by ADUC.
+  await tree.getByText('integration.example.test', { exact: true }).click();
+  await aduc.locator('button[title="Create a new organizational unit in the current container"]').click();
+  const dialog = runtime.locator('.aduc-dlg');
+  await expect(dialog).toContainText('New Object - Organizational Unit');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Training');
+  await dialog.getByLabel('description', { exact: true }).fill('Created using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tree.getByText('GUI-Training', { exact: true })).toBeVisible();
+  await tree.getByText('GUI-Training', { exact: true }).click();
+
+  await aduc.locator('button[title="Create a new user in the current container"]').click();
+  await expect(dialog).toContainText('New Object - User');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Student');
+  await dialog.getByLabel('sam', { exact: true }).fill('gui-student');
+  await dialog.getByLabel('givenName', { exact: true }).fill('Student');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list.getByText('GUI-Student', { exact: true })).toBeVisible();
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toContainText('GUI-Student Properties');
+  await dialog.getByLabel('description', { exact: true }).fill('Edited using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list).toContainText('Edited using ADUC');
+
+  const guiResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-ADUser -Identity gui-student -Properties Description');
+    return { dn: user.distinguishedName, description: D.attribute(user, 'description')[0],
+      disabled: !!(D.attribute(user, 'userAccountControl')[0] & 2), output: console.text(),
+      errors: ps.errors.map((item: any) => item.message), legacyDirectory: ws.state.ad };
+  });
+  expect(guiResult.dn).toMatch(/^CN=GUI-Student,OU=GUI-Training,/i);
+  expect(guiResult.description).toBe('Edited using ADUC');
+  expect(guiResult.disabled).toBe(true);
+  expect(guiResult.errors).toEqual([]);
+  expect(guiResult.output).toContain('gui-student');
+  expect(guiResult.legacyDirectory).toBeNull();
+
+  // Open the security projection in the existing ADUC MMC. Use the actual
+  // permission-entry dialog and compare the resulting descriptor to Host.
+  const security = runtime.locator('.hosted-aduc-security');
+  const openSecurity = async () => {
+    await list.getByText('GUI-Student', { exact: true }).click();
+    await aduc.locator('button[title="Security settings"]').click();
+    await expect(security).toContainText('GUI-Student - Security');
+    await security.getByRole('button', { name: 'Advanced…', exact: true }).click();
+    await expect(security).toContainText('Advanced Security Settings for GUI-Student');
+  };
+  const aclFixture = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const trustee = await D.findIdentity('ps-alice', 'user', domain.namingContextPartitionId);
+    const before = await D.effectiveSecurity(user.id);
+    return { id: user.id, trusteeSid: trustee.objectSid, beforeDacl: before.result.explicit.dacl.length };
+  });
+  const readAcl = () => runtime.evaluate(async id => {
+    const D = (window as typeof window & { WS: any }).WS.directory;
+    return (await D.effectiveSecurity(id)).result;
+  }, aclFixture.id);
+
+  await openSecurity();
+  await expect(security).toContainText('Owner:');
+  await expect(security.locator('.hosted-acl-entries')).toContainText('Inherited');
+  await security.getByRole('button', { name: 'Check access', exact: true }).click();
+  await expect(security.locator('.hosted-effective-access-result')).toHaveValue(/^Granted/);
+  await security.getByRole('button', { name: 'Add…', exact: true }).click();
+  await expect(dialog).toContainText('Permission Entry for GUI-Student');
+  await dialog.getByLabel('trusteeSid', { exact: true }).fill(aclFixture.trusteeSid);
+  await dialog.getByLabel('accessMask', { exact: true }).fill('0x00000020');
+  await dialog.getByLabel('objectTypeGuid', { exact: true }).fill('bf967950-0de6-11d0-a285-00aa003049e2');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(security).toHaveCount(0);
+  const added = await readAcl();
+  expect(added.explicit.dacl).toHaveLength(aclFixture.beforeDacl + 1);
+  expect(added.explicit.dacl.at(-1)).toMatchObject({
+    trusteeSid: aclFixture.trusteeSid, aceType: 'allow', accessMask: 32,
+    objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', inherited: false
+  });
+
+  await openSecurity();
+  await security.locator('[data-id="dacl:explicit:' + aclFixture.beforeDacl + '"]').click();
+  await security.getByRole('button', { name: 'Remove…', exact: true }).click();
+  await expect(dialog).toContainText('Remove Permission Entry');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.dacl).toHaveLength(aclFixture.beforeDacl);
+
+  await openSecurity();
+  await security.getByRole('button', { name: 'Disable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  const protectedAcl = await readAcl();
+  expect(protectedAcl.explicit.controlFlags).toContain('DACL_PROTECTED');
+  expect(protectedAcl.inherited.dacl).toEqual([]);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Enable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).inherited.dacl.length).toBeGreaterThan(0);
+
+  // Exercise the Owner operation through the real Advanced Security dialog.
+  // Host derives the owner SID from the current authenticated session.
+  const administratorSid = await runtime.evaluate(async () =>
+    (await (window as typeof window & { WS: any }).WS.directory.session()).principalSid);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Take ownership…', exact: true }).click();
+  await expect(dialog).toContainText('Take Ownership');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.ownerSid).toBe(administratorSid);
+
+  // Legacy tools must not fabricate a second directory or report success
+  // for domain capabilities that the Host has not implemented.
+  const legacyBoundary = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const before = JSON.stringify(ws.state);
+    const revision = (await ws.directory.domain()).directoryRevision;
+    const outcomes = [];
+    for (const [name, args] of [
+      ['whoami', ['/all']], ['dcdiag', []], ['net', ['user']],
+      ['net', ['group']], ['net', ['accounts', '/domain']],
+      ['gpupdate', ['/force']], ['gpresult', ['/r']]
+    ] as Array<[string, string[]]>) {
+      let output = '';
+      const code = await ws.term.native(name).run(args, { writeLine: (line: string) => { output += line + '\n'; } });
+      outcomes.push({ name, code, output });
+    }
+    let rejectedImport = false;
+    try { ws.store.importJSON(JSON.stringify({ meta: {}, ad: {} })); } catch { rejectedImport = true; }
+    const reset = ws.labs.start('unused');
+    let rejectedSnapshot = false;
+    try {
+      await ws.runtime.persistState({ ...ws.state, ad: { objects: [] } });
+    } catch (cause: any) { rejectedSnapshot = cause.code === 'LegacyDirectoryNotSupported'; }
+    return { outcomes, rejectedImport, rejectedSnapshot, reset, unchanged: before === JSON.stringify(ws.state),
+      sameRevision: revision === (await ws.directory.domain()).directoryRevision };
+  });
+  for (const outcome of legacyBoundary.outcomes) {
+    expect(outcome.code).not.toBe(0);
+    expect(outcome.output).toContain('not implemented for Hosted domain services');
+  }
+  expect(legacyBoundary).toMatchObject({
+    rejectedImport: true, rejectedSnapshot: true, reset: { ok: false },
+    unchanged: true, sameRevision: true
+  });
+
+  // An open property dialog must not survive a sign-out or keep the old
+  // identity's writable fields visible.
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toBeVisible();
+  await runtime.evaluate(async () => {
+    await (window as typeof window & { WS: any }).WS.directory.signOut();
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(aduc.locator('.mmc-status')).toContainText('Sign in');
+  await expect(aduc).not.toContainText('GUI-Student');
+  await expect(tree.getByText('GUI-Training', { exact: true })).toHaveCount(0);
+
+  // A separate Machine discovers the DC without a directory session or
+  // access to the DC's Runtime snapshot. DNS must use its configured NIC.
+  await page.locator('.machine-tab').nth(1).click();
+  let clientFrame = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
+  await expectPersistedPowerState(page, 'server-02', 'running');
+  const discovered = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.net.shared.setDns('nic-server-02', { dnsServers: ['192.168.10.10'] });
+    const session = await ws.directory.session();
+    const result = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name'
+    });
+    const fallback = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'unregistered-site'
+    });
+    const validated = await ws.directory.locateController({ domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name' });
+    return { session, result, fallback, validated, legacyDirectory: ws.state.ad };
+  });
+  expect(discovered.session.authenticated).toBe(false);
+  expect(discovered.result).toMatchObject({
+    phase: 'dns-discovery', verified: false, ldapPing: 'not-implemented', dnsServer: '192.168.10.10',
+    usedSiteName: 'default-first-site-name', usedGlobalFallback: false,
+    candidates: [{ dnsHostName: 'server01.integration.example.test', addresses: ['192.168.10.10'], port: 389 }]
+  });
+  expect(discovered.fallback).toMatchObject({ usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.integration.example.test.' });
+  expect(discovered.validated).toMatchObject({ phase: 'ldap-ping', verified: true, authenticated: false, trustEstablished: false,
+    selected: { dnsHostName: 'server01.integration.example.test', address: '192.168.10.10', port: 389, dcSiteName: 'Default-First-Site-Name' } });
+  expect(discovered.validated.selected.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(discovered.legacyDirectory).toBeNull();
+  const preparation = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const preflight = await ws.directory.joinPreflight({ domainDnsName: 'integration.example.test' });
+    const result = await ws.directory.prepareJoin({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    const preparedStatus = await ws.directory.joinStatus();
+    const joined = await ws.directory.joinDomain({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
+      session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+  });
+  expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
+    joined: false, trustEstablished: false, secureChannel: 'not-established' });
+  expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
+    computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
+  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
+  expect(preparation.session.authenticated).toBe(false);
+  expect(preparation.legacyDirectory).toBeNull();
+
+  // Create a dedicated HTTP service account on the DC. The member Runtime
+  // remains the client; the Host HTTP endpoint will run on the separate DC.
+  await page.locator('.machine-tab').nth(0).click();
+  const dcFrame = await getRuntimeFrame(page, 'server-01');
+  const httpSpnRegistration = await dcFrame.evaluate(async ({ password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to provision the HTTP service account.');
+    try {
+      const domain = await ws.directory.domain();
+      const console = new ws.term.TextConsole();
+      const ps = new ws.ps.Session({ console });
+      await ps.execute("New-ADUser -Name HTTP-SVC -SamAccountName http-svc -Path 'CN=Users,DC=integration,DC=example,DC=test'");
+      await ps.execute("Set-ADAccountPassword -Identity http-svc -Reset -NewPassword (ConvertTo-SecureString 'Hosted-HTTP-Service!2026' -AsPlainText -Force)");
+      await ps.execute('Enable-ADAccount -Identity http-svc');
+      if (ps.errors.length) throw new Error('HTTP service account provisioning failed: ' + ps.errors.map((item: any) => item.message).join('; '));
+
+      const account = await ws.directory.findIdentityWithRevision(
+        'http-svc', 'user', domain.result.namingContextPartitionId
+      );
+      if (!account?.object?.objectSid) throw new Error('The HTTP service account was not created in the Domain.');
+      const httpHost = 'web.integration.example.test';
+      const httpSpn = 'HTTP/' + httpHost;
+      const cifsSpn = 'CIFS/' + httpHost;
+      const updated = await ws.directory.update(account.object.id, {
+        servicePrincipalName: [
+          { type: 'string', value: httpSpn },
+          { type: 'string', value: cifsSpn }
+        ]
+      }, account.directoryRevision);
+      if (!updated.ok) throw new Error('The DC rejected the HTTP/CIFS servicePrincipalName update.');
+      return {
+        httpHost, httpSpn, cifsSpn, serviceAccountSid: account.object.objectSid,
+        directoryRevision: updated.directoryRevision, provisioningErrors: ps.errors.length
+      };
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, { password: 'Hosted-Test-Local!2026' });
+  expect(httpSpnRegistration.httpSpn).toBe('HTTP/web.integration.example.test');
+  expect(httpSpnRegistration.cifsSpn).toBe('CIFS/web.integration.example.test');
+  expect(httpSpnRegistration.provisioningErrors).toBe(0);
+
+  const httpServiceSetup = await dcFrame.evaluate(async ({ host }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('Web-Server')
+      ? { ok: true, alreadyInstalled: true }
+      : ws.features.install(['Web-Server']);
+    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
+    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
+    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
+    const site = ws.iis.site('Default Web Site');
+    const started = site?.state === 'Started' ? { ok: true, alreadyStarted: true } : ws.iis.startSite('Default Web Site');
+    const sync = await ws.iis.syncHostedHttpService();
+    return { role, was, w3svc, binding, started, sync };
+  }, { host: httpSpnRegistration.httpHost });
+  expect(httpServiceSetup.role.ok).toBe(true);
+  expect(httpServiceSetup.was.ok).toBe(true);
+  expect(httpServiceSetup.w3svc.ok).toBe(true);
+  expect(httpServiceSetup.binding.ok).toBe(true);
+  expect(httpServiceSetup.started.ok).toBe(true);
+  expect(httpServiceSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'http-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.httpSpn]
+  });
+  const smbServiceSetup = await dcFrame.evaluate(async ({ spn }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.smb.syncService(true, 'running', [spn]);
+  }, { spn: httpSpnRegistration.cifsSpn });
+  expect(smbServiceSetup).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'smb-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.cifsSpn],
+    supportedDialects: [0x0210, 0x0202]
+  });
+
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+
+  // A member Runtime must Bind to the DC over the Host Network Engine and
+  // query the Directory through the same Host ACL projection as ADUC.
+  const ldap = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const rootDse = await ws.protocol.ldap.rootDse('192.168.10.10', [
+      'defaultNamingContext', 'namingContexts', 'supportedLDAPVersion', 'dnsHostName', 'dsServiceName'
+    ]);
+    const bind = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Hosted-Test-Local!2026');
+    const first = await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1
+    });
+    const second = first.nextCookie ? await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1,
+      cookie: first.nextCookie
+    }) : null;
+    const unbound = await ws.protocol.ldap.unbind();
+    const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
+    const memberLogin = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const memberSession = await ws.directory.session();
+    const domain = (await ws.directory.domain()).result;
+    const memberSearch = await ws.directory.searchAll({
+      partitionId: domain.namingContextPartitionId,
+      scope: 'subtree',
+      filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } }
+    });
+    await ws.directory.signOut();
+    const signedOut = await ws.directory.session();
+    return { rootDse, bind, first, second, unbound, invalid, memberLogin, memberSession, memberSearch, signedOut, legacyDirectory: ws.state.ad };
+  });
+  expect(ldap.rootDse).toMatchObject({ resultCode: 0, total: 1 });
+  expect(ldap.rootDse.entries[0].dn).toBe('');
+  expect(ldap.rootDse.entries[0].attributes.defaultNamingContext).toEqual(['DC=integration,DC=example,DC=test']);
+  expect(ldap.rootDse.entries[0].attributes.supportedLDAPVersion).toEqual(['3']);
+  expect(ldap.bind).toMatchObject({
+    authenticated: true, resultCode: 0, serverAddress: '192.168.10.10', serverMachineId: 'server-01'
+  });
+  expect(ldap.first).toMatchObject({ resultCode: 0, total: expect.any(Number) });
+  expect(ldap.first.entries).toHaveLength(1);
+  expect(ldap.first.total).toBeGreaterThan(1);
+  expect(ldap.first.nextCookie).toBeTruthy();
+  expect(ldap.second).toMatchObject({ resultCode: 0 });
+  expect(ldap.second.entries).toHaveLength(1);
+  expect(ldap.unbound).toEqual({ unbound: true });
+  expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
+  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'ldap-simple-bind', serverAddress: '192.168.10.10' });
+  expect(ldap.memberSession).toMatchObject({ authenticated: true, principalSid: ldap.memberLogin.principalSid });
+  expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
+  expect(ldap.signedOut).toMatchObject({ authenticated: false });
+  expect(ldap.legacyDirectory).toBeNull();
+
+  // The joined Machine must obtain a TGT and request a service ticket through
+  // its own Runtime bridge. The high-level client drivers run in the test
+  // harness, while every AS/TGS packet traverses the Hosted Runtime API,
+  // Host adapter, simulated Network Engine and the modeled DC KDC.
+  const serviceSpns = await clientFrame.evaluate(async ({ computerObjectId, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to inspect the joined Computer account.');
+    try {
+      const computer = await ws.directory.get({ objectId: computerObjectId });
+      return ws.directory.attribute(computer.result, 'servicePrincipalName');
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, {
+    computerObjectId: preparation.result.computerObjectId,
+    password: 'Hosted-Test-Local!2026'
+  });
+  const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
+  expect(hostSpn).toBeTruthy();
+  const httpHost = httpSpnRegistration.httpHost;
+  const httpSpn = httpSpnRegistration.httpSpn;
+
+  const moduleServer = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    logLevel: 'error',
+    server: { middlewareMode: true },
+    appType: 'custom'
+  });
+  try {
+    const [{ KerberosAsClient }, { KerberosTgsClient }] = await Promise.all([
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosAsClient.ts'),
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosTgsClient.ts')
+    ]);
+
+    const exchangeLog: Array<{ operation: 'as' | 'tgs'; transport: 'udp' | 'tcp'; requestBytes: number }> = [];
+    const exchange = async (
+      operation: 'as' | 'tgs',
+      serverAddress: string,
+      selectedTransport: 'udp' | 'tcp',
+      requestPayload: Uint8Array
+    ) => {
+      exchangeLog.push({ operation, transport: selectedTransport, requestBytes: requestPayload.length });
+      try {
+        const response = await clientFrame.evaluate(async args => {
+          const ws = (window as typeof window & { WS: any }).WS;
+          try {
+            const result = args.operation === 'as'
+              ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
+              : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
+            return {
+              ok: true,
+              result: { ...result, response: Array.from(result.response as Uint8Array) }
+            };
+          } catch (cause) {
+            const error = cause as Error & { code?: string };
+            return {
+              ok: false,
+              error: {
+                code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+                message: error.message || 'Hosted Kerberos exchange failed.'
+              }
+            };
+          }
+        }, {
+          operation,
+          serverAddress,
+          transport: selectedTransport,
+          requestPayload: Array.from(requestPayload)
+        });
+        if (!response.ok) return response;
+        return {
+          ok: true as const,
+          result: { ...response.result, response: Uint8Array.from(response.result.response) }
+        };
+      } catch (cause) {
+        const error = cause as Error & { code?: string };
+        return {
+          ok: false as const,
+          error: {
+            code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+            message: error.message || 'Hosted Kerberos exchange failed.'
+          }
+        };
+      }
+    };
+
+    const runtimeTransport = {
+      exchangeAs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('as', serverAddress, selectedTransport, requestPayload),
+      exchangeTgs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('tgs', serverAddress, selectedTransport, requestPayload)
+    };
+
+    const clientContext = {
+      labId: 'ad-lab-default',
+      callerMachineId: 'server-02',
+      runtimeId: 'hosted-e2e-server-02',
+      serverAddress: '192.168.10.10',
+      realm: 'INTEGRATION.EXAMPLE.TEST'
+    };
+    const tgt = await new KerberosAsClient(runtimeTransport, () => Date.now(), webcrypto).requestTgt({
+      ...clientContext,
+      principal: 'Administrator',
+      password: 'Hosted-Test-Local!2026'
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error('Hosted AS exchange failed: ' + tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      sessionKey: { etype: 18 },
+      ticket: { sname: { nameString: ['krbtgt', 'INTEGRATION.EXAMPLE.TEST'] } }
+    });
+
+    const serviceTicket = await new KerberosTgsClient(runtimeTransport, () => Date.now(), webcrypto)
+      .requestServiceTicket({
+        ...clientContext,
+        tgt: tgt.result,
+        servicePrincipalName: hostSpn
+      });
+    expect(serviceTicket.ok).toBe(true);
+    if (!serviceTicket.ok) {
+      tgt.result.sessionKey.value.fill(0);
+      throw new Error('Hosted TGS exchange failed: ' + serviceTicket.error.code + ': ' + serviceTicket.error.message);
+    }
+    expect(serviceTicket.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      servicePrincipalName: hostSpn
+    });
+    expect(serviceTicket.result.ticket.sname.nameString.join('/').toLowerCase()).toBe(hostSpn.toLowerCase());
+    expect(serviceTicket.result.sessionKey.etype).toBe(18);
+    expect(exchangeLog.filter(entry => entry.operation === 'tgs').map(entry => entry.transport)).toEqual(['udp', 'tcp']);
+    tgt.result.sessionKey.value.fill(0);
+    serviceTicket.result.sessionKey.value.fill(0);
+    serviceTicket.result.ticket.encryptedPart.cipher.fill(0);
+  } finally {
+    await moduleServer.close();
+  }
+
+  // The Windows command surface uses the same Host-owned cache API. kinit is
+  // explicitly a WinLab training helper; klist follows the Windows command
+  // shape for listing, requesting a service ticket and purging the cache.
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, cifsSpn, httpHost, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = (await ws.directory.domain()).result.domainSid;
+    const console = new ws.term.TextConsole({ inputs: [password] });
+    const cmd = new ws.term.CmdSession({ console });
+
+    await cmd.execute('kinit Administrator');
+    const kinitOutput = console.text();
+    const kinitExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const tgtList = console.text();
+    const listExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + serviceSpn + '"');
+    const serviceOutput = console.text();
+    const serviceExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + httpSpn + '"');
+    const httpTicketOutput = console.text();
+    const httpTicketExitCode = cmd.lastExit;
+    console.clear();
+
+    const challengePayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: ' + httpHost + '\r\n'
+      + 'Connection: close\r\n\r\n'
+    );
+    const challenge = await ws.protocol.http.request('192.168.10.10', challengePayload);
+    challengePayload.fill(0);
+    const challengeText = new TextDecoder().decode(challenge.responsePayload);
+    const challengeStatus = Number(/^HTTP\/1\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
+    const challengeHeader = /\r\nWWW-Authenticate: ([^\r\n]+)/i.exec(challengeText)?.[1] || '';
+
+    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.10', httpHost);
+    const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
+    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
+    const httpIdentity = JSON.parse(httpBodyText);
+
+    await cmd.execute('klist get "' + cifsSpn + '"');
+    const smbTicketOutput = console.text();
+    const smbTicketExitCode = cmd.lastExit;
+    console.clear();
+    const smbSession = await ws.protocol.smb.sessionSetup('192.168.10.10', httpHost);
+
+    await cmd.execute('klist');
+    const serviceList = console.text();
+    console.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('klist');
+    const powershellList = psConsole.text();
+    const powershellErrors = ps.errors.length;
+
+    await cmd.execute('klist purge');
+    const purgeOutput = console.text();
+    const purgeExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const emptyList = console.text();
+    const emptyCache = await ws.protocol.kerberos.listCache();
+    return {
+      kinitOutput, kinitExitCode, listExitCode, tgtList,
+      serviceOutput, serviceExitCode, serviceList,
+      httpTicketOutput, httpTicketExitCode,
+      challengeStatus, challengeHeader,
+      httpAuth: {
+        status: httpAuth.status,
+        authenticated: httpAuth.authenticated,
+        serverMachineId: httpAuth.serverMachineId,
+        principalSid: httpAuth.principalSid,
+        servicePrincipalName: httpAuth.servicePrincipalName,
+        containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
+      },
+      httpIdentity, domainSid,
+      smbTicketOutput, smbTicketExitCode, smbSession,
+      powershellList, powershellErrors,
+      purgeOutput, purgeExitCode, emptyList, emptyCache
+    };
+  }, { serviceSpn: hostSpn, httpSpn, cifsSpn: httpSpnRegistration.cifsSpn, httpHost, password: 'Hosted-Test-Local!2026' });
+
+  expect(ticketCommands.kinitExitCode).toBe(0);
+  expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
+  expect(ticketCommands.kinitOutput).not.toContain('Hosted-Test-Local!2026');
+  expect(ticketCommands.listExitCode).toBe(0);
+  expect(ticketCommands.tgtList).toContain('Cached Tickets: (1)');
+  expect(ticketCommands.tgtList).toContain('krbtgt/INTEGRATION.EXAMPLE.TEST');
+  expect(ticketCommands.serviceExitCode).toBe(0);
+  expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.httpTicketExitCode).toBe(0);
+  expect(ticketCommands.httpTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.challengeStatus).toBe(401);
+  expect(ticketCommands.challengeHeader).toBe('Negotiate');
+  expect(ticketCommands.httpAuth).toMatchObject({
+    status: 200,
+    authenticated: true,
+    serverMachineId: 'server-01',
+    servicePrincipalName: httpSpn.toLowerCase(),
+    containsSessionKey: false
+  });
+  expect(ticketCommands.httpIdentity).toMatchObject({
+    authenticated: true,
+    principalName: 'administrator',
+    principalSid: ticketCommands.httpAuth.principalSid,
+    realm: 'integration.example.test',
+    servicePrincipalName: httpSpn.toLowerCase()
+  });
+  expect(ticketCommands.httpIdentity.groupSids).toContain(ticketCommands.domainSid + '-512');
+  expect(ticketCommands.smbTicketExitCode).toBe(0);
+  expect(ticketCommands.smbTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.smbSession).toMatchObject({
+    serverAddress: '192.168.10.10',
+    serverMachineId: 'server-01',
+    serviceInstanceId: 'smb-server-01',
+    dialect: 0x0210,
+    authenticated: true
+  });
+  expect(ticketCommands.smbSession.sessionId).toMatch(/^[0-9a-f]{16}$/);
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.powershellErrors).toBe(0);
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.purgeExitCode).toBe(0);
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 4');
+  expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
+  expect(ticketCommands.emptyCache).toMatchObject({
+    principalName: null, principalSid: null, realm: null, tickets: []
+  });
+  // SMB SESSION_SETUP returns a SessionId, not the client's SID or PAC. Verify
+  // the authenticated identity only in the Host-owned service audit event.
+  const smbAuditState = await getPersistedNetworkState(page);
+  const smbAuditIndex = smbAuditState.serviceEventTypes.lastIndexOf('protocol.smb.session.authenticated');
+  expect(smbAuditIndex).toBeGreaterThanOrEqual(0);
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex]).toMatchObject({
+    principalSid: ticketCommands.httpAuth.principalSid,
+    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+  });
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
+
+});
+
+test('Hosted computer GPO preserves unspecified local security settings across apply, reload and revoke', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-GPO-State!2026');
+
+  const applied = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    };
+    ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy', 'REG_SZ', 'remove-on-policy');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'First', 'REG_SZ', 'first');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'Second', 'REG_DWORD', 2);
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        {
+          section: 'Privilege Rights',
+          name: 'SeInteractiveLogonRight',
+          value: '*S-1-5-32-544',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        },
+        {
+          section: 'Event Audit',
+          name: 'AuditAccountManage',
+          value: '1',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        }
+      ],
+      deletedValues: [
+        { key: 'Software\\Policies\\TryToPwn\\GpoState', valueName: 'Legacy', deleteAll: false, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' },
+        { key: 'Software\\Policies\\TryToPwn\\ClearAll', valueName: '*', deleteAll: true, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' }
+      ],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(applied.result).toMatchObject({ ok: true, changed: true });
+  expect(applied.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(applied.legacy).toBeNull();
+  expect(applied.clearAll).toEqual([]);
+  expect(applied.baseline).toMatchObject({
+    userRights: {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  await page.reload();
+  const restoredRuntime = await getRuntimeFrame(page, 'server-01');
+  const persisted = await restoredRuntime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      applied: ws.state.gp.applied.computer?.applied,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(persisted.applied).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'gpo-user-rights-state' })
+  ]));
+  expect(persisted.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(persisted.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(persisted.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(persisted.legacy).toBeNull();
+  expect(persisted.clearAll).toEqual([]);
+  expect(persisted.baseline).toMatchObject({
+    userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  const deletionRemoved = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        { section: 'Privilege Rights', name: 'SeInteractiveLogonRight', value: '*S-1-5-32-544', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 },
+        { section: 'Event Audit', name: 'AuditAccountManage', value: '1', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(deletionRemoved.result).toMatchObject({ ok: true, changed: true });
+  expect(deletionRemoved.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(deletionRemoved.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+
+  const revoked = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(revoked.result).toMatchObject({ ok: true, changed: true });
+  expect(revoked.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['S-1-5-11']
+  });
+  expect(revoked.auditPolicy).toMatchObject({ AuditLogonEvents: 3 });
+  expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
+  expect(revoked.managed).toMatchObject({ type: 'REG_DWORD', data: 7 });
+  expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(revoked.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(revoked.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+});
+
+test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Hosted-Registry-CLI!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const key = 'HKLM\\Software\\Policies\\TryToPwn\\CliIntegration';
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('reg add ' + key + ' /v Enabled /t REG_DWORD /d 1 /f');
+    const cmdAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('reg query ' + key + ' /v Enabled');
+    const cmdQuery = cmdConsole.text();
+    const cmdAddExit = cmd.lastExit;
+    cmdConsole.clear();
+    await cmd.execute('reg add ' + key + '\\Invalid /v Bad /t REG_DWORD /d not-a-number /f');
+    const invalidAddExit = cmd.lastExit;
+    const invalidKeyCreated = ws.registry.keyExists(key + '\\Invalid');
+    cmdConsole.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('reg query ' + key + ' /v Enabled');
+    const psQuery = psConsole.text();
+    const psErrors = ps.errors.map((item: any) => item.message);
+    psConsole.clear();
+    await ps.execute('reg add ' + key + ' /v FromPowerShell /t REG_SZ /d shared -f');
+    const psAdd = psConsole.text();
+    const psAddErrors = ps.errors.map((item: any) => item.message);
+
+    const values = ws.registry.listValues(key);
+    cmdConsole.clear();
+    await cmd.execute('reg delete ' + key + ' /v Enabled /f');
+    const cmdDelete = cmdConsole.text();
+    return {
+      cmdAdd, cmdQuery, cmdAddExit, invalidAddExit, invalidKeyCreated, psQuery, psErrors, psAdd, psAddErrors,
+      values, cmdDelete,
+      deleted: ws.registry.getValue(key, 'Enabled')
+    };
+  });
+  expect(result.cmdAdd).toContain('The operation completed successfully.');
+  expect(result.cmdAddExit).toBe(0);
+  expect(result.invalidAddExit).toBe(1);
+  expect(result.invalidKeyCreated).toBe(false);
+  expect(result.cmdQuery).toContain('REG_DWORD');
+  expect(result.cmdQuery).toContain('0x00000001 (1)');
+  expect(result.psErrors).toEqual([]);
+  expect(result.psQuery).toContain('0x00000001 (1)');
+  expect(result.psAddErrors).toEqual([]);
+  expect(result.psAdd).toContain('The operation completed successfully.');
+  expect(result.values).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Enabled', type: 'REG_DWORD', data: 1 }),
+    expect.objectContaining({ name: 'FromPowerShell', type: 'REG_SZ', data: 'shared' })
+  ]));
+  expect(result.cmdDelete).toContain('The operation completed successfully.');
+  expect(result.deleted).toBeNull();
+});
+
+test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtual Registry', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Registry!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    const commands = [];
+    const execute = async (command: string) => {
+      await session.execute(command);
+      const location = session.getVar('PWD');
+      commands.push({
+        command, output: console.text(), errors: session.errors.map((e: any) => e.message),
+        locationDrive: location && location.Drive,
+        locationProvider: location && location.Provider
+      });
+      console.clear();
+      session.errors.length = 0;
+    };
+    const path = 'HKLM:\\Software\\Policies\\TryToPwn\\PSProvider';
+    await execute('New-Item -Path ' + path + ' -ItemType Directory -Force -Confirm:$false');
+    await execute('New-ItemProperty -Path ' + path + ' -Name Enabled -Value 1 -PropertyType DWord -Force -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    await execute('Set-ItemProperty -Path ' + path + ' -Name Enabled -Value 2 -Confirm:$false');
+    await execute('Get-ItemProperty -Path ' + path);
+    await execute('Get-Item -Path ' + path);
+    await execute('Test-Path ' + path);
+    await execute('Test-Path HKLM:\\Software\\Policies\\TryToPwn\\Missing');
+    await execute('Get-ChildItem HKLM:\\Software\\Policies\\TryToPwn');
+    await execute('Set-Location ' + path);
+    await execute('Get-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Push-Location HKLM:\\Software');
+    await execute('Get-Location');
+    await execute('Pop-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Remove-ItemProperty -Path ' + path + ' -Name Enabled -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    return {
+      commands,
+      finalValue: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\PSProvider', 'Enabled'),
+      keyExists: ws.registry.keyExists('HKLM\\Software\\Policies\\TryToPwn\\PSProvider')
+    };
+  });
+  expect(result.commands[0].errors).toEqual([]);
+  expect(result.commands[1].errors).toEqual([]);
+  expect(result.commands[2].errors).toEqual([]);
+  expect(result.commands[2].output).toContain('1');
+  expect(result.commands[3].errors).toEqual([]);
+  expect(result.commands[4].errors).toEqual([]);
+  expect(result.commands[4].output).toContain('2');
+  expect(result.commands[5].errors).toEqual([]);
+  expect(result.commands[6].errors).toEqual([]);
+  expect(result.commands[6].output).toContain('True');
+  expect(result.commands[7].errors).toEqual([]);
+  expect(result.commands[7].output).toContain('False');
+  expect(result.commands[8].errors).toEqual([]);
+  expect(result.commands[8].output).toContain('PSProvider');
+  expect(result.commands[9].errors).toEqual([]);
+  expect(result.commands[10].errors).toEqual([]);
+  expect(result.commands[10].locationDrive).toBe('HKLM');
+  expect(result.commands[10].locationProvider).toContain('Registry');
+  expect(result.commands[11].errors).toEqual([]);
+  expect(result.commands[11].output).toContain('2');
+  expect(result.commands[12].errors).toEqual([]);
+  expect(result.commands[13].errors).toEqual([]);
+  expect(result.commands[13].locationDrive).toBe('HKLM');
+  expect(result.commands[13].locationProvider).toContain('Registry');
+  expect(result.commands[14].errors).toEqual([]);
+  expect(result.commands[15].errors).toEqual([]);
+  expect(result.commands[15].output).toContain('2');
+  expect(result.commands[16].errors).toEqual([]);
+  expect(result.commands[17].errors).toHaveLength(1);
+  expect(result.finalValue).toBeNull();
+  expect(result.keyExists).toBe(true);
+});
+
+test('HKCU resolves the active local account SID and isolates user profiles', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'HKCU-Identity-Isolation!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalUser = ws.session.user;
+    const administrator = ws.local.user('Administrator');
+    const guest = ws.local.user('Guest');
+    ws.session.user = 'Administrator';
+    const administratorSid = ws.registry.currentUserSid();
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'administrator');
+    ws.session.user = 'Guest';
+    const guestSid = ws.registry.currentUserSid();
+    const guestBeforeWrite = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'guest');
+    ws.session.user = 'Administrator';
+    const administratorAfterSwitch = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.session.user = originalUser;
+    return {
+      administratorSid, guestSid,
+      administratorExpectedSid: administrator && administrator.sid,
+      guestExpectedSid: guest && guest.sid,
+      guestBeforeWrite,
+      administratorAfterSwitch
+    };
+  });
+  expect(result.administratorSid).toBe(result.administratorExpectedSid);
+  expect(result.guestSid).toBe(result.guestExpectedSid);
+  expect(result.administratorSid).not.toBe(result.guestSid);
+  expect(result.guestBeforeWrite).toBeNull();
+  expect(result.administratorAfterSwitch).toMatchObject({ type: 'REG_SZ', data: 'administrator' });
+});
+
+test('Hosted user GPO records and Registry baselines are isolated by principal SID', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Per-User-GPO-State!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const sidA = 'S-1-5-21-100-200-300-1101';
+    const sidB = 'S-1-5-21-100-200-300-1102';
+    const policy = (sid: string, objectId: string, data: number) => ws.gpo.applyHostedResultantPolicy('user', {
+      targetObjectId: objectId,
+      category: 'user',
+      appliedGpos: [{ gpoObjectId: 'gpo-' + objectId, displayName: 'User Policy ' + objectId, applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\PerUser',
+        valueName: 'Marker',
+        type: 4,
+        data,
+        winningGpoId: 'gpo-' + objectId,
+        winningGpoName: 'User Policy ' + objectId,
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    }, sid);
+    const a = policy(sidA, 'user-object-a', 1);
+    const b = policy(sidB, 'user-object-b', 2);
+    const aValue = ws.registry.getValue('HKU\\' + sidA + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    const bValue = ws.registry.getValue('HKU\\' + sidB + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    ws.gpo.activateHostedUserPolicy(sidA);
+    const activeA = ws.state.gp.applied.user;
+    const effectiveA = ws.gpo.effective('user', 'nonexistent');
+    ws.gpo.activateHostedUserPolicy(sidB);
+    const activeB = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(null);
+    const noActiveUser = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(sidA);
+    return {
+      a, b, aValue, bValue,
+      activeASid: activeA && activeA.userSid,
+      activeBSid: activeB && activeB.userSid,
+      effectiveA,
+      noActiveUser,
+      storedUsers: Object.keys(ws.state.gp.applied.users).sort()
+    };
+  });
+  expect(result.a).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.b).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.aValue).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(result.bValue).toMatchObject({ type: 'REG_DWORD', data: 2 });
+  expect(result.activeASid).toBe('S-1-5-21-100-200-300-1101');
+  expect(result.activeBSid).toBe('S-1-5-21-100-200-300-1102');
+  expect(result.noActiveUser).toBeNull();
+  expect(result.storedUsers).toEqual([
+    'S-1-5-21-100-200-300-1101',
+    'S-1-5-21-100-200-300-1102'
+  ]);
+});
+
+test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecycle client', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Domain-Lifecycle!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalDirectory = ws.directory;
+    const calls: any[] = [];
+    ws.directory = {
+      available: () => true,
+      joinPreflight: async (args: any) => {
+        calls.push(['preflight', args]);
+        return { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', directoryRevision: 10 };
+      },
+      prepareJoin: async (args: any) => {
+        calls.push(['prepare', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 11 };
+      },
+      enableJoinAccount: async (args: any) => {
+        calls.push(['enable', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 12 };
+      },
+      joinDomain: async (args: any) => {
+        calls.push(['join', args]);
+        return { joined: true, trustEstablished: true, computerObjectId: 'computer-object-1' };
+      },
+      joinStatus: async () => ({ joined: true, domainId: 'domain-1' }),
+      domain: async (args: any) => {
+        calls.push(['domain', args]);
+        return { result: { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', dnsName: 'corp.example.test' }, directoryRevision: 13 };
+      },
+      leaveDomain: async (args: any) => {
+        calls.push(['leave', args]);
+        return { joined: false, computerAccountRetained: true };
+      }
+    };
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    session.setVar('domainCred', {
+      UserName: 'CORP\\Administrator',
+      Password: new ws.ps.SecureString('Domain-Join-Test!2026')
+    });
+    await session.execute("Add-Computer -DomainName 'corp.example.test' -Credential $domainCred");
+    const addErrors = session.errors.map((error: any) => error.message);
+    const joinedLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, pendingReboot: [...ws.state.system.pendingReboot] };
+    session.errors.length = 0;
+    await session.execute("Remove-Computer -UnjoinDomainCredential $domainCred -WorkgroupName 'LAB' -PassThru");
+    const removeErrors = session.errors.map((error: any) => error.message);
+    const leftLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+    ws.directory = originalDirectory;
+    return { calls, addErrors, removeErrors, joinedLocal, leftLocal };
+  });
+  expect(result.addErrors).toEqual([]);
+  expect(result.removeErrors).toEqual([]);
+  expect(result.joinedLocal).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
+  expect(result.leftLocal).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
+  expect(result.calls.map((call: any[]) => call[0])).toEqual([
+    'preflight', 'prepare', 'enable', 'join', 'domain', 'leave'
+  ]);
+  expect(result.calls[1][1]).toMatchObject({ expectedRevision: 10, username: 'CORP\\Administrator' });
+  expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11 });
+  expect(result.calls[3][1]).toMatchObject({ expectedRevision: 12 });
+  expect(result.calls[5][1]).toMatchObject({
+    domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff',
+    expectedRevision: 13, username: 'CORP\\Administrator'
+  });
+});
+
+, 'computer');
+    if (!computer) throw new Error('Computer creation failed');
+    const ldapComputerCategory = await run("Get-ADComputer -LDAPFilter '(objectCategory=computer)'");
+    if (!ldapComputerCategory.output.includes('PS-CLIENT')) throw new Error('objectCategory=computer did not find the computer object.');
+    await run("Set-ADObject -Identity '" + computer.distinguishedName + "' -Description 'Managed computer'");
+    await run("Remove-ADComputer -Identity 'PS-CLIENT$' -Confirm:$false");
+    const deletedComputer = await find('PS-CLIENT$', 'computer');
+
+    // Credential creation and enabling are intentionally separate Host commits.
+    // Use a synthetic Lab password only, never an actual user credential.
+    const alicePassword = 'Hosted-PS-User!2026';
+    await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
+    await run("Enable-ADAccount -Identity ps-alice");
+    await D.signIn('ps-alice', alicePassword);
+    const beforeDenied = await revision();
+    const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
+    if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    await run("Disable-ADAccount -Identity ps-alice");
+    const disabled = await find('ps-alice', 'user');
+    return {
+      whatIf: whatIf.output, unsupported: unsupported.errors.length, denied: denied.errors,
+      displayName, description, memberAdded: members.includes(createdUser.id),
+      memberRemoved: !removedMembers.includes(createdUser.id), movedDn: moved.distinguishedName,
+      deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
+      revision: await revision(), legacyDirectory: ws.state.ad
+    };
+  });
+  expect(writes.whatIf).toContain('What if:');
+  expect(writes.unsupported).toBeGreaterThan(0);
+  expect(writes.denied.some((error: any) => /DIRECTORY_NOT_AUTHORIZED|Write Property/i.test(JSON.stringify(error)))).toBe(true);
+  expect(writes.displayName).toBe('Alice Engineering');
+  expect(writes.description).toBe('PS write');
+  expect(writes.memberAdded).toBe(true);
+  expect(writes.memberRemoved).toBe(true);
+  expect(writes.movedDn).toMatch(/^CN=PS-Alice-Renamed,CN=Users,/i);
+  expect(writes.deletedComputer).toBeNull();
+  expect(writes.disabled).toBe(true);
+  expect(writes.legacyDirectory).toBeNull();
+  // ADSI Edit must expose the same objects and paths written by PowerShell.
+  // GPMC is a separate MMC window and may currently be the active top-level window.
+  const adsieditWindow = hostedAdsiedit.locator('xpath=..');
+  await adsieditWindow.locator('.win-titlebar .win-title').click();
+  await expect(adsieditWindow).toHaveClass(/active/);
+  await adsieditTree.getByText('DC=integration,DC=example,DC=test', { exact: true }).click();
+  const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
+  await expect(adsieditList).toContainText('AA-Hosted-Integration');
+  await expect(adsieditList).toContainText('PS-Engineering');
+  await adsieditTree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(adsieditList).toContainText('PS-Readers');
+  await adsieditList.getByText('PS-Readers', { exact: true }).dblclick();
+  const adsieditProperties = runtime.locator('.adsiedit-properties');
+  await expect(adsieditProperties).toBeVisible();
+  await expect(adsieditProperties).toContainText('CN=PS-Readers,OU=PS-Engineering,DC=integration,DC=example,DC=test');
+  await expect(adsieditProperties).toContainText('groupType');
+  await expect(adsieditProperties).toContainText('objectClass');
+  await adsieditProperties.locator('button.btn-sm').filter({ hasText: 'Close' }).click();
+  await expect(adsieditProperties).toHaveCount(0);
+
+  // The ADUC window was opened before these PowerShell mutations. It must
+  // refresh from the same Host directory without copying it into WS.state.ad.
+  const aduc = runtime.locator('.hosted-aduc');
+  const aducWindow = aduc.locator('xpath=..');
+  // GPMC is a separate MMC window. Activate ADUC through its visible title bar
+  // before interacting with the tree underneath the other console window.
+  // Avoid the 12px top-left resize hit target; click the actual title label.
+  await aducWindow.locator('.win-titlebar .win-title').click();
+  await expect(aducWindow).toHaveClass(/active/);
+  const tree = aduc.locator('.mmc-tree');
+  const list = aduc.locator('.mmc-listwrap');
+  await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
+  const usersTreeDiagnostics = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = (await ws.directory.domain()).result;
+    const objects = await ws.directory.searchAll({ partitionId: domain.namingContextPartitionId, scope: 'subtree' });
+    const users = objects.objects.filter((object: any) => object.rdnValue.toLowerCase() === 'users');
+    const tree = document.querySelector('.hosted-aduc .mmc-tree');
+    return {
+      treeText: tree?.textContent || '',
+      users: users.map((object: any) => ({
+        id: object.id, objectClasses: object.objectClasses,
+        parentId: object.parentId, distinguishedName: object.distinguishedName
+      }))
+    };
+  });
+  if (!usersTreeDiagnostics.users.length) throw new Error('Host Directory has no Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  if (!usersTreeDiagnostics.treeText.includes('Users')) throw new Error('ADUC tree did not render the Host Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  await tree.getByText('Users', { exact: true }).click();
+  await expect(list).toContainText('PS-Alice-Renamed');
+  await tree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(list).toContainText('PS-Readers');
+  await expect(list).not.toContainText('PS-CLIENT');
+
+  // Exercise the production MMC tree and Win32 dialogs, not direct fixture
+  // writes. PowerShell must immediately observe the objects created by ADUC.
+  await tree.getByText('integration.example.test', { exact: true }).click();
+  await aduc.locator('button[title="Create a new organizational unit in the current container"]').click();
+  const dialog = runtime.locator('.aduc-dlg');
+  await expect(dialog).toContainText('New Object - Organizational Unit');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Training');
+  await dialog.getByLabel('description', { exact: true }).fill('Created using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tree.getByText('GUI-Training', { exact: true })).toBeVisible();
+  await tree.getByText('GUI-Training', { exact: true }).click();
+
+  await aduc.locator('button[title="Create a new user in the current container"]').click();
+  await expect(dialog).toContainText('New Object - User');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Student');
+  await dialog.getByLabel('sam', { exact: true }).fill('gui-student');
+  await dialog.getByLabel('givenName', { exact: true }).fill('Student');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list.getByText('GUI-Student', { exact: true })).toBeVisible();
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toContainText('GUI-Student Properties');
+  await dialog.getByLabel('description', { exact: true }).fill('Edited using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list).toContainText('Edited using ADUC');
+
+  const guiResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-ADUser -Identity gui-student -Properties Description');
+    return { dn: user.distinguishedName, description: D.attribute(user, 'description')[0],
+      disabled: !!(D.attribute(user, 'userAccountControl')[0] & 2), output: console.text(),
+      errors: ps.errors.map((item: any) => item.message), legacyDirectory: ws.state.ad };
+  });
+  expect(guiResult.dn).toMatch(/^CN=GUI-Student,OU=GUI-Training,/i);
+  expect(guiResult.description).toBe('Edited using ADUC');
+  expect(guiResult.disabled).toBe(true);
+  expect(guiResult.errors).toEqual([]);
+  expect(guiResult.output).toContain('gui-student');
+  expect(guiResult.legacyDirectory).toBeNull();
+
+  // Open the security projection in the existing ADUC MMC. Use the actual
+  // permission-entry dialog and compare the resulting descriptor to Host.
+  const security = runtime.locator('.hosted-aduc-security');
+  const openSecurity = async () => {
+    await list.getByText('GUI-Student', { exact: true }).click();
+    await aduc.locator('button[title="Security settings"]').click();
+    await expect(security).toContainText('GUI-Student - Security');
+    await security.getByRole('button', { name: 'Advanced…', exact: true }).click();
+    await expect(security).toContainText('Advanced Security Settings for GUI-Student');
+  };
+  const aclFixture = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const trustee = await D.findIdentity('ps-alice', 'user', domain.namingContextPartitionId);
+    const before = await D.effectiveSecurity(user.id);
+    return { id: user.id, trusteeSid: trustee.objectSid, beforeDacl: before.result.explicit.dacl.length };
+  });
+  const readAcl = () => runtime.evaluate(async id => {
+    const D = (window as typeof window & { WS: any }).WS.directory;
+    return (await D.effectiveSecurity(id)).result;
+  }, aclFixture.id);
+
+  await openSecurity();
+  await expect(security).toContainText('Owner:');
+  await expect(security.locator('.hosted-acl-entries')).toContainText('Inherited');
+  await security.getByRole('button', { name: 'Check access', exact: true }).click();
+  await expect(security.locator('.hosted-effective-access-result')).toHaveValue(/^Granted/);
+  await security.getByRole('button', { name: 'Add…', exact: true }).click();
+  await expect(dialog).toContainText('Permission Entry for GUI-Student');
+  await dialog.getByLabel('trusteeSid', { exact: true }).fill(aclFixture.trusteeSid);
+  await dialog.getByLabel('accessMask', { exact: true }).fill('0x00000020');
+  await dialog.getByLabel('objectTypeGuid', { exact: true }).fill('bf967950-0de6-11d0-a285-00aa003049e2');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(security).toHaveCount(0);
+  const added = await readAcl();
+  expect(added.explicit.dacl).toHaveLength(aclFixture.beforeDacl + 1);
+  expect(added.explicit.dacl.at(-1)).toMatchObject({
+    trusteeSid: aclFixture.trusteeSid, aceType: 'allow', accessMask: 32,
+    objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', inherited: false
+  });
+
+  await openSecurity();
+  await security.locator('[data-id="dacl:explicit:' + aclFixture.beforeDacl + '"]').click();
+  await security.getByRole('button', { name: 'Remove…', exact: true }).click();
+  await expect(dialog).toContainText('Remove Permission Entry');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.dacl).toHaveLength(aclFixture.beforeDacl);
+
+  await openSecurity();
+  await security.getByRole('button', { name: 'Disable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  const protectedAcl = await readAcl();
+  expect(protectedAcl.explicit.controlFlags).toContain('DACL_PROTECTED');
+  expect(protectedAcl.inherited.dacl).toEqual([]);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Enable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).inherited.dacl.length).toBeGreaterThan(0);
+
+  // Exercise the Owner operation through the real Advanced Security dialog.
+  // Host derives the owner SID from the current authenticated session.
+  const administratorSid = await runtime.evaluate(async () =>
+    (await (window as typeof window & { WS: any }).WS.directory.session()).principalSid);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Take ownership…', exact: true }).click();
+  await expect(dialog).toContainText('Take Ownership');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.ownerSid).toBe(administratorSid);
+
+  // Legacy tools must not fabricate a second directory or report success
+  // for domain capabilities that the Host has not implemented.
+  const legacyBoundary = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const before = JSON.stringify(ws.state);
+    const revision = (await ws.directory.domain()).directoryRevision;
+    const outcomes = [];
+    for (const [name, args] of [
+      ['whoami', ['/all']], ['dcdiag', []], ['net', ['user']],
+      ['net', ['group']], ['net', ['accounts', '/domain']],
+      ['gpupdate', ['/force']], ['gpresult', ['/r']]
+    ] as Array<[string, string[]]>) {
+      let output = '';
+      const code = await ws.term.native(name).run(args, { writeLine: (line: string) => { output += line + '\n'; } });
+      outcomes.push({ name, code, output });
+    }
+    let rejectedImport = false;
+    try { ws.store.importJSON(JSON.stringify({ meta: {}, ad: {} })); } catch { rejectedImport = true; }
+    const reset = ws.labs.start('unused');
+    let rejectedSnapshot = false;
+    try {
+      await ws.runtime.persistState({ ...ws.state, ad: { objects: [] } });
+    } catch (cause: any) { rejectedSnapshot = cause.code === 'LegacyDirectoryNotSupported'; }
+    return { outcomes, rejectedImport, rejectedSnapshot, reset, unchanged: before === JSON.stringify(ws.state),
+      sameRevision: revision === (await ws.directory.domain()).directoryRevision };
+  });
+  for (const outcome of legacyBoundary.outcomes) {
+    expect(outcome.code).not.toBe(0);
+    expect(outcome.output).toContain('not implemented for Hosted domain services');
+  }
+  expect(legacyBoundary).toMatchObject({
+    rejectedImport: true, rejectedSnapshot: true, reset: { ok: false },
+    unchanged: true, sameRevision: true
+  });
+
+  // An open property dialog must not survive a sign-out or keep the old
+  // identity's writable fields visible.
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toBeVisible();
+  await runtime.evaluate(async () => {
+    await (window as typeof window & { WS: any }).WS.directory.signOut();
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(aduc.locator('.mmc-status')).toContainText('Sign in');
+  await expect(aduc).not.toContainText('GUI-Student');
+  await expect(tree.getByText('GUI-Training', { exact: true })).toHaveCount(0);
+
+  // A separate Machine discovers the DC without a directory session or
+  // access to the DC's Runtime snapshot. DNS must use its configured NIC.
+  await page.locator('.machine-tab').nth(1).click();
+  let clientFrame = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
+  await expectPersistedPowerState(page, 'server-02', 'running');
+  const discovered = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.net.shared.setDns('nic-server-02', { dnsServers: ['192.168.10.10'] });
+    const session = await ws.directory.session();
+    const result = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name'
+    });
+    const fallback = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'unregistered-site'
+    });
+    const validated = await ws.directory.locateController({ domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name' });
+    return { session, result, fallback, validated, legacyDirectory: ws.state.ad };
+  });
+  expect(discovered.session.authenticated).toBe(false);
+  expect(discovered.result).toMatchObject({
+    phase: 'dns-discovery', verified: false, ldapPing: 'not-implemented', dnsServer: '192.168.10.10',
+    usedSiteName: 'default-first-site-name', usedGlobalFallback: false,
+    candidates: [{ dnsHostName: 'server01.integration.example.test', addresses: ['192.168.10.10'], port: 389 }]
+  });
+  expect(discovered.fallback).toMatchObject({ usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.integration.example.test.' });
+  expect(discovered.validated).toMatchObject({ phase: 'ldap-ping', verified: true, authenticated: false, trustEstablished: false,
+    selected: { dnsHostName: 'server01.integration.example.test', address: '192.168.10.10', port: 389, dcSiteName: 'Default-First-Site-Name' } });
+  expect(discovered.validated.selected.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(discovered.legacyDirectory).toBeNull();
+  const preparation = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const preflight = await ws.directory.joinPreflight({ domainDnsName: 'integration.example.test' });
+    const result = await ws.directory.prepareJoin({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    const preparedStatus = await ws.directory.joinStatus();
+    const joined = await ws.directory.joinDomain({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
+      session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+  });
+  expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
+    joined: false, trustEstablished: false, secureChannel: 'not-established' });
+  expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
+    computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
+  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
+  expect(preparation.session.authenticated).toBe(false);
+  expect(preparation.legacyDirectory).toBeNull();
+
+  // Create a dedicated HTTP service account on the DC. The member Runtime
+  // remains the client; the Host HTTP endpoint will run on the separate DC.
+  await page.locator('.machine-tab').nth(0).click();
+  const dcFrame = await getRuntimeFrame(page, 'server-01');
+  const httpSpnRegistration = await dcFrame.evaluate(async ({ password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to provision the HTTP service account.');
+    try {
+      const domain = await ws.directory.domain();
+      const console = new ws.term.TextConsole();
+      const ps = new ws.ps.Session({ console });
+      await ps.execute("New-ADUser -Name HTTP-SVC -SamAccountName http-svc -Path 'CN=Users,DC=integration,DC=example,DC=test'");
+      await ps.execute("Set-ADAccountPassword -Identity http-svc -Reset -NewPassword (ConvertTo-SecureString 'Hosted-HTTP-Service!2026' -AsPlainText -Force)");
+      await ps.execute('Enable-ADAccount -Identity http-svc');
+      if (ps.errors.length) throw new Error('HTTP service account provisioning failed: ' + ps.errors.map((item: any) => item.message).join('; '));
+
+      const account = await ws.directory.findIdentityWithRevision(
+        'http-svc', 'user', domain.result.namingContextPartitionId
+      );
+      if (!account?.object?.objectSid) throw new Error('The HTTP service account was not created in the Domain.');
+      const httpHost = 'web.integration.example.test';
+      const httpSpn = 'HTTP/' + httpHost;
+      const cifsSpn = 'CIFS/' + httpHost;
+      const updated = await ws.directory.update(account.object.id, {
+        servicePrincipalName: [
+          { type: 'string', value: httpSpn },
+          { type: 'string', value: cifsSpn }
+        ]
+      }, account.directoryRevision);
+      if (!updated.ok) throw new Error('The DC rejected the HTTP/CIFS servicePrincipalName update.');
+      return {
+        httpHost, httpSpn, cifsSpn, serviceAccountSid: account.object.objectSid,
+        directoryRevision: updated.directoryRevision, provisioningErrors: ps.errors.length
+      };
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, { password: 'Hosted-Test-Local!2026' });
+  expect(httpSpnRegistration.httpSpn).toBe('HTTP/web.integration.example.test');
+  expect(httpSpnRegistration.cifsSpn).toBe('CIFS/web.integration.example.test');
+  expect(httpSpnRegistration.provisioningErrors).toBe(0);
+
+  const httpServiceSetup = await dcFrame.evaluate(async ({ host }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('Web-Server')
+      ? { ok: true, alreadyInstalled: true }
+      : ws.features.install(['Web-Server']);
+    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
+    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
+    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
+    const site = ws.iis.site('Default Web Site');
+    const started = site?.state === 'Started' ? { ok: true, alreadyStarted: true } : ws.iis.startSite('Default Web Site');
+    const sync = await ws.iis.syncHostedHttpService();
+    return { role, was, w3svc, binding, started, sync };
+  }, { host: httpSpnRegistration.httpHost });
+  expect(httpServiceSetup.role.ok).toBe(true);
+  expect(httpServiceSetup.was.ok).toBe(true);
+  expect(httpServiceSetup.w3svc.ok).toBe(true);
+  expect(httpServiceSetup.binding.ok).toBe(true);
+  expect(httpServiceSetup.started.ok).toBe(true);
+  expect(httpServiceSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'http-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.httpSpn]
+  });
+  const smbServiceSetup = await dcFrame.evaluate(async ({ spn }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.smb.syncService(true, 'running', [spn]);
+  }, { spn: httpSpnRegistration.cifsSpn });
+  expect(smbServiceSetup).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'smb-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.cifsSpn],
+    supportedDialects: [0x0210, 0x0202]
+  });
+
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+
+  // A member Runtime must Bind to the DC over the Host Network Engine and
+  // query the Directory through the same Host ACL projection as ADUC.
+  const ldap = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const rootDse = await ws.protocol.ldap.rootDse('192.168.10.10', [
+      'defaultNamingContext', 'namingContexts', 'supportedLDAPVersion', 'dnsHostName', 'dsServiceName'
+    ]);
+    const bind = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Hosted-Test-Local!2026');
+    const first = await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1
+    });
+    const second = first.nextCookie ? await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1,
+      cookie: first.nextCookie
+    }) : null;
+    const unbound = await ws.protocol.ldap.unbind();
+    const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
+    const memberLogin = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const memberSession = await ws.directory.session();
+    const domain = (await ws.directory.domain()).result;
+    const memberSearch = await ws.directory.searchAll({
+      partitionId: domain.namingContextPartitionId,
+      scope: 'subtree',
+      filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } }
+    });
+    await ws.directory.signOut();
+    const signedOut = await ws.directory.session();
+    return { rootDse, bind, first, second, unbound, invalid, memberLogin, memberSession, memberSearch, signedOut, legacyDirectory: ws.state.ad };
+  });
+  expect(ldap.rootDse).toMatchObject({ resultCode: 0, total: 1 });
+  expect(ldap.rootDse.entries[0].dn).toBe('');
+  expect(ldap.rootDse.entries[0].attributes.defaultNamingContext).toEqual(['DC=integration,DC=example,DC=test']);
+  expect(ldap.rootDse.entries[0].attributes.supportedLDAPVersion).toEqual(['3']);
+  expect(ldap.bind).toMatchObject({
+    authenticated: true, resultCode: 0, serverAddress: '192.168.10.10', serverMachineId: 'server-01'
+  });
+  expect(ldap.first).toMatchObject({ resultCode: 0, total: expect.any(Number) });
+  expect(ldap.first.entries).toHaveLength(1);
+  expect(ldap.first.total).toBeGreaterThan(1);
+  expect(ldap.first.nextCookie).toBeTruthy();
+  expect(ldap.second).toMatchObject({ resultCode: 0 });
+  expect(ldap.second.entries).toHaveLength(1);
+  expect(ldap.unbound).toEqual({ unbound: true });
+  expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
+  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'ldap-simple-bind', serverAddress: '192.168.10.10' });
+  expect(ldap.memberSession).toMatchObject({ authenticated: true, principalSid: ldap.memberLogin.principalSid });
+  expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
+  expect(ldap.signedOut).toMatchObject({ authenticated: false });
+  expect(ldap.legacyDirectory).toBeNull();
+
+  // The joined Machine must obtain a TGT and request a service ticket through
+  // its own Runtime bridge. The high-level client drivers run in the test
+  // harness, while every AS/TGS packet traverses the Hosted Runtime API,
+  // Host adapter, simulated Network Engine and the modeled DC KDC.
+  const serviceSpns = await clientFrame.evaluate(async ({ computerObjectId, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to inspect the joined Computer account.');
+    try {
+      const computer = await ws.directory.get({ objectId: computerObjectId });
+      return ws.directory.attribute(computer.result, 'servicePrincipalName');
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, {
+    computerObjectId: preparation.result.computerObjectId,
+    password: 'Hosted-Test-Local!2026'
+  });
+  const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
+  expect(hostSpn).toBeTruthy();
+  const httpHost = httpSpnRegistration.httpHost;
+  const httpSpn = httpSpnRegistration.httpSpn;
+
+  const moduleServer = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    logLevel: 'error',
+    server: { middlewareMode: true },
+    appType: 'custom'
+  });
+  try {
+    const [{ KerberosAsClient }, { KerberosTgsClient }] = await Promise.all([
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosAsClient.ts'),
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosTgsClient.ts')
+    ]);
+
+    const exchangeLog: Array<{ operation: 'as' | 'tgs'; transport: 'udp' | 'tcp'; requestBytes: number }> = [];
+    const exchange = async (
+      operation: 'as' | 'tgs',
+      serverAddress: string,
+      selectedTransport: 'udp' | 'tcp',
+      requestPayload: Uint8Array
+    ) => {
+      exchangeLog.push({ operation, transport: selectedTransport, requestBytes: requestPayload.length });
+      try {
+        const response = await clientFrame.evaluate(async args => {
+          const ws = (window as typeof window & { WS: any }).WS;
+          try {
+            const result = args.operation === 'as'
+              ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
+              : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
+            return {
+              ok: true,
+              result: { ...result, response: Array.from(result.response as Uint8Array) }
+            };
+          } catch (cause) {
+            const error = cause as Error & { code?: string };
+            return {
+              ok: false,
+              error: {
+                code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+                message: error.message || 'Hosted Kerberos exchange failed.'
+              }
+            };
+          }
+        }, {
+          operation,
+          serverAddress,
+          transport: selectedTransport,
+          requestPayload: Array.from(requestPayload)
+        });
+        if (!response.ok) return response;
+        return {
+          ok: true as const,
+          result: { ...response.result, response: Uint8Array.from(response.result.response) }
+        };
+      } catch (cause) {
+        const error = cause as Error & { code?: string };
+        return {
+          ok: false as const,
+          error: {
+            code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+            message: error.message || 'Hosted Kerberos exchange failed.'
+          }
+        };
+      }
+    };
+
+    const runtimeTransport = {
+      exchangeAs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('as', serverAddress, selectedTransport, requestPayload),
+      exchangeTgs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('tgs', serverAddress, selectedTransport, requestPayload)
+    };
+
+    const clientContext = {
+      labId: 'ad-lab-default',
+      callerMachineId: 'server-02',
+      runtimeId: 'hosted-e2e-server-02',
+      serverAddress: '192.168.10.10',
+      realm: 'INTEGRATION.EXAMPLE.TEST'
+    };
+    const tgt = await new KerberosAsClient(runtimeTransport, () => Date.now(), webcrypto).requestTgt({
+      ...clientContext,
+      principal: 'Administrator',
+      password: 'Hosted-Test-Local!2026'
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error('Hosted AS exchange failed: ' + tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      sessionKey: { etype: 18 },
+      ticket: { sname: { nameString: ['krbtgt', 'INTEGRATION.EXAMPLE.TEST'] } }
+    });
+
+    const serviceTicket = await new KerberosTgsClient(runtimeTransport, () => Date.now(), webcrypto)
+      .requestServiceTicket({
+        ...clientContext,
+        tgt: tgt.result,
+        servicePrincipalName: hostSpn
+      });
+    expect(serviceTicket.ok).toBe(true);
+    if (!serviceTicket.ok) {
+      tgt.result.sessionKey.value.fill(0);
+      throw new Error('Hosted TGS exchange failed: ' + serviceTicket.error.code + ': ' + serviceTicket.error.message);
+    }
+    expect(serviceTicket.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      servicePrincipalName: hostSpn
+    });
+    expect(serviceTicket.result.ticket.sname.nameString.join('/').toLowerCase()).toBe(hostSpn.toLowerCase());
+    expect(serviceTicket.result.sessionKey.etype).toBe(18);
+    expect(exchangeLog.filter(entry => entry.operation === 'tgs').map(entry => entry.transport)).toEqual(['udp', 'tcp']);
+    tgt.result.sessionKey.value.fill(0);
+    serviceTicket.result.sessionKey.value.fill(0);
+    serviceTicket.result.ticket.encryptedPart.cipher.fill(0);
+  } finally {
+    await moduleServer.close();
+  }
+
+  // The Windows command surface uses the same Host-owned cache API. kinit is
+  // explicitly a WinLab training helper; klist follows the Windows command
+  // shape for listing, requesting a service ticket and purging the cache.
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, cifsSpn, httpHost, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = (await ws.directory.domain()).result.domainSid;
+    const console = new ws.term.TextConsole({ inputs: [password] });
+    const cmd = new ws.term.CmdSession({ console });
+
+    await cmd.execute('kinit Administrator');
+    const kinitOutput = console.text();
+    const kinitExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const tgtList = console.text();
+    const listExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + serviceSpn + '"');
+    const serviceOutput = console.text();
+    const serviceExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + httpSpn + '"');
+    const httpTicketOutput = console.text();
+    const httpTicketExitCode = cmd.lastExit;
+    console.clear();
+
+    const challengePayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: ' + httpHost + '\r\n'
+      + 'Connection: close\r\n\r\n'
+    );
+    const challenge = await ws.protocol.http.request('192.168.10.10', challengePayload);
+    challengePayload.fill(0);
+    const challengeText = new TextDecoder().decode(challenge.responsePayload);
+    const challengeStatus = Number(/^HTTP\/1\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
+    const challengeHeader = /\r\nWWW-Authenticate: ([^\r\n]+)/i.exec(challengeText)?.[1] || '';
+
+    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.10', httpHost);
+    const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
+    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
+    const httpIdentity = JSON.parse(httpBodyText);
+
+    await cmd.execute('klist get "' + cifsSpn + '"');
+    const smbTicketOutput = console.text();
+    const smbTicketExitCode = cmd.lastExit;
+    console.clear();
+    const smbSession = await ws.protocol.smb.sessionSetup('192.168.10.10', httpHost);
+
+    await cmd.execute('klist');
+    const serviceList = console.text();
+    console.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('klist');
+    const powershellList = psConsole.text();
+    const powershellErrors = ps.errors.length;
+
+    await cmd.execute('klist purge');
+    const purgeOutput = console.text();
+    const purgeExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const emptyList = console.text();
+    const emptyCache = await ws.protocol.kerberos.listCache();
+    return {
+      kinitOutput, kinitExitCode, listExitCode, tgtList,
+      serviceOutput, serviceExitCode, serviceList,
+      httpTicketOutput, httpTicketExitCode,
+      challengeStatus, challengeHeader,
+      httpAuth: {
+        status: httpAuth.status,
+        authenticated: httpAuth.authenticated,
+        serverMachineId: httpAuth.serverMachineId,
+        principalSid: httpAuth.principalSid,
+        servicePrincipalName: httpAuth.servicePrincipalName,
+        containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
+      },
+      httpIdentity, domainSid,
+      smbTicketOutput, smbTicketExitCode, smbSession,
+      powershellList, powershellErrors,
+      purgeOutput, purgeExitCode, emptyList, emptyCache
+    };
+  }, { serviceSpn: hostSpn, httpSpn, cifsSpn: httpSpnRegistration.cifsSpn, httpHost, password: 'Hosted-Test-Local!2026' });
+
+  expect(ticketCommands.kinitExitCode).toBe(0);
+  expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
+  expect(ticketCommands.kinitOutput).not.toContain('Hosted-Test-Local!2026');
+  expect(ticketCommands.listExitCode).toBe(0);
+  expect(ticketCommands.tgtList).toContain('Cached Tickets: (1)');
+  expect(ticketCommands.tgtList).toContain('krbtgt/INTEGRATION.EXAMPLE.TEST');
+  expect(ticketCommands.serviceExitCode).toBe(0);
+  expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.httpTicketExitCode).toBe(0);
+  expect(ticketCommands.httpTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.challengeStatus).toBe(401);
+  expect(ticketCommands.challengeHeader).toBe('Negotiate');
+  expect(ticketCommands.httpAuth).toMatchObject({
+    status: 200,
+    authenticated: true,
+    serverMachineId: 'server-01',
+    servicePrincipalName: httpSpn.toLowerCase(),
+    containsSessionKey: false
+  });
+  expect(ticketCommands.httpIdentity).toMatchObject({
+    authenticated: true,
+    principalName: 'administrator',
+    principalSid: ticketCommands.httpAuth.principalSid,
+    realm: 'integration.example.test',
+    servicePrincipalName: httpSpn.toLowerCase()
+  });
+  expect(ticketCommands.httpIdentity.groupSids).toContain(ticketCommands.domainSid + '-512');
+  expect(ticketCommands.smbTicketExitCode).toBe(0);
+  expect(ticketCommands.smbTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.smbSession).toMatchObject({
+    serverAddress: '192.168.10.10',
+    serverMachineId: 'server-01',
+    serviceInstanceId: 'smb-server-01',
+    dialect: 0x0210,
+    authenticated: true
+  });
+  expect(ticketCommands.smbSession.sessionId).toMatch(/^[0-9a-f]{16}$/);
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.powershellErrors).toBe(0);
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.purgeExitCode).toBe(0);
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 4');
+  expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
+  expect(ticketCommands.emptyCache).toMatchObject({
+    principalName: null, principalSid: null, realm: null, tickets: []
+  });
+  // SMB SESSION_SETUP returns a SessionId, not the client's SID or PAC. Verify
+  // the authenticated identity only in the Host-owned service audit event.
+  const smbAuditState = await getPersistedNetworkState(page);
+  const smbAuditIndex = smbAuditState.serviceEventTypes.lastIndexOf('protocol.smb.session.authenticated');
+  expect(smbAuditIndex).toBeGreaterThanOrEqual(0);
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex]).toMatchObject({
+    principalSid: ticketCommands.httpAuth.principalSid,
+    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+  });
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
+
+});
+
+test('Hosted computer GPO preserves unspecified local security settings across apply, reload and revoke', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-GPO-State!2026');
+
+  const applied = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    };
+    ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy', 'REG_SZ', 'remove-on-policy');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'First', 'REG_SZ', 'first');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'Second', 'REG_DWORD', 2);
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        {
+          section: 'Privilege Rights',
+          name: 'SeInteractiveLogonRight',
+          value: '*S-1-5-32-544',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        },
+        {
+          section: 'Event Audit',
+          name: 'AuditAccountManage',
+          value: '1',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        }
+      ],
+      deletedValues: [
+        { key: 'Software\\Policies\\TryToPwn\\GpoState', valueName: 'Legacy', deleteAll: false, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' },
+        { key: 'Software\\Policies\\TryToPwn\\ClearAll', valueName: '*', deleteAll: true, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' }
+      ],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(applied.result).toMatchObject({ ok: true, changed: true });
+  expect(applied.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(applied.legacy).toBeNull();
+  expect(applied.clearAll).toEqual([]);
+  expect(applied.baseline).toMatchObject({
+    userRights: {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  await page.reload();
+  const restoredRuntime = await getRuntimeFrame(page, 'server-01');
+  const persisted = await restoredRuntime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      applied: ws.state.gp.applied.computer?.applied,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(persisted.applied).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'gpo-user-rights-state' })
+  ]));
+  expect(persisted.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(persisted.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(persisted.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(persisted.legacy).toBeNull();
+  expect(persisted.clearAll).toEqual([]);
+  expect(persisted.baseline).toMatchObject({
+    userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  const deletionRemoved = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        { section: 'Privilege Rights', name: 'SeInteractiveLogonRight', value: '*S-1-5-32-544', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 },
+        { section: 'Event Audit', name: 'AuditAccountManage', value: '1', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(deletionRemoved.result).toMatchObject({ ok: true, changed: true });
+  expect(deletionRemoved.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(deletionRemoved.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+
+  const revoked = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(revoked.result).toMatchObject({ ok: true, changed: true });
+  expect(revoked.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['S-1-5-11']
+  });
+  expect(revoked.auditPolicy).toMatchObject({ AuditLogonEvents: 3 });
+  expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
+  expect(revoked.managed).toMatchObject({ type: 'REG_DWORD', data: 7 });
+  expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(revoked.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(revoked.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+});
+
+test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Hosted-Registry-CLI!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const key = 'HKLM\\Software\\Policies\\TryToPwn\\CliIntegration';
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('reg add ' + key + ' /v Enabled /t REG_DWORD /d 1 /f');
+    const cmdAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('reg query ' + key + ' /v Enabled');
+    const cmdQuery = cmdConsole.text();
+    const cmdAddExit = cmd.lastExit;
+    cmdConsole.clear();
+    await cmd.execute('reg add ' + key + '\\Invalid /v Bad /t REG_DWORD /d not-a-number /f');
+    const invalidAddExit = cmd.lastExit;
+    const invalidKeyCreated = ws.registry.keyExists(key + '\\Invalid');
+    cmdConsole.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('reg query ' + key + ' /v Enabled');
+    const psQuery = psConsole.text();
+    const psErrors = ps.errors.map((item: any) => item.message);
+    psConsole.clear();
+    await ps.execute('reg add ' + key + ' /v FromPowerShell /t REG_SZ /d shared -f');
+    const psAdd = psConsole.text();
+    const psAddErrors = ps.errors.map((item: any) => item.message);
+
+    const values = ws.registry.listValues(key);
+    cmdConsole.clear();
+    await cmd.execute('reg delete ' + key + ' /v Enabled /f');
+    const cmdDelete = cmdConsole.text();
+    return {
+      cmdAdd, cmdQuery, cmdAddExit, invalidAddExit, invalidKeyCreated, psQuery, psErrors, psAdd, psAddErrors,
+      values, cmdDelete,
+      deleted: ws.registry.getValue(key, 'Enabled')
+    };
+  });
+  expect(result.cmdAdd).toContain('The operation completed successfully.');
+  expect(result.cmdAddExit).toBe(0);
+  expect(result.invalidAddExit).toBe(1);
+  expect(result.invalidKeyCreated).toBe(false);
+  expect(result.cmdQuery).toContain('REG_DWORD');
+  expect(result.cmdQuery).toContain('0x00000001 (1)');
+  expect(result.psErrors).toEqual([]);
+  expect(result.psQuery).toContain('0x00000001 (1)');
+  expect(result.psAddErrors).toEqual([]);
+  expect(result.psAdd).toContain('The operation completed successfully.');
+  expect(result.values).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Enabled', type: 'REG_DWORD', data: 1 }),
+    expect.objectContaining({ name: 'FromPowerShell', type: 'REG_SZ', data: 'shared' })
+  ]));
+  expect(result.cmdDelete).toContain('The operation completed successfully.');
+  expect(result.deleted).toBeNull();
+});
+
+test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtual Registry', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Registry!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    const commands = [];
+    const execute = async (command: string) => {
+      await session.execute(command);
+      const location = session.getVar('PWD');
+      commands.push({
+        command, output: console.text(), errors: session.errors.map((e: any) => e.message),
+        locationDrive: location && location.Drive,
+        locationProvider: location && location.Provider
+      });
+      console.clear();
+      session.errors.length = 0;
+    };
+    const path = 'HKLM:\\Software\\Policies\\TryToPwn\\PSProvider';
+    await execute('New-Item -Path ' + path + ' -ItemType Directory -Force -Confirm:$false');
+    await execute('New-ItemProperty -Path ' + path + ' -Name Enabled -Value 1 -PropertyType DWord -Force -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    await execute('Set-ItemProperty -Path ' + path + ' -Name Enabled -Value 2 -Confirm:$false');
+    await execute('Get-ItemProperty -Path ' + path);
+    await execute('Get-Item -Path ' + path);
+    await execute('Test-Path ' + path);
+    await execute('Test-Path HKLM:\\Software\\Policies\\TryToPwn\\Missing');
+    await execute('Get-ChildItem HKLM:\\Software\\Policies\\TryToPwn');
+    await execute('Set-Location ' + path);
+    await execute('Get-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Push-Location HKLM:\\Software');
+    await execute('Get-Location');
+    await execute('Pop-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Remove-ItemProperty -Path ' + path + ' -Name Enabled -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    return {
+      commands,
+      finalValue: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\PSProvider', 'Enabled'),
+      keyExists: ws.registry.keyExists('HKLM\\Software\\Policies\\TryToPwn\\PSProvider')
+    };
+  });
+  expect(result.commands[0].errors).toEqual([]);
+  expect(result.commands[1].errors).toEqual([]);
+  expect(result.commands[2].errors).toEqual([]);
+  expect(result.commands[2].output).toContain('1');
+  expect(result.commands[3].errors).toEqual([]);
+  expect(result.commands[4].errors).toEqual([]);
+  expect(result.commands[4].output).toContain('2');
+  expect(result.commands[5].errors).toEqual([]);
+  expect(result.commands[6].errors).toEqual([]);
+  expect(result.commands[6].output).toContain('True');
+  expect(result.commands[7].errors).toEqual([]);
+  expect(result.commands[7].output).toContain('False');
+  expect(result.commands[8].errors).toEqual([]);
+  expect(result.commands[8].output).toContain('PSProvider');
+  expect(result.commands[9].errors).toEqual([]);
+  expect(result.commands[10].errors).toEqual([]);
+  expect(result.commands[10].locationDrive).toBe('HKLM');
+  expect(result.commands[10].locationProvider).toContain('Registry');
+  expect(result.commands[11].errors).toEqual([]);
+  expect(result.commands[11].output).toContain('2');
+  expect(result.commands[12].errors).toEqual([]);
+  expect(result.commands[13].errors).toEqual([]);
+  expect(result.commands[13].locationDrive).toBe('HKLM');
+  expect(result.commands[13].locationProvider).toContain('Registry');
+  expect(result.commands[14].errors).toEqual([]);
+  expect(result.commands[15].errors).toEqual([]);
+  expect(result.commands[15].output).toContain('2');
+  expect(result.commands[16].errors).toEqual([]);
+  expect(result.commands[17].errors).toHaveLength(1);
+  expect(result.finalValue).toBeNull();
+  expect(result.keyExists).toBe(true);
+});
+
+test('HKCU resolves the active local account SID and isolates user profiles', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'HKCU-Identity-Isolation!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalUser = ws.session.user;
+    const administrator = ws.local.user('Administrator');
+    const guest = ws.local.user('Guest');
+    ws.session.user = 'Administrator';
+    const administratorSid = ws.registry.currentUserSid();
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'administrator');
+    ws.session.user = 'Guest';
+    const guestSid = ws.registry.currentUserSid();
+    const guestBeforeWrite = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'guest');
+    ws.session.user = 'Administrator';
+    const administratorAfterSwitch = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.session.user = originalUser;
+    return {
+      administratorSid, guestSid,
+      administratorExpectedSid: administrator && administrator.sid,
+      guestExpectedSid: guest && guest.sid,
+      guestBeforeWrite,
+      administratorAfterSwitch
+    };
+  });
+  expect(result.administratorSid).toBe(result.administratorExpectedSid);
+  expect(result.guestSid).toBe(result.guestExpectedSid);
+  expect(result.administratorSid).not.toBe(result.guestSid);
+  expect(result.guestBeforeWrite).toBeNull();
+  expect(result.administratorAfterSwitch).toMatchObject({ type: 'REG_SZ', data: 'administrator' });
+});
+
+test('Hosted user GPO records and Registry baselines are isolated by principal SID', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Per-User-GPO-State!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const sidA = 'S-1-5-21-100-200-300-1101';
+    const sidB = 'S-1-5-21-100-200-300-1102';
+    const policy = (sid: string, objectId: string, data: number) => ws.gpo.applyHostedResultantPolicy('user', {
+      targetObjectId: objectId,
+      category: 'user',
+      appliedGpos: [{ gpoObjectId: 'gpo-' + objectId, displayName: 'User Policy ' + objectId, applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\PerUser',
+        valueName: 'Marker',
+        type: 4,
+        data,
+        winningGpoId: 'gpo-' + objectId,
+        winningGpoName: 'User Policy ' + objectId,
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    }, sid);
+    const a = policy(sidA, 'user-object-a', 1);
+    const b = policy(sidB, 'user-object-b', 2);
+    const aValue = ws.registry.getValue('HKU\\' + sidA + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    const bValue = ws.registry.getValue('HKU\\' + sidB + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    ws.gpo.activateHostedUserPolicy(sidA);
+    const activeA = ws.state.gp.applied.user;
+    const effectiveA = ws.gpo.effective('user', 'nonexistent');
+    ws.gpo.activateHostedUserPolicy(sidB);
+    const activeB = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(null);
+    const noActiveUser = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(sidA);
+    return {
+      a, b, aValue, bValue,
+      activeASid: activeA && activeA.userSid,
+      activeBSid: activeB && activeB.userSid,
+      effectiveA,
+      noActiveUser,
+      storedUsers: Object.keys(ws.state.gp.applied.users).sort()
+    };
+  });
+  expect(result.a).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.b).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.aValue).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(result.bValue).toMatchObject({ type: 'REG_DWORD', data: 2 });
+  expect(result.activeASid).toBe('S-1-5-21-100-200-300-1101');
+  expect(result.activeBSid).toBe('S-1-5-21-100-200-300-1102');
+  expect(result.noActiveUser).toBeNull();
+  expect(result.storedUsers).toEqual([
+    'S-1-5-21-100-200-300-1101',
+    'S-1-5-21-100-200-300-1102'
+  ]);
+});
+
+test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecycle client', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Domain-Lifecycle!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalDirectory = ws.directory;
+    const calls: any[] = [];
+    ws.directory = {
+      available: () => true,
+      joinPreflight: async (args: any) => {
+        calls.push(['preflight', args]);
+        return { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', directoryRevision: 10 };
+      },
+      prepareJoin: async (args: any) => {
+        calls.push(['prepare', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 11 };
+      },
+      enableJoinAccount: async (args: any) => {
+        calls.push(['enable', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 12 };
+      },
+      joinDomain: async (args: any) => {
+        calls.push(['join', args]);
+        return { joined: true, trustEstablished: true, computerObjectId: 'computer-object-1' };
+      },
+      joinStatus: async () => ({ joined: true, domainId: 'domain-1' }),
+      domain: async (args: any) => {
+        calls.push(['domain', args]);
+        return { result: { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', dnsName: 'corp.example.test' }, directoryRevision: 13 };
+      },
+      leaveDomain: async (args: any) => {
+        calls.push(['leave', args]);
+        return { joined: false, computerAccountRetained: true };
+      }
+    };
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    session.setVar('domainCred', {
+      UserName: 'CORP\\Administrator',
+      Password: new ws.ps.SecureString('Domain-Join-Test!2026')
+    });
+    await session.execute("Add-Computer -DomainName 'corp.example.test' -Credential $domainCred");
+    const addErrors = session.errors.map((error: any) => error.message);
+    const joinedLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, pendingReboot: [...ws.state.system.pendingReboot] };
+    session.errors.length = 0;
+    await session.execute("Remove-Computer -UnjoinDomainCredential $domainCred -WorkgroupName 'LAB' -PassThru");
+    const removeErrors = session.errors.map((error: any) => error.message);
+    const leftLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+    ws.directory = originalDirectory;
+    return { calls, addErrors, removeErrors, joinedLocal, leftLocal };
+  });
+  expect(result.addErrors).toEqual([]);
+  expect(result.removeErrors).toEqual([]);
+  expect(result.joinedLocal).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
+  expect(result.leftLocal).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
+  expect(result.calls.map((call: any[]) => call[0])).toEqual([
+    'preflight', 'prepare', 'enable', 'join', 'domain', 'leave'
+  ]);
+  expect(result.calls[1][1]).toMatchObject({ expectedRevision: 10, username: 'CORP\\Administrator' });
+  expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11 });
+  expect(result.calls[3][1]).toMatchObject({ expectedRevision: 12 });
+  expect(result.calls[5][1]).toMatchObject({
+    domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff',
+    expectedRevision: 13, username: 'CORP\\Administrator'
+  });
+});
+
+, 'computer');
+    await run("Set-ADObject -Identity '" + computer.distinguishedName + "' -Description 'Managed computer'");
+    await run("Remove-ADComputer -Identity 'PS-CLIENT$' -Confirm:$false");
+    const deletedComputer = await find('PS-CLIENT$', 'computer');
+
+    // Credential creation and enabling are intentionally separate Host commits.
+    // Use a synthetic Lab password only, never an actual user credential.
+    const alicePassword = 'Hosted-PS-User!2026';
+    await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
+    await run("Enable-ADAccount -Identity ps-alice");
+    await D.signIn('ps-alice', alicePassword);
+    const beforeDenied = await revision();
+    const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
+    if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    await run("Disable-ADAccount -Identity ps-alice");
+    const disabled = await find('ps-alice', 'user');
+    return {
+      whatIf: whatIf.output, unsupported: unsupported.errors.length, denied: denied.errors,
+      displayName, description, memberAdded: members.includes(createdUser.id),
+      memberRemoved: !removedMembers.includes(createdUser.id), movedDn: moved.distinguishedName,
+      deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
+      revision: await revision(), legacyDirectory: ws.state.ad
+    };
+  });
+  expect(writes.whatIf).toContain('What if:');
+  expect(writes.unsupported).toBeGreaterThan(0);
+  expect(writes.denied.some((error: any) => /DIRECTORY_NOT_AUTHORIZED|Write Property/i.test(JSON.stringify(error)))).toBe(true);
+  expect(writes.displayName).toBe('Alice Engineering');
+  expect(writes.description).toBe('PS write');
+  expect(writes.memberAdded).toBe(true);
+  expect(writes.memberRemoved).toBe(true);
+  expect(writes.movedDn).toMatch(/^CN=PS-Alice-Renamed,CN=Users,/i);
+  expect(writes.deletedComputer).toBeNull();
+  expect(writes.disabled).toBe(true);
+  expect(writes.legacyDirectory).toBeNull();
+  // ADSI Edit must expose the same objects and paths written by PowerShell.
+  // GPMC is a separate MMC window and may currently be the active top-level window.
+  const adsieditWindow = hostedAdsiedit.locator('xpath=..');
+  await adsieditWindow.locator('.win-titlebar .win-title').click();
+  await expect(adsieditWindow).toHaveClass(/active/);
+  await adsieditTree.getByText('DC=integration,DC=example,DC=test', { exact: true }).click();
+  const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
+  await expect(adsieditList).toContainText('AA-Hosted-Integration');
+  await expect(adsieditList).toContainText('PS-Engineering');
+  await adsieditTree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(adsieditList).toContainText('PS-Readers');
+  await adsieditList.getByText('PS-Readers', { exact: true }).dblclick();
+  const adsieditProperties = runtime.locator('.adsiedit-properties');
+  await expect(adsieditProperties).toBeVisible();
+  await expect(adsieditProperties).toContainText('CN=PS-Readers,OU=PS-Engineering,DC=integration,DC=example,DC=test');
+  await expect(adsieditProperties).toContainText('groupType');
+  await expect(adsieditProperties).toContainText('objectClass');
+  await expect(adsieditProperties).toContainText('CN=Group,CN=Schema,CN=Configuration,DC=integration,DC=example,DC=test');
+  await adsieditProperties.locator('button.btn-sm').filter({ hasText: 'Close' }).click();
+  await expect(adsieditProperties).toHaveCount(0);
+
+  // The ADUC window was opened before these PowerShell mutations. It must
+  // refresh from the same Host directory without copying it into WS.state.ad.
+  const aduc = runtime.locator('.hosted-aduc');
+  const aducWindow = aduc.locator('xpath=..');
+  // GPMC is a separate MMC window. Activate ADUC through its visible title bar
+  // before interacting with the tree underneath the other console window.
+  // Avoid the 12px top-left resize hit target; click the actual title label.
+  await aducWindow.locator('.win-titlebar .win-title').click();
+  await expect(aducWindow).toHaveClass(/active/);
+  const tree = aduc.locator('.mmc-tree');
+  const list = aduc.locator('.mmc-listwrap');
+  await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
+  const usersTreeDiagnostics = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = (await ws.directory.domain()).result;
+    const objects = await ws.directory.searchAll({ partitionId: domain.namingContextPartitionId, scope: 'subtree' });
+    const users = objects.objects.filter((object: any) => object.rdnValue.toLowerCase() === 'users');
+    const tree = document.querySelector('.hosted-aduc .mmc-tree');
+    return {
+      treeText: tree?.textContent || '',
+      users: users.map((object: any) => ({
+        id: object.id, objectClasses: object.objectClasses,
+        parentId: object.parentId, distinguishedName: object.distinguishedName
+      }))
+    };
+  });
+  if (!usersTreeDiagnostics.users.length) throw new Error('Host Directory has no Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  if (!usersTreeDiagnostics.treeText.includes('Users')) throw new Error('ADUC tree did not render the Host Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  await tree.getByText('Users', { exact: true }).click();
+  await expect(list).toContainText('PS-Alice-Renamed');
+  await tree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(list).toContainText('PS-Readers');
+  await expect(list).not.toContainText('PS-CLIENT');
+
+  // Exercise the production MMC tree and Win32 dialogs, not direct fixture
+  // writes. PowerShell must immediately observe the objects created by ADUC.
+  await tree.getByText('integration.example.test', { exact: true }).click();
+  await aduc.locator('button[title="Create a new organizational unit in the current container"]').click();
+  const dialog = runtime.locator('.aduc-dlg');
+  await expect(dialog).toContainText('New Object - Organizational Unit');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Training');
+  await dialog.getByLabel('description', { exact: true }).fill('Created using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tree.getByText('GUI-Training', { exact: true })).toBeVisible();
+  await tree.getByText('GUI-Training', { exact: true }).click();
+
+  await aduc.locator('button[title="Create a new user in the current container"]').click();
+  await expect(dialog).toContainText('New Object - User');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Student');
+  await dialog.getByLabel('sam', { exact: true }).fill('gui-student');
+  await dialog.getByLabel('givenName', { exact: true }).fill('Student');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list.getByText('GUI-Student', { exact: true })).toBeVisible();
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toContainText('GUI-Student Properties');
+  await dialog.getByLabel('description', { exact: true }).fill('Edited using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list).toContainText('Edited using ADUC');
+
+  const guiResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-ADUser -Identity gui-student -Properties Description');
+    return { dn: user.distinguishedName, description: D.attribute(user, 'description')[0],
+      disabled: !!(D.attribute(user, 'userAccountControl')[0] & 2), output: console.text(),
+      errors: ps.errors.map((item: any) => item.message), legacyDirectory: ws.state.ad };
+  });
+  expect(guiResult.dn).toMatch(/^CN=GUI-Student,OU=GUI-Training,/i);
+  expect(guiResult.description).toBe('Edited using ADUC');
+  expect(guiResult.disabled).toBe(true);
+  expect(guiResult.errors).toEqual([]);
+  expect(guiResult.output).toContain('gui-student');
+  expect(guiResult.legacyDirectory).toBeNull();
+
+  // Open the security projection in the existing ADUC MMC. Use the actual
+  // permission-entry dialog and compare the resulting descriptor to Host.
+  const security = runtime.locator('.hosted-aduc-security');
+  const openSecurity = async () => {
+    await list.getByText('GUI-Student', { exact: true }).click();
+    await aduc.locator('button[title="Security settings"]').click();
+    await expect(security).toContainText('GUI-Student - Security');
+    await security.getByRole('button', { name: 'Advanced…', exact: true }).click();
+    await expect(security).toContainText('Advanced Security Settings for GUI-Student');
+  };
+  const aclFixture = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const trustee = await D.findIdentity('ps-alice', 'user', domain.namingContextPartitionId);
+    const before = await D.effectiveSecurity(user.id);
+    return { id: user.id, trusteeSid: trustee.objectSid, beforeDacl: before.result.explicit.dacl.length };
+  });
+  const readAcl = () => runtime.evaluate(async id => {
+    const D = (window as typeof window & { WS: any }).WS.directory;
+    return (await D.effectiveSecurity(id)).result;
+  }, aclFixture.id);
+
+  await openSecurity();
+  await expect(security).toContainText('Owner:');
+  await expect(security.locator('.hosted-acl-entries')).toContainText('Inherited');
+  await security.getByRole('button', { name: 'Check access', exact: true }).click();
+  await expect(security.locator('.hosted-effective-access-result')).toHaveValue(/^Granted/);
+  await security.getByRole('button', { name: 'Add…', exact: true }).click();
+  await expect(dialog).toContainText('Permission Entry for GUI-Student');
+  await dialog.getByLabel('trusteeSid', { exact: true }).fill(aclFixture.trusteeSid);
+  await dialog.getByLabel('accessMask', { exact: true }).fill('0x00000020');
+  await dialog.getByLabel('objectTypeGuid', { exact: true }).fill('bf967950-0de6-11d0-a285-00aa003049e2');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(security).toHaveCount(0);
+  const added = await readAcl();
+  expect(added.explicit.dacl).toHaveLength(aclFixture.beforeDacl + 1);
+  expect(added.explicit.dacl.at(-1)).toMatchObject({
+    trusteeSid: aclFixture.trusteeSid, aceType: 'allow', accessMask: 32,
+    objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', inherited: false
+  });
+
+  await openSecurity();
+  await security.locator('[data-id="dacl:explicit:' + aclFixture.beforeDacl + '"]').click();
+  await security.getByRole('button', { name: 'Remove…', exact: true }).click();
+  await expect(dialog).toContainText('Remove Permission Entry');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.dacl).toHaveLength(aclFixture.beforeDacl);
+
+  await openSecurity();
+  await security.getByRole('button', { name: 'Disable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  const protectedAcl = await readAcl();
+  expect(protectedAcl.explicit.controlFlags).toContain('DACL_PROTECTED');
+  expect(protectedAcl.inherited.dacl).toEqual([]);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Enable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).inherited.dacl.length).toBeGreaterThan(0);
+
+  // Exercise the Owner operation through the real Advanced Security dialog.
+  // Host derives the owner SID from the current authenticated session.
+  const administratorSid = await runtime.evaluate(async () =>
+    (await (window as typeof window & { WS: any }).WS.directory.session()).principalSid);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Take ownership…', exact: true }).click();
+  await expect(dialog).toContainText('Take Ownership');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.ownerSid).toBe(administratorSid);
+
+  // Legacy tools must not fabricate a second directory or report success
+  // for domain capabilities that the Host has not implemented.
+  const legacyBoundary = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const before = JSON.stringify(ws.state);
+    const revision = (await ws.directory.domain()).directoryRevision;
+    const outcomes = [];
+    for (const [name, args] of [
+      ['whoami', ['/all']], ['dcdiag', []], ['net', ['user']],
+      ['net', ['group']], ['net', ['accounts', '/domain']],
+      ['gpupdate', ['/force']], ['gpresult', ['/r']]
+    ] as Array<[string, string[]]>) {
+      let output = '';
+      const code = await ws.term.native(name).run(args, { writeLine: (line: string) => { output += line + '\n'; } });
+      outcomes.push({ name, code, output });
+    }
+    let rejectedImport = false;
+    try { ws.store.importJSON(JSON.stringify({ meta: {}, ad: {} })); } catch { rejectedImport = true; }
+    const reset = ws.labs.start('unused');
+    let rejectedSnapshot = false;
+    try {
+      await ws.runtime.persistState({ ...ws.state, ad: { objects: [] } });
+    } catch (cause: any) { rejectedSnapshot = cause.code === 'LegacyDirectoryNotSupported'; }
+    return { outcomes, rejectedImport, rejectedSnapshot, reset, unchanged: before === JSON.stringify(ws.state),
+      sameRevision: revision === (await ws.directory.domain()).directoryRevision };
+  });
+  for (const outcome of legacyBoundary.outcomes) {
+    expect(outcome.code).not.toBe(0);
+    expect(outcome.output).toContain('not implemented for Hosted domain services');
+  }
+  expect(legacyBoundary).toMatchObject({
+    rejectedImport: true, rejectedSnapshot: true, reset: { ok: false },
+    unchanged: true, sameRevision: true
+  });
+
+  // An open property dialog must not survive a sign-out or keep the old
+  // identity's writable fields visible.
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toBeVisible();
+  await runtime.evaluate(async () => {
+    await (window as typeof window & { WS: any }).WS.directory.signOut();
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(aduc.locator('.mmc-status')).toContainText('Sign in');
+  await expect(aduc).not.toContainText('GUI-Student');
+  await expect(tree.getByText('GUI-Training', { exact: true })).toHaveCount(0);
+
+  // A separate Machine discovers the DC without a directory session or
+  // access to the DC's Runtime snapshot. DNS must use its configured NIC.
+  await page.locator('.machine-tab').nth(1).click();
+  let clientFrame = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
+  await expectPersistedPowerState(page, 'server-02', 'running');
+  const discovered = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.net.shared.setDns('nic-server-02', { dnsServers: ['192.168.10.10'] });
+    const session = await ws.directory.session();
+    const result = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name'
+    });
+    const fallback = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'unregistered-site'
+    });
+    const validated = await ws.directory.locateController({ domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name' });
+    return { session, result, fallback, validated, legacyDirectory: ws.state.ad };
+  });
+  expect(discovered.session.authenticated).toBe(false);
+  expect(discovered.result).toMatchObject({
+    phase: 'dns-discovery', verified: false, ldapPing: 'not-implemented', dnsServer: '192.168.10.10',
+    usedSiteName: 'default-first-site-name', usedGlobalFallback: false,
+    candidates: [{ dnsHostName: 'server01.integration.example.test', addresses: ['192.168.10.10'], port: 389 }]
+  });
+  expect(discovered.fallback).toMatchObject({ usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.integration.example.test.' });
+  expect(discovered.validated).toMatchObject({ phase: 'ldap-ping', verified: true, authenticated: false, trustEstablished: false,
+    selected: { dnsHostName: 'server01.integration.example.test', address: '192.168.10.10', port: 389, dcSiteName: 'Default-First-Site-Name' } });
+  expect(discovered.validated.selected.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(discovered.legacyDirectory).toBeNull();
+  const preparation = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const preflight = await ws.directory.joinPreflight({ domainDnsName: 'integration.example.test' });
+    const result = await ws.directory.prepareJoin({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    const preparedStatus = await ws.directory.joinStatus();
+    const joined = await ws.directory.joinDomain({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
+      session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+  });
+  expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
+    joined: false, trustEstablished: false, secureChannel: 'not-established' });
+  expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
+    computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
+  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
+  expect(preparation.session.authenticated).toBe(false);
+  expect(preparation.legacyDirectory).toBeNull();
+
+  // Create a dedicated HTTP service account on the DC. The member Runtime
+  // remains the client; the Host HTTP endpoint will run on the separate DC.
+  await page.locator('.machine-tab').nth(0).click();
+  const dcFrame = await getRuntimeFrame(page, 'server-01');
+  const httpSpnRegistration = await dcFrame.evaluate(async ({ password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to provision the HTTP service account.');
+    try {
+      const domain = await ws.directory.domain();
+      const console = new ws.term.TextConsole();
+      const ps = new ws.ps.Session({ console });
+      await ps.execute("New-ADUser -Name HTTP-SVC -SamAccountName http-svc -Path 'CN=Users,DC=integration,DC=example,DC=test'");
+      await ps.execute("Set-ADAccountPassword -Identity http-svc -Reset -NewPassword (ConvertTo-SecureString 'Hosted-HTTP-Service!2026' -AsPlainText -Force)");
+      await ps.execute('Enable-ADAccount -Identity http-svc');
+      if (ps.errors.length) throw new Error('HTTP service account provisioning failed: ' + ps.errors.map((item: any) => item.message).join('; '));
+
+      const account = await ws.directory.findIdentityWithRevision(
+        'http-svc', 'user', domain.result.namingContextPartitionId
+      );
+      if (!account?.object?.objectSid) throw new Error('The HTTP service account was not created in the Domain.');
+      const httpHost = 'web.integration.example.test';
+      const httpSpn = 'HTTP/' + httpHost;
+      const cifsSpn = 'CIFS/' + httpHost;
+      const updated = await ws.directory.update(account.object.id, {
+        servicePrincipalName: [
+          { type: 'string', value: httpSpn },
+          { type: 'string', value: cifsSpn }
+        ]
+      }, account.directoryRevision);
+      if (!updated.ok) throw new Error('The DC rejected the HTTP/CIFS servicePrincipalName update.');
+      return {
+        httpHost, httpSpn, cifsSpn, serviceAccountSid: account.object.objectSid,
+        directoryRevision: updated.directoryRevision, provisioningErrors: ps.errors.length
+      };
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, { password: 'Hosted-Test-Local!2026' });
+  expect(httpSpnRegistration.httpSpn).toBe('HTTP/web.integration.example.test');
+  expect(httpSpnRegistration.cifsSpn).toBe('CIFS/web.integration.example.test');
+  expect(httpSpnRegistration.provisioningErrors).toBe(0);
+
+  const httpServiceSetup = await dcFrame.evaluate(async ({ host }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('Web-Server')
+      ? { ok: true, alreadyInstalled: true }
+      : ws.features.install(['Web-Server']);
+    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
+    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
+    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
+    const site = ws.iis.site('Default Web Site');
+    const started = site?.state === 'Started' ? { ok: true, alreadyStarted: true } : ws.iis.startSite('Default Web Site');
+    const sync = await ws.iis.syncHostedHttpService();
+    return { role, was, w3svc, binding, started, sync };
+  }, { host: httpSpnRegistration.httpHost });
+  expect(httpServiceSetup.role.ok).toBe(true);
+  expect(httpServiceSetup.was.ok).toBe(true);
+  expect(httpServiceSetup.w3svc.ok).toBe(true);
+  expect(httpServiceSetup.binding.ok).toBe(true);
+  expect(httpServiceSetup.started.ok).toBe(true);
+  expect(httpServiceSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'http-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.httpSpn]
+  });
+  const smbServiceSetup = await dcFrame.evaluate(async ({ spn }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.smb.syncService(true, 'running', [spn]);
+  }, { spn: httpSpnRegistration.cifsSpn });
+  expect(smbServiceSetup).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'smb-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.cifsSpn],
+    supportedDialects: [0x0210, 0x0202]
+  });
+
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+
+  // A member Runtime must Bind to the DC over the Host Network Engine and
+  // query the Directory through the same Host ACL projection as ADUC.
+  const ldap = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const rootDse = await ws.protocol.ldap.rootDse('192.168.10.10', [
+      'defaultNamingContext', 'namingContexts', 'supportedLDAPVersion', 'dnsHostName', 'dsServiceName'
+    ]);
+    const bind = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Hosted-Test-Local!2026');
+    const first = await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1
+    });
+    const second = first.nextCookie ? await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1,
+      cookie: first.nextCookie
+    }) : null;
+    const unbound = await ws.protocol.ldap.unbind();
+    const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
+    const memberLogin = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const memberSession = await ws.directory.session();
+    const domain = (await ws.directory.domain()).result;
+    const memberSearch = await ws.directory.searchAll({
+      partitionId: domain.namingContextPartitionId,
+      scope: 'subtree',
+      filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } }
+    });
+    await ws.directory.signOut();
+    const signedOut = await ws.directory.session();
+    return { rootDse, bind, first, second, unbound, invalid, memberLogin, memberSession, memberSearch, signedOut, legacyDirectory: ws.state.ad };
+  });
+  expect(ldap.rootDse).toMatchObject({ resultCode: 0, total: 1 });
+  expect(ldap.rootDse.entries[0].dn).toBe('');
+  expect(ldap.rootDse.entries[0].attributes.defaultNamingContext).toEqual(['DC=integration,DC=example,DC=test']);
+  expect(ldap.rootDse.entries[0].attributes.supportedLDAPVersion).toEqual(['3']);
+  expect(ldap.bind).toMatchObject({
+    authenticated: true, resultCode: 0, serverAddress: '192.168.10.10', serverMachineId: 'server-01'
+  });
+  expect(ldap.first).toMatchObject({ resultCode: 0, total: expect.any(Number) });
+  expect(ldap.first.entries).toHaveLength(1);
+  expect(ldap.first.total).toBeGreaterThan(1);
+  expect(ldap.first.nextCookie).toBeTruthy();
+  expect(ldap.second).toMatchObject({ resultCode: 0 });
+  expect(ldap.second.entries).toHaveLength(1);
+  expect(ldap.unbound).toEqual({ unbound: true });
+  expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
+  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'ldap-simple-bind', serverAddress: '192.168.10.10' });
+  expect(ldap.memberSession).toMatchObject({ authenticated: true, principalSid: ldap.memberLogin.principalSid });
+  expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
+  expect(ldap.signedOut).toMatchObject({ authenticated: false });
+  expect(ldap.legacyDirectory).toBeNull();
+
+  // The joined Machine must obtain a TGT and request a service ticket through
+  // its own Runtime bridge. The high-level client drivers run in the test
+  // harness, while every AS/TGS packet traverses the Hosted Runtime API,
+  // Host adapter, simulated Network Engine and the modeled DC KDC.
+  const serviceSpns = await clientFrame.evaluate(async ({ computerObjectId, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to inspect the joined Computer account.');
+    try {
+      const computer = await ws.directory.get({ objectId: computerObjectId });
+      return ws.directory.attribute(computer.result, 'servicePrincipalName');
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, {
+    computerObjectId: preparation.result.computerObjectId,
+    password: 'Hosted-Test-Local!2026'
+  });
+  const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
+  expect(hostSpn).toBeTruthy();
+  const httpHost = httpSpnRegistration.httpHost;
+  const httpSpn = httpSpnRegistration.httpSpn;
+
+  const moduleServer = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    logLevel: 'error',
+    server: { middlewareMode: true },
+    appType: 'custom'
+  });
+  try {
+    const [{ KerberosAsClient }, { KerberosTgsClient }] = await Promise.all([
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosAsClient.ts'),
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosTgsClient.ts')
+    ]);
+
+    const exchangeLog: Array<{ operation: 'as' | 'tgs'; transport: 'udp' | 'tcp'; requestBytes: number }> = [];
+    const exchange = async (
+      operation: 'as' | 'tgs',
+      serverAddress: string,
+      selectedTransport: 'udp' | 'tcp',
+      requestPayload: Uint8Array
+    ) => {
+      exchangeLog.push({ operation, transport: selectedTransport, requestBytes: requestPayload.length });
+      try {
+        const response = await clientFrame.evaluate(async args => {
+          const ws = (window as typeof window & { WS: any }).WS;
+          try {
+            const result = args.operation === 'as'
+              ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
+              : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
+            return {
+              ok: true,
+              result: { ...result, response: Array.from(result.response as Uint8Array) }
+            };
+          } catch (cause) {
+            const error = cause as Error & { code?: string };
+            return {
+              ok: false,
+              error: {
+                code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+                message: error.message || 'Hosted Kerberos exchange failed.'
+              }
+            };
+          }
+        }, {
+          operation,
+          serverAddress,
+          transport: selectedTransport,
+          requestPayload: Array.from(requestPayload)
+        });
+        if (!response.ok) return response;
+        return {
+          ok: true as const,
+          result: { ...response.result, response: Uint8Array.from(response.result.response) }
+        };
+      } catch (cause) {
+        const error = cause as Error & { code?: string };
+        return {
+          ok: false as const,
+          error: {
+            code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+            message: error.message || 'Hosted Kerberos exchange failed.'
+          }
+        };
+      }
+    };
+
+    const runtimeTransport = {
+      exchangeAs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('as', serverAddress, selectedTransport, requestPayload),
+      exchangeTgs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('tgs', serverAddress, selectedTransport, requestPayload)
+    };
+
+    const clientContext = {
+      labId: 'ad-lab-default',
+      callerMachineId: 'server-02',
+      runtimeId: 'hosted-e2e-server-02',
+      serverAddress: '192.168.10.10',
+      realm: 'INTEGRATION.EXAMPLE.TEST'
+    };
+    const tgt = await new KerberosAsClient(runtimeTransport, () => Date.now(), webcrypto).requestTgt({
+      ...clientContext,
+      principal: 'Administrator',
+      password: 'Hosted-Test-Local!2026'
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error('Hosted AS exchange failed: ' + tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      sessionKey: { etype: 18 },
+      ticket: { sname: { nameString: ['krbtgt', 'INTEGRATION.EXAMPLE.TEST'] } }
+    });
+
+    const serviceTicket = await new KerberosTgsClient(runtimeTransport, () => Date.now(), webcrypto)
+      .requestServiceTicket({
+        ...clientContext,
+        tgt: tgt.result,
+        servicePrincipalName: hostSpn
+      });
+    expect(serviceTicket.ok).toBe(true);
+    if (!serviceTicket.ok) {
+      tgt.result.sessionKey.value.fill(0);
+      throw new Error('Hosted TGS exchange failed: ' + serviceTicket.error.code + ': ' + serviceTicket.error.message);
+    }
+    expect(serviceTicket.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      servicePrincipalName: hostSpn
+    });
+    expect(serviceTicket.result.ticket.sname.nameString.join('/').toLowerCase()).toBe(hostSpn.toLowerCase());
+    expect(serviceTicket.result.sessionKey.etype).toBe(18);
+    expect(exchangeLog.filter(entry => entry.operation === 'tgs').map(entry => entry.transport)).toEqual(['udp', 'tcp']);
+    tgt.result.sessionKey.value.fill(0);
+    serviceTicket.result.sessionKey.value.fill(0);
+    serviceTicket.result.ticket.encryptedPart.cipher.fill(0);
+  } finally {
+    await moduleServer.close();
+  }
+
+  // The Windows command surface uses the same Host-owned cache API. kinit is
+  // explicitly a WinLab training helper; klist follows the Windows command
+  // shape for listing, requesting a service ticket and purging the cache.
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, cifsSpn, httpHost, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = (await ws.directory.domain()).result.domainSid;
+    const console = new ws.term.TextConsole({ inputs: [password] });
+    const cmd = new ws.term.CmdSession({ console });
+
+    await cmd.execute('kinit Administrator');
+    const kinitOutput = console.text();
+    const kinitExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const tgtList = console.text();
+    const listExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + serviceSpn + '"');
+    const serviceOutput = console.text();
+    const serviceExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + httpSpn + '"');
+    const httpTicketOutput = console.text();
+    const httpTicketExitCode = cmd.lastExit;
+    console.clear();
+
+    const challengePayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: ' + httpHost + '\r\n'
+      + 'Connection: close\r\n\r\n'
+    );
+    const challenge = await ws.protocol.http.request('192.168.10.10', challengePayload);
+    challengePayload.fill(0);
+    const challengeText = new TextDecoder().decode(challenge.responsePayload);
+    const challengeStatus = Number(/^HTTP\/1\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
+    const challengeHeader = /\r\nWWW-Authenticate: ([^\r\n]+)/i.exec(challengeText)?.[1] || '';
+
+    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.10', httpHost);
+    const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
+    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
+    const httpIdentity = JSON.parse(httpBodyText);
+
+    await cmd.execute('klist get "' + cifsSpn + '"');
+    const smbTicketOutput = console.text();
+    const smbTicketExitCode = cmd.lastExit;
+    console.clear();
+    const smbSession = await ws.protocol.smb.sessionSetup('192.168.10.10', httpHost);
+
+    await cmd.execute('klist');
+    const serviceList = console.text();
+    console.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('klist');
+    const powershellList = psConsole.text();
+    const powershellErrors = ps.errors.length;
+
+    await cmd.execute('klist purge');
+    const purgeOutput = console.text();
+    const purgeExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const emptyList = console.text();
+    const emptyCache = await ws.protocol.kerberos.listCache();
+    return {
+      kinitOutput, kinitExitCode, listExitCode, tgtList,
+      serviceOutput, serviceExitCode, serviceList,
+      httpTicketOutput, httpTicketExitCode,
+      challengeStatus, challengeHeader,
+      httpAuth: {
+        status: httpAuth.status,
+        authenticated: httpAuth.authenticated,
+        serverMachineId: httpAuth.serverMachineId,
+        principalSid: httpAuth.principalSid,
+        servicePrincipalName: httpAuth.servicePrincipalName,
+        containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
+      },
+      httpIdentity, domainSid,
+      smbTicketOutput, smbTicketExitCode, smbSession,
+      powershellList, powershellErrors,
+      purgeOutput, purgeExitCode, emptyList, emptyCache
+    };
+  }, { serviceSpn: hostSpn, httpSpn, cifsSpn: httpSpnRegistration.cifsSpn, httpHost, password: 'Hosted-Test-Local!2026' });
+
+  expect(ticketCommands.kinitExitCode).toBe(0);
+  expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
+  expect(ticketCommands.kinitOutput).not.toContain('Hosted-Test-Local!2026');
+  expect(ticketCommands.listExitCode).toBe(0);
+  expect(ticketCommands.tgtList).toContain('Cached Tickets: (1)');
+  expect(ticketCommands.tgtList).toContain('krbtgt/INTEGRATION.EXAMPLE.TEST');
+  expect(ticketCommands.serviceExitCode).toBe(0);
+  expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.httpTicketExitCode).toBe(0);
+  expect(ticketCommands.httpTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.challengeStatus).toBe(401);
+  expect(ticketCommands.challengeHeader).toBe('Negotiate');
+  expect(ticketCommands.httpAuth).toMatchObject({
+    status: 200,
+    authenticated: true,
+    serverMachineId: 'server-01',
+    servicePrincipalName: httpSpn.toLowerCase(),
+    containsSessionKey: false
+  });
+  expect(ticketCommands.httpIdentity).toMatchObject({
+    authenticated: true,
+    principalName: 'administrator',
+    principalSid: ticketCommands.httpAuth.principalSid,
+    realm: 'integration.example.test',
+    servicePrincipalName: httpSpn.toLowerCase()
+  });
+  expect(ticketCommands.httpIdentity.groupSids).toContain(ticketCommands.domainSid + '-512');
+  expect(ticketCommands.smbTicketExitCode).toBe(0);
+  expect(ticketCommands.smbTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.smbSession).toMatchObject({
+    serverAddress: '192.168.10.10',
+    serverMachineId: 'server-01',
+    serviceInstanceId: 'smb-server-01',
+    dialect: 0x0210,
+    authenticated: true
+  });
+  expect(ticketCommands.smbSession.sessionId).toMatch(/^[0-9a-f]{16}$/);
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.powershellErrors).toBe(0);
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.purgeExitCode).toBe(0);
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 4');
+  expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
+  expect(ticketCommands.emptyCache).toMatchObject({
+    principalName: null, principalSid: null, realm: null, tickets: []
+  });
+  // SMB SESSION_SETUP returns a SessionId, not the client's SID or PAC. Verify
+  // the authenticated identity only in the Host-owned service audit event.
+  const smbAuditState = await getPersistedNetworkState(page);
+  const smbAuditIndex = smbAuditState.serviceEventTypes.lastIndexOf('protocol.smb.session.authenticated');
+  expect(smbAuditIndex).toBeGreaterThanOrEqual(0);
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex]).toMatchObject({
+    principalSid: ticketCommands.httpAuth.principalSid,
+    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+  });
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
+
+});
+
+test('Hosted computer GPO preserves unspecified local security settings across apply, reload and revoke', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-GPO-State!2026');
+
+  const applied = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    };
+    ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy', 'REG_SZ', 'remove-on-policy');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'First', 'REG_SZ', 'first');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'Second', 'REG_DWORD', 2);
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        {
+          section: 'Privilege Rights',
+          name: 'SeInteractiveLogonRight',
+          value: '*S-1-5-32-544',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        },
+        {
+          section: 'Event Audit',
+          name: 'AuditAccountManage',
+          value: '1',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        }
+      ],
+      deletedValues: [
+        { key: 'Software\\Policies\\TryToPwn\\GpoState', valueName: 'Legacy', deleteAll: false, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' },
+        { key: 'Software\\Policies\\TryToPwn\\ClearAll', valueName: '*', deleteAll: true, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' }
+      ],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(applied.result).toMatchObject({ ok: true, changed: true });
+  expect(applied.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(applied.legacy).toBeNull();
+  expect(applied.clearAll).toEqual([]);
+  expect(applied.baseline).toMatchObject({
+    userRights: {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  await page.reload();
+  const restoredRuntime = await getRuntimeFrame(page, 'server-01');
+  const persisted = await restoredRuntime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      applied: ws.state.gp.applied.computer?.applied,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(persisted.applied).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'gpo-user-rights-state' })
+  ]));
+  expect(persisted.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(persisted.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(persisted.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(persisted.legacy).toBeNull();
+  expect(persisted.clearAll).toEqual([]);
+  expect(persisted.baseline).toMatchObject({
+    userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  const deletionRemoved = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        { section: 'Privilege Rights', name: 'SeInteractiveLogonRight', value: '*S-1-5-32-544', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 },
+        { section: 'Event Audit', name: 'AuditAccountManage', value: '1', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(deletionRemoved.result).toMatchObject({ ok: true, changed: true });
+  expect(deletionRemoved.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(deletionRemoved.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+
+  const revoked = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(revoked.result).toMatchObject({ ok: true, changed: true });
+  expect(revoked.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['S-1-5-11']
+  });
+  expect(revoked.auditPolicy).toMatchObject({ AuditLogonEvents: 3 });
+  expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
+  expect(revoked.managed).toMatchObject({ type: 'REG_DWORD', data: 7 });
+  expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(revoked.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(revoked.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+});
+
+test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Hosted-Registry-CLI!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const key = 'HKLM\\Software\\Policies\\TryToPwn\\CliIntegration';
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('reg add ' + key + ' /v Enabled /t REG_DWORD /d 1 /f');
+    const cmdAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('reg query ' + key + ' /v Enabled');
+    const cmdQuery = cmdConsole.text();
+    const cmdAddExit = cmd.lastExit;
+    cmdConsole.clear();
+    await cmd.execute('reg add ' + key + '\\Invalid /v Bad /t REG_DWORD /d not-a-number /f');
+    const invalidAddExit = cmd.lastExit;
+    const invalidKeyCreated = ws.registry.keyExists(key + '\\Invalid');
+    cmdConsole.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('reg query ' + key + ' /v Enabled');
+    const psQuery = psConsole.text();
+    const psErrors = ps.errors.map((item: any) => item.message);
+    psConsole.clear();
+    await ps.execute('reg add ' + key + ' /v FromPowerShell /t REG_SZ /d shared -f');
+    const psAdd = psConsole.text();
+    const psAddErrors = ps.errors.map((item: any) => item.message);
+
+    const values = ws.registry.listValues(key);
+    cmdConsole.clear();
+    await cmd.execute('reg delete ' + key + ' /v Enabled /f');
+    const cmdDelete = cmdConsole.text();
+    return {
+      cmdAdd, cmdQuery, cmdAddExit, invalidAddExit, invalidKeyCreated, psQuery, psErrors, psAdd, psAddErrors,
+      values, cmdDelete,
+      deleted: ws.registry.getValue(key, 'Enabled')
+    };
+  });
+  expect(result.cmdAdd).toContain('The operation completed successfully.');
+  expect(result.cmdAddExit).toBe(0);
+  expect(result.invalidAddExit).toBe(1);
+  expect(result.invalidKeyCreated).toBe(false);
+  expect(result.cmdQuery).toContain('REG_DWORD');
+  expect(result.cmdQuery).toContain('0x00000001 (1)');
+  expect(result.psErrors).toEqual([]);
+  expect(result.psQuery).toContain('0x00000001 (1)');
+  expect(result.psAddErrors).toEqual([]);
+  expect(result.psAdd).toContain('The operation completed successfully.');
+  expect(result.values).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Enabled', type: 'REG_DWORD', data: 1 }),
+    expect.objectContaining({ name: 'FromPowerShell', type: 'REG_SZ', data: 'shared' })
+  ]));
+  expect(result.cmdDelete).toContain('The operation completed successfully.');
+  expect(result.deleted).toBeNull();
+});
+
+test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtual Registry', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Registry!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    const commands = [];
+    const execute = async (command: string) => {
+      await session.execute(command);
+      const location = session.getVar('PWD');
+      commands.push({
+        command, output: console.text(), errors: session.errors.map((e: any) => e.message),
+        locationDrive: location && location.Drive,
+        locationProvider: location && location.Provider
+      });
+      console.clear();
+      session.errors.length = 0;
+    };
+    const path = 'HKLM:\\Software\\Policies\\TryToPwn\\PSProvider';
+    await execute('New-Item -Path ' + path + ' -ItemType Directory -Force -Confirm:$false');
+    await execute('New-ItemProperty -Path ' + path + ' -Name Enabled -Value 1 -PropertyType DWord -Force -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    await execute('Set-ItemProperty -Path ' + path + ' -Name Enabled -Value 2 -Confirm:$false');
+    await execute('Get-ItemProperty -Path ' + path);
+    await execute('Get-Item -Path ' + path);
+    await execute('Test-Path ' + path);
+    await execute('Test-Path HKLM:\\Software\\Policies\\TryToPwn\\Missing');
+    await execute('Get-ChildItem HKLM:\\Software\\Policies\\TryToPwn');
+    await execute('Set-Location ' + path);
+    await execute('Get-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Push-Location HKLM:\\Software');
+    await execute('Get-Location');
+    await execute('Pop-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Remove-ItemProperty -Path ' + path + ' -Name Enabled -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    return {
+      commands,
+      finalValue: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\PSProvider', 'Enabled'),
+      keyExists: ws.registry.keyExists('HKLM\\Software\\Policies\\TryToPwn\\PSProvider')
+    };
+  });
+  expect(result.commands[0].errors).toEqual([]);
+  expect(result.commands[1].errors).toEqual([]);
+  expect(result.commands[2].errors).toEqual([]);
+  expect(result.commands[2].output).toContain('1');
+  expect(result.commands[3].errors).toEqual([]);
+  expect(result.commands[4].errors).toEqual([]);
+  expect(result.commands[4].output).toContain('2');
+  expect(result.commands[5].errors).toEqual([]);
+  expect(result.commands[6].errors).toEqual([]);
+  expect(result.commands[6].output).toContain('True');
+  expect(result.commands[7].errors).toEqual([]);
+  expect(result.commands[7].output).toContain('False');
+  expect(result.commands[8].errors).toEqual([]);
+  expect(result.commands[8].output).toContain('PSProvider');
+  expect(result.commands[9].errors).toEqual([]);
+  expect(result.commands[10].errors).toEqual([]);
+  expect(result.commands[10].locationDrive).toBe('HKLM');
+  expect(result.commands[10].locationProvider).toContain('Registry');
+  expect(result.commands[11].errors).toEqual([]);
+  expect(result.commands[11].output).toContain('2');
+  expect(result.commands[12].errors).toEqual([]);
+  expect(result.commands[13].errors).toEqual([]);
+  expect(result.commands[13].locationDrive).toBe('HKLM');
+  expect(result.commands[13].locationProvider).toContain('Registry');
+  expect(result.commands[14].errors).toEqual([]);
+  expect(result.commands[15].errors).toEqual([]);
+  expect(result.commands[15].output).toContain('2');
+  expect(result.commands[16].errors).toEqual([]);
+  expect(result.commands[17].errors).toHaveLength(1);
+  expect(result.finalValue).toBeNull();
+  expect(result.keyExists).toBe(true);
+});
+
+test('HKCU resolves the active local account SID and isolates user profiles', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'HKCU-Identity-Isolation!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalUser = ws.session.user;
+    const administrator = ws.local.user('Administrator');
+    const guest = ws.local.user('Guest');
+    ws.session.user = 'Administrator';
+    const administratorSid = ws.registry.currentUserSid();
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'administrator');
+    ws.session.user = 'Guest';
+    const guestSid = ws.registry.currentUserSid();
+    const guestBeforeWrite = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'guest');
+    ws.session.user = 'Administrator';
+    const administratorAfterSwitch = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.session.user = originalUser;
+    return {
+      administratorSid, guestSid,
+      administratorExpectedSid: administrator && administrator.sid,
+      guestExpectedSid: guest && guest.sid,
+      guestBeforeWrite,
+      administratorAfterSwitch
+    };
+  });
+  expect(result.administratorSid).toBe(result.administratorExpectedSid);
+  expect(result.guestSid).toBe(result.guestExpectedSid);
+  expect(result.administratorSid).not.toBe(result.guestSid);
+  expect(result.guestBeforeWrite).toBeNull();
+  expect(result.administratorAfterSwitch).toMatchObject({ type: 'REG_SZ', data: 'administrator' });
+});
+
+test('Hosted user GPO records and Registry baselines are isolated by principal SID', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Per-User-GPO-State!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const sidA = 'S-1-5-21-100-200-300-1101';
+    const sidB = 'S-1-5-21-100-200-300-1102';
+    const policy = (sid: string, objectId: string, data: number) => ws.gpo.applyHostedResultantPolicy('user', {
+      targetObjectId: objectId,
+      category: 'user',
+      appliedGpos: [{ gpoObjectId: 'gpo-' + objectId, displayName: 'User Policy ' + objectId, applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\PerUser',
+        valueName: 'Marker',
+        type: 4,
+        data,
+        winningGpoId: 'gpo-' + objectId,
+        winningGpoName: 'User Policy ' + objectId,
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    }, sid);
+    const a = policy(sidA, 'user-object-a', 1);
+    const b = policy(sidB, 'user-object-b', 2);
+    const aValue = ws.registry.getValue('HKU\\' + sidA + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    const bValue = ws.registry.getValue('HKU\\' + sidB + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    ws.gpo.activateHostedUserPolicy(sidA);
+    const activeA = ws.state.gp.applied.user;
+    const effectiveA = ws.gpo.effective('user', 'nonexistent');
+    ws.gpo.activateHostedUserPolicy(sidB);
+    const activeB = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(null);
+    const noActiveUser = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(sidA);
+    return {
+      a, b, aValue, bValue,
+      activeASid: activeA && activeA.userSid,
+      activeBSid: activeB && activeB.userSid,
+      effectiveA,
+      noActiveUser,
+      storedUsers: Object.keys(ws.state.gp.applied.users).sort()
+    };
+  });
+  expect(result.a).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.b).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.aValue).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(result.bValue).toMatchObject({ type: 'REG_DWORD', data: 2 });
+  expect(result.activeASid).toBe('S-1-5-21-100-200-300-1101');
+  expect(result.activeBSid).toBe('S-1-5-21-100-200-300-1102');
+  expect(result.noActiveUser).toBeNull();
+  expect(result.storedUsers).toEqual([
+    'S-1-5-21-100-200-300-1101',
+    'S-1-5-21-100-200-300-1102'
+  ]);
+});
+
+test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecycle client', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Domain-Lifecycle!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalDirectory = ws.directory;
+    const calls: any[] = [];
+    ws.directory = {
+      available: () => true,
+      joinPreflight: async (args: any) => {
+        calls.push(['preflight', args]);
+        return { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', directoryRevision: 10 };
+      },
+      prepareJoin: async (args: any) => {
+        calls.push(['prepare', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 11 };
+      },
+      enableJoinAccount: async (args: any) => {
+        calls.push(['enable', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 12 };
+      },
+      joinDomain: async (args: any) => {
+        calls.push(['join', args]);
+        return { joined: true, trustEstablished: true, computerObjectId: 'computer-object-1' };
+      },
+      joinStatus: async () => ({ joined: true, domainId: 'domain-1' }),
+      domain: async (args: any) => {
+        calls.push(['domain', args]);
+        return { result: { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', dnsName: 'corp.example.test' }, directoryRevision: 13 };
+      },
+      leaveDomain: async (args: any) => {
+        calls.push(['leave', args]);
+        return { joined: false, computerAccountRetained: true };
+      }
+    };
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    session.setVar('domainCred', {
+      UserName: 'CORP\\Administrator',
+      Password: new ws.ps.SecureString('Domain-Join-Test!2026')
+    });
+    await session.execute("Add-Computer -DomainName 'corp.example.test' -Credential $domainCred");
+    const addErrors = session.errors.map((error: any) => error.message);
+    const joinedLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, pendingReboot: [...ws.state.system.pendingReboot] };
+    session.errors.length = 0;
+    await session.execute("Remove-Computer -UnjoinDomainCredential $domainCred -WorkgroupName 'LAB' -PassThru");
+    const removeErrors = session.errors.map((error: any) => error.message);
+    const leftLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+    ws.directory = originalDirectory;
+    return { calls, addErrors, removeErrors, joinedLocal, leftLocal };
+  });
+  expect(result.addErrors).toEqual([]);
+  expect(result.removeErrors).toEqual([]);
+  expect(result.joinedLocal).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
+  expect(result.leftLocal).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
+  expect(result.calls.map((call: any[]) => call[0])).toEqual([
+    'preflight', 'prepare', 'enable', 'join', 'domain', 'leave'
+  ]);
+  expect(result.calls[1][1]).toMatchObject({ expectedRevision: 10, username: 'CORP\\Administrator' });
+  expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11 });
+  expect(result.calls[3][1]).toMatchObject({ expectedRevision: 12 });
+  expect(result.calls[5][1]).toMatchObject({
+    domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff',
+    expectedRevision: 13, username: 'CORP\\Administrator'
+  });
+});
+
+, 'computer');
+    if (!computer) throw new Error('Computer creation failed');
+    const ldapComputerCategory = await run("Get-ADComputer -LDAPFilter '(objectCategory=computer)'");
+    if (!ldapComputerCategory.output.includes('PS-CLIENT')) throw new Error('objectCategory=computer did not find the computer object.');
+    await run("Set-ADObject -Identity '" + computer.distinguishedName + "' -Description 'Managed computer'");
+    await run("Remove-ADComputer -Identity 'PS-CLIENT$' -Confirm:$false");
+    const deletedComputer = await find('PS-CLIENT$', 'computer');
+
+    // Credential creation and enabling are intentionally separate Host commits.
+    // Use a synthetic Lab password only, never an actual user credential.
+    const alicePassword = 'Hosted-PS-User!2026';
+    await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
+    await run("Enable-ADAccount -Identity ps-alice");
+    await D.signIn('ps-alice', alicePassword);
+    const beforeDenied = await revision();
+    const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
+    if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    await run("Disable-ADAccount -Identity ps-alice");
+    const disabled = await find('ps-alice', 'user');
+    return {
+      whatIf: whatIf.output, unsupported: unsupported.errors.length, denied: denied.errors,
+      displayName, description, memberAdded: members.includes(createdUser.id),
+      memberRemoved: !removedMembers.includes(createdUser.id), movedDn: moved.distinguishedName,
+      deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
+      revision: await revision(), legacyDirectory: ws.state.ad
+    };
+  });
+  expect(writes.whatIf).toContain('What if:');
+  expect(writes.unsupported).toBeGreaterThan(0);
+  expect(writes.denied.some((error: any) => /DIRECTORY_NOT_AUTHORIZED|Write Property/i.test(JSON.stringify(error)))).toBe(true);
+  expect(writes.displayName).toBe('Alice Engineering');
+  expect(writes.description).toBe('PS write');
+  expect(writes.memberAdded).toBe(true);
+  expect(writes.memberRemoved).toBe(true);
+  expect(writes.movedDn).toMatch(/^CN=PS-Alice-Renamed,CN=Users,/i);
+  expect(writes.deletedComputer).toBeNull();
+  expect(writes.disabled).toBe(true);
+  expect(writes.legacyDirectory).toBeNull();
+  // ADSI Edit must expose the same objects and paths written by PowerShell.
+  // GPMC is a separate MMC window and may currently be the active top-level window.
+  const adsieditWindow = hostedAdsiedit.locator('xpath=..');
+  await adsieditWindow.locator('.win-titlebar .win-title').click();
+  await expect(adsieditWindow).toHaveClass(/active/);
+  await adsieditTree.getByText('DC=integration,DC=example,DC=test', { exact: true }).click();
+  const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
+  await expect(adsieditList).toContainText('AA-Hosted-Integration');
+  await expect(adsieditList).toContainText('PS-Engineering');
+  await adsieditTree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(adsieditList).toContainText('PS-Readers');
+  await adsieditList.getByText('PS-Readers', { exact: true }).dblclick();
+  const adsieditProperties = runtime.locator('.adsiedit-properties');
+  await expect(adsieditProperties).toBeVisible();
+  await expect(adsieditProperties).toContainText('CN=PS-Readers,OU=PS-Engineering,DC=integration,DC=example,DC=test');
+  await expect(adsieditProperties).toContainText('groupType');
+  await expect(adsieditProperties).toContainText('objectClass');
+  await adsieditProperties.locator('button.btn-sm').filter({ hasText: 'Close' }).click();
+  await expect(adsieditProperties).toHaveCount(0);
+
+  // The ADUC window was opened before these PowerShell mutations. It must
+  // refresh from the same Host directory without copying it into WS.state.ad.
+  const aduc = runtime.locator('.hosted-aduc');
+  const aducWindow = aduc.locator('xpath=..');
+  // GPMC is a separate MMC window. Activate ADUC through its visible title bar
+  // before interacting with the tree underneath the other console window.
+  // Avoid the 12px top-left resize hit target; click the actual title label.
+  await aducWindow.locator('.win-titlebar .win-title').click();
+  await expect(aducWindow).toHaveClass(/active/);
+  const tree = aduc.locator('.mmc-tree');
+  const list = aduc.locator('.mmc-listwrap');
+  await expect(aduc.locator('.mmc-status')).toContainText('Directory Revision ' + writes.revision);
+  const usersTreeDiagnostics = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domain = (await ws.directory.domain()).result;
+    const objects = await ws.directory.searchAll({ partitionId: domain.namingContextPartitionId, scope: 'subtree' });
+    const users = objects.objects.filter((object: any) => object.rdnValue.toLowerCase() === 'users');
+    const tree = document.querySelector('.hosted-aduc .mmc-tree');
+    return {
+      treeText: tree?.textContent || '',
+      users: users.map((object: any) => ({
+        id: object.id, objectClasses: object.objectClasses,
+        parentId: object.parentId, distinguishedName: object.distinguishedName
+      }))
+    };
+  });
+  if (!usersTreeDiagnostics.users.length) throw new Error('Host Directory has no Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  if (!usersTreeDiagnostics.treeText.includes('Users')) throw new Error('ADUC tree did not render the Host Users container: ' + JSON.stringify(usersTreeDiagnostics));
+  await tree.getByText('Users', { exact: true }).click();
+  await expect(list).toContainText('PS-Alice-Renamed');
+  await tree.getByText('PS-Engineering', { exact: true }).click();
+  await expect(list).toContainText('PS-Readers');
+  await expect(list).not.toContainText('PS-CLIENT');
+
+  // Exercise the production MMC tree and Win32 dialogs, not direct fixture
+  // writes. PowerShell must immediately observe the objects created by ADUC.
+  await tree.getByText('integration.example.test', { exact: true }).click();
+  await aduc.locator('button[title="Create a new organizational unit in the current container"]').click();
+  const dialog = runtime.locator('.aduc-dlg');
+  await expect(dialog).toContainText('New Object - Organizational Unit');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Training');
+  await dialog.getByLabel('description', { exact: true }).fill('Created using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tree.getByText('GUI-Training', { exact: true })).toBeVisible();
+  await tree.getByText('GUI-Training', { exact: true }).click();
+
+  await aduc.locator('button[title="Create a new user in the current container"]').click();
+  await expect(dialog).toContainText('New Object - User');
+  await dialog.getByLabel('name', { exact: true }).fill('GUI-Student');
+  await dialog.getByLabel('sam', { exact: true }).fill('gui-student');
+  await dialog.getByLabel('givenName', { exact: true }).fill('Student');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list.getByText('GUI-Student', { exact: true })).toBeVisible();
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toContainText('GUI-Student Properties');
+  await dialog.getByLabel('description', { exact: true }).fill('Edited using ADUC');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(list).toContainText('Edited using ADUC');
+
+  const guiResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    await ps.execute('Get-ADUser -Identity gui-student -Properties Description');
+    return { dn: user.distinguishedName, description: D.attribute(user, 'description')[0],
+      disabled: !!(D.attribute(user, 'userAccountControl')[0] & 2), output: console.text(),
+      errors: ps.errors.map((item: any) => item.message), legacyDirectory: ws.state.ad };
+  });
+  expect(guiResult.dn).toMatch(/^CN=GUI-Student,OU=GUI-Training,/i);
+  expect(guiResult.description).toBe('Edited using ADUC');
+  expect(guiResult.disabled).toBe(true);
+  expect(guiResult.errors).toEqual([]);
+  expect(guiResult.output).toContain('gui-student');
+  expect(guiResult.legacyDirectory).toBeNull();
+
+  // Open the security projection in the existing ADUC MMC. Use the actual
+  // permission-entry dialog and compare the resulting descriptor to Host.
+  const security = runtime.locator('.hosted-aduc-security');
+  const openSecurity = async () => {
+    await list.getByText('GUI-Student', { exact: true }).click();
+    await aduc.locator('button[title="Security settings"]').click();
+    await expect(security).toContainText('GUI-Student - Security');
+    await security.getByRole('button', { name: 'Advanced…', exact: true }).click();
+    await expect(security).toContainText('Advanced Security Settings for GUI-Student');
+  };
+  const aclFixture = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = (await D.domain()).result;
+    const user = await D.findIdentity('gui-student', 'user', domain.namingContextPartitionId);
+    const trustee = await D.findIdentity('ps-alice', 'user', domain.namingContextPartitionId);
+    const before = await D.effectiveSecurity(user.id);
+    return { id: user.id, trusteeSid: trustee.objectSid, beforeDacl: before.result.explicit.dacl.length };
+  });
+  const readAcl = () => runtime.evaluate(async id => {
+    const D = (window as typeof window & { WS: any }).WS.directory;
+    return (await D.effectiveSecurity(id)).result;
+  }, aclFixture.id);
+
+  await openSecurity();
+  await expect(security).toContainText('Owner:');
+  await expect(security.locator('.hosted-acl-entries')).toContainText('Inherited');
+  await security.getByRole('button', { name: 'Check access', exact: true }).click();
+  await expect(security.locator('.hosted-effective-access-result')).toHaveValue(/^Granted/);
+  await security.getByRole('button', { name: 'Add…', exact: true }).click();
+  await expect(dialog).toContainText('Permission Entry for GUI-Student');
+  await dialog.getByLabel('trusteeSid', { exact: true }).fill(aclFixture.trusteeSid);
+  await dialog.getByLabel('accessMask', { exact: true }).fill('0x00000020');
+  await dialog.getByLabel('objectTypeGuid', { exact: true }).fill('bf967950-0de6-11d0-a285-00aa003049e2');
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(security).toHaveCount(0);
+  const added = await readAcl();
+  expect(added.explicit.dacl).toHaveLength(aclFixture.beforeDacl + 1);
+  expect(added.explicit.dacl.at(-1)).toMatchObject({
+    trusteeSid: aclFixture.trusteeSid, aceType: 'allow', accessMask: 32,
+    objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2', inherited: false
+  });
+
+  await openSecurity();
+  await security.locator('[data-id="dacl:explicit:' + aclFixture.beforeDacl + '"]').click();
+  await security.getByRole('button', { name: 'Remove…', exact: true }).click();
+  await expect(dialog).toContainText('Remove Permission Entry');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.dacl).toHaveLength(aclFixture.beforeDacl);
+
+  await openSecurity();
+  await security.getByRole('button', { name: 'Disable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  const protectedAcl = await readAcl();
+  expect(protectedAcl.explicit.controlFlags).toContain('DACL_PROTECTED');
+  expect(protectedAcl.inherited.dacl).toEqual([]);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Enable inheritance…', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).inherited.dacl.length).toBeGreaterThan(0);
+
+  // Exercise the Owner operation through the real Advanced Security dialog.
+  // Host derives the owner SID from the current authenticated session.
+  const administratorSid = await runtime.evaluate(async () =>
+    (await (window as typeof window & { WS: any }).WS.directory.session()).principalSid);
+  await openSecurity();
+  await security.getByRole('button', { name: 'Take ownership…', exact: true }).click();
+  await expect(dialog).toContainText('Take Ownership');
+  await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+  await expect(security).toHaveCount(0);
+  expect((await readAcl()).explicit.ownerSid).toBe(administratorSid);
+
+  // Legacy tools must not fabricate a second directory or report success
+  // for domain capabilities that the Host has not implemented.
+  const legacyBoundary = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const before = JSON.stringify(ws.state);
+    const revision = (await ws.directory.domain()).directoryRevision;
+    const outcomes = [];
+    for (const [name, args] of [
+      ['whoami', ['/all']], ['dcdiag', []], ['net', ['user']],
+      ['net', ['group']], ['net', ['accounts', '/domain']],
+      ['gpupdate', ['/force']], ['gpresult', ['/r']]
+    ] as Array<[string, string[]]>) {
+      let output = '';
+      const code = await ws.term.native(name).run(args, { writeLine: (line: string) => { output += line + '\n'; } });
+      outcomes.push({ name, code, output });
+    }
+    let rejectedImport = false;
+    try { ws.store.importJSON(JSON.stringify({ meta: {}, ad: {} })); } catch { rejectedImport = true; }
+    const reset = ws.labs.start('unused');
+    let rejectedSnapshot = false;
+    try {
+      await ws.runtime.persistState({ ...ws.state, ad: { objects: [] } });
+    } catch (cause: any) { rejectedSnapshot = cause.code === 'LegacyDirectoryNotSupported'; }
+    return { outcomes, rejectedImport, rejectedSnapshot, reset, unchanged: before === JSON.stringify(ws.state),
+      sameRevision: revision === (await ws.directory.domain()).directoryRevision };
+  });
+  for (const outcome of legacyBoundary.outcomes) {
+    expect(outcome.code).not.toBe(0);
+    expect(outcome.output).toContain('not implemented for Hosted domain services');
+  }
+  expect(legacyBoundary).toMatchObject({
+    rejectedImport: true, rejectedSnapshot: true, reset: { ok: false },
+    unchanged: true, sameRevision: true
+  });
+
+  // An open property dialog must not survive a sign-out or keep the old
+  // identity's writable fields visible.
+  await list.getByText('GUI-Student', { exact: true }).dblclick();
+  await expect(dialog).toBeVisible();
+  await runtime.evaluate(async () => {
+    await (window as typeof window & { WS: any }).WS.directory.signOut();
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(aduc.locator('.mmc-status')).toContainText('Sign in');
+  await expect(aduc).not.toContainText('GUI-Student');
+  await expect(tree.getByText('GUI-Training', { exact: true })).toHaveCount(0);
+
+  // A separate Machine discovers the DC without a directory session or
+  // access to the DC's Runtime snapshot. DNS must use its configured NIC.
+  await page.locator('.machine-tab').nth(1).click();
+  let clientFrame = await getRuntimeFrame(page, 'server-02');
+  await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
+  await expectPersistedPowerState(page, 'server-02', 'running');
+  const discovered = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.net.shared.setDns('nic-server-02', { dnsServers: ['192.168.10.10'] });
+    const session = await ws.directory.session();
+    const result = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name'
+    });
+    const fallback = await ws.directory.discoverControllers({
+      domainDnsName: 'integration.example.test', siteName: 'unregistered-site'
+    });
+    const validated = await ws.directory.locateController({ domainDnsName: 'integration.example.test', siteName: 'Default-First-Site-Name' });
+    return { session, result, fallback, validated, legacyDirectory: ws.state.ad };
+  });
+  expect(discovered.session.authenticated).toBe(false);
+  expect(discovered.result).toMatchObject({
+    phase: 'dns-discovery', verified: false, ldapPing: 'not-implemented', dnsServer: '192.168.10.10',
+    usedSiteName: 'default-first-site-name', usedGlobalFallback: false,
+    candidates: [{ dnsHostName: 'server01.integration.example.test', addresses: ['192.168.10.10'], port: 389 }]
+  });
+  expect(discovered.fallback).toMatchObject({ usedGlobalFallback: true, srvQueryName: '_ldap._tcp.dc._msdcs.integration.example.test.' });
+  expect(discovered.validated).toMatchObject({ phase: 'ldap-ping', verified: true, authenticated: false, trustEstablished: false,
+    selected: { dnsHostName: 'server01.integration.example.test', address: '192.168.10.10', port: 389, dcSiteName: 'Default-First-Site-Name' } });
+  expect(discovered.validated.selected.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(discovered.legacyDirectory).toBeNull();
+  const preparation = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const preflight = await ws.directory.joinPreflight({ domainDnsName: 'integration.example.test' });
+    const result = await ws.directory.prepareJoin({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: preflight.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    const preparedStatus = await ws.directory.joinStatus();
+    const joined = await ws.directory.joinDomain({
+      domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
+      expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
+    });
+    return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
+      session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+  });
+  expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
+  expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
+    joined: false, trustEstablished: false, secureChannel: 'not-established' });
+  expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
+    computerObjectId: preparation.result.computerObjectId, joined: false });
+  expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
+  expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
+    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
+  expect(preparation.session.authenticated).toBe(false);
+  expect(preparation.legacyDirectory).toBeNull();
+
+  // Create a dedicated HTTP service account on the DC. The member Runtime
+  // remains the client; the Host HTTP endpoint will run on the separate DC.
+  await page.locator('.machine-tab').nth(0).click();
+  const dcFrame = await getRuntimeFrame(page, 'server-01');
+  const httpSpnRegistration = await dcFrame.evaluate(async ({ password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to provision the HTTP service account.');
+    try {
+      const domain = await ws.directory.domain();
+      const console = new ws.term.TextConsole();
+      const ps = new ws.ps.Session({ console });
+      await ps.execute("New-ADUser -Name HTTP-SVC -SamAccountName http-svc -Path 'CN=Users,DC=integration,DC=example,DC=test'");
+      await ps.execute("Set-ADAccountPassword -Identity http-svc -Reset -NewPassword (ConvertTo-SecureString 'Hosted-HTTP-Service!2026' -AsPlainText -Force)");
+      await ps.execute('Enable-ADAccount -Identity http-svc');
+      if (ps.errors.length) throw new Error('HTTP service account provisioning failed: ' + ps.errors.map((item: any) => item.message).join('; '));
+
+      const account = await ws.directory.findIdentityWithRevision(
+        'http-svc', 'user', domain.result.namingContextPartitionId
+      );
+      if (!account?.object?.objectSid) throw new Error('The HTTP service account was not created in the Domain.');
+      const httpHost = 'web.integration.example.test';
+      const httpSpn = 'HTTP/' + httpHost;
+      const cifsSpn = 'CIFS/' + httpHost;
+      const updated = await ws.directory.update(account.object.id, {
+        servicePrincipalName: [
+          { type: 'string', value: httpSpn },
+          { type: 'string', value: cifsSpn }
+        ]
+      }, account.directoryRevision);
+      if (!updated.ok) throw new Error('The DC rejected the HTTP/CIFS servicePrincipalName update.');
+      return {
+        httpHost, httpSpn, cifsSpn, serviceAccountSid: account.object.objectSid,
+        directoryRevision: updated.directoryRevision, provisioningErrors: ps.errors.length
+      };
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, { password: 'Hosted-Test-Local!2026' });
+  expect(httpSpnRegistration.httpSpn).toBe('HTTP/web.integration.example.test');
+  expect(httpSpnRegistration.cifsSpn).toBe('CIFS/web.integration.example.test');
+  expect(httpSpnRegistration.provisioningErrors).toBe(0);
+
+  const httpServiceSetup = await dcFrame.evaluate(async ({ host }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const role = ws.features.isInstalled('Web-Server')
+      ? { ok: true, alreadyInstalled: true }
+      : ws.features.install(['Web-Server']);
+    const was = ws.svc.isRunning('WAS') ? { ok: true, alreadyRunning: true } : ws.svc.start('WAS');
+    const w3svc = ws.svc.isRunning('W3SVC') ? { ok: true, alreadyRunning: true } : ws.svc.start('W3SVC');
+    const binding = ws.iis.setBinding('Default Web Site', 0, { host });
+    const site = ws.iis.site('Default Web Site');
+    const started = site?.state === 'Started' ? { ok: true, alreadyStarted: true } : ws.iis.startSite('Default Web Site');
+    const sync = await ws.iis.syncHostedHttpService();
+    return { role, was, w3svc, binding, started, sync };
+  }, { host: httpSpnRegistration.httpHost });
+  expect(httpServiceSetup.role.ok).toBe(true);
+  expect(httpServiceSetup.was.ok).toBe(true);
+  expect(httpServiceSetup.w3svc.ok).toBe(true);
+  expect(httpServiceSetup.binding.ok).toBe(true);
+  expect(httpServiceSetup.started.ok).toBe(true);
+  expect(httpServiceSetup.sync).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'http-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.httpSpn]
+  });
+  const smbServiceSetup = await dcFrame.evaluate(async ({ spn }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.protocol.smb.syncService(true, 'running', [spn]);
+  }, { spn: httpSpnRegistration.cifsSpn });
+  expect(smbServiceSetup).toMatchObject({
+    installed: true,
+    serviceInstanceId: 'smb-server-01',
+    status: 'running',
+    servicePrincipalNames: [httpSpnRegistration.cifsSpn],
+    supportedDialects: [0x0210, 0x0202]
+  });
+
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+
+  // A member Runtime must Bind to the DC over the Host Network Engine and
+  // query the Directory through the same Host ACL projection as ADUC.
+  const ldap = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const rootDse = await ws.protocol.ldap.rootDse('192.168.10.10', [
+      'defaultNamingContext', 'namingContexts', 'supportedLDAPVersion', 'dnsHostName', 'dsServiceName'
+    ]);
+    const bind = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Hosted-Test-Local!2026');
+    const first = await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1
+    });
+    const second = first.nextCookie ? await ws.protocol.ldap.search({
+      baseDn: 'DC=integration,DC=example,DC=test',
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'objectClass' },
+      attributes: ['cn', 'sAMAccountName', 'objectGUID', 'objectSid'],
+      pageSize: 1,
+      cookie: first.nextCookie
+    }) : null;
+    const unbound = await ws.protocol.ldap.unbind();
+    const invalid = await ws.protocol.ldap.bind('192.168.10.10', 'Administrator', 'Incorrect-Password!2026');
+    const memberLogin = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const memberSession = await ws.directory.session();
+    const domain = (await ws.directory.domain()).result;
+    const memberSearch = await ws.directory.searchAll({
+      partitionId: domain.namingContextPartitionId,
+      scope: 'subtree',
+      filter: { op: 'eq', attribute: 'sAMAccountName', value: { type: 'string', value: 'Administrator' } }
+    });
+    await ws.directory.signOut();
+    const signedOut = await ws.directory.session();
+    return { rootDse, bind, first, second, unbound, invalid, memberLogin, memberSession, memberSearch, signedOut, legacyDirectory: ws.state.ad };
+  });
+  expect(ldap.rootDse).toMatchObject({ resultCode: 0, total: 1 });
+  expect(ldap.rootDse.entries[0].dn).toBe('');
+  expect(ldap.rootDse.entries[0].attributes.defaultNamingContext).toEqual(['DC=integration,DC=example,DC=test']);
+  expect(ldap.rootDse.entries[0].attributes.supportedLDAPVersion).toEqual(['3']);
+  expect(ldap.bind).toMatchObject({
+    authenticated: true, resultCode: 0, serverAddress: '192.168.10.10', serverMachineId: 'server-01'
+  });
+  expect(ldap.first).toMatchObject({ resultCode: 0, total: expect.any(Number) });
+  expect(ldap.first.entries).toHaveLength(1);
+  expect(ldap.first.total).toBeGreaterThan(1);
+  expect(ldap.first.nextCookie).toBeTruthy();
+  expect(ldap.second).toMatchObject({ resultCode: 0 });
+  expect(ldap.second.entries).toHaveLength(1);
+  expect(ldap.unbound).toEqual({ unbound: true });
+  expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
+  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'ldap-simple-bind', serverAddress: '192.168.10.10' });
+  expect(ldap.memberSession).toMatchObject({ authenticated: true, principalSid: ldap.memberLogin.principalSid });
+  expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
+  expect(ldap.signedOut).toMatchObject({ authenticated: false });
+  expect(ldap.legacyDirectory).toBeNull();
+
+  // The joined Machine must obtain a TGT and request a service ticket through
+  // its own Runtime bridge. The high-level client drivers run in the test
+  // harness, while every AS/TGS packet traverses the Hosted Runtime API,
+  // Host adapter, simulated Network Engine and the modeled DC KDC.
+  const serviceSpns = await clientFrame.evaluate(async ({ computerObjectId, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const login = await ws.directory.signIn('Administrator', password);
+    if (!login.authenticated) throw new Error('Could not authenticate to inspect the joined Computer account.');
+    try {
+      const computer = await ws.directory.get({ objectId: computerObjectId });
+      return ws.directory.attribute(computer.result, 'servicePrincipalName');
+    } finally {
+      await ws.directory.signOut();
+    }
+  }, {
+    computerObjectId: preparation.result.computerObjectId,
+    password: 'Hosted-Test-Local!2026'
+  });
+  const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
+  expect(hostSpn).toBeTruthy();
+  const httpHost = httpSpnRegistration.httpHost;
+  const httpSpn = httpSpnRegistration.httpSpn;
+
+  const moduleServer = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    logLevel: 'error',
+    server: { middlewareMode: true },
+    appType: 'custom'
+  });
+  try {
+    const [{ KerberosAsClient }, { KerberosTgsClient }] = await Promise.all([
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosAsClient.ts'),
+      moduleServer.ssrLoadModule('/src/engine/protocol/KerberosTgsClient.ts')
+    ]);
+
+    const exchangeLog: Array<{ operation: 'as' | 'tgs'; transport: 'udp' | 'tcp'; requestBytes: number }> = [];
+    const exchange = async (
+      operation: 'as' | 'tgs',
+      serverAddress: string,
+      selectedTransport: 'udp' | 'tcp',
+      requestPayload: Uint8Array
+    ) => {
+      exchangeLog.push({ operation, transport: selectedTransport, requestBytes: requestPayload.length });
+      try {
+        const response = await clientFrame.evaluate(async args => {
+          const ws = (window as typeof window & { WS: any }).WS;
+          try {
+            const result = args.operation === 'as'
+              ? await ws.protocol.kerberos.exchangeAs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport)
+              : await ws.protocol.kerberos.exchangeTgs(args.serverAddress, Uint8Array.from(args.requestPayload), args.transport);
+            return {
+              ok: true,
+              result: { ...result, response: Array.from(result.response as Uint8Array) }
+            };
+          } catch (cause) {
+            const error = cause as Error & { code?: string };
+            return {
+              ok: false,
+              error: {
+                code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+                message: error.message || 'Hosted Kerberos exchange failed.'
+              }
+            };
+          }
+        }, {
+          operation,
+          serverAddress,
+          transport: selectedTransport,
+          requestPayload: Array.from(requestPayload)
+        });
+        if (!response.ok) return response;
+        return {
+          ok: true as const,
+          result: { ...response.result, response: Uint8Array.from(response.result.response) }
+        };
+      } catch (cause) {
+        const error = cause as Error & { code?: string };
+        return {
+          ok: false as const,
+          error: {
+            code: error.code || 'KDC_RUNTIME_EXCHANGE_FAILED',
+            message: error.message || 'Hosted Kerberos exchange failed.'
+          }
+        };
+      }
+    };
+
+    const runtimeTransport = {
+      exchangeAs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('as', serverAddress, selectedTransport, requestPayload),
+      exchangeTgs: async (
+        _labId: string, _callerMachineId: string, _runtimeId: string,
+        serverAddress: string, selectedTransport: 'udp' | 'tcp', requestPayload: Uint8Array
+      ) => exchange('tgs', serverAddress, selectedTransport, requestPayload)
+    };
+
+    const clientContext = {
+      labId: 'ad-lab-default',
+      callerMachineId: 'server-02',
+      runtimeId: 'hosted-e2e-server-02',
+      serverAddress: '192.168.10.10',
+      realm: 'INTEGRATION.EXAMPLE.TEST'
+    };
+    const tgt = await new KerberosAsClient(runtimeTransport, () => Date.now(), webcrypto).requestTgt({
+      ...clientContext,
+      principal: 'Administrator',
+      password: 'Hosted-Test-Local!2026'
+    });
+    expect(tgt.ok).toBe(true);
+    if (!tgt.ok) throw new Error('Hosted AS exchange failed: ' + tgt.error.code + ': ' + tgt.error.message);
+    expect(tgt.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      sessionKey: { etype: 18 },
+      ticket: { sname: { nameString: ['krbtgt', 'INTEGRATION.EXAMPLE.TEST'] } }
+    });
+
+    const serviceTicket = await new KerberosTgsClient(runtimeTransport, () => Date.now(), webcrypto)
+      .requestServiceTicket({
+        ...clientContext,
+        tgt: tgt.result,
+        servicePrincipalName: hostSpn
+      });
+    expect(serviceTicket.ok).toBe(true);
+    if (!serviceTicket.ok) {
+      tgt.result.sessionKey.value.fill(0);
+      throw new Error('Hosted TGS exchange failed: ' + serviceTicket.error.code + ': ' + serviceTicket.error.message);
+    }
+    expect(serviceTicket.result).toMatchObject({
+      realm: 'INTEGRATION.EXAMPLE.TEST',
+      clientName: 'Administrator',
+      servicePrincipalName: hostSpn
+    });
+    expect(serviceTicket.result.ticket.sname.nameString.join('/').toLowerCase()).toBe(hostSpn.toLowerCase());
+    expect(serviceTicket.result.sessionKey.etype).toBe(18);
+    expect(exchangeLog.filter(entry => entry.operation === 'tgs').map(entry => entry.transport)).toEqual(['udp', 'tcp']);
+    tgt.result.sessionKey.value.fill(0);
+    serviceTicket.result.sessionKey.value.fill(0);
+    serviceTicket.result.ticket.encryptedPart.cipher.fill(0);
+  } finally {
+    await moduleServer.close();
+  }
+
+  // The Windows command surface uses the same Host-owned cache API. kinit is
+  // explicitly a WinLab training helper; klist follows the Windows command
+  // shape for listing, requesting a service ticket and purging the cache.
+  const ticketCommands = await clientFrame.evaluate(async ({ serviceSpn, httpSpn, cifsSpn, httpHost, password }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = (await ws.directory.domain()).result.domainSid;
+    const console = new ws.term.TextConsole({ inputs: [password] });
+    const cmd = new ws.term.CmdSession({ console });
+
+    await cmd.execute('kinit Administrator');
+    const kinitOutput = console.text();
+    const kinitExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const tgtList = console.text();
+    const listExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + serviceSpn + '"');
+    const serviceOutput = console.text();
+    const serviceExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist get "' + httpSpn + '"');
+    const httpTicketOutput = console.text();
+    const httpTicketExitCode = cmd.lastExit;
+    console.clear();
+
+    const challengePayload = new TextEncoder().encode(
+      'GET /__winlab/whoami HTTP/1.1\r\n'
+      + 'Host: ' + httpHost + '\r\n'
+      + 'Connection: close\r\n\r\n'
+    );
+    const challenge = await ws.protocol.http.request('192.168.10.10', challengePayload);
+    challengePayload.fill(0);
+    const challengeText = new TextDecoder().decode(challenge.responsePayload);
+    const challengeStatus = Number(/^HTTP\/1\.1 ([0-9]{3})/m.exec(challengeText)?.[1] || 0);
+    const challengeHeader = /\r\nWWW-Authenticate: ([^\r\n]+)/i.exec(challengeText)?.[1] || '';
+
+    const httpAuth = await ws.protocol.http.whoAmI('192.168.10.10', httpHost);
+    const httpResponseText = new TextDecoder().decode(httpAuth.responsePayload);
+    const httpBodyText = httpResponseText.slice(httpResponseText.indexOf('\r\n\r\n') + 4);
+    const httpIdentity = JSON.parse(httpBodyText);
+
+    await cmd.execute('klist get "' + cifsSpn + '"');
+    const smbTicketOutput = console.text();
+    const smbTicketExitCode = cmd.lastExit;
+    console.clear();
+    const smbSession = await ws.protocol.smb.sessionSetup('192.168.10.10', httpHost);
+
+    await cmd.execute('klist');
+    const serviceList = console.text();
+    console.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('klist');
+    const powershellList = psConsole.text();
+    const powershellErrors = ps.errors.length;
+
+    await cmd.execute('klist purge');
+    const purgeOutput = console.text();
+    const purgeExitCode = cmd.lastExit;
+    console.clear();
+
+    await cmd.execute('klist');
+    const emptyList = console.text();
+    const emptyCache = await ws.protocol.kerberos.listCache();
+    return {
+      kinitOutput, kinitExitCode, listExitCode, tgtList,
+      serviceOutput, serviceExitCode, serviceList,
+      httpTicketOutput, httpTicketExitCode,
+      challengeStatus, challengeHeader,
+      httpAuth: {
+        status: httpAuth.status,
+        authenticated: httpAuth.authenticated,
+        serverMachineId: httpAuth.serverMachineId,
+        principalSid: httpAuth.principalSid,
+        servicePrincipalName: httpAuth.servicePrincipalName,
+        containsSessionKey: JSON.stringify(httpAuth).includes('sessionKey')
+      },
+      httpIdentity, domainSid,
+      smbTicketOutput, smbTicketExitCode, smbSession,
+      powershellList, powershellErrors,
+      purgeOutput, purgeExitCode, emptyList, emptyCache
+    };
+  }, { serviceSpn: hostSpn, httpSpn, cifsSpn: httpSpnRegistration.cifsSpn, httpHost, password: 'Hosted-Test-Local!2026' });
+
+  expect(ticketCommands.kinitExitCode).toBe(0);
+  expect(ticketCommands.kinitOutput).toContain('A Ticket-Granting Ticket has been acquired');
+  expect(ticketCommands.kinitOutput).not.toContain('Hosted-Test-Local!2026');
+  expect(ticketCommands.listExitCode).toBe(0);
+  expect(ticketCommands.tgtList).toContain('Cached Tickets: (1)');
+  expect(ticketCommands.tgtList).toContain('krbtgt/INTEGRATION.EXAMPLE.TEST');
+  expect(ticketCommands.serviceExitCode).toBe(0);
+  expect(ticketCommands.serviceOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.httpTicketExitCode).toBe(0);
+  expect(ticketCommands.httpTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.challengeStatus).toBe(401);
+  expect(ticketCommands.challengeHeader).toBe('Negotiate');
+  expect(ticketCommands.httpAuth).toMatchObject({
+    status: 200,
+    authenticated: true,
+    serverMachineId: 'server-01',
+    servicePrincipalName: httpSpn.toLowerCase(),
+    containsSessionKey: false
+  });
+  expect(ticketCommands.httpIdentity).toMatchObject({
+    authenticated: true,
+    principalName: 'administrator',
+    principalSid: ticketCommands.httpAuth.principalSid,
+    realm: 'integration.example.test',
+    servicePrincipalName: httpSpn.toLowerCase()
+  });
+  expect(ticketCommands.httpIdentity.groupSids).toContain(ticketCommands.domainSid + '-512');
+  expect(ticketCommands.smbTicketExitCode).toBe(0);
+  expect(ticketCommands.smbTicketOutput).toContain('has been retrieved successfully');
+  expect(ticketCommands.smbSession).toMatchObject({
+    serverAddress: '192.168.10.10',
+    serverMachineId: 'server-01',
+    serviceInstanceId: 'smb-server-01',
+    dialect: 0x0210,
+    authenticated: true
+  });
+  expect(ticketCommands.smbSession.sessionId).toMatch(/^[0-9a-f]{16}$/);
+  expect(ticketCommands.serviceList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(hostSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.serviceList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.powershellErrors).toBe(0);
+  expect(ticketCommands.powershellList).toContain('Cached Tickets: (4)');
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpn.toLowerCase());
+  expect(ticketCommands.powershellList.toLowerCase()).toContain(httpSpnRegistration.cifsSpn.toLowerCase());
+  expect(ticketCommands.purgeExitCode).toBe(0);
+  expect(ticketCommands.purgeOutput).toContain('Ticket(s) purged: 4');
+  expect(ticketCommands.emptyList).toContain('Cached Tickets: (0)');
+  expect(ticketCommands.emptyCache).toMatchObject({
+    principalName: null, principalSid: null, realm: null, tickets: []
+  });
+  // SMB SESSION_SETUP returns a SessionId, not the client's SID or PAC. Verify
+  // the authenticated identity only in the Host-owned service audit event.
+  const smbAuditState = await getPersistedNetworkState(page);
+  const smbAuditIndex = smbAuditState.serviceEventTypes.lastIndexOf('protocol.smb.session.authenticated');
+  expect(smbAuditIndex).toBeGreaterThanOrEqual(0);
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex]).toMatchObject({
+    principalSid: ticketCommands.httpAuth.principalSid,
+    servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
+  });
+  expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
+
+});
+
+test('Hosted computer GPO preserves unspecified local security settings across apply, reload and revoke', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Simulated-Only-GPO-State!2026');
+
+  const applied = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    };
+    ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy', 'REG_SZ', 'remove-on-policy');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'First', 'REG_SZ', 'first');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'Second', 'REG_DWORD', 2);
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        {
+          section: 'Privilege Rights',
+          name: 'SeInteractiveLogonRight',
+          value: '*S-1-5-32-544',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        },
+        {
+          section: 'Event Audit',
+          name: 'AuditAccountManage',
+          value: '1',
+          winningGpoId: 'gpo-user-rights-state',
+          winningGpoName: 'User Rights State Test',
+          applicationOrder: 1
+        }
+      ],
+      deletedValues: [
+        { key: 'Software\\Policies\\TryToPwn\\GpoState', valueName: 'Legacy', deleteAll: false, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' },
+        { key: 'Software\\Policies\\TryToPwn\\ClearAll', valueName: '*', deleteAll: true, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' }
+      ],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(applied.result).toMatchObject({ ok: true, changed: true });
+  expect(applied.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(applied.legacy).toBeNull();
+  expect(applied.clearAll).toEqual([]);
+  expect(applied.baseline).toMatchObject({
+    userRights: {
+      SeDebugPrivilege: ['S-1-5-32-544'],
+      SeInteractiveLogonRight: ['S-1-5-11']
+    },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  await page.reload();
+  const restoredRuntime = await getRuntimeFrame(page, 'server-01');
+  const persisted = await restoredRuntime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      applied: ws.state.gp.applied.computer?.applied,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
+      baseline: ws.state.gp.hostedBaseline
+    };
+  });
+  expect(persisted.applied).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'gpo-user-rights-state' })
+  ]));
+  expect(persisted.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['*S-1-5-32-544']
+  });
+  expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
+  expect(persisted.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(persisted.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(persisted.legacy).toBeNull();
+  expect(persisted.clearAll).toEqual([]);
+  expect(persisted.baseline).toMatchObject({
+    userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
+    auditPolicy: { AuditLogonEvents: 3 }
+  });
+
+  const deletionRemoved = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-user-rights-state',
+        displayName: 'User Rights State Test',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\GpoState',
+        valueName: 'Managed',
+        type: 4,
+        data: 1,
+        winningGpoId: 'gpo-user-rights-state',
+        winningGpoName: 'User Rights State Test',
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [
+        { section: 'Privilege Rights', name: 'SeInteractiveLogonRight', value: '*S-1-5-32-544', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 },
+        { section: 'Event Audit', name: 'AuditAccountManage', value: '1', winningGpoId: 'gpo-user-rights-state', winningGpoName: 'User Rights State Test', applicationOrder: 1 }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(deletionRemoved.result).toMatchObject({ ok: true, changed: true });
+  expect(deletionRemoved.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(deletionRemoved.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+
+  const revoked = await restoredRuntime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const result = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-gpo-state',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    await ws.store.save();
+    return {
+      result,
+      userRights: ws.state.security.userRights,
+      auditPolicy: ws.state.events.auditPolicy,
+      managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
+    };
+  });
+  expect(revoked.result).toMatchObject({ ok: true, changed: true });
+  expect(revoked.userRights).toMatchObject({
+    SeDebugPrivilege: ['S-1-5-32-544'],
+    SeInteractiveLogonRight: ['S-1-5-11']
+  });
+  expect(revoked.auditPolicy).toMatchObject({ AuditLogonEvents: 3 });
+  expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
+  expect(revoked.managed).toMatchObject({ type: 'REG_DWORD', data: 7 });
+  expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(revoked.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(revoked.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
+});
+
+test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Hosted-Registry-CLI!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const key = 'HKLM\\Software\\Policies\\TryToPwn\\CliIntegration';
+    const cmdConsole = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console: cmdConsole });
+    await cmd.execute('reg add ' + key + ' /v Enabled /t REG_DWORD /d 1 /f');
+    const cmdAdd = cmdConsole.text();
+    cmdConsole.clear();
+    await cmd.execute('reg query ' + key + ' /v Enabled');
+    const cmdQuery = cmdConsole.text();
+    const cmdAddExit = cmd.lastExit;
+    cmdConsole.clear();
+    await cmd.execute('reg add ' + key + '\\Invalid /v Bad /t REG_DWORD /d not-a-number /f');
+    const invalidAddExit = cmd.lastExit;
+    const invalidKeyCreated = ws.registry.keyExists(key + '\\Invalid');
+    cmdConsole.clear();
+
+    const psConsole = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: psConsole });
+    await ps.execute('reg query ' + key + ' /v Enabled');
+    const psQuery = psConsole.text();
+    const psErrors = ps.errors.map((item: any) => item.message);
+    psConsole.clear();
+    await ps.execute('reg add ' + key + ' /v FromPowerShell /t REG_SZ /d shared -f');
+    const psAdd = psConsole.text();
+    const psAddErrors = ps.errors.map((item: any) => item.message);
+
+    const values = ws.registry.listValues(key);
+    cmdConsole.clear();
+    await cmd.execute('reg delete ' + key + ' /v Enabled /f');
+    const cmdDelete = cmdConsole.text();
+    return {
+      cmdAdd, cmdQuery, cmdAddExit, invalidAddExit, invalidKeyCreated, psQuery, psErrors, psAdd, psAddErrors,
+      values, cmdDelete,
+      deleted: ws.registry.getValue(key, 'Enabled')
+    };
+  });
+  expect(result.cmdAdd).toContain('The operation completed successfully.');
+  expect(result.cmdAddExit).toBe(0);
+  expect(result.invalidAddExit).toBe(1);
+  expect(result.invalidKeyCreated).toBe(false);
+  expect(result.cmdQuery).toContain('REG_DWORD');
+  expect(result.cmdQuery).toContain('0x00000001 (1)');
+  expect(result.psErrors).toEqual([]);
+  expect(result.psQuery).toContain('0x00000001 (1)');
+  expect(result.psAddErrors).toEqual([]);
+  expect(result.psAdd).toContain('The operation completed successfully.');
+  expect(result.values).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Enabled', type: 'REG_DWORD', data: 1 }),
+    expect.objectContaining({ name: 'FromPowerShell', type: 'REG_SZ', data: 'shared' })
+  ]));
+  expect(result.cmdDelete).toContain('The operation completed successfully.');
+  expect(result.deleted).toBeNull();
+});
+
+test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtual Registry', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Registry!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    const commands = [];
+    const execute = async (command: string) => {
+      await session.execute(command);
+      const location = session.getVar('PWD');
+      commands.push({
+        command, output: console.text(), errors: session.errors.map((e: any) => e.message),
+        locationDrive: location && location.Drive,
+        locationProvider: location && location.Provider
+      });
+      console.clear();
+      session.errors.length = 0;
+    };
+    const path = 'HKLM:\\Software\\Policies\\TryToPwn\\PSProvider';
+    await execute('New-Item -Path ' + path + ' -ItemType Directory -Force -Confirm:$false');
+    await execute('New-ItemProperty -Path ' + path + ' -Name Enabled -Value 1 -PropertyType DWord -Force -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    await execute('Set-ItemProperty -Path ' + path + ' -Name Enabled -Value 2 -Confirm:$false');
+    await execute('Get-ItemProperty -Path ' + path);
+    await execute('Get-Item -Path ' + path);
+    await execute('Test-Path ' + path);
+    await execute('Test-Path HKLM:\\Software\\Policies\\TryToPwn\\Missing');
+    await execute('Get-ChildItem HKLM:\\Software\\Policies\\TryToPwn');
+    await execute('Set-Location ' + path);
+    await execute('Get-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Push-Location HKLM:\\Software');
+    await execute('Get-Location');
+    await execute('Pop-Location');
+    await execute('Get-ItemPropertyValue . -Name Enabled');
+    await execute('Remove-ItemProperty -Path ' + path + ' -Name Enabled -Confirm:$false');
+    await execute('Get-ItemPropertyValue -Path ' + path + ' -Name Enabled');
+    return {
+      commands,
+      finalValue: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\PSProvider', 'Enabled'),
+      keyExists: ws.registry.keyExists('HKLM\\Software\\Policies\\TryToPwn\\PSProvider')
+    };
+  });
+  expect(result.commands[0].errors).toEqual([]);
+  expect(result.commands[1].errors).toEqual([]);
+  expect(result.commands[2].errors).toEqual([]);
+  expect(result.commands[2].output).toContain('1');
+  expect(result.commands[3].errors).toEqual([]);
+  expect(result.commands[4].errors).toEqual([]);
+  expect(result.commands[4].output).toContain('2');
+  expect(result.commands[5].errors).toEqual([]);
+  expect(result.commands[6].errors).toEqual([]);
+  expect(result.commands[6].output).toContain('True');
+  expect(result.commands[7].errors).toEqual([]);
+  expect(result.commands[7].output).toContain('False');
+  expect(result.commands[8].errors).toEqual([]);
+  expect(result.commands[8].output).toContain('PSProvider');
+  expect(result.commands[9].errors).toEqual([]);
+  expect(result.commands[10].errors).toEqual([]);
+  expect(result.commands[10].locationDrive).toBe('HKLM');
+  expect(result.commands[10].locationProvider).toContain('Registry');
+  expect(result.commands[11].errors).toEqual([]);
+  expect(result.commands[11].output).toContain('2');
+  expect(result.commands[12].errors).toEqual([]);
+  expect(result.commands[13].errors).toEqual([]);
+  expect(result.commands[13].locationDrive).toBe('HKLM');
+  expect(result.commands[13].locationProvider).toContain('Registry');
+  expect(result.commands[14].errors).toEqual([]);
+  expect(result.commands[15].errors).toEqual([]);
+  expect(result.commands[15].output).toContain('2');
+  expect(result.commands[16].errors).toEqual([]);
+  expect(result.commands[17].errors).toHaveLength(1);
+  expect(result.finalValue).toBeNull();
+  expect(result.keyExists).toBe(true);
+});
+
+test('HKCU resolves the active local account SID and isolates user profiles', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'HKCU-Identity-Isolation!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalUser = ws.session.user;
+    const administrator = ws.local.user('Administrator');
+    const guest = ws.local.user('Guest');
+    ws.session.user = 'Administrator';
+    const administratorSid = ws.registry.currentUserSid();
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'administrator');
+    ws.session.user = 'Guest';
+    const guestSid = ws.registry.currentUserSid();
+    const guestBeforeWrite = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'guest');
+    ws.session.user = 'Administrator';
+    const administratorAfterSwitch = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.session.user = originalUser;
+    return {
+      administratorSid, guestSid,
+      administratorExpectedSid: administrator && administrator.sid,
+      guestExpectedSid: guest && guest.sid,
+      guestBeforeWrite,
+      administratorAfterSwitch
+    };
+  });
+  expect(result.administratorSid).toBe(result.administratorExpectedSid);
+  expect(result.guestSid).toBe(result.guestExpectedSid);
+  expect(result.administratorSid).not.toBe(result.guestSid);
+  expect(result.guestBeforeWrite).toBeNull();
+  expect(result.administratorAfterSwitch).toMatchObject({ type: 'REG_SZ', data: 'administrator' });
+});
+
+test('Hosted user GPO records and Registry baselines are isolated by principal SID', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Per-User-GPO-State!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const sidA = 'S-1-5-21-100-200-300-1101';
+    const sidB = 'S-1-5-21-100-200-300-1102';
+    const policy = (sid: string, objectId: string, data: number) => ws.gpo.applyHostedResultantPolicy('user', {
+      targetObjectId: objectId,
+      category: 'user',
+      appliedGpos: [{ gpoObjectId: 'gpo-' + objectId, displayName: 'User Policy ' + objectId, applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [],
+      resultantPolicy: [{
+        key: 'Software\\Policies\\TryToPwn\\PerUser',
+        valueName: 'Marker',
+        type: 4,
+        data,
+        winningGpoId: 'gpo-' + objectId,
+        winningGpoName: 'User Policy ' + objectId,
+        applicationOrder: 1
+      }],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    }, sid);
+    const a = policy(sidA, 'user-object-a', 1);
+    const b = policy(sidB, 'user-object-b', 2);
+    const aValue = ws.registry.getValue('HKU\\' + sidA + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    const bValue = ws.registry.getValue('HKU\\' + sidB + '\\Software\\Policies\\TryToPwn\\PerUser', 'Marker');
+    ws.gpo.activateHostedUserPolicy(sidA);
+    const activeA = ws.state.gp.applied.user;
+    const effectiveA = ws.gpo.effective('user', 'nonexistent');
+    ws.gpo.activateHostedUserPolicy(sidB);
+    const activeB = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(null);
+    const noActiveUser = ws.state.gp.applied.user;
+    ws.gpo.activateHostedUserPolicy(sidA);
+    return {
+      a, b, aValue, bValue,
+      activeASid: activeA && activeA.userSid,
+      activeBSid: activeB && activeB.userSid,
+      effectiveA,
+      noActiveUser,
+      storedUsers: Object.keys(ws.state.gp.applied.users).sort()
+    };
+  });
+  expect(result.a).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.b).toMatchObject({ ok: true, changed: true, side: 'user' });
+  expect(result.aValue).toMatchObject({ type: 'REG_DWORD', data: 1 });
+  expect(result.bValue).toMatchObject({ type: 'REG_DWORD', data: 2 });
+  expect(result.activeASid).toBe('S-1-5-21-100-200-300-1101');
+  expect(result.activeBSid).toBe('S-1-5-21-100-200-300-1102');
+  expect(result.noActiveUser).toBeNull();
+  expect(result.storedUsers).toEqual([
+    'S-1-5-21-100-200-300-1101',
+    'S-1-5-21-100-200-300-1102'
+  ]);
+});
+
+test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecycle client', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'PowerShell-Domain-Lifecycle!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalDirectory = ws.directory;
+    const calls: any[] = [];
+    ws.directory = {
+      available: () => true,
+      joinPreflight: async (args: any) => {
+        calls.push(['preflight', args]);
+        return { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', directoryRevision: 10 };
+      },
+      prepareJoin: async (args: any) => {
+        calls.push(['prepare', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 11 };
+      },
+      enableJoinAccount: async (args: any) => {
+        calls.push(['enable', args]);
+        return { computerObjectId: 'computer-object-1', directoryRevision: 12 };
+      },
+      joinDomain: async (args: any) => {
+        calls.push(['join', args]);
+        return { joined: true, trustEstablished: true, computerObjectId: 'computer-object-1' };
+      },
+      joinStatus: async () => ({ joined: true, domainId: 'domain-1' }),
+      domain: async (args: any) => {
+        calls.push(['domain', args]);
+        return { result: { domainGuid: '00112233-4455-6677-8899-aabbccddeeff', dnsName: 'corp.example.test' }, directoryRevision: 13 };
+      },
+      leaveDomain: async (args: any) => {
+        calls.push(['leave', args]);
+        return { joined: false, computerAccountRetained: true };
+      }
+    };
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console });
+    session.setVar('domainCred', {
+      UserName: 'CORP\\Administrator',
+      Password: new ws.ps.SecureString('Domain-Join-Test!2026')
+    });
+    await session.execute("Add-Computer -DomainName 'corp.example.test' -Credential $domainCred");
+    const addErrors = session.errors.map((error: any) => error.message);
+    const joinedLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, pendingReboot: [...ws.state.system.pendingReboot] };
+    session.errors.length = 0;
+    await session.execute("Remove-Computer -UnjoinDomainCredential $domainCred -WorkgroupName 'LAB' -PassThru");
+    const removeErrors = session.errors.map((error: any) => error.message);
+    const leftLocal = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
+    ws.directory = originalDirectory;
+    return { calls, addErrors, removeErrors, joinedLocal, leftLocal };
+  });
+  expect(result.addErrors).toEqual([]);
+  expect(result.removeErrors).toEqual([]);
+  expect(result.joinedLocal).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
+  expect(result.leftLocal).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
+  expect(result.calls.map((call: any[]) => call[0])).toEqual([
+    'preflight', 'prepare', 'enable', 'join', 'domain', 'leave'
+  ]);
+  expect(result.calls[1][1]).toMatchObject({ expectedRevision: 10, username: 'CORP\\Administrator' });
+  expect(result.calls[2][1]).toMatchObject({ expectedRevision: 11 });
+  expect(result.calls[3][1]).toMatchObject({ expectedRevision: 12 });
+  expect(result.calls[5][1]).toMatchObject({
+    domainDnsName: 'corp.example.test', expectedDomainGuid: '00112233-4455-6677-8899-aabbccddeeff',
+    expectedRevision: 13, username: 'CORP\\Administrator'
+  });
+});
+
+, 'computer');
+    await run("Set-ADObject -Identity '" + computer.distinguishedName + "' -Description 'Managed computer'");
     await run("Remove-ADComputer -Identity 'PS-CLIENT$' -Confirm:$false");
     const deletedComputer = await find('PS-CLIENT$', 'computer');
 
