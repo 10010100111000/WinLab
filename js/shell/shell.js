@@ -212,12 +212,28 @@
 
       let identity = null, accountName = attemptedName, accountDomain = system.domain || WS.sys.name;
       try {
-        if (WS.sys.isDC() && WS.ad) {
+        if (WS.runtime?.hosted && WS.sys.isDC() && WS.directory && WS.directory.available()) {
+          // Hosted DCs authenticate against the Host Directory, not the
+          // legacy in-browser AD snapshot (which is intentionally empty).
+          const authenticated = await WS.directory.signIn(attemptedName, pw.value);
+          if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
+            genericFailure(); return;
+          }
+          identity = { principalSid: authenticated.principalSid,
+            principalName: authenticated.principalName || attemptedName,
+            domain: authenticated.domainDnsName || system.domain,
+            tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
+            authenticationType: authenticated.authenticationType || 'host-directory',
+            logonType: 'domain' };
+          accountName = identity.principalName;
+          accountDomain = WS.directory.domain ? (await WS.directory.domain()).result.netbiosName : system.domain;
+        } else if (WS.sys.isDC() && WS.ad) {
           const verified = WS.ad.verify(attemptedName, pw.value);
           if (!verified.ok) { genericFailure(); return; }
           const user = WS.ad.resolveIdentity(verified.user, 'user');
+          const tokenSids = user ? [user.sid, ...WS.ad.memberOf(user, true).map(group => group.sid)].filter(Boolean) : [];
           identity = { principalSid: user && user.sid || null, principalName: verified.user,
-            authenticationType: 'domain-interactive', logonType: 'domain' };
+            tokenSids, authenticationType: 'domain-interactive', logonType: 'domain' };
           accountName = verified.user;
           accountDomain = WS.ad.netbios();
         } else if (isMember) {
@@ -249,6 +265,7 @@
             identity = { principalSid: authenticated.principalSid,
               principalName: authenticated.principalName || domainUser,
               domain: authenticated.domainDnsName || system.domain,
+              tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
               authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
               logonType: 'domain', serverAddress: authenticated.serverAddress,
               serverMachineId: authenticated.serverMachineId };
@@ -281,8 +298,11 @@
       }
 
       const groups = identity && identity.logonType === 'domain'
-        ? [identity.principalSid].filter(Boolean)
-        : identity && identity.principalSid ? [identity.principalSid, 'S-1-5-32-544'] : ['S-1-5-32-544'];
+        ? (Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).filter(Boolean)
+        : identity && identity.principalSid
+          ? [identity.principalSid, ...(WS.local && WS.local.groupsOf ? WS.local.groupsOf(identity.principalName)
+            .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid) : [])]
+          : [];
       if (WS.sec && WS.sec.userRightAllows
         && !WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', groups)) {
         recordLogon(4625, accountName, accountDomain);
