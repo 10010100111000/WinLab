@@ -95,6 +95,29 @@
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
     },
+    setDomainMembership(domainDnsName) {
+      const domain = String(domainDnsName || '').trim().toLowerCase();
+      if (!domain || domain.length > 253 || !domain.includes('.') || /[^a-z0-9.-]/i.test(domain)) {
+        return { ok: false, error: 'A valid DNS domain name is required.' };
+      }
+      if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot be joined as a member computer.' };
+      const state = WS.state.system;
+      state.domain = domain;
+      state.domainRole = 'MemberServer';
+      requireReboot('domain-membership');
+      WS.store.changed('system');
+      return { ok: true, restartRequired: true };
+    },
+    leaveDomainMembership(workgroupName = 'WORKGROUP') {
+      if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot leave its own Domain.' };
+      const state = WS.state.system;
+      state.domain = null;
+      state.domainRole = 'StandaloneServer';
+      state.workgroup = String(workgroupName || 'WORKGROUP').trim().toUpperCase();
+      requireReboot('domain-membership');
+      WS.store.changed('system');
+      return { ok: true, restartRequired: true };
+    },
     setTimeZone(idOrDisplay) {
       const tz = TIME_ZONES.find(t => t.id.toLowerCase() === String(idOrDisplay).toLowerCase() || t.display === idOrDisplay);
       if (!tz) return { ok: false, error: `The time zone '${idOrDisplay}' was not found.` };
