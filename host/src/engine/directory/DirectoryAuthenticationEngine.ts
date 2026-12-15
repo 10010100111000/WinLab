@@ -31,6 +31,7 @@ export interface DirectoryAuthSession {
   principalSid: string;
   principalName: string;
   domainDnsName: string;
+  tokenSids: string[];
   expiresAt: number;
 }
 
@@ -414,7 +415,7 @@ export class DirectoryAuthenticationEngine {
     return { ok: true, session: {
       sessionId, principalSid: context.principalSid,
       principalName: stringAttribute(user, 'sAMAccountName') || user.rdnValue,
-      domainDnsName: domain.dnsName, expiresAt: context.expiresAt
+      domainDnsName: domain.dnsName, tokenSids: [...context.tokenSids], expiresAt: context.expiresAt
     } };
   }
 
