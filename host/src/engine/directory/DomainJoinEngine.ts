@@ -9,7 +9,7 @@ import { establishNetlogonSecureChannel } from '../protocol/NetlogonRpcEngine';
 import { DC_FLAGS, DOMAIN_GUID_PATTERN } from '../protocol/CldapWire';
 import { resolveJoinPrincipal, type DirectoryAuthenticationEngine, type JoinCredentialProof } from './DirectoryAuthenticationEngine';
 import { checkDirectoryObjectAccess, stageDomainJoinAccount, enableDomainJoinMachineAccount,
-  markDomainJoinSecureChannelEstablished } from './DirectoryEngine';
+  markDomainJoinSecureChannelEstablished, disableDomainJoinMachineAccount } from './DirectoryEngine';
 import { DirectoryAccessMask } from './access-check';
 import { DIRECTORY_ATTRIBUTE_CATALOG, DIRECTORY_CLASS_CATALOG } from './schema-catalog';
 
@@ -29,6 +29,7 @@ const prepareSchema = requestSchema.extend({
 const secureChannelSchema = requestSchema.extend({
   expectedDomainGuid: z.string().regex(DOMAIN_GUID_PATTERN).optional()
 }).strict();
+const leaveSchema = prepareSchema;
 type Target = { domain: DomainState; dc: DomainControllerState; replica: DirectoryReplicaState; parent: DirectoryObjectRecord };
 type PendingTarget = { domain:DomainState; dc:DomainControllerState; replica:DirectoryReplicaState;
   account:DirectoryObjectRecord; membership:DomainMembershipPreparation };
@@ -88,12 +89,25 @@ function inspectTarget(lab: LabRecord, machineId: string, runtimeId: string, sel
   const sam = caller.result.toLowerCase() + '$';
   const fqdn = caller.result.toLowerCase() + '.' + domain.dnsName.toLowerCase();
   const spns = new Set([caller.result.toLowerCase(), fqdn].flatMap(n => ['host/' + n, 'restrictedkrbhost/' + n]));
-  if (Object.values(replica.objects).some(o => o.lifecycle === 'live' &&
-    ((o.parentId === parent.id && o.rdnValue.toLowerCase() === caller.result.toLowerCase()) ||
-    o.attributes.sAMAccountName?.some(v => v.type === 'string' && v.value.toLowerCase() === sam) ||
-    o.attributes.dNSHostName?.some(v => v.type === 'string' && v.value.toLowerCase() === fqdn) ||
-    o.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase()))))) {
-    return fail('DOMAIN_JOIN_ACCOUNT_EXISTS', 'A matching Computer identity exists; account reuse is deferred.');
+  const matches = Object.values(replica.objects).filter(object => object.lifecycle === 'live' &&
+    ((object.parentId === parent.id && object.rdnValue.toLowerCase() === caller.result.toLowerCase()) ||
+    object.attributes.sAMAccountName?.some(v => v.type === 'string' && v.value.toLowerCase() === sam) ||
+    object.attributes.dNSHostName?.some(v => v.type === 'string' && v.value.toLowerCase() === fqdn) ||
+    object.attributes.servicePrincipalName?.some(v => v.type === 'string' && spns.has(v.value.toLowerCase())));
+  if (matches.length > 1) return fail('DOMAIN_JOIN_ACCOUNT_EXISTS', 'Multiple Computer identities match this machine.');
+  if (matches.length === 1) {
+    const account = matches[0];
+    const accountSam = account.attributes.sAMAccountName?.find(v => v.type === 'string');
+    const accountDns = account.attributes.dNSHostName?.find(v => v.type === 'string');
+    const accountUac = account.attributes.userAccountControl?.find(v => v.type === 'integer');
+    if (!account.objectClasses.includes('computer') || account.parentId !== parent.id ||
+      account.rdnValue.toLowerCase() !== caller.result.toLowerCase() ||
+      accountSam?.value.toLowerCase() !== sam || accountDns?.value.toLowerCase() !== fqdn ||
+      accountUac?.type !== 'integer' || (accountUac.value & 0x1000) === 0 || (accountUac.value & 2) === 0 ||
+      account.machineTrustRef || account.credentialRef ||
+      !replica.attributeReplicationMetadata[account.id + ':unicodepwd']) {
+      return fail('DOMAIN_JOIN_ACCOUNT_EXISTS', 'A matching Computer object exists but is not a reusable disabled domain member account.');
+    }
   }
   return { ok: true, result: { domain, dc, replica, parent } };
 }
@@ -348,6 +362,92 @@ export class DomainJoinEngine {
       {domainDnsName:parsed.data.domainDnsName,
         ...(parsed.data.siteName?{siteName:parsed.data.siteName}:{}),
         expectedDomainGuid:parsed.data.expectedDomainGuid},correlationId);
+  }
+
+  async leave(labId: string, machineId: string, runtimeId: string, request: unknown,
+    correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {
+    const parsed = leaveSchema.safeParse(request);
+    if (!parsed.success) return fail('DOMAIN_LEAVE_INVALID_REQUEST', 'Domain, expected GUID, revision and domain credentials are required.');
+    const { username, password, expectedRevision, expectedDomainGuid, ...dnsRequest } = parsed.data;
+    const initial = await this.repository.getLab(labId);
+    const caller = checkCaller(initial, machineId, runtimeId);
+    if (!caller.ok) return caller;
+    const membership = initial.runtimeState.machines[machineId].domainMembership;
+    if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established') {
+      return fail('DOMAIN_LEAVE_NOT_JOINED', 'The Machine must have an established Domain secure channel before leaving.');
+    }
+    if (initial.runtimeState.directoryRevision !== expectedRevision) {
+      return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh the Domain membership state before leaving.');
+    }
+    const located = await this.locator.locate(labId, machineId,
+      { ...dnsRequest, expectedDomainGuid, service: 'dc' }, correlationId);
+    if (!located.ok) return located;
+    const selected = located.result.selected;
+    const target = inspectPendingTarget(initial, machineId, runtimeId, selected);
+    if (!target.ok) return target;
+    if (target.result.membership.phase !== 'joined' || target.result.membership.secureChannelState !== 'established') {
+      return fail('DOMAIN_LEAVE_NOT_JOINED', 'The Machine secure channel is not established.');
+    }
+    const memberReference = target.result.membership.machineTrustRef;
+    const dcReference = target.result.account.machineTrustRef;
+    if (!memberReference || !dcReference) {
+      return fail('DOMAIN_LEAVE_TRUST_UNAVAILABLE', 'The paired member/DC machine trust references are unavailable.');
+    }
+    let proof: JoinCredentialProof | null;
+    try {
+      proof = await this.authentication.verifyJoinCredentials(initial, target.result.domain.id, target.result.dc.id, username, password);
+    } catch {
+      return fail('DOMAIN_LEAVE_CREDENTIAL_FAILURE', 'The Domain credential verifier could not be read.');
+    }
+    if (!proof) return fail('INVALID_CREDENTIALS', 'The user name or password is incorrect.');
+    if (!authorizedToEnable(target.result, proof)) {
+      return fail('DIRECTORY_NOT_AUTHORIZED', 'Domain Leave requires Domain Admins membership and effective Write Property permission on the Computer account userAccountControl.');
+    }
+    const scope: MachineTrustScope = { labId, domainId: target.result.domain.id,
+      domainControllerId: target.result.dc.id, machineId };
+    const pair: MachineTrustPair = { member: memberReference, dc: dcReference };
+    let committed: Result<unknown>;
+    try {
+      committed = await this.repository.mutateLab<Result<unknown>>(labId, current => {
+        const reject = (value: Result<never>) => ({ changed: false, value });
+        if (current.runtimeState.directoryRevision !== expectedRevision ||
+          current.runtimeState.networkRevision !== initial.runtimeState.networkRevision) {
+          return reject(fail('DIRECTORY_REVISION_CONFLICT', 'Directory or network changed before Domain Leave commit.'));
+        }
+        const fresh = inspectPendingTarget(current, machineId, runtimeId, selected);
+        if (!fresh.ok) return reject(fresh);
+        if (fresh.result.account.id !== target.result.account.id ||
+          fresh.result.membership.phase !== 'joined' || fresh.result.membership.secureChannelState !== 'established' ||
+          fresh.result.membership.machineTrustRef?.id !== memberReference.id ||
+          fresh.result.account.machineTrustRef?.id !== dcReference.id) {
+          return reject(fail('DIRECTORY_REVISION_CONFLICT', 'The Computer account or machine-trust generation changed before Domain Leave commit.'));
+        }
+        const freshPrincipal = resolveJoinPrincipal(current, fresh.result.domain.id, fresh.result.dc.id, username)?.proof;
+        if (!freshPrincipal || freshPrincipal.principalObjectId !== proof!.principalObjectId ||
+          freshPrincipal.principalSid !== proof!.principalSid ||
+          freshPrincipal.credentialRefId !== proof!.credentialRefId ||
+          freshPrincipal.controlVersion !== proof!.controlVersion ||
+          !authorizedToEnable(fresh.result, freshPrincipal)) {
+          return reject(fail('DIRECTORY_NOT_AUTHORIZED', 'Credentials or Computer account authorization changed before Domain Leave commit.'));
+        }
+        const detached = disableDomainJoinMachineAccount(current, machineId, memberReference, dcReference,
+          freshPrincipal.principalSid, correlationId, this.now());
+        if (!detached.ok) return reject(fail(detached.error.code, detached.error.message));
+        return { changed: true, value: { ok: true, result: {
+          ...publicMembership(current, machineId),
+          computerObjectId: detached.result.computerObjectId,
+          computerAccountRetained: detached.result.accountRetained,
+          computerAccountUserAccountControl: detached.result.userAccountControl,
+          directoryRevision: detached.directoryRevision
+        } } };
+      });
+    } catch {
+      committed = fail('DIRECTORY_PERSISTENCE_FAILED', 'Domain Leave could not be committed.');
+    }
+    if (!committed.ok) return committed;
+    const removed = await this.vault.deletePair(scope, pair).catch(() => false);
+    if (!removed) return fail('DOMAIN_LEAVE_SECRET_CLEANUP_FAILED', 'The Machine has left the Domain, but the encrypted machine-trust record could not be removed.');
+    return committed;
   }
 
   async prepare(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {
