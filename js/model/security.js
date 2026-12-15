@@ -55,6 +55,10 @@
       groups: LOCAL_GROUPS.map(([name, rid, description, members]) => ({ name, sid: 'S-1-5-32-' + rid, description, members: (members || []).slice(), builtin: true }))
     };
   });
+    if (Array.isArray(s.local.groups)) for (const group of s.local.groups) {
+      if (!Array.isArray(group.domainMembers)) group.domainMembers = [];
+    }
+
   WS.store.init('security', s => {
     s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
     s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
@@ -284,6 +288,43 @@
     WS.store.changed('local');
     return { ok: true };
   }
+  function addDomainMember(group, sid, principalName) {
+    if (WS.sys.isDC()) return dcError();
+    const g = findGroup(group);
+    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
+    if (!/^S-1-5-21-(?:\\d+-){2}\\d+-\\d+$/i.test(String(sid || '')) || !String(principalName || '').trim()) {
+      return { ok: false, code: 'PrincipalNotFound', error: 'A valid Domain SID and principal name are required.' };
+    }
+    if (!Array.isArray(g.domainMembers)) g.domainMembers = [];
+    if (g.domainMembers.some(item => ieq(item.sid, sid))) {
+      return { ok: false, code: 'MemberExists', error: `${principalName} is already a member of group ${g.name}.` };
+    }
+    g.domainMembers.push({ sid: String(sid), name: String(principalName) });
+    WS.evt.audit(4732, 'Security Group Management', 'A Domain security principal was added to a local security group.',
+      [['Member', [['Account Name', String(principalName)], ['Security ID', String(sid)]]],
+       ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
+    WS.store.changed('local');
+    return { ok: true };
+  }
+  function removeDomainMember(group, sid) {
+    if (WS.sys.isDC()) return dcError();
+    const g = findGroup(group);
+    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
+    if (!Array.isArray(g.domainMembers) || !g.domainMembers.some(item => ieq(item.sid, sid))) {
+      return { ok: false, code: 'MemberNotFound', error: `Domain principal ${sid} was not found in group ${g.name}.` };
+    }
+    g.domainMembers = g.domainMembers.filter(item => !ieq(item.sid, sid));
+    WS.evt.audit(4733, 'Security Group Management', 'A Domain security principal was removed from a local security group.',
+      [['Member', [['Security ID', String(sid)]]], ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
+    WS.store.changed('local');
+    return { ok: true };
+  }
+  function groupsForToken(tokenSids = []) {
+    const token = new Set(tokenSids.map(value => String(value).toLowerCase()));
+    return L().groups.filter(group => Array.isArray(group.domainMembers)
+      && group.domainMembers.some(member => token.has(String(member.sid).toLowerCase())));
+  }
+
   function removeMember(group, member) {
     if (WS.sys.isDC()) return dcError();
     const g = findGroup(group);
@@ -303,7 +344,8 @@
     user: findUser, group: findGroup,
     createUser, deleteUser, renameUser, setUser, setPassword, verify,
     createGroup, setGroup, renameGroup, deleteGroup, addMember, removeMember,
-    groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name)
+    groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name),
+    addDomainMember, removeDomainMember, groupsForToken
   };
   WS.sec = {
     policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon,
