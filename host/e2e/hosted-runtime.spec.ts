@@ -1021,6 +1021,14 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(writes.deletedComputer).toBeNull();
   expect(writes.disabled).toBe(true);
   expect(writes.legacyDirectory).toBeNull();
+  // ADSI Edit must expose the same objects and paths written by PowerShell.
+  await adsieditTree.getByText('DC=integration,DC=example,DC=test', { exact: true }).click();
+  const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
+  await expect(adsieditList).toContainText('AA-Hosted-Integration');
+  await expect(adsieditList).toContainText('PS-Engineering');
+  await adsieditTree.getByText('OU=PS-Engineering,DC=integration,DC=example,DC=test', { exact: true }).click();
+  await expect(adsieditList).toContainText('PS-Readers');
+
   // The ADUC window was opened before these PowerShell mutations. It must
   // refresh from the same Host directory without copying it into WS.state.ad.
   const aduc = runtime.locator('.hosted-aduc');
