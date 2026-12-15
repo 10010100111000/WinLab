@@ -2455,7 +2455,7 @@ MOUNTVOL drive: /S
   /* ================================================================ launchers */
   const LAUNCH = [
     ['notepad', 'notepad', 'Notepad'], ['servermanager', 'servermanager', 'Server Manager'], ['services.msc', 'services', 'Services'], ['sysdm.cpl', 'sysdm', 'System Properties'],
-    ['timedate.cpl', 'timedate', 'Date and Time'], ['control', 'control', 'Control Panel'], ['ncpa.cpl', 'ncpa', 'Network Connections'], ['dsa.msc', 'dsa', 'Active Directory Users and Computers'],
+    ['timedate.cpl', 'timedate', 'Date and Time'], ['control', 'control', 'Control Panel'], ['ncpa.cpl', 'ncpa', 'Network Connections'], ['dsa.msc', 'dsa', 'Active Directory Users and Computers'], ['adsiedit.msc', 'adsiedit', 'ADSI Edit'],
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
