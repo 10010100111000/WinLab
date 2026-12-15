@@ -1990,8 +1990,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(personCategory.ok).toBe(true);
     if (personCategory.ok) {
-      expect(personCategory.result.objects.some(object => object.rdnValue === 'Administrator')).toBe(true);
-      expect(personCategory.result.objects.every(object => object.objectClasses.includes('user') && !object.objectClasses.includes('computer'))).toBe(true);
+      const personObjects = (personCategory.result as { objects: Array<{ rdnValue: string; objectClasses: string[] }> }).objects;
+      expect(personObjects.some(object => object.rdnValue === 'Administrator')).toBe(true);
+      expect(personObjects.every(object => object.objectClasses.includes('user') && !object.objectClasses.includes('computer'))).toBe(true);
     }
 
     const invalid = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
