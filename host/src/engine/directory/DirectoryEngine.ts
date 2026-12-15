@@ -845,6 +845,8 @@ function createForest(
   }, { objectSid: 'S-1-5-32-555' });
 
   const administrator = addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Administrator', 500, 512, 513);
+  // The built-in domain Administrator supports both down-level and UPN logon names.
+  administrator.attributes.userPrincipalName = stringValue('Administrator@' + domainDnsName);
   addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Guest', 501, 514, 514);
   addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'krbtgt', 502, 514, 513);
 
