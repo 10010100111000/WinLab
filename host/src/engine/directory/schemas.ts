@@ -60,7 +60,7 @@ const DirectoryFilterSchema: z.ZodType<DirectoryFilter> = z.lazy(() => z.union([
 ]));
 
 const directoryFilterAttributes = new Set([
-  'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid',
+  'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectcategory', 'objectguid', 'objectsid',
   'samaccountname', 'userprincipalname', 'displayname', 'description', 'givenname', 'sn',
   'useraccountcontrol', 'primarygroupid', 'member', 'memberof', 'manager', 'dnshostname',
   'serviceprincipalname', 'gplink', 'gpoptions', 'fsmoroleowner', 'gpcfilesyspath',
