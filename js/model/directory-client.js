@@ -373,6 +373,11 @@
       notify();
       return result;
     },
+    leaveDomain: async args => {
+      const result = (await request('protocol', 'domain.leave', args)).result;
+      notify();
+      return result;
+    },
     joinStatus: async () => (await request('protocol', 'domain.join.status', {})).result,
     partitions: args => read('partition.list', args),
     preflight: args => read('forest.preflight', args),
