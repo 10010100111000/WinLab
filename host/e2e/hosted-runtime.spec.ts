@@ -1008,6 +1008,23 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
     await run("Enable-ADAccount -Identity ps-alice");
     await D.signIn('ps-alice', alicePassword);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try { await D.signIn('ps-alice', 'Wrong-Hosted-Password!2026'); }
+      catch (_) { /* expected invalid-password response; the Host records each failure */ }
+    }
+    let lockedCorrectPasswordRejected = false;
+    try { await D.signIn('ps-alice', alicePassword); }
+    catch (cause: any) { lockedCorrectPasswordRejected = cause?.code === 'ACCOUNT_LOCKED'; }
+    if (!lockedCorrectPasswordRejected) throw new Error('Correct password must be rejected while the Domain account is locked.');
+    const lockedSearch = await run('Search-ADAccount -LockedOut -UsersOnly');
+    if (!lockedSearch.output.includes('ps-alice')) throw new Error('Search-ADAccount -LockedOut did not return the locked user.');
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    await run('Unlock-ADAccount -Identity ps-alice -Confirm:$false');
+    await D.signOut();
+    await D.signIn('ps-alice', alicePassword);
+    await D.signOut();
+    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
     const beforeDenied = await revision();
     const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
     if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');
