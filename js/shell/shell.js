@@ -326,16 +326,15 @@
         pw.value = ''; pw.focus(); return;
       }
 
-      // A Domain principal receives local built-in group SIDs only when the
-      // member computer explicitly contains that Domain SID in its local group.
-      if (identity && identity.logonType === 'domain' && !WS.sys.isDC()
-        && WS.local && WS.local.groupsForToken) {
-        const localGroupSids = WS.local.groupsForToken(identity.tokenSids || []).map(group => group.sid);
-        identity.tokenSids = [...new Set([...(identity.tokenSids || []), ...localGroupSids])];
-      }
+      // Domain group SIDs are cached independently of local group membership.
+      // Evaluate local groups now for logon rights, then expand them again when
+      // the new local session token is created.
+      const localGroupSids = identity && identity.logonType === 'domain' && !WS.sys.isDC()
+        && WS.local && WS.local.groupsForToken
+        ? WS.local.groupsForToken(identity.tokenSids || []).map(group => group.sid) : [];
 
       const groups = identity && identity.logonType === 'domain'
-        ? (Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).filter(Boolean)
+        ? [...new Set([...(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]), ...localGroupSids])].filter(Boolean)
         : identity && identity.principalSid
           ? [identity.principalSid, ...(WS.local && WS.local.groupsOf ? WS.local.groupsOf(identity.principalName)
             .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid) : [])]
@@ -381,10 +380,16 @@
   }
 
   function startSession(user, identity = null) {
+    const sessionIdentity = identity ? { ...identity } : null;
+    if (sessionIdentity && sessionIdentity.logonType === 'domain' && !WS.sys.isDC()
+      && WS.local && WS.local.groupsForToken) {
+      const localGroupSids = WS.local.groupsForToken(sessionIdentity.tokenSids || []).map(group => group.sid);
+      sessionIdentity.tokenSids = [...new Set([...(sessionIdentity.tokenSids || []), ...localGroupSids])];
+    }
     WS.session = { loggedIn: true, user,
-      domain: identity && identity.logonType === 'local' ? WS.state.system.computerName
-        : identity && identity.domain || WS.state.system.domain || WS.state.system.computerName,
-      logonTime: new Date().toISOString(), ...(identity || {}) };
+      domain: sessionIdentity && sessionIdentity.logonType === 'local' ? WS.state.system.computerName
+        : sessionIdentity && sessionIdentity.domain || WS.state.system.domain || WS.state.system.computerName,
+      logonTime: new Date().toISOString(), ...(sessionIdentity || {}) };
     clearOverlay();
     if (WS.personal) WS.personal.apply();
     if (WS.proc) WS.proc.onLogon();
