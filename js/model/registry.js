@@ -12,7 +12,7 @@
   const norm = value => String(value == null ? '' : value).replace(/\//g, '\\').replace(/^\\+|\\+$/g, '');
   const keyId = value => norm(value).toLowerCase();
   const valueId = value => String(value == null ? '' : value).toLowerCase();
-  const SID_PATTERN = /^S-\\d-(?:\\d+-)+\\d+$/i;
+  const SID_PATTERN = /^S-\d-(?:\d+-)+\d+$/i;
   function currentSid() {
     const session = WS.session || {};
     const identity = session.identity || session.token || null;
@@ -28,7 +28,7 @@
       ? (session.user.name || session.user.username || session.user.samAccountName)
       : session.user;
     const name = typeof rawUser === 'string' && rawUser.trim() ? rawUser.trim() : 'Administrator';
-    const localName = name.includes('\\\\') ? name.slice(name.lastIndexOf('\\\\') + 1) : name;
+    const localName = name.includes('\\') ? name.slice(name.lastIndexOf('\\') + 1) : name;
     const local = WS.local && typeof WS.local.user === 'function' ? WS.local.user(localName) : null;
     if (local && typeof local.sid === 'string' && SID_PATTERN.test(local.sid)) return local.sid;
     throw new Error('Cannot resolve the current interactive user SID for HKCU. The active Windows session must provide a valid user SID or a resolvable local account.');
