@@ -90,7 +90,7 @@ export interface ResultantRegistryPolicyValue {
 }
 export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
   values: ResultantRegistryPolicyValue[];
-  deletedValues: Array<{ key: string; valueName: string; deletedByGpoId: string; deletedByGpoName: string }>;
+  deletedValues: Array<{ key: string; valueName: string; deleteAll?: boolean; deletedByGpoId: string; deletedByGpoName: string }>;
   unsupportedDirectives: Array<{ key: string; valueName: string; gpoObjectId: string; displayName: string }>;
 } {
   const values = new Map<string, ResultantRegistryPolicyValue>();
