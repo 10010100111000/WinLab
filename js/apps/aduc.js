@@ -264,6 +264,7 @@
     ];
     const str = value => [{ type: 'string', value }];
     const int = value => [{ type: 'integer', value }];
+    const isLocked = o => { const value = val(o, 'lockoutTime')[0]; return Number.isFinite(value) && value > 0 && Date.now() - value < 15 * 60 * 1000; };
     const fail = (code, message) => Object.assign(new Error(message), { code });
     const errorText = cause => (cause.code ? cause.code + ': ' : '') + (cause.message || 'Host Directory operation failed.');
     const report = cause => WS.ui.msgbox({ title, icon: 'error', message: errorText(cause) });
@@ -451,6 +452,14 @@
             return D.resetPassword(o.id, password.value, r);
           } });
       } finally { password.value = confirm.value = ''; }
+    });
+    const unlock = action(async o => {
+      const ctx = currentGuard(); useObject(o, ctx);
+      if (type(o) !== 'user' || !isLocked(o)) return;
+      await edit(o, ctx, { title: 'Unlock Account', content: h('div',
+        F.note('Unlock the account ' + o.distinguishedName + '?'),
+        F.note('This clears the current lockout and failed-password counter. It does not enable a disabled account.')),
+        submit: r => D.unlockAccount(o.id, r) });
     });
     const membership = action(async o => {
       const ctx = currentGuard(); useObject(o, ctx);
@@ -695,6 +704,7 @@
       canNew(o) ? { label: '&New', items: () => createMenu(o) } : null,
       { label: '&Security...', icon: I.key, action: () => security(o) },
       type(o) === 'user' ? { label: 'Reset &Password...', action: () => reset(o) } : null,
+      type(o) === 'user' && isLocked(o) ? { label: '&Unlock Account', action: () => unlock(o) } : null,
       account(o) ? { label: '&Enable Account', action: () => setEnabled(o, true) } : null,
       account(o) ? { label: '&Disable Account', action: () => setEnabled(o, false) } : null,
       principal(o) ? { label: type(o) === 'group' ? '&Members...' : 'Member &Of...', action: () => membership(o) } : null,
