@@ -606,6 +606,33 @@ describe('Directory Authentication Engine', () => {
     expect(recoveredUser.attributes.lockoutTime).toEqual([{ type: 'integer', value: 0 }]);
   });
 
+  it('allows a current Domain Admin to unlock another locked Domain user', async () => {
+    const { domain, user: alice } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const adminPassword = 'Domain-Admin!2026';
+    const userPassword = 'Alice-User!2026';
+    expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id, adminPassword,
+      repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
+    expect((await auth.setPassword(labId, machineId, runtimeId, alice.id, userPassword,
+      repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
+
+    const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
+    expect(adminLogin.ok).toBe(true);
+    if (!adminLogin.ok) return;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026');
+    }
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', userPassword))
+      .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
+
+    const unlocked = await auth.unlockAccount(labId, machineId, runtimeId,
+      adminLogin.session.sessionId, alice.id, repository.lab.runtimeState.directoryRevision);
+    expect(unlocked).toMatchObject({ ok: true, result: { userObjectId: alice.id } });
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', userPassword)).toMatchObject({ ok: true });
+  });
+
   it('rejects disabled accounts and refuses password provisioning from a non-DC Runtime', async () => {
     const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas).find(item => item.partitionId === domain.namingContextPartitionId)!;
