@@ -6,6 +6,7 @@ import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '..
 import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { DirectoryEngine } from './DirectoryEngine';
 import { DirectoryAuthenticationEngine } from './DirectoryAuthenticationEngine';
+import { DEFAULT_ACCOUNT_LOCKOUT_POLICY } from './AccountLockoutPolicy';
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 
 class MemorySecretStorage implements SecretVaultStorage {
