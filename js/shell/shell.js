@@ -186,51 +186,121 @@
   function login() {
     const pw = h('input', { type: 'password', placeholder: 'Password' });
     const msg = h('div.msg');
-    const user = WS.state.system.domain ? `${WS.state.system.domain.split('.')[0].toUpperCase()}\\Administrator` : 'Administrator';
-    // Interactive logon: Don't display last signed-in -> an empty user name box instead of the last user's tile
+    const system = WS.state.system;
+    const isMember = !!system.domain && !WS.sys.isDC();
+    const defaultUser = system.domain ? system.domain.split('.')[0].toUpperCase() + '\\Administrator' : 'Administrator';
     const hideLast = gpComp('DontDisplayLastUserName') === true;
-    const name = hideLast ? h('input', { type: 'text', placeholder: 'User name', spellcheck: false }) : null;
+    // A member computer must allow both DOMAIN\user and .\local-user logons.
+    const name = isMember || hideLast ? h('input', {
+      type: 'text', placeholder: 'User name', spellcheck: false,
+      value: isMember ? defaultUser : ''
+    }) : null;
     const submit = async () => {
       const attemptedName = name ? name.value.trim() : 'Administrator';
-      const recordLogon = (id, account, message) => {
-        if (WS.evt && WS.evt.audit) WS.evt.audit(id, 'Logon', message, [[
-          id === 4624 ? 'New Logon' : 'Account For Which Logon Failed',
-          [['Account Name', account || 'Administrator'], ['Account Domain', WS.state.system.domain || WS.state.system.computerName]]
-        ]]);
+      const recordLogon = (id, account, accountDomain) => {
+        if (WS.evt && WS.evt.audit) WS.evt.audit(id, 'Logon',
+          id === 4624 ? 'An account was successfully logged on.' : 'An account failed to log on.',
+          [[id === 4624 ? 'New Logon' : 'Account For Which Logon Failed',
+            [['Account Name', account || 'Administrator'], ['Account Domain', accountDomain || system.domain || WS.sys.name]]]]);
       };
-      if (name) {
-        const n = name.value.trim().toLowerCase(), d = WS.state.system.domain ? WS.state.system.domain.split('.')[0].toLowerCase() : null;
-        const okName = n === 'administrator' || (d && (n === `${d}\\administrator` || n === `administrator@${WS.state.system.domain.toLowerCase()}`)) || n === `${WS.state.system.computerName.toLowerCase()}\\administrator` || n === '.\\administrator';
-        if (!okName || pw.value !== WS.state.system.adminPassword) {
-          recordLogon(4625, attemptedName, 'An account failed to log on.');
-          msg.textContent = 'The user name or password is incorrect. Try again.';
-          pw.value = ''; pw.focus(); return;
-        }
-      }
-      if (pw.value !== WS.state.system.adminPassword) {
-        recordLogon(4625, attemptedName, 'An account failed to log on.');
+      const genericFailure = () => {
+        recordLogon(4625, attemptedName);
         msg.textContent = 'The user name or password is incorrect. Try again.';
+        pw.value = ''; pw.focus();
+      };
+      if (!pw.value) { genericFailure(); return; }
+
+      let identity = null, accountName = attemptedName, accountDomain = system.domain || WS.sys.name;
+      try {
+        if (WS.sys.isDC() && WS.ad) {
+          const verified = WS.ad.verify(attemptedName, pw.value);
+          if (!verified.ok) { genericFailure(); return; }
+          const user = WS.ad.resolveIdentity(verified.user, 'user');
+          identity = { principalSid: user && user.sid || null, principalName: verified.user,
+            authenticationType: 'domain-interactive', logonType: 'domain' };
+          accountName = verified.user;
+          accountDomain = WS.ad.netbios();
+        } else if (isMember) {
+          const raw = attemptedName || defaultUser;
+          const lower = raw.toLowerCase();
+          const domainDns = system.domain.toLowerCase();
+          const netbios = system.domain.split('.')[0].toLowerCase();
+          let domainUser = null, localUser = null;
+          if (raw.includes('@')) {
+            const at = raw.lastIndexOf('@');
+            if (raw.slice(at + 1).toLowerCase() === domainDns) domainUser = raw;
+            else if (at < 1) { genericFailure(); return; }
+            else { genericFailure(); return; }
+          } else if (raw.includes('\\')) {
+            const split = raw.indexOf('\\'), prefix = raw.slice(0, split).toLowerCase(), user = raw.slice(split + 1);
+            if (prefix === netbios || prefix === domainDns) domainUser = user;
+            else if (prefix === '.' || prefix === WS.sys.name.toLowerCase()) localUser = user;
+            else { genericFailure(); return; }
+          } else domainUser = raw;
+          if (domainUser) {
+            if (!WS.directory || !WS.directory.available()) {
+              msg.textContent = 'The Domain Controller is unavailable. Check the network connection and try again.';
+              pw.value = ''; pw.focus(); return;
+            }
+            const authenticated = await WS.directory.signIn(domainUser, pw.value);
+            if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
+              genericFailure(); return;
+            }
+            identity = { principalSid: authenticated.principalSid,
+              principalName: authenticated.principalName || domainUser,
+              domain: authenticated.domainDnsName || system.domain,
+              authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
+              logonType: 'domain', serverAddress: authenticated.serverAddress,
+              serverMachineId: authenticated.serverMachineId };
+            accountName = identity.principalName;
+            accountDomain = system.domain;
+          } else {
+            const verified = WS.local && WS.local.verify(localUser, pw.value);
+            if (!verified || !verified.ok) { genericFailure(); return; }
+            identity = { principalSid: verified.user.sid, principalName: verified.user.name,
+              authenticationType: 'local', logonType: 'local' };
+            accountName = verified.user.name;
+            accountDomain = WS.sys.name;
+          }
+        } else {
+          const raw = attemptedName || 'Administrator';
+          const localName = raw.includes('\\') ? raw.slice(raw.indexOf('\\') + 1) : raw;
+          const verified = WS.local && WS.local.verify(localName, pw.value);
+          if (!verified || !verified.ok) { genericFailure(); return; }
+          identity = { principalSid: verified.user.sid, principalName: verified.user.name,
+            authenticationType: 'local', logonType: 'local' };
+          accountName = verified.user.name;
+          accountDomain = WS.sys.name;
+        }
+      } catch (cause) {
+        recordLogon(4625, attemptedName);
+        msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
+          ? 'The Domain Controller is unavailable. Check the network connection and try again.'
+          : 'The user name or password is incorrect. Try again.';
         pw.value = ''; pw.focus(); return;
       }
+
+      const groups = identity && identity.logonType === 'domain'
+        ? [identity.principalSid].filter(Boolean)
+        : identity && identity.principalSid ? [identity.principalSid, 'S-1-5-32-544'] : ['S-1-5-32-544'];
       if (WS.sec && WS.sec.userRightAllows
-        && !WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['BUILTIN\\Administrators', 'S-1-5-32-544'])) {
-        recordLogon(4625, attemptedName, 'An account failed to log on because the account was not granted the requested logon type.');
+        && !WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', groups)) {
+        recordLogon(4625, accountName, accountDomain);
         msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
         pw.value = ''; pw.focus(); return;
       }
-      recordLogon(4624, attemptedName, 'An account was successfully logged on.');
+      recordLogon(4624, accountName, accountDomain);
       msg.textContent = 'Welcome';
-      await U.sleep(900);
+      await U.sleep(500);
       if (WS.session.resume) { resumeSession(); return; }
-      startSession('Administrator');
-      // after an unexpected shutdown, the first administrator to sign in is asked why (Shutdown Event Tracker)
+      startSession(accountName, identity);
       if (WS.state.system.unexpectedShutdown && WS.shell.unexpectedShutdownTracker) setTimeout(() => WS.shell.unexpectedShutdownTracker(), 600);
     };
     pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
     if (name) name.addEventListener('keydown', e => { if (e.key === 'Enter') pw.focus(); });
     showOverlay('login',
       h('div.bg', { style: { background: wallpaperStyle(), zIndex: -1, filter: 'blur(20px)' } }),
-      h('div.avatar', { html: I.user }), name ? h('div.pw.user', name) : h('div.name', user),
+      h('div.avatar', { html: I.user }), name ? h('div.pw.user', name) : h('div.name', defaultUser),
       h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
       msg,
       h('div.reset', { onClick: resetLab }, 'Forgot the password? Reset the lab'));
@@ -248,8 +318,8 @@
     location.reload();
   }
 
-  function startSession(user) {
-    WS.session = { loggedIn: true, user, domain: WS.state.system.domain || WS.state.system.computerName, logonTime: new Date().toISOString() };
+  function startSession(user, identity = null) {
+    WS.session = { loggedIn: true, user, domain: identity && identity.domain || WS.state.system.domain || WS.state.system.computerName, logonTime: new Date().toISOString(), ...(identity || {}) };
     clearOverlay();
     if (WS.personal) WS.personal.apply();
     if (WS.proc) WS.proc.onLogon();
