@@ -193,6 +193,7 @@ function publicMembership(lab: LabRecord, machineId: string) {
     computerObjectId: pending.computerObjectId, preparedAt: pending.preparedAt,
     credentialState: pending.machineTrustRef ? 'paired' as const : 'legacy-verifier' as const,
     domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
+    domainGuid: lab.runtimeState.domains[pending.domainId].domainGuid,
     joined: phase==='joined', trustEstablished: phase==='joined', secureChannel: secureChannelState }
     : { kind: 'workgroup' as const, joined: false as const, trustEstablished: false as const, secureChannel:'not-established' as const };
 }
@@ -206,7 +207,14 @@ export class DomainJoinEngine {
     if (!z.object({}).strict().safeParse(request).success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Status accepts no arguments.');
     const lab = await this.repository.getLab(labId);
     const caller = checkCaller(lab, machineId, runtimeId);
-    return caller.ok ? { ok: true, result: publicMembership(lab, machineId) } : caller;
+    if (!caller.ok) return caller;
+    const membership = publicMembership(lab, machineId);
+    const domain = membership.domainId ? lab.runtimeState.domains[membership.domainId] : null;
+    return { ok: true, result: {
+      ...membership,
+      ...(domain ? { domainGuid: domain.domainGuid } : {}),
+      directoryRevision: lab.runtimeState.directoryRevision
+    } };
   }
   async preflight(labId: string, machineId: string, runtimeId: string, request: unknown, correlationId: string = crypto.randomUUID()): Promise<Result<unknown>> {
     const parsed = requestSchema.safeParse(request);
