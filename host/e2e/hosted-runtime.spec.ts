@@ -2644,6 +2644,7 @@ test('System Properties joins and leaves a Hosted Domain through the native memb
 
 test('member logon rights derive local Administrators only from this Machine alias membership', async ({ page }) => {
   await page.goto('/');
+  await page.locator('.machine-tab').nth(1).click();
   const runtime = await getRuntimeFrame(page, 'server-02');
   await finishOobe(runtime, 'Member-Local-Group-Test!2026');
   const result = await runtime.evaluate(() => {
@@ -2694,6 +2695,7 @@ test('member logon rights derive local Administrators only from this Machine ali
 
 test('cached domain logons enforce the cached-logon count, replace old verifiers and have no wall-clock TTL', async ({ page }) => {
   await page.goto('/');
+  await page.locator('.machine-tab').nth(1).click();
   const runtime = await getRuntimeFrame(page, 'server-02');
   await finishOobe(runtime, 'Cached-Logon-Policy-Test!2026');
   const result = await runtime.evaluate(async () => {
