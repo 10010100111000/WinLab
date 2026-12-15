@@ -1297,16 +1297,17 @@
         const n = toStr(getProp(m, 'Name') || m);
         if (!(await ctx.confirm(add ? 'Add member' : 'Remove member', `${n} ${add ? 'to' : 'from'} ${g.name}`))) continue;
         let r;
-        const domainQualified = n.includes('\\\\') && !/^NT AUTHORITY\\\\/i.test(n);
+        const separator = String.fromCharCode(92);
+        const domainQualified = n.includes(separator) && !n.toLowerCase().startsWith('nt authority' + separator);
         if (domainQualified && WS.directory && WS.directory.hosted()) {
           const domain = (await WS.directory.domain()).result;
-          const identity = n.slice(n.lastIndexOf('\\\\') + 1);
+          const identity = n.slice(n.lastIndexOf(separator) + 1);
           const principal = await WS.directory.findIdentity(identity, null, domain.namingContextPartitionId);
           if (!principal || !['user', 'group', 'computer'].includes(WS.directory.structuralClass(principal)) || !principal.objectSid) {
             r = { ok: false, code: 'PrincipalNotFound', error: `Principal ${n} was not found in the Domain.` };
           } else {
             const sam = WS.directory.attribute(principal, 'sAMAccountName')[0] || principal.rdnValue;
-            const display = domain.netbiosName + '\\\\' + sam;
+            const display = domain.netbiosName + separator + sam;
             r = add
               ? WS.local.addDomainMember(g.name, principal.objectSid, display)
               : WS.local.removeDomainMember(g.name, principal.objectSid);
