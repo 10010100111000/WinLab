@@ -1988,7 +1988,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       partitionId: domain.namingContextPartitionId,
       filter: { op: 'eq', attribute: 'objectCategory', value: { type: 'string', value: 'person' } }
     });
-    expect(personCategory.ok).toBe(true);
+    expect(personCategory.ok, JSON.stringify(personCategory)).toBe(true);
     if (personCategory.ok) {
       const personObjects = (personCategory.result as { objects: Array<{ rdnValue: string; objectClasses: string[] }> }).objects;
       expect(personObjects.some(object => object.rdnValue === 'Administrator')).toBe(true);
