@@ -17,7 +17,9 @@
   }
   async function request(engine, operation, args = {}) {
     if (!available()) throw error('RuntimeNotReady', 'The Host Directory connection is unavailable.');
-    if (authPending && (engine === 'directory' || operation === 'session.get')) {
+    const identityBoundRead = engine === 'directory' || (engine === 'auth'
+      && ['session.get', 'account.policy.get'].includes(operation));
+    if (authPending && identityBoundRead) {
       throw error('AuthenticationInProgress', 'Wait for the current authentication operation to finish.');
     }
     const epoch = authEpoch;
@@ -40,14 +42,14 @@
     if (engine === 'directory' && (!Number.isSafeInteger(response.directoryRevision) || response.directoryRevision < 0)) {
       throw error('InvalidMessage', 'The Host did not provide a valid Directory Revision.');
     }
-    if (engine === 'directory' && epoch !== authEpoch) {
+    if (identityBoundRead && epoch !== authEpoch) {
       throw error('AuthenticationChanged', 'The directory identity changed during the request.');
     }
     return response;
   }
   const read = (operation, args) => request('directory', operation, args);
   async function auth(operation, args) {
-    if (operation === 'session.get') return (await request('auth', operation, args)).result;
+    if (['session.get', 'account.policy.get'].includes(operation)) return (await request('auth', operation, args)).result;
     if (authPending) throw error('AuthenticationInProgress', 'A credential or session operation is already in progress.');
     authPending = true;
     ++authEpoch;
@@ -398,7 +400,7 @@
     resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
     changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
     unlockAccount: (userObjectId, expectedRevision) => auth('account.unlock', revisionArgs({ userObjectId }, expectedRevision)),
-    accountLockoutPolicy: async () => (await request('auth', 'account.policy.get', {})).result,
+    accountLockoutPolicy: () => auth('account.policy.get', {}),
     get: args => read('object.get', args),
     gpos: args => read('gpo.list', args || {}),
     effectiveGpos: (targetObjectId, category, domainControllerId) =>

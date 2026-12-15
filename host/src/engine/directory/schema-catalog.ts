@@ -118,6 +118,36 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       systemOnly: false,
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/01cf3969-bc7f-4294-9223-f15668557f5f'
     }, ldapDisplayName: 'userAccountControl', attributeSyntax: 'integer', singleValued: true, systemOnly: false, schemaIdGuid: 'bf967a68-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '4c164200-20c0-11d0-a768-00aa006e0529', writePolicy: 'normal' },
+  // Authentication Engine owns these values. Register native attribute identities
+  // for ACL-checked reads, but deliberately reject direct object create/update.
+  // Timestamp values use Unix milliseconds in WinLab, not native FILETIME.
+  badPwdCount: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.12',
+      attributeSyntaxOid: '2.5.5.9',
+      omSyntax: 2,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/16b90560-0dc4-4e36-be2f-f97f5e764a6c'
+    }, ldapDisplayName: 'badPwdCount', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
+    schemaIdGuid: 'bf96792e-0de6-11d0-a285-00aa003049e2', attributeSecurityGuid: '5f202010-79a5-11d0-9020-00c04fc2d4cf', writePolicy: 'dedicated-operation' },
+  badPasswordTime: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.49',
+      attributeSyntaxOid: '2.5.5.16',
+      omSyntax: 65,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/eaf99523-892c-4c12-be94-d2ba412b04e8'
+    }, ldapDisplayName: 'badPasswordTime', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
+    schemaIdGuid: 'bf96792d-0de6-11d0-a285-00aa003049e2', writePolicy: 'dedicated-operation' },
+  lockoutTime: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.662',
+      attributeSyntaxOid: '2.5.5.16',
+      omSyntax: 65,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/aaf0570e-2e1c-4697-882f-719b5f391df4'
+    }, ldapDisplayName: 'lockoutTime', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
+    schemaIdGuid: '28630ebf-41d5-11d1-a9c1-0000f80367c1', writePolicy: 'dedicated-operation' },
   primaryGroupID: { adSchema: {
       attributeId: '1.2.840.113556.1.4.98',
       attributeSyntaxOid: '2.5.5.9',

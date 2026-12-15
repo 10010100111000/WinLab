@@ -1019,24 +1019,43 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       contentBase64: btoa(lockoutTemplate)
     }, await revision());
     if (!policyWrite.ok) throw new Error('Could not configure Default Domain Policy lockout settings: ' + JSON.stringify(policyWrite));
+    const policy = await D.accountLockoutPolicy();
+    if (policy.threshold !== 5 || policy.durationMs !== 900000 || policy.observationWindowMs !== 900000) {
+      throw new Error('Unexpected effective lockout policy: ' + JSON.stringify(policy));
+    }
+    await D.signOut();
     await D.signIn('ps-alice', alicePassword);
+    await D.signOut();
     for (let attempt = 0; attempt < 5; attempt += 1) {
+      let failureCode: string | undefined;
       try { await D.signIn('ps-alice', 'Wrong-Hosted-Password!2026'); }
-      catch (_) { /* expected invalid-password response; the Host records each failure */ }
+      catch (cause: any) { failureCode = cause?.code; }
+      const expectedCode = attempt === 4 ? 'ACCOUNT_LOCKED' : 'INVALID_CREDENTIALS';
+      if (failureCode !== expectedCode) throw new Error('Unexpected lockout response: ' + failureCode);
     }
     let lockedCorrectPasswordRejected = false;
     try { await D.signIn('ps-alice', alicePassword); }
     catch (cause: any) { lockedCorrectPasswordRejected = cause?.code === 'ACCOUNT_LOCKED'; }
     if (!lockedCorrectPasswordRejected) throw new Error('Correct password must be rejected while the Domain account is locked.');
-    const lockedSearch = await run('Search-ADAccount -LockedOut -UsersOnly');
-    if (!lockedSearch.output.includes('ps-alice')) throw new Error('Search-ADAccount -LockedOut did not return the locked user.');
-    await D.signOut();
+    // Query and recover the locked account as a separate authorized administrator.
     await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const lockedUser = await find('ps-alice', 'user');
+    const lockedTime = D.attribute(lockedUser, 'lockoutTime')[0];
+    const badCount = D.attribute(lockedUser, 'badPwdCount')[0];
+    if (!(lockedTime > 0) || badCount !== 5) {
+      throw new Error('Host lockout attributes were missing from the authorized projection: ' + JSON.stringify({ lockedTime, badCount }));
+    }
+    const lockedSearch = await run('Search-ADAccount -LockedOut -UsersOnly');
+    if (!lockedSearch.output.includes('ps-alice')) throw new Error('Search-ADAccount -LockedOut did not return the locked user: ' + lockedSearch.output);
     await run('Unlock-ADAccount -Identity ps-alice -Confirm:$false');
+    const unlockedSearch = await run('Search-ADAccount -LockedOut -UsersOnly');
+    if (unlockedSearch.output.includes('ps-alice')) throw new Error('Unlocked user was still listed as locked.');
     await D.signOut();
     await D.signIn('ps-alice', alicePassword);
-    await D.signOut();
-    await D.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const ordinarySession = await D.session();
+    if (!ordinarySession.authenticated || ordinarySession.principalSid !== createdUser.objectSid) {
+      throw new Error('The denied-write test must run as the ordinary domain user.');
+    }
     const beforeDenied = await revision();
     const denied = await run("Set-ADGroup -Identity PS-Readers -Description 'Unauthorized change'", true);
     if (await revision() !== beforeDenied) throw new Error('Denied write changed the directory revision');

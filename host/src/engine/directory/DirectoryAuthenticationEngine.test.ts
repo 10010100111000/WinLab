@@ -633,9 +633,46 @@ describe('Directory Authentication Engine', () => {
     expect(await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', userPassword))
       .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
 
+    // Verify the same ACL-filtered projection consumed by ADUC and PowerShell.
+    // Internal durable state alone does not prove that an authorized query can see it.
+    const context = lockoutAuth.getContext(adminLogin.session.sessionId, labId, machineId, runtimeId);
+    if (!context) throw new Error('Administrator session missing');
+    const invoke = (operation: string, args: unknown) =>
+      directory.execute(labId, machineId, runtimeId, operation, args, 'corr-lockout-' + operation, context);
+    const state = {
+      badPwdCount: [{ type: 'integer', value: 5 }],
+      badPasswordTime: [{ type: 'integer', value: fixedNow }],
+      lockoutTime: [{ type: 'integer', value: fixedNow }]
+    };
+    expect(await invoke('object.get', { objectId: alice.id })).toMatchObject({
+      ok: true, result: { attributes: state }
+    });
+    expect(await invoke('object.search', { partitionId: domain.namingContextPartitionId,
+      baseDn: alice.distinguishedName, scope: 'base' })).toMatchObject({
+      ok: true, result: { total: 1, objects: [{ attributes: state }] }
+    });
+    const before = repository.lab.runtimeState.directoryRevision;
+    for (const name of ['badPwdCount', 'badPasswordTime', 'lockoutTime']) {
+      const directWrite = await invoke('object.update', {
+        objectId: alice.id, attributes: { [name]: [{ type: 'integer', value: 0 }] }, expectedRevision: before
+      });
+      expect(directWrite.ok).toBe(false);
+      expect(repository.lab.runtimeState.directoryRevision).toBe(before);
+    }
+    expect(await invoke('object.get', { objectId: alice.id })).toMatchObject({
+      ok: true, result: { attributes: state }
+    });
+
     const unlocked = await lockoutAuth.unlockAccount(labId, machineId, runtimeId,
       adminLogin.session.sessionId, alice.id, repository.lab.runtimeState.directoryRevision);
     expect(unlocked).toMatchObject({ ok: true, result: { userObjectId: alice.id } });
+    expect(await invoke('object.get', { objectId: alice.id })).toMatchObject({
+      ok: true, result: { attributes: {
+        badPwdCount: [{ type: 'integer', value: 0 }],
+        badPasswordTime: [{ type: 'integer', value: 0 }],
+        lockoutTime: [{ type: 'integer', value: 0 }]
+      } }
+    });
     expect(await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', userPassword)).toMatchObject({ ok: true });
   });
 

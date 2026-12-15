@@ -136,6 +136,35 @@ test('authentication transitions invalidate an outstanding directory read', asyn
   await assert.rejects(outstanding, { code: 'AuthenticationChanged' });
 });
 
+test('lockout policy reads preserve an active identity guard and do not notify observers', async () => {
+  const policy = { threshold: 5, durationMs: 900000, observationWindowMs: 900000 };
+  const { client, requests } = createClient(() => ({ ok: true, result: policy }));
+  let notifications = 0;
+  client.subscribe(() => { notifications += 1; });
+  const guard = client.captureIdentityGuard();
+  assert.deepEqual(await client.accountLockoutPolicy(), policy);
+  guard();
+  assert.equal(notifications, 0);
+  assert.equal(requests[0].request.engine, 'auth');
+  assert.equal(requests[0].request.operation, 'account.policy.get');
+});
+
+test('lockout policy reads cannot cross an authentication transition', async () => {
+  let finishPolicy, finishAuth;
+  const { client } = createClient(({ operation }) => {
+    if (operation === 'account.policy.get') return new Promise(resolve => { finishPolicy = resolve; });
+    if (operation === 'domain.join.status') return { ok: true, result: { joined: false } };
+    return new Promise(resolve => { finishAuth = resolve; });
+  });
+  const policy = client.accountLockoutPolicy();
+  const signIn = client.signIn('Administrator', 'fixture-password');
+  await assert.rejects(client.accountLockoutPolicy(), { code: 'AuthenticationInProgress' });
+  finishPolicy({ ok: true, result: {} });
+  await assert.rejects(policy, { code: 'AuthenticationChanged' });
+  finishAuth({ ok: true, result: { authenticated: true } });
+  await signIn;
+});
+
 test('effective GPO lookup uses the target identity and policy category', async () => {
   const { client, requests } = createClient(() => ({
     ok: true, directoryRevision: 12,
