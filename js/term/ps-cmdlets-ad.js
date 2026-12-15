@@ -72,7 +72,7 @@
   const ATTR_ALIAS = { sn: 'Surname', givenname: 'GivenName', mail: 'EmailAddress', samaccountname: 'SamAccountName', userprincipalname: 'UserPrincipalName', l: 'City', st: 'State', telephonenumber: 'OfficePhone', physicaldeliveryofficename: 'Office', displayname: 'DisplayName', objectclass: 'ObjectClass', distinguishedname: 'DistinguishedName', name: 'Name', cn: 'CN', description: 'Description', department: 'Department', title: 'Title', company: 'Company', manager: 'Manager', memberof: 'MemberOf', member: 'Members', enabled: 'Enabled', whencreated: 'whenCreated', whenchanged: 'whenChanged', streetaddress: 'StreetAddress', postalcode: 'PostalCode', protectedfromaccidentaldeletion: 'ProtectedFromAccidentalDeletion', groupscope: 'GroupScope', groupcategory: 'GroupCategory', lockedout: 'LockedOut', passwordneverexpires: 'PasswordNeverExpires', objectguid: 'ObjectGUID', objectsid: 'SID', sid: 'SID', homedirectory: 'HomeDirectory', scriptpath: 'ScriptPath', canonicalname: 'CanonicalName' };
   const attrName = n => ATTR_ALIAS[String(n).toLowerCase()] || Object.keys(ATTR).find(k => k.toLowerCase() === String(n).toLowerCase()) || n;
   const DEFAULTS = {
-    user: ['DistinguishedName', 'Enabled', 'GivenName', 'Name', 'ObjectClass', 'ObjectGUID', 'SamAccountName', 'SID', 'Surname', 'UserPrincipalName'],
+    user: ['DistinguishedName', 'Enabled', 'GivenName', 'LockedOut', 'Name', 'ObjectClass', 'ObjectGUID', 'SamAccountName', 'SID', 'Surname', 'UserPrincipalName'],
     group: ['DistinguishedName', 'GroupCategory', 'GroupScope', 'Name', 'ObjectClass', 'ObjectGUID', 'SamAccountName', 'SID'],
     organizationalUnit: ['City', 'Country', 'DistinguishedName', 'LinkedGroupPolicyObjects', 'ManagedBy', 'Name', 'ObjectClass', 'ObjectGUID', 'PostalCode', 'State', 'StreetAddress'],
     computer: ['DistinguishedName', 'DNSHostName', 'Enabled', 'Name', 'ObjectClass', 'ObjectGUID', 'SamAccountName', 'SID', 'UserPrincipalName'],
@@ -214,6 +214,7 @@
     displayname: ['displayName', 'string'], description: ['description', 'string'],
     givenname: ['givenName', 'string'], surname: ['sn', 'string'], sn: ['sn', 'string'],
     useraccountcontrol: ['userAccountControl', 'integer'], primarygroupid: ['primaryGroupID', 'integer'],
+    badpwdcount: ['badPwdCount', 'integer'], lockouttime: ['lockoutTime', 'integer'],
     grouptype: ['groupType', 'integer'], dnshostname: ['dNSHostName', 'string'],
     serviceprincipalname: ['servicePrincipalName', 'string'],
     member: ['member', 'dn'], memberof: ['memberOf', 'dn']
@@ -331,6 +332,7 @@
       samaccountname: 'SamAccountName', userprincipalname: 'UserPrincipalName',
       givenname: 'GivenName', sn: 'Surname', description: 'Description', displayname: 'DisplayName',
       useraccountcontrol: 'UserAccountControl', primarygroupid: 'PrimaryGroupID',
+      badpwdcount: 'BadLogonCount', lockouttime: 'AccountLockoutTime',
       grouptype: 'GroupType', dnshostname: 'DNSHostName', serviceprincipalname: 'ServicePrincipalName'
     };
     for (const [key, name] of Object.entries(aliases)) {
@@ -339,6 +341,10 @@
       fields[name] = key === 'serviceprincipalname' ? values : values.length === 1 ? values[0] : values;
     }
     if (typeof fields.UserAccountControl === 'number') fields.Enabled = (fields.UserAccountControl & 2) === 0;
+    const lockoutTime = Number(fields.AccountLockoutTime || 0);
+    fields.LockedOut = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+    fields.AccountLockoutTime = lockoutTime > 0 ? new Date(lockoutTime) : null;
+    if (fields.BadLogonCount == null) fields.BadLogonCount = 0;
     if (typeof fields.GroupType === 'number') {
       const bits = fields.GroupType >>> 0;
       fields.GroupScope = ({ 2: 'Global', 4: 'DomainLocal', 8: 'Universal' })[bits & 14];
@@ -370,7 +376,7 @@
   };
   const HOSTED_WRITE_NAMES = new Set([
     ...Object.keys(HOSTED_NEW_TYPES), ...Object.keys(HOSTED_SET_TYPES), ...Object.keys(HOSTED_REMOVE_TYPES),
-    'Enable-ADAccount', 'Disable-ADAccount', 'Set-ADAccountPassword',
+    'Enable-ADAccount', 'Disable-ADAccount', 'Unlock-ADAccount', 'Set-ADAccountPassword',
     'Rename-ADObject', 'Move-ADObject', 'Add-ADGroupMember', 'Remove-ADGroupMember', 'Add-ADPrincipalGroupMembership'
   ]);
   const HOSTED_WRITE_FIELDS = new Map([
@@ -512,6 +518,14 @@
       if (p.Recursive) throw hostedError('Recursive deletion is not implemented by the Host Directory Engine.');
       const target = await resolve(p.Identity, type);
       if (await confirm('Remove', target.distinguishedName, true)) await D.remove(target.id, revision);
+      return;
+    }
+    if (name === 'Unlock-ADAccount') {
+      requireHostedParams(p, ['Identity']);
+      const target = await resolve(p.Identity, 'user');
+      if (await confirm('Unlock', target.distinguishedName)) {
+        await D.unlockAccount(target.id, revision);
+      }
       return;
     }
     if (name === 'Enable-ADAccount' || name === 'Disable-ADAccount') {
