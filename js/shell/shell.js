@@ -326,6 +326,14 @@
         pw.value = ''; pw.focus(); return;
       }
 
+      // A Domain principal receives local built-in group SIDs only when the
+      // member computer explicitly contains that Domain SID in its local group.
+      if (identity && identity.logonType === 'domain' && !WS.sys.isDC()
+        && WS.local && WS.local.groupsForToken) {
+        const localGroupSids = WS.local.groupsForToken(identity.tokenSids || []).map(group => group.sid);
+        identity.tokenSids = [...new Set([...(identity.tokenSids || []), ...localGroupSids])];
+      }
+
       const groups = identity && identity.logonType === 'domain'
         ? (Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).filter(Boolean)
         : identity && identity.principalSid
