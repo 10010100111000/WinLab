@@ -1431,10 +1431,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     await rejected.getByPlaceholder('Password', { exact: true }).fill(attempt.password);
     await rejected.getByPlaceholder('Password', { exact: true }).press('Enter');
     await expect(rejected).toBeVisible();
+    // Sign-in is asynchronous: wait for the LDAP/Host response to update the
+    // message instead of reading the initially empty element immediately.
+    await expect(rejected.locator('.msg')).toHaveText(/incorrect|locked|disabled|unavailable/i, { timeout: 15_000 });
     const message = await rejected.locator('.msg').textContent();
-    if (!message || !/incorrect|locked|disabled|unavailable/i.test(message)) {
-      throw new Error('Expected ' + attempt.label + ' account to be rejected by interactive logon, got: ' + message);
-    }
     rejectedDomainLogons.push({ label: attempt.label, message });
   }
   expect(rejectedDomainLogons).toHaveLength(2);
