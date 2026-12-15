@@ -398,6 +398,7 @@
     resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
     changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
     unlockAccount: (userObjectId, expectedRevision) => auth('account.unlock', revisionArgs({ userObjectId }, expectedRevision)),
+    accountLockoutPolicy: () => auth('account.policy.get', {}),
     get: args => read('object.get', args),
     gpos: args => read('gpo.list', args || {}),
     effectiveGpos: (targetObjectId, category, domainControllerId) =>
