@@ -292,7 +292,7 @@
     if (WS.sys.isDC()) return dcError();
     const g = findGroup(group);
     if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
-    if (!/^S-1-5-21-(?:\\d+-){2}\\d+-\\d+$/i.test(String(sid || '')) || !String(principalName || '').trim()) {
+    if (!/^S-1-5-21-(?:\d+-){2}\d+-\d+$/i.test(String(sid || '')) || !String(principalName || '').trim()) {
       return { ok: false, code: 'PrincipalNotFound', error: 'A valid Domain SID and principal name are required.' };
     }
     if (!Array.isArray(g.domainMembers)) g.domainMembers = [];
