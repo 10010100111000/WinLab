@@ -182,6 +182,17 @@
     search.list.select([computer.id]); await click('Go to Object');
     t('Go to Object navigates and selects search result', mmc.current().id === sales.id && mmc.selection()[0].id === computer.id);
 
+    const adsieditWin = WS.apps.launch('adsiedit');
+    const adsiedit = adsieditWin && adsieditWin.adsiedit && adsieditWin.adsiedit.mmc;
+    t('ADSI Edit is registered as a separate MMC console', !!adsiedit && adsieditWin.app === 'adsiedit');
+    t('ADSI Edit browses the same directory objects as ADUC', !!adsiedit && adsiedit.list.rows().some(o => o.id === sales.id));
+    if (adsiedit) {
+      adsiedit.select(sales.id);
+      t('ADSI Edit navigates into an OU', adsiedit.current().id === sales.id);
+      t('ADSI Edit shows the OU distinguished name', adsiedit.list.rows().some(o => o.id === user.id));
+      adsieditWin.close();
+    }
+
     c.setAdvanced(true); c.locate(A.root());
     t('Advanced Features shows System container', mmc.list.rows().some(x => x.name === 'System'));
     c.setAdvanced(false); t('turning Advanced Features off hides System again', !mmc.list.rows().some(x => x.name === 'System'));
