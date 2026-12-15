@@ -113,7 +113,7 @@
       iterations: CACHE_ITERATIONS, cachedAt: Date.now(), lastUsed: Date.now()
     };
     const records = cacheState().filter(item => !(item.domainDnsName === domainDnsName
-      && (item.principalName === principalName || item.loginNames.some(name => loginNames.includes(name)))));
+      && (item.principalName === principalName || Array.isArray(item.loginNames) && item.loginNames.some(name => loginNames.includes(name)))));
     records.unshift(record);
     WS.state.domainLogonCache = records.slice(0, count);
     WS.store.changed('security');
