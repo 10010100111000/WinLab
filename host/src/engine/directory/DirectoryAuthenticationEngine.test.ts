@@ -638,6 +638,44 @@ describe('Directory Authentication Engine', () => {
     expect(await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', userPassword)).toMatchObject({ ok: true });
   });
 
+  it('uses Default Domain Policy account lockout settings from the active DC SYSVOL template', async () => {
+    const { domain } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const sysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    const policyGpo = Object.values(replica.objects).find(item =>
+      item.objectClasses.includes('groupPolicyContainer')
+        && item.attributes.displayName?.some(value => value.type === 'string' && value.value === 'Default Domain Policy'));
+    expect(policyGpo).toBeTruthy();
+    const guid = '{' + policyGpo!.objectGuid.toUpperCase() + '}';
+    const path = 'Policies/' + guid + '/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
+    const content = '[System Access]\\r\\nLockoutBadCount = 3\\r\\nLockoutDuration = 2\\r\\nResetLockoutCount = 1\\r\\n';
+    sysvol.files[path] = { path, contentBase64: btoa(content), version: 1, modifiedAt: fixedNow };
+
+    const password = 'Gpo-Lockout-Test!2026';
+    expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id, password,
+      repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await auth.authenticate(labId, machineId, runtimeId, 'Administrator', 'Wrong-GPO-Password!2026'))
+        .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+    }
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'Administrator', 'Wrong-GPO-Password!2026'))
+      .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
+    expect(await auth.authenticate(labId, machineId, runtimeId, 'Administrator', password))
+      .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
+    const locked = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!.objects[administrator.id];
+    expect(locked.attributes.badPwdCount).toEqual([{ type: 'integer', value: 3 }]);
+
+    const afterExpiry = new DirectoryAuthenticationEngine(
+      repository as any, vault, () => fixedNow + 2 * 60 * 1000, undefined, kerberosKeyVault
+    );
+    expect(await afterExpiry.authenticate(labId, machineId, runtimeId, 'Administrator', password))
+      .toMatchObject({ ok: true });
+  });
+
   it('rejects disabled accounts and refuses password provisioning from a non-DC Runtime', async () => {
     const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas).find(item => item.partitionId === domain.namingContextPartitionId)!;
