@@ -575,6 +575,19 @@ export class DirectoryAuthenticationEngine {
     return { ok: true, result: { userObjectId } };
   }
 
+  async getAccountLockoutPolicy(
+    sessionId: string, labId: string, machineId: string, runtimeId: string
+  ): Promise<{ ok: true; result: AccountLockoutPolicy } | DirectoryAuthenticationFailure> {
+    const context = await this.getValidatedContext(sessionId, labId, machineId, runtimeId);
+    if (!context) return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'A current authenticated Domain session is required.' };
+    const lab = await this.repository.getLab(labId);
+    const domain = lab.runtimeState.domains[context.domainId];
+    if (!domain) return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The authenticated Domain is unavailable.' };
+    return { ok: true, result: this.accountLockoutPolicy || resolveDomainAccountLockoutPolicy(
+      lab, domain, context.domainControllerId
+    ) };
+  }
+
   getContext(sessionId: string, labId: string, machineId: string, runtimeId: string): DirectoryAuthContext | null {
     const context = this.sessions.get(sessionId);
     if (!context || context.labId !== labId || context.callerMachineId !== machineId || context.runtimeId !== runtimeId) return null;
