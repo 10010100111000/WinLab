@@ -1356,7 +1356,7 @@
       const info = psobj('Microsoft.PowerShell.Commands.ComputerInfo', {
         WindowsBuildLabEx: '26100.1.amd64fre.ge_release.240331-1435', WindowsCurrentVersion: '6.3', WindowsEditionId: 'ServerDatacenterEval', WindowsInstallationType: 'Server', WindowsInstallDateFromRegistry: new Date(s.installDate),
         WindowsProductName: 'Windows Server 2025 Datacenter Evaluation', WindowsRegisteredOwner: 'Windows User', WindowsSystemRoot: 'C:\\Windows', WindowsVersion: '2009',
-        BiosManufacturer: 'Microsoft Corporation', BiosVersion: 'VRTUAL - 4001628', CsDNSHostName: s.computerName, CsDomain: s.domain || s.workgroup, CsDomainRole: WS.sys.isDC() ? 'PrimaryDomainController' : 'StandaloneServer',
+        BiosManufacturer: 'Microsoft Corporation', BiosVersion: 'VRTUAL - 4001628', CsDNSHostName: s.computerName, CsDomain: s.domain || s.workgroup, CsDomainRole: WS.sys.isDC() ? 'PrimaryDomainController' : (s.domain ? 'MemberServer' : 'StandaloneServer'),
         CsManufacturer: 'Microsoft Corporation', CsModel: 'Virtual Machine', CsName: s.computerName, CsNumberOfLogicalProcessors: 4, CsPartOfDomain: !!s.domain, CsTotalPhysicalMemory: 4294430720, CsWorkgroup: s.workgroup,
         OsName: 'Microsoft Windows Server 2025 Datacenter Evaluation', OsType: 'WINNT', OsVersion: '10.0.26100', OsBuildNumber: '26100', OsArchitecture: '64-bit', OsLanguage: 'en-US', OsLastBootUpTime: new Date(s.lastBoot || new Date()),
         OsProductType: WS.sys.isDC() ? 'DomainController' : 'Server', OsSystemDrive: 'C:', OsWindowsDirectory: 'C:\\Windows', TimeZone: s.timeZone, LogonServer: '\\\\' + s.computerName, HyperVisorPresent: true
