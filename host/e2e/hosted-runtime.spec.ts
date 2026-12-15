@@ -1301,8 +1301,15 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       domainDnsName: preflight.domainDnsName, expectedDomainGuid: preflight.domainGuid,
       expectedRevision: result.directoryRevision, username: 'Administrator', password: 'Hosted-Test-Local!2026'
     });
+    const localMembership = ws.sys.setDomainMembership(preflight.domainDnsName);
+    if (!localMembership.ok) throw new Error(localMembership.error);
+    await ws.shell.restart();
+    await ws.runtime.publishMachineFactsAndWait();
+    const postRestartStatus = await ws.directory.joinStatus();
+    const postRestartSystem = { domain: ws.state.system.domain, role: ws.state.system.domainRole,
+      pendingReboot: [...ws.state.system.pendingReboot] };
     return { preflight, result, preparedStatus, joined, status: await ws.directory.joinStatus(),
-      session: await ws.directory.session(), legacyDirectory: ws.state.ad };
+      postRestartStatus, postRestartSystem, session: await ws.directory.session(), legacyDirectory: ws.state.ad };
   });
   expect(preparation.preflight).toMatchObject({ readyForPreparation: true, readyForJoin: false, trustEstablished: false });
   expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
@@ -1319,6 +1326,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     domainDnsName: 'integration.example.test' });
   expect(preparation.status.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
   expect(Number.isSafeInteger(preparation.status.directoryRevision)).toBe(true);
+  expect(preparation.postRestartStatus).toMatchObject({ joined: true, trustEstablished: true,
+    domainDnsName: 'integration.example.test', computerObjectId: preparation.result.computerObjectId });
+  expect(preparation.postRestartSystem).toMatchObject({ domain: 'integration.example.test', role: 'MemberServer', pendingReboot: [] });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
 
@@ -1758,6 +1768,28 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     servicePrincipalName: httpSpnRegistration.cifsSpn.toLowerCase()
   });
   expect(smbAuditState.serviceEventPayloads[smbAuditIndex].groupCount).toBeGreaterThan(0);
+
+  // Leave through the real Host DomainJoinEngine after the member Machine
+  // has completed LDAP and Kerberos work. The DC retains a disabled account.
+  const leave = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const status = await ws.directory.joinStatus();
+    const result = await ws.directory.leaveDomain({
+      domainDnsName: status.domainDnsName, expectedDomainGuid: status.domainGuid,
+      expectedRevision: status.directoryRevision, username: 'Administrator',
+      password: 'Hosted-Test-Local!2026'
+    });
+    const local = ws.sys.leaveDomainMembership('WORKGROUP');
+    if (!local.ok) throw new Error(local.error);
+    await ws.shell.restart();
+    await ws.runtime.publishMachineFactsAndWait();
+    return { result, local: { domain: ws.state.system.domain, role: ws.state.system.domainRole,
+      workgroup: ws.state.system.workgroup, pendingReboot: [...ws.state.system.pendingReboot] },
+      status: await ws.directory.joinStatus() };
+  });
+  expect(leave.result).toMatchObject({ joined: false, trustEstablished: false, computerAccountRetained: true });
+  expect(leave.local).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'WORKGROUP', pendingReboot: [] });
+  expect(leave.status).toMatchObject({ kind: 'workgroup', joined: false, trustEstablished: false });
 
 });
 
