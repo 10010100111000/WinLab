@@ -295,11 +295,13 @@
           } else {
             const verified = WS.local && WS.local.verify(localUser, pw.value);
             if (!verified || !verified.ok) { genericFailure(); return; }
-            identity = { principalSid: verified.user.sid, principalName: verified.user.name,
-              tokenSids: [verified.user.sid, ...WS.local.groupsOf(verified.user.name)
+            const localAccount = WS.local.user(verified.user);
+            if (!localAccount) { genericFailure(); return; }
+            identity = { principalSid: localAccount.sid, principalName: localAccount.name,
+              tokenSids: [localAccount.sid, ...WS.local.groupsOf(localAccount.name)
                 .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
               authenticationType: 'local', logonType: 'local' };
-            accountName = verified.user.name;
+            accountName = localAccount.name;
             accountDomain = WS.sys.name;
           }
         } else {
@@ -307,11 +309,13 @@
           const localName = raw.includes('\\') ? raw.slice(raw.indexOf('\\') + 1) : raw;
           const verified = WS.local && WS.local.verify(localName, pw.value);
           if (!verified || !verified.ok) { genericFailure(); return; }
-          identity = { principalSid: verified.user.sid, principalName: verified.user.name,
-            tokenSids: [verified.user.sid, ...WS.local.groupsOf(verified.user.name)
+          const localAccount = WS.local.user(verified.user);
+          if (!localAccount) { genericFailure(); return; }
+          identity = { principalSid: localAccount.sid, principalName: localAccount.name,
+            tokenSids: [localAccount.sid, ...WS.local.groupsOf(localAccount.name)
               .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
             authenticationType: 'local', logonType: 'local' };
-          accountName = verified.user.name;
+          accountName = localAccount.name;
           accountDomain = WS.sys.name;
         }
       } catch (cause) {
