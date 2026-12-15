@@ -1026,7 +1026,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const adsieditList = hostedAdsiedit.locator('.mmc-listwrap');
   await expect(adsieditList).toContainText('AA-Hosted-Integration');
   await expect(adsieditList).toContainText('PS-Engineering');
-  await adsieditTree.getByText('OU=PS-Engineering,DC=integration,DC=example,DC=test', { exact: true }).click();
+  await adsieditTree.getByText('PS-Engineering', { exact: true }).click();
   await expect(adsieditList).toContainText('PS-Readers');
 
   // The ADUC window was opened before these PowerShell mutations. It must
