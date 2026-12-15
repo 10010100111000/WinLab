@@ -1264,9 +1264,73 @@
       else ctx.warn(`The changes will take effect after you restart the computer ${WS.sys.name}.`);
     } });
   cmdlet({ name: 'Add-Computer', module: MGMT, shouldProcess: true, params: { DomainName: { pos: 0, mandatory: true, alias: ['DN', 'Domain'] }, Credential: { type: 'object' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, OUPath: {} },
-    process(ctx, p) {
-      if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already in that domain.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
-      ctx.throw({ message: `Computer '${WS.sys.name}' failed to join domain '${p.DomainName}' from its current workgroup '${WS.state.system.workgroup}' with following error message: The specified domain either does not exist or could not be contacted.`, category: 'OperationStopped', target: WS.sys.name, exception: 'InvalidOperationException', id: 'FailToJoinDomainFromWorkgroup,Microsoft.PowerShell.Commands.AddComputerCommand' });
+    async process(ctx, p) {
+      if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already a domain controller.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if (WS.state.system.domain && WS.state.system.domain.toLowerCase() === String(p.DomainName).toLowerCase()) {
+        ctx.throw({ message: `The computer '${WS.sys.name}' is already joined to domain '${p.DomainName}'.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      }
+      if (!WS.directory || !WS.directory.available()) ctx.throw({ message: 'Domain Join requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      const credential = p.Credential;
+      const username = credential && credential.UserName;
+      const password = credential && credential.Password && credential.Password.value;
+      if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+        ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -Credential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      }
+      try {
+        const preflight = await WS.directory.joinPreflight({ domainDnsName: p.DomainName });
+        const common = { domainDnsName: p.DomainName, expectedDomainGuid: preflight.domainGuid, username, password };
+        const prepared = await WS.directory.prepareJoin({ ...common, expectedRevision: preflight.directoryRevision });
+        const enabled = await WS.directory.enableJoinAccount({ ...common, expectedRevision: prepared.directoryRevision });
+        const joined = await WS.directory.joinDomain({ ...common, expectedRevision: enabled.directoryRevision });
+        const local = WS.sys.setDomainMembership(p.DomainName);
+        if (!local.ok) ctx.throw({ message: local.error, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'SetDomainMembershipFailed,Microsoft.PowerShell.Commands.AddComputerCommand' });
+        ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
+          HasSucceeded: true, ComputerName: WS.sys.name, Domain: p.DomainName,
+          Joined: !!joined.joined, SecureChannelEstablished: !!joined.trustEstablished,
+          RestartRequired: true, ComputerObjectId: joined.computerObjectId || prepared.computerObjectId
+        }));
+        if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
+        else ctx.warn(`The computer ${WS.sys.name} was joined to ${p.DomainName}. Restart is required for the domain membership to take effect.`);
+      } catch (cause) {
+        ctx.throw({ message: cause && cause.message ? cause.message : 'The computer could not join the specified domain.', category: 'OperationStopped', target: WS.sys.name, exception: 'InvalidOperationException', id: 'FailToJoinDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      }
+    } });
+  cmdlet({ name: 'Remove-Computer', module: MGMT, shouldProcess: true, params: { UnjoinDomainCredential: { type: 'object' }, WorkgroupName: { type: 'string', dflt: 'WORKGROUP' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      if (WS.sys.isDC()) ctx.throw({ message: 'A Domain Controller cannot be removed from its own Domain by Remove-Computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'RemoveDomainController,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if (!WS.state.system.domain) ctx.throw({ message: `The computer '${WS.sys.name}' is not joined to a domain.`, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'ComputerNotInDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if (!WS.directory || !WS.directory.available()) ctx.throw({ message: 'Domain Leave requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      const credential = p.UnjoinDomainCredential;
+      const username = credential && credential.UserName;
+      const password = credential && credential.Password && credential.Password.value;
+      if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+        ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -UnjoinDomainCredential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      }
+      try {
+        const membership = await WS.directory.joinStatus();
+        if (!membership || !membership.joined || !membership.domainId) {
+          ctx.throw({ message: 'The Host does not report an established domain membership for this computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'DomainMembershipNotEstablished,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        }
+        const domainResponse = await WS.directory.domain({ domainId: membership.domainId });
+        const domain = domainResponse && domainResponse.result;
+        if (!domain || !domain.domainGuid || !domain.dnsName) {
+          ctx.throw({ message: 'The joined Domain identity could not be resolved.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DomainIdentityUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        }
+        const result = await WS.directory.leaveDomain({
+          domainDnsName: domain.dnsName, expectedDomainGuid: domain.domainGuid,
+          expectedRevision: domainResponse.directoryRevision, username, password
+        });
+        const local = WS.sys.leaveDomainMembership(p.WorkgroupName);
+        if (!local.ok) ctx.throw({ message: local.error, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'LeaveDomainMembershipFailed,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        if (p.PassThru) ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
+          HasSucceeded: true, ComputerName: WS.sys.name, Workgroup: p.WorkgroupName,
+          ComputerAccountRetained: !!result.computerAccountRetained, RestartRequired: true
+        }));
+        if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
+        else ctx.warn(`The computer ${WS.sys.name} was removed from the domain. Restart is required for the change to take effect.`);
+      } catch (cause) {
+        ctx.throw({ message: cause && cause.message ? cause.message : 'The computer could not leave the domain.', category: 'OperationStopped', target: WS.sys.name, exception: 'InvalidOperationException', id: 'FailToLeaveDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      }
     } });
   const tzObj = t => psobj('System.TimeZoneInfo', { Id: t.id, DisplayName: t.display, StandardName: t.id, DaylightName: t.id.replace('Standard', 'Daylight'), BaseUtcOffset: (t.display.match(/UTC([+-]\d\d:\d\d)?/) || [])[1] || '00:00:00', SupportsDaylightSavingTime: !/^(UTC|.*Arizona|.*Saskatchewan)/.test(t.display) }, { str: t.display });
   view('System.TimeZoneInfo', { list: ['Id', 'DisplayName', 'StandardName', 'DaylightName', 'BaseUtcOffset', 'SupportsDaylightSavingTime'] });
