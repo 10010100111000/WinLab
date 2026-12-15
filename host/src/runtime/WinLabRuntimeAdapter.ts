@@ -551,6 +551,30 @@ export class WinLabRuntimeAdapter {
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
         return;
       }
+      if (parsed.data.operation === 'account.unlock') {
+        const args = parsed.data.arguments;
+        if (!this.authSessionId) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'AuthenticationRequired', message: 'Sign in before unlocking a Domain account.', retryable: false }
+          }, requestId);
+          return;
+        }
+        if (typeof args.userObjectId !== 'string' || typeof args.expectedRevision !== 'number'
+          || !Number.isInteger(args.expectedRevision) || args.expectedRevision < 0) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'InvalidMessage', message: 'userObjectId and expectedRevision are required.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.authenticationEngine.unlockAccount(
+          this.identity.labId, this.identity.machineId, this.identity.runtimeId,
+          this.authSessionId, args.userObjectId, args.expectedRevision
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: { unlocked: true, userObjectId: result.result.userObjectId } }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
+        return;
+      }
       if (parsed.data.operation === 'authenticate') {
         const username = parsed.data.arguments.username;
         const password = parsed.data.arguments.password;
