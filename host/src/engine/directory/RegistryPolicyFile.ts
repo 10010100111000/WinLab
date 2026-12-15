@@ -121,9 +121,11 @@ export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
       }
       if (entry.action === 'delete-value') {
         const targetName = entry.valueName.slice(6);
-        const id = valueId(entry.key, targetName);
-        if (values.delete(id)) deletedValues.push({
-          key: entry.key, valueName: targetName,
+        values.delete(valueId(entry.key, targetName));
+        // Preserve the operation even when no earlier GPO set this value:
+        // the client-side extension must also delete a pre-existing local value.
+        deletedValues.push({
+          key: entry.key, valueName: targetName, deleteAll: false,
           deletedByGpoId: source.gpoObjectId, deletedByGpoName: source.displayName
         });
         continue;
@@ -133,10 +135,16 @@ export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
           if (keyId(existing.key) !== keyId(entry.key)) continue;
           values.delete(id);
           deletedValues.push({
-            key: existing.key, valueName: existing.valueName,
+            key: existing.key, valueName: existing.valueName, deleteAll: false,
             deletedByGpoId: source.gpoObjectId, deletedByGpoName: source.displayName
           });
         }
+        // A wildcard operation is required to remove values that existed
+        // locally but were never configured by an earlier GPO.
+        deletedValues.push({
+          key: entry.key, valueName: '*', deleteAll: true,
+          deletedByGpoId: source.gpoObjectId, deletedByGpoName: source.displayName
+        });
         continue;
       }
       unsupportedDirectives.push({
