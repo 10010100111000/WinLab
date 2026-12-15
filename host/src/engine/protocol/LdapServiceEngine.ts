@@ -71,6 +71,7 @@ export interface LdapBindPublicResult {
   principalSid?: string;
   principalName?: string;
   domainDnsName?: string;
+  tokenSids?: string[];
   serverAddress: string;
   serverMachineId: string;
   expiresAt?: number;
@@ -618,6 +619,7 @@ export class LdapServiceEngine {
         principalSid: authenticated.session.principalSid,
         principalName: authenticated.session.principalName,
         domainDnsName: authenticated.session.domainDnsName,
+        tokenSids: [...authenticated.session.tokenSids],
         expiresAt: authenticated.session.expiresAt
       } : {})
     };
