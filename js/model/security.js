@@ -123,8 +123,12 @@
     if (!username || !password || !domainDnsName) return null;
     const domain = String(domainDnsName).toLowerCase();
     const name = String(username).toLowerCase();
+    const aliases = new Set([name]);
+    const at = name.lastIndexOf('@');
+    if (at > 0 && name.slice(at + 1) === domain) aliases.add(name.slice(0, at));
     const record = cacheState().find(item => item.domainDnsName === domain
-      && (item.principalName === name || (Array.isArray(item.loginNames) && item.loginNames.includes(name))));
+      && (item.principalName === name || item.principalName && aliases.has(item.principalName)
+        || Array.isArray(item.loginNames) && item.loginNames.some(alias => aliases.has(alias))));
     if (!record || record.iterations !== CACHE_ITERATIONS) return null;
     try {
       const actual = await deriveCachedVerifier(password, base64ToBytes(record.salt), record.iterations);
