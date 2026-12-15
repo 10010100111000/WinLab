@@ -629,13 +629,13 @@ describe('Directory Authentication Engine', () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026');
     }
-    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', userPassword))
+    expect(await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', userPassword))
       .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
 
     const unlocked = await lockoutAuth.unlockAccount(labId, machineId, runtimeId,
       adminLogin.session.sessionId, alice.id, repository.lab.runtimeState.directoryRevision);
     expect(unlocked).toMatchObject({ ok: true, result: { userObjectId: alice.id } });
-    expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', userPassword)).toMatchObject({ ok: true });
+    expect(await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', userPassword)).toMatchObject({ ok: true });
   });
 
   it('rejects disabled accounts and refuses password provisioning from a non-DC Runtime', async () => {
