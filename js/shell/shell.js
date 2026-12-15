@@ -329,12 +329,10 @@
       // Domain group SIDs are cached independently of local group membership.
       // Evaluate local groups now for logon rights, then expand them again when
       // the new local session token is created.
-      const localGroupSids = identity && identity.logonType === 'domain' && !WS.sys.isDC()
-        && WS.local && WS.local.groupsForToken
-        ? WS.local.groupsForToken(identity.tokenSids || []).map(group => group.sid) : [];
-
       const groups = identity && identity.logonType === 'domain'
-        ? [...new Set([...(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]), ...localGroupSids])].filter(Boolean)
+        ? (WS.sys.isDC()
+          ? (Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).filter(Boolean)
+          : WS.sec.memberLogonTokenSids(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]))
         : identity && identity.principalSid
           ? [identity.principalSid, ...(WS.local && WS.local.groupsOf ? WS.local.groupsOf(identity.principalName)
             .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid) : [])]
@@ -381,10 +379,9 @@
 
   function startSession(user, identity = null) {
     const sessionIdentity = identity ? { ...identity } : null;
-    if (sessionIdentity && sessionIdentity.logonType === 'domain' && !WS.sys.isDC()
-      && WS.local && WS.local.groupsForToken) {
-      const localGroupSids = WS.local.groupsForToken(sessionIdentity.tokenSids || []).map(group => group.sid);
-      sessionIdentity.tokenSids = [...new Set([...(sessionIdentity.tokenSids || []), ...localGroupSids])];
+    if (sessionIdentity && sessionIdentity.logonType === 'domain' && !WS.sys.isDC()) {
+      sessionIdentity.tokenSids = WS.sec.memberLogonTokenSids(
+        Array.isArray(sessionIdentity.tokenSids) ? sessionIdentity.tokenSids : [sessionIdentity.principalSid]);
     }
     WS.session = { loggedIn: true, user,
       domain: sessionIdentity && sessionIdentity.logonType === 'local' ? WS.state.system.computerName

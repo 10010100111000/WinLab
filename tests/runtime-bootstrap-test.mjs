@@ -10,6 +10,7 @@ const bootstrapSource = fs.readFileSync(path.join(here, '../js/core/runtime-boot
 const stateSource = fs.readFileSync(path.join(here, '../js/core/state.js'), 'utf8');
 const mainSource = fs.readFileSync(path.join(here, '../js/main.js'), 'utf8');
 const shellSource = fs.readFileSync(path.join(here, '../js/shell/shell.js'), 'utf8');
+const securitySource = fs.readFileSync(path.join(here, '../js/model/security.js'), 'utf8');
 const indexSource = fs.readFileSync(path.join(here, '../index.html'), 'utf8');
 
 class FakePort {
@@ -130,6 +131,22 @@ test('Hosted shell publishes lifecycle and persists before reboot and shutdown t
   assert.match(shellSource, /publishRuntimeLifecycle\('stopped', 'off', 'powered-off'\)/);
   assert.match(shellSource, /await WS\.store\.save\(\)/);
   assert.match(shellSource, /function lockSession\(\)/);
+});
+
+test('member-local logon derives BUILTIN alias membership from the local group configuration', () => {
+  const state = { local: { groups: [{ sid: 'S-1-5-32-544', domainMembers: [] }] } };
+  const WS = { state, util: {}, store: { init() {}, changed() {} }, features: { on() {} } };
+  vm.runInNewContext(securitySource, { window: { WS } }, { filename: 'security.js' });
+  const domainUser = 'S-1-5-21-1-2-3-500';
+  const domainAdmins = 'S-1-5-21-1-2-3-512';
+  const dcToken = [domainUser, domainAdmins, 'S-1-5-11', 'S-1-5-32-544', 'S-1-5-32-545'];
+  const expected = [domainUser, domainAdmins, 'S-1-5-11'];
+  assert.deepEqual(Array.from(WS.sec.memberLogonTokenSids(dcToken)), expected);
+  state.local.groups[0].domainMembers.push({ sid: domainAdmins });
+  assert.deepEqual(Array.from(WS.sec.memberLogonTokenSids(dcToken)), [...expected, 'S-1-5-32-544']);
+  state.local.groups[0].domainMembers.length = 0;
+  assert.deepEqual(Array.from(WS.sec.memberLogonTokenSids(dcToken)), expected);
+  assert.equal(dcToken.length, 5, 'The original Host token must remain untouched');
 });
 
 test('standalone mode does not start a Host handshake', () => {

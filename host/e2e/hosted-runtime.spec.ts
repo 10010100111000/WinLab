@@ -1530,7 +1530,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(cachedInteractiveLogon.session).toMatchObject({ principalName: 'administrator',
     domain: 'integration.example.test', logonType: 'domain',
     authenticationType: 'cached-interactive', isCachedLogon: true });
+  expect(cachedInteractiveLogon.session.tokenSids).not.toContain('S-1-5-32-544');
   expect(cachedInteractiveLogon.records).toHaveLength(1);
+  expect(cachedInteractiveLogon.records[0].tokenSids).not.toContain('S-1-5-32-544');
   expect(JSON.stringify(cachedInteractiveLogon.records)).not.toContain('Hosted-Test-Local!2026');
 
   // A wrong password must not be accepted by the offline cache.

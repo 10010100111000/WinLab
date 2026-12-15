@@ -84,6 +84,20 @@
     return U.checkPassword(pw, { minLength: p.minLength, complexity: p.complexity, sam: ctx.sam, displayName: ctx.displayName, message: ctx.message });
   }
 
+  // A DC's BUILTIN alias memberships are not the member machine's local
+  // alias memberships, even when their well-known SID strings are identical.
+  // Keep the Host Directory token intact; derive the member-local token
+  // from the domain principal/groups and this machine's configured memberships.
+  function memberDomainTokenSids(tokenSids = []) {
+    return [...new Set(tokenSids.filter(sid => typeof sid === 'string' && sid
+      && !/^S-1-5-32-\d+$/i.test(sid)))];
+  }
+
+  function memberLogonTokenSids(tokenSids = []) {
+    const domainSids = memberDomainTokenSids(tokenSids);
+    return [...new Set([...domainSids, ...groupsForToken(domainSids).map(group => group.sid)])];
+  }
+
   const CACHE_ITERATIONS = 120000;
   const CACHE_MAX = 50;
   const cacheState = () => WS.state.domainLogonCache;
@@ -112,7 +126,7 @@
     const loginNames = [...new Set([identity.loginName, identity.principalName].filter(Boolean).map(value => String(value).toLowerCase()))];
     const record = {
       domainDnsName, principalName, loginNames, principalSid: identity.principalSid,
-      tokenSids: Array.isArray(identity.tokenSids) ? identity.tokenSids.slice(0, 256) : [identity.principalSid],
+      tokenSids: memberDomainTokenSids(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).slice(0, 256),
       salt: bytesToBase64(salt), verifier: bytesToBase64(verifier),
       iterations: CACHE_ITERATIONS, cachedAt: Date.now(), lastUsed: Date.now()
     };
@@ -145,7 +159,7 @@
       WS.store.changed('security');
       return {
         principalSid: record.principalSid, principalName: record.principalName,
-        domain: record.domainDnsName, tokenSids: record.tokenSids.slice(),
+        domain: record.domainDnsName, tokenSids: memberDomainTokenSids(record.tokenSids),
         authenticationType: 'cached-interactive', logonType: 'domain',
         isCachedLogon: true
       };
@@ -348,7 +362,7 @@
     addDomainMember, removeDomainMember, groupsForToken
   };
   WS.sec = {
-    policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon,
+    policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     userRightAllows(allowRight, denyRight, principalGroups = []) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
