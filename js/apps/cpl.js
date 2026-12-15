@@ -121,14 +121,121 @@
       if (r !== 'OK') return false;
       const newName = nameIn.value.trim();
       const nameChanged = newName.toUpperCase() !== (s.pendingComputerName || s.computerName);
-      if (!isDC && rDom.checked) {
-        const d = domIn.value.trim();
-        if (!d) { await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error', message: 'The domain name cannot be blank.' }); continue; }
-        await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error', width: 470, message: `An Active Directory Domain Controller (AD DC) for the domain "${d}" could not be contacted.`, detail: 'Ensure that the domain name is typed correctly.\n\nIf the name is correct, click Details for troubleshooting information.' });
+      const newWg = isDC ? '' : wgIn.value.trim().toUpperCase();
+      const joiningDomain = !isDC && rDom.checked && !s.domain;
+      const leavingDomain = !isDC && rWg.checked && !!s.domain;
+      const changingDomain = !isDC && rDom.checked && !!s.domain && domIn.value.trim().toLowerCase() !== s.domain.toLowerCase();
+      const wgChanged = !isDC && rWg.checked && !s.domain && newWg && newWg !== s.workgroup;
+      if ((joiningDomain || leavingDomain) && nameChanged) {
+        await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'warning',
+          message: 'Change the computer name and domain membership in separate operations.',
+          detail: 'Apply the computer name change and restart before joining or leaving a domain.' });
         continue;
       }
-      const newWg = isDC ? '' : wgIn.value.trim().toUpperCase();
-      const wgChanged = !isDC && newWg && newWg !== s.workgroup;
+      if (changingDomain) {
+        await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'warning',
+          message: 'This computer is already joined to ' + s.domain + '.',
+          detail: 'Leave the current domain and restart the computer before joining another domain.' });
+        continue;
+      }
+      if (joiningDomain) {
+        const d = domIn.value.trim();
+        if (!d) { await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error', message: 'The domain name cannot be blank.' }); continue; }
+        if (!(WS.runtime && WS.runtime.hosted && WS.directory && WS.directory.available())) {
+          await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
+            message: 'Domain membership is available only when this Windows Machine is connected to the Hosted Directory.' });
+          continue;
+        }
+        const username = F().text(), password = F().text({ password: true });
+        const credentials = await WS.ui.dialog({ title: 'Windows Security', width: 390, className: 'w32-dlg',
+          content: h('div.w32', h('p', 'Enter an account authorized to join computers to ' + d + '.'),
+            F().row('User name:', username), F().row('Password:', password)),
+          buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] });
+        if (credentials !== 'OK') continue;
+        if (!username.value.trim() || !password.value) {
+          await WS.ui.msgbox({ title: 'Windows Security', icon: 'error', message: 'Enter a domain user name and password.' });
+          continue;
+        }
+        try {
+          const status = await WS.directory.joinStatus();
+          let domainGuid, expectedRevision;
+          if (status.kind === 'account-provisioned') {
+            if (String(status.domainDnsName).toLowerCase() !== d.toLowerCase()) {
+              throw Object.assign(new Error('A different Domain Join operation is already prepared. Complete it before selecting another domain.'), { code: 'DOMAIN_JOIN_ALREADY_PREPARED' });
+            }
+            domainGuid = status.domainGuid;
+            expectedRevision = status.directoryRevision;
+          } else if (status.joined) {
+            throw Object.assign(new Error('This computer is already joined to ' + status.domainDnsName + '.'), { code: 'DOMAIN_JOIN_ALREADY_PREPARED' });
+          } else {
+            const preflight = await WS.directory.joinPreflight({ domainDnsName: d });
+            if (!preflight.readyForPreparation) throw new Error('The selected Domain Controller is not ready for a computer join.');
+            domainGuid = preflight.domainGuid;
+            expectedRevision = preflight.directoryRevision;
+            const prepared = await WS.directory.prepareJoin({ domainDnsName: d, expectedDomainGuid: domainGuid,
+              expectedRevision, username: username.value.trim(), password: password.value });
+            expectedRevision = prepared.directoryRevision;
+          }
+          const joined = await WS.directory.joinDomain({ domainDnsName: d, expectedDomainGuid: domainGuid,
+            expectedRevision, username: username.value.trim(), password: password.value });
+          if (!joined.joined || !joined.trustEstablished || joined.secureChannelState !== 'established') {
+            throw new Error('The Domain Join did not establish the machine secure channel.');
+          }
+          const local = WS.sys.setDomainMembership(d);
+          if (!local.ok) throw new Error(local.error);
+          await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'info',
+            message: 'Welcome to the ' + d + ' domain.',
+            detail: 'The computer must restart before the domain membership change takes effect.' });
+          restartNeeded = true;
+          paintName();
+          continue;
+        } catch (cause) {
+          await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
+            message: cause && cause.message ? cause.message : 'The computer could not join the selected domain.',
+            detail: cause && cause.code ? 'Error: ' + cause.code : '' });
+          continue;
+        }
+      }
+      if (leavingDomain) {
+        if (!(WS.runtime && WS.runtime.hosted && WS.directory && WS.directory.available())) {
+          await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
+            message: 'Domain leave requires an active Hosted Directory connection.' });
+          continue;
+        }
+        const username = F().text(), password = F().text({ password: true });
+        const credentials = await WS.ui.dialog({ title: 'Windows Security', width: 390, className: 'w32-dlg',
+          content: h('div.w32', h('p', 'Enter Domain credentials authorized to remove this computer from ' + s.domain + '.'),
+            F().row('User name:', username), F().row('Password:', password)),
+          buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] });
+        if (credentials !== 'OK') continue;
+        if (!username.value.trim() || !password.value) {
+          await WS.ui.msgbox({ title: 'Windows Security', icon: 'error', message: 'Enter a domain user name and password.' });
+          continue;
+        }
+        try {
+          const status = await WS.directory.joinStatus();
+          if (!status.joined || !status.domainGuid || !Number.isSafeInteger(status.directoryRevision)) {
+            throw new Error('The current Domain membership or its revision could not be verified.');
+          }
+          const left = await WS.directory.leaveDomain({ domainDnsName: status.domainDnsName,
+            expectedDomainGuid: status.domainGuid, expectedRevision: status.directoryRevision,
+            username: username.value.trim(), password: password.value });
+          if (left.joined || left.trustEstablished) throw new Error('The Host did not confirm that this computer left the Domain.');
+          const local = WS.sys.leaveDomainMembership(newWg || 'WORKGROUP');
+          if (!local.ok) throw new Error(local.error);
+          await WS.ui.msgbox({ title: 'Computer Name/Domain Changes',
+            message: 'This computer has left the ' + s.domain + ' domain and joined the ' + (newWg || 'WORKGROUP') + ' workgroup.',
+            detail: 'The computer must restart before the membership change takes effect.' });
+          restartNeeded = true;
+          paintName();
+          continue;
+        } catch (cause) {
+          await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
+            message: cause && cause.message ? cause.message : 'The computer could not leave the domain.',
+            detail: cause && cause.code ? 'Error: ' + cause.code : '' });
+          continue;
+        }
+      }
       if (!nameChanged && !wgChanged) return false;
       if (nameChanged) {
         const res = WS.sys.rename(newName);
