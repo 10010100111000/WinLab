@@ -1015,7 +1015,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const lockoutTemplate = '[System Access]\r\nLockoutBadCount = 5\r\nLockoutDuration = 15\r\nResetLockoutCount = 15\r\n';
     const policyWrite = await D.updateGpoPolicy({
       gpoObjectId: defaultDomainPolicy.object.id, category: 'machine',
-      relativePath: 'Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+      relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
       contentBase64: btoa(lockoutTemplate)
     }, await revision());
     if (!policyWrite.ok) throw new Error('Could not configure Default Domain Policy lockout settings: ' + JSON.stringify(policyWrite));
