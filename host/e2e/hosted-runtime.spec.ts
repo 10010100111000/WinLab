@@ -1292,6 +1292,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const preparation = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const originalDialog = ws.ui.dialog, originalMsgbox = ws.ui.msgbox;
+    const messages: any[] = [];
     ws.ui.dialog = async (options: any) => {
       if (options.title === 'Computer Name/Domain Changes') {
         const fields = Array.from(options.content.querySelectorAll('input[type="text"]')) as HTMLInputElement[];
@@ -1309,10 +1310,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       }
       throw new Error('Unexpected System Properties dialog: ' + options.title);
     };
-    ws.ui.msgbox = async () => 'OK';
+    ws.ui.msgbox = async (options: any) => { messages.push({ title: options.title, message: options.message, detail: options.detail }); return 'OK'; };
     try {
       const uiResult = await ws.cpl.nameDialog();
-      if (!uiResult) throw new Error('System Properties did not complete Domain Join.');
+      if (!uiResult) throw new Error('System Properties did not complete Domain Join: ' + JSON.stringify(messages));
       const joinedStatus = await ws.directory.joinStatus();
       const localMembership = { domain: ws.state.system.domain, role: ws.state.system.domainRole };
       await ws.shell.restart();
