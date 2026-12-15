@@ -1000,7 +1000,7 @@ function createForest(
 }
 
 const DIRECTORY_FILTER_ATTRIBUTES = new Set([
-  'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectguid', 'objectsid',
+  'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectcategory', 'objectguid', 'objectsid',
   'samaccountname', 'userprincipalname', 'displayname', 'description', 'givenname', 'sn',
   'useraccountcontrol', 'primarygroupid', 'member', 'memberof', 'manager', 'dnshostname',
   'serviceprincipalname', 'gplink', 'gpoptions', 'fsmoroleowner', 'gpcfilesyspath',
@@ -1012,6 +1012,21 @@ function directoryObjectAttributeValues(object: DirectoryObjectRecord, attribute
   if (key === 'objectguid') return [{ type: 'guid', value: object.objectGuid }];
   if (key === 'objectsid') return object.objectSid ? [{ type: 'sid', value: object.objectSid }] : [];
   if (key === 'objectclass') return object.objectClasses.map(value => ({ type: 'string', value }));
+  if (key === 'objectcategory') {
+    const structural = getStructuralDirectoryClass(object);
+    const category = structural === 'user' ? 'Person'
+      : structural === 'computer' ? 'Computer'
+      : structural === 'group' ? 'Group'
+      : structural === 'organizationalUnit' ? 'Organizational-Unit'
+      : structural === 'container' ? 'Container'
+      : object.objectClasses.includes('domainDNS') ? 'Domain-DNS' : null;
+    if (!category) return [];
+    const marker = object.distinguishedName.search(/,DC=/i);
+    const domainDn = marker >= 0 ? object.distinguishedName.slice(marker + 1)
+      : /^DC=/i.test(object.distinguishedName) ? object.distinguishedName : '';
+    if (!domainDn) return [];
+    return [{ type: 'string', value: 'CN=' + category + ',CN=Schema,CN=Configuration,' + domainDn }];
+  }
   if (key === 'distinguishedname') return [{ type: 'dn', value: object.distinguishedName }];
   if (key === 'cn' && object.rdnAttribute.toLowerCase() === 'cn') return [{ type: 'string', value: object.rdnValue }];
   if (key === 'ou' && object.rdnAttribute.toLowerCase() === 'ou') return [{ type: 'string', value: object.rdnValue }];
@@ -1045,7 +1060,17 @@ function matchesDirectoryFilter(object: DirectoryObjectRecord, filter: {
   if (filter.op === 'not') return !matchesDirectoryFilter(object, filter.filter);
   const values = directoryObjectAttributeValues(object, filter.attribute || '');
   if (filter.op === 'present') return values.length > 0;
-  if (filter.op === 'eq') return values.some(value => directoryAttributeValueEquals(value, filter.value));
+  if (filter.op === 'eq') {
+    if ((filter.attribute || '').toLowerCase() === 'objectcategory' && filter.value?.type === 'string') {
+      const expected = filter.value.value.toLowerCase();
+      return values.some(value => {
+        if (value.type !== 'string') return false;
+        const actual = value.value.toLowerCase();
+        return expected.includes(',') ? actual === expected : actual.startsWith('cn=' + expected + ',');
+      });
+    }
+    return values.some(value => directoryAttributeValueEquals(value, filter.value));
+  }
   if (filter.op === 'prefix') {
     return values.some(value => value.type === 'string' && value.value.toLowerCase().startsWith(String(filter.value || '').toLowerCase()));
   }
