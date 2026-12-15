@@ -896,6 +896,18 @@
     return nextDeleted;
   }
 
+  function ensureHostedUserRecords(applied = WS.state.gp.applied) {
+    applied.users = applied.users || {};
+    // Migrate the previous single-user Hosted snapshot without losing its
+    // rollback baseline or its applied RSOP details.
+    const legacy = applied.user;
+    if (legacy && typeof legacy.userSid === 'string' && legacy.userSid
+      && !Object.prototype.hasOwnProperty.call(applied.users, legacy.userSid)) {
+      applied.users[legacy.userSid] = legacy;
+    }
+    return applied.users;
+  }
+
   function applyHostedResultantPolicy(side, result, userSid = null) {
     if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
     if (!['computer', 'user'].includes(side) || !result || result.category !== side
@@ -995,7 +1007,7 @@
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry, deletedValues
     });
     const appliedState = WS.state.gp.applied;
-    appliedState.users = appliedState.users || {};
+    ensureHostedUserRecords(appliedState);
     const userKey = side === 'user' ? String(userSid || '') : null;
     if (side === 'user' && !userKey) {
       throw new Error('User Group Policy cannot be applied without an authenticated target user SID.');
@@ -1034,9 +1046,9 @@
   }
   function activateHostedUserPolicy(userSid = null) {
     const applied = WS.state.gp.applied;
-    applied.users = applied.users || {};
+    const users = ensureHostedUserRecords(applied);
     const key = typeof userSid === 'string' && userSid ? userSid : null;
-    applied.user = key ? (applied.users[key] || null) : null;
+    applied.user = key ? (users[key] || null) : null;
     WS.store.changed('gpresult');
     return applied.user;
   }
