@@ -1984,6 +1984,16 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(substring).toMatchObject({ ok: true, result: { total: 1, objects: [{ rdnValue: 'Administrator' }] } });
 
+    const personCategory = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      partitionId: domain.namingContextPartitionId,
+      filter: { op: 'eq', attribute: 'objectCategory', value: { type: 'string', value: 'person' } }
+    });
+    expect(personCategory.ok).toBe(true);
+    if (personCategory.ok) {
+      expect(personCategory.result.objects.some(object => object.rdnValue === 'Administrator')).toBe(true);
+      expect(personCategory.result.objects.every(object => object.objectClasses.includes('user') && !object.objectClasses.includes('computer'))).toBe(true);
+    }
+
     const invalid = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
       filter: { op: 'present', attribute: 'notARealAttribute' }
     });
