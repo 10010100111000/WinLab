@@ -582,6 +582,7 @@ export class WinLabRuntimeAdapter {
             principalSid: result.session.principalSid,
             principalName: result.session.principalName,
             domainDnsName: result.session.domainDnsName,
+            tokenSids: [...result.session.tokenSids],
             expiresAt: result.session.expiresAt
           }
         }, requestId);
@@ -613,6 +614,7 @@ export class WinLabRuntimeAdapter {
           result: context ? {
             authenticated: true,
             principalSid: context.principalSid,
+            tokenSids: [...context.tokenSids],
             expiresAt: context.expiresAt,
             authenticationType: context.authenticationType
           } : { authenticated: false }
