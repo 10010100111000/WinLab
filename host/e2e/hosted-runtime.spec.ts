@@ -1353,18 +1353,85 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(memberLogin).toHaveCount(0);
   const domainInteractiveLogon = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    const session = { ...ws.session };
-    const directorySession = await ws.directory.session();
-    await ws.directory.signOut();
-    return { session, directorySession };
+    return { session: { ...ws.session }, directorySession: await ws.directory.session() };
   });
   expect(domainInteractiveLogon.session).toMatchObject({
     loggedIn: true, principalName: 'administrator', domain: 'integration.example.test',
     logonType: 'domain', authenticationType: 'ldap-simple-bind'
   });
   expect(domainInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
+  expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
   expect(domainInteractiveLogon.directorySession).toMatchObject({
     authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
+  });
+
+  // UPN is an alternate name for the same domain identity, not a local account.
+  await clientFrame.evaluate(async () => (window as typeof window & { WS: any }).WS.directory.signOut());
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const upnLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(upnLogin).toBeVisible();
+  await upnLogin.getByPlaceholder('User name', { exact: true }).fill('Administrator@integration.example.test');
+  await upnLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await upnLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(upnLogin).toHaveCount(0);
+  const upnSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(upnSession).toMatchObject({ principalName: 'administrator', domain: 'integration.example.test',
+    logonType: 'domain', authenticationType: 'ldap-simple-bind' });
+  expect(upnSession.principalSid).toBe(domainInteractiveLogon.session.principalSid);
+
+  // Local SAM logon is independent from the domain account and SID namespace.
+  await clientFrame.evaluate(async () => (window as typeof window & { WS: any }).WS.directory.signOut());
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const localLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(localLogin).toBeVisible();
+  await localLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
+  await localLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
+  await localLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(localLogin).toHaveCount(0);
+  const localInteractiveLogon = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(localInteractiveLogon).toMatchObject({ principalName: 'Administrator', domain: 'SERVER02',
+    logonType: 'local', authenticationType: 'local' });
+  expect(localInteractiveLogon.principalSid).toMatch(/^S-1-5-21-/);
+  expect(localInteractiveLogon.principalSid).not.toBe(domainInteractiveLogon.session.principalSid);
+
+  // A previously successful domain interactive logon may use the local
+  // cached verifier when the DC is unavailable; no plaintext password is stored.
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.__originalDirectorySignIn = ws.directory.signIn;
+    ws.directory.signIn = async () => { throw Object.assign(new Error('DC unavailable'), { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE' }); };
+  });
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const cachedLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(cachedLogin).toBeVisible();
+  await cachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await cachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await cachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(cachedLogin).toHaveCount(0);
+  const cachedInteractiveLogon = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return { session: { ...ws.session }, records: ws.state.domainLogonCache };
+  });
+  expect(cachedInteractiveLogon.session).toMatchObject({ principalName: 'administrator',
+    domain: 'integration.example.test', logonType: 'domain',
+    authenticationType: 'cached-interactive', isCachedLogon: true });
+  expect(cachedInteractiveLogon.records).toHaveLength(1);
+  expect(JSON.stringify(cachedInteractiveLogon.records)).not.toContain('Hosted-Test-Local!2026');
+
+  // A wrong password must not be accepted by the offline cache.
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const rejectedCachedLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(rejectedCachedLogin).toBeVisible();
+  await rejectedCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await rejectedCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Wrong-Password!2026');
+  await rejectedCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(rejectedCachedLogin).toBeVisible();
+  await expect(rejectedCachedLogin).toContainText('no valid cached domain credentials');
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.directory.signIn = ws.__originalDirectorySignIn;
+    delete ws.__originalDirectorySignIn;
   });
 
   // Create a dedicated HTTP service account on the DC. The member Runtime
