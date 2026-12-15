@@ -1355,7 +1355,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { session: { ...ws.session }, directorySession: await ws.directory.session() };
   });
   expect(domainInteractiveLogon.session).toMatchObject({
-    loggedIn: true, principalName: 'administrator', domain: 'integration.example.test',
+    loggedIn: true, principalName: 'Administrator', domain: 'integration.example.test',
     logonType: 'domain', authenticationType: 'ldap-simple-bind'
   });
   expect(domainInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
@@ -1374,7 +1374,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await upnLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(upnLogin).toHaveCount(0);
   const upnSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
-  expect(upnSession).toMatchObject({ principalName: 'administrator', domain: 'integration.example.test',
+  expect(upnSession).toMatchObject({ principalName: 'Administrator', domain: 'integration.example.test',
     logonType: 'domain', authenticationType: 'ldap-simple-bind' });
   expect(upnSession.principalSid).toBe(domainInteractiveLogon.session.principalSid);
 
