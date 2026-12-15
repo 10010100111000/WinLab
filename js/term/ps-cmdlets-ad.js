@@ -602,6 +602,47 @@
       guard();
       if (!session.authenticated) throw hostedError('Sign in to Host Directory in Active Directory Users and Computers first.', 'AuthenticationRequired');
       if (HOSTED_WRITE_NAMES.has(name)) return await hostedWriteProcess(name, ctx, p, session, guard);
+      if (name === 'Search-ADAccount') {
+        requireHostedParams(p, ['LockedOut', 'AccountDisabled', 'PasswordNeverExpires',
+          'AccountInactive', 'PasswordExpired', 'UsersOnly', 'ComputersOnly', 'SearchBase']);
+        if (p.AccountInactive || p.PasswordExpired) {
+          throw hostedError('Hosted Search-ADAccount currently supports LockedOut, AccountDisabled and PasswordNeverExpires; inactivity and password-expiry evaluation are not yet modeled.');
+        }
+        if (p.UsersOnly && p.ComputersOnly) throw hostedError('UsersOnly and ComputersOnly cannot be used together.');
+        const domain = (await D.domain()).result;
+        const query = await D.searchAll({ partitionId: domain.namingContextPartitionId,
+          ...(p.SearchBase ? { baseDn: toStr(p.SearchBase) } : {}), scope: 'subtree' });
+        guard();
+        const objects = query.objects.filter(o => {
+          const objectType = D.structuralClass(o);
+          if (!['user', 'computer'].includes(objectType)) return false;
+          if (p.UsersOnly && objectType !== 'user') return false;
+          if (p.ComputersOnly && objectType !== 'computer') return false;
+          const uacValues = D.attribute(o, 'userAccountControl');
+          const uac = Number(uacValues[0] || 0);
+          const lockoutValues = D.attribute(o, 'lockoutTime');
+          const lockoutTime = Number(lockoutValues[0] || 0);
+          const locked = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+          if (p.LockedOut && !locked) return false;
+          if (p.AccountDisabled && !(uac & 2)) return false;
+          if (p.PasswordNeverExpires && !(uac & 0x10000)) return false;
+          return true;
+        });
+        for (const o of objects) {
+          const base = hostedAdObject(o, ['DistinguishedName', 'Name', 'SamAccountName', 'SID'], D.structuralClass(o));
+          const uac = Number(D.attribute(o, 'userAccountControl')[0] || 0);
+          const lockoutTime = Number(D.attribute(o, 'lockoutTime')[0] || 0);
+          const locked = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+          ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADAccount', {
+            DistinguishedName: o.distinguishedName, Enabled: !(uac & 2), LockedOut: locked,
+            AccountLockoutTime: lockoutTime ? new Date(lockoutTime) : null,
+            BadLogonCount: Number(D.attribute(o, 'badPwdCount')[0] || 0),
+            Name: o.rdnValue, ObjectClass: D.structuralClass(o), ObjectGUID: o.objectGuid,
+            SamAccountName: D.attribute(o, 'sAMAccountName')[0] || null, SID: o.objectSid || null
+          }, { str: o.distinguishedName, hidden: { __adid: o.id } }));
+        }
+        return;
+      }
       if (type) {
         const domain = (await D.domain()).result;
         const partitionId = domain.namingContextPartitionId;
