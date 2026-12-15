@@ -25,6 +25,15 @@
         name, value: values.map(v => v && typeof v === 'object' && 'value' in v ? text(v.value) : text(v)).join('; ')
       }));
       rows.push({ name: 'objectClass', value: (o.objectClasses || []).join('; ') });
+      const structural = D.structuralClass(o);
+      const category = ({ user: 'Person', computer: 'Computer', group: 'Group',
+        organizationalUnit: 'Organizational-Unit', container: 'Container' })[structural]
+        || ((o.objectClasses || []).includes('domainDNS') ? 'Domain-DNS' : null);
+      const marker = String(o.distinguishedName || '').search(/,DC=/i);
+      const domainDn = marker >= 0 ? o.distinguishedName.slice(marker + 1)
+        : /^DC=/i.test(o.distinguishedName || '') ? o.distinguishedName : '';
+      if (category && domainDn) rows.push({ name: 'objectCategory',
+        value: 'CN=' + category + ',CN=Schema,CN=Configuration,' + domainDn });
       rows.push({ name: 'distinguishedName', value: o.distinguishedName || '' });
       rows.push({ name: 'objectGUID', value: o.objectGuid || '' });
       if (o.objectSid) rows.push({ name: 'objectSid', value: o.objectSid });
