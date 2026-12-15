@@ -124,7 +124,7 @@
     const domain = String(domainDnsName).toLowerCase();
     const name = String(username).toLowerCase();
     const record = cacheState().find(item => item.domainDnsName === domain
-      && (item.principalName === name || item.loginNames.includes(name)));
+      && (item.principalName === name || (Array.isArray(item.loginNames) && item.loginNames.includes(name))));
     if (!record || record.iterations !== CACHE_ITERATIONS) return null;
     try {
       const actual = await deriveCachedVerifier(password, base64ToBytes(record.salt), record.iterations);
