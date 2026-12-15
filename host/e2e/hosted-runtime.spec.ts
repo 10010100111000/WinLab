@@ -1981,3 +1981,37 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
   expect(result.keyExists).toBe(true);
 });
 
+test('HKCU resolves the active local account SID and isolates user profiles', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'HKCU-Identity-Isolation!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const originalUser = ws.session.user;
+    const administrator = ws.local.user('Administrator');
+    const guest = ws.local.user('Guest');
+    ws.session.user = 'Administrator';
+    const administratorSid = ws.registry.currentUserSid();
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'administrator');
+    ws.session.user = 'Guest';
+    const guestSid = ws.registry.currentUserSid();
+    const guestBeforeWrite = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.registry.setValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker', 'REG_SZ', 'guest');
+    ws.session.user = 'Administrator';
+    const administratorAfterSwitch = ws.registry.getValue('HKCU\\Software\\TryToPwn\\IdentityTest', 'Marker');
+    ws.session.user = originalUser;
+    return {
+      administratorSid, guestSid,
+      administratorExpectedSid: administrator && administrator.sid,
+      guestExpectedSid: guest && guest.sid,
+      guestBeforeWrite,
+      administratorAfterSwitch
+    };
+  });
+  expect(result.administratorSid).toBe(result.administratorExpectedSid);
+  expect(result.guestSid).toBe(result.guestExpectedSid);
+  expect(result.administratorSid).not.toBe(result.guestSid);
+  expect(result.guestBeforeWrite).toBeNull();
+  expect(result.administratorAfterSwitch).toMatchObject({ type: 'REG_SZ', data: 'administrator' });
+});
+
