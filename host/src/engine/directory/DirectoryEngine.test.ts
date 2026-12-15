@@ -513,7 +513,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const leaveArgs = {
       domainDnsName: domain.dnsName, expectedDomainGuid: domain.domainGuid,
       expectedRevision: state().directoryRevision,
-      username: 'CORP\\\\Administrator', password: adminPassword
+      username: 'CORP\\Administrator', password: adminPassword
     };
     expect(await join.leave(labId, 'server-01', clientRuntimeId,
       { ...leaveArgs, password: 'Wrong-Password!2026' }, 'corr-leave-invalid-credentials'))
