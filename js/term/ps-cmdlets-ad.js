@@ -218,26 +218,92 @@
     serviceprincipalname: ['servicePrincipalName', 'string']
   };
   const hostedError = (message, code = 'DIRECTORY_NOT_SUPPORTED') => Object.assign(new Error(message), { code });
+  function parseHostedLdapFilter(source) {
+    const text = String(source || '').trim();
+    let offset = 0, nodes = 0;
+    const invalid = () => { throw hostedError('The LDAP filter is invalid or exceeds the supported query complexity.', 'DIRECTORY_FILTER_INVALID'); };
+    const readValue = () => {
+      let value = '';
+      while (offset < text.length && text[offset] !== ')') {
+        const ch = text[offset++];
+        if (ch === '\\') {
+          const hex = text.slice(offset, offset + 2);
+          if (!/^[0-9a-f]{2}$/i.test(hex)) invalid();
+          value += String.fromCharCode(parseInt(hex, 16));
+          offset += 2;
+        } else if (ch === '(') invalid();
+        else value += ch;
+      }
+      return value;
+    };
+    const parse = depth => {
+      if (depth > 16 || ++nodes > 128 || text[offset++] !== '(') invalid();
+      const op = text[offset];
+      if (op === '&' || op === '|') {
+        offset++;
+        const filters = [];
+        while (text[offset] === '(') filters.push(parse(depth + 1));
+        if (!filters.length || text[offset++] !== ')') invalid();
+        return { op: op === '&' ? 'and' : 'or', filters };
+      }
+      if (op === '!') {
+        offset++;
+        if (text[offset] !== '(') invalid();
+        const filter = parse(depth + 1);
+        if (text[offset++] !== ')') invalid();
+        return { op: 'not', filter };
+      }
+      const equals = text.indexOf('=', offset);
+      if (equals < 0) invalid();
+      const field = text.slice(offset, equals).trim();
+      if (!/^[a-z][a-z0-9-]*$/i.test(field)) invalid();
+      offset = equals + 1;
+      const raw = readValue();
+      if (text[offset++] !== ')') invalid();
+      const spec = HOSTED_ATTRIBUTES[field.toLowerCase()];
+      if (!spec) throw hostedError('Unsupported Hosted LDAP filter attribute: ' + field, 'DIRECTORY_FILTER_INVALID');
+      const [attribute, type] = spec;
+      const parts = [];
+      let current = '';
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] === '*') { parts.push(current); current = ''; }
+        else current += raw[i];
+      }
+      const wildcard = raw.includes('*');
+      if (!wildcard) {
+        const value = type === 'integer' ? Number(raw) : raw;
+        if (type === 'integer' && (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(value))) invalid();
+        return { op: 'eq', attribute, value: { type, value } };
+      }
+      if (raw === '*') return { op: 'present', attribute };
+      const initial = raw.startsWith('*') ? undefined : parts.shift();
+      const final = raw.endsWith('*') ? undefined : parts.pop();
+      const any = parts.filter(Boolean);
+      if (initial !== undefined && final === undefined && !any.length) {
+        return { op: 'prefix', attribute, value: initial };
+      }
+      return { op: 'substring', attribute, ...(initial !== undefined ? { initial } : {}),
+        ...(any.length ? { any } : {}), ...(final !== undefined ? { final } : {}) };
+    };
+    const filter = parse(0);
+    if (offset !== text.length) invalid();
+    return filter;
+  }
+
   function hostedFilter(p) {
     if (p.Filter == null && !p.LDAPFilter) return undefined;
     const text = toStr(p.LDAPFilter || p.Filter).trim();
     if (!p.LDAPFilter && text === '*') return undefined;
-    let field, operator, value;
-    if (p.LDAPFilter) {
-      const match = /^\(([a-z][a-z0-9]*)=([^()\\]*)\)$/i.exec(text);
-      if (!match) throw hostedError('Hosted LDAPFilter currently supports one equality, presence or prefix condition.');
-      [, field, value] = match;
-      operator = value.includes('*') ? 'like' : 'eq';
-    } else {
-      const match = /^([a-z][a-z0-9]*)\s+-(eq|like)\s+(?:'([^']*)'|"([^"]*)"|(-?\d+))$/i.exec(text);
-      if (!match) throw hostedError('Hosted Filter currently supports *, literal -eq and prefix -like conditions.');
-      field = match[1]; operator = match[2].toLowerCase(); value = match[3] ?? match[4] ?? match[5];
-      if (match[4] !== undefined && value.includes(String.fromCharCode(36))) throw hostedError('Variable expansion in Hosted filters is not supported.');
-    }
+    if (p.LDAPFilter) return parseHostedLdapFilter(text);
+    const match = /^([a-z][a-z0-9]*)\s+-(eq|like)\s+(?:'([^']*)'|"([^"]*)"|(-?\d+))$/i.exec(text);
+    if (!match) throw hostedError('Hosted Filter currently supports *, literal -eq and prefix -like conditions.');
+    const [, field, op] = match;
+    const value = match[3] ?? match[4] ?? match[5];
+    if (match[4] !== undefined && value.includes(String.fromCharCode(36))) throw hostedError('Variable expansion in Hosted filters is not supported.');
     const spec = HOSTED_ATTRIBUTES[field.toLowerCase()];
     if (!spec) throw hostedError('Unsupported Hosted filter attribute: ' + field);
     const [attribute, type] = spec;
-    if (operator === 'like') {
+    if (op.toLowerCase() === 'like') {
       if (value === '*') return { op: 'present', attribute };
       if (type !== 'string' || !value.endsWith('*') || value.slice(0, -1).includes('*') || /[?[\]]/.test(value)) {
         throw hostedError('Only a trailing wildcard on a string attribute is supported.');
