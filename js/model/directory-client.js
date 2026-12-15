@@ -381,7 +381,13 @@
     registerDns: (domainControllerId, expectedRevision) => mutate('dc.dns.register', { domainControllerId }, expectedRevision),
     session: () => auth('session.get'),
     signIn,
-    signOut: () => auth('logout'),
+    signOut: async () => {
+      const result = await auth('logout');
+      if (WS.gpo && typeof WS.gpo.activateHostedUserPolicy === 'function') {
+        WS.gpo.activateHostedUserPolicy(null);
+      }
+      return result;
+    },
     initializeAdministrator: (password, expectedRevision) => auth('password.set', revisionArgs({ password }, expectedRevision)),
     resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
     changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),
