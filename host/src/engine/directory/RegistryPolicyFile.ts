@@ -94,7 +94,7 @@ export function mergeRegistryPolicyEntries(sources: RegistryPolicySource[]): {
   unsupportedDirectives: Array<{ key: string; valueName: string; gpoObjectId: string; displayName: string }>;
 } {
   const values = new Map<string, ResultantRegistryPolicyValue>();
-  const deletedValues: Array<{ key: string; valueName: string; deletedByGpoId: string; deletedByGpoName: string }> = [];
+  const deletedValues: Array<{ key: string; valueName: string; deleteAll?: boolean; deletedByGpoId: string; deletedByGpoName: string }> = [];
   const unsupportedDirectives: Array<{ key: string; valueName: string; gpoObjectId: string; displayName: string }> = [];
   const keyId = (key: string) => key.toLowerCase();
   const valueId = (key: string, name: string) => keyId(key) + '\\u0000' + name.toLowerCase();
