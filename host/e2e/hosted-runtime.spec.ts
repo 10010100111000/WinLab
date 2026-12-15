@@ -1007,6 +1007,18 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const alicePassword = 'Hosted-PS-User!2026';
     await run("Set-ADAccountPassword -Identity ps-alice -Reset -NewPassword (ConvertTo-SecureString '" + alicePassword + "' -AsPlainText -Force)");
     await run("Enable-ADAccount -Identity ps-alice");
+    // Configure the real Default Domain Policy through the Host GPO write path;
+    // lockout is disabled by default, so the test must not assume a threshold.
+    const defaultDomainPolicy = (await D.gpos()).result.find((item: any) =>
+      item.object.attributes.displayName?.some((value: any) => value.value === 'Default Domain Policy'));
+    if (!defaultDomainPolicy) throw new Error('Default Domain Policy was not found.');
+    const lockoutTemplate = '[System Access]\\r\\nLockoutBadCount = 5\\r\\nLockoutDuration = 15\\r\\nResetLockoutCount = 15\\r\\n';
+    const policyWrite = await D.updateGpoPolicy({
+      gpoObjectId: defaultDomainPolicy.object.id, category: 'machine',
+      relativePath: 'Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+      contentBase64: btoa(lockoutTemplate)
+    }, await revision());
+    if (!policyWrite.ok) throw new Error('Could not configure Default Domain Policy lockout settings: ' + JSON.stringify(policyWrite));
     await D.signIn('ps-alice', alicePassword);
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try { await D.signIn('ps-alice', 'Wrong-Hosted-Password!2026'); }
