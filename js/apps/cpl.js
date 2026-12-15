@@ -104,8 +104,8 @@
     const full = h('div', { style: 'padding:2px 0' });
     const domIn = F().text({ value: s.domain || '', disabled: isDC });
     const wgIn = F().text({ value: s.workgroup || '', disabled: isDC });
-    const rDom = F().radio('memb', 'Domain:', isDC, { disabled: isDC });
-    const rWg = F().radio('memb', 'Workgroup:', !isDC, { disabled: isDC });
+    const rDom = F().radio('memb', 'Domain:', isDC || !!s.domain, { disabled: isDC });
+    const rWg = F().radio('memb', 'Workgroup:', !isDC && !s.domain, { disabled: isDC });
     const sync = () => { if (isDC) return; domIn.disabled = !rDom.checked; wgIn.disabled = !rWg.checked; };
     rDom.input.addEventListener('change', sync); rWg.input.addEventListener('change', sync); sync();
     const updateFull = () => { full.textContent = nameIn.value.trim().toUpperCase() + (s.domain ? '.' + s.domain : ''); };
