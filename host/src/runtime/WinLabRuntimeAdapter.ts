@@ -641,7 +641,7 @@ export class WinLabRuntimeAdapter {
       return;
     }
 
-    if (parsed.data.engine === 'protocol' && ['domain.join.preflight', 'domain.join.prepare', 'domain.join.enable', 'domain.join.status', 'domain.join'].includes(parsed.data.operation)) {
+    if (parsed.data.engine === 'protocol' && ['domain.join.preflight', 'domain.join.prepare', 'domain.join.enable', 'domain.join.status', 'domain.join', 'domain.leave'].includes(parsed.data.operation)) {
       if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', { ok: false, error: { code: 'InvalidReference', message: 'Join preparation uses the calling Machine and selected network DC.', retryable: false } }, requestId);
         return;
@@ -658,6 +658,8 @@ export class WinLabRuntimeAdapter {
         } else if (parsed.data.operation === 'domain.join') {
           await this.ensureNetlogonEndpoints();
           result = await this.domainJoinEngine.join(this.rpcEngine, NETLOGON_RPC_PORT, ...args, requestCorrelationId);
+        } else if (parsed.data.operation === 'domain.leave') {
+          result = await this.domainJoinEngine.leave(...args, requestCorrelationId);
         } else {
           result = await this.domainJoinEngine.status(...args);
         }
