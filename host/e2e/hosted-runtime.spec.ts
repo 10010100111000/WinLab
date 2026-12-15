@@ -1365,7 +1365,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
 
   // UPN is an alternate name for the same domain identity, not a local account.
-  await clientFrame.evaluate(async () => (window as typeof window & { WS: any }).WS.directory.signOut());
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const upnLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(upnLogin).toBeVisible();
@@ -1379,7 +1384,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(upnSession.principalSid).toBe(domainInteractiveLogon.session.principalSid);
 
   // Local SAM logon is independent from the domain account and SID namespace.
-  await clientFrame.evaluate(async () => (window as typeof window & { WS: any }).WS.directory.signOut());
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const localLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(localLogin).toBeVisible();
