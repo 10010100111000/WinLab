@@ -188,7 +188,7 @@
             detail: 'The computer must restart before the domain membership change takes effect.' });
           restartNeeded = true;
           paintName();
-          continue;
+          return true;
         } catch (cause) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
             message: cause && cause.message ? cause.message : 'The computer could not join the selected domain.',
@@ -228,7 +228,7 @@
             detail: 'The computer must restart before the membership change takes effect.' });
           restartNeeded = true;
           paintName();
-          continue;
+          return true;
         } catch (cause) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
             message: cause && cause.message ? cause.message : 'The computer could not leave the domain.',
