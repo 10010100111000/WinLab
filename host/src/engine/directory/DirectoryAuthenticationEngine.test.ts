@@ -580,7 +580,8 @@ describe('Directory Authentication Engine', () => {
 
     let now = fixedNow;
     const timedAuth = new DirectoryAuthenticationEngine(
-      repository as any, vault, () => now, undefined, kerberosKeyVault
+      repository as any, vault, () => now, undefined, kerberosKeyVault,
+      { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY, threshold: 5, durationMs: 15 * 60 * 1000, observationWindowMs: 15 * 60 * 1000 }
     );
     for (let attempt = 0; attempt < 4; attempt += 1) {
       expect(await timedAuth.authenticate(labId, machineId, runtimeId, 'Administrator', 'Wrong-Password!2026'))
@@ -611,23 +612,27 @@ describe('Directory Authentication Engine', () => {
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const lockoutAuth = new DirectoryAuthenticationEngine(
+      repository as any, vault, () => fixedNow, undefined, kerberosKeyVault,
+      { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY, threshold: 5, durationMs: 15 * 60 * 1000, observationWindowMs: 15 * 60 * 1000 }
+    );
     const adminPassword = 'Domain-Admin!2026';
     const userPassword = 'Alice-User!2026';
     expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id, adminPassword,
       repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
-    const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
+    const adminLogin = await lockoutAuth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
     expect(adminLogin.ok).toBe(true);
     if (!adminLogin.ok) return;
-    const reset = await auth.resetPassword(labId, machineId, runtimeId, adminLogin.session.sessionId,
+    const reset = await lockoutAuth.resetPassword(labId, machineId, runtimeId, adminLogin.session.sessionId,
       alice.id, userPassword, repository.lab.runtimeState.directoryRevision);
     expect(reset.ok).toBe(true);
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026');
+      await lockoutAuth.authenticate(labId, machineId, runtimeId, 'alice', 'Wrong-Password!2026');
     }
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', userPassword))
       .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
 
-    const unlocked = await auth.unlockAccount(labId, machineId, runtimeId,
+    const unlocked = await lockoutAuth.unlockAccount(labId, machineId, runtimeId,
       adminLogin.session.sessionId, alice.id, repository.lab.runtimeState.directoryRevision);
     expect(unlocked).toMatchObject({ ok: true, result: { userObjectId: alice.id } });
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', userPassword)).toMatchObject({ ok: true });
