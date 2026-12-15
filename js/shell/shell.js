@@ -291,6 +291,8 @@
             const verified = WS.local && WS.local.verify(localUser, pw.value);
             if (!verified || !verified.ok) { genericFailure(); return; }
             identity = { principalSid: verified.user.sid, principalName: verified.user.name,
+              tokenSids: [verified.user.sid, ...WS.local.groupsOf(verified.user.name)
+                .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
               authenticationType: 'local', logonType: 'local' };
             accountName = verified.user.name;
             accountDomain = WS.sys.name;
@@ -301,6 +303,8 @@
           const verified = WS.local && WS.local.verify(localName, pw.value);
           if (!verified || !verified.ok) { genericFailure(); return; }
           identity = { principalSid: verified.user.sid, principalName: verified.user.name,
+            tokenSids: [verified.user.sid, ...WS.local.groupsOf(verified.user.name)
+              .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
             authenticationType: 'local', logonType: 'local' };
           accountName = verified.user.name;
           accountDomain = WS.sys.name;
