@@ -215,7 +215,8 @@
     givenname: ['givenName', 'string'], surname: ['sn', 'string'], sn: ['sn', 'string'],
     useraccountcontrol: ['userAccountControl', 'integer'], primarygroupid: ['primaryGroupID', 'integer'],
     grouptype: ['groupType', 'integer'], dnshostname: ['dNSHostName', 'string'],
-    serviceprincipalname: ['servicePrincipalName', 'string']
+    serviceprincipalname: ['servicePrincipalName', 'string'],
+    member: ['member', 'dn'], memberof: ['memberOf', 'dn']
   };
   const hostedError = (message, code = 'DIRECTORY_NOT_SUPPORTED') => Object.assign(new Error(message), { code });
   function parseHostedLdapFilter(source) {
