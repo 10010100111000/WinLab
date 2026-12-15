@@ -369,20 +369,29 @@ export class DomainJoinEngine {
     const parsed = leaveSchema.safeParse(request);
     if (!parsed.success) return fail('DOMAIN_LEAVE_INVALID_REQUEST', 'Domain, expected GUID, revision and domain credentials are required.');
     const { username, password, expectedRevision, expectedDomainGuid, ...dnsRequest } = parsed.data;
-    const initial = await this.repository.getLab(labId);
-    const caller = checkCaller(initial, machineId, runtimeId);
+    const beforeLocate = await this.repository.getLab(labId);
+    const caller = checkCaller(beforeLocate, machineId, runtimeId);
     if (!caller.ok) return caller;
-    const membership = initial.runtimeState.machines[machineId].domainMembership;
+    const membership = beforeLocate.runtimeState.machines[machineId].domainMembership;
     if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established') {
       return fail('DOMAIN_LEAVE_NOT_JOINED', 'The Machine must have an established Domain secure channel before leaving.');
-    }
-    if (initial.runtimeState.directoryRevision !== expectedRevision) {
-      return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh the Domain membership state before leaving.');
     }
     const located = await this.locator.locate(labId, machineId,
       { ...dnsRequest, expectedDomainGuid, service: 'dc' }, correlationId);
     if (!located.ok) return located;
     const selected = located.result.selected;
+    // CLDAP/DC discovery may update the caller's network observations. Capture
+    // the transaction revision only after discovery, then reject stale Directory state.
+    const initial = await this.repository.getLab(labId);
+    const currentCaller = checkCaller(initial, machineId, runtimeId);
+    if (!currentCaller.ok) return currentCaller;
+    const currentMembership = initial.runtimeState.machines[machineId].domainMembership;
+    if (!currentMembership || currentMembership.phase !== 'joined' || currentMembership.secureChannelState !== 'established') {
+      return fail('DOMAIN_LEAVE_NOT_JOINED', 'The Machine secure channel is no longer established.');
+    }
+    if (initial.runtimeState.directoryRevision !== expectedRevision) {
+      return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh the Domain membership state before leaving.');
+    }
     const target = inspectPendingTarget(initial, machineId, runtimeId, selected);
     if (!target.ok) return target;
     if (target.result.membership.phase !== 'joined' || target.result.membership.secureChannelState !== 'established') {
