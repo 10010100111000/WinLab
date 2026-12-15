@@ -1308,11 +1308,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(preparation.result).toMatchObject({ kind: 'account-provisioned', phase: 'account-provisioned',
     joined: false, trustEstablished: false, secureChannel: 'not-established' });
   expect(preparation.preparedStatus).toMatchObject({ kind: 'account-provisioned',
-    computerObjectId: preparation.result.computerObjectId, joined: false });
+    computerObjectId: preparation.result.computerObjectId, joined: false,
+    domainDnsName: 'integration.example.test' });
+  expect(preparation.preparedStatus.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(Number.isSafeInteger(preparation.preparedStatus.directoryRevision)).toBe(true);
   expect(preparation.joined).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
     accountEnabled: true, secureChannelState: 'established', joined: true, trustEstablished: true });
   expect(preparation.status).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
-    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true });
+    computerObjectId: preparation.result.computerObjectId, joined: true, trustEstablished: true,
+    domainDnsName: 'integration.example.test' });
+  expect(preparation.status.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(Number.isSafeInteger(preparation.status.directoryRevision)).toBe(true);
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
 
