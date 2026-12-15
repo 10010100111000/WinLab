@@ -1796,9 +1796,6 @@ export function disableDomainJoinMachineAccount(
     return failure('DIRECTORY_REVISION_CONFLICT', 'Only a joined machine with an established secure channel can leave the Domain.');
   }
   if (!sameMachineTrustReference(membership.machineTrustRef, expectedMemberReference) ||
-    !sameMachineTrustReference(expectedDcReference, membership.machineTrustRef && {
-      ...membership.machineTrustRef, endpoint: 'dc', id: expectedDcReference.id
-    } as MachineTrustReference) ||
     expectedMemberReference.endpoint !== 'member' || expectedDcReference.endpoint !== 'dc' ||
     expectedMemberReference.pairId !== expectedDcReference.pairId ||
     expectedMemberReference.generation !== expectedDcReference.generation ||
