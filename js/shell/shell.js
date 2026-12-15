@@ -32,7 +32,7 @@
   const gpOn = (side, key) => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   const RESTRICTED = 'This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator.';
   const CPL_APPS = new Set(['control', 'sysdm', 'timedate', 'ncpa', 'firewall', 'appwiz', 'netcenter', 'settings']);
-  const MMC_APPS = new Set(['services', 'dsa', 'dnsmgmt', 'dhcpmgmt', 'eventvwr', 'compmgmt', 'diskmgmt', 'gpmc', 'gpme', 'gpedit', 'wf', 'lusrmgr', 'fsmgmt', 'devmgmt']);
+  const MMC_APPS = new Set(['services', 'dsa', 'dnsmgmt', 'dhcpmgmt', 'eventvwr', 'compmgmt', 'diskmgmt', 'gpmc', 'gpme', 'gpedit', 'wf', 'lusrmgr', 'fsmgmt', 'devmgmt', 'adsiedit']);
   const EXE = { notepad: 'notepad.exe', explorer: 'explorer.exe', terminal: 'windowsterminal.exe', powershell: 'powershell.exe', cmd: 'cmd.exe', servermanager: 'servermanager.exe', taskmgr: 'taskmgr.exe', regedit: 'regedit.exe', edge: 'msedge.exe', settings: 'systemsettings.exe', control: 'control.exe' };
   /** [title, message] when user policy blocks an app (Prohibit access to Control Panel, Remove Task Manager, Don't run specified Windows applications...). */
   function restricted(id) {
