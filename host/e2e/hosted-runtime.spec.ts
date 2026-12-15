@@ -980,6 +980,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const group = await find('PS-Readers', 'group');
     const members = (await D.members(group.id)).result.members.map((row: any) => row.object.id);
     if (!members.includes(createdUser.id)) throw new Error('Group member not persisted');
+    const groupDn = group.distinguishedName;
+    const userDn = createdUser.distinguishedName;
+    const memberOfFilter = await run("Get-ADUser -LDAPFilter '(memberOf=" + groupDn + ")'");
+    const memberFilter = await run("Get-ADGroup -LDAPFilter '(member=" + userDn + ")'");
+    if (!memberOfFilter.output.includes('ps-alice') || !memberFilter.output.includes('PS-Readers')) {
+      throw new Error('LDAP linked membership filters did not return the expected user and group.');
+    }
     await run("Remove-ADGroupMember -Identity PS-Readers -Members ps-alice -Confirm:$false");
     const removedMembers = (await D.members(group.id)).result.members.map((row: any) => row.object.id);
 
