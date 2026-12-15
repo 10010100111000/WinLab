@@ -1716,6 +1716,9 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     ws.state.events.auditPolicy = { AuditLogonEvents: 3 };
     ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7);
     ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy', 'REG_SZ', 'remove-on-policy');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'First', 'REG_SZ', 'first');
+    ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\ClearAll', 'Second', 'REG_DWORD', 2);
     const result = ws.gpo.applyHostedResultantPolicy('computer', {
       targetObjectId: 'computer-object-gpo-state',
       category: 'computer',
@@ -1755,7 +1758,10 @@ test('Hosted computer GPO preserves unspecified local security settings across a
           applicationOrder: 1
         }
       ],
-      deletedValues: [],
+      deletedValues: [
+        { key: 'Software\\Policies\\TryToPwn\\GpoState', valueName: 'Legacy', deleteAll: false, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' },
+        { key: 'Software\\Policies\\TryToPwn\\ClearAll', valueName: '*', deleteAll: true, deletedByGpoId: 'gpo-user-rights-state', deletedByGpoName: 'User Rights State Test' }
+      ],
       unsupportedDirectives: []
     });
     await ws.store.save();
@@ -1765,6 +1771,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
       auditPolicy: ws.state.events.auditPolicy,
       managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
       localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
       baseline: ws.state.gp.hostedBaseline
     };
   });
@@ -1776,6 +1784,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
   expect(applied.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
   expect(applied.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
   expect(applied.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(applied.legacy).toBeNull();
+  expect(applied.clearAll).toEqual([]);
   expect(applied.baseline).toMatchObject({
     userRights: {
       SeDebugPrivilege: ['S-1-5-32-544'],
@@ -1794,6 +1804,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
       auditPolicy: ws.state.events.auditPolicy,
       managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
       localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll'),
       baseline: ws.state.gp.hostedBaseline
     };
   });
@@ -1807,6 +1819,8 @@ test('Hosted computer GPO preserves unspecified local security settings across a
   expect(persisted.auditPolicy).toMatchObject({ AuditLogonEvents: 3, AuditAccountManage: 1 });
   expect(persisted.managed).toMatchObject({ type: 'REG_DWORD', data: 1 });
   expect(persisted.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(persisted.legacy).toBeNull();
+  expect(persisted.clearAll).toEqual([]);
   expect(persisted.baseline).toMatchObject({
     userRights: { SeInteractiveLogonRight: ['S-1-5-11'] },
     auditPolicy: { AuditLogonEvents: 3 }
@@ -1830,7 +1844,9 @@ test('Hosted computer GPO preserves unspecified local security settings across a
       userRights: ws.state.security.userRights,
       auditPolicy: ws.state.events.auditPolicy,
       managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed'),
-      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly')
+      localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly'),
+      legacy: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Legacy'),
+      clearAll: ws.registry.listValues('HKLM\\Software\\Policies\\TryToPwn\\ClearAll')
     };
   });
   expect(revoked.result).toMatchObject({ ok: true, changed: true });
@@ -1842,6 +1858,11 @@ test('Hosted computer GPO preserves unspecified local security settings across a
   expect(revoked.auditPolicy).not.toHaveProperty('AuditAccountManage');
   expect(revoked.managed).toMatchObject({ type: 'REG_DWORD', data: 7 });
   expect(revoked.localOnly).toMatchObject({ type: 'REG_SZ', data: 'preserve' });
+  expect(revoked.legacy).toMatchObject({ type: 'REG_SZ', data: 'remove-on-policy' });
+  expect(revoked.clearAll).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'First', type: 'REG_SZ', data: 'first' }),
+    expect.objectContaining({ name: 'Second', type: 'REG_DWORD', data: 2 })
+  ]));
 });
 
 test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
