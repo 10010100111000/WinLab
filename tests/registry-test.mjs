@@ -76,3 +76,20 @@ test('rejects unsupported hives and malformed typed data', () => {
   assert.throws(() => registry.setValue('HKLM\\Software\\Example', 'x', 'REG_DWORD', -1), /unsigned 32-bit/);
   assert.throws(() => registry.setValue('HKLM\\Software\\Example', 'x', 'REG_BINARY', [256]), /array of bytes/);
 });
+test('resolves HKCU from a local interactive account name instead of SYSTEM', () => {
+  const { WS, registry } = loadRegistry();
+  WS.session.user = 'Administrator';
+  WS.local = { user: name => name.toLowerCase() === 'administrator'
+    ? { name: 'Administrator', sid: 'S-1-5-21-100-200-300-500' } : null };
+  assert.equal(registry.currentUserSid(), 'S-1-5-21-100-200-300-500');
+  registry.setValue('HKCU\\Software\\Identity', 'Owner', 'REG_SZ', 'Administrator');
+  assert.equal(registry.getValue('HKU\\S-1-5-21-100-200-300-500\\Software\\Identity', 'Owner').data, 'Administrator');
+});
+
+test('does not silently map an unknown interactive user to SYSTEM', () => {
+  const { WS, registry } = loadRegistry();
+  WS.session.user = 'CONTOSO\\unknown-user';
+  WS.local = { user: () => null };
+  assert.throws(() => registry.currentUserSid(), /Cannot resolve the current interactive user SID/);
+});
+
