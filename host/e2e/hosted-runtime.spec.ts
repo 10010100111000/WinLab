@@ -1048,6 +1048,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(adsieditProperties).toContainText('CN=PS-Readers,OU=PS-Engineering,DC=integration,DC=example,DC=test');
   await expect(adsieditProperties).toContainText('groupType');
   await expect(adsieditProperties).toContainText('objectClass');
+  await expect(adsieditProperties).toContainText('CN=Group,CN=Schema,CN=Configuration,DC=integration,DC=example,DC=test');
   await adsieditProperties.locator('button.btn-sm').filter({ hasText: 'Close' }).click();
   await expect(adsieditProperties).toHaveCount(0);
 
