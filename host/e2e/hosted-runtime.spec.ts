@@ -2364,6 +2364,7 @@ test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecy
 
 test('System Properties joins and leaves a Hosted Domain through the native membership dialog', async ({ page }) => {
   await page.goto('/');
+  await page.locator('.machine-tab').nth(1).click();
   const runtime = await getRuntimeFrame(page, 'server-02');
   await finishOobe(runtime, 'System-Properties-Domain!2026');
   const result = await runtime.evaluate(async () => {
