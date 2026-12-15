@@ -15,9 +15,12 @@
   const SID_PATTERN = /^S-\d-(?:\d+-)+\d+$/i;
   function currentSid() {
     const session = WS.session || {};
-    const identity = session.identity || session.token || null;
+    // These fields belong to the Windows interactive logon token only.
+    // Directory-management authentication is maintained by WS.directory and
+    // must never implicitly select the desktop user's HKCU hive.
+    const identity = session.interactiveIdentity || null;
     const candidates = [
-      session.principalSid, session.userSid, session.sid,
+      session.interactiveSid, session.interactivePrincipalSid,
       identity && (identity.sid || identity.objectSid || identity.userSid),
       session.user && typeof session.user === 'object'
         ? (session.user.sid || session.user.objectSid || session.user.userSid) : null
