@@ -610,9 +610,12 @@
         }
         if (p.UsersOnly && p.ComputersOnly) throw hostedError('UsersOnly and ComputersOnly cannot be used together.');
         const domain = (await D.domain()).result;
+        const lockoutPolicy = await D.accountLockoutPolicy();
         const query = await D.searchAll({ partitionId: domain.namingContextPartitionId,
           ...(p.SearchBase ? { baseDn: toStr(p.SearchBase) } : {}), scope: 'subtree' });
         guard();
+        const isLocked = lockoutTime => lockoutTime > 0 && Date.now() >= lockoutTime
+          && (lockoutPolicy.durationMs === 0 || Date.now() - lockoutTime < lockoutPolicy.durationMs);
         const objects = query.objects.filter(o => {
           const objectType = D.structuralClass(o);
           if (!['user', 'computer'].includes(objectType)) return false;
@@ -622,7 +625,7 @@
           const uac = Number(uacValues[0] || 0);
           const lockoutValues = D.attribute(o, 'lockoutTime');
           const lockoutTime = Number(lockoutValues[0] || 0);
-          const locked = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+          const locked = isLocked(lockoutTime);
           if (p.LockedOut && !locked) return false;
           if (p.AccountDisabled && !(uac & 2)) return false;
           if (p.PasswordNeverExpires && !(uac & 0x10000)) return false;
@@ -632,11 +635,15 @@
           const base = hostedAdObject(o, ['DistinguishedName', 'Name', 'SamAccountName', 'SID'], D.structuralClass(o));
           const uac = Number(D.attribute(o, 'userAccountControl')[0] || 0);
           const lockoutTime = Number(D.attribute(o, 'lockoutTime')[0] || 0);
-          const locked = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+          const locked = isLocked(lockoutTime);
           ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADAccount', {
             DistinguishedName: o.distinguishedName, Enabled: !(uac & 2), LockedOut: locked,
             AccountLockoutTime: lockoutTime ? new Date(lockoutTime) : null,
-            BadLogonCount: Number(D.attribute(o, 'badPwdCount')[0] || 0),
+            BadLogonCount: (() => {
+              const count = Number(D.attribute(o, 'badPwdCount')[0] || 0);
+              const lastFailure = Number(D.attribute(o, 'badPasswordTime')[0] || 0);
+              return lastFailure > 0 && Date.now() - lastFailure > lockoutPolicy.observationWindowMs ? 0 : count;
+            })(),
             Name: o.rdnValue, ObjectClass: D.structuralClass(o), ObjectGUID: o.objectGuid,
             SamAccountName: D.attribute(o, 'sAMAccountName')[0] || null, SID: o.objectSid || null
           }, { str: o.distinguishedName, hidden: { __adid: o.id } }));
