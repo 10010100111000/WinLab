@@ -65,6 +65,19 @@ describe('Registry.pol parser', () => {
     expect(merged.values.map(value => value.valueName)).toEqual(['Keep']);
     expect(merged.deletedValues).toMatchObject([{ valueName: 'Remove', deletedByGpoId: 'later' }]);
   });
+  it('retains delete operations for values not configured by earlier GPOs', () => {
+    const merged = mergeRegistryPolicyEntries([{
+      gpoObjectId: 'cleanup', displayName: 'Cleanup', applicationOrder: 1, enforced: false, entries: [
+        { key: 'Software\\\\Policies\\\\Example', valueName: '**Del.LocalOnly', type: 1, data: '', action: 'delete-value' },
+        { key: 'Software\\\\Policies\\\\Example', valueName: '**DelVals', type: 1, data: '', action: 'delete-values' }
+      ]
+    }]);
+    expect(merged.values).toEqual([]);
+    expect(merged.deletedValues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'Software\\\\Policies\\\\Example', valueName: 'LocalOnly', deleteAll: false }),
+      expect.objectContaining({ key: 'Software\\\\Policies\\\\Example', valueName: '*', deleteAll: true })
+    ]));
+  });
   it('rejects invalid signatures, unsupported types and truncated records', () => {
     expect(() => parseRegistryPolicyFile(new Uint8Array([1, 2, 3]))).toThrow(/signature/);
     expect(() => parseRegistryPolicyFile(makePol([{ key: 'Software\\Policies\\Example', name: 'Bad', type: 99, data: [] }]))).toThrow(/unsupported type/);
