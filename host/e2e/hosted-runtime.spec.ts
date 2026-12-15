@@ -2489,14 +2489,15 @@ test('System Properties joins and leaves a Hosted Domain through the native memb
     ws.ui.dialog = async (options: any) => {
       const inputs = Array.from(options.content.querySelectorAll('input')) as HTMLInputElement[];
       if (options.title === 'Computer Name/Domain Changes') {
+        const textInputs = Array.from(options.content.querySelectorAll('input[type="text"]')) as HTMLInputElement[];
         const radios = Array.from(options.content.querySelectorAll('input[type="radio"]')) as HTMLInputElement[];
         radioSnapshots.push(radios.map(input => input.checked));
         if (radioSnapshots.length === 1) {
-          inputs[1].value = 'corp.example.test';
+          textInputs[1].value = 'corp.example.test';
           radios[0].checked = true;
           radios[0].dispatchEvent(new Event('change', { bubbles: true }));
         } else {
-          inputs[2].value = 'LAB';
+          textInputs[2].value = 'LAB';
           radios[1].checked = true;
           radios[1].dispatchEvent(new Event('change', { bubbles: true }));
         }
