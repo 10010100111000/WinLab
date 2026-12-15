@@ -52,12 +52,12 @@
         user('Guest', 501, 'Built-in account for guest access to the computer/domain', false, { cannotChange: true }),
         user('WDAGUtilityAccount', 504, 'A user account managed and used by the system for Windows Defender Application Guard scenarios.', false, { neverExpires: false })
       ],
-      groups: LOCAL_GROUPS.map(([name, rid, description, members]) => ({ name, sid: 'S-1-5-32-' + rid, description, members: (members || []).slice(), builtin: true }))
+      groups: LOCAL_GROUPS.map(([name, rid, description, members]) => ({ name, sid: 'S-1-5-32-' + rid, description, members: (members || []).slice(), domainMembers: [], builtin: true }))
     };
-  });
     if (Array.isArray(s.local.groups)) for (const group of s.local.groups) {
       if (!Array.isArray(group.domainMembers)) group.domainMembers = [];
     }
+  });
 
   WS.store.init('security', s => {
     s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
