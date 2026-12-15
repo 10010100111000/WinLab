@@ -256,6 +256,9 @@
     }
 
     if (requested !== 'computer') {
+      // The active RSOP user view is a projection of the authenticated
+      // principal's own persisted policy record, never the previous user's.
+      WS.gpo.activateHostedUserPolicy(null);
       const session = await auth('session.get');
       guard();
       if (session && session.authenticated && typeof session.principalSid === 'string') {
