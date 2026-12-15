@@ -2402,6 +2402,7 @@ test('System Properties joins and leaves a Hosted Domain through the native memb
       }
     };
     const radioSnapshots: boolean[][] = [];
+    const messages: any[] = [];
     ws.ui.dialog = async (options: any) => {
       const inputs = Array.from(options.content.querySelectorAll('input')) as HTMLInputElement[];
       if (options.title === 'Computer Name/Domain Changes') {
@@ -2425,20 +2426,20 @@ test('System Properties joins and leaves a Hosted Domain through the native memb
       }
       throw new Error('Unexpected dialog: ' + options.title);
     };
-    ws.ui.msgbox = async () => 'OK';
+    ws.ui.msgbox = async (options: any) => { messages.push({ title: options.title, message: options.message, detail: options.detail }); return 'OK'; };
     try {
       const joinedResult = await ws.cpl.nameDialog();
       const afterJoin = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
       const leftResult = await ws.cpl.nameDialog();
       const afterLeave = { domain: ws.state.system.domain, role: ws.state.system.domainRole, workgroup: ws.state.system.workgroup };
-      return { joinedResult, leftResult, afterJoin, afterLeave, calls, radioSnapshots };
+      return { joinedResult, leftResult, afterJoin, afterLeave, calls, radioSnapshots, messages };
     } finally {
       ws.directory = originalDirectory;
       ws.ui.dialog = originalDialog;
       ws.ui.msgbox = originalMsgbox;
     }
   });
-  expect(result.joinedResult).toBe(true);
+  expect(result.joinedResult, JSON.stringify(result.messages)).toBe(true);
   expect(result.leftResult).toBe(true);
   expect(result.afterJoin).toMatchObject({ domain: 'corp.example.test', role: 'MemberServer' });
   expect(result.afterLeave).toMatchObject({ domain: null, role: 'StandaloneServer', workgroup: 'LAB' });
