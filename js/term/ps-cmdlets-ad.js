@@ -208,7 +208,7 @@
   };
   const HOSTED_ATTRIBUTES = {
     name: ['name', 'string'], cn: ['cn', 'string'], ou: ['ou', 'string'],
-    objectclass: ['objectClass', 'string'], distinguishedname: ['distinguishedName', 'dn'],
+    objectclass: ['objectClass', 'string'], objectcategory: ['objectCategory', 'string'], distinguishedname: ['distinguishedName', 'dn'],
     objectguid: ['objectGUID', 'guid'], objectsid: ['objectSid', 'sid'], sid: ['objectSid', 'sid'],
     samaccountname: ['sAMAccountName', 'string'], userprincipalname: ['userPrincipalName', 'string'],
     displayname: ['displayName', 'string'], description: ['description', 'string'],
