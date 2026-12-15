@@ -1035,6 +1035,14 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(adsieditList).toContainText('PS-Engineering');
   await adsieditTree.getByText('PS-Engineering', { exact: true }).click();
   await expect(adsieditList).toContainText('PS-Readers');
+  await adsieditList.getByText('PS-Readers', { exact: true }).dblclick();
+  const adsieditProperties = runtime.locator('.adsiedit-properties');
+  await expect(adsieditProperties).toBeVisible();
+  await expect(adsieditProperties).toContainText('CN=PS-Readers,OU=PS-Engineering,DC=integration,DC=example,DC=test');
+  await expect(adsieditProperties).toContainText('groupType');
+  await expect(adsieditProperties).toContainText('objectClass');
+  await adsieditProperties.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(adsieditProperties).toHaveCount(0);
 
   // The ADUC window was opened before these PowerShell mutations. It must
   // refresh from the same Host directory without copying it into WS.state.ad.
