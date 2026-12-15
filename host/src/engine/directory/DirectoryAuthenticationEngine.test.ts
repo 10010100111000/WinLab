@@ -566,6 +566,46 @@ describe('Directory Authentication Engine', () => {
     expect(auth.getContext(result.session.sessionId, labId, machineId, runtimeId)).toBeNull();
   });
 
+  it('locks a domain account after repeated bad passwords and permits logon after automatic expiry', async () => {
+    const { domain } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const password = 'Lockout-Test!2026';
+    const provisioned = await auth.setPassword(
+      labId, machineId, runtimeId, administrator.id, password,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(provisioned.ok).toBe(true);
+
+    let now = fixedNow;
+    const timedAuth = new DirectoryAuthenticationEngine(
+      repository as any, vault, () => now, undefined, kerberosKeyVault
+    );
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      expect(await timedAuth.authenticate(labId, machineId, runtimeId, 'Administrator', 'Wrong-Password!2026'))
+        .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+    }
+    expect(await timedAuth.authenticate(labId, machineId, runtimeId, 'Administrator', 'Wrong-Password!2026'))
+      .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
+    expect(await timedAuth.authenticate(labId, machineId, runtimeId, 'Administrator', password))
+      .toMatchObject({ ok: false, code: 'ACCOUNT_LOCKED' });
+
+    const updatedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const lockedUser = updatedReplica.objects[administrator.id];
+    expect(lockedUser.attributes.badPwdCount).toEqual([{ type: 'integer', value: 5 }]);
+    expect(lockedUser.attributes.lockoutTime).toEqual([{ type: 'integer', value: fixedNow }]);
+
+    now += 15 * 60 * 1000;
+    const recovered = await timedAuth.authenticate(labId, machineId, runtimeId, 'Administrator', password);
+    expect(recovered.ok).toBe(true);
+    const recoveredUser = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!.objects[administrator.id];
+    expect(recoveredUser.attributes.badPwdCount).toEqual([{ type: 'integer', value: 0 }]);
+    expect(recoveredUser.attributes.lockoutTime).toEqual([{ type: 'integer', value: 0 }]);
+  });
+
   it('rejects disabled accounts and refuses password provisioning from a non-DC Runtime', async () => {
     const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas).find(item => item.partitionId === domain.namingContextPartitionId)!;
