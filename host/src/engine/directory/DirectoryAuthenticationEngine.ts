@@ -485,6 +485,38 @@ export class DirectoryAuthenticationEngine {
     } };
   }
 
+  async unlockAccount(
+    labId: string, callerMachineId: string, runtimeId: string, sessionId: string,
+    userObjectId: string, expectedRevision: number
+  ): Promise<{ ok: true; result: { userObjectId: string } } | DirectoryAuthenticationFailure> {
+    const lab = await this.repository.getLab(labId);
+    if (lab.runtimeState.directoryRevision !== expectedRevision) {
+      return { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The Directory changed since the caller loaded it.' };
+    }
+    const context = this.getContext(sessionId, labId, callerMachineId, runtimeId);
+    if (!context || !isDirectoryAuthContextCurrent(lab, context, callerMachineId, runtimeId, this.now())) {
+      return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'A current authenticated Domain Admin session is required.' };
+    }
+    const domain = lab.runtimeState.domains[context.domainId];
+    const replica = domain && Object.values(lab.runtimeState.directoryReplicas).find(item =>
+      item.domainControllerId === context.domainControllerId
+        && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
+    const principal = replica?.objects[context.principalObjectId];
+    const target = replica?.objects[userObjectId];
+    const adminSid = domain?.domainSid + '-512';
+    if (!domain || !replica || !principal || !target || target.lifecycle !== 'live'
+      || !target.objectClasses.includes('user') || target.objectClasses.includes('computer')
+      || !adminSid || !context.tokenSids.includes(adminSid)
+      || !buildTokenSids(lab, principal, domain.domainSid).includes(adminSid)) {
+      return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Unlocking a Domain account requires current Domain Admins membership.' };
+    }
+    const state = await this.updateAccountLockout(labId, domain.id, context.domainControllerId, target.id, () => ({
+      badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0
+    }));
+    if (!state) return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target Domain account is unavailable.' };
+    return { ok: true, result: { userObjectId } };
+  }
+
   getContext(sessionId: string, labId: string, machineId: string, runtimeId: string): DirectoryAuthContext | null {
     const context = this.sessions.get(sessionId);
     if (!context || context.labId !== labId || context.callerMachineId !== machineId || context.runtimeId !== runtimeId) return null;
