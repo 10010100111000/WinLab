@@ -220,7 +220,7 @@
             genericFailure(); return;
           }
           identity = { principalSid: authenticated.principalSid,
-            principalName: authenticated.principalName || attemptedName,
+            principalName: authenticated.principalName || attemptedName, loginName: attemptedName,
             domain: authenticated.domainDnsName || system.domain,
             tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
             authenticationType: authenticated.authenticationType || 'host-directory',
@@ -258,17 +258,33 @@
               msg.textContent = 'The Domain Controller is unavailable. Check the network connection and try again.';
               pw.value = ''; pw.focus(); return;
             }
-            const authenticated = await WS.directory.signIn(domainUser, pw.value);
-            if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
-              genericFailure(); return;
+            let authenticated = null;
+            try {
+              authenticated = await WS.directory.signIn(domainUser, pw.value);
+            } catch (cause) {
+              const offlineCodes = new Set(['DC_LOCATOR_NO_VERIFIED_CANDIDATE', 'DOMAIN_CONTROLLER_UNAVAILABLE',
+                'LDAP_SERVER_UNAVAILABLE', 'NETWORK_UNREACHABLE', 'DNS_NO_RECORDS']);
+              if (!cause || !offlineCodes.has(cause.code) || !WS.sec?.verifyCachedDomainLogon) throw cause;
+              const cached = await WS.sec.verifyCachedDomainLogon(domainUser, pw.value, system.domain);
+              if (!cached) {
+                msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                pw.value = ''; pw.focus(); return;
+              }
+              identity = cached;
             }
-            identity = { principalSid: authenticated.principalSid,
-              principalName: authenticated.principalName || domainUser,
-              domain: authenticated.domainDnsName || system.domain,
-              tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
-              authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
-              logonType: 'domain', serverAddress: authenticated.serverAddress,
-              serverMachineId: authenticated.serverMachineId };
+            if (!identity) {
+              if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
+                genericFailure(); return;
+              }
+              identity = { principalSid: authenticated.principalSid,
+                principalName: authenticated.principalName || domainUser,
+                loginName: domainUser,
+                domain: authenticated.domainDnsName || system.domain,
+                tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
+                authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
+                logonType: 'domain', serverAddress: authenticated.serverAddress,
+                serverMachineId: authenticated.serverMachineId };
+            }
             accountName = identity.principalName;
             accountDomain = system.domain;
           } else {
@@ -309,8 +325,13 @@
         msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
         pw.value = ''; pw.focus(); return;
       }
+      if (identity && identity.logonType === 'domain' && !identity.isCachedLogon && !WS.sys.isDC()
+        && WS.sec && WS.sec.cacheDomainLogon) {
+        try { await WS.sec.cacheDomainLogon(identity, pw.value); }
+        catch (cause) { console.warn('Unable to update cached domain logon credentials', cause); }
+      }
       recordLogon(4624, accountName, accountDomain);
-      msg.textContent = 'Welcome';
+      msg.textContent = identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome';
       await U.sleep(500);
       if (WS.session.resume) { resumeSession(); return; }
       startSession(accountName, identity);
