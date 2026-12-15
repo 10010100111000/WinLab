@@ -360,7 +360,10 @@
   }
 
   function startSession(user, identity = null) {
-    WS.session = { loggedIn: true, user, domain: identity && identity.domain || WS.state.system.domain || WS.state.system.computerName, logonTime: new Date().toISOString(), ...(identity || {}) };
+    WS.session = { loggedIn: true, user,
+      domain: identity && identity.logonType === 'local' ? WS.state.system.computerName
+        : identity && identity.domain || WS.state.system.domain || WS.state.system.computerName,
+      logonTime: new Date().toISOString(), ...(identity || {}) };
     clearOverlay();
     if (WS.personal) WS.personal.apply();
     if (WS.proc) WS.proc.onLogon();
