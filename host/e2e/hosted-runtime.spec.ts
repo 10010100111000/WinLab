@@ -1482,19 +1482,24 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   expect(localInteractiveLogon.session).toMatchObject({ principalName: 'Administrator',
     domain: localInteractiveLogon.computerName, logonType: 'local', authenticationType: 'local' });
-  expect(localInteractiveLogon.principalSid).toMatch(/^S-1-5-21-/);
-  expect(localInteractiveLogon.principalSid).not.toBe(domainInteractiveLogon.session.principalSid);
+  expect(localInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
+  expect(localInteractiveLogon.session.principalSid).not.toBe(domainInteractiveLogon.session.principalSid);
 
   const standardLocalUser = await clientFrame.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
-    return ws.local.createUser('local-standard', { password: 'Local-Standard!2026' });
+    // The test credential must satisfy the normal complexity policy and
+    // must not contain the account name.
+    const created = ws.local.createUser('local-standard', { password: 'Training-Desktop!2026' });
+    if (created.ok) ws.shell.signOut();
+    return created;
   });
   expect(standardLocalUser.ok).toBe(true);
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const standardLocalLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(standardLocalLogin).toBeVisible();
   await standardLocalLogin.getByPlaceholder('User name', { exact: true }).fill('.\\local-standard');
-  await standardLocalLogin.getByPlaceholder('Password', { exact: true }).fill('Local-Standard!2026');
+  await standardLocalLogin.getByPlaceholder('Password', { exact: true }).fill('Training-Desktop!2026');
   await standardLocalLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(standardLocalLogin).toHaveCount(0);
   const standardLocalSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
@@ -1509,6 +1514,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     await ws.directory.signOut();
     ws.__originalDirectorySignIn = ws.directory.signIn;
     ws.directory.signIn = async () => { throw Object.assign(new Error('DC unavailable'), { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE' }); };
+    ws.shell.signOut();
   });
   await clientFrame.locator('#overlays .overlay.lock').click();
   const cachedLogin = clientFrame.locator('#overlays .overlay.login');
@@ -1528,6 +1534,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(JSON.stringify(cachedInteractiveLogon.records)).not.toContain('Hosted-Test-Local!2026');
 
   // A wrong password must not be accepted by the offline cache.
+  await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.shell.signOut());
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const rejectedCachedLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(rejectedCachedLogin).toBeVisible();
@@ -1697,7 +1705,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       await ws.directory.signOut();
     }
   }, {
-    computerObjectId: preparation.result.computerObjectId,
+    computerObjectId: preparation.joinedStatus.computerObjectId,
     password: 'Hosted-Test-Local!2026'
   });
   const hostSpn = serviceSpns.find((value: string) => value.toLowerCase().startsWith('host/'));
