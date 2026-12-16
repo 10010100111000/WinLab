@@ -1439,11 +1439,18 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const groupRemoval = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
-    const console = new ws.term.TextConsole();
-    const ps = new ws.ps.Session({ console });
-    ps.errors.length = 0;
-    await ps.execute("Remove-ADGroupMember -Identity PS-Readers -Members Administrator -Confirm:$false");
-    if (ps.errors.length) throw new Error(ps.errors.map((item: any) => item.message).join('; '));
+    // SERVER02 is a member machine and does not have RSAT-AD-PowerShell
+    // installed. Mutate the Host-owned directory through its authenticated
+    // Directory client rather than assuming the AD cmdlet module is present.
+    const domain = (await ws.directory.domain()).result;
+    const partitionId = domain.namingContextPartitionId;
+    const group = await ws.directory.findIdentity('PS-Readers', 'group', partitionId);
+    const administrator = await ws.directory.findIdentity('Administrator', 'user', partitionId);
+    if (!group || !administrator) throw new Error('The group or Administrator object was not found.');
+    const removed = await ws.directory.removeMember(group.id, administrator.id, domain.directoryRevision);
+    if (!removed || !removed.result || removed.result.ok === false) {
+      throw new Error('Host Directory group membership removal failed: ' + JSON.stringify(removed));
+    }
     return true;
   });
   expect(groupRemoval).toBe(true);
