@@ -116,14 +116,23 @@
   }
   function cachedLogonLimit() {
     // Computer-side Group Policy overrides the local security policy value.
-    // The GPO catalog exposes this as a normalized numeric effective setting.
+    // The effective security-template setting is normalized to a number.
     const managed = WS.gpo && WS.gpo.effective
       ? WS.gpo.effective('computer', 'CachedLogonsCount') : undefined;
     const configured = Number(managed !== undefined ? managed : policy().cachedLogonsCount ?? 10);
     return Number.isFinite(configured) ? Math.max(0, Math.min(CACHE_MAX, Math.trunc(configured))) : 10;
   }
+  function enforceCachedLogonLimit(limit = cachedLogonLimit()) {
+    const records = cacheState();
+    if (records.length > limit) {
+      WS.state.domainLogonCache = records.slice(0, limit);
+      WS.store.changed('security');
+    }
+    return cacheState();
+  }
   async function cacheDomainLogon(identity, password) {
     const count = cachedLogonLimit();
+    enforceCachedLogonLimit(count);
     if (!count || !identity || identity.logonType !== 'domain' || !identity.domain || !identity.principalSid || !password) {
       return { ok: true, cached: false };
     }
@@ -152,7 +161,7 @@
     const aliases = new Set([name]);
     const at = name.lastIndexOf('@');
     if (at > 0 && name.slice(at + 1) === domain) aliases.add(name.slice(0, at));
-    const records = cacheState();
+    const records = enforceCachedLogonLimit(cachedLogonLimit());
     const index = records.findIndex(item => item.domainDnsName === domain
       && (item.principalName === name || item.principalName && aliases.has(item.principalName)
         || Array.isArray(item.loginNames) && item.loginNames.some(alias => aliases.has(alias))));

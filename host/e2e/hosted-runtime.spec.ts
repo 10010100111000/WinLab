@@ -1447,6 +1447,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return true;
   });
   expect(groupRemoval).toBe(true);
+  // Host directory writes can refresh the member's hosted frame. Reacquire it
+  // before inspecting the already-issued token instead of retaining a stale Frame.
+  clientFrame = await getRuntimeFrame(page, 'server-02');
   const existingToken = await clientFrame.evaluate(() => ({
     ...((window as typeof window & { WS: any }).WS.session)
   }));
@@ -3127,7 +3130,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   expect(result.newPassword).toBe(true);
   expect(result.oldTimestampStillValid).toBe(true);
   expect(result.reducedLimit).toEqual({ newest: true, older: null });
-  expect(result.zeroLimit).toEqual({ count: 2, fourth: null, existing: null });
+  expect(result.zeroLimit).toEqual({ count: 0, fourth: null, existing: null });
 
   // A computer GPO setting must override the local cached-logon policy.
   const gpoLimit = await runtime.evaluate(() => {
