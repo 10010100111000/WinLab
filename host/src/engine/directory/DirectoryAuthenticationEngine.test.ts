@@ -1384,7 +1384,9 @@ describe('Directory Authentication Engine', () => {
     });
     expect(repository.lab.runtimeState.directoryRevision).toBe(beforeCycle);
 
-    const currentUser = replica.objects[user.id];
+    const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const currentUser = currentReplica.objects[user.id];
     const token = buildTokenSids(repository.lab, currentUser, domain.domainSid);
     expect(token).toContain(user.objectSid);
     expect(token).toContain(direct.objectSid);

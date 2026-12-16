@@ -2987,9 +2987,9 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domain = 'cache.example.test';
-    const identity = (name: string, sid: string) => ({
+    const identity = (name: string, sid: string, domainName = domain) => ({
       logonType: 'domain',
-      domain,
+      domain: domainName,
       principalName: name,
       loginName: name + '@' + domain,
       principalSid: sid,
@@ -3004,6 +3004,21 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     const evicted = await ws.sec.verifyCachedDomainLogon('cache-one', 'Cache-One!Password2026', domain);
     const secondValid = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two!Password2026', domain);
     const thirdValid = await ws.sec.verifyCachedDomainLogon('cache-three@' + domain, 'Cache-Three!Password2026', domain);
+    // Identical SAM names in different Domains must never share cached verifiers.
+    setLimit(3);
+    await ws.sec.cacheDomainLogon(
+      identity('cache-three', 'S-1-5-21-9-8-7-1103', 'other.example.test'),
+      'Other-Domain-Cache!2026'
+    );
+    const crossDomainMain = await ws.sec.verifyCachedDomainLogon(
+      'cache-three', 'Other-Domain-Cache!2026', domain
+    );
+    const crossDomainOther = await ws.sec.verifyCachedDomainLogon(
+      'cache-three', 'Cache-Three!Password2026', 'other.example.test'
+    );
+    const correctOtherDomain = await ws.sec.verifyCachedDomainLogon(
+      'cache-three', 'Other-Domain-Cache!2026', 'other.example.test'
+    );
     await ws.sec.cacheDomainLogon(identity('cache-two', 'S-1-5-21-1-2-3-1102'), 'Cache-Two-Updated!Password2026');
     const afterUpdate = ws.state.domainLogonCache.filter((record: any) => record.principalName === 'cache-two').length;
     const oldPassword = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two!Password2026', domain);
@@ -3029,6 +3044,9 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
       evicted,
       secondValid: !!secondValid,
       thirdValid: !!thirdValid,
+      crossDomainMain,
+      crossDomainOther,
+      correctOtherDomain: !!correctOtherDomain,
       afterUpdate,
       oldPassword,
       newPassword: !!newPassword,
@@ -3044,6 +3062,9 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   expect(result.evicted).toBeNull();
   expect(result.secondValid).toBe(true);
   expect(result.thirdValid).toBe(true);
+  expect(result.crossDomainMain).toBeNull();
+  expect(result.crossDomainOther).toBeNull();
+  expect(result.correctOtherDomain).toBe(true);
   expect(result.afterUpdate).toBe(1);
   expect(result.oldPassword).toBeNull();
   expect(result.newPassword).toBe(true);
