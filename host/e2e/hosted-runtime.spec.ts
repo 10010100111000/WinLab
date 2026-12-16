@@ -3281,9 +3281,17 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     const cached = await ws.sec.verifyCachedDomainLogon(
       'cache-two', 'Cache-Two-Updated!Password2026', 'cache.example.test'
     );
-    return { cached, count: ws.state.domainLogonCache.length };
+    const newCacheAttempt = await ws.sec.cacheDomainLogon({
+      logonType: 'domain', domain: 'cache.example.test',
+      principalName: 'cache-five', loginName: 'cache-five@cache.example.test',
+      principalSid: 'S-1-5-21-1-2-3-1105',
+      tokenSids: ['S-1-5-21-1-2-3-1105', 'S-1-5-11']
+    }, 'Cache-Five!Password2026');
+    return { cached, count: ws.state.domainLogonCache.length, newCacheAttempt };
   });
-  expect(afterGpoRevocation).toEqual({ cached: null, count: 0 });
+  expect(afterGpoRevocation).toEqual({
+    cached: null, count: 0, newCacheAttempt: { ok: true, cached: false }
+  });
   expect(result.containsPlaintext).toBe(false);
   expect(result.localBuiltinSidStored).toBe(false);
 });
