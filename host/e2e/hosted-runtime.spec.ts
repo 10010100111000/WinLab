@@ -1847,7 +1847,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const adminCachedLogin = clientFrame.locator('#overlays .overlay.login');
-  await adminCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await adminCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await adminCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await adminCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(adminCachedLogin).toHaveCount(0);
@@ -1865,7 +1865,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const standardCachedLogin = clientFrame.locator('#overlays .overlay.login');
-  await standardCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await standardCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await standardCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await standardCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(standardCachedLogin).toHaveCount(0);
