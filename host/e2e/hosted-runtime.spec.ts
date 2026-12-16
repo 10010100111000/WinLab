@@ -1444,10 +1444,15 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     // Directory client rather than assuming the AD cmdlet module is present.
     const domain = (await ws.directory.domain()).result;
     const partitionId = domain.namingContextPartitionId;
-    const group = await ws.directory.findIdentity('PS-Readers', 'group', partitionId);
-    const administrator = await ws.directory.findIdentity('Administrator', 'user', partitionId);
-    if (!group || !administrator) throw new Error('The group or Administrator object was not found.');
-    const removed = await ws.directory.removeMember(group.id, administrator.id, domain.directoryRevision);
+    const groupLookup = await ws.directory.findIdentityWithRevision('PS-Readers', 'group', partitionId);
+    const administratorLookup = await ws.directory.findIdentityWithRevision('Administrator', 'user', partitionId);
+    if (!groupLookup || !administratorLookup) throw new Error('The group or Administrator object was not found.');
+    if (groupLookup.directoryRevision !== administratorLookup.directoryRevision) {
+      throw new Error('The Directory changed while resolving the group membership mutation target.');
+    }
+    const group = groupLookup.object;
+    const administrator = administratorLookup.object;
+    const removed = await ws.directory.removeMember(group.id, administrator.id, groupLookup.directoryRevision);
     if (!removed || !removed.result || removed.result.ok === false) {
       throw new Error('Host Directory group membership removal failed: ' + JSON.stringify(removed));
     }
