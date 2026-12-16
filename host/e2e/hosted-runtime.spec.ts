@@ -993,7 +993,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     // Keep a separate domain-group membership for member-machine token refresh tests.
     await run("Add-ADGroupMember -Identity PS-Readers -Members Administrator");
     const logonTokenGroup = await find('PS-Readers', 'group');
-    const logonTokenGroupSid = D.attribute(logonTokenGroup, 'objectSid')[0];
+    const logonTokenGroupSid = logonTokenGroup.objectSid;
 
     await run("Rename-ADObject -Identity '" + changed.distinguishedName + "' -NewName PS-Alice-Renamed");
     await run("Move-ADObject -Identity '" + (await find('ps-alice', 'user')).distinguishedName + "' -TargetPath 'CN=Users," + root.distinguishedName + "'");
@@ -1554,11 +1554,30 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // containing only this Machine's BUILTIN\\Administrators SID.
   await clientFrame.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
-    ws.state.security.userRights = {
-      SeInteractiveLogonRight: ['*S-1-5-32-544'],
-      SeDenyInteractiveLogonRight: []
-    };
-    ws.store.changed('security');
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'member-computer-logon-rights',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-member-logon-rights',
+        displayName: 'Member Logon Rights',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [{
+        section: 'Privilege Rights',
+        name: 'SeInteractiveLogonRight',
+        value: '*S-1-5-32-544',
+        winningGpoId: 'gpo-member-logon-rights',
+        winningGpoName: 'Member Logon Rights',
+        applicationOrder: 1
+      }],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
   });
   await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -1600,11 +1619,40 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // explicitly mapped into this Machine's local Administrators alias.
   await clientFrame.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
-    ws.state.security.userRights = {
-      SeInteractiveLogonRight: ['*S-1-5-32-544'],
-      SeDenyInteractiveLogonRight: ['S-1-5-11']
-    };
-    ws.store.changed('security');
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'member-computer-logon-rights',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-member-logon-rights',
+        displayName: 'Member Logon Rights',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [
+        {
+          section: 'Privilege Rights',
+          name: 'SeInteractiveLogonRight',
+          value: '*S-1-5-32-544',
+          winningGpoId: 'gpo-member-logon-rights',
+          winningGpoName: 'Member Logon Rights',
+          applicationOrder: 1
+        },
+        {
+          section: 'Privilege Rights',
+          name: 'SeDenyInteractiveLogonRight',
+          value: '*S-1-5-11',
+          winningGpoId: 'gpo-member-logon-rights',
+          winningGpoName: 'Member Logon Rights',
+          applicationOrder: 1
+        }
+      ],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
   });
   await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -1621,9 +1669,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
 
   await clientFrame.evaluate(async (domainAdminSid: string) => {
     const ws = (window as typeof window & { WS: any }).WS;
-    ws.state.security.userRights = {};
+    ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'member-computer-logon-rights',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
     ws.local.removeDomainMember('Administrators', domainAdminSid);
-    ws.store.changed('security');
     await ws.directory.signOut();
     ws.shell.signOut();
   }, localAdminMembership.sid);
@@ -3048,6 +3104,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
       crossDomainOther,
       correctOtherDomain: !!correctOtherDomain,
       afterUpdate,
+      reducedLimit,
       oldPassword,
       newPassword: !!newPassword,
       oldTimestampStillValid: !!oldTimestampStillValid,
