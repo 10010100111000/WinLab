@@ -1317,12 +1317,26 @@ describe('Directory Authentication Engine', () => {
     expect(selfUpdate.ok).toBe(true);
   });
 
-  it('expands nested security groups, ignores distribution groups and terminates membership cycles', async () => {
+  it('expands nested security groups and primary groups, excludes distribution groups and rejects cycles', async () => {
     const { domain, user } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     const users = Object.values(replica.objects)
       .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+
+    const administrator = Object.values(replica.objects)
+      .find(item => item.objectSid === domain.domainSid + '-500')!;
+    const adminPassword = await auth.setPassword(
+      labId, machineId, runtimeId, administrator.id, 'Token-Builder-Admin!2026',
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(adminPassword.ok).toBe(true);
+    const adminLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', 'Token-Builder-Admin!2026');
+    expect(adminLogin.ok).toBe(true);
+    if (!adminLogin.ok) return;
+    const adminContext = auth.getContext(adminLogin.session.sessionId, labId, machineId, runtimeId);
+    expect(adminContext).not.toBeNull();
+    if (!adminContext) return;
 
     const createGroup = async (name: string, groupType = -2147483646) => {
       const result = await directory.execute(labId, machineId, runtimeId, 'object.create', {
@@ -1335,31 +1349,46 @@ describe('Directory Authentication Engine', () => {
           groupType: [{ type: 'integer', value: groupType }]
         },
         expectedRevision: repository.lab.runtimeState.directoryRevision
-      });
+      }, 'corr-token-group-' + name, adminContext);
       if (!result.ok) throw new Error(JSON.stringify(result));
       return result.result as DirectoryObjectRecord;
     };
-    const addMember = async (group: DirectoryObjectRecord, member: DirectoryObjectRecord) => {
-      const result = await directory.execute(labId, machineId, runtimeId, 'group.member.add', {
+    const addMember = (group: DirectoryObjectRecord, member: DirectoryObjectRecord) =>
+      directory.execute(labId, machineId, runtimeId, 'group.member.add', {
         groupId: group.id,
         memberId: member.id,
         expectedRevision: repository.lab.runtimeState.directoryRevision
-      });
-      if (!result.ok) throw new Error(JSON.stringify(result));
-    };
+      }, 'corr-token-member-' + group.rdnValue + '-' + member.rdnValue, adminContext);
 
     const direct = await createGroup('Token-Direct');
     const nested = await createGroup('Token-Nested');
+    const primary = await createGroup('Token-Primary');
     const distribution = await createGroup('Token-Distribution', 2);
-    await addMember(direct, user);
-    await addMember(nested, direct);
-    await addMember(direct, nested); // Deliberate cycle: traversal must terminate.
-    await addMember(distribution, user);
+    expect((await addMember(direct, user)).ok).toBe(true);
+    expect((await addMember(nested, direct)).ok).toBe(true);
+    expect((await addMember(distribution, user)).ok).toBe(true);
+    const primaryChanged = await directory.execute(labId, machineId, runtimeId, 'object.primary-group.set', {
+      objectId: user.id,
+      groupId: primary.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-token-primary-group', adminContext);
+    expect(primaryChanged.ok).toBe(true);
+
+    // AD DS rejects a nested-group cycle at write time. Verify that the
+    // rejection is atomic and that the token builder handles the valid graph.
+    const beforeCycle = repository.lab.runtimeState.directoryRevision;
+    const cycle = await addMember(direct, nested);
+    expect(cycle).toMatchObject({
+      ok: false,
+      error: { code: 'DIRECTORY_SCHEMA_VIOLATION' }
+    });
+    expect(repository.lab.runtimeState.directoryRevision).toBe(beforeCycle);
 
     const token = buildTokenSids(repository.lab, user, domain.domainSid);
     expect(token).toContain(user.objectSid);
     expect(token).toContain(direct.objectSid);
     expect(token).toContain(nested.objectSid);
+    expect(token).toContain(primary.objectSid);
     expect(token).not.toContain(distribution.objectSid);
     expect(token).toContain('S-1-5-11');
     expect(new Set(token).size).toBe(token.length);
