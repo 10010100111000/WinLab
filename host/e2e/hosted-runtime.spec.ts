@@ -3151,10 +3151,12 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     updatedRecord.cachedAt = 1;
     const oldTimestampStillValid = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain);
     setLimit(1);
+    const newestUnderReducedLimit = !!(await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain));
+    const olderUnderReducedLimit = await ws.sec.verifyCachedDomainLogon('cache-three', 'Cache-Three!Password2026', domain);
     const reducedLimit = {
       count: ws.state.domainLogonCache.length,
-      newest: !!(await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain)),
-      older: await ws.sec.verifyCachedDomainLogon('cache-three', 'Cache-Three!Password2026', domain)
+      newest: newestUnderReducedLimit,
+      older: olderUnderReducedLimit
     };
     setLimit(0);
     await ws.sec.cacheDomainLogon(identity('cache-four', 'S-1-5-21-1-2-3-1104'), 'Cache-Four!Password2026');
