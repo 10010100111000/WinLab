@@ -3184,6 +3184,38 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     };
   });
   expect(gpoLimitResult).toEqual({ count: 1, newest: true, older: null });
+
+  // Removing the computer GPO must restore the local security policy value.
+  // This test configured the local value as zero before applying the GPO.
+  const revokedGpo = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const applied = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-cache-policy',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    return {
+      applied,
+      effective: ws.gpo.effective('computer', 'CachedLogonsCount'),
+      local: ws.sec.policy().cachedLogonsCount
+    };
+  });
+  expect(revokedGpo.applied).toMatchObject({ ok: true, changed: true });
+  expect(revokedGpo.effective).toBeUndefined();
+  expect(revokedGpo.local).toBe(0);
+  const afterGpoRevocation = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const cached = await ws.sec.verifyCachedDomainLogon(
+      'cache-two', 'Cache-Two-Updated!Password2026', 'cache.example.test'
+    );
+    return { cached, count: ws.state.domainLogonCache.length };
+  });
+  expect(afterGpoRevocation).toEqual({ cached: null, count: 0 });
   expect(result.containsPlaintext).toBe(false);
   expect(result.localBuiltinSidStored).toBe(false);
 });
