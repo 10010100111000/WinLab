@@ -990,6 +990,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     }
     await run("Remove-ADGroupMember -Identity PS-Readers -Members ps-alice -Confirm:$false");
     const removedMembers = (await D.members(group.id)).result.members.map((row: any) => row.object.id);
+    // Keep a separate domain-group membership for member-machine token refresh tests.
+    await run("Add-ADGroupMember -Identity PS-Readers -Members Administrator");
+    const logonTokenGroup = await find('PS-Readers', 'group');
+    const logonTokenGroupSid = D.attribute(logonTokenGroup, 'objectSid')[0];
 
     await run("Rename-ADObject -Identity '" + changed.distinguishedName + "' -NewName PS-Alice-Renamed");
     await run("Move-ADObject -Identity '" + (await find('ps-alice', 'user')).distinguishedName + "' -TargetPath 'CN=Users," + root.distinguishedName + "'");
@@ -1067,7 +1071,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       whatIf: whatIf.output, unsupported: unsupported.errors.length, denied: denied.errors,
       displayName, description, memberAdded: members.includes(createdUser.id),
       memberRemoved: !removedMembers.includes(createdUser.id), movedDn: moved.distinguishedName,
-      deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
+      logonTokenGroupSid, deletedComputer, disabled: !!(D.attribute(disabled, 'userAccountControl')[0] & 2),
       revision: await revision(), legacyDirectory: ws.state.ad
     };
   });
@@ -1426,9 +1430,46 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   expect(domainInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
   expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
+  expect(domainInteractiveLogon.session.tokenSids).toContain(writes.logonTokenGroupSid);
   expect(domainInteractiveLogon.directorySession).toMatchObject({
     authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
   });
+
+  // Changing group membership does not rewrite an already-issued logon token.
+  const groupRemoval = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+    const console = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console });
+    ps.errors.length = 0;
+    await ps.execute("Remove-ADGroupMember -Identity PS-Readers -Members Administrator -Confirm:$false");
+    if (ps.errors.length) throw new Error(ps.errors.map((item: any) => item.message).join('; '));
+    return true;
+  });
+  expect(groupRemoval).toBe(true);
+  const existingToken = await clientFrame.evaluate(() => ({
+    ...((window as typeof window & { WS: any }).WS.session)
+  }));
+  expect(existingToken.tokenSids).toContain(writes.logonTokenGroupSid);
+
+  // A fresh interactive logon rebuilds the token from current directory membership.
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const refreshedGroupLogin = clientFrame.locator('#overlays .overlay.login');
+  await refreshedGroupLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await refreshedGroupLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await refreshedGroupLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(refreshedGroupLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
+  await expect(refreshedGroupLogin).toHaveCount(0, { timeout: 5_000 });
+  const refreshedToken = await clientFrame.evaluate(() => ({
+    ...((window as typeof window & { WS: any }).WS.session)
+  }));
+  expect(refreshedToken.tokenSids).not.toContain(writes.logonTokenGroupSid);
 
   // The member's actual Windows sign-in UI must reject both a locked account
   // and a disabled account even when each supplied password is correct.
