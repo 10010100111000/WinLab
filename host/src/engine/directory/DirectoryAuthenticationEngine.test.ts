@@ -6,6 +6,7 @@ import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '..
 import { KerberosKeyVault, MemoryKerberosKeyVaultStorage, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { DirectoryEngine } from './DirectoryEngine';
 import { DirectoryAuthenticationEngine } from './DirectoryAuthenticationEngine';
+import { buildTokenSids } from './DirectoryAuthenticationEngine';
 import { DEFAULT_ACCOUNT_LOCKOUT_POLICY } from './AccountLockoutPolicy';
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 
@@ -1314,6 +1315,54 @@ describe('Directory Authentication Engine', () => {
       bobContext
     );
     expect(selfUpdate.ok).toBe(true);
+  });
+
+  it('expands nested security groups, ignores distribution groups and terminates membership cycles', async () => {
+    const { domain, user } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+
+    const createGroup = async (name: string, groupType = -2147483646) => {
+      const result = await directory.execute(labId, machineId, runtimeId, 'object.create', {
+        partitionId: domain.namingContextPartitionId,
+        parentObjectId: users.id,
+        objectClass: 'group',
+        rdnValue: name,
+        attributes: {
+          sAMAccountName: [{ type: 'string', value: name }],
+          groupType: [{ type: 'integer', value: groupType }]
+        },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.result as DirectoryObjectRecord;
+    };
+    const addMember = async (group: DirectoryObjectRecord, member: DirectoryObjectRecord) => {
+      const result = await directory.execute(labId, machineId, runtimeId, 'group.member.add', {
+        groupId: group.id,
+        memberId: member.id,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+    };
+
+    const direct = await createGroup('Token-Direct');
+    const nested = await createGroup('Token-Nested');
+    const distribution = await createGroup('Token-Distribution', 2);
+    await addMember(direct, user);
+    await addMember(nested, direct);
+    await addMember(direct, nested); // Deliberate cycle: traversal must terminate.
+    await addMember(distribution, user);
+
+    const token = buildTokenSids(repository.lab, user, domain.domainSid);
+    expect(token).toContain(user.objectSid);
+    expect(token).toContain(direct.objectSid);
+    expect(token).toContain(nested.objectSid);
+    expect(token).not.toContain(distribution.objectSid);
+    expect(token).toContain('S-1-5-11');
+    expect(new Set(token).size).toBe(token.length);
   });
 
 });
