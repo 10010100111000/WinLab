@@ -1393,6 +1393,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
 
+  // shell.restart() recreates the Hosted Runtime iframe. Reacquire the
+  // member frame after the Host reports the persisted machine is running.
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+
   // The member computer must accept a real Domain interactive logon after
   // restart, not only a local Administrator password.
   await clientFrame.locator('#overlays .overlay.lock').click();
@@ -1401,11 +1406,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await memberLogin.locator('input[type="text"]').fill('INTEGRATION\\Administrator');
   await memberLogin.locator('input[type="password"]').fill('Hosted-Test-Local!2026');
   await memberLogin.locator('input[type="password"]').press('Enter');
-  // "Welcome" is rendered before the 500 ms desktop transition completes.
-  // Wait for the overlay to be removed instead of inspecting it immediately.
-  await expect(memberLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
+  // The welcome message is transient and may be cleared during a Runtime
+  // transition. The authoritative success condition is removal of the logon
+  // overlay followed by the authenticated session assertions below.
   try {
-    await expect(memberLogin).toHaveCount(0, { timeout: 5_000 });
+    await expect(memberLogin).toHaveCount(0, { timeout: 20_000 });
   } catch {
     const diagnostic = await clientFrame.evaluate(async () => {
       const ws = (window as typeof window & { WS: any }).WS;
