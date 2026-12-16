@@ -114,8 +114,12 @@
       name: 'PBKDF2', hash: 'SHA-256', salt, iterations
     }, key, 256));
   }
+  function cachedLogonLimit() {
+    const configured = Number(policy().cachedLogonsCount ?? 10);
+    return Number.isFinite(configured) ? Math.max(0, Math.min(CACHE_MAX, Math.trunc(configured))) : 10;
+  }
   async function cacheDomainLogon(identity, password) {
-    const count = Math.max(0, Math.min(CACHE_MAX, Number(policy().cachedLogonsCount ?? 10) || 0));
+    const count = cachedLogonLimit();
     if (!count || !identity || identity.logonType !== 'domain' || !identity.domain || !identity.principalSid || !password) {
       return { ok: true, cached: false };
     }
@@ -144,10 +148,16 @@
     const aliases = new Set([name]);
     const at = name.lastIndexOf('@');
     if (at > 0 && name.slice(at + 1) === domain) aliases.add(name.slice(0, at));
-    const record = cacheState().find(item => item.domainDnsName === domain
+    const records = cacheState();
+    const index = records.findIndex(item => item.domainDnsName === domain
       && (item.principalName === name || item.principalName && aliases.has(item.principalName)
         || Array.isArray(item.loginNames) && item.loginNames.some(alias => aliases.has(alias))));
-    if (!record || record.iterations !== CACHE_ITERATIONS) return null;
+    const limit = cachedLogonLimit();
+    // CachedLogonsCount applies to existing entries too. Reducing the policy
+    // must not leave older cached identities usable beyond the configured limit.
+    if (!limit || index < 0 || index >= limit) return null;
+    const record = records[index];
+    if (record.iterations !== CACHE_ITERATIONS) return null;
     try {
       const actual = await deriveCachedVerifier(password, base64ToBytes(record.salt), record.iterations);
       const expected = base64ToBytes(record.verifier);

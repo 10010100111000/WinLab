@@ -1397,42 +1397,25 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await memberLogin.locator('input[type="text"]').fill('INTEGRATION\\Administrator');
   await memberLogin.locator('input[type="password"]').fill('Hosted-Test-Local!2026');
   await memberLogin.locator('input[type="password"]').press('Enter');
-  // Wait for the asynchronous authentication response, and preserve the
-  // underlying Host error when the UI does not complete the logon.
-  await expect.poll(async () => (await memberLogin.locator('.msg').textContent())?.trim() || '', {
-    timeout: 15_000
-  }).not.toBe('');
-  if (await memberLogin.count()) {
-    const uiMessage = await memberLogin.locator('.msg').textContent();
+  // "Welcome" is rendered before the 500 ms desktop transition completes.
+  // Wait for the overlay to be removed instead of inspecting it immediately.
+  await expect(memberLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
+  try {
+    await expect(memberLogin).toHaveCount(0, { timeout: 5_000 });
+  } catch {
     const diagnostic = await clientFrame.evaluate(async () => {
       const ws = (window as typeof window & { WS: any }).WS;
-      const membership = await ws.directory.joinStatus();
-      const rights = { ...(ws.state.security.userRights || {}) };
-      const groups = ws.sec.memberLogonTokenSids([]);
-      let directAuthentication: any;
-      try {
-        directAuthentication = await ws.directory.signIn('INTEGRATION\\\\Administrator', 'Hosted-Test-Local!2026');
-        await ws.directory.signOut();
-      } catch (cause: any) {
-        directAuthentication = { ok: false, code: cause?.code || null, message: cause?.message || String(cause) };
-      }
       return {
-        membership,
-        computerName: ws.sys.name,
-        systemDomain: ws.state.system.domain,
-        domainRole: ws.state.system.domainRole,
-        userRights: rights,
-        localGroupDomainMembers: ws.state.local.groups.map((group: any) => ({
-          name: group.name, domainMembers: group.domainMembers
-        })).filter((group: any) => group.domainMembers?.length),
-        emptyMemberToken: groups,
-        directAuthentication
+        session: { ...ws.session },
+        directorySession: await ws.directory.session(),
+        membership: await ws.directory.joinStatus(),
+        machineDomain: ws.state.system.domain,
+        machineRole: ws.state.system.domainRole
       };
     });
-    throw new Error('Domain interactive logon did not complete. UI message: '
-      + (uiMessage || '(empty)') + '; diagnostic: ' + JSON.stringify(diagnostic));
+    throw new Error('Domain credentials were accepted but the sign-in overlay did not close: '
+      + JSON.stringify(diagnostic));
   }
-  await expect(memberLogin).toHaveCount(0);
   const domainInteractiveLogon = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     return { session: { ...ws.session }, directorySession: await ws.directory.session() };
@@ -2955,11 +2938,17 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     const updatedRecord = ws.state.domainLogonCache.find((record: any) => record.principalName === 'cache-two');
     updatedRecord.cachedAt = 1;
     const oldTimestampStillValid = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain);
+    setLimit(1);
+    const reducedLimit = {
+      newest: !!(await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain)),
+      older: await ws.sec.verifyCachedDomainLogon('cache-three', 'Cache-Three!Password2026', domain)
+    };
     setLimit(0);
     await ws.sec.cacheDomainLogon(identity('cache-four', 'S-1-5-21-1-2-3-1104'), 'Cache-Four!Password2026');
     const zeroLimit = {
       count: ws.state.domainLogonCache.length,
-      fourth: await ws.sec.verifyCachedDomainLogon('cache-four', 'Cache-Four!Password2026', domain)
+      fourth: await ws.sec.verifyCachedDomainLogon('cache-four', 'Cache-Four!Password2026', domain),
+      existing: await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain)
     };
     const serialized = JSON.stringify(ws.state.domainLogonCache);
     return {
@@ -2986,7 +2975,8 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   expect(result.oldPassword).toBeNull();
   expect(result.newPassword).toBe(true);
   expect(result.oldTimestampStillValid).toBe(true);
-  expect(result.zeroLimit).toEqual({ count: 2, fourth: null });
+  expect(result.reducedLimit).toEqual({ newest: true, older: null });
+  expect(result.zeroLimit).toEqual({ count: 2, fourth: null, existing: null });
   expect(result.containsPlaintext).toBe(false);
   expect(result.localBuiltinSidStored).toBe(false);
 });
