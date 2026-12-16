@@ -1444,8 +1444,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // The Host Directory mutation is executed by the active DC Runtime. A member
   // Runtime may query the directory but cannot impersonate an AD DS service host.
   await page.locator('.machine-tab').nth(0).click();
-  const dcFrame = await getRuntimeFrame(page, 'server-01');
-  const groupRemoval = await dcFrame.evaluate(async () => {
+  const membershipDcFrame = await getRuntimeFrame(page, 'server-01');
+  const groupRemoval = await membershipDcFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
     const domain = (await ws.directory.domain()).result;
