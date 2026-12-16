@@ -1397,6 +1397,41 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await memberLogin.locator('input[type="text"]').fill('INTEGRATION\\Administrator');
   await memberLogin.locator('input[type="password"]').fill('Hosted-Test-Local!2026');
   await memberLogin.locator('input[type="password"]').press('Enter');
+  // Wait for the asynchronous authentication response, and preserve the
+  // underlying Host error when the UI does not complete the logon.
+  await expect.poll(async () => (await memberLogin.locator('.msg').textContent())?.trim() || '', {
+    timeout: 15_000
+  }).not.toBe('');
+  if (await memberLogin.count()) {
+    const uiMessage = await memberLogin.locator('.msg').textContent();
+    const diagnostic = await clientFrame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const membership = await ws.directory.joinStatus();
+      const rights = { ...(ws.state.security.userRights || {}) };
+      const groups = ws.sec.memberLogonTokenSids([]);
+      let directAuthentication: any;
+      try {
+        directAuthentication = await ws.directory.signIn('INTEGRATION\\\\Administrator', 'Hosted-Test-Local!2026');
+        await ws.directory.signOut();
+      } catch (cause: any) {
+        directAuthentication = { ok: false, code: cause?.code || null, message: cause?.message || String(cause) };
+      }
+      return {
+        membership,
+        computerName: ws.sys.name,
+        systemDomain: ws.state.system.domain,
+        domainRole: ws.state.system.domainRole,
+        userRights: rights,
+        localGroupDomainMembers: ws.state.local.groups.map((group: any) => ({
+          name: group.name, domainMembers: group.domainMembers
+        })).filter((group: any) => group.domainMembers?.length),
+        emptyMemberToken: groups,
+        directAuthentication
+      };
+    });
+    throw new Error('Domain interactive logon did not complete. UI message: '
+      + (uiMessage || '(empty)') + '; diagnostic: ' + JSON.stringify(diagnostic));
+  }
   await expect(memberLogin).toHaveCount(0);
   const domainInteractiveLogon = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
