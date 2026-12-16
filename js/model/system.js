@@ -153,6 +153,39 @@
       WS.store.changed('system');
       return { ok: true };
     },
+    /**
+     * Evaluate an already-authenticated identity at the Remote Desktop logon boundary.
+     * This is an authorization decision only; the lab does not implement an RDP transport.
+     */
+    authorizeRemoteDesktopLogon(identity) {
+      if (!identity || typeof identity.principalSid !== 'string' || !identity.principalSid) {
+        return { ok: false, code: 'InvalidIdentity', reason: 'An authenticated principal SID is required.' };
+      }
+      if (!WS.state.system.rdpEnabled) {
+        return { ok: false, code: 'RemoteDesktopDisabled', reason: 'Remote Desktop is disabled on this computer.' };
+      }
+      if (!WS.svc || !WS.svc.isRunning('TermService')) {
+        return { ok: false, code: 'RemoteDesktopServiceUnavailable', reason: 'The Remote Desktop Services service is not running.' };
+      }
+      const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids.slice() : [identity.principalSid];
+      const tokenSids = identity.logonType === 'domain' && !WS.sys.isDC() && WS.sec && WS.sec.memberLogonTokenSids
+        ? WS.sec.memberLogonTokenSids(supplied)
+        : [...new Set([identity.principalSid, ...supplied])];
+      const defaultAllowedGroups = ['S-1-5-32-544', 'S-1-5-32-555'];
+      if (!WS.sec || !WS.sec.userRightAllows
+        || !WS.sec.userRightAllows('SeRemoteInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight',
+          tokenSids, defaultAllowedGroups)) {
+        return {
+          ok: false, code: 'RemoteInteractiveLogonDenied',
+          reason: 'The account is not granted the Allow log on through Remote Desktop Services user right, or it is covered by the corresponding deny right.',
+          userRight: 'SeRemoteInteractiveLogonRight'
+        };
+      }
+      return {
+        ok: true, logonType: 'remote-interactive',
+        principalSid: identity.principalSid, tokenSids
+      };
+    },
 
     /** Called by the shell during boot: applies changes that were waiting on a restart, then runs boot hooks. */
     onBoot() {
