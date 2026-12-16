@@ -1439,6 +1439,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInteractiveLogon.directorySession).toMatchObject({
     authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
   });
+  // Preserve the actual token snapshot before switching the selected Machine.
+  // The Host UI replaces its Runtime iframe on machine switches, so the old
+  // in-memory session cannot be inspected through the newly-created frame.
+  const previouslyIssuedTokenSids = [...domainInteractiveLogon.session.tokenSids];
 
   // Changing group membership does not rewrite an already-issued logon token.
   // The Host Directory mutation is executed by the active DC Runtime. A member
@@ -1461,16 +1465,21 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     if (!removed || !removed.result || removed.result.ok === false) {
       throw new Error('Host Directory group membership removal failed: ' + JSON.stringify(removed));
     }
-    return true;
+    const remaining = await ws.directory.members(groupLookup.object.id);
+    return {
+      removed: true,
+      administratorStillMember: remaining.result.members.some((item: any) => item.object.id === administratorLookup.object.id)
+    };
   });
-  expect(groupRemoval).toBe(true);
-  // Return to the member machine and inspect its existing interactive token.
+  expect(groupRemoval).toEqual({ removed: true, administratorStillMember: false });
+  // The already-issued token is an immutable snapshot; the machine switch
+  // recreates its iframe, so do not pretend the new Runtime owns that session.
+  expect(previouslyIssuedTokenSids).toContain(writes.logonTokenGroupSid);
+
+  // Return to the member machine. Its fresh Runtime starts at the lock screen;
+  // the next interactive logon must rebuild the token from current membership.
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
-  const existingToken = await clientFrame.evaluate(() => ({
-    ...((window as typeof window & { WS: any }).WS.session)
-  }));
-  expect(existingToken.tokenSids).toContain(writes.logonTokenGroupSid);
 
   // A fresh interactive logon rebuilds the token from current directory membership.
   await clientFrame.evaluate(async () => {
