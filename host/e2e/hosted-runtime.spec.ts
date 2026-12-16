@@ -1834,6 +1834,45 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(cachedInteractiveLogon.records[0].tokenSids).not.toContain('S-1-5-32-544');
   expect(JSON.stringify(cachedInteractiveLogon.records)).not.toContain('Hosted-Test-Local!2026');
 
+  // Local Administrators membership is evaluated when each new token is built.
+  // The cached domain verifier stores domain SIDs only, never this machine's alias SID.
+  const localAdminAdded = await clientFrame.evaluate((principalSid: string) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.local.addDomainMember('Administrators', principalSid, 'INTEGRATION\\Administrator');
+  }, cachedInteractiveLogon.session.principalSid);
+  expect(localAdminAdded).toMatchObject({ ok: true });
+  expect(cachedInteractiveLogon.session.tokenSids).not.toContain('S-1-5-32-544');
+
+  await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.shell.signOut());
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const adminCachedLogin = clientFrame.locator('#overlays .overlay.login');
+  await adminCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await adminCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await adminCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(adminCachedLogin).toHaveCount(0);
+  const adminCachedToken = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(adminCachedToken.authenticationType).toBe('cached-interactive');
+  expect(adminCachedToken.tokenSids).toContain('S-1-5-32-544');
+
+  const localAdminRemoved = await clientFrame.evaluate((principalSid: string) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const removed = ws.local.removeDomainMember('Administrators', principalSid);
+    ws.shell.signOut();
+    return removed;
+  }, cachedInteractiveLogon.session.principalSid);
+  expect(localAdminRemoved).toMatchObject({ ok: true });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const standardCachedLogin = clientFrame.locator('#overlays .overlay.login');
+  await standardCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await standardCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await standardCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(standardCachedLogin).toHaveCount(0);
+  const standardCachedToken = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(standardCachedToken.authenticationType).toBe('cached-interactive');
+  expect(standardCachedToken.tokenSids).not.toContain('S-1-5-32-544');
+
   // A wrong password must not be accepted by the offline cache.
   await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.shell.signOut());
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
@@ -3113,6 +3152,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     const oldTimestampStillValid = await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain);
     setLimit(1);
     const reducedLimit = {
+      count: ws.state.domainLogonCache.length,
       newest: !!(await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', domain)),
       older: await ws.sec.verifyCachedDomainLogon('cache-three', 'Cache-Three!Password2026', domain)
     };
@@ -3155,7 +3195,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   expect(result.oldPassword).toBeNull();
   expect(result.newPassword).toBe(true);
   expect(result.oldTimestampStillValid).toBe(true);
-  expect(result.reducedLimit).toEqual({ newest: true, older: null });
+  expect(result.reducedLimit).toEqual({ count: 1, newest: true, older: null });
   expect(result.zeroLimit).toEqual({ count: 0, fourth: null, existing: null });
 
   // A computer GPO setting must override the local cached-logon policy.
