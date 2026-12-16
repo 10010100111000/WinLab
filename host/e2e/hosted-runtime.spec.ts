@@ -3103,6 +3103,118 @@ test('member logon rights derive local Administrators only from this Machine ali
   expect(result.afterRemoval).not.toContain('S-1-5-32-544');
 });
 
+test('Remote Desktop authorization enforces service state and User Rights Assignment', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Remote-Interactive-Logon!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const tokenFor = (name: string) => {
+      const user = ws.local.user(name);
+      if (!user) throw new Error('Local test account was not found: ' + name);
+      const groupSids = ws.local.groupsOf(name)
+        .map((groupName: string) => ws.local.group(groupName))
+        .filter(Boolean).map((group: any) => group.sid);
+      return {
+        principalSid: user.sid, principalName: user.name, logonType: 'local',
+        tokenSids: [user.sid, ...groupSids]
+      };
+    };
+
+    const created = ws.local.createUser('rdp-standard', { password: 'Rdp-Standard!2026' });
+    if (!created.ok) throw new Error('Could not create the RDP test account: ' + created.error);
+    const admin = tokenFor('Administrator');
+    const standard = tokenFor('rdp-standard');
+    const disabled = ws.sys.authorizeRemoteDesktopLogon(admin);
+
+    ws.sys.setRemoteDesktop(true, true);
+    const administratorAllowed = ws.sys.authorizeRemoteDesktopLogon(admin);
+    const standardDeniedByDefault = ws.sys.authorizeRemoteDesktopLogon(standard);
+    const addedToRemoteDesktopUsers = ws.local.addMember('Remote Desktop Users', 'rdp-standard');
+    const remoteDesktopUser = tokenFor('rdp-standard');
+    const remoteDesktopGroupAllowed = ws.sys.authorizeRemoteDesktopLogon(remoteDesktopUser);
+
+    const policyBase = {
+      targetObjectId: 'rdp-user-rights-computer',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-rdp-user-rights',
+        displayName: 'Remote Desktop Logon Rights',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      deletedValues: [],
+      unsupportedDirectives: []
+    };
+    const allowAdministrators = (value: string) => ({
+      section: 'Privilege Rights',
+      name: 'SeRemoteInteractiveLogonRight',
+      value,
+      winningGpoId: 'gpo-rdp-user-rights',
+      winningGpoName: 'Remote Desktop Logon Rights',
+      applicationOrder: 1
+    });
+    const allowOnlyAdministrators = ws.gpo.applyHostedResultantPolicy('computer', {
+      ...policyBase,
+      resultantSecurityTemplate: [allowAdministrators('*S-1-5-32-544')]
+    });
+    const deniedByGpoAllowList = ws.sys.authorizeRemoteDesktopLogon(remoteDesktopUser);
+
+    const denyAdministrators = ws.gpo.applyHostedResultantPolicy('computer', {
+      ...policyBase,
+      resultantSecurityTemplate: [
+        allowAdministrators('*S-1-5-32-544'),
+        {
+          ...allowAdministrators('*S-1-5-32-544'),
+          name: 'SeDenyRemoteInteractiveLogonRight',
+          value: '*S-1-5-32-544'
+        }
+      ]
+    });
+    const denyOverridesAllow = ws.sys.authorizeRemoteDesktopLogon(admin);
+
+    const revoked = ws.gpo.applyHostedResultantPolicy('computer', {
+      ...policyBase, appliedGpos: [], resultantSecurityTemplate: []
+    });
+    const administratorAfterRevoke = ws.sys.authorizeRemoteDesktopLogon(admin);
+    const remoteDesktopUserAfterRevoke = ws.sys.authorizeRemoteDesktopLogon(remoteDesktopUser);
+
+    const stopped = ws.svc.stop('TermService', { force: true });
+    const unavailableService = ws.sys.authorizeRemoteDesktopLogon(admin);
+    ws.sys.setRemoteDesktop(false);
+    const disabledAfterPolicy = ws.sys.authorizeRemoteDesktopLogon(admin);
+
+    return {
+      disabled, administratorAllowed, standardDeniedByDefault,
+      addedToRemoteDesktopUsers, remoteDesktopGroupAllowed,
+      allowOnlyAdministrators, deniedByGpoAllowList,
+      denyAdministrators, denyOverridesAllow, revoked,
+      administratorAfterRevoke, remoteDesktopUserAfterRevoke,
+      stopped, unavailableService, disabledAfterPolicy
+    };
+  });
+
+  expect(result.disabled).toMatchObject({ ok: false, code: 'RemoteDesktopDisabled' });
+  expect(result.administratorAllowed).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.standardDeniedByDefault).toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
+  expect(result.addedToRemoteDesktopUsers).toMatchObject({ ok: true });
+  expect(result.remoteDesktopGroupAllowed).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.allowOnlyAdministrators).toMatchObject({ ok: true, changed: true });
+  expect(result.deniedByGpoAllowList).toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
+  expect(result.denyAdministrators).toMatchObject({ ok: true, changed: true });
+  expect(result.denyOverridesAllow).toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
+  expect(result.revoked).toMatchObject({ ok: true, changed: true });
+  expect(result.administratorAfterRevoke).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.remoteDesktopUserAfterRevoke).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.stopped).toMatchObject({ ok: true });
+  expect(result.unavailableService).toMatchObject({ ok: false, code: 'RemoteDesktopServiceUnavailable' });
+  expect(result.disabledAfterPolicy).toMatchObject({ ok: false, code: 'RemoteDesktopDisabled' });
+});
+
 test('cached domain logons enforce the cached-logon count, replace old verifiers and have no wall-clock TTL', async ({ page }) => {
   await page.goto('/');
   await page.locator('.machine-tab').nth(1).click();
