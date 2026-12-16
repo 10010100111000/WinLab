@@ -2135,7 +2135,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.locator('#overlays .overlay.lock').click();
   const postLeaveLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(postLeaveLogin).toBeVisible();
-  await postLeaveLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
+  // A standalone machine shows the default local account name when the
+  // last-user-name policy is not enabled; only request the password then.
+  const postLeaveUserName = postLeaveLogin.getByPlaceholder('User name', { exact: true });
+  if (await postLeaveUserName.count()) await postLeaveUserName.fill('.\\Administrator');
+  else await expect(postLeaveLogin).toContainText('Administrator');
   await postLeaveLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
   await postLeaveLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(postLeaveLogin).toHaveCount(0);
