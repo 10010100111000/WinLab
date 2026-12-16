@@ -1384,7 +1384,8 @@ describe('Directory Authentication Engine', () => {
     });
     expect(repository.lab.runtimeState.directoryRevision).toBe(beforeCycle);
 
-    const token = buildTokenSids(repository.lab, user, domain.domainSid);
+    const currentUser = replica.objects[user.id];
+    const token = buildTokenSids(repository.lab, currentUser, domain.domainSid);
     expect(token).toContain(user.objectSid);
     expect(token).toContain(direct.objectSid);
     expect(token).toContain(nested.objectSid);

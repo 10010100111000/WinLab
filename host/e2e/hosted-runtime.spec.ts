@@ -1471,6 +1471,38 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   }));
   expect(refreshedToken.tokenSids).not.toContain(writes.logonTokenGroupSid);
 
+  // A successful online sign-in refreshes the cached domain token too.
+  // An offline sign-in after this point must not restore the removed group SID.
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.__originalDirectorySignIn = ws.directory.signIn;
+    ws.directory.signIn = async () => {
+      throw Object.assign(new Error('DC unavailable'), { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE' });
+    };
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const refreshedCachedLogin = clientFrame.locator('#overlays .overlay.login');
+  await refreshedCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await refreshedCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await refreshedCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(refreshedCachedLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
+  await expect(refreshedCachedLogin).toHaveCount(0, { timeout: 5_000 });
+  const refreshedCachedToken = await clientFrame.evaluate(() => ({
+    ...((window as typeof window & { WS: any }).WS.session)
+  }));
+  expect(refreshedCachedToken).toMatchObject({
+    authenticationType: 'cached-interactive', isCachedLogon: true
+  });
+  expect(refreshedCachedToken.tokenSids).not.toContain(writes.logonTokenGroupSid);
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.directory.signIn = ws.__originalDirectorySignIn;
+    delete ws.__originalDirectorySignIn;
+  });
+
   // The member's actual Windows sign-in UI must reject both a locked account
   // and a disabled account even when each supplied password is correct.
   const rejectedDomainLogons = [];
