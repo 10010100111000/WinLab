@@ -1436,7 +1436,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
 
   // Changing group membership does not rewrite an already-issued logon token.
-  const groupRemoval = await runtime.evaluate(async () => {
+  const groupRemoval = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
     const console = new ws.term.TextConsole();
@@ -3166,14 +3166,24 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   });
   expect(gpoLimit.applied).toMatchObject({ ok: true, changed: true });
   expect(gpoLimit.effective).toBe(1);
+  // The preceding zero-limit assertion correctly purged every cached entry.
+  // Seed one fresh verifier under the now-effective computer GPO limit (1),
+  // while the local security policy remains set to zero.
   const gpoLimitResult = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
+    await ws.sec.cacheDomainLogon({
+      logonType: 'domain', domain: 'cache.example.test',
+      principalName: 'cache-two', loginName: 'cache-two@cache.example.test',
+      principalSid: 'S-1-5-21-1-2-3-1102',
+      tokenSids: ['S-1-5-21-1-2-3-1102', 'S-1-5-11']
+    }, 'Cache-Two-Updated!Password2026');
     return {
+      count: ws.state.domainLogonCache.length,
       newest: !!(await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', 'cache.example.test')),
       older: await ws.sec.verifyCachedDomainLogon('cache-three', 'Cache-Three!Password2026', 'cache.example.test')
     };
   });
-  expect(gpoLimitResult).toEqual({ newest: true, older: null });
+  expect(gpoLimitResult).toEqual({ count: 1, newest: true, older: null });
   expect(result.containsPlaintext).toBe(false);
   expect(result.localBuiltinSidStored).toBe(false);
 });
