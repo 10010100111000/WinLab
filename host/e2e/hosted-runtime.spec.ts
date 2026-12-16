@@ -3071,6 +3071,49 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   expect(result.oldTimestampStillValid).toBe(true);
   expect(result.reducedLimit).toEqual({ newest: true, older: null });
   expect(result.zeroLimit).toEqual({ count: 2, fourth: null, existing: null });
+
+  // A computer GPO setting must override the local cached-logon policy.
+  const gpoLimit = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const applied = ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'computer-object-cache-policy',
+      category: 'computer',
+      appliedGpos: [{
+        gpoObjectId: 'gpo-cached-logons',
+        displayName: 'Cached Logons Policy',
+        applicationOrder: 1,
+        scopeObjectId: 'domain-root',
+        linkOrder: 1,
+        enforced: false
+      }],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [{
+        section: 'Registry Values',
+        name: 'MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\CachedLogonsCount',
+        value: '1,1',
+        winningGpoId: 'gpo-cached-logons',
+        winningGpoName: 'Cached Logons Policy',
+        applicationOrder: 1
+      }],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    return {
+      applied,
+      effective: ws.gpo.effective('computer', 'CachedLogonsCount')
+    };
+  });
+  expect(gpoLimit.applied).toMatchObject({ ok: true, changed: true });
+  expect(gpoLimit.effective).toBe(1);
+  const gpoLimitResult = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      newest: !!(await ws.sec.verifyCachedDomainLogon('cache-two', 'Cache-Two-Updated!Password2026', 'cache.example.test')),
+      older: await ws.sec.verifyCachedDomainLogon('cache-three', 'Cache-Three!Password2026', 'cache.example.test')
+    };
+  });
+  expect(gpoLimitResult).toEqual({ newest: true, older: null });
   expect(result.containsPlaintext).toBe(false);
   expect(result.localBuiltinSidStored).toBe(false);
 });

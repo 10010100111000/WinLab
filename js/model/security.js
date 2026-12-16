@@ -115,7 +115,11 @@
     }, key, 256));
   }
   function cachedLogonLimit() {
-    const configured = Number(policy().cachedLogonsCount ?? 10);
+    // Computer-side Group Policy overrides the local security policy value.
+    // The GPO catalog exposes this as a normalized numeric effective setting.
+    const managed = WS.gpo && WS.gpo.effective
+      ? WS.gpo.effective('computer', 'CachedLogonsCount') : undefined;
+    const configured = Number(managed !== undefined ? managed : policy().cachedLogonsCount ?? 10);
     return Number.isFinite(configured) ? Math.max(0, Math.min(CACHE_MAX, Math.trunc(configured))) : 10;
   }
   async function cacheDomainLogon(identity, password) {
