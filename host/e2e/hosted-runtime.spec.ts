@@ -1441,12 +1441,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
 
   // Changing group membership does not rewrite an already-issued logon token.
-  const groupRemoval = await clientFrame.evaluate(async () => {
+  // The Host Directory mutation is executed by the active DC Runtime. A member
+  // Runtime may query the directory but cannot impersonate an AD DS service host.
+  await page.locator('.machine-tab').nth(0).click();
+  const dcFrame = await getRuntimeFrame(page, 'server-01');
+  const groupRemoval = await dcFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
-    // SERVER02 is a member machine and does not have RSAT-AD-PowerShell
-    // installed. Mutate the Host-owned directory through its authenticated
-    // Directory client rather than assuming the AD cmdlet module is present.
     const domain = (await ws.directory.domain()).result;
     const partitionId = domain.namingContextPartitionId;
     const groupLookup = await ws.directory.findIdentityWithRevision('PS-Readers', 'group', partitionId);
@@ -1455,17 +1456,16 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     if (groupLookup.directoryRevision !== administratorLookup.directoryRevision) {
       throw new Error('The Directory changed while resolving the group membership mutation target.');
     }
-    const group = groupLookup.object;
-    const administrator = administratorLookup.object;
-    const removed = await ws.directory.removeMember(group.id, administrator.id, groupLookup.directoryRevision);
+    const removed = await ws.directory.removeMember(groupLookup.object.id, administratorLookup.object.id,
+      groupLookup.directoryRevision);
     if (!removed || !removed.result || removed.result.ok === false) {
       throw new Error('Host Directory group membership removal failed: ' + JSON.stringify(removed));
     }
     return true;
   });
   expect(groupRemoval).toBe(true);
-  // Host directory writes can refresh the member's hosted frame. Reacquire it
-  // before inspecting the already-issued token instead of retaining a stale Frame.
+  // Return to the member machine and inspect its existing interactive token.
+  await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
   const existingToken = await clientFrame.evaluate(() => ({
     ...((window as typeof window & { WS: any }).WS.session)
