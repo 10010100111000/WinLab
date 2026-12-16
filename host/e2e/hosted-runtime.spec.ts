@@ -1457,6 +1457,33 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // Administrators membership on this member computer.
   expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
   expect(domainInteractiveLogon.session.tokenSids).not.toContain('S-1-5-32-544');
+
+  // User-right policy is evaluated against the member's effective local
+  // token. Domain Admins membership alone must not satisfy an allow-list
+  // containing only this Machine's BUILTIN\\Administrators SID.
+  await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeInteractiveLogonRight: ['*S-1-5-32-544'],
+      SeDenyInteractiveLogonRight: []
+    };
+    ws.store.changed('security');
+  });
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const deniedByAllowList = clientFrame.locator('#overlays .overlay.login');
+  await deniedByAllowList.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await deniedByAllowList.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await deniedByAllowList.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(deniedByAllowList.locator('.msg')).toHaveText(/sign-in method.*not allowed/i, { timeout: 15_000 });
+
+  // An explicit local alias membership adds the local Administrators SID,
+  // making the same allow-list applicable to this Domain Admin.
   const localAdminMembership = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domain = (await ws.directory.domain()).result;
@@ -1477,11 +1504,37 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(explicitAdminLogin).toHaveCount(0);
   const explicitAdminToken = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(explicitAdminToken.tokenSids).toContain('S-1-5-32-544');
-  await clientFrame.evaluate(async (domainAdminSid: string) => {
+
+  // Deny rights override allow rights even after the Domain Admins group is
+  // explicitly mapped into this Machine's local Administrators alias.
+  await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {
+      SeInteractiveLogonRight: ['*S-1-5-32-544'],
+      SeDenyInteractiveLogonRight: ['S-1-5-11']
+    };
+    ws.store.changed('security');
+  });
+  await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.directory.signOut();
     ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const deniedByDenyList = clientFrame.locator('#overlays .overlay.login');
+  await deniedByDenyList.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await deniedByDenyList.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await deniedByDenyList.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(deniedByDenyList.locator('.msg')).toHaveText(/sign-in method.*not allowed/i, { timeout: 15_000 });
+
+  await clientFrame.evaluate(async (domainAdminSid: string) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.state.security.userRights = {};
     ws.local.removeDomainMember('Administrators', domainAdminSid);
+    ws.store.changed('security');
+    await ws.directory.signOut();
+    ws.shell.signOut();
   }, localAdminMembership.sid);
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
 
