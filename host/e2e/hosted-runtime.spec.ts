@@ -1607,6 +1607,29 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(standardLocalSession.tokenSids).toContain('S-1-5-32-545');
   expect(standardLocalSession.tokenSids).not.toContain('S-1-5-32-544');
 
+  // A cached password must not override an explicit online rejection.
+  // Cached credentials are an offline fallback only when the DC cannot be reached.
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.__originalDirectorySignIn = ws.directory.signIn;
+    ws.directory.signIn = async () => ({ authenticated: false, resultCode: 49 });
+    await ws.directory.signOut();
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const onlineRejectedCachedLogin = clientFrame.locator('#overlays .overlay.login');
+  await onlineRejectedCachedLogin.getByPlaceholder('User name', { exact: true }).fill('Administrator@integration.example.test');
+  await onlineRejectedCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await onlineRejectedCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(onlineRejectedCachedLogin.locator('.msg')).toHaveText(/incorrect/i, { timeout: 15_000 });
+  await expect(onlineRejectedCachedLogin).toBeVisible();
+  await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.directory.signIn = ws.__originalDirectorySignIn;
+    delete ws.__originalDirectorySignIn;
+  });
+
   // A previously successful domain interactive logon may use the local
   // cached verifier when the DC is unavailable; no plaintext password is stored.
   await clientFrame.evaluate(async () => {
