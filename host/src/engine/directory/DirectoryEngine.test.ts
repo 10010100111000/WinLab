@@ -1685,6 +1685,74 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       inherited: false
     });
 
+    // Distribution groups have the same scope dimension as security groups,
+    // but their SIDs must not enter an access token or satisfy GPO security
+    // filtering. The account remains a directory member of the group.
+    const distributionResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'group',
+      rdnValue: 'GPO-Distribution-Readers',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'GPO-Distribution-Readers' }],
+        groupType: [{ type: 'integer', value: 2 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-filter-create-distribution-group');
+    expect(distributionResult.ok, JSON.stringify(distributionResult)).toBe(true);
+    if (!distributionResult.ok) return;
+    const distributionGroup = distributionResult.result as DirectoryObjectRecord;
+    const addDistributionMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.add', {
+      groupId: distributionGroup.id,
+      memberId: targetUser.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-filter-add-distribution-member');
+    expect(addDistributionMember.ok).toBe(true);
+    const distributionMembers = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', {
+      groupId: distributionGroup.id
+    });
+    expect(distributionMembers).toMatchObject({
+      ok: true,
+      result: { members: [expect.objectContaining({ object: { id: targetUser.id } })] }
+    });
+
+    // Replace the security-group ACE with an otherwise identical ACE for the
+    // distribution group. Membership alone must not grant Apply Group Policy.
+    filteredDescriptor.dacl.splice(0, filteredDescriptor.dacl.length, {
+      aceType: 'allow',
+      trusteeSid: distributionGroup.objectSid!,
+      accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
+    const distributionCannotFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
+      targetObjectId: targetUser.id,
+      category: 'user',
+      domainControllerId: gpoTestDc.id
+    }, 'corr-gpo-filter-distribution-group-not-token');
+    expect(distributionCannotFilter).toMatchObject({
+      ok: true,
+      result: {
+        ignoredGpos: expect.arrayContaining([expect.objectContaining({
+          gpoObjectId: filteredGpo.id, reason: 'security-filter-no-apply'
+        })])
+      }
+    });
+
+    // Restore the security-enabled group ACE; its membership is eligible for
+    // the target user's token and the existing assertions below verify access.
+    filteredDescriptor.dacl.splice(0, filteredDescriptor.dacl.length, {
+      aceType: 'allow',
+      trusteeSid: applyGroup.objectSid!,
+      accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: applyGuid,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false
+    });
+
     const deniedByFilter = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
       category: 'user',
