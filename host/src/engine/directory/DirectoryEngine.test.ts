@@ -1692,9 +1692,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       partitionId: domain.namingContextPartitionId,
       parentObjectId: domain.rootObjectId,
       objectClass: 'group',
-      rdnValue: 'GPO-Distribution-Readers',
+      rdnValue: 'GPO-Dist-Readers',
       attributes: {
-        sAMAccountName: [{ type: 'string', value: 'GPO-Distribution-Readers' }],
+        sAMAccountName: [{ type: 'string', value: 'GPO-Dist-Readers' }],
         groupType: [{ type: 'integer', value: 2 }]
       },
       expectedRevision: repository.lab.runtimeState.directoryRevision
