@@ -3121,7 +3121,7 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
       };
     };
 
-    const created = ws.local.createUser('rdp-standard', { password: 'Rdp-Standard!2026' });
+    const created = ws.local.createUser('rdp-standard', { password: 'N0vember!BlueSky-2026' });
     if (!created.ok) throw new Error('Could not create the RDP test account: ' + created.error);
     const admin = tokenFor('Administrator');
     const standard = tokenFor('rdp-standard');
