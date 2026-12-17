@@ -1549,7 +1549,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const rejected = clientFrame.locator('#overlays .overlay.login');
     await rejected.getByPlaceholder('User name', { exact: true }).fill(attempt.username);
     await rejected.getByPlaceholder('Password', { exact: true }).fill(attempt.password);
-    await rejected.getByPlaceholder('Password', { exact: true }).press('Enter');
+    // Exercise the sign-in button explicitly. Enter-key submission is
+    // covered by the keyboard-focused login tests; here the purpose is to
+    // verify the rejected account state and its visible feedback.
+    await rejected.locator('.pw button[title="Submit"]').click();
     await expect(rejected).toBeVisible();
     // Sign-in is asynchronous: wait for the LDAP/Host response to update the
     // message instead of reading the initially empty element immediately.
