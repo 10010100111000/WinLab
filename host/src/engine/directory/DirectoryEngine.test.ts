@@ -1713,7 +1713,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(distributionMembers).toMatchObject({
       ok: true,
-      result: { members: [expect.objectContaining({ object: { id: targetUser.id } })] }
+      result: { members: [expect.objectContaining({ object: expect.objectContaining({ id: targetUser.id }) })] }
     });
 
     // Replace the security-group ACE with an otherwise identical ACE for the
