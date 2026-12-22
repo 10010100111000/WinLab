@@ -1,0 +1,127 @@
+import { expect, test, type Frame, type Page } from '@playwright/test';
+
+const domain = 'classroom.example.test';
+const dcAddress = '192.168.10.10';
+const dcPassword = 'Practice-Directory!42';
+const memberPassword = 'Practice-Desktop!83';
+
+async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise<Frame> {
+  await page.locator('.machine-tab').filter({ has: page.getByText(name, { exact: true }) }).click();
+  await expect(page.locator('.runtime-status')).toHaveText('已连接', { timeout: 60_000 });
+  const frame = page.frameLocator('iframe.runtime-frame');
+  await expect(frame.locator('#screen')).toBeVisible();
+  const machineId = name === 'SERVER01' ? 'server-01' : 'server-02';
+  await expect(page.locator('iframe.runtime-frame')).toHaveAttribute('src', new RegExp('machineId=' + machineId));
+  return page.frames().find(candidate => candidate.url().includes('machineId=' + machineId))!;
+}
+
+async function signIn(frame: Frame, password: string, user?: string) {
+  await frame.locator('#overlays .overlay.lock').click();
+  const login = frame.locator('#overlays .overlay.login');
+  if (user) await login.getByPlaceholder('User name', { exact: true }).fill(user);
+  await login.getByPlaceholder('Password', { exact: true }).fill(password);
+  await login.getByTitle('Submit').click();
+  await expect(login).toHaveCount(0, { timeout: 25_000 });
+  await expect(frame.locator('#taskbar')).toBeVisible();
+}
+
+async function firstSignIn(frame: Frame, password: string) {
+  const oobe = frame.locator('#overlays .overlay.oobe');
+  await expect(oobe).toBeVisible();
+  await oobe.locator('input[type="password"]').nth(0).fill(password);
+  await oobe.locator('input[type="password"]').nth(1).fill(password);
+  await oobe.getByRole('button', { name: 'Finish', exact: true }).click();
+  await signIn(frame, password);
+}
+
+async function runApp(frame: Frame, app: string) {
+  // Focus the simulated desktop first so Win+R is sent to that Runtime.
+  await frame.locator('#taskbar').press('Meta+r');
+  const run = frame.locator('.run-win');
+  const input = run.locator('.run-input');
+  await input.fill(app);
+  await run.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(run).toHaveCount(0);
+}
+
+async function command(frame: Frame, line: string) {
+  // Playwright fill emits the same input event as typing into the console.
+  const terminal = frame.locator('.term-page:visible .term-kbd');
+  await expect(frame.locator('.term-page:visible .term-line')).toContainText(/^PS /);
+  await terminal.fill(line);
+  await terminal.press('Enter');
+}
+
+function dialog(frame: Frame, title: string) {
+  return frame.locator('#dialogs .dlg').filter({
+    has: frame.getByText(title, { exact: true }).and(frame.locator('.dlg-ttext'))
+  });
+}
+
+async function openJoin(frame: Frame, selectDomain: boolean) {
+  const properties = dialog(frame, 'System Properties');
+  const membership = dialog(frame, 'Computer Name/Domain Changes');
+  if (selectDomain) {
+    await properties.getByRole('button', { name: 'Change...', exact: true }).click();
+    await membership.getByRole('radio', { name: 'Domain:', exact: true }).check();
+    await membership.locator('input[type="text"]').nth(1).fill(domain);
+  }
+  await membership.getByRole('button', { name: 'OK', exact: true }).click();
+  const credentials = dialog(frame, 'Windows Security');
+  await credentials.locator('input[type="text"]').fill('Administrator');
+  await credentials.locator('input[type="password"]').fill(dcPassword);
+  await credentials.getByRole('button', { name: 'OK', exact: true }).click();
+  return membership;
+}
+
+test('a learner promotes a server and joins a second machine after setting DNS', async ({ page }) => {
+  test.setTimeout(160_000);
+  await page.goto('/');
+  const dc = await selectMachine(page, 'SERVER01');
+  await firstSignIn(dc, dcPassword);
+  await runApp(dc, 'powershell');
+  const dcOutput = dc.locator('.term-page:visible .term-out');
+  await command(dc, 'Install-WindowsFeature AD-Domain-Services -IncludeManagementTools');
+  await expect(dcOutput).toContainText('Active Directory Domain Services');
+  await command(dc, "Install-ADDSForest -DomainName " + domain + " -SafeModeAdministratorPassword (ConvertTo-SecureString 'Practice-Recovery!62' -AsPlainText -Force) -InstallDns -Force -NoRebootOnCompletion");
+  await expect(dcOutput).toContainText('Restart the server before you use it as a domain controller.');
+  await command(dc, 'Restart-Computer -Force');
+  await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
+
+  let member = await selectMachine(page, 'SERVER02');
+  await firstSignIn(member, memberPassword);
+  await runApp(member, 'sysdm.cpl');
+  const memberProperties = dialog(member, 'System Properties');
+  await expect(memberProperties.locator('.member')).toHaveText('WORKGROUP');
+  const failed = await openJoin(member, true);
+  await expect(failed.locator('.msgbox-text')).toContainText(/DNS server/i);
+  await failed.getByRole('button', { name: 'OK', exact: true }).click();
+  // The unchanged membership dialog returns after a DNS discovery failure.
+  await failed.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(memberProperties.locator('.member')).toHaveText('WORKGROUP');
+  await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
+
+  await runApp(member, 'powershell');
+  await command(member, 'Set-DnsClientServerAddress -InterfaceAlias Ethernet -ServerAddresses ' + dcAddress);
+  await command(member, 'Get-DnsClientServerAddress -InterfaceAlias Ethernet');
+  const output = member.locator('.term-page:visible .term-out');
+  await expect(output).toContainText(new RegExp('\\{' + dcAddress.replaceAll('.', '\\.') + '\\}'));
+  await command(member, 'Resolve-DnsName -Name _ldap._tcp.dc._msdcs.' + domain + ' -Type SRV | Select-Object -ExpandProperty NameTarget');
+  await expect(output).toContainText('server01.' + domain);
+  await runApp(member, 'sysdm.cpl');
+  const joined = await openJoin(member, true);
+  await expect(joined.locator('.msgbox-text')).toContainText('Welcome to the ' + domain + ' domain.');
+  await joined.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(memberProperties.locator('.member')).toHaveText(domain);
+  await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
+  await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
+  await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(member, dcPassword, 'CLASSROOM\\Administrator');
+
+  // Reload the Host itself, not only the selected Windows desktop.
+  await page.reload();
+  member = await selectMachine(page, 'SERVER02');
+  await signIn(member, dcPassword, 'CLASSROOM\\Administrator');
+  await runApp(member, 'sysdm.cpl');
+  await expect(dialog(member, 'System Properties').locator('.member')).toHaveText(domain);
+});
