@@ -4656,7 +4656,7 @@ export class DirectoryEngine {
           }
           return { ok: true, result: { groupId, recursive: request.arguments.recursive, members: visibleMembers }, directoryRevision: lab.runtimeState.directoryRevision };
         }
-        case 'object.memberOf.list': {
+        case 'object.memberof.list': {
           const objectId = request.arguments.objectId;
           const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
           const object = replica?.objects[objectId];

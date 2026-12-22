@@ -424,7 +424,7 @@
     move: (objectId, newParentId, expectedRevision) => mutate('object.move', { objectId, newParentId }, expectedRevision),
     remove: (objectId, expectedRevision) => mutate('object.delete', { objectId }, expectedRevision),
     members: (groupId, recursive = false) => read('group.members.list', { groupId, recursive }),
-    memberOf: (objectId, recursive = false) => read('object.memberOf.list', { objectId, recursive }),
+    memberOf: (objectId, recursive = false) => read('object.memberof.list', { objectId, recursive }),
     addMember: (groupId, memberId, expectedRevision) => mutate('group.member.add', { groupId, memberId }, expectedRevision),
     removeMember: (groupId, memberId, expectedRevision) => mutate('group.member.remove', { groupId, memberId }, expectedRevision),
     securityDescriptor: objectId => read('security-descriptor.get', { objectId }),

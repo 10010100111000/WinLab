@@ -456,7 +456,7 @@ Group 对象必须有类型化属性：
 | `group.member.add` | 创建 Group → Member Linked Value |
 | `group.member.remove` | 删除指定 Linked Value |
 | `group.members.list` | 查询直接成员；可选展开嵌套组 |
-| `object.memberOf.list` | 从 Linked Values 反向计算所属组 |
+| `object.memberof.list` | 从 Linked Values 反向计算所属组 |
 | `object.primary-group.set` | 修改 User / Computer 的 primaryGroupID |
 
 实现约束：

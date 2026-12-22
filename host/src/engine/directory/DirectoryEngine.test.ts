@@ -1888,7 +1888,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       inherited: false
     });
     expect(computer.attributes.primaryGroupID).toEqual([{ type: 'integer', value: 515 }]);
-    const computerMembershipProjection = await engine.execute(labId, 'server-02', runtimeId, 'object.memberOf.list', {
+    const computerMembershipProjection = await engine.execute(labId, 'server-02', runtimeId, 'object.memberof.list', {
       objectId: computer.id,
       recursive: true
     }, 'corr-gpo-filter-computer-memberships');
@@ -2252,7 +2252,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(value.members.find(item => item.object.id === alice.id)?.membershipTypes).toContain('linked');
     }
 
-    const memberOf = await engine.execute(labId, 'server-02', runtimeId, 'object.memberOf.list', {
+    const memberOf = await engine.execute(labId, 'server-02', runtimeId, 'object.memberof.list', {
       objectId: alice.id, recursive: true
     });
     expect(memberOf.ok).toBe(true);
@@ -2605,7 +2605,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(cannotRemovePrimaryGroup.ok).toBe(false);
     if (!cannotRemovePrimaryGroup.ok) expect(cannotRemovePrimaryGroup.error.code).toBe('DIRECTORY_OBJECT_PROTECTED');
 
-    const memberOf = await engine.execute(labId, 'server-02', runtimeId, 'object.memberOf.list', { objectId: alice.id });
+    const memberOf = await engine.execute(labId, 'server-02', runtimeId, 'object.memberof.list', { objectId: alice.id });
     expect(memberOf.ok).toBe(true);
     if (memberOf.ok) {
       const value = memberOf.result as { groups: Array<{ group: DirectoryObjectRecord; membershipTypes: string[] }> };

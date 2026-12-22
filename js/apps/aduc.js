@@ -461,9 +461,9 @@
         F.note('This clears the current lockout and failed-password counter. It does not enable a disabled account.')),
         submit: r => D.unlockAccount(o.id, r) });
     });
-    const membership = action(async o => {
+    const membership = action(async (o, direction) => {
       const ctx = currentGuard(); useObject(o, ctx);
-      const group = type(o) === 'group';
+      const group = direction === 'members';
       const response = await (group ? D.members(o.id) : D.memberOf(o.id));
       ctx.guard();
       if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'Refresh before editing membership.');
@@ -707,7 +707,8 @@
       type(o) === 'user' && isLocked(o) ? { label: '&Unlock Account', action: () => unlock(o) } : null,
       account(o) ? { label: '&Enable Account', action: () => setEnabled(o, true) } : null,
       account(o) ? { label: '&Disable Account', action: () => setEnabled(o, false) } : null,
-      principal(o) ? { label: type(o) === 'group' ? '&Members...' : 'Member &Of...', action: () => membership(o) } : null,
+      type(o) === 'group' ? { label: '&Members...', action: () => membership(o, 'members') } : null,
+      principal(o) ? { label: 'Member &Of...', action: () => membership(o, 'memberOf') } : null,
       !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Move...', action: () => moveObject(o) } : null,
       !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: 'Rena&me', action: () => renameObject(o) } : null,
       !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Delete', action: () => removeObject(o) } : null

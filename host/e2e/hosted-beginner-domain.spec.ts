@@ -74,8 +74,7 @@ async function openJoin(frame: Frame, selectDomain: boolean) {
   return membership;
 }
 
-test('a learner promotes a server and joins a second machine after setting DNS', async ({ page }) => {
-  test.setTimeout(160_000);
+async function promoteController(page: Page, netbios = 'TRAINING') {
   await page.goto('/');
   const dc = await selectMachine(page, 'SERVER01');
   await firstSignIn(dc, dcPassword);
@@ -83,10 +82,16 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   const dcOutput = dc.locator('.term-page:visible .term-out');
   await command(dc, 'Install-WindowsFeature AD-Domain-Services -IncludeManagementTools');
   await expect(dcOutput).toContainText('Active Directory Domain Services');
-  await command(dc, "Install-ADDSForest -DomainName " + domain + " -DomainNetbiosName TRAINING -SafeModeAdministratorPassword (ConvertTo-SecureString 'Practice-Recovery!62' -AsPlainText -Force) -InstallDns -Force -NoRebootOnCompletion");
+  await command(dc, "Install-ADDSForest -DomainName " + domain + " -DomainNetbiosName " + netbios + " -SafeModeAdministratorPassword (ConvertTo-SecureString 'Practice-Recovery!62' -AsPlainText -Force) -InstallDns -Force -NoRebootOnCompletion");
   await expect(dcOutput).toContainText('Restart the server before you use it as a domain controller.');
   await command(dc, 'Restart-Computer -Force');
   await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
+  return dc;
+}
+
+test('a learner promotes a server and joins a second machine after setting DNS', async ({ page }) => {
+  test.setTimeout(160_000);
+  await promoteController(page);
 
   let member = await selectMachine(page, 'SERVER02');
   await firstSignIn(member, memberPassword);
@@ -149,4 +154,79 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   await signIn(member, dcPassword, 'Administrator@' + domain);
   await runApp(member, 'sysdm.cpl');
   await expect(dialog(member, 'System Properties').locator('.member')).toHaveText(domain);
+});
+
+test('a learner manages direct and nested group membership from ADUC after reload', async ({ page }) => {
+  test.setTimeout(180_000);
+  let dc = await promoteController(page, 'CLASSROOM');
+
+  async function openAd(newFrame: Frame) {
+    await signIn(newFrame, dcPassword);
+    await runApp(newFrame, 'dsa.msc');
+    const aduc = newFrame.locator('.hosted-aduc');
+    const tree = aduc.locator('.mmc-tree');
+    await tree.getByText(domain, { exact: true }).click();
+    return { aduc, tree, list: aduc.locator('.mmc-listwrap'), form: newFrame.locator('.aduc-dlg') };
+  }
+  let { aduc, tree, list, form } = await openAd(dc);
+  const ou = 'GUI-Training';
+  const user = 'GUI-Student';
+  const child = 'GUI-Students';
+  const parent = 'GUI-Resource-Readers';
+  const dn = (name: string) => 'CN=' + name + ',OU=' + ou + ',DC=classroom,DC=example,DC=test';
+
+  async function create(kind: 'organizational unit' | 'user' | 'group', name: string, scope?: string) {
+    await aduc.getByTitle('Create a new ' + kind + ' in the current container', { exact: true }).click();
+    await form.getByLabel('name', { exact: true }).fill(name);
+    if (scope) await form.getByLabel('scope', { exact: true }).selectOption(scope);
+    await form.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+  async function membership(name: string, direction: 'Member Of' | 'Members') {
+    await list.getByText(name, { exact: true }).click({ button: 'right' });
+    await dc.locator('.menu-item').getByText(direction + '...', { exact: true }).click();
+    await expect(form).toContainText(name + ' - ' + direction);
+    return form.locator('textarea[readonly]');
+  }
+  async function change(field: 'addMember' | 'removeMember', name: string) {
+    await form.getByLabel(field, { exact: true }).selectOption({ label: dn(name) });
+    await form.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+  async function closeMembership() {
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+
+  await create('organizational unit', ou);
+  await tree.getByText(ou, { exact: true }).click();
+  await create('user', user);
+  await create('group', child);
+  await create('group', parent, 'DomainLocal');
+
+  await membership(user, 'Member Of');
+  await change('addMember', child);
+  await membership(child, 'Member Of');
+  await change('addMember', parent);
+
+  // A complete Host reload must retain directory objects and membership links.
+  await page.reload();
+  dc = await selectMachine(page, 'SERVER01');
+  ({ aduc, tree, list, form } = await openAd(dc));
+  await tree.getByText(ou, { exact: true }).click();
+  await expect(list.getByText(user, { exact: true })).toBeVisible();
+  await expect(await membership(child, 'Member Of')).toHaveValue(dn(parent));
+  await closeMembership();
+  await expect(await membership(child, 'Members')).toHaveValue(dn(user));
+  await closeMembership();
+  // Non-recursive Members shows the directly nested group, not its user.
+  await expect(await membership(parent, 'Members')).toHaveValue(dn(child));
+  await closeMembership();
+
+  await membership(child, 'Member Of');
+  await change('removeMember', parent);
+  await expect(await membership(parent, 'Members')).toHaveValue('');
+  await closeMembership();
+  await expect(await membership(child, 'Members')).toHaveValue(dn(user));
+  await closeMembership();
 });

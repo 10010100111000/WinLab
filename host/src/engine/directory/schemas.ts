@@ -303,7 +303,7 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ groupId: id, recursive: z.boolean().default(false) }).strict()
   }).strict(),
   z.object({
-    operation: z.literal('object.memberOf.list'),
+    operation: z.literal('object.memberof.list'),
     arguments: z.object({ objectId: id, recursive: z.boolean().default(false) }).strict()
   }).strict(),
   z.object({
