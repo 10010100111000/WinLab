@@ -242,6 +242,7 @@
             logonType: 'domain' };
           accountName = identity.principalName;
           accountDomain = WS.directory.domain ? (await WS.directory.domain()).result.netbiosName : system.domain;
+          identity.domainNetbiosName = accountDomain;
         } else if (WS.sys.isDC() && WS.ad) {
           const verified = WS.ad.verify(attemptedName, pw.value);
           if (!verified.ok) { genericFailure(); return; }
@@ -299,6 +300,7 @@
                   principalName: authenticated.principalName || domainUser,
                   loginName: domainUser,
                   domain: authenticated.domainDnsName || system.domain,
+                  domainNetbiosName: authenticated.domainNetbiosName,
                   tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
                   authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
                   logonType: 'domain', serverAddress: authenticated.serverAddress,

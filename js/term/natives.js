@@ -1109,10 +1109,33 @@
   /* ================================================================ hostname / whoami / systeminfo */
   defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
   defineNative('whoami', (argv, io) => {
-    if (hostedDC()) return unsupportedDomainTool(io, 'whoami');
+    const a = argv.map(lc);
+    const identity = WS.session;
+    if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
+      // Use the desktop logon, not the machine's role, current AD membership,
+      // or the local account with the same name on a domain member.
+      const authority = identity?.logonType === 'domain' ? identity.domainNetbiosName || identity.domain
+        : identity?.logonType === 'local' ? WS.sys.name : null;
+      if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
+        io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
+        return 1;
+      }
+      const account = (authority + '\\' + identity.principalName).toLowerCase();
+      const sid = identity.principalSid;
+      if (a.length) {
+        const width = Math.max(account.length, 'User Name'.length);
+        io.writeLine('\nUSER INFORMATION\n----------------\n');
+        io.writeLine('User Name'.padEnd(width) + ' SID');
+        io.writeLine('='.repeat(width) + ' ' + '='.repeat(sid.length));
+        io.writeLine(account.padEnd(width) + ' ' + sid);
+      } else io.writeLine(account);
+      return 0;
+    }
+    if (hostedDC() || (WS.runtime?.hosted && identity?.logonType === 'domain')) {
+      return unsupportedDomainTool(io, 'whoami ' + argv.join(' '));
+    }
     const user = (WS.session && WS.session.user) || 'Administrator';
     const dom = WS.sys.isDC() ? WS.ad.netbios() : WS.sys.name;
-    const a = argv.map(lc);
     const sid = WS.sys.isDC() ? (WS.ad.get(user, 'user') || {}).sid : (WS.local.user(user) || {}).sid;
     if (a.includes('/upn')) { if (!WS.sys.isDC()) { io.writeLine('ERROR: Unable to get User Principal Name (UPN) as the current logged-on user\n       is not a domain user.'); return 1; } io.writeLine(`${user.toLowerCase()}@${WS.ad.domain()}`); return 0; }
     if (a.includes('/fqdn')) { if (!WS.sys.isDC()) { io.writeLine('ERROR: Unable to get Fully Qualified Distinguished Name (FQDN) as the current\n       logged-on user is not a domain user.'); return 1; } io.writeLine(WS.ad.dn(WS.ad.get(user, 'user'))); return 0; }

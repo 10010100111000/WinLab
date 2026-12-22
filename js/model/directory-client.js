@@ -96,6 +96,7 @@
           principalSid: bind.principalSid,
           principalName: bind.principalName,
           domainDnsName: bind.domainDnsName,
+          domainNetbiosName: located.selected.netbiosDomainName,
           tokenSids: Array.isArray(bind.tokenSids) ? bind.tokenSids.slice() : [],
           expiresAt: bind.expiresAt,
           authenticationType: 'ldap-simple-bind',

@@ -44,10 +44,10 @@ async function runApp(frame: Frame, app: string) {
   await expect(run).toHaveCount(0);
 }
 
-async function command(frame: Frame, line: string) {
+async function command(frame: Frame, line: string, prompt = /^PS /) {
   // Playwright fill emits the same input event as typing into the console.
   const terminal = frame.locator('.term-page:visible .term-kbd');
-  await expect(frame.locator('.term-page:visible .term-line')).toContainText(/^PS /);
+  await expect(frame.locator('.term-page:visible .term-line')).toContainText(prompt);
   await terminal.fill(line);
   await terminal.press('Enter');
 }
@@ -83,13 +83,29 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   const dcOutput = dc.locator('.term-page:visible .term-out');
   await command(dc, 'Install-WindowsFeature AD-Domain-Services -IncludeManagementTools');
   await expect(dcOutput).toContainText('Active Directory Domain Services');
-  await command(dc, "Install-ADDSForest -DomainName " + domain + " -SafeModeAdministratorPassword (ConvertTo-SecureString 'Practice-Recovery!62' -AsPlainText -Force) -InstallDns -Force -NoRebootOnCompletion");
+  await command(dc, "Install-ADDSForest -DomainName " + domain + " -DomainNetbiosName TRAINING -SafeModeAdministratorPassword (ConvertTo-SecureString 'Practice-Recovery!62' -AsPlainText -Force) -InstallDns -Force -NoRebootOnCompletion");
   await expect(dcOutput).toContainText('Restart the server before you use it as a domain controller.');
   await command(dc, 'Restart-Computer -Force');
   await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
 
   let member = await selectMachine(page, 'SERVER02');
   await firstSignIn(member, memberPassword);
+  await runApp(member, 'cmd');
+  await command(member, 'hostname', /^[A-Z]:/i);
+  const localOutput = member.locator('.term-page:visible .term-out');
+  // SERVER02 is a Host tab label, not the Windows computer name.
+  const hostnameLine = /^[A-Z][A-Z\d-]{1,62}\r?$/im;
+  await expect(localOutput).toContainText(hostnameLine);
+  const hostname = (await localOutput.textContent())!.match(hostnameLine)![0].trim().toLowerCase();
+  const localAccount = hostname + '\\administrator';
+  await command(member, 'whoami', /^[A-Z]:/i);
+  await expect(localOutput).toContainText(localAccount);
+  await command(member, 'whoami /user', /^[A-Z]:/i);
+  const localSidLine = new RegExp('^' + hostname + '\\\\administrator[ \\t]+(S-1-5-21-(?:\\d+-){3}500)\\r?$', 'm');
+  await expect(localOutput).toContainText(localSidLine);
+  const localSid = (await localOutput.textContent())!.match(localSidLine)![1];
+  await command(member, 'exit', /^[A-Z]:/i);
+  await expect(localOutput).toHaveCount(0);
   await runApp(member, 'sysdm.cpl');
   const memberProperties = dialog(member, 'System Properties');
   await expect(memberProperties.locator('.member')).toHaveText('WORKGROUP');
@@ -116,12 +132,21 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
   await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
   await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
-  await signIn(member, dcPassword, 'CLASSROOM\\Administrator');
+  await signIn(member, dcPassword, 'Administrator@' + domain);
+  await runApp(member, 'powershell');
+  await command(member, 'whoami');
+  const domainOutput = member.locator('.term-page:visible .term-out');
+  await expect(domainOutput).toContainText('training\\administrator');
+  await command(member, 'whoami /user');
+  const domainSidLine = /^training\\administrator[ \t]+(S-1-5-21-(?:\d+-){3}500)\r?$/m;
+  await expect(domainOutput).toContainText(domainSidLine);
+  expect((await domainOutput.textContent())!.match(domainSidLine)![1]).not.toBe(localSid);
+  await expect(domainOutput).not.toContainText(localAccount);
 
   // Reload the Host itself, not only the selected Windows desktop.
   await page.reload();
   member = await selectMachine(page, 'SERVER02');
-  await signIn(member, dcPassword, 'CLASSROOM\\Administrator');
+  await signIn(member, dcPassword, 'Administrator@' + domain);
   await runApp(member, 'sysdm.cpl');
   await expect(dialog(member, 'System Properties').locator('.member')).toHaveText(domain);
 });
