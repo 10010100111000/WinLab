@@ -255,8 +255,16 @@
     const get = id => snapshot?.byId.get(id);
     const children = id => snapshot?.children.get(id) || [];
     const val = (o, name) => D.attribute(o, name);
-    const rowIcon = o => icon({ type: type(o), enabled: val(o, 'userAccountControl').length
-      ? !(val(o, 'userAccountControl')[0] & 2) : undefined });
+    const accountControl = o => {
+      if (!account(o)) return undefined;
+      const values = val(o, 'userAccountControl');
+      return values.length === 1 && Number.isSafeInteger(values[0]) ? values[0] : undefined;
+    };
+    const accountEnabled = o => {
+      const control = accountControl(o);
+      return control === undefined ? undefined : (control & 2) === 0;
+    };
+    const rowIcon = o => icon({ type: type(o), enabled: accountEnabled(o) });
     const cols = [
       { key: 'rdnValue', label: 'Name', width: 200 },
       { key: 'type', label: 'Type', width: 160, value: o => labels[type(o)] || type(o) },
@@ -392,6 +400,7 @@
       useObject(o, ctx);
       const description = val(o, 'description');
       const display = val(o, 'displayName');
+      const enabled = accountEnabled(o);
       // An absent attribute could be ACL-redacted. Explicit editing is allowed
       // only via Host authorization; unchanged or unread values are never sent.
       const fields = [{ name: 'description', label: 'Description', values: description }];
@@ -404,6 +413,7 @@
         content: h('div', F.row('Name:', F.value(o.rdnValue)), F.row('Object class:', F.value(type(o))),
           F.row('Distinguished name:', F.value(o.distinguishedName)), F.row('Object GUID:', F.value(o.objectGuid)),
           o.objectSid ? F.row('SID:', F.value(o.objectSid)) : null,
+          account(o) ? F.row('Account status:', F.value(enabled === undefined ? 'Not readable' : enabled ? 'Enabled' : 'Disabled')) : null,
           ...inputs.map(f => F.row(f.label + ':', f.input)), F.sep(),
           F.note('Readable attributes (Host projection):'), F.textarea({ value: info.join('\n'), rows: 8, readOnly: true }),
           F.button('Security…', () => security(o))),
@@ -465,10 +475,11 @@
     });
     const setEnabled = action(async (o, enabled) => {
       const ctx = currentGuard(); useObject(o, ctx);
-      const values = val(o, 'userAccountControl');
-      if (values.length !== 1 || !Number.isSafeInteger(values[0])) throw fail('DIRECTORY_NOT_AUTHORIZED', 'The account control value is not readable.');
+      const control = accountControl(o);
+      if (control === undefined) throw fail('DIRECTORY_NOT_AUTHORIZED', 'The account control value is not readable.');
+      if (((control & 2) === 0) === enabled) return;
       await edit(o, ctx, { title: enabled ? 'Enable Account' : 'Disable Account', content: F.note(o.distinguishedName),
-        submit: r => D.update(o.id, { userAccountControl: int((enabled ? values[0] & ~2 : values[0] | 2) >>> 0) }, r) });
+        submit: r => D.update(o.id, { userAccountControl: int((enabled ? control & ~2 : control | 2) >>> 0) }, r) });
     });
     const reset = action(async o => {
       const ctx = currentGuard(); useObject(o, ctx);
@@ -729,19 +740,23 @@
       ['domainDNS', 'organizationalUnit'].includes(type(p)) ? { label: '&Organizational Unit', icon: I.newOU, action: () => createObject(p, 'organizationalUnit') } : null,
       { label: '&Computer', icon: I.adComputer, action: () => createObject(p, 'computer') }
     ].filter(Boolean) : [];
-    const menu = o => !o || loading ? [] : [
-      canNew(o) ? { label: '&New', items: () => createMenu(o) } : null,
-      { label: '&Security...', icon: I.key, action: () => security(o) },
-      type(o) === 'user' ? { label: 'Reset &Password...', action: () => reset(o) } : null,
-      type(o) === 'user' && isLocked(o) ? { label: '&Unlock Account', action: () => unlock(o) } : null,
-      account(o) ? { label: '&Enable Account', action: () => setEnabled(o, true) } : null,
-      account(o) ? { label: '&Disable Account', action: () => setEnabled(o, false) } : null,
-      type(o) === 'group' ? { label: '&Members...', action: () => membership(o, 'members') } : null,
-      principal(o) ? { label: 'Member &Of...', action: () => membership(o, 'memberOf') } : null,
-      !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Move...', action: () => moveObject(o) } : null,
-      !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: 'Rena&me', action: () => renameObject(o) } : null,
-      !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Delete', action: () => removeObject(o) } : null
-    ].filter(Boolean);
+    const menu = o => {
+      if (!o || loading) return [];
+      const enabled = accountEnabled(o);
+      return [
+        canNew(o) ? { label: '&New', items: () => createMenu(o) } : null,
+        { label: '&Security...', icon: I.key, action: () => security(o) },
+        type(o) === 'user' ? { label: 'Reset &Password...', action: () => reset(o) } : null,
+        type(o) === 'user' && isLocked(o) ? { label: '&Unlock Account', action: () => unlock(o) } : null,
+        enabled === false ? { label: '&Enable Account', action: () => setEnabled(o, true) } : null,
+        enabled === true ? { label: '&Disable Account', action: () => setEnabled(o, false) } : null,
+        type(o) === 'group' ? { label: '&Members...', action: () => membership(o, 'members') } : null,
+        principal(o) ? { label: 'Member &Of...', action: () => membership(o, 'memberOf') } : null,
+        !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Move...', action: () => moveObject(o) } : null,
+        !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: 'Rena&me', action: () => renameObject(o) } : null,
+        !['domainDNS', 'builtinDomain'].includes(type(o)) ? { label: '&Delete', action: () => removeObject(o) } : null
+      ].filter(Boolean);
+    };
     function locate(o) {
       if (!snapshot || !get(o.id)) return;
       const path = [], seen = new Set();
