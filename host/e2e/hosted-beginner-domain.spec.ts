@@ -110,6 +110,10 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   const localSidLine = new RegExp('^' + hostname + '\\\\administrator[ \\t]+(S-1-5-21-(?:\\d+-){3}500)\\r?$', 'm');
   await expect(localOutput).toContainText(localSidLine);
   const localSid = (await localOutput.textContent())!.match(localSidLine)![1];
+  await command(member, 'cls', /^[A-Z]:/i);
+  await command(member, 'whoami /groups', /^[A-Z]:/i);
+  await expect(localOutput).toContainText(/^BUILTIN\\Administrators[ \t]+S-1-5-32-544\r?$/m);
+  await expect(localOutput).not.toContainText(localSid);
   await command(member, 'exit', /^[A-Z]:/i);
   await expect(localOutput).toHaveCount(0);
   await runApp(member, 'sysdm.cpl');
@@ -230,4 +234,56 @@ test('a learner manages direct and nested group membership from ADUC after reloa
   await closeMembership();
   await expect(await membership(child, 'Members')).toHaveValue(dn(user));
   await closeMembership();
+});
+
+test('whoami /groups reports the captured logon token rather than current ADUC membership', async ({ page }) => {
+  const dc = await promoteController(page);
+  const admin = 'TRAINING\\Administrator';
+  const group = 'Token-Readers';
+  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+\r?$/m;
+
+  async function readGroups(expected: 'before-change' | 'same-session' | 'new-session') {
+    await runApp(dc, 'cmd');
+    const output = dc.locator('.term-page:visible .term-out');
+    await command(dc, 'whoami /groups', /^[A-Z]:/i);
+    await expect(output).toContainText(/^Everyone[ \t]+S-1-1-0\r?$/m);
+    if (expected === 'new-session') await expect(output).toContainText(groupLine);
+    else await expect(output).not.toContainText(group);
+    const text = await output.textContent();
+    await command(dc, 'exit', /^[A-Z]:/i);
+    await expect(output).toHaveCount(0);
+    return text;
+  }
+
+  await signIn(dc, dcPassword, undefined, admin);
+  const before = await readGroups('before-change');
+
+  await runApp(dc, 'dsa.msc');
+  const aduc = dc.locator('.hosted-aduc');
+  const tree = aduc.locator('.mmc-tree');
+  const form = dc.locator('.aduc-dlg');
+  await tree.getByText(domain, { exact: true }).click();
+  await tree.getByText('Users', { exact: true }).click();
+  await aduc.getByTitle('Create a new group in the current container', { exact: true }).click();
+  await form.getByLabel('name', { exact: true }).fill(group);
+  await form.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await aduc.locator('.mmc-listwrap').getByText(group, { exact: true }).click({ button: 'right' });
+  await dc.locator('.menu-item').getByText('Members...', { exact: true }).click();
+  const adminDn = 'CN=Administrator,CN=Users,DC=classroom,DC=example,DC=test';
+  await form.getByLabel('addMember', { exact: true }).selectOption({ label: adminDn });
+  await form.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await aduc.locator('.mmc-listwrap').getByText(group, { exact: true }).click({ button: 'right' });
+  await dc.locator('.menu-item').getByText('Members...', { exact: true }).click();
+  await expect(form.locator('textarea[readonly]')).toHaveValue(adminDn);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  expect(await readGroups('same-session')).toBe(before);
+  await dc.getByTitle('Start', { exact: true }).click();
+  await dc.locator('.start-user').click();
+  await dc.locator('.menu-item').getByText('Sign out', { exact: true }).click();
+  await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(dc, dcPassword, undefined, admin);
+  await readGroups('new-session');
 });

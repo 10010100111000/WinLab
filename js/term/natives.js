@@ -1108,9 +1108,47 @@
 
   /* ================================================================ hostname / whoami / systeminfo */
   defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
-  defineNative('whoami', (argv, io) => {
+  const logonGroupNames = new Map([
+    ['S-1-1-0', 'Everyone'],
+    ['S-1-5-4', 'NT AUTHORITY\\INTERACTIVE'],
+    ['S-1-5-11', 'NT AUTHORITY\\Authenticated Users']
+  ]);
+  defineNative('whoami', async (argv, io) => {
     const a = argv.map(lc);
     const identity = WS.session;
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
+      if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
+        io.writeLine('ERROR: The current Hosted logon token is unavailable.');
+        return 1;
+      }
+      // Only the captured token chooses which SIDs to display. Directory reads
+      // below translate those SIDs into names; they never recalculate membership.
+      const sids = [...new Set(identity.tokenSids)].filter(sid => sid && sid !== identity.principalSid);
+      const domainLogon = identity.logonType === 'domain';
+      const localGroups = new Map(WS.sys.isDC() ? [] : WS.local.groups().map(group => [
+        group.sid, (group.builtin ? 'BUILTIN' : WS.sys.name) + '\\' + group.name
+      ]));
+      const rows = await Promise.all(sids.map(async sid => {
+        let name = logonGroupNames.get(sid) || localGroups.get(sid);
+        if (!name && domainLogon && WS.directory?.findIdentity) {
+          try {
+            const group = await WS.directory.findIdentity(sid, 'group');
+            const groupName = group && (WS.directory.attribute(group, 'sAMAccountName')[0] || group.name);
+            const authority = /^S-1-5-32-\d+$/.test(sid) ? 'BUILTIN' : identity.domainNetbiosName || identity.domain;
+            if (groupName && authority) name = authority + '\\' + groupName;
+          } catch (_) {
+            // Deleted groups and unavailable DCs must not hide captured SIDs.
+          }
+        }
+        return [name || '(unresolved)', sid];
+      }));
+      const width = Math.max('Group Name'.length, ...rows.map(([name]) => name.length));
+      io.writeLine('\nGROUP INFORMATION\n-----------------\n');
+      io.writeLine('Group Name'.padEnd(width) + ' SID');
+      io.writeLine('='.repeat(width) + ' ' + '='.repeat(Math.max(3, ...sids.map(sid => sid.length))));
+      for (const [name, sid] of rows) io.writeLine(name.padEnd(width) + ' ' + sid);
+      return 0;
+    }
     if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
       // Use the desktop logon, not the machine's role, current AD membership,
       // or the local account with the same name on a domain member.
