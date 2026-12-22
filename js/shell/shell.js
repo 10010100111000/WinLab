@@ -203,9 +203,10 @@
     const msg = h('div.msg');
     const system = WS.state.system;
     const isMember = !!system.domain && !WS.sys.isDC();
-    // A controller already knows the configured NetBIOS name from promotion.
-    // Keep the existing member-machine behavior separate.
-    const domainAuthority = system.domain && (isMember ? system.domain.split('.')[0].toUpperCase() : WS.sys.netbiosDomain());
+    const hostedMember = isMember && WS.runtime?.hosted;
+    // The DNS name is a valid fallback qualifier, unlike its first label.
+    const domainAuthority = system.domain && (hostedMember ? system.domain
+      : isMember ? system.domain.split('.')[0].toUpperCase() : WS.sys.netbiosDomain());
     const defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
     const hideLast = gpComp('DontDisplayLastUserName') === true;
     // A member computer must allow both DOMAIN\user and .\local-user logons.
@@ -213,6 +214,23 @@
       type: 'text', placeholder: 'User name', spellcheck: false,
       value: isMember ? defaultUser : ''
     }) : null;
+    // The Host knows the member's joined domain even if its simulated DC is
+    // offline. Do not replace input the learner has already started editing.
+    let editedName = false;
+    if (name) name.addEventListener('input', () => { editedName = true; });
+    const memberNetbios = hostedMember && WS.directory?.available()
+      ? WS.directory.joinStatus().then(async status => {
+        if (!status?.joined || !status.domainId
+          || status.domainDnsName?.toLowerCase() !== system.domain?.toLowerCase()) return null;
+        const { result: domain } = await WS.directory.domain({ domainId: status.domainId });
+        if (domain?.dnsName?.toLowerCase() !== system.domain?.toLowerCase()
+          || typeof domain.netbiosName !== 'string' || !domain.netbiosName) return null;
+        if (name?.isConnected && !editedName && name.value === defaultUser) {
+          name.value = domain.netbiosName + '\\Administrator';
+        }
+        return domain.netbiosName.toLowerCase();
+      }).catch(() => null)
+      : Promise.resolve(null);
     const submit = async () => {
       const attemptedName = name ? name.value.trim() : defaultUser;
       const recordLogon = (id, account, accountDomain) => {
@@ -257,9 +275,7 @@
           accountDomain = WS.ad.netbios();
         } else if (isMember) {
           const raw = attemptedName || defaultUser;
-          const lower = raw.toLowerCase();
           const domainDns = system.domain.toLowerCase();
-          const netbios = system.domain.split('.')[0].toLowerCase();
           let domainUser = null, localUser = null;
           if (raw.includes('@')) {
             const at = raw.lastIndexOf('@');
@@ -268,8 +284,9 @@
             else { genericFailure(); return; }
           } else if (raw.includes('\\')) {
             const split = raw.indexOf('\\'), prefix = raw.slice(0, split).toLowerCase(), user = raw.slice(split + 1);
-            if (prefix === netbios || prefix === domainDns) domainUser = user;
-            else if (prefix === '.' || prefix === WS.sys.name.toLowerCase()) localUser = user;
+            if (prefix === '.' || prefix === WS.sys.name.toLowerCase()) localUser = user;
+            else if (prefix === domainDns || prefix === (hostedMember ? await memberNetbios
+              : system.domain.split('.')[0].toLowerCase())) domainUser = user;
             else { genericFailure(); return; }
           } else domainUser = raw;
           if (domainUser) {

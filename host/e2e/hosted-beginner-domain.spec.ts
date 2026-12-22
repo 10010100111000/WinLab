@@ -18,8 +18,10 @@ async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise
 async function signIn(frame: Frame, password: string, user?: string, expectedDefault?: string) {
   await frame.locator('#overlays .overlay.lock').click();
   const login = frame.locator('#overlays .overlay.login');
-  if (user) await login.getByPlaceholder('User name', { exact: true }).fill(user);
-  if (expectedDefault) await expect(login.locator('.name')).toHaveText(expectedDefault);
+  const userField = login.getByPlaceholder('User name', { exact: true });
+  if (expectedDefault && await userField.isVisible()) await expect(userField).toHaveValue(expectedDefault);
+  else if (expectedDefault) await expect(login.locator('.name')).toHaveText(expectedDefault);
+  if (user) await userField.fill(user);
   await login.getByPlaceholder('Password', { exact: true }).fill(password);
   await login.getByTitle('Submit').click();
   await expect(login).toHaveCount(0, { timeout: 25_000 });
@@ -142,7 +144,7 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
   await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
   await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
-  await signIn(member, dcPassword, 'Administrator@' + domain);
+  await signIn(member, dcPassword, undefined, 'TRAINING\\Administrator');
   await runApp(member, 'powershell');
   await command(member, 'whoami');
   const domainOutput = member.locator('.term-page:visible .term-out');
@@ -156,7 +158,7 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   // Reload the Host itself, not only the selected Windows desktop.
   await page.reload();
   member = await selectMachine(page, 'SERVER02');
-  await signIn(member, dcPassword, 'Administrator@' + domain);
+  await signIn(member, dcPassword, 'Administrator@' + domain, 'TRAINING\\Administrator');
   await runApp(member, 'sysdm.cpl');
   await expect(dialog(member, 'System Properties').locator('.member')).toHaveText(domain);
 });
