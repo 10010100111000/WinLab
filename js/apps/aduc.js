@@ -421,13 +421,42 @@
     });
     const moveObject = action(async o => {
       const ctx = currentGuard(); useObject(o, ctx);
-      const destinations = ctx.state.objects.filter(p => canNew(p) && p.id !== o.id && p.partitionId === o.partitionId);
-      const select = field('destination', F.select(selectOptions(destinations), ''));
-      await edit(o, ctx, { title: 'Move', width: 620, content: h('div', F.note(o.distinguishedName), F.row('Destination:', select)),
+      const eligible = parent => canNew(parent) && parent.partitionId === o.partitionId && parent.id !== o.id;
+      const root = ctx.state.byId.get(ctx.state.domain.rootObjectId);
+      const toNode = parent => ({
+        id: parent.id, data: parent, icon: rowIcon(parent),
+        label: parent.id === root.id ? ctx.state.domain.dnsName : parent.rdnValue,
+        expanded: parent.id === root.id,
+        children: () => (ctx.state.children.get(parent.id) || []).filter(eligible).map(toNode)
+      });
+      let target = null, submittedDestination = null;
+      const selected = F.note('Select a destination in this domain.');
+      selected.classList.add('aduc-move-summary');
+      selected.setAttribute('aria-live', 'polite');
+      const picker = WS.ui.tree({
+        nodes: eligible(root) ? [toNode(root)] : [],
+        onSelect(node) {
+          target = node.data;
+          selected.textContent = target.distinguishedName
+            + (target.id === o.parentId ? ' (current container)' : '');
+        }
+      });
+      picker.el.classList.add('aduc-move-tree');
+      picker.el.setAttribute('aria-label', 'Destination container');
+      Object.assign(picker.el.style, { height: '220px', overflow: 'auto', border: '1px solid var(--w32-border, #a0a0a0)' });
+      const result = await edit(o, ctx, { title: 'Move', width: 620,
+        content: h('div', F.row('Current location:', F.value(o.distinguishedName)),
+          F.note('Choose the destination container:'), picker.el, selected),
         submit: r => {
-          if (!select.value) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Select a destination.');
-          return D.move(o.id, select.value, r);
+          if (!target || !eligible(target)) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Select a destination.');
+          if (target.id === o.parentId) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'The object is already in this container.');
+          submittedDestination = target.id;
+          return D.move(o.id, submittedDestination, r);
         } });
+      if (result?.ok && !closed) {
+        const moved = get(o.id);
+        if (moved?.parentId === submittedDestination) locate(moved);
+      }
     });
     const removeObject = action(async o => {
       const ctx = currentGuard(); useObject(o, ctx);
