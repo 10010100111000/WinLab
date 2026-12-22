@@ -203,7 +203,10 @@
     const msg = h('div.msg');
     const system = WS.state.system;
     const isMember = !!system.domain && !WS.sys.isDC();
-    const defaultUser = system.domain ? system.domain.split('.')[0].toUpperCase() + '\\Administrator' : 'Administrator';
+    // A controller already knows the configured NetBIOS name from promotion.
+    // Keep the existing member-machine behavior separate.
+    const domainAuthority = system.domain && (isMember ? system.domain.split('.')[0].toUpperCase() : WS.sys.netbiosDomain());
+    const defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
     const hideLast = gpComp('DontDisplayLastUserName') === true;
     // A member computer must allow both DOMAIN\user and .\local-user logons.
     const name = isMember || hideLast ? h('input', {

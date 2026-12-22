@@ -15,10 +15,11 @@ async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise
   return page.frames().find(candidate => candidate.url().includes('machineId=' + machineId))!;
 }
 
-async function signIn(frame: Frame, password: string, user?: string) {
+async function signIn(frame: Frame, password: string, user?: string, expectedDefault?: string) {
   await frame.locator('#overlays .overlay.lock').click();
   const login = frame.locator('#overlays .overlay.login');
   if (user) await login.getByPlaceholder('User name', { exact: true }).fill(user);
+  if (expectedDefault) await expect(login.locator('.name')).toHaveText(expectedDefault);
   await login.getByPlaceholder('Password', { exact: true }).fill(password);
   await login.getByTitle('Submit').click();
   await expect(login).toHaveCount(0, { timeout: 25_000 });
@@ -158,10 +159,10 @@ test('a learner promotes a server and joins a second machine after setting DNS',
 
 test('a learner manages direct and nested group membership from ADUC after reload', async ({ page }) => {
   test.setTimeout(180_000);
-  let dc = await promoteController(page, 'CLASSROOM');
+  let dc = await promoteController(page);
 
   async function openAd(newFrame: Frame) {
-    await signIn(newFrame, dcPassword);
+    await signIn(newFrame, dcPassword, undefined, 'TRAINING\\Administrator');
     await runApp(newFrame, 'dsa.msc');
     const aduc = newFrame.locator('.hosted-aduc');
     const tree = aduc.locator('.mmc-tree');
