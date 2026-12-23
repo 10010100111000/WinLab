@@ -202,7 +202,7 @@ export class KerberosApEngine {
       result.result.context.dispose();
       return fail('KRB_AP_PROFILE_MISMATCH', 'The HTTP AP verifier returned an RPC security context.');
     }
-    return result;
+    return { ok: true, result: result.result as KerberosApAuthentication };
   }
 
   async authenticateRpc(
@@ -219,7 +219,7 @@ export class KerberosApEngine {
     if (!('context' in result.result)) {
       return fail('KRB_AP_PROFILE_MISMATCH', 'The RPC AP verifier did not establish a mutual Kerberos context.');
     }
-    return result;
+    return { ok: true, result: result.result as KerberosApRpcAccept };
   }
 
   private async authenticateInternal(
