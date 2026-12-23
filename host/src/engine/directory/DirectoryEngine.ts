@@ -2123,6 +2123,196 @@ export function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator:
   }
 }
 
+function applyDirectoryReplicaChanges(
+  source: DirectoryReplicaState,
+  destination: DirectoryReplicaState,
+  allocator: { value: number }
+): {
+  changed: boolean;
+  sourceCursor: number;
+  sourceHighWatermark: number;
+  objectsApplied: number;
+  attributesApplied: number;
+  linksAdded: number;
+  linksRemoved: number;
+  dnsZonesApplied: number;
+} {
+  const sourceCursor = destination.upToDatenessVector[source.invocationId] || 0;
+  const startingUsn = allocator.value;
+  let objectsApplied = 0;
+  let attributesApplied = 0;
+  let linksAdded = 0;
+  let linksRemoved = 0;
+  let dnsZonesApplied = 0;
+
+  const metadataIsNew = (metadata: {
+    originatingInvocationId: string; originatingUsn: number;
+  }) => metadata.originatingUsn > (destination.upToDatenessVector[metadata.originatingInvocationId] || 0);
+
+  const assignLocalUsn = (object: DirectoryObjectRecord): number => {
+    const usn = ++allocator.value;
+    object.usnChanged = usn;
+    object.modifiedAt = Math.max(object.modifiedAt, source.objects[object.id]?.modifiedAt || object.modifiedAt);
+    return usn;
+  };
+
+  for (const sourceObject of Object.values(source.objects)) {
+    const sourceObjectMetadata = source.objectReplicationMetadata[sourceObject.id] || {
+      objectId: sourceObject.id,
+      version: 1,
+      originatingChangeTime: sourceObject.modifiedAt,
+      originatingInvocationId: source.invocationId,
+      originatingUsn: sourceObject.usnChanged,
+      localUsn: sourceObject.usnChanged
+    };
+    const objectMetadataFresh = metadataIsNew(sourceObjectMetadata);
+    const sourceObjectChanged = sourceObject.usnChanged > sourceCursor;
+    let targetObject = destination.objects[sourceObject.id];
+
+    if (!targetObject) {
+      if (!sourceObjectChanged && !objectMetadataFresh) continue;
+      targetObject = structuredClone(sourceObject);
+      const localUsn = ++allocator.value;
+      targetObject.usnCreated = localUsn;
+      targetObject.usnChanged = localUsn;
+      destination.objects[targetObject.id] = targetObject;
+      if (sourceObject.securityDescriptorId) {
+        const descriptor = source.securityDescriptors[sourceObject.securityDescriptorId];
+        if (descriptor) destination.securityDescriptors[descriptor.id] = structuredClone(descriptor);
+      }
+      destination.objectReplicationMetadata[sourceObject.id] = {
+        ...sourceObjectMetadata,
+        localUsn
+      };
+      for (const [key, metadata] of Object.entries(source.attributeReplicationMetadata)) {
+        if (metadata.objectId !== sourceObject.id) continue;
+        destination.attributeReplicationMetadata[key] = { ...metadata, localUsn };
+        attributesApplied += 1;
+      }
+      objectsApplied += 1;
+      continue;
+    }
+
+    let objectChanged = false;
+    let structuralMetadataApplied = false;
+    const currentObjectMetadata = destination.objectReplicationMetadata[sourceObject.id];
+    if (objectMetadataFresh && (!currentObjectMetadata
+      || compareReplicationMetadata(sourceObjectMetadata, currentObjectMetadata) > 0)) {
+      targetObject.objectClasses = [...sourceObject.objectClasses];
+      targetObject.rdnAttribute = sourceObject.rdnAttribute;
+      targetObject.rdnValue = sourceObject.rdnValue;
+      targetObject.namingContextRoot = sourceObject.namingContextRoot;
+      targetObject.distinguishedName = sourceObject.distinguishedName;
+      if (sourceObject.parentId) targetObject.parentId = sourceObject.parentId;
+      else delete targetObject.parentId;
+      targetObject.lifecycle = sourceObject.lifecycle;
+      targetObject.securityDescriptorId = sourceObject.securityDescriptorId;
+      if (sourceObject.securityDescriptorId) {
+        const descriptor = source.securityDescriptors[sourceObject.securityDescriptorId];
+        if (descriptor) destination.securityDescriptors[descriptor.id] = structuredClone(descriptor);
+      }
+      destination.objectReplicationMetadata[sourceObject.id] = { ...sourceObjectMetadata };
+      objectChanged = true;
+      structuralMetadataApplied = true;
+    }
+
+    for (const [key, metadata] of Object.entries(source.attributeReplicationMetadata)) {
+      if (metadata.objectId !== sourceObject.id || !metadataIsNew(metadata)) continue;
+      const currentMetadata = destination.attributeReplicationMetadata[key];
+      if (currentMetadata && compareReplicationMetadata(metadata, currentMetadata) <= 0) continue;
+      const sourceAttributeName = Object.keys(sourceObject.attributes)
+        .find(name => name.toLowerCase() === metadata.attributeName.toLowerCase());
+      const destinationAttributeName = Object.keys(targetObject.attributes)
+        .find(name => name.toLowerCase() === metadata.attributeName.toLowerCase()) || metadata.attributeName;
+      if (sourceAttributeName) {
+        targetObject.attributes[destinationAttributeName] = structuredClone(sourceObject.attributes[sourceAttributeName]);
+      } else {
+        delete targetObject.attributes[destinationAttributeName];
+      }
+      destination.attributeReplicationMetadata[key] = { ...metadata };
+      objectChanged = true;
+      attributesApplied += 1;
+    }
+
+    if (objectChanged) {
+      const localUsn = assignLocalUsn(targetObject);
+      if (structuralMetadataApplied) {
+        destination.objectReplicationMetadata[sourceObject.id].localUsn = localUsn;
+      }
+      for (const [key, metadata] of Object.entries(destination.attributeReplicationMetadata)) {
+        if (metadata.objectId === sourceObject.id && metadata.localUsn === undefined) {
+          destination.attributeReplicationMetadata[key] = { ...metadata, localUsn };
+        }
+      }
+      objectsApplied += 1;
+    }
+  }
+
+  for (const [linkId, sourceLink] of Object.entries(source.linkedValues)) {
+    if (!metadataIsNew(sourceLink)) continue;
+    const existing = destination.linkedValues[linkId];
+    const tombstone = destination.deletedLinkedValues[linkId];
+    if (tombstone && tombstone.version >= sourceLink.version) continue;
+    if (existing && (existing.version > sourceLink.version
+      || (existing.version === sourceLink.version
+        && existing.originatingUsn >= sourceLink.originatingUsn))) continue;
+    destination.linkedValues[linkId] = structuredClone(sourceLink);
+    delete destination.deletedLinkedValues[linkId];
+    linksAdded += 1;
+  }
+
+  for (const [linkId, sourceTombstone] of Object.entries(source.deletedLinkedValues)) {
+    if (!metadataIsNew(sourceTombstone)) continue;
+    const existing = destination.linkedValues[linkId];
+    const currentTombstone = destination.deletedLinkedValues[linkId];
+    if (currentTombstone && currentTombstone.version > sourceTombstone.version) continue;
+    if (existing && existing.version > sourceTombstone.version) continue;
+    if (existing) {
+      delete destination.linkedValues[linkId];
+      linksRemoved += 1;
+    }
+    destination.deletedLinkedValues[linkId] = structuredClone(sourceTombstone);
+  }
+
+  for (const [zoneId, sourceZone] of Object.entries(source.dnsZones || {})) {
+    const zoneObject = source.objects[zoneId];
+    const existing = destination.dnsZones?.[zoneId];
+    if (!existing || (zoneObject && zoneObject.usnChanged > sourceCursor)) {
+      destination.dnsZones ||= {};
+      destination.dnsZones[zoneId] = structuredClone(sourceZone);
+      dnsZonesApplied += 1;
+    }
+  }
+
+  const previousVector = JSON.stringify(destination.upToDatenessVector);
+  for (const [originatingInvocationId, usn] of Object.entries(source.upToDatenessVector)) {
+    if (originatingInvocationId === destination.invocationId) continue;
+    destination.upToDatenessVector[originatingInvocationId] = Math.max(
+      destination.upToDatenessVector[originatingInvocationId] || 0, usn
+    );
+  }
+  destination.upToDatenessVector[source.invocationId] = Math.max(
+    destination.upToDatenessVector[source.invocationId] || 0, source.highestCommittedUsn
+  );
+
+  const vectorChanged = previousVector !== JSON.stringify(destination.upToDatenessVector);
+  const changed = allocator.value !== startingUsn || vectorChanged;
+  if (changed) {
+    destination.highestCommittedUsn = allocator.value;
+    destination.revision += 1;
+  }
+  return {
+    changed,
+    sourceCursor,
+    sourceHighWatermark: source.highestCommittedUsn,
+    objectsApplied,
+    attributesApplied,
+    linksAdded,
+    linksRemoved,
+    dnsZonesApplied
+  };
+}
+
 type DirectoryGroupScope = 'global' | 'universal' | 'domain-local';
 type MembershipSource = 'linked' | 'primary-group';
 
