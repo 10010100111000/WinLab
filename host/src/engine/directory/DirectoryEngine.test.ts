@@ -434,6 +434,50 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if(!joined.ok)throw new Error('Domain Join failed: '+JSON.stringify(joined));
     expect(joined).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
       accountEnabled:true,secureChannelState:'established',joined:true,trustEstablished:true}});
+
+    // A second writable DC is promoted from a joined member, not from a
+    // workgroup Machine or an untrusted/prepared Computer account.
+    state().machineCapabilities['server-01'].installedRoles = ['AD-Domain-Services'];
+    const promotionPreflight = () => engine.execute(
+      labId, 'server-01', clientRuntimeId, 'dc.join.preflight', { sourceDcId: dc.id }
+    );
+    const beforePromotionPreflight = structuredClone(repository.lab);
+    const promotionPlan = await promotionPreflight();
+    expect(promotionPlan).toMatchObject({
+      ok: true,
+      result: {
+        mode: 'promote-additional-dc',
+        sourceDomainController: { id: dc.id, machineId: 'server-02' },
+        targetMachine: {
+          machineId: 'server-01', computerName: 'MEMBER01',
+          fqdn: 'member01.corp.example.test', selectedDnsServer: '192.168.10.11'
+        },
+        computerAccount: { objectId: state().machines['server-01'].domainMembership!.computerObjectId,
+          userAccountControl: 4096, machineTrustGeneration: 1 },
+        site: { name: 'Default-First-Site-Name' },
+        replicationPlan: expect.arrayContaining([
+          expect.objectContaining({ kind: 'schema' }),
+          expect.objectContaining({ kind: 'configuration' }),
+          expect.objectContaining({ kind: 'domain' })
+        ])
+      }
+    });
+    expect(repository.lab).toEqual(beforePromotionPreflight);
+
+    const targetDns = nic.dnsServers;
+    nic.dnsServers = [];
+    expect(await promotionPreflight()).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_DNS_NOT_CONFIGURED' }
+    });
+    nic.dnsServers = targetDns;
+
+    const sourceKdcState = state().machineCapabilities['server-02'].windowsServices.Kdc;
+    state().machineCapabilities['server-02'].windowsServices.Kdc = 'stopped';
+    expect(await promotionPreflight()).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_DC_SOURCE_UNAVAILABLE' }
+    });
+    state().machineCapabilities['server-02'].windowsServices.Kdc = sourceKdcState;
+
     const joinedMembership=state().machines['server-01'].domainMembership!;
     const enabledReplica=Object.values(state().directoryReplicas).find(r=>r.partitionId===domain.namingContextPartitionId)!;
     const enabledAccount=enabledReplica.objects[joinedMembership.computerObjectId];
