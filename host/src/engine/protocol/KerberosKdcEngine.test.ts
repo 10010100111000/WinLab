@@ -19,7 +19,7 @@ import { KerberosTicketCacheService } from './KerberosTicketCacheService';
 import { KerberosTicketCache } from '../../storage/KerberosTicketCache';
 import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey, kerberosComputerSalt } from './KerberosAesCrypto';
 import { decodeTgsRep, encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
-import { decodePac, decodePacAuthorizationData, decodePacClientInfo, decodePacRequestorSid, fileTimeFromDate, PAC_BUFFER_TYPE, verifyPacSignatures, verifyPacTgtSignatures } from './KerberosPac';
+import { decodePac, decodePacAuthorizationData, decodePacClientInfo, decodePacLogonInfo, decodePacRequestorSid, fileTimeFromDate, PAC_BUFFER_TYPE, verifyPacSignatures, verifyPacTgtSignatures } from './KerberosPac';
 import {
   decodeAsRep,
   decodeEncAsRepPart,
@@ -301,6 +301,42 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(storedKey).toEqual(derivedKey);
     storedKey?.fill(0);
     derivedKey.fill(0);
+    const groupReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const usersContainer = Object.values(groupReplica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const createGroup = async (name: string, groupType = -2147483646) => {
+      const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+        partitionId: domain.namingContextPartitionId, parentObjectId: usersContainer.id,
+        objectClass: 'group', rdnValue: name,
+        attributes: {
+          sAMAccountName: [{ type: 'string', value: name }],
+          groupType: [{ type: 'integer', value: groupType }]
+        },
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      });
+      if (!created.ok) throw new Error(JSON.stringify(created));
+      return created.result as DirectoryObjectRecord;
+    };
+    const addGroupMember = (group: DirectoryObjectRecord, member: DirectoryObjectRecord) =>
+      directory.execute(labId, dcMachineId, dcRuntimeId, 'group.member.add', {
+        groupId: group.id, memberId: member.id,
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      });
+    const directGroup = await createGroup('PAC-Direct');
+    const nestedGroup = await createGroup('PAC-Nested');
+    const primaryGroup = await createGroup('PAC-Primary');
+    const distributionGroup = await createGroup('PAC-Distribution', 2);
+    expect((await addGroupMember(directGroup, admin)).ok).toBe(true);
+    expect((await addGroupMember(nestedGroup, directGroup)).ok).toBe(true);
+    expect((await addGroupMember(distributionGroup, admin)).ok).toBe(true);
+    const primaryChanged = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.primary-group.set', {
+      objectId: admin.id, groupId: primaryGroup.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(primaryChanged.ok).toBe(true);
+    const groupRid = (object: DirectoryObjectRecord) => Number(object.objectSid!.slice(domain.domainSid.length + 1));
+
     const padata = await timestampPadata(adminPassword);
     const result = await kdc.exchangeAs(
       labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', asRequest([padata])
@@ -371,6 +407,15 @@ describe('Kerberos KDC AS Exchange', () => {
     const tgtClientInfo = decodePacClientInfo(
       tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.CLIENT_INFO)!.data
     );
+    const tgtLogonInfo = decodePacLogonInfo(
+      tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO)!.data
+    );
+    const pacGroupRids = tgtLogonInfo.groupIds.map(group => group.relativeId);
+    expect(tgtLogonInfo.primaryGroupId).toBe(groupRid(primaryGroup));
+    expect(pacGroupRids).toEqual(expect.arrayContaining([
+      groupRid(directGroup), groupRid(nestedGroup), groupRid(primaryGroup)
+    ]));
+    expect(pacGroupRids).not.toContain(groupRid(distributionGroup));
     const tgtRequestorSid = decodePacRequestorSid(
       tgtPacBuffers.find(buffer => buffer.type === PAC_BUFFER_TYPE.REQUESTOR_SID)!.data
     );
