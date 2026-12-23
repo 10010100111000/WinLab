@@ -563,24 +563,6 @@ export async function establishNetlogonSecureChannel(
     if (attempt?.ok) attempt.result.attempt.dispose();
     clientMaterial?.dispose(); authenticatorMaterial?.dispose();passwordMaterial?.dispose();
   }
-} ||
-    dns.toLowerCase() !== name.toLowerCase() + '.' + domain.dnsName.toLowerCase() ||
-    uac === undefined || (uac & expectedTrustFlag) === 0 || (uac & disallowedTrustFlag) !== 0
-    || (uac & 0x800) !== 0 || intAttr(account, 'primaryGroupID') !== expectedPrimaryGroup ||
-    !account.objectSid?.startsWith(domain.domainSid + '-')) return null;
-  const tail = account.objectSid.slice(domain.domainSid.length + 1);
-  const rid = Number(tail);
-  if (!/^[1-9][0-9]*$/.test(tail) || !Number.isSafeInteger(rid) || rid > 0xffffffff) return null;
-  const matches = Object.values(replica.objects).filter(o => o.lifecycle === 'live' &&
-    stringAttr(o, 'sAMAccountName')?.toLowerCase() === sam.toLowerCase());
-  if (matches.length !== 1 || matches[0].id !== account.id) return null;
-  return { scope: { labId: peer.labId, domainId: domain.id, domainControllerId: dc.id, machineId: peer.machineId },
-    runtimeId: peer.runtimeId, dcRuntimeId: peer.dcRuntimeId, computerObjectId: account.id,
-    computerName: name.toUpperCase(), accountName: sam, accountRid: rid,
-    netbiosDomainName: domain.netbiosName, dnsDomainName: domain.dnsName.toLowerCase(), dnsHostName: dns.toLowerCase(),
-    // No production account is enabled by the current preparation milestone.
-    enabled: (uac & 2) === 0, objectSid:account.objectSid,
-    memberReference:membership.machineTrustRef!,reference: account.machineTrustRef! };
 }
 
 function primaryMatches(value: string | null, serverNames: readonly string[]): boolean {
