@@ -920,20 +920,66 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(sourceDomainReplica().objects[primaryGroupUser.id].attributes.primaryGroupID)
       .toEqual(destinationDomainReplica().objects[primaryGroupUser.id].attributes.primaryGroupID);
 
-    const removedMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.remove', {
+    const originalMembershipLink = Object.values(sourceDomainReplica().linkedValues).find(link =>
+      link.kind === 'member' && link.sourceObjectId === drsGroup.id && link.targetObjectId === drsUser.id);
+    if (!originalMembershipLink) throw new Error('The original DRS membership link is missing.');
+    const originalLinkCreatedAt = originalMembershipLink.timeCreated;
+    const removedMember = await engine.execute(labId, dc.machineId, runtimeId, 'group.member.remove', {
       groupId: drsGroup.id, memberId: drsUser.id,
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-remove-member');
+    }, 'corr-drs-remove-member-first-dc', context);
+    const removedMemberSecondDc = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'group.member.remove', {
+      groupId: drsGroup.id, memberId: drsUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-remove-member-second-dc', secondDcContext);
     expect(removedMember.ok).toBe(true);
-    expect(await syncDomain('corr-drs-link-tombstone')).toMatchObject({
-      ok: true, result: { linksRemoved: 1 }
+    expect(removedMemberSecondDc.ok).toBe(true);
+    expect(sourceDomainReplica().deletedLinkedValues[originalMembershipLink.id]).toMatchObject({
+      version: originalMembershipLink.version + 1,
+      timeCreated: originalLinkCreatedAt,
+      timeDeleted: now
     });
-    expect(Object.values(destinationDomainReplica().linkedValues).some(link =>
-      link.sourceObjectId === drsGroup.id && link.targetObjectId === drsUser.id
-    )).toBe(false);
-    expect(Object.values(destinationDomainReplica().deletedLinkedValues).some(link =>
-      link.sourceObjectId === drsGroup.id && link.targetObjectId === drsUser.id
-    )).toBe(true);
+    expect(destinationDomainReplica().deletedLinkedValues[originalMembershipLink.id]).toMatchObject({
+      version: originalMembershipLink.version + 1,
+      timeCreated: originalLinkCreatedAt,
+      timeDeleted: now
+    });
+
+    const readdedMember = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'group.member.add', {
+      groupId: drsGroup.id, memberId: drsUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-readd-member-second-dc', secondDcContext);
+    if (!readdedMember.ok) throw new Error('Second DC link re-creation failed: ' + JSON.stringify(readdedMember));
+    const readdedLink = destinationDomainReplica().linkedValues[originalMembershipLink.id];
+    expect(readdedLink).toMatchObject({
+      id: originalMembershipLink.id,
+      version: originalMembershipLink.version + 2,
+      timeCreated: originalLinkCreatedAt,
+      timeDeleted: 0,
+      originatingChangeTime: now,
+      originatingInvocationId: destinationDomainReplica().invocationId
+    });
+
+    const reverseReaddSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-link-readd-reverse');
+    expect(reverseReaddSync).toMatchObject({ ok: true, result: { linksAdded: 1 } });
+    expect(sourceDomainReplica().linkedValues[originalMembershipLink.id]).toMatchObject({
+      version: originalMembershipLink.version + 2,
+      timeCreated: originalLinkCreatedAt,
+      timeDeleted: 0,
+      originatingInvocationId: destinationDomainReplica().invocationId
+    });
+
+    expect(await syncDomain('corr-drs-stale-delete-after-readd')).toMatchObject({ ok: true });
+    expect(sourceDomainReplica().linkedValues[originalMembershipLink.id].version)
+      .toBe(originalMembershipLink.version + 2);
+    expect(destinationDomainReplica().linkedValues[originalMembershipLink.id].version)
+      .toBe(originalMembershipLink.version + 2);
+    expect(sourceDomainReplica().deletedLinkedValues[originalMembershipLink.id]).toBeUndefined();
+    expect(destinationDomainReplica().deletedLinkedValues[originalMembershipLink.id]).toBeUndefined();
 
     const aclAce = {
       aceType: 'allow' as const,

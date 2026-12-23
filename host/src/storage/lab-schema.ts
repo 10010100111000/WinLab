@@ -287,6 +287,9 @@ const DirectoryLinkedValueSchema = z.object({
   order: z.number().int().positive().optional(),
   options: z.number().int().min(0).max(3).optional(),
   version: z.number().int().positive(),
+  originatingChangeTime: z.number().finite().optional(),
+  timeCreated: z.number().finite().nonnegative().optional(),
+  timeDeleted: z.number().finite().nonnegative().optional(),
   originatingInvocationId: directoryGuid,
   originatingUsn: z.number().int().nonnegative(),
   localUsn: z.number().int().nonnegative().default(0)

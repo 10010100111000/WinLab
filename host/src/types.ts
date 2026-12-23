@@ -499,6 +499,9 @@ export interface DirectoryLinkedValue {
   order?: number;
   options?: number;
   version: number;
+  originatingChangeTime?: number;
+  timeCreated?: number;
+  timeDeleted?: number;
   originatingInvocationId: string;
   originatingUsn: number;
   localUsn: number;

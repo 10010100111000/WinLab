@@ -367,10 +367,11 @@ function recordDirectoryAttributeReplicationChange(
 }
 
 function compareLinkedValueReplicationMetadata(
-  left: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingInvocationId' | 'originatingUsn'>,
-  right: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingInvocationId' | 'originatingUsn'>
+  left: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingChangeTime' | 'originatingInvocationId' | 'originatingUsn'>,
+  right: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingChangeTime' | 'originatingInvocationId' | 'originatingUsn'>
 ): number {
   return left.version - right.version
+    || (left.originatingChangeTime || 0) - (right.originatingChangeTime || 0)
     || left.originatingInvocationId.localeCompare(right.originatingInvocationId)
     || left.originatingUsn - right.originatingUsn
     || left.id.localeCompare(right.id);
@@ -387,12 +388,16 @@ function writeLinkedValueTombstone(
   replica: DirectoryReplicaState,
   link: DirectoryLinkedValue,
   allocator: { value: number },
+  now: number,
   version = link.version + 1
 ): void {
   const usn = ++allocator.value;
   replica.deletedLinkedValues[link.id] = {
     ...link,
     version,
+    originatingChangeTime: now,
+    timeCreated: link.timeCreated ?? link.originatingChangeTime ?? now,
+    timeDeleted: now,
     originatingInvocationId: replica.invocationId,
     originatingUsn: usn,
     localUsn: usn
@@ -402,11 +407,12 @@ function writeLinkedValueTombstone(
 function tombstoneLinkedValue(
   replica: DirectoryReplicaState,
   linkId: string,
-  allocator: { value: number }
+  allocator: { value: number },
+  now: number
 ): void {
   const link = replica.linkedValues[linkId];
   if (!link) return;
-  writeLinkedValueTombstone(replica, link, allocator);
+  writeLinkedValueTombstone(replica, link, allocator, now);
   delete replica.linkedValues[linkId];
   replica.highestCommittedUsn = allocator.value;
   replica.revision += 1;
@@ -504,9 +510,18 @@ function addLinkedValue(
   sourceObjectId: string,
   targetObjectId: string,
   kind: 'member' | 'gpo-link',
-  options: { order?: number; flags?: number } = {}
+  options: { order?: number; flags?: number } = {},
+  now = 0
 ): void {
-  const id = makeId('directory-link');
+  const previousTombstone = Object.values(replica.deletedLinkedValues)
+    .filter(link => link.partitionId === partitionId && link.kind === kind
+      && link.sourceObjectId === sourceObjectId && link.targetObjectId === targetObjectId)
+    .sort(compareLinkedValueReplicationMetadata)
+    .at(-1);
+  const id = previousTombstone?.id || makeId('directory-link');
+  const version = previousTombstone ? previousTombstone.version + 1 : 1;
+  const timeCreated = previousTombstone?.timeCreated ?? previousTombstone?.originatingChangeTime ?? now;
+  if (previousTombstone) delete replica.deletedLinkedValues[id];
   const usn = ++usnAllocator.value;
   replica.highestCommittedUsn = usn;
   replica.revision += 1;
@@ -517,7 +532,10 @@ function addLinkedValue(
     targetObjectId,
     kind,
     ...(kind === 'gpo-link' ? { order: options.order || 1, options: options.flags ?? 0 } : {}),
-    version: 1,
+    version,
+    originatingChangeTime: now,
+    timeCreated,
+    timeDeleted: 0,
     originatingInvocationId: invocationId,
     originatingUsn: usn,
     localUsn: usn
@@ -1304,7 +1322,7 @@ function promoteAdditionalDc(
   }
 
   addLinkedValue(sourceDomainReplica, domainPartition.id, sourceDomainReplica.invocationId,
-    sourceAllocator, domainControllersGroup.id, computer.id, 'member');
+    sourceAllocator, domainControllersGroup.id, computer.id, 'member', {}, now);
   synchronizeDirectoryUsn(lab, sourceDc.id, sourceAllocator);
 
   // Seed the new DC from the post-promotion source state. Object GUIDs, SIDs,
@@ -1520,12 +1538,12 @@ function createForest(
 
   server.attributes.serverReference = stringValue(computer.distinguishedName);
 
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainAdmins.id, administrator.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, enterpriseAdmins.id, administrator.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, schemaAdmins.id, administrator.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, domainAdmins.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, enterpriseAdmins.id, 'member');
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllers.id, computer.id, 'member');
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainAdmins.id, administrator.id, 'member', {}, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, enterpriseAdmins.id, administrator.id, 'member', {}, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, schemaAdmins.id, administrator.id, 'member', {}, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, domainAdmins.id, 'member', {}, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, enterpriseAdmins.id, 'member', {}, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllers.id, computer.id, 'member', {}, now);
 
   const policies = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Policies', system, {});
   const defaultDomainPolicyGuid = '31b2f340-016d-11d2-945f-00c04fb984f9';
@@ -1548,8 +1566,8 @@ function createForest(
   }, { objectGuid: defaultDcPolicyGuid });
   addDefaultGpoApplyAce(domainReplica, defaultDomainPolicy);
   addDefaultGpoApplyAce(domainReplica, defaultDcPolicy);
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainRoot.id, defaultDomainPolicy.id, 'gpo-link', { order: 1, flags: 0 });
-  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllersOu.id, defaultDcPolicy.id, 'gpo-link', { order: 1, flags: 0 });
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainRoot.id, defaultDomainPolicy.id, 'gpo-link', { order: 1, flags: 0 }, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllersOu.id, defaultDcPolicy.id, 'gpo-link', { order: 1, flags: 0 }, now);
 
   const replicas: DirectoryReplicaState[] = [schemaReplica, configurationReplica, domainReplica];
   for (const replica of replicas) {
@@ -2184,7 +2202,8 @@ export function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator:
 function applyDirectoryReplicaChanges(
   source: DirectoryReplicaState,
   destination: DirectoryReplicaState,
-  allocator: { value: number }
+  allocator: { value: number },
+  now: number
 ): {
   changed: boolean;
   sourceCursor: number;
@@ -2329,14 +2348,14 @@ function applyDirectoryReplicaChanges(
       if (winner.id !== sourceLink.id) {
         const rejectedTombstone = destination.deletedLinkedValues[linkId];
         const version = Math.max(sourceLink.version, rejectedTombstone?.version || 0) + 1;
-        writeLinkedValueTombstone(destination, sourceLink, allocator, version);
+        writeLinkedValueTombstone(destination, sourceLink, allocator, now, version);
       }
       continue;
     }
 
     for (const candidate of logicalCandidates) {
       if (candidate.id === linkId) continue;
-      writeLinkedValueTombstone(destination, candidate, allocator);
+      writeLinkedValueTombstone(destination, candidate, allocator, now);
       delete destination.linkedValues[candidate.id];
       linksRemoved += 1;
     }
@@ -4038,10 +4057,10 @@ export class DirectoryEngine {
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
-          for (const link of relatedLinks) {
-            tombstoneLinkedValue(writer.replica, link.id, allocator);
-          }
           const now = this.now();
+          for (const link of relatedLinks) {
+            tombstoneLinkedValue(writer.replica, link.id, allocator, now);
+          }
           gpo.lifecycle = 'deleted';
           gpo.modifiedAt = now;
           gpo.usnChanged = ++allocator.value;
@@ -4229,12 +4248,12 @@ export class DirectoryEngine {
           const originalOptions = existing?.options || 0;
           const originalOrders = new Map(links.map(link => [link.id, link.order || 1]));
           if (action === 'unlink') {
-            tombstoneLinkedValue(writer.replica, existing!.id, allocator);
+            tombstoneLinkedValue(writer.replica, existing!.id, allocator, this.now());
             links.splice(links.findIndex(link => link.id === existing!.id), 1);
           } else if (action === 'link') {
             const flags = (argumentsValue.enabled === false ? 1 : 0) | (argumentsValue.enforced === true ? 2 : 0);
             addLinkedValue(writer.replica, writer.replica.partitionId, writer.replica.invocationId, allocator,
-              scope.id, gpo.id, 'gpo-link', { order: requestedOrder, flags });
+              scope.id, gpo.id, 'gpo-link', { order: requestedOrder, flags }, this.now());
             const created = Object.values(writer.replica.linkedValues).find(link =>
               link.kind === 'gpo-link' && link.sourceObjectId === scope.id && link.targetObjectId === gpo.id)!;
             links.splice(requestedOrder - 1, 0, created);
@@ -4256,6 +4275,7 @@ export class DirectoryEngine {
             if (changed) {
               link.order = order;
               link.version += 1;
+              link.originatingChangeTime = this.now();
               link.originatingInvocationId = writer.replica.invocationId;
               link.originatingUsn = ++allocator.value;
               link.localUsn = link.originatingUsn;
@@ -4611,7 +4631,7 @@ export class DirectoryEngine {
             const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
               .filter(replica => replica.domainControllerId === writer.dc.id)
               .map(replica => replica.highestCommittedUsn)) };
-            addLinkedValue(groupReplica, groupReplica.partitionId, groupReplica.invocationId, allocator, group.id, member.id, 'member');
+            addLinkedValue(groupReplica, groupReplica.partitionId, groupReplica.invocationId, allocator, group.id, member.id, 'member', {}, this.now());
             synchronizeDirectoryUsn(current, writer.dc.id, allocator);
             current.runtimeState.directoryRevision += 1;
             current.metadata.runtimeRevision += 1;
@@ -4635,7 +4655,7 @@ export class DirectoryEngine {
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
-          tombstoneLinkedValue(groupReplica, existingLink.id, allocator);
+          tombstoneLinkedValue(groupReplica, existingLink.id, allocator, this.now());
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
           current.runtimeState.directoryRevision += 1;
           current.metadata.runtimeRevision += 1;
@@ -4978,7 +4998,7 @@ export class DirectoryEngine {
             }
             for (const [linkId, link] of Object.entries(replica.linkedValues)) {
               if (link.sourceObjectId === object.id || link.targetObjectId === object.id) {
-                tombstoneLinkedValue(replica, linkId, allocator);
+                tombstoneLinkedValue(replica, linkId, allocator, now);
               }
             }
             object.lifecycle = 'deleted';
@@ -5158,7 +5178,7 @@ export class DirectoryEngine {
               .filter(item => item.domainControllerId === destinationDc.id)
               .map(item => item.highestCommittedUsn))
           };
-          const result = applyDirectoryReplicaChanges(sourceReplica, destinationReplica, allocator);
+          const result = applyDirectoryReplicaChanges(sourceReplica, destinationReplica, allocator, this.now());
           if (!result.changed) {
             return {
               value: { ok: true, result: {
