@@ -365,7 +365,8 @@
           identity = { principalSid: localAccount.sid, principalName: localAccount.name,
             tokenSids: [localAccount.sid, ...WS.local.groupsOf(localAccount.name)
               .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
-            authenticationType: 'local', logonType: 'local' };
+            authenticationType: 'local', accountAuthority: 'local',
+            logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
           accountName = localAccount.name;
           accountDomain = WS.sys.name;
         }
