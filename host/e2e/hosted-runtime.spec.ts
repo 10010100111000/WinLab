@@ -1768,7 +1768,39 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await deniedByDenyList.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await deniedByDenyList.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await deniedByDenyList.getByPlaceholder('Password', { exact: true }).press('Enter');
-  await expect(deniedByDenyList.locator('.msg')).toHaveText(/sign-in method.*not allowed/i, { timeout: 15_000 });
+  try {
+    await expect(deniedByDenyList.locator('.msg')).toHaveText(/sign-in method.*not allowed/i, { timeout: 15_000 });
+  } catch (cause) {
+    const diagnostic = await clientFrame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const safe = async (work: () => Promise<any>) => {
+        let timer: number | undefined;
+        try {
+          return await Promise.race([
+            work(),
+            new Promise(resolve => { timer = window.setTimeout(() => resolve({ timeout: true }), 2_000); })
+          ]);
+        } catch (error: any) {
+          return { error: error?.code || error?.message || String(error) };
+        } finally {
+          if (timer !== undefined) window.clearTimeout(timer);
+        }
+      };
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        domain: ws.state.system.domain,
+        joinStatus: await safe(() => ws.directory.joinStatus()),
+        directorySession: await safe(() => ws.directory.session()),
+        signInError: ws.directory.getLastSignInError?.() || null,
+        kerberosCache: await safe(() => ws.protocol.kerberos.listCache()),
+        userRights: ws.state.security?.userRights || null,
+        session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
+          authenticationType: ws.session?.authenticationType, tokenSids: ws.session?.tokenSids }
+      };
+    });
+    throw new Error('Deny-list interactive logon failed before authorization feedback: '
+      + JSON.stringify(diagnostic), { cause });
+  }
 
   await clientFrame.evaluate(async (domainAdminSid: string) => {
     const ws = (window as typeof window & { WS: any }).WS;
