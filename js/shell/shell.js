@@ -432,7 +432,10 @@
     WS.session = { loggedIn: true, user,
       domain: sessionIdentity && sessionIdentity.logonType === 'local' ? WS.state.system.computerName
         : sessionIdentity && sessionIdentity.domain || WS.state.system.domain || WS.state.system.computerName,
-      logonTime: new Date().toISOString(), ...(sessionIdentity || {}) };
+      logonTime: new Date().toISOString(), ...(sessionIdentity || {}),
+      // LSA creates a new AuthenticationId for each successful logon. A
+      // lock/unlock resumes this session and therefore does not call startSession.
+      authenticationId: WS.sec?.createLogonSessionId ? WS.sec.createLogonSessionId() : null };
     if (WS.sec && typeof WS.sec.createUacTokenPair === 'function') {
       WS.session.uac = WS.sec.createUacTokenPair(WS.session);
     }
