@@ -201,10 +201,18 @@
   /** The signed-in account's domain: the NetBIOS domain on a DC, the computer name for a local account. */
   const accountDomain = () => (WS.sys.isDC() ? WS.sys.netbiosDomain() : WS.sys.name);
   /** Security audit helper: who did it (Subject) plus the event's own fields. */
+  function formatLogonId(id) {
+    if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
+    const high = (id.highPart >>> 0).toString(16).padStart(8, '0');
+    const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
+    return '0x' + high.toUpperCase() + ':0x' + low.toUpperCase();
+  }
   function subjectBlock() {
     const dom = accountDomain();
-    const user = (WS.session && WS.session.user) || 'Administrator';
-    return `Subject:\n\tSecurity ID:\t\t${dom}\\${user}\n\tAccount Name:\t\t${user}\n\tAccount Domain:\t\t${dom}\n\tLogon ID:\t\t0x${(0x3E7 + (WS.state.meta.bootCount || 1) * 4099).toString(16).toUpperCase()}`;
+    const user = (WS.session && WS.session.user) || 'SYSTEM';
+    const sid = WS.session && WS.session.principalSid || 'S-1-5-18';
+    const logonId = formatLogonId(WS.session && WS.session.authenticationId);
+    return `Subject:\\n\\tSecurity ID:\\t\\t${sid}\\n\\tAccount Name:\\t\\t${user}\\n\\tAccount Domain:\\t\\t${dom}\\n\\tLogon ID:\\t\\t${logonId}`;
   }
   const AUDIT_ACCOUNT_MANAGEMENT_IDS = new Set([
     4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
@@ -216,7 +224,8 @@
     const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
       : eventId === 4719 ? 'AuditPolicyChange'
         : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents'
-          : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
+          : eventId === 4800 || eventId === 4801 ? 'AuditOtherLogonLogoffEvents'
+            : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
             : eventId === 4673 || eventId === 4674 ? 'AuditPrivilegeUse'
               : eventId === 4662 ? 'AuditDSAccess' : null;
     if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
