@@ -1560,8 +1560,36 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await refreshedCachedLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await refreshedCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await refreshedCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
-  await expect(refreshedCachedLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
-  await expect(refreshedCachedLogin).toHaveCount(0, { timeout: 5_000 });
+  try {
+    await expect(refreshedCachedLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
+    await expect(refreshedCachedLogin).toHaveCount(0, { timeout: 5_000 });
+  } catch (cause) {
+    const diagnostic = await clientFrame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const records = Array.isArray(ws.state.domainLogonCache) ? ws.state.domainLogonCache : [];
+      const safeVerify = await ws.sec.verifyCachedDomainLogon(
+        'Administrator', 'Hosted-Test-Local!2026', ws.state.system.domain
+      ).catch((error: any) => ({ error: error?.code || error?.message || String(error) }));
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        systemDomain: ws.state.system.domain,
+        attemptedUser: (document.querySelector('#overlays .overlay.login input[type="text"]') as HTMLInputElement | null)?.value || '',
+        cachedLogonsCount: ws.gpo?.effective?.('computer', 'CachedLogonsCount'),
+        localCachedLogonsCount: ws.sec.policy().cachedLogonsCount,
+        cacheRecords: records.map((item: any) => ({
+          domainDnsName: item.domainDnsName, principalName: item.principalName,
+          loginNames: item.loginNames, principalSid: item.principalSid,
+          tokenSids: item.tokenSids, iterations: item.iterations,
+          cachedAt: item.cachedAt, lastUsed: item.lastUsed
+        })),
+        cacheVerification: safeVerify,
+        signInError: ws.directory?.getLastSignInError?.() || null,
+        session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
+          authenticationType: ws.session?.authenticationType }
+      };
+    });
+    throw new Error('Offline cached domain logon did not complete: ' + JSON.stringify(diagnostic), { cause });
+  }
   const refreshedCachedToken = await clientFrame.evaluate(() => ({
     ...((window as typeof window & { WS: any }).WS.session)
   }));
