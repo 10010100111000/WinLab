@@ -287,8 +287,12 @@
       if (SM_HOSTED.has(w.app) && sm()) { sm().windows.push(w); continue; }
       const mmc = MMC.has(w.app);
       const def = APP[mmc ? 'mmc' : w.app] || [w.app + '.exe', w.title, '', 0, 8000, w.title];
+      const processToken = w.processToken || WS.session?.uac?.currentToken || null;
       const p = add('win:' + w.id, { image: def[0], path: IMAGE_PATH[def[0]] ? IMAGE_PATH[def[0]] : SYS32 + def[0], description: def[1], company: def[2], cpuBase: def[3], memBase: def[4],
-        appName: def[5], appId: w.app, user: sessionUser(), session: 1, kind: 'app', threads: 18 + U.hashStr(w.id) % 20, handles: 400 + U.hashStr(w.id) % 700, parentKey: explorer ? explorer.key : null,
+        appName: def[5], appId: w.app, user: processToken?.principalName || sessionUser(), session: 1, kind: 'app',
+        processToken, integrityLevel: processToken?.integrityLevel || 'Medium',
+        elevationType: processToken?.elevationType || 'Default', elevated: processToken?.isElevated === true,
+        threads: 18 + U.hashStr(w.id) % 20, handles: 400 + U.hashStr(w.id) % 700, parentKey: explorer ? explorer.key : null,
         cmdLine: mmc ? `"C:\\Windows\\system32\\mmc.exe" "C:\\Windows\\system32\\${MSC[w.app] || w.app + '.msc'}"` : `"${IMAGE_PATH[def[0]] || SYS32 + def[0]}"`, defaultPriority: w.app === 'taskmgr' ? 'High' : 'Normal' });
       if (!p) continue;
       p.windows.push(w);
@@ -298,7 +302,11 @@
         const tabs = typeof w.procs === 'function' ? w.procs() : [];
         for (const t of tabs) {
           const ps = t.kind !== 'cmd';
-          add('tab:' + t.key, { image: ps ? 'powershell.exe' : 'cmd.exe', description: ps ? 'Windows PowerShell' : 'Windows Command Processor', user: sessionUser(), session: 1, kind: 'app',
+          const tabToken = t.processToken || processToken;
+          add('tab:' + t.key, { image: ps ? 'powershell.exe' : 'cmd.exe', description: ps ? 'Windows PowerShell' : 'Windows Command Processor',
+            user: tabToken?.principalName || sessionUser(), session: 1, kind: 'app', processToken: tabToken,
+            integrityLevel: tabToken?.integrityLevel || 'Medium', elevationType: tabToken?.elevationType || 'Default',
+            elevated: tabToken?.isElevated === true,
             cpuBase: 0, memBase: ps ? 72400 : 4100, threads: ps ? 22 : 1, handles: ps ? 690 : 70, parentKey: p.key, hostKey: p.key, title: t.title, tab: t, cmdLine: ps ? '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"' : '"C:\\Windows\\system32\\cmd.exe"' });
           add('con:' + t.key, { image: 'OpenConsole.exe', description: 'Console Window Host', user: sessionUser(), session: 1, kind: 'app', memBase: 6100, threads: 6, handles: 230, parentKey: p.key, hostKey: p.key, tab: t });
         }
