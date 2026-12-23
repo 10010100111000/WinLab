@@ -334,6 +334,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(secretStorage.records.size).toBe(baseline);
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup' } });
     const result = await prepare();
+    if (!result.ok) throw new Error('Domain Join preparation failed: ' + JSON.stringify(result));
     expect(result).toMatchObject({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false,
       secureChannel: 'not-established', domainId: domain.id, directoryRevision: revision + 1 } });
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false } });
