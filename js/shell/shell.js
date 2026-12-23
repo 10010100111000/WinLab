@@ -219,16 +219,17 @@
     let editedName = false;
     if (name) name.addEventListener('input', () => { editedName = true; });
     const memberNetbios = hostedMember && WS.directory?.available()
-      ? WS.directory.joinStatus().then(async status => {
-        if (!status?.joined || !status.domainId
-          || status.domainDnsName?.toLowerCase() !== system.domain?.toLowerCase()) return null;
-        const { result: domain } = await WS.directory.domain({ domainId: status.domainId });
-        if (domain?.dnsName?.toLowerCase() !== system.domain?.toLowerCase()
-          || typeof domain.netbiosName !== 'string' || !domain.netbiosName) return null;
+      ? WS.directory.joinStatus().then(status => {
+        // Join status is intentionally available before user authentication.
+        // Do not query the protected Directory Engine to resolve the logon
+        // authority while the sign-in screen has no Directory session.
+        const netbiosName = status?.domainNetbiosName;
+        if (!status?.joined || status.domainDnsName?.toLowerCase() !== system.domain?.toLowerCase()
+          || typeof netbiosName !== 'string' || !netbiosName) return null;
         if (name?.isConnected && !editedName && name.value === defaultUser) {
-          name.value = domain.netbiosName + '\\Administrator';
+          name.value = netbiosName + '\\Administrator';
         }
-        return domain.netbiosName.toLowerCase();
+        return netbiosName.toLowerCase();
       }).catch(() => null)
       : Promise.resolve(null);
     const submit = async () => {
