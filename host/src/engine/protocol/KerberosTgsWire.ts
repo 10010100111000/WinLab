@@ -122,6 +122,93 @@ export interface KerberosApReq {
   authenticator: KerberosEncryptedData;
 }
 
+export interface KerberosEncApRepPart {
+  ctime: Date;
+  cusec: number;
+  subkey?: { etype: number; value: Uint8Array };
+  sequenceNumber?: number;
+}
+
+export interface KerberosApRep {
+  encryptedPart: KerberosEncryptedData;
+}
+
+export function encodeEncApRepPart(value: KerberosEncApRepPart): Uint8Array {
+  requireTgs(value.ctime instanceof Date && Number.isFinite(value.ctime.getTime()),
+    'Kerberos EncAPRepPart time is invalid.');
+  requireTgs(Number.isInteger(value.cusec) && value.cusec >= 0 && value.cusec <= 999999,
+    'Kerberos EncAPRepPart microseconds are invalid.');
+  requireTgs(value.subkey === undefined || (
+    (value.subkey.etype === 17 && value.subkey.value.length === 16)
+      || (value.subkey.etype === 18 && value.subkey.value.length === 32)
+  ), 'Kerberos EncAPRepPart subkey must be AES128 or AES256.');
+  requireTgs(value.sequenceNumber === undefined || (
+    Number.isInteger(value.sequenceNumber) && value.sequenceNumber >= 0 && value.sequenceNumber <= 0xffffffff
+  ), 'Kerberos EncAPRepPart sequence number is invalid.');
+  return derApplication(27, derSequence(
+    derExplicit(0, derGeneralizedTime(value.ctime)),
+    derExplicit(1, derInteger(value.cusec)),
+    ...(value.subkey ? [derExplicit(2, derSequence(
+      derExplicit(0, derInteger(value.subkey.etype)),
+      derExplicit(1, derOctetString(value.subkey.value))
+    ))] : []),
+    ...(value.sequenceNumber !== undefined ? [derExplicit(3, derInteger(value.sequenceNumber))] : [])
+  ));
+}
+
+export function decodeEncApRepPart(data: Uint8Array): KerberosEncApRepPart {
+  const message = new KerberosDerReader(data);
+  const application = message.readApplication(27);
+  message.finish();
+  const sequence = application.readSequence();
+  application.finish();
+  const ctime = readContextTime(sequence, 0);
+  const cusec = readContextInteger(sequence, 1);
+  let subkey: KerberosEncApRepPart['subkey'];
+  if (sequence.peekTag() === 0xa2) {
+    subkey = readContext(sequence, 2, value => {
+      const fields = value.readSequence();
+      const etype = readContextInteger(fields, 0);
+      const key = readContextOctets(fields, 1);
+      fields.finish();
+      requireTgs((etype === 17 && key.length === 16) || (etype === 18 && key.length === 32),
+        'Kerberos EncAPRepPart subkey must be AES128 or AES256.');
+      return { etype, value: key };
+    });
+  }
+  const sequenceNumber = sequence.peekTag() === 0xa3 ? readContextUInt32(sequence, 3) : undefined;
+  sequence.finish();
+  requireTgs(cusec >= 0 && cusec <= 999999, 'Kerberos EncAPRepPart microseconds are invalid.');
+  return { ctime, cusec, ...(subkey ? { subkey } : {}),
+    ...(sequenceNumber !== undefined ? { sequenceNumber } : {}) };
+}
+
+export function encodeApRep(value: KerberosApRep): Uint8Array {
+  return derApplication(15, derSequence(
+    derExplicit(0, derInteger(5)),
+    derExplicit(1, derInteger(15)),
+    derExplicit(2, encodeEncryptedData(value.encryptedPart))
+  ));
+}
+
+export function decodeApRep(data: Uint8Array): KerberosApRep {
+  const message = new KerberosDerReader(data);
+  const application = message.readApplication(15);
+  message.finish();
+  const sequence = application.readSequence();
+  application.finish();
+  const version = readContextInteger(sequence, 0);
+  const msgType = readContextInteger(sequence, 1);
+  requireTgs(version === 5 && msgType === 15, 'Kerberos AP-REP version or message type is invalid.');
+  const encryptedPart = readContext(sequence, 2, value => {
+    const encoded = value.readElement(0x30);
+    value.finish();
+    return decodeEncryptedData(derTlv(0x30, encoded.value));
+  });
+  sequence.finish();
+  return { encryptedPart };
+}
+
 export interface KerberosKdcReqBody {
   kdcOptions: Uint8Array;
   cname?: KerberosPrincipalName;

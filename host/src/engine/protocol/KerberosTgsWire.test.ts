@@ -3,11 +3,15 @@ import { decodeSingleDerElement, derApplication, derSequence } from './KerberosD
 import {
   decodeAuthenticator,
   decodeApReq,
+  decodeApRep,
+  decodeEncApRepPart,
   decodeEncTgsRepPart,
   decodeTgsRep,
   decodeTgsReq,
   encodeAuthenticator,
   encodeApReq,
+  encodeApRep,
+  encodeEncApRepPart,
   encodeEncTgsRepPart,
   encodeKdcReqBody,
   encodeTgsRep,
@@ -62,6 +66,27 @@ describe('RFC 4120 Kerberos TGS wire structures', () => {
     const encoded = encodeApReq(apReq);
     expect(decodeSingleDerElement(encoded).tag).toBe(0x6e);
     expect(decodeApReq(encoded)).toEqual(apReq);
+  });
+
+  it('round-trips AP-REP and EncAPRepPart with a negotiated acceptor subkey', () => {
+    const part = {
+      ctime: now,
+      cusec: 654321,
+      subkey: { etype: 18, value: new Uint8Array(32).fill(0x77) },
+      sequenceNumber: 0x87654321
+    };
+    const decodedPart = decodeEncApRepPart(encodeEncApRepPart(part));
+    expect(decodedPart).toEqual(part);
+    const response = { encryptedPart: { etype: 18, kvno: 3, cipher: new Uint8Array(96).fill(0x55) } };
+    const encoded = encodeApRep(response);
+    expect(decodeSingleDerElement(encoded).tag).toBe(0x6f);
+    expect(decodeApRep(encoded)).toEqual(response);
+  });
+
+  it('rejects malformed AP-REP versions and invalid EncAPRepPart sequence values', () => {
+    expect(() => encodeEncApRepPart({ ctime: now, cusec: 1_000_000 })).toThrow(/microseconds/);
+    expect(() => encodeEncApRepPart({ ctime: now, cusec: 0, sequenceNumber: 0x1_0000_0000 })).toThrow(/sequence/);
+    expect(() => decodeApRep(derApplication(15, derSequence()))).toThrow();
   });
 
   it('round-trips TGS-REQ and exposes the exact DER KDC-REQ-BODY for checksum verification', () => {
