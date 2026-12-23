@@ -27,8 +27,10 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
   try {
     await expect(login).toHaveCount(0, { timeout: 25_000 });
   } catch (cause) {
-    const diagnostic = await frame.evaluate(() => {
+    const diagnostic = await frame.evaluate(async () => {
       const ws = (window as typeof window & { WS: any }).WS;
+      const safeJoinStatus = await ws.directory.joinStatus().then((value: any) => value,
+        (error: any) => ({ error: error?.code || error?.message || String(error) }));
       return {
         message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
         systemDomain: ws.state.system.domain,
@@ -36,7 +38,8 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
         runtimeStatus: ws.runtime?.status,
         runtimeMachineId: ws.runtime?.initPayload?.machineId,
         netbiosDomain: ws.sys.netbiosDomain?.(),
-        joinStatus: ws.directory?.joinStatus ? ws.directory.joinStatus().catch((error: any) => ({ error: error?.code || error?.message || String(error) })) : null,
+        joinStatus: safeJoinStatus,
+        directorySession: await ws.directory.session().catch((error: any) => ({ error: error?.code || error?.message || String(error) })),
         session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
           principalName: ws.session?.principalName, authenticationType: ws.session?.authenticationType },
         signInError: ws.directory.getLastSignInError()
