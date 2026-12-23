@@ -145,7 +145,25 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   await expect(memberProperties.locator('.member')).toHaveText('WORKGROUP');
   const failed = await openJoin(member, true);
   const failureMessage = dialog(member, 'Computer Name/Domain Changes').filter({ has: member.locator('.msgbox-text') }).last();
-  await expect(failureMessage.locator('.msgbox-text')).toContainText(/DNS server/i);
+  try {
+    await expect(failureMessage.locator('.msgbox-text')).toContainText(/DNS server/i, { timeout: 10_000 });
+  } catch (cause) {
+    const diagnostic = await member.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      return {
+        dialogs: Array.from(document.querySelectorAll('#dialogs .dlg')).map(element => ({
+          title: element.querySelector('.dlg-ttext')?.textContent || '',
+          text: element.querySelector('.msgbox-text')?.textContent || element.textContent || ''
+        })),
+        domain: ws.state.system.domain,
+        joinStatus: await ws.directory.joinStatus().catch((error: any) => ({ error: error?.code || error?.message || String(error) })),
+        interfaces: await ws.net.shared.listInterfaces().catch((error: any) => ({ error: error?.code || error?.message || String(error) })),
+        dnsServers: ws.net.dnsServers?.() || null,
+        runtimeStatus: ws.runtime?.status
+      };
+    });
+    throw new Error('Expected DNS discovery failure dialog was not shown: ' + JSON.stringify(diagnostic), { cause });
+  }
   await failureMessage.getByRole('button', { name: 'OK', exact: true }).click();
   // The unchanged membership dialog returns after a DNS discovery failure.
   await failed.getByRole('button', { name: 'Cancel', exact: true }).click();
