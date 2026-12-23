@@ -112,7 +112,9 @@
       h('div.spinner', h('i'), h('i'), h('i'), h('i'), h('i')),
       status);
     await U.sleep(statusText ? 1800 : 2200);
-    WS.session.resume = false;
+    // A reboot destroys the prior LSA logon session. A later sign-in is
+    // a new logon, not an unlock of the pre-reboot desktop.
+    WS.session = { loggedIn: false, user: null, domain: null, logonTime: null, resume: false };
     WS.sys.onBoot();
     if (WS.wu) WS.wu.reset();
     if (WS.personal) WS.personal.apply();
@@ -436,7 +438,7 @@
       // Domain group SIDs are cached independently of local group membership.
       // Evaluate local groups now for logon rights, then expand them again when
       // the new local session token is created.
-      const resuming = WS.session.resume === true;
+      const resuming = WS.session.resume === true && !!WS.session.principalSid && !!WS.session.authenticationId;
       if (resuming) {
         const lockedSession = WS.session;
         const unlockIdentity = { ...identity, logonType: WS.sec.LOGON_TYPES.Unlock, logonTypeName: 'Unlock',
