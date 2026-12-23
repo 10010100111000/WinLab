@@ -146,7 +146,11 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
   const expectedTrustFlag = peerDc ? 0x2000 : 0x1000;
   const disallowedTrustFlag = peerDc ? 0x1000 : 0x2000;
   const expectedPrimaryGroup = peerDc ? 516 : 515;
-  if (!sam || !dns || sam.toLowerCase() !== name.toLowerCase() + '
+  if (!sam || !dns || sam.toLowerCase() !== name.toLowerCase() + String.fromCharCode(36) ||
+    dns.toLowerCase() !== name.toLowerCase() + '.' + domain.dnsName.toLowerCase() ||
+    uac === undefined || (uac & expectedTrustFlag) === 0 || (uac & disallowedTrustFlag) !== 0
+    || (uac & 0x800) !== 0 || intAttr(account, 'primaryGroupID') !== expectedPrimaryGroup ||
+    !account.objectSid?.startsWith(domain.domainSid + '-')) return null;
   const tail = account.objectSid.slice(domain.domainSid.length + 1);
   const rid = Number(tail);
   if (!/^[1-9][0-9]*$/.test(tail) || !Number.isSafeInteger(rid) || rid > 0xffffffff) return null;
