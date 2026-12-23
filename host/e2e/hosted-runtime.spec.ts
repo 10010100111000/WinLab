@@ -3557,7 +3557,23 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
       SeDenyBatchLogonRight: ['S-1-5-11']
     };
     const batchDenyOverridesAllow = ws.sec.authorizeLogonType(standard, 'Batch');
+    ws.state.security.userRights = { SeNetworkLogonRight: [standard.principalSid] };
     const networkLogon = ws.sec.authorizeLogonType(standard, 'Network');
+    const networkCleartextLogon = ws.sec.authorizeLogonType(standard, 'NetworkCleartext');
+    ws.state.security.userRights = {
+      SeNetworkLogonRight: [standard.principalSid],
+      SeDenyNetworkLogonRight: [standard.principalSid]
+    };
+    const networkDenyOverridesAllow = ws.sec.authorizeLogonType(standard, 'Network');
+
+    ws.state.security.userRights = { SeInteractiveLogonRight: [standard.principalSid] };
+    const unlockLogon = ws.sec.authorizeLogonType(standard, 'Unlock');
+    const cachedUnlockLogon = ws.sec.authorizeLogonType(standard, 'CachedUnlock');
+    ws.state.security.userRights = {
+      SeInteractiveLogonRight: [standard.principalSid],
+      SeDenyInteractiveLogonRight: [standard.principalSid]
+    };
+    const unlockDenyOverridesAllow = ws.sec.authorizeLogonType(standard, 'Unlock');
     ws.state.security.userRights = savedUserRights;
 
     return {
@@ -3568,7 +3584,9 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
       administratorAfterRevoke, remoteDesktopUserAfterRevoke,
       stopped, unavailableService, disabledAfterPolicy,
       serviceAllowed, serviceDenyOverridesAllow,
-      batchAllowedByLogonGroup, batchDenyOverridesAllow, networkLogon
+      batchAllowedByLogonGroup, batchDenyOverridesAllow,
+      networkLogon, networkCleartextLogon, networkDenyOverridesAllow,
+      unlockLogon, cachedUnlockLogon, unlockDenyOverridesAllow
     };
   });
 
@@ -3602,7 +3620,26 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
     ok: false, code: 'LogonTypeDenied', logonType: 4, userRight: 'SeDenyBatchLogonRight'
   });
   expect(result.networkLogon).toMatchObject({
-    ok: true, code: 'NoUserRightCheck', logonType: 3, logonTypeName: 'Network'
+    ok: true, code: 'Allowed', logonType: 3, logonTypeName: 'Network', userRight: 'SeNetworkLogonRight'
+  });
+  expect(result.networkLogon.tokenSids).toContain('S-1-5-2');
+  expect(result.networkCleartextLogon).toMatchObject({
+    ok: true, code: 'Allowed', logonType: 8, logonTypeName: 'NetworkCleartext', userRight: 'SeNetworkLogonRight'
+  });
+  expect(result.networkCleartextLogon.tokenSids).toContain('S-1-5-2');
+  expect(result.networkDenyOverridesAllow).toMatchObject({
+    ok: false, code: 'LogonTypeDenied', logonType: 3, userRight: 'SeDenyNetworkLogonRight'
+  });
+  expect(result.unlockLogon).toMatchObject({
+    ok: true, code: 'Allowed', logonType: 7, logonTypeName: 'Unlock', userRight: 'SeInteractiveLogonRight'
+  });
+  expect(result.unlockLogon.tokenSids).toContain('S-1-5-4');
+  expect(result.cachedUnlockLogon).toMatchObject({
+    ok: true, code: 'Allowed', logonType: 13, logonTypeName: 'CachedUnlock', userRight: 'SeInteractiveLogonRight'
+  });
+  expect(result.cachedUnlockLogon.tokenSids).toContain('S-1-5-4');
+  expect(result.unlockDenyOverridesAllow).toMatchObject({
+    ok: false, code: 'LogonTypeDenied', logonType: 7, userRight: 'SeDenyInteractiveLogonRight'
   });
 });
 
