@@ -281,7 +281,7 @@ describe('Network Engine v1', () => {
 
   it('performs NRPC mutual verification through real Network Engine paths using an enabled test-only account', async () => {
     const scope = { labId:'lab-test', domainId:'domain-fixture', domainControllerId:'dc-fixture', machineId:'server-01' };
-    const peer = { ...scope, runtimeId:'fixture-member-runtime', dcRuntimeId:'fixture-dc-runtime' };
+    const peer = { ...scope, runtimeId:'fixture-member-runtime', dcRuntimeId:'fixture-dc-runtime', computerName:'SERVER01' };
     const vault = new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const pair = await vault.createPair(scope);
     const registry = new RpcEndpointRegistry();
@@ -336,7 +336,7 @@ describe('Network Engine v1', () => {
 
   it('requires one-use Netlogon Privacy binds and verifies protected RPC on both network paths', async () => {
     const scope={labId:'lab-test',domainId:'fixture-domain',domainControllerId:'fixture-dc',machineId:'server-01'};
-    const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime'};
+    const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime',computerName:'SERVER01'};
     const vault=new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const pair=await vault.createPair(scope);
     const challengeServer=new NetlogonChallengeServer(vault,async()=>({scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,
@@ -420,7 +420,7 @@ describe('Network Engine v1', () => {
 
   it('establishes a Netlogon Secure Channel and rotates a machine password over protected RPC', async () => {
     const scope={labId:'lab-test',domainId:'fixture-domain',domainControllerId:'fixture-dc',machineId:'server-01'};
-    const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime'};
+    const peer={...scope,runtimeId:'member-runtime',dcRuntimeId:'dc-runtime',computerName:'SERVER01'};
     const vault=new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const pair=await vault.createPair(scope);
     const account={scope,runtimeId:peer.runtimeId,dcRuntimeId:peer.dcRuntimeId,computerObjectId:'fixture-object',
