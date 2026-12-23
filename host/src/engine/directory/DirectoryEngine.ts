@@ -532,6 +532,7 @@ function registerDirectoryDns(
 
   type DcDnsContext = {
     dc: DomainControllerState;
+    invocationId: string;
     server: DirectoryObjectRecord;
     settings: DirectoryObjectRecord;
     siteName: string;
@@ -578,7 +579,7 @@ function registerDirectoryDns(
           address.origin === 'static' && isIpv4Address(address.address)).map(address => address.address)) : [])];
     if (!addresses.length) return reject('DIRECTORY_DNS_NOT_READY', 'An active DC has no usable static IPv4 address.');
     dcContexts.push({
-      dc: candidate, server, settings, siteName, hostname,
+      dc: candidate, invocationId: config.invocationId, server, settings, siteName, hostname,
       fqdn: hostname + '.' + domain.dnsName.toLowerCase() + '.', addresses
     });
   }
@@ -709,7 +710,7 @@ function registerDirectoryDns(
   for (const plan of plans) {
     if (!plan.partition) {
       const partitionId = makeId('partition-dns');
-      const replica = createReplica(makeId('directory-replica'), partitionId, dc.id, currentContext.settings.objectGuid);
+      const replica = createReplica(makeId('directory-replica'), partitionId, dc.id, currentContext.invocationId);
       const allocator = allocators.get(dc.id)!;
       const root = addObject(replica, partitionId, domain.domainSid, now, allocator,
         ['top', 'domainDNS'], 'DC', plan.spec.label, null, { name: stringValue(plan.spec.label) },
@@ -732,7 +733,7 @@ function registerDirectoryDns(
       replica.highestCommittedUsn = allocator.value;
       replica.upToDatenessVector[replica.invocationId] = allocator.value;
       replica.revision += 1;
-      if (dc.id === callerMachineId || dc.machineId === callerMachineId) currentZones.push(zone);
+      if (dc.id === currentContext.dc.id) currentZones.push(zone);
       changed = true;
       continue;
     }
