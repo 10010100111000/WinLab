@@ -14,15 +14,18 @@
   WS.apps = {
     register(def) { apps[def.id] = def; },
     get: id => apps[id],
-    launch(id, args) {
+    launch(id, args, processToken) {
       const app = apps[id];
       if (!app) return notImplemented(id);
       // with explorer.exe ended, "explorer" starts the shell again instead of opening a window
       if (id === 'explorer' && WS.proc && !WS.proc.explorerRunning()) { WS.proc.startExplorer(); return null; }
       const blocked = restricted(id);
       if (blocked) { WS.ui.msgbox({ title: blocked[0], icon: 'warning', message: blocked[1] }); return null; }
-      if (app.singleton) { const w = WS.wm.find(id); if (w) { w.restore(); if (app.reuse) app.reuse(w, args || {}); return w; } }
-      return app.launch(args || {});
+      if (app.singleton && !processToken) { const w = WS.wm.find(id); if (w) { w.restore(); if (app.reuse) app.reuse(w, args || {}); return w; } }
+      const token = processToken || WS.session?.uac?.currentToken || null;
+      const launched = app.launch({ ...(args || {}), __processToken: token });
+      if (launched && typeof launched === 'object') launched.processToken = token;
+      return launched;
     },
     list: () => Object.values(apps)
   };
