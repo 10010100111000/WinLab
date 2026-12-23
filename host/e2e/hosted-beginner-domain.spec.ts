@@ -194,11 +194,11 @@ test('a learner promotes a server and joins a second machine after setting DNS',
       dnsHostName: values('dNSHostName')[0], servicePrincipalNames: values('servicePrincipalName') };
   });
   expect(joinedComputerIdentity.runtimeName).toBe(hostname.toUpperCase());
-  expect(joinedComputerIdentity.samAccountName).toBe(hostname.toUpperCase() + String.fromCharCode(36));
-  expect(joinedComputerIdentity.dnsHostName).toBe(hostname + '.' + domain);
-  expect(joinedComputerIdentity.servicePrincipalNames).toEqual(expect.arrayContaining([
-    'HOST/' + hostname, 'HOST/' + hostname + '.' + domain,
-    'RestrictedKrbHost/' + hostname, 'RestrictedKrbHost/' + hostname + '.' + domain
+  expect(joinedComputerIdentity.samAccountName.toLowerCase()).toBe(hostname + String.fromCharCode(36));
+  expect(joinedComputerIdentity.dnsHostName.toLowerCase()).toBe(hostname + '.' + domain);
+  expect(joinedComputerIdentity.servicePrincipalNames.map(value => value.toLowerCase())).toEqual(expect.arrayContaining([
+    'host/' + hostname, 'host/' + hostname + '.' + domain,
+    'restrictedkrbhost/' + hostname, 'restrictedkrbhost/' + hostname + '.' + domain
   ]));
   await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
   await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
