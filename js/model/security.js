@@ -131,6 +131,13 @@
     }
     const isAdministrator = tokenSids.some(sid => sid.toUpperCase() === BUILTIN_ADMINISTRATORS_SID);
     const isBuiltInAdministrator = /-500$/i.test(principalSid);
+    const suppliedAuthenticationId = identity.authenticationId;
+    const authenticationId = suppliedAuthenticationId
+      && Number.isSafeInteger(suppliedAuthenticationId.lowPart) && suppliedAuthenticationId.lowPart >= 0
+      && Number.isSafeInteger(suppliedAuthenticationId.highPart)
+      ? { lowPart: suppliedAuthenticationId.lowPart >>> 0, highPart: suppliedAuthenticationId.highPart | 0 }
+      : null;
+    const tokenAuthentication = authenticationId ? { authenticationId } : {};
     const enableLUA = effectiveUacBoolean('EnableLUA', true);
     const filterAdministratorToken = effectiveUacBoolean('FilterAdministratorToken', false);
     const adminApprovalMode = isAdministrator && enableLUA
@@ -139,6 +146,7 @@
       tokenType: adminApprovalMode ? 'Full' : 'Default',
       elevationType: adminApprovalMode ? 'Full' : 'Default',
       tokenSids: tokenSids.slice(),
+      ...tokenAuthentication,
       denyOnlySids: [],
       integrityLevel: isAdministrator ? 'High' : 'Medium',
       isElevated: isAdministrator
@@ -147,6 +155,7 @@
       tokenType: 'Limited',
       elevationType: 'Limited',
       tokenSids: tokenSids.slice(),
+      ...tokenAuthentication,
       denyOnlySids: [BUILTIN_ADMINISTRATORS_SID],
       integrityLevel: 'Medium',
       isElevated: false
@@ -161,6 +170,24 @@
       currentToken,
       linkedToken: adminApprovalMode ? fullToken : null
     };
+  }
+
+  // A Windows access token carries an AuthenticationId (LUID) that points
+  // to the logon session created by LSA. It is local to this Runtime boot,
+  // monotonically allocated within the boot, and never persisted as a credential.
+  let logonIdHighPart = null;
+  let nextLogonIdLowPart = 1;
+  function createLogonSessionId() {
+    if (logonIdHighPart === null || nextLogonIdLowPart > 0xffffffff) {
+      const seed = new Uint32Array(1);
+      if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(seed);
+      else seed[0] = Math.floor(Math.random() * 0x100000000);
+      logonIdHighPart = seed[0] | 0;
+      nextLogonIdLowPart = 1;
+    }
+    const id = { lowPart: nextLogonIdLowPart >>> 0, highPart: logonIdHighPart };
+    nextLogonIdLowPart += 1;
+    return id;
   }
 
   const CACHE_ITERATIONS = 120000;
@@ -451,7 +478,7 @@
   };
   WS.sec = {
     policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
-    createUacTokenPair,
+    createLogonSessionId, createUacTokenPair,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
