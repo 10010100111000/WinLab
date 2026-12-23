@@ -1116,6 +1116,17 @@
   defineNative('whoami', async (argv, io) => {
     const a = argv.map(lc);
     const identity = WS.session;
+    if (a.length === 1 && a[0] === '/logonid') {
+      const id = identity && identity.authenticationId;
+      if (!identity?.loggedIn || !id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) {
+        io.writeLine('ERROR: The current logon session ID is unavailable.');
+        return 1;
+      }
+      const high = (id.highPart >>> 0).toString(16).padStart(8, '0');
+      const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
+      io.writeLine('0x' + high + ':0x' + low);
+      return 0;
+    }
     if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
       if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
         io.writeLine('ERROR: The current Hosted logon token is unavailable.');
