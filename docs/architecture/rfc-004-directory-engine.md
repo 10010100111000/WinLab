@@ -1096,7 +1096,7 @@ Directory Engine 成功响应保留 `directoryRevision`。Runtime transport 通�
 
 同一 DC 的中断提升可通过匹配域名、NetBIOS 和 Functional Level 的 Host preflight 恢复，保留原 DSRM verifier，不能以重试为由替换已有管理员凭据。已完成的提升不能再次 bootstrap。不同 Forest、其他 DC 或不匹配的保存引用拒绝继续。恢复是有限的前向恢复，不是跨 Host 与 Runtime 的原子事务。
 
-当前限制：单 Forest、单 Domain、首个 DC，Forest/Domain 使用同一 WindowsServer2016 或 WindowsServer2025 Functional Level；不支持自定义数据库和 SYSVOL 路径、现有 Standalone 目录自动迁移或降级。DNS 选项安装并同步 DNS Server 角色/服务，但尚未将 AD-integrated zones 和 DC locator 记录接入 Host DNS Engine；不生成第二份本地 DNS 目录。域登录仍通过 Host Directory session，而非完整 Windows Interactive Logon。
+当前限制：单 Forest、单 Domain、首个 DC，Forest/Domain 使用同一 WindowsServer2016 或 WindowsServer2025 Functional Level；不支持自定义数据库和 SYSVOL 路径、现有 Standalone 目录自动迁移或降级。DNS 选项安装并同步 DNS Server 角色/服务，但尚未将 AD-integrated zones 和 DC locator 记录接入 Host DNS Engine；不生成第二份本地 DNS 目录。域成员机现已通过 RFC 005 的 Kerberos AS 与 Host Directory Authentication Context 完成在线认证，并由 Runtime 投影交互式登录、User Rights Assignment 和 UAC Token；这仍不是原生 Windows LogonUI / LSASS / LSA 登录会话实现。
 
 
 ### Hosted PowerShell Directory Writes v1
@@ -1152,7 +1152,7 @@ Hosted Provider Snapshot schema 和 Runtime 均拒绝任何非 null 的 `data.ad
 
 Standalone Lab Guide 的开始练习、步骤回退、机器内的导入与整个 Lab 重置在 Hosted 下拒绝执行；相关功能应由 Host 提供完整的跨引擎事务。Local Group Policy Editor 与 Standalone 保留；GPMC、域 GPO 编辑器、GroupPolicy cmdlets，以及 Hosted DC 上依赖旧 AD 的 whoami、net user/group/localgroup/accounts、gpupdate/gpresult 和 dcdiag/dcgpofix 明确提示未实现。Hosted /domain 参数和未迁移的 Win32_UserAccount 域或远程查询不回退为本地结果。这里的拒绝不是完整命令迁移，也不表示真实域诊断、域交互登录或域 GPO 功能已实现。
 
-验收要求：完整 Host 单元测试、Runtime transport 与 client 测试、Standalone 浏览器回归、Hosted ADUC / PowerShell / ACL 交互测试，以及对遗留入口无目录写入、无伪成功的测试。后续工作仍包含 AD-integrated DNS、域成员机器与 Windows interactive logon、LDAP/Kerberos、目录复制、GPO/SYSVOL、完整 Schema / Privilege / Extended Rights 和 Host 实验管理；不得将 RFC 004 的阶段性验收解释为真实 Windows AD 的全部语义完成。
+验收要求：完整 Host 单元测试、Runtime transport 与 client 测试、Standalone 浏览器回归、Hosted ADUC / PowerShell / ACL 交互测试，以及对遗留入口无目录写入、无伪成功的测试。后续工作仍包含 AD-integrated DNS、目录复制、多 DC 行为、GPO/SYSVOL 深化、完整 Schema / Privilege / Extended Rights、原生 Windows LogonUI / LSASS / LSA 互操作和 Host 实验管理；不得将 RFC 004 的阶段性验收解释为真实 Windows AD 的全部语义完成。
 
 
 ### Directory-backed DNS registration v1
@@ -1196,5 +1196,5 @@ The current Host-managed flow extends v0.1/v0.2 without claiming full native Win
 - After a successful PasswordSet2 commit, the server permits exactly the final protected response to be encoded, then retires the old RPC security context. It does not keep the previous session key usable after the password change. Failed PasswordSet2 operations do not retire a still-current association.
 - Membership phases are `account-provisioned`, `account-enabled` and `joined`; `secureChannelState` is tracked separately as `not-established` or `established`. Runtime receives only the public lifecycle projection, never either MachineTrustReference or password bytes.
 
-The end-to-end Hosted test covers Workgroup → account preparation → authorized enablement → NRPC mutual authentication → Secure RPC/GetCapabilities → joined state → PasswordSet2 rotation → re-authentication with the new generation. RFC 005 also provides a bounded LDAPv3 Simple Bind / Search subset for a member Machine to query an active DC through Network Engine delivery, with Host session validation and Directory ACL projection. The simulator still supports one writable DC in one Domain. It does not implement Kerberos authentication, SASL / GSSAPI, NTLM, LDAP Modify / Extended Operations, SAMR, DRS replication, native Windows OS domain membership, Windows Interactive Logon, or the Windows `Add-Computer` cmdlet / System Properties join UI. The Host-side `joined` state must not be described as complete native Windows AD domain joining.
+The end-to-end Hosted test covers Workgroup → account preparation → authorized enablement → NRPC mutual authentication → Secure RPC/GetCapabilities → joined state → PasswordSet2 rotation → re-authentication with the new generation. RFC 005 also provides a bounded LDAPv3 Simple Bind / Search subset for a member Machine to query an active DC through Network Engine delivery, with Host session validation and Directory ACL projection, plus a bounded Kerberos AES AS/TGS teaching profile and Kerberos-backed Hosted member interactive sign-in. Runtime projects local AuthenticationId/LUID, UAC token pairs and interactive-logon user-right checks; these are simulator behaviors, not native LSA/LSASS objects or Windows OS logon. The simulator still supports one writable DC in one Domain. It does not implement SASL / GSSAPI, NTLM, LDAP Modify / Extended Operations, SAMR, DRS replication, native Windows OS domain membership, native Windows LogonUI / LSASS / LSA interoperability, or the Windows `Add-Computer` cmdlet / System Properties join UI. The Host-side `joined` state must not be described as complete native Windows AD domain joining.
 
