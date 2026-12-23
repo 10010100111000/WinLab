@@ -17,10 +17,19 @@ const fail = (code: string, message: string, kerberosErrorCode?: number): Result
   error: { code, message, ...(kerberosErrorCode !== undefined ? { kerberosErrorCode } : {}) }
 });
 
+function validKinitPrincipal(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  const slash = value.indexOf('\\');
+  const at = value.indexOf('@');
+  if (slash >= 0) return at < 0 && slash > 0 && slash < value.length - 1
+    && value.indexOf('\\', slash + 1) < 0;
+  if (at >= 0) return at > 0 && at < value.length - 1 && value.indexOf('@', at + 1) < 0;
+  return true;
+}
+
 const KinitRequestSchema = z.object({
-  principal: z.string().trim().min(1).max(256).refine(value => !/[\\/]/.test(value)
-    && (!value.includes('@') || /^[^@\\s]+@[^@\\s]+$/.test(value)),
-    'Use an account sAMAccountName or a UPN in the joined Domain.'),
+  principal: z.string().trim().min(1).max(256).refine(validKinitPrincipal,
+    'Use an sAMAccountName, DOMAIN\\user, or UPN in the joined Domain.'),
   password: z.string().min(1).max(1024)
 }).strict();
 
@@ -127,18 +136,28 @@ export class KerberosTicketCacheService {
     if (replicas.length !== 1) {
       return fail('KRB_CACHE_DIRECTORY_UNAVAILABLE', 'The writable Domain naming context is missing or ambiguous.');
     }
-    const suppliedPrincipal = parsed.data.principal.toLowerCase();
+    const suppliedPrincipal = parsed.data.principal.trim();
+    const slashSeparator = suppliedPrincipal.indexOf('\\');
     const upnSeparator = suppliedPrincipal.lastIndexOf('@');
-    const isUpn = upnSeparator > 0;
-    if (isUpn && suppliedPrincipal.slice(upnSeparator + 1) !== domain.dnsName.toLowerCase()) {
+    const isQualifiedSam = slashSeparator > 0;
+    const isUpn = !isQualifiedSam && upnSeparator > 0;
+    let accountLookup = suppliedPrincipal.toLowerCase();
+    if (isQualifiedSam) {
+      const prefix = suppliedPrincipal.slice(0, slashSeparator).toLowerCase();
+      if (prefix !== domain.netbiosName.toLowerCase() && prefix !== domain.dnsName.toLowerCase()) {
+        return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The supplied account prefix does not match the joined Domain.');
+      }
+      accountLookup = suppliedPrincipal.slice(slashSeparator + 1).toLowerCase();
+    }
+    if (isUpn && suppliedPrincipal.slice(upnSeparator + 1).toLowerCase() !== domain.dnsName.toLowerCase()) {
       return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The supplied UPN does not belong to the joined Domain.');
     }
     const matches = Object.values(replicas[0].objects).filter(object =>
       object.lifecycle === 'live'
       && object.objectClasses.includes('user')
       && !object.objectClasses.includes('computer')
-      && (stringAttribute(object, 'sAMAccountName')?.toLowerCase() === suppliedPrincipal
-        || (isUpn && stringAttribute(object, 'userPrincipalName')?.toLowerCase() === suppliedPrincipal)));
+      && (stringAttribute(object, 'sAMAccountName')?.toLowerCase() === accountLookup
+        || (isUpn && stringAttribute(object, 'userPrincipalName')?.toLowerCase() === suppliedPrincipal.toLowerCase())));
     if (matches.length !== 1 || !matches[0].objectSid) {
       return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The requested user account does not exist uniquely in the joined Domain.');
     }
