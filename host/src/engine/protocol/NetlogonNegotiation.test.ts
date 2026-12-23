@@ -7,7 +7,7 @@ import { NetlogonChallengeServer, NETLOGON_NEG_SUPPORTS_AES, prepareNetlogonAuth
 
 async function fixture() {
   const scope = { labId: 'lab-test', domainId: 'domain-test', domainControllerId: 'dc-test', machineId: 'member-test' };
-  const peer: NetlogonPeer = { ...scope, runtimeId: 'member-runtime', dcRuntimeId: 'dc-runtime' };
+  const peer: NetlogonPeer = { ...scope, runtimeId: 'member-runtime', dcRuntimeId: 'dc-runtime', computerName: 'MEMBER01' };
   const vault = new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
   const pair = await vault.createPair(scope);
   let now = 100_000;
