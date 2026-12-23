@@ -1744,10 +1744,20 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   try {
     await expect(explicitAdminLogin).toHaveCount(0, { timeout: 20_000 });
   } catch (cause) {
-    const diagnostic = await clientFrame.evaluate(() => {
+    const diagnostic = await clientFrame.evaluate(async () => {
       const ws = (window as typeof window & { WS: any }).WS;
       const group = ws.local.group('Administrators');
+      const authProbe = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026').then((value: any) => ({
+        authenticated: value?.authenticated === true,
+        principalSid: value?.principalSid || null,
+        tokenSids: value?.tokenSids || [],
+        authenticationType: value?.authenticationType || null
+      }), (error: any) => ({ error: error?.code || error?.message || String(error) }));
+      const directorySession = await ws.directory.session().catch((error: any) => ({ error: error?.code || error?.message || String(error) }));
+      await ws.directory.signOut().catch(() => null);
       return {
+        authProbe,
+        directorySession,
         message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
         groupDomainMembers: group?.domainMembers || [],
         userRights: ws.state.security.userRights || {},
