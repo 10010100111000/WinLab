@@ -3651,7 +3651,7 @@ test('service logon rights create a dedicated service token and process identity
   expect(result.token.tokenSids).toContain('S-1-5-6');
   expect(result.token.authenticationId).toBeTruthy();
   expect(result.process).toMatchObject({
-    image: 'svc.exe', user: expect.stringMatching(/\\\\svc-logon$/i),
+    image: 'svc.exe', user: expect.stringMatching(/\\svc-logon$/i),
     session: 0, principalSid: result.token.principalSid,
     authenticationId: result.token.authenticationId, logonType: 5
   });
