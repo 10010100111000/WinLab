@@ -217,7 +217,13 @@
     // The Host knows the member's joined domain even if its simulated DC is
     // offline. Do not replace input the learner has already started editing.
     let editedName = false;
-    if (name) name.addEventListener('input', () => { editedName = true; });
+    if (name) {
+      // Focusing the field is the start of an explicit user edit. The
+      // asynchronous NetBIOS lookup must not replace its value between a
+      // browser's select-all and text insertion during username entry.
+      name.addEventListener('focus', () => { editedName = true; });
+      name.addEventListener('input', () => { editedName = true; });
+    }
     const memberNetbios = hostedMember && WS.directory?.available()
       ? WS.directory.joinStatus().then(status => {
         // Join status is intentionally available before user authentication.
@@ -409,7 +415,10 @@
       h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
       msg,
       h('div.reset', { onClick: resetLab }, 'Forgot the password? Reset the lab'));
-    setTimeout(() => (name || pw).focus(), 50);
+    // Hosted members resolve the NetBIOS authority asynchronously. Focus
+    // the password first so that lookup can finish before username editing;
+    // focusing the username then freezes the displayed value for that edit.
+    setTimeout(() => (hostedMember ? pw : name || pw).focus(), 50);
   }
 
   async function resetLab() {
