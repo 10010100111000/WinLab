@@ -118,6 +118,10 @@
   const LOGON_TYPE_POLICIES = Object.freeze({
     Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
     CachedInteractive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    Unlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    CachedUnlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    Network: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight' },
+    NetworkCleartext: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight' },
     Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight' },
     Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight',
       defaultAllowedGroups: ['S-1-5-18', 'S-1-5-19', 'S-1-5-20', 'S-1-5-80-0'] },
