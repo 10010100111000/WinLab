@@ -306,6 +306,14 @@ const AttributeReplicationMetadataSchema = z.object({
   originatingUsn: z.number().int().nonnegative(),
   localUsn: z.number().int().nonnegative()
 });
+const DirectoryObjectReplicationMetadataSchema = z.object({
+  objectId: id,
+  version: z.number().int().positive(),
+  originatingChangeTime: z.number().finite(),
+  originatingInvocationId: directoryGuid,
+  originatingUsn: z.number().int().nonnegative(),
+  localUsn: z.number().int().nonnegative()
+});
 const DirectoryReplicaStateSchema = z.object({
   id,
   partitionId: id,
@@ -314,9 +322,11 @@ const DirectoryReplicaStateSchema = z.object({
   objects: z.record(z.string(), DirectoryObjectRecordSchema),
   securityDescriptors: z.record(z.string(), SecurityDescriptorSchema),
   linkedValues: z.record(z.string(), DirectoryLinkedValueSchema),
+  deletedLinkedValues: z.record(z.string(), DirectoryLinkedValueSchema).default({}),
   invocationId: directoryGuid,
   highestCommittedUsn: z.number().int().nonnegative(),
   upToDatenessVector: z.record(z.string(), z.number().int().nonnegative()),
+  objectReplicationMetadata: z.record(z.string(), DirectoryObjectReplicationMetadataSchema).default({}),
   attributeReplicationMetadata: z.record(z.string(), AttributeReplicationMetadataSchema),
   dnsZones: z.record(z.string(), DirectoryDnsZoneStateSchema).optional(),
   revision: z.number().int().nonnegative()
