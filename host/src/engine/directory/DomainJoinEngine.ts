@@ -559,7 +559,7 @@ export class DomainJoinEngine {
           return reject(fail('DIRECTORY_NOT_AUTHORIZED', 'Credentials or authorization changed before commit.'));
         }
         const { dc, domain, replica, parent } = fresh.result;
-        const staged = stageDomainJoinAccount(current, machineId, dc, domain, replica, parent, reference,
+        const staged = stageDomainJoinAccount(current, machineId, currentCaller.result, dc, domain, replica, parent, reference,
           freshPrincipal.principalSid, correlationId, this.now());
         if (!staged.ok) return reject(staged);
         return { changed: true, value: { ok: true, result: {
