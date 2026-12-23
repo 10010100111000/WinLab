@@ -493,6 +493,7 @@
     constructor(o = {}) {
       this.console = o.console;
       this.kind = 'ps';
+      this.processToken = o.processToken || WS.session?.uac?.currentToken || null;
       this.cwd = o.cwd || ('C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator'));
       this.globals = new Map();
       this.scope = { vars: this.globals, parent: null };
