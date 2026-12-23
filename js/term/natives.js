@@ -46,7 +46,7 @@
       readLine: ro => (session.console ? session.console.readLine(ro) : Promise.resolve(null)),
       cancelled() { if (session.cancelled || (session.console && session.console.disposed)) { session.cancelled = false; return true; } return false; },
       async wait(ms) { const step = 50; for (let t = 0; t < ms; t += step) { await U.sleep(Math.min(step, ms - t)); if (session.cancelled || (session.console && session.console.disposed)) return false; } return true; },
-      launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId); else WS.apps.notImplemented(label || appId); }
+      launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId, {}, session.processToken); else WS.apps.notImplemented(label || appId); }
     };
     return io;
   }
@@ -1123,9 +1123,10 @@
       }
       // Only the captured token chooses which SIDs to display. Directory reads
       // below translate those SIDs into names; they never recalculate membership.
-      const token = identity.uac && identity.uac.currentToken || null;
+      const token = io.session.processToken || identity.uac && identity.uac.currentToken || null;
       const tokenSids = token && Array.isArray(token.tokenSids) ? token.tokenSids : identity.tokenSids;
-      const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== identity.principalSid);
+      const principalSid = token && token.principalSid || identity.principalSid;
+      const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== principalSid);
       const denyOnlySids = new Set(token && Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
       const domainLogon = identity.logonType === 'domain';
       const localGroups = new Map(WS.sys.isDC() ? [] : WS.local.groups().map(group => [
@@ -1196,7 +1197,7 @@
       ['NT AUTHORITY\\NETWORK', 'Well-known group', 'S-1-5-2'],
       ['NT AUTHORITY\\Authenticated Users', 'Well-known group', 'S-1-5-11'],
       ['NT AUTHORITY\\This Organization', 'Well-known group', 'S-1-5-15']);
-    const currentToken = identity && identity.uac && identity.uac.currentToken;
+    const currentToken = io.session.processToken || identity && identity.uac && identity.uac.currentToken;
     const integrityLevel = currentToken && currentToken.integrityLevel === 'High' ? 'High' : 'Medium';
     const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
     groups.push(['Mandatory Label\\' + integrityLevel + ' Mandatory Level', 'Label', integritySid]);
@@ -2592,14 +2593,14 @@ MOUNTVOL drive: /S
     if (st && /\.exe$/i.test(st.path)) { const k = LAUNCH.find(([c]) => c === st.name.toLowerCase().replace(/\.exe$/, '')); return k ? { app: k[1], label: k[2], args: {} } : { app: null, label: st.name, args: {} }; }
     return null;
   }
-  function launchResolved(r) { if (!r) return false; if (r.app && WS.apps.get(r.app)) WS.apps.launch(r.app, r.args); else WS.apps.notImplemented(r.label); return true; }
+  function launchResolved(r, processToken) { if (!r) return false; if (r.app && WS.apps.get(r.app)) WS.apps.launch(r.app, r.args, processToken); else WS.apps.notImplemented(r.label); return true; }
   defineNative('start', (argv, io) => {
     const args = argv.filter(x => !/^\/(min|max|wait|b|i|normal|high|low|realtime|abovenormal|belownormal)$/i.test(x));
     if (args.length && /^".*"$/.test(args[0]) && args.length > 1) args.shift(); // the window title
     if (!args.length) { io.launch('cmd', 'Command Prompt'); return 0; }
     const r = resolveLaunch(args.join(' '), io.cwd);
     if (!r) { WS.ui.msgbox({ title: args[0], icon: 'error', message: `Windows cannot find '${args[0]}'. Make sure you typed the name correctly, and then try again.` }); return 1; }
-    launchResolved(r);
+    launchResolved(r, io.session.processToken);
     return 0;
   }, { hidden: true });
   defineNative('winver', () => { WS.ui.msgbox({ title: 'About Windows', icon: 'info', message: `Microsoft Windows Server\nVersion 24H2 (OS Build ${WS.state.system.build})`, detail: '© Microsoft Corporation. All rights reserved.\n\nWindows Server 2025 Lab Simulator - a training mock-up, not affiliated with Microsoft.' }); return 0; });
@@ -2616,7 +2617,7 @@ MOUNTVOL drive: /S
   /* ================================================================ nested shells */
   defineNative('cmd', async (argv, io) => {
     if (!WS.term.CmdSession) return 1;
-    const s = new WS.term.CmdSession({ console: io.console, cwd: io.cwd, history: io.session.lineHistory });
+    const s = new WS.term.CmdSession({ console: io.console, cwd: io.cwd, history: io.session.lineHistory, processToken: io.session.processToken });
     const ci = argv.findIndex(a => /^\/[ck]$/i.test(a));
     if (s.disabledByPolicy() === 1 || (s.disabledByPolicy() && ci < 0)) { io.writeLine('The command prompt has been disabled by your administrator.\n'); return 1; }
     if (ci >= 0) {
@@ -2633,7 +2634,7 @@ MOUNTVOL drive: /S
     return s.exitCode || 0;
   });
   defineNative('powershell', async (argv, io) => {
-    const s = new WS.ps.Session({ console: io.console, cwd: io.cwd, history: io.session.lineHistory });
+    const s = new WS.ps.Session({ console: io.console, cwd: io.cwd, history: io.session.lineHistory, processToken: io.session.processToken });
     const ci = argv.findIndex(a => /^-c(ommand)?$/i.test(a));
     const cmdText = ci >= 0 ? argv.slice(ci + 1).join(' ') : argv.filter(a => !/^-/.test(a)).join(' ');
     if (cmdText) {
