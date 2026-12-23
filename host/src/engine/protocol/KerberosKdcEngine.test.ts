@@ -389,13 +389,27 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(JSON.stringify(repository.lab.runtimeState.directoryEvents)).not.toContain(adminPassword);
   });
 
-  it('rejects invalid pre-authentication and replayed timestamps', async () => {
+  it('rejects invalid pre-authentication and replayed timestamps while maintaining account lockout attributes', async () => {
+    const readLockoutState = () => {
+      const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+        .find(item => item.partitionId === domain.namingContextPartitionId)!;
+      const current = replica.objects[admin.id];
+      const read = (name: string) => {
+        const value = current.attributes[name]?.find(item => item.type === 'integer');
+        return value?.type === 'integer' ? value.value : 0;
+      };
+      return { badPwdCount: read('badPwdCount'), badPasswordTime: read('badPasswordTime'), lockoutTime: read('lockoutTime') };
+    };
+
     const wrong = await timestampPadata('Incorrect-KDC-Password!2026');
     const invalid = await kdc.exchangeAs(
       labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([wrong])
     );
     expect(invalid.ok).toBe(true);
     if (invalid.ok) expect(decodeKrbError(invalid.result.response).errorCode).toBe(24);
+    expect(readLockoutState()).toEqual({
+      badPwdCount: 1, badPasswordTime: fixedNow, lockoutTime: 0
+    });
 
     const valid = await timestampPadata(adminPassword, new Date(fixedNow), 654321);
     const request = asRequest([valid], 0x22334455);
@@ -404,11 +418,15 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(first.ok).toBe(true);
     if (first.ok) expect(decodeSingleDerElement(first.result.response).tag).toBe(0x6b);
+    expect(readLockoutState()).toEqual({ badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0 });
+
     const replay = await kdc.exchangeAs(
       labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'udp', asRequest([valid], 0x22334456 + 1)
     );
     expect(replay.ok).toBe(true);
     if (replay.ok) expect(decodeKrbError(replay.result.response).errorCode).toBe(34);
+    // A replayed authenticator is not another password failure.
+    expect(readLockoutState()).toEqual({ badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0 });
   });
 
   it('rejects clock skew, disabled principals and stopped KDC services', async () => {
