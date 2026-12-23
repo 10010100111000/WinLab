@@ -272,7 +272,7 @@
           [id === 4624 ? 'New Logon' : 'Account For Which Logon Failed', [
             ['Security ID', identity && identity.principalSid || 'S-1-0-0'],
             ['Account Name', account || 'Administrator'],
-            ['Account Domain', accountDomain || system.domain || WS.sys.name]
+            ['Account Domain', identity && (identity.domainNetbiosName || identity.domain) || accountDomain || system.domain || WS.sys.name]
           ]],
           ['Process Information', [
             ['Process Name', 'C:\\Windows\\System32\\winlogon.exe']
