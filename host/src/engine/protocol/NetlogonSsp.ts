@@ -104,6 +104,11 @@ export class NetlogonSspContext implements RpcSecurityContext {
   get contextId():number{return this.#contextId;}
   get protection():NetlogonProtection{return this.#mode;}
   get authenticationService():number{return RPC_SECURITY_AUTHN_NETLOGON;}
+  getTokenLength(protectedMessageLength:number):number{
+    check(Number.isInteger(protectedMessageLength)&&protectedMessageLength>=0&&protectedMessageLength<=RPC_MAX_FRAGMENT,
+      'Invalid protected message length.');
+    return netlogonSignatureLength(this.#mode);
+  }
   get role():NetlogonRole{return this.#role;}
   get disposed():boolean{return this.#disposed;}
   dispose():void{this.#disposed=true;this.#key.fill(0);}

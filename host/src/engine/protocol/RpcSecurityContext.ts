@@ -4,6 +4,9 @@
 export type RpcSecurityProtection = 'integrity' | 'privacy';
 export type RpcSecurityRole = 'client' | 'server';
 
+export const RPC_SECURITY_AUTHN_GSS_KERBEROS = 0x10;
+export const RPC_SECURITY_AUTHN_NETLOGON = 0x44;
+
 export interface RpcSecurityHeader {
   pduHeader: Uint8Array;
   secTrailer: Uint8Array;
@@ -20,6 +23,7 @@ export interface RpcSecurityContext {
   readonly role: RpcSecurityRole;
   readonly authenticationService: number;
   readonly disposed: boolean;
+  getTokenLength(protectedMessageLength: number): number;
   dispose(): void;
   assertBinding(associationId: string): void;
   protect(

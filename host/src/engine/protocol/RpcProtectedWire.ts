@@ -15,12 +15,17 @@ export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:RpcSecurity
   try{
     context.assertBinding(associationId);
     check((context.role==='client'&&pdu.type==='request')||(context.role==='server'&&pdu.type==='response'),'Invalid protected RPC direction.');
-    const plain=encodeRpc(pdu);
-    const pad=(16-(plain.length%16))%16;
     check(Number.isInteger(context.authenticationService)&&context.authenticationService>=0&&context.authenticationService<=255,
       'Invalid RPC authentication service.');
+    const plain=encodeRpc(pdu);
+    const pad=(16-(plain.length%16))%16;
     const trailerOffset=plain.length+pad;
-    const length=trailerOffset+8+RPC_MAX_FRAGMENT;
+    const padded=new Uint8Array(pdu.stub.length+pad);
+    padded.set(pdu.stub);
+    const tokenLength=context.getTokenLength(padded.length);
+    check(Number.isInteger(tokenLength)&&tokenLength>0&&tokenLength<=RPC_MAX_FRAGMENT,
+      'Invalid RPC authentication token length.');
+    const length=trailerOffset+8+tokenLength;
     check(length<=RPC_MAX_FRAGMENT,'Protected RPC fragment exceeds limit.');
     const out=new Uint8Array(length);
     out.set(plain.subarray(0,HEADER_LENGTH));
@@ -32,29 +37,22 @@ export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:RpcSecurity
     view(secTrailer).setUint32(4,context.contextId,true);
     out.set(secTrailer,trailerOffset);
     const pduHeader=out.slice(0,HEADER_LENGTH);
-    const padded=new Uint8Array(pdu.stub.length+pad);
-    padded.set(pdu.stub);
-    let protectedMessage;
+    let protectedMessage: {data:Uint8Array;token:Uint8Array}|undefined;
     try{
       protectedMessage=await context.protect(associationId,padded,{pduHeader,secTrailer});
+      check(protectedMessage.data.length===padded.length&&protectedMessage.token.length===tokenLength,
+        'RPC security provider returned an unexpected protected message length.');
+      out.set(protectedMessage.data,HEADER_LENGTH);
+      out.set(protectedMessage.token,trailerOffset+8);
+      return out;
     }finally{
       padded.fill(0);
       plain.fill(0);
       pduHeader.fill(0);
       secTrailer.fill(0);
+      protectedMessage?.data.fill(0);
+      protectedMessage?.token.fill(0);
     }
-    check(protectedMessage.token.length>0&&protectedMessage.token.length<=RPC_MAX_FRAGMENT
-      &&trailerOffset+8+protectedMessage.token.length<=RPC_MAX_FRAGMENT,
-      'RPC authentication token exceeds the fragment limit.');
-    const exactLength=trailerOffset+8+protectedMessage.token.length;
-    const exact=new Uint8Array(exactLength);
-    exact.set(out.subarray(0,trailerOffset+8));
-    view(exact).setUint16(8,exactLength,true);
-    exact.set(protectedMessage.data,HEADER_LENGTH);
-    exact.set(protectedMessage.token,trailerOffset+8);
-    protectedMessage.data.fill(0);
-    protectedMessage.token.fill(0);
-    return exact;
   }catch(e){context.dispose();throw e;}
 }
 export async function decodeProtectedRpc(payload:Uint8Array,context:RpcSecurityContext,associationId:string,
@@ -62,7 +60,7 @@ export async function decodeProtectedRpc(payload:Uint8Array,context:RpcSecurityC
   try{
     context.assertBinding(associationId);
     const packet=payload.slice(),h=view(packet);
-    check(packet.length>=HEADER_LENGTH+8+48&&packet.length<=RPC_MAX_FRAGMENT,'Invalid protected RPC length.');
+    check(packet.length>=HEADER_LENGTH+8+1&&packet.length<=RPC_MAX_FRAGMENT,'Invalid protected RPC length.');
     check(packet[0]===5&&packet[1]===0&&packet[3]===3&&h.getUint32(4,true)===0x10,'Unsupported RPC header.');
     check((context.role==='server'&&expected.type==='request')||(context.role==='client'&&expected.type==='response'),'Invalid protected RPC direction.');
     check(packet[2]===(expected.type==='request'?0:2)&&h.getUint32(12,true)===expected.callId&&h.getUint16(20,true)===expected.contextId,'RPC call metadata mismatch.');
@@ -73,6 +71,7 @@ export async function decodeProtectedRpc(payload:Uint8Array,context:RpcSecurityC
     check(packet[offset]===context.authenticationService&&packet[offset+1]===RPC_AUTH_LEVEL[context.protection]&&
       pad<=15&&offset-HEADER_LENGTH>=pad&&h.getUint32(offset+4,true)===context.contextId,'RPC authentication context mismatch.');
     const stubLength=offset-HEADER_LENGTH-pad;
+    check(authLength===context.getTokenLength(stubLength+pad),'RPC authentication token length mismatch.');
     check(h.getUint32(16,true)===stubLength,'Invalid RPC allocation hint.');
     const pduHeader=packet.slice(0,HEADER_LENGTH),secTrailer=packet.slice(offset,offset+8);
     let decoded:Uint8Array;
