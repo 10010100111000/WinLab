@@ -1752,14 +1752,27 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const diagnostic = await clientFrame.evaluate(async () => {
       const ws = (window as typeof window & { WS: any }).WS;
       const group = ws.local.group('Administrators');
-      const authProbe = await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026').then((value: any) => ({
+      const bounded = async (work: () => Promise<any>) => {
+        let timer: number | undefined;
+        try {
+          return await Promise.race([
+            work(),
+            new Promise(resolve => { timer = window.setTimeout(() => resolve({ timeout: true }), 2_000); })
+          ]);
+        } catch (error: any) {
+          return { error: error?.code || error?.message || String(error) };
+        } finally {
+          if (timer !== undefined) window.clearTimeout(timer);
+        }
+      };
+      const authProbe = await bounded(() => ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026').then((value: any) => ({
         authenticated: value?.authenticated === true,
         principalSid: value?.principalSid || null,
         tokenSids: value?.tokenSids || [],
         authenticationType: value?.authenticationType || null
-      }), (error: any) => ({ error: error?.code || error?.message || String(error) }));
-      const directorySession = await ws.directory.session().catch((error: any) => ({ error: error?.code || error?.message || String(error) }));
-      await ws.directory.signOut().catch(() => null);
+      })));
+      const directorySession = await bounded(() => ws.directory.session());
+      await bounded(() => ws.directory.signOut());
       return {
         authProbe,
         directorySession,
