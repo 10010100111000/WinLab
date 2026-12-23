@@ -152,6 +152,8 @@ function inspectPendingTarget(lab:LabRecord,machineId:string,runtimeId:string,
   if(!caller.ok)return caller;
   const state=lab.runtimeState,membership=state.machines[machineId].domainMembership;
   if(!membership)return fail('DOMAIN_JOIN_NOT_PREPARED','Prepare the Computer account before enabling it.');
+  if(membership.computerName&&membership.computerName.toLowerCase()!==caller.result.toLowerCase())
+    return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED','The prepared Computer account belongs to a different Windows computer name.');
   if((selected.flags&mask)!==mask)return fail('DOMAIN_JOIN_DC_CAPABILITY','The selected DC must advertise DS, LDAP, writable and KDC capabilities.');
   const domain=state.domains[membership.domainId],dc=state.domainControllers[membership.domainControllerId];
   if(!domain||!dc||dc.domainId!==domain.id||domain.domainGuid.toLowerCase()!==selected.domainGuid.toLowerCase()||
@@ -220,7 +222,8 @@ function publicMembership(lab: LabRecord, machineId: string) {
   return pending ? { kind: pending.kind, phase, secureChannelState,
     accountEnabled:phase!=='account-provisioned',
     domainId: pending.domainId, domainControllerId: pending.domainControllerId,
-    computerObjectId: pending.computerObjectId, preparedAt: pending.preparedAt,
+    computerObjectId: pending.computerObjectId, ...(pending.computerName ? { computerName: pending.computerName } : {}),
+    preparedAt: pending.preparedAt,
     credentialState: pending.machineTrustRef ? 'paired' as const : 'legacy-verifier' as const,
     domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
     domainNetbiosName: lab.runtimeState.domains[pending.domainId].netbiosName,
