@@ -742,6 +742,34 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     );
     expect(secondDcContext?.domainControllerId).toBe(secondDc.id);
     expect(secondDcContext?.tokenSids).toContain(domain.domainSid + '-512');
+
+    state().machineCapabilities['server-01'].installedRoles.push('DNS');
+    state().machineCapabilities['server-01'].windowsServices.DNS = 'running';
+    expect(await protocol.manageDns(labId, 'server-01', 'dns.service.sync', undefined,
+      { installed: true, status: 'running' })).toMatchObject({ ok: true });
+    const secondDnsRegistration = await engine.execute(labId, 'server-01', clientRuntimeId,
+      'dc.dns.register', {
+        domainControllerId: secondDc.id, expectedRevision: state().directoryRevision
+      }, 'corr-register-second-dc-dns');
+    expect(secondDnsRegistration).toMatchObject({
+      ok: true, result: { fqdn: 'member01.corp.example.test.' }
+    });
+    const domainDnsPartition = Object.values(state().directoryPartitions).find(item =>
+      item.namingContextDn === 'DC=DomainDnsZones,DC=corp,DC=example,DC=test')!;
+    const sourceDnsReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === dc.id && item.partitionId === domainDnsPartition.id)!;
+    const secondDnsReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === secondDc.id && item.partitionId === domainDnsPartition.id)!;
+    const sourceDnsZone = Object.values(sourceDnsReplica.dnsZones || {})[0];
+    const secondDnsZone = Object.values(secondDnsReplica.dnsZones || {})[0];
+    expect(secondDnsZone.records).toEqual(sourceDnsZone.records);
+    expect(secondDnsZone.records.filter(record => record.type === 'SRV' && record.ownerName === '_ldap._tcp')
+      .map(record => record.data.target).sort()).toEqual([
+        'member01.corp.example.test.', 'server02.corp.example.test.'
+      ]);
+    expect(secondDnsZone.records.filter(record => record.type === 'A' && record.ownerName === '@')
+      .map(record => record.data.address).sort()).toEqual(['192.168.10.10', '192.168.10.11']);
+
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
       .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
   });
