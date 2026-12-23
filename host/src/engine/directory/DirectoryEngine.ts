@@ -1,5 +1,6 @@
 import type {
   AccessControlEntry,
+  AttributeReplicationMetadata,
   DirectoryAttributeValue,
   DirectoryEvent,
   DirectoryObjectRecord,
@@ -327,6 +328,52 @@ function addDefaultGpoApplyAce(replica: DirectoryReplicaState, gpo: DirectoryObj
   }
 }
 
+function recordObjectReplicationChange(
+  replica: DirectoryReplicaState,
+  object: DirectoryObjectRecord,
+  now: number,
+  usn: number
+): void {
+  const previous = replica.objectReplicationMetadata[object.id];
+  replica.objectReplicationMetadata[object.id] = {
+    objectId: object.id,
+    version: (previous?.version || 0) + 1,
+    originatingChangeTime: now,
+    originatingInvocationId: replica.invocationId,
+    originatingUsn: usn,
+    localUsn: usn
+  };
+}
+
+function tombstoneLinkedValue(
+  replica: DirectoryReplicaState,
+  linkId: string,
+  allocator: { value: number }
+): void {
+  const link = replica.linkedValues[linkId];
+  if (!link) return;
+  const usn = ++allocator.value;
+  replica.deletedLinkedValues[linkId] = {
+    ...link,
+    version: link.version + 1,
+    originatingInvocationId: replica.invocationId,
+    originatingUsn: usn
+  };
+  delete replica.linkedValues[linkId];
+  replica.highestCommittedUsn = usn;
+  replica.revision += 1;
+}
+
+function compareReplicationMetadata(
+  left: { version: number; originatingChangeTime: number; originatingInvocationId: string; originatingUsn: number },
+  right: { version: number; originatingChangeTime: number; originatingInvocationId: string; originatingUsn: number }
+): number {
+  return left.version - right.version
+    || left.originatingChangeTime - right.originatingChangeTime
+    || left.originatingInvocationId.localeCompare(right.originatingInvocationId)
+    || left.originatingUsn - right.originatingUsn;
+}
+
 function addObject(
   replica: DirectoryReplicaState,
   partitionId: string,
@@ -386,6 +433,7 @@ function addObject(
     usnChanged: usn
   };
   replica.objects[objectId] = object;
+  recordObjectReplicationChange(replica, object, now, usn);
   for (const attributeName of Object.keys(attributes)) {
     replica.attributeReplicationMetadata[objectId + ':' + attributeName.toLowerCase()] = {
       objectId,
@@ -441,9 +489,11 @@ function createReplica(
     objects: {},
     securityDescriptors: {},
     linkedValues: {},
+    deletedLinkedValues: {},
     invocationId,
     highestCommittedUsn: 0,
     upToDatenessVector: {},
+    objectReplicationMetadata: {},
     attributeReplicationMetadata: {},
     revision: 0
   };
@@ -2059,6 +2109,7 @@ function updateDirectorySubtreeDns(
     }
     object.modifiedAt = now;
     object.usnChanged = ++allocator.value;
+    recordObjectReplicationChange(replica, object, now, object.usnChanged);
   }
   replica.highestCommittedUsn = allocator.value;
   replica.revision += 1;
