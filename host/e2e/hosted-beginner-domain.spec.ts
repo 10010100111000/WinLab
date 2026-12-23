@@ -24,7 +24,23 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
   if (user) await userField.fill(user);
   await login.getByPlaceholder('Password', { exact: true }).fill(password);
   await login.getByTitle('Submit').click();
-  await expect(login).toHaveCount(0, { timeout: 25_000 });
+  try {
+    await expect(login).toHaveCount(0, { timeout: 25_000 });
+  } catch (cause) {
+    const diagnostic = await frame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const safe = async (work: () => Promise<any>) => { try { return await work(); } catch (error: any) { return { error: error?.code || error?.message || String(error) }; } };
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
+          principalName: ws.session?.principalName, authenticationType: ws.session?.authenticationType },
+        directorySession: await safe(() => ws.directory.session()),
+        membership: await safe(() => ws.directory.joinStatus()),
+        ticketCache: await safe(() => ws.protocol.kerberos.listCache())
+      };
+    });
+    throw new Error('Interactive sign-in did not complete: ' + JSON.stringify(diagnostic), { cause });
+  }
   await expect(frame.locator('#taskbar')).toBeVisible();
 }
 

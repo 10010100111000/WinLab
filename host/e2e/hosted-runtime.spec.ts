@@ -1440,7 +1440,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     authenticated: true, principalSid: domainInteractiveLogon.session.principalSid, authenticationType: 'kerberos'
   });
   expect(domainInteractiveLogon.ticketCache).toMatchObject({
-    principalSid: domainInteractiveLogon.session.principalSid, realm: 'integration.example.test'
+    principalSid: domainInteractiveLogon.session.principalSid, realm: 'INTEGRATION.EXAMPLE.TEST'
   });
   expect(domainInteractiveLogon.ticketCache.tickets).toHaveLength(1);
   expect(domainInteractiveLogon.ticketCache.tickets[0]).toMatchObject({ kind: 'TGT', serverName: 'krbtgt/INTEGRATION.EXAMPLE.TEST' });
