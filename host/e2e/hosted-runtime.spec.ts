@@ -3789,8 +3789,9 @@ test('interactive administrator logon models UAC split tokens and policy excepti
     const adminPair = ws.sec.createUacTokenPair(admin);
     const standardPair = ws.sec.createUacTokenPair(standard);
     const builtInDefault = ws.sec.createUacTokenPair(builtIn);
+    const sessionAdmin = { ...admin, authenticationId: null };
 
-    ws.shell.startSession('uac-admin', admin);
+    ws.shell.startSession('uac-admin', sessionAdmin);
     const sessionPair = ws.session.uac;
     const sessionAuthenticationId = { ...ws.session.authenticationId };
     const logonConsole = new ws.term.TextConsole();
@@ -3803,7 +3804,7 @@ test('interactive administrator logon models UAC split tokens and policy excepti
     const lockAuthenticationId = { ...ws.session.authenticationId };
     // A new sign-in after sign-out creates a new LSA logon session.
     ws.session.resume = false;
-    ws.shell.startSession('uac-admin', admin);
+    ws.shell.startSession('uac-admin', sessionAdmin);
     const nextAuthenticationId = { ...ws.session.authenticationId };
     const console = new ws.term.TextConsole();
     const cmd = new ws.term.CmdSession({ console });
