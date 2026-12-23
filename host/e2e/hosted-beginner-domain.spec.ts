@@ -182,6 +182,10 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   await expect(joined.locator('.msgbox-text')).toContainText('Welcome to the ' + domain + ' domain.');
   await joined.getByRole('button', { name: 'OK', exact: true }).click();
   await expect(memberProperties.locator('.member')).toHaveText(domain);
+  await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
+  await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
+  await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(member, dcPassword, undefined, 'TRAINING\\Administrator');
   const joinedComputerIdentity = await member.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const status = await ws.directory.joinStatus();
@@ -200,10 +204,6 @@ test('a learner promotes a server and joins a second machine after setting DNS',
     'host/' + hostname, 'host/' + hostname + '.' + domain,
     'restrictedkrbhost/' + hostname, 'restrictedkrbhost/' + hostname + '.' + domain
   ]));
-  await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
-  await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
-  await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
-  await signIn(member, dcPassword, undefined, 'TRAINING\\Administrator');
   await runApp(member, 'powershell');
   await command(member, 'whoami');
   const domainOutput = member.locator('.term-page:visible .term-out');
