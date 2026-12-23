@@ -1493,7 +1493,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.locator('#overlays .overlay.lock').click();
   const unlockLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(unlockLogin).toBeVisible();
-  await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('.\\\\Administrator');
+  await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(unlockLogin.locator('.msg')).toHaveText(/do not match the account that locked this session/i);
@@ -1508,7 +1508,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(rejectedUnlock.latestFailure).toContain('7 (Unlock)');
 
   // The same principal resumes the existing session and retains its AuthenticationId.
-  await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(unlockLogin).toHaveCount(0, { timeout: 20_000 });
