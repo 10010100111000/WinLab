@@ -940,16 +940,6 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 });
 
 export type ValidatedLabRecord = z.infer<typeof LabRecordSchema>;
- || dns?.value.toLowerCase() !== name + '.' + domain.dnsName.toLowerCase() ||
-      uac?.value !== expectedUac || (channelState==='established'&&phase!=='joined') ||
-      primary?.value !== expectedPrimaryGroup || preparedAccounts.has(pending.computerObjectId)) {
-      issue(path, 'Membership requires a unique Computer whose UAC matches its recorded lifecycle phase in the writable Domain Replica.');
-    }
-    preparedAccounts.add(pending.computerObjectId);
-  }
-
-  for (const [replicaId, replica] of Object.entries(runtimeState.directoryReplicas)) {
-    if (replica.id !== replicaId) issue(['runtimeState', 'directoryReplicas', replicaId, 'id'], 'Directory Replica record key must equal Replica.id.');
     if (!runtimeState.directoryPartitions[replica.partitionId]) issue(['runtimeState', 'directoryReplicas', replicaId, 'partitionId'], 'Directory Replica references a missing Partition.');
     if (!runtimeState.domainControllers[replica.domainControllerId]) issue(['runtimeState', 'directoryReplicas', replicaId, 'domainControllerId'], 'Directory Replica references a missing Domain Controller.');
     const pair = replica.domainControllerId + ':' + replica.partitionId;
