@@ -34,6 +34,9 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
         systemDomain: ws.state.system.domain,
         domainRole: ws.state.system.domainRole,
         runtimeStatus: ws.runtime?.status,
+        runtimeMachineId: ws.runtime?.initPayload?.machineId,
+        netbiosDomain: ws.sys.netbiosDomain?.(),
+        joinStatus: ws.directory?.joinStatus ? ws.directory.joinStatus().catch((error: any) => ({ error: error?.code || error?.message || String(error) })) : null,
         session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
           principalName: ws.session?.principalName, authenticationType: ws.session?.authenticationType },
         signInError: ws.directory.getLastSignInError()
