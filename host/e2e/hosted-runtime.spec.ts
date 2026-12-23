@@ -3714,20 +3714,20 @@ test('interactive administrator logon models UAC split tokens and policy excepti
     const admin = {
       principalSid: domainSid + '-1101',
       principalName: 'uac-admin',
-      accountAuthority: 'local',
+      accountAuthority: 'local', logonType: 2, logonTypeName: 'Interactive',
       tokenSids: [domainSid + '-1101', 'S-1-5-32-544'],
       authenticationId: { lowPart: 77, highPart: 9 }
     };
     const standard = {
       principalSid: domainSid + '-1102',
       principalName: 'uac-user',
-      accountAuthority: 'local',
+      accountAuthority: 'local', logonType: 2, logonTypeName: 'Interactive',
       tokenSids: [domainSid + '-1102', 'S-1-5-32-545']
     };
     const builtIn = {
       principalSid: domainSid + '-500',
       principalName: 'Administrator',
-      accountAuthority: 'local',
+      accountAuthority: 'local', logonType: 2, logonTypeName: 'Interactive',
       tokenSids: [domainSid + '-500', 'S-1-5-32-544']
     };
     const adminPair = ws.sec.createUacTokenPair(admin);
