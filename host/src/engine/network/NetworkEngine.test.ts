@@ -351,7 +351,8 @@ describe('Network Engine v1', () => {
     const contexts=new NetlogonSecurityContexts(()=>time),registry=new RpcEndpointRegistry();
     const syntax={uuid:'12345678-abcd-4000-8000-123456789abc',major:1,minor:0};
     registry.register({labId:binding.labId,machineId:binding.dcMachineId,address:binding.dcAddress,port:binding.port,
-      available:()=>true,security:{supportsHeaderSigning:true,protectedOpnums:[0],unprotectedOpnums:[],accept:(ctx,id,token)=>contexts.accept(ctx,id,token),
+      available:()=>true,security:{supportsHeaderSigning:true,authenticationServices:[0x44],protectedOpnums:[0],unprotectedOpnums:[],
+        accept:async(ctx,id,token)=>{const context=await contexts.accept(ctx,id,token);return context?{context,responseToken:new Uint8Array(12)}:null;},
         validate:ctx=>contexts.validate(ctx),close:id=>contexts.close(id)},
       interfaces:[{syntax,operations:new Map([[0,(stub:Uint8Array)=>{
         calls++;const reader=new NdrReader(stub);const n=reader.u32();reader.finish();

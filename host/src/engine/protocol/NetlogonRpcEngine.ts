@@ -10,7 +10,7 @@ import { randomClientChallenge } from './NetlogonCrypto';
 import { NetlogonChallengeServer, prepareNetlogonAuthenticate3, NETLOGON_NEG_SUPPORTS_AES,
   NETLOGON_NEG_SUPPORTS_SECURE_RPC, NETLOGON_NEG_SUPPORTS_PASSWORD_SET2, WORKSTATION_SECURE_CHANNEL,
   NetlogonSessionMaterial, type NetlogonAccount, type NetlogonPeer } from './NetlogonNegotiation';
-import type { NetlogonBindNames } from './NetlogonBindWire';
+import { encodeNlAuthResponse, type NetlogonBindNames } from './NetlogonBindWire';
 import { encryptNetlogonPassword } from './NetlogonSsp';
 import { RPC_SECURITY_AUTHN_NETLOGON } from './RpcSecurityContext';
 import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, decodeReqChallenge, encodeReqChallengeResponse,
