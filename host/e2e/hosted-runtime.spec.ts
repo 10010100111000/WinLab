@@ -1480,9 +1480,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     + (domainInteractiveLogon.session.authenticationId.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
     + ':0x'
     + (domainInteractiveLogon.session.authenticationId.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
-  expect(domainInteractiveLogon.logonAudit).toContain('Logon Type:\\t\\t2 (Interactive)');
-  expect(domainInteractiveLogon.logonAudit).toContain('Authentication Package:\\t\\tKerberos');
-  expect(domainInteractiveLogon.logonAudit).toContain('Logon ID:\\t\\t' + expectedDomainLogonId);
+  expect(domainInteractiveLogon.logonAudit).toContain('Logon Type:\t\t2 (Interactive)');
+  expect(domainInteractiveLogon.logonAudit).toContain('Authentication Package:\t\tKerberos');
+  expect(domainInteractiveLogon.logonAudit).toContain('Logon ID:\t\t' + expectedDomainLogonId);
 
   // A different valid account cannot unlock another principal's existing desktop.
   const logon4624BeforeUnlock = await clientFrame.evaluate(() =>
