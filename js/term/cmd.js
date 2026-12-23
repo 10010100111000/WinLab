@@ -43,6 +43,7 @@
     constructor(o = {}) {
       this.console = o.console;
       this.kind = 'cmd';
+      this.processToken = o.processToken || WS.session?.uac?.currentToken || null;
       this.cwd = o.cwd || 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator');
       this.driveCwd = { [this.cwd[0].toUpperCase()]: this.cwd };
       this.env = {};
