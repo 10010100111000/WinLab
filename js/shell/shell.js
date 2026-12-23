@@ -79,6 +79,11 @@
 
   function wallpaperStyle() { return getComputedStyle(document.getElementById('wallpaper')).background; }
   const now = () => (WS.sys.now ? WS.sys.now() : new Date());
+  function formatLogonId(id) {
+    if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
+    return '0x' + (id.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
+      + ':' + (id.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
+  }
 
   function publishRuntimeLifecycle(machinePowerState, bootState, reason) {
     if (!(WS.runtime && WS.runtime.hosted && WS.runtime.publishLifecycle)) return;
@@ -240,11 +245,6 @@
       : Promise.resolve(null);
     const submit = async () => {
       const attemptedName = name ? name.value.trim() : defaultUser;
-      const formatLogonId = id => {
-        if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
-        return '0x' + (id.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
-          + ':0x' + (id.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
-      };
       const recordLogon = (id, account, accountDomain, identity = null, failureReason = null) => {
         if (!WS.evt || !WS.evt.audit) return null;
         const type = identity && Number.isSafeInteger(identity.logonType)
