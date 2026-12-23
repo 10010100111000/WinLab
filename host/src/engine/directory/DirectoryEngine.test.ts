@@ -464,12 +464,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(repository.lab).toEqual(beforePromotionPreflight);
 
-    const targetDns = nic.dnsServers;
-    nic.dnsServers = [];
+    const targetNetworkNics = Object.values(state().machineNetworks['server-01'].interfaces)
+      .filter(item => item.adminState === 'up');
+    const targetDns = targetNetworkNics.map(item => ({ item, dnsServers: [...item.dnsServers] }));
+    for (const item of targetNetworkNics) item.dnsServers = [];
     expect(await promotionPreflight()).toMatchObject({
       ok: false, error: { code: 'DIRECTORY_DNS_NOT_CONFIGURED' }
     });
-    nic.dnsServers = targetDns;
+    for (const saved of targetDns) saved.item.dnsServers = saved.dnsServers;
 
     const sourceKdcState = state().machineCapabilities['server-02'].windowsServices.Kdc;
     state().machineCapabilities['server-02'].windowsServices.Kdc = 'stopped';
