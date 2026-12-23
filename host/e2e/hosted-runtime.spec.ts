@@ -1697,16 +1697,32 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
 
   // An explicit local alias membership adds the local Administrators SID,
   // making the same allow-list applicable to this Domain Admin.
-  const localAdminMembership = await clientFrame.evaluate(async () => {
+  const localAdminMembership = await clientFrame.evaluate(async (issuedTokenSids: string[]) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domain = (await ws.directory.domain()).result;
     const sid = domain.domainSid + '-512';
     const added = ws.local.addDomainMember('Administrators', sid, domain.netbiosName + String.fromCharCode(92) + 'Domain Admins');
+    const group = ws.local.group('Administrators');
+    const projectedToken = ws.sec.memberLogonTokenSids(issuedTokenSids);
+    const allowDecision = ws.sec.userRightAllows(
+      'SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', projectedToken
+    );
     await ws.directory.signOut();
     ws.shell.signOut();
-    return { added, sid };
-  });
+    return {
+      added, sid,
+      issuedTokenContainsDomainAdmins: issuedTokenSids.some(value => value.toLowerCase() === sid.toLowerCase()),
+      storedDomainMembers: group?.domainMembers || [],
+      projectedToken,
+      projectedTokenContainsLocalAdministrators: projectedToken.includes('S-1-5-32-544'),
+      allowDecision,
+      userRights: ws.state.security.userRights || {}
+    };
+  }, previouslyIssuedTokenSids);
   expect(localAdminMembership.added.ok).toBe(true);
+  expect(localAdminMembership.issuedTokenContainsDomainAdmins).toBe(true);
+  expect(localAdminMembership.projectedTokenContainsLocalAdministrators).toBe(true);
+  expect(localAdminMembership.allowDecision).toBe(true);
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const explicitAdminLogin = clientFrame.locator('#overlays .overlay.login');
@@ -1714,7 +1730,24 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await explicitAdminLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await explicitAdminLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await explicitAdminLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
-  await expect(explicitAdminLogin).toHaveCount(0);
+  try {
+    await expect(explicitAdminLogin).toHaveCount(0, { timeout: 20_000 });
+  } catch (cause) {
+    const diagnostic = await clientFrame.evaluate(() => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const group = ws.local.group('Administrators');
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        groupDomainMembers: group?.domainMembers || [],
+        userRights: ws.state.security.userRights || {},
+        projectedToken: ws.sec.memberLogonTokenSids(ws.session?.tokenSids || []),
+        session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
+          tokenSids: ws.session?.tokenSids, authenticationType: ws.session?.authenticationType }
+      };
+    });
+    throw new Error('Domain Admin logon failed after local Administrators mapping: '
+      + JSON.stringify(diagnostic), { cause });
+  }
   const explicitAdminToken = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(explicitAdminToken.tokenSids).toContain('S-1-5-32-544');
 
