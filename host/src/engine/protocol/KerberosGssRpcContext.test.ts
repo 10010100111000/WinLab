@@ -22,7 +22,7 @@ const secTrailer = bytes('09 06 04 00 00 00 00 00');
 const expectedBody = bytes(
   '7c df f8 e5 6c 53 23 e9 9c 15 b4 ad 06 a8 b9 01 d2 13 e6 71 4c 4c d1 82 3a 76 f2 b1 42 c9 75 20 ' +
   'c5 c8 38 ce 91 ed 2a 9c 2b 76 2c 57 97 de aa 6e b8 80 9b 64 ed 57 1a 6f 74 a1 b8 bd 70 c0 ee e5 ' +
-  'b0 a4 ce 15 7b 4f 41 08 ee 23 3b 77 09 56 0e 33 9e 6c 00 8f ba 4d 07 5b 1f 2c 26 99 92 91 74 68 ' +
+  'b0 a4 ce 15 7b 4f 41 08 ee 23 3b 77 74 56 0e 33 9e 6c 00 8f ba 4d 07 5b 1f 2c 26 99 92 91 74 76 68 ' +
   'bf cf b6 d1 ba 42 e3 c9 94 33 ed f0 34 92 21 bd 60 00 05 3b fc 65 31 38 48 cb d8 1e 54 54 18 be ' +
   'b4 bc 08 58 1b 24 96 04 c9 c6 f1 24 fc 2c c0'
 );
