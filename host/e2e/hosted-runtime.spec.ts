@@ -1493,6 +1493,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.locator('#overlays .overlay.lock').click();
   const unlockLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(unlockLogin).toBeVisible();
+  const localUnlockProbe = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const localAdmin = ws.local?.user('Administrator');
+    return { machineName: ws.sys.name, isDomainController: ws.sys.isDC(),
+      domainRole: ws.state.system.domainRole, localSamAvailable: ws.local?.available(),
+      localAdminExists: !!localAdmin, localAdminEnabled: localAdmin?.enabled,
+      localAdminPasswordMatches: ws.state.system.adminPassword === 'Hosted-Test-Local!2026',
+      qualifiedLookupExists: !!ws.local?.user('.\\Administrator') };
+  });
+  expect(localUnlockProbe).toMatchObject({ isDomainController: false, localSamAvailable: true,
+    localAdminExists: true, localAdminEnabled: true, localAdminPasswordMatches: true, qualifiedLookupExists: true });
   await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
