@@ -770,6 +770,96 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(secondDnsZone.records.filter(record => record.type === 'A' && record.ownerName === '@')
       .map(record => (record.data as { address: string }).address).sort()).toEqual(['192.168.10.10', '192.168.10.11']);
 
+    const drsUser = await createDirectoryObject('user', 'drs-user', {
+      displayName: [{ type: 'string', value: 'DRS User v1' }]
+    });
+    const drsGroup = await createDirectoryObject('group', 'DRS-Readers');
+    const addedMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.add', {
+      groupId: drsGroup.id, memberId: drsUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-add-member');
+    expect(addedMember.ok).toBe(true);
+
+    const sourceDomainReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
+    const destinationDomainReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === secondDc.id && item.partitionId === domain.namingContextPartitionId)!;
+    const syncDomain = (correlationId: string) => engine.execute(
+      labId, 'server-01', clientRuntimeId, 'replica.sync', {
+        sourceDcId: dc.id, partitionId: domain.namingContextPartitionId,
+        expectedRevision: state().directoryRevision
+      }, correlationId
+    );
+    const firstSync = await syncDomain('corr-drs-first-sync');
+    expect(firstSync).toMatchObject({
+      ok: true,
+      result: {
+        sourceDomainControllerId: dc.id,
+        destinationDomainControllerId: secondDc.id,
+        objectsApplied: expect.any(Number),
+        linksAdded: 1
+      }
+    });
+    expect(destinationDomainReplica.objects[drsUser.id]).toMatchObject({
+      objectGuid: drsUser.objectGuid,
+      attributes: { displayName: [{ type: 'string', value: 'DRS User v1' }] }
+    });
+    expect(destinationDomainReplica.objects[drsGroup.id]).toMatchObject({ objectGuid: drsGroup.objectGuid });
+    expect(Object.values(destinationDomainReplica.linkedValues)).toEqual([
+      expect.objectContaining({
+        sourceObjectId: drsGroup.id, targetObjectId: drsUser.id, kind: 'member',
+        originatingInvocationId: sourceDomainReplica.invocationId
+      })
+    ]);
+    expect(destinationDomainReplica.objectReplicationMetadata[drsUser.id].originatingInvocationId)
+      .toBe(sourceDomainReplica.invocationId);
+    expect(destinationDomainReplica.objectReplicationMetadata[drsUser.id].localUsn)
+      .toBe(destinationDomainReplica.objects[drsUser.id].usnChanged);
+    expect(destinationDomainReplica.upToDatenessVector[sourceDomainReplica.invocationId])
+      .toBe(sourceDomainReplica.highestCommittedUsn);
+
+    const noOpSync = await syncDomain('corr-drs-no-op-sync');
+    expect(noOpSync).toMatchObject({
+      ok: true, result: { changed: false, objectsApplied: 0, attributesApplied: 0, linksAdded: 0, linksRemoved: 0 }
+    });
+
+    const changedUser = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
+      objectId: drsUser.id,
+      attributes: { displayName: [{ type: 'string', value: 'DRS User v2' }] },
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-update-user');
+    expect(changedUser.ok).toBe(true);
+    expect(await syncDomain('corr-drs-attribute-update')).toMatchObject({
+      ok: true, result: { attributesApplied: expect.any(Number) }
+    });
+    expect(destinationDomainReplica.objects[drsUser.id].attributes.displayName)
+      .toEqual([{ type: 'string', value: 'DRS User v2' }]);
+
+    const removedMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.remove', {
+      groupId: drsGroup.id, memberId: drsUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-remove-member');
+    expect(removedMember.ok).toBe(true);
+    expect(await syncDomain('corr-drs-link-tombstone')).toMatchObject({
+      ok: true, result: { linksRemoved: 1 }
+    });
+    expect(Object.values(destinationDomainReplica.linkedValues).some(link =>
+      link.sourceObjectId === drsGroup.id && link.targetObjectId === drsUser.id
+    )).toBe(false);
+    expect(Object.values(destinationDomainReplica.deletedLinkedValues).some(link =>
+      link.sourceObjectId === drsGroup.id && link.targetObjectId === drsUser.id
+    )).toBe(true);
+
+    const savedCursor = destinationDomainReplica.upToDatenessVector[sourceDomainReplica.invocationId];
+    destinationDomainReplica.upToDatenessVector[sourceDomainReplica.invocationId] =
+      sourceDomainReplica.highestCommittedUsn + 1;
+    const rollbackSnapshot = structuredClone(repository.lab);
+    expect(await syncDomain('corr-drs-usn-rollback')).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_REPLICATION_USN_ROLLBACK' }
+    });
+    expect(repository.lab).toEqual(rollbackSnapshot);
+    destinationDomainReplica.upToDatenessVector[sourceDomainReplica.invocationId] = savedCursor!;
+
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
       .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
   });
