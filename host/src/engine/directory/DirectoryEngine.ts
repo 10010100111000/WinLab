@@ -2,6 +2,7 @@ import type {
   AccessControlEntry,
   DirectoryAttributeValue,
   DirectoryEvent,
+  DirectoryLinkedValue,
   DirectoryObjectRecord,
   DirectoryPartitionState,
   DirectoryReplicaState,
@@ -365,6 +366,39 @@ function recordDirectoryAttributeReplicationChange(
   };
 }
 
+function compareLinkedValueReplicationMetadata(
+  left: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingInvocationId' | 'originatingUsn'>,
+  right: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingInvocationId' | 'originatingUsn'>
+): number {
+  return left.version - right.version
+    || left.originatingInvocationId.localeCompare(right.originatingInvocationId)
+    || left.originatingUsn - right.originatingUsn
+    || left.id.localeCompare(right.id);
+}
+
+function sameLinkedValueIdentity(left: DirectoryLinkedValue, right: DirectoryLinkedValue): boolean {
+  return left.partitionId === right.partitionId
+    && left.kind === right.kind
+    && left.sourceObjectId === right.sourceObjectId
+    && left.targetObjectId === right.targetObjectId;
+}
+
+function writeLinkedValueTombstone(
+  replica: DirectoryReplicaState,
+  link: DirectoryLinkedValue,
+  allocator: { value: number },
+  version = link.version + 1
+): void {
+  const usn = ++allocator.value;
+  replica.deletedLinkedValues[link.id] = {
+    ...link,
+    version,
+    originatingInvocationId: replica.invocationId,
+    originatingUsn: usn,
+    localUsn: usn
+  };
+}
+
 function tombstoneLinkedValue(
   replica: DirectoryReplicaState,
   linkId: string,
@@ -372,16 +406,9 @@ function tombstoneLinkedValue(
 ): void {
   const link = replica.linkedValues[linkId];
   if (!link) return;
-  const usn = ++allocator.value;
-  replica.deletedLinkedValues[linkId] = {
-    ...link,
-    version: link.version + 1,
-    originatingInvocationId: replica.invocationId,
-    originatingUsn: usn,
-    localUsn: usn
-  };
+  writeLinkedValueTombstone(replica, link, allocator);
   delete replica.linkedValues[linkId];
-  replica.highestCommittedUsn = usn;
+  replica.highestCommittedUsn = allocator.value;
   replica.revision += 1;
 }
 
@@ -2288,12 +2315,32 @@ function applyDirectoryReplicaChanges(
 
   for (const [linkId, sourceLink] of Object.entries(source.linkedValues)) {
     if (!metadataIsNew(sourceLink)) continue;
-    const existing = destination.linkedValues[linkId];
-    const tombstone = destination.deletedLinkedValues[linkId];
-    if (tombstone && tombstone.version >= sourceLink.version) continue;
-    if (existing && (existing.version > sourceLink.version
-      || (existing.version === sourceLink.version
-        && existing.originatingUsn >= sourceLink.originatingUsn))) continue;
+    const currentTombstone = destination.deletedLinkedValues[linkId];
+    if (currentTombstone && compareLinkedValueReplicationMetadata(currentTombstone, sourceLink) >= 0) continue;
+
+    const logicalCandidates = Object.values(destination.linkedValues)
+      .filter(candidate => sameLinkedValueIdentity(candidate, sourceLink));
+    let winner: DirectoryLinkedValue = sourceLink;
+    for (const candidate of logicalCandidates) {
+      if (compareLinkedValueReplicationMetadata(candidate, winner) >= 0) winner = candidate;
+    }
+
+    if (winner !== sourceLink) {
+      if (winner.id !== sourceLink.id) {
+        const rejectedTombstone = destination.deletedLinkedValues[linkId];
+        const version = Math.max(sourceLink.version, rejectedTombstone?.version || 0) + 1;
+        writeLinkedValueTombstone(destination, sourceLink, allocator, version);
+      }
+      continue;
+    }
+
+    for (const candidate of logicalCandidates) {
+      if (candidate.id === linkId) continue;
+      writeLinkedValueTombstone(destination, candidate, allocator);
+      delete destination.linkedValues[candidate.id];
+      linksRemoved += 1;
+    }
+
     const localUsn = ++allocator.value;
     destination.linkedValues[linkId] = { ...structuredClone(sourceLink), localUsn };
     delete destination.deletedLinkedValues[linkId];
@@ -2304,8 +2351,8 @@ function applyDirectoryReplicaChanges(
     if (!metadataIsNew(sourceTombstone)) continue;
     const existing = destination.linkedValues[linkId];
     const currentTombstone = destination.deletedLinkedValues[linkId];
-    if (currentTombstone && currentTombstone.version > sourceTombstone.version) continue;
-    if (existing && existing.version > sourceTombstone.version) continue;
+    if (currentTombstone && compareLinkedValueReplicationMetadata(currentTombstone, sourceTombstone) > 0) continue;
+    if (existing && compareLinkedValueReplicationMetadata(existing, sourceTombstone) > 0) continue;
     const localUsn = ++allocator.value;
     if (existing) {
       delete destination.linkedValues[linkId];

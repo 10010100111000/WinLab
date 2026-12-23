@@ -848,6 +848,7 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       }
     }
 
+    const linkedValueIdentities = new Set<string>();
     const distinguishedNames = new Set<string>();
     for (const [objectId, object] of Object.entries(replica.objects)) {
       if (object.machineTrustRef && !preparedAccounts.has(objectId)) {
@@ -885,6 +886,11 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     }
     for (const [linkId, link] of Object.entries(replica.linkedValues)) {
       if (link.id !== linkId) issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId, 'id'], 'Linked Value key must equal LinkedValue.id.');
+      const identity = JSON.stringify([link.partitionId, link.kind, link.sourceObjectId, link.targetObjectId]);
+      if (linkedValueIdentities.has(identity)) {
+        issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId], 'A Replica cannot contain duplicate active Linked Values for the same source, target and kind.');
+      }
+      linkedValueIdentities.add(identity);
       if (link.partitionId !== replica.partitionId) issue(['runtimeState', 'directoryReplicas', replicaId, 'linkedValues', linkId, 'partitionId'], 'Linked Value must belong to its Replica Partition.');
       const source = replica.objects[link.sourceObjectId];
       const target = replica.objects[link.targetObjectId];

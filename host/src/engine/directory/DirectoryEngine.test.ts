@@ -840,6 +840,52 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ok: true, result: { changed: false, objectsApplied: 0, attributesApplied: 0, linksAdded: 0, linksRemoved: 0 }
     });
 
+    const concurrentUser = await createDirectoryObject('user', 'drs-concurrent-user');
+    const concurrentGroup = await createDirectoryObject('group', 'DRS-Concurrent');
+    expect(await syncDomain('corr-drs-concurrent-seed')).toMatchObject({ ok: true });
+    const firstDcConcurrentAdd = await engine.execute(labId, dc.machineId, runtimeId, 'group.member.add', {
+      groupId: concurrentGroup.id,
+      memberId: concurrentUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-concurrent-add-first-dc');
+    const secondDcConcurrentAdd = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'group.member.add', {
+      groupId: concurrentGroup.id,
+      memberId: concurrentUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-concurrent-add-second-dc');
+    expect(firstDcConcurrentAdd.ok).toBe(true);
+    expect(secondDcConcurrentAdd.ok).toBe(true);
+    const firstDcConcurrentLink = Object.values(sourceDomainReplica().linkedValues).find(link =>
+      link.kind === 'member' && link.sourceObjectId === concurrentGroup.id && link.targetObjectId === concurrentUser.id)!;
+    const secondDcConcurrentLink = Object.values(destinationDomainReplica().linkedValues).find(link =>
+      link.kind === 'member' && link.sourceObjectId === concurrentGroup.id && link.targetObjectId === concurrentUser.id)!;
+    expect(firstDcConcurrentLink.id).not.toBe(secondDcConcurrentLink.id);
+
+    expect(await syncDomain('corr-drs-concurrent-add-forward')).toMatchObject({ ok: true });
+    const destinationConcurrentLinks = Object.values(destinationDomainReplica().linkedValues).filter(link =>
+      link.kind === 'member' && link.sourceObjectId === concurrentGroup.id && link.targetObjectId === concurrentUser.id);
+    expect(destinationConcurrentLinks).toHaveLength(1);
+    const convergedConcurrentLinkId = destinationConcurrentLinks[0].id;
+    const losingConcurrentLinkId = convergedConcurrentLinkId === firstDcConcurrentLink.id
+      ? secondDcConcurrentLink.id : firstDcConcurrentLink.id;
+    expect(destinationDomainReplica().deletedLinkedValues[losingConcurrentLinkId]).toBeDefined();
+
+    const reverseConcurrentSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-concurrent-add-reverse');
+    expect(reverseConcurrentSync).toMatchObject({ ok: true });
+    const sourceConcurrentLinks = Object.values(sourceDomainReplica().linkedValues).filter(link =>
+      link.kind === 'member' && link.sourceObjectId === concurrentGroup.id && link.targetObjectId === concurrentUser.id);
+    const destinationConcurrentLinksAfterReverse = Object.values(destinationDomainReplica().linkedValues).filter(link =>
+      link.kind === 'member' && link.sourceObjectId === concurrentGroup.id && link.targetObjectId === concurrentUser.id);
+    expect(sourceConcurrentLinks).toHaveLength(1);
+    expect(destinationConcurrentLinksAfterReverse).toHaveLength(1);
+    expect(sourceConcurrentLinks[0].id).toBe(convergedConcurrentLinkId);
+    expect(destinationConcurrentLinksAfterReverse[0].id).toBe(convergedConcurrentLinkId);
+    expect(sourceDomainReplica().deletedLinkedValues[losingConcurrentLinkId]).toBeDefined();
+
     const changedUser = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
       objectId: drsUser.id,
       attributes: { displayName: [{ type: 'string', value: 'DRS User v2' }] },
