@@ -737,10 +737,32 @@ Hosted joined-member interactive sign-in now uses the Host operation `auth.kerbe
 
 The KDC rejects disabled and locked user accounts. Cryptographically invalid PA-ENC-TIMESTAMP attempts update the modeled `badPwdCount`, `badPasswordTime` and `lockoutTime` according to the effective Domain account-lockout policy; a successful pre-authentication resets those counters. UPN sign-in is accepted only for the joined Domain suffix and is resolved to the account's sAMAccountName for the AS exchange. Logout revokes the Host Directory session and purges the Runtime-scoped Kerberos ticket cache. Offline cached interactive logon remains a separate local credential-verifier path and does not reuse an online TGT.
 
-LDAP Simple Bind remains independently available through the explicit LDAP client API for protocol exercises and directory search. It is no longer used as the Hosted member's interactive Windows-style sign-in. This milestone models WinLab's own interactive sign-in flow; it does **not** implement native Windows LogonUI, LSASS authentication packages, Windows Logon Session / LUID objects, multiple concurrent logon sessions, native Windows Domain Join, or native Windows acceptance of WinLab-issued tickets.
+LDAP Simple Bind remains independently available through the explicit LDAP client API for protocol exercises and directory search. It is no longer used as the Hosted member's interactive Windows-style sign-in. This milestone models WinLab's own interactive sign-in flow; it does **not** implement native Windows LogonUI, LSASS authentication packages, native LSA logon-session objects, native LUID allocation, multiple concurrent logon sessions, native Windows Domain Join, or native Windows acceptance of WinLab-issued tickets.
 
 ### Runtime AuthenticationId / LUID projection v0.1
 
 Each successful Runtime desktop logon creates a local simulated Windows `AuthenticationId` in LUID form (`HighPart` / `LowPart`). The Runtime uses a random boot-scoped high part and a monotonically increasing low part; the value is not persisted and is not a credential. `WS.session.authenticationId` carries the LUID, and both the current and linked UAC tokens carry the same AuthenticationId because they belong to the same logon session. Locking and unlocking the existing desktop preserves the value; signing out and creating a new desktop logon allocates a new value. `whoami /logonid` displays the current value in hexadecimal.
 
 This Runtime LUID is deliberately separate from the Host Directory Authentication Context's opaque session UUID. It is an educational projection for token / logon-session reasoning, not an implementation of LSASS LUID allocation, native `TOKEN_STATISTICS`, logon-session reference counting, or multiple simultaneous Windows logon sessions.
+
+### Runtime Windows Logon Type and account authority projection v0.2
+
+The Runtime now keeps two independent identity properties:
+
+- `accountAuthority`: `local` for a local SAM principal, or `domain` for a Directory principal. This selects the account namespace and determines whether member-machine local group expansion is applied.
+- `logonType`: the numeric Windows `SECURITY_LOGON_TYPE` value. `logonTypeName` is its readable name; it does not select the account namespace.
+
+The supported numeric values follow the Windows LSA enumeration: Interactive (2), Network (3), Batch (4), Service (5), Proxy (6), Unlock (7), NetworkCleartext (8), NewCredentials (9), RemoteInteractive (10), CachedInteractive (11), CachedRemoteInteractive (12), and CachedUnlock (13). Hosted online domain and local SAM desktop sign-ins use Interactive (2); offline domain credential verification uses CachedInteractive (11); Remote Desktop authorization returns RemoteInteractive (10). Unlock resumes the existing Runtime desktop and retains its AuthenticationId rather than creating a new desktop logon.
+
+User Rights Assignment is evaluated by logon type, with deny rights taking precedence over allow rights:
+
+| Logon type | Allow right | Deny right |
+|---|---|---|
+| Interactive / CachedInteractive | `SeInteractiveLogonRight` | `SeDenyInteractiveLogonRight` |
+| Batch | `SeBatchLogonRight` | `SeDenyBatchLogonRight` |
+| Service | `SeServiceLogonRight` | `SeDenyServiceLogonRight` |
+| RemoteInteractive / CachedRemoteInteractive | `SeRemoteInteractiveLogonRight` | `SeDenyRemoteInteractiveLogonRight` |
+
+The Runtime projects the corresponding well-known logon group SIDs into the authorization token: Interactive (`S-1-5-4`), Network (`S-1-5-2`), Batch (`S-1-5-3`), Service (`S-1-5-6`), and Remote Interactive (`S-1-5-14`), alongside Everyone and Authenticated Users. Network, NetworkCleartext, NewCredentials, Proxy, Unlock and CachedUnlock are represented in the type catalog; they do not create a desktop logon through this slice and are not treated as Interactive logons.
+
+Service and Batch currently expose the authentication-authorization boundary only. The simulator does not yet create a Windows service process token, schedule a batch task, implement service-account password management, virtual service accounts, or native SCM / Task Scheduler LSA logon packages. The user-right projection is an educational Runtime model, not native LSASS / LSA interoperability.
