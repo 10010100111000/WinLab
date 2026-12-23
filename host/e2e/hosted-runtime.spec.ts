@@ -1428,7 +1428,12 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   }
   const domainInteractiveLogon = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    return { session: { ...ws.session }, directorySession: await ws.directory.session(), ticketCache: await ws.protocol.kerberos.listCache() };
+    return {
+      session: { ...ws.session },
+      directorySession: await ws.directory.session(),
+      ticketCache: await ws.protocol.kerberos.listCache(),
+      logonAudit: [...ws.state.events.logs.Security].reverse().find((event: any) => event.id === 4624)?.message || ''
+    };
   });
   expect(domainInteractiveLogon.session).toMatchObject({
     loggedIn: true, principalName: 'Administrator', domain: 'integration.example.test',
@@ -1445,6 +1450,57 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   expect(domainInteractiveLogon.ticketCache.tickets).toHaveLength(1);
   expect(domainInteractiveLogon.ticketCache.tickets[0]).toMatchObject({ kind: 'TGT', serverName: 'krbtgt/INTEGRATION.EXAMPLE.TEST' });
+  const expectedDomainLogonId = '0x'
+    + (domainInteractiveLogon.session.authenticationId.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
+    + ':0x'
+    + (domainInteractiveLogon.session.authenticationId.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
+  expect(domainInteractiveLogon.logonAudit).toContain('Logon Type:\\t\\t2 (Interactive)');
+  expect(domainInteractiveLogon.logonAudit).toContain('Authentication Package:\\t\\tKerberos');
+  expect(domainInteractiveLogon.logonAudit).toContain('Logon ID:\\t\\t' + expectedDomainLogonId);
+
+  // A different valid account cannot unlock another principal's existing desktop.
+  const logon4624BeforeUnlock = await clientFrame.evaluate(() =>
+    (window as typeof window & { WS: any }).WS.state.events.logs.Security.filter((event: any) => event.id === 4624).length
+  );
+  await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.shell.lockSession());
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const unlockLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(unlockLogin).toBeVisible();
+  await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('.\\\\Administrator');
+  await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await unlockLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(unlockLogin.locator('.msg')).toHaveText(/do not match the account that locked this session/i);
+  const rejectedUnlock = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return { loggedIn: ws.session.loggedIn, resume: ws.session.resume, principalSid: ws.session.principalSid,
+      latestFailure: [...ws.state.events.logs.Security].reverse().find((event: any) => event.id === 4625)?.message || '' };
+  });
+  expect(rejectedUnlock).toMatchObject({
+    loggedIn: false, resume: true, principalSid: domainInteractiveLogon.session.principalSid
+  });
+  expect(rejectedUnlock.latestFailure).toContain('7 (Unlock)');
+
+  // The same principal resumes the existing session and retains its AuthenticationId.
+  await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await unlockLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(unlockLogin).toHaveCount(0, { timeout: 20_000 });
+  const resumedSession = await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return {
+      session: { ...ws.session },
+      successCount: ws.state.events.logs.Security.filter((event: any) => event.id === 4624).length,
+      lockEvent: [...ws.state.events.logs.Security].reverse().find((event: any) => event.id === 4800)?.message || '',
+      unlockEvent: [...ws.state.events.logs.Security].reverse().find((event: any) => event.id === 4801)?.message || ''
+    };
+  });
+  expect(resumedSession.session.loggedIn).toBe(true);
+  expect(resumedSession.session.principalSid).toBe(domainInteractiveLogon.session.principalSid);
+  expect(resumedSession.session.authenticationId).toEqual(domainInteractiveLogon.session.authenticationId);
+  expect(resumedSession.successCount).toBe(logon4624BeforeUnlock);
+  expect(resumedSession.lockEvent).toContain(expectedDomainLogonId);
+  expect(resumedSession.unlockEvent).toContain(expectedDomainLogonId);
   // Preserve the actual token snapshot before switching the selected Machine.
   // The Host UI replaces its Runtime iframe on machine switches, so the old
   // in-memory session cannot be inspected through the newly-created frame.
