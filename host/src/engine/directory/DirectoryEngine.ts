@@ -1720,12 +1720,16 @@ function listObjectMemberOfGroups(replica: DirectoryReplicaState, object: Direct
 // Internal transaction helper. Caller is responsible for revalidating the
 // selected DC, credentials, revisions and CreateChild permission.
 export function stageDomainJoinAccount(
-  lab: LabRecord, machineId: string, dc: DomainControllerState, domain: DomainState,
+  lab: LabRecord, machineId: string, computerName: string, dc: DomainControllerState, domain: DomainState,
   replica: DirectoryReplicaState, parent: DirectoryObjectRecord, credential: MachineTrustPair,
   actorSid: string, correlationId: string, now: number
 ): DirectoryEngineResult<{ computerObjectId: string }> {
   const machine = lab.runtimeState.machines[machineId];
-  const machineName = lab.blueprint.machines[machineId].displayName.toUpperCase();
+  const machineName = String(computerName || '').trim().toUpperCase();
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(machineName) || /^\d+$/.test(machineName)) {
+    return failure('DIRECTORY_INVALID_COMPUTER_NAME', 'The Runtime computer name must be a valid 1 to 15 character Windows name.');
+  }
+  if (!machine) return failure('DIRECTORY_NOT_FOUND', 'The member Machine does not exist.');
   const fqdn = machineName.toLowerCase() + '.' + domain.dnsName.toLowerCase();
   if (machine.domainMembership) return failure('DIRECTORY_OBJECT_EXISTS', 'A membership preparation already exists.');
   const attributes = {
