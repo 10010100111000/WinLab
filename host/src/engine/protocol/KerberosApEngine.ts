@@ -1,7 +1,7 @@
 import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
-import { kerberosAesDecrypt } from './KerberosAesCrypto';
+import { kerberosAesDecrypt, kerberosAesEncrypt } from './KerberosAesCrypto';
 import {
   decodePac,
   decodePacAuthorizationData,
@@ -16,7 +16,13 @@ import {
   decodeEncTicketPart,
   encodeEncTicketPartForPacChecksum
 } from './KerberosWire';
-import { decodeApReq, decodeAuthenticator } from './KerberosTgsWire';
+import {
+  decodeApReq,
+  decodeAuthenticator,
+  encodeApRep,
+  encodeEncApRepPart
+} from './KerberosTgsWire';
+import { KerberosGssRpcContext } from './KerberosGssRpcContext';
 
 export interface KerberosApAuthentication {
   authenticated: true;
@@ -37,7 +43,7 @@ export interface KerberosApAuthentication {
   authenticatorMicroseconds: number;
   authenticatorSequenceNumber: number;
   gssContextFlags: number;
-  mutualAuthentication: false;
+  mutualAuthentication: boolean;
 }
 
 export interface KerberosApError {
@@ -49,6 +55,17 @@ export interface KerberosApError {
 export type KerberosApResult<T> =
   | { ok: true; result: T }
   | { ok: false; error: KerberosApError };
+
+export interface KerberosApRpcOptions {
+  associationId: string;
+  contextId: number;
+}
+
+export interface KerberosApRpcAccept {
+  authentication: KerberosApAuthentication;
+  apRep: Uint8Array;
+  context: KerberosGssRpcContext;
+}
 
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_REPLAY_ENTRIES = 2048;
@@ -131,7 +148,10 @@ function flagsHex(flags: Uint8Array): string {
   return '0x' + [...flags].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
-function gssAuthenticatorFlags(checksum: { type: number; value: Uint8Array } | undefined): number | null {
+function gssAuthenticatorFlags(
+  checksum: { type: number; value: Uint8Array } | undefined,
+  allowedFlags = 0x0c
+): number | null {
   if (!checksum || checksum.type !== 0x8003 || checksum.value.length !== 24) return null;
   const view = new DataView(checksum.value.buffer, checksum.value.byteOffset, checksum.value.byteLength);
   if (view.getUint32(0, true) !== 16) return null;
@@ -139,10 +159,9 @@ function gssAuthenticatorFlags(checksum: { type: number; value: Uint8Array } | u
   // channel bindings require an independently verified transport binding.
   for (let index = 4; index < 20; index += 1) if (checksum.value[index] !== 0) return null;
   const flags = view.getUint32(20, true);
-  // Replay and sequence detection are backed by the Host AP replay cache.
-  // Delegation, mutual authentication and per-message Wrap/MIC services are
-  // deliberately outside this one-request HTTP authentication profile.
-  if ((flags & ~0x0c) !== 0) return null;
+  // Each caller selects a bounded context profile: HTTP uses replay/sequence
+  // detection only, while RPC requires mutual authentication and Wrap privacy.
+  if ((flags & ~allowedFlags) !== 0) return null;
   return flags;
 }
 
@@ -177,17 +196,57 @@ export class KerberosApEngine {
     expectedServicePrincipalName: string,
     requestPayload: Uint8Array
   ): Promise<KerberosApResult<KerberosApAuthentication>> {
+    const result = await this.authenticateInternal(labId, serviceMachineId, expectedServicePrincipalName, requestPayload);
+    if (!result.ok) return result;
+    if ('context' in result.result) {
+      result.result.context.dispose();
+      return fail('KRB_AP_PROFILE_MISMATCH', 'The HTTP AP verifier returned an RPC security context.');
+    }
+    return result;
+  }
+
+  async authenticateRpc(
+    labId: string,
+    serviceMachineId: string,
+    expectedServicePrincipalName: string,
+    requestPayload: Uint8Array,
+    options: KerberosApRpcOptions
+  ): Promise<KerberosApResult<KerberosApRpcAccept>> {
+    const result = await this.authenticateInternal(
+      labId, serviceMachineId, expectedServicePrincipalName, requestPayload, options
+    );
+    if (!result.ok) return result;
+    if (!('context' in result.result)) {
+      return fail('KRB_AP_PROFILE_MISMATCH', 'The RPC AP verifier did not establish a mutual Kerberos context.');
+    }
+    return result;
+  }
+
+  private async authenticateInternal(
+    labId: string,
+    serviceMachineId: string,
+    expectedServicePrincipalName: string,
+    requestPayload: Uint8Array,
+    rpcOptions?: KerberosApRpcOptions
+  ): Promise<KerberosApResult<KerberosApAuthentication | KerberosApRpcAccept>> {
     const expectedSpn = normalizeSpn(expectedServicePrincipalName);
     if (!expectedSpn || !(requestPayload instanceof Uint8Array)
-      || requestPayload.length < 1 || requestPayload.length > 65536) {
+      || requestPayload.length < 1 || requestPayload.length > 65536
+      || (rpcOptions !== undefined && (!rpcOptions.associationId || !Number.isInteger(rpcOptions.contextId)
+        || rpcOptions.contextId < 0 || rpcOptions.contextId > 0xffffffff))) {
       return fail('KRB_AP_INVALID_REQUEST', 'The service SPN or AP-REQ payload is invalid.');
     }
 
     let apReq: ReturnType<typeof decodeApReq>;
     try { apReq = decodeApReq(requestPayload); }
     catch { return fail('KRB_AP_MALFORMED', 'The service received a malformed AP-REQ.', AP_ERROR.badIntegrity); }
-    if (apReq.apOptions.some(value => value !== 0)) {
-      return fail('KRB_AP_UNSUPPORTED_OPTIONS', 'This AP-REQ profile requires zero APOptions; mutual authentication and delegation are not supported.', AP_ERROR.badOption);
+    if (rpcOptions) {
+      if (apReq.apOptions[0] !== 0x20 || apReq.apOptions.slice(1).some(value => value !== 0)) {
+        return fail('KRB_AP_UNSUPPORTED_OPTIONS',
+          'The RPC AP-REQ must set only the mutual-required APOptions bit.', AP_ERROR.badOption);
+      }
+    } else if (apReq.apOptions.some(value => value !== 0)) {
+      return fail('KRB_AP_UNSUPPORTED_OPTIONS', 'This HTTP AP-REQ profile requires zero APOptions.', AP_ERROR.badOption);
     }
     if (apReq.authenticator.etype !== 17 && apReq.authenticator.etype !== 18) {
       return fail('KRB_AP_UNSUPPORTED_ETYPE', 'The AP-REQ Authenticator must use AES128 or AES256.', AP_ERROR.badIntegrity);
@@ -308,6 +367,9 @@ export class KerberosApEngine {
     let pac: Uint8Array | null = null;
     let pacBuffers: PacBuffer[] = [];
     let ticketChecksumInput: Uint8Array | null = null;
+    let acceptorSubkey: Uint8Array | null = null;
+    let apRepPlaintext: Uint8Array | null = null;
+    let apRepCiphertext: Uint8Array | null = null;
     try {
       try {
         ticketPlaintext = await this.keyVault.withKeySet(serviceScope, serviceReference, keys =>
@@ -360,8 +422,9 @@ export class KerberosApEngine {
       }
       if (!authenticator) return fail('KRB_AP_AUTHENTICATOR_MALFORMED', 'The AP-REQ Authenticator is unavailable.', AP_ERROR.modified);
 
-      const gssFlags = gssAuthenticatorFlags(authenticator.checksum);
-      if (gssFlags === null || authenticator.sequenceNumber === undefined || authenticator.subkey) {
+      const gssFlags = gssAuthenticatorFlags(authenticator.checksum, rpcOptions ? 0x3e : 0x0c);
+      if (gssFlags === null || authenticator.sequenceNumber === undefined || authenticator.subkey
+        || (rpcOptions !== undefined && gssFlags !== 0x3e)) {
         return fail('KRB_AP_GSS_AUTHENTICATOR_UNSUPPORTED',
           'The AP-REQ must contain the supported RFC 4121 GSS checksum and sequence number, without a subkey or unsupported context flags.',
           AP_ERROR.badIntegrity);
@@ -439,7 +502,7 @@ export class KerberosApEngine {
       this.replay.set(replayKey, authenticator.ctime.getTime() + MAX_CLOCK_SKEW_MS + 1);
 
       const groupSids = groupSidsFromPac(domain.domainSid, pacLogon);
-      return { ok: true, result: {
+      const authentication: KerberosApAuthentication = {
         authenticated: true,
         serviceMachineId,
         servicePrincipalName: expectedSpn,
@@ -458,8 +521,32 @@ export class KerberosApEngine {
         authenticatorMicroseconds: authenticator.cusec,
         authenticatorSequenceNumber: authenticator.sequenceNumber,
         gssContextFlags: gssFlags,
-        mutualAuthentication: false
-      } };
+        mutualAuthentication: rpcOptions !== undefined
+      };
+      if (!rpcOptions) return { ok: true, result: authentication };
+
+      const acceptorSequence = this.cryptoProvider.getRandomValues(new Uint32Array(1))[0];
+      acceptorSubkey = this.cryptoProvider.getRandomValues(new Uint8Array(ticketPart.key.value.length));
+      apRepPlaintext = encodeEncApRepPart({
+        ctime: authenticator.ctime,
+        cusec: authenticator.cusec,
+        subkey: { etype: ticketPart.key.etype, value: acceptorSubkey },
+        sequenceNumber: acceptorSequence
+      });
+      apRepCiphertext = await kerberosAesEncrypt(ticketPart.key.value, 12, apRepPlaintext, this.cryptoProvider);
+      const apRep = encodeApRep({ encryptedPart: { etype: ticketPart.key.etype, cipher: apRepCiphertext } });
+      const context = new KerberosGssRpcContext({
+        baseKey: acceptorSubkey,
+        associationId: rpcOptions.associationId,
+        contextId: rpcOptions.contextId,
+        role: 'server',
+        sendSequence: acceptorSequence,
+        receiveSequence: authenticator.sequenceNumber,
+        acceptorSubkey: true,
+        authenticationService: 0x10,
+        cryptoProvider: this.cryptoProvider
+      });
+      return { ok: true, result: { authentication, apRep, context } };
     } catch {
       return fail('KRB_AP_VERIFICATION_FAILED', 'The Host could not verify the AP-REQ and its authorization data.', AP_ERROR.badIntegrity);
     } finally {
@@ -471,6 +558,9 @@ export class KerberosApEngine {
       pac?.fill(0);
       for (const buffer of pacBuffers) buffer.data.fill(0);
       ticketChecksumInput?.fill(0);
+      acceptorSubkey?.fill(0);
+      apRepPlaintext?.fill(0);
+      apRepCiphertext?.fill(0);
     }
   }
 
