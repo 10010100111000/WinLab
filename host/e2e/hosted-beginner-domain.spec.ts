@@ -36,7 +36,8 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
           principalName: ws.session?.principalName, authenticationType: ws.session?.authenticationType },
         directorySession: await safe(() => ws.directory.session()),
         membership: await safe(() => ws.directory.joinStatus()),
-        ticketCache: await safe(() => ws.protocol.kerberos.listCache())
+        ticketCache: await safe(() => ws.protocol.kerberos.listCache()),
+        signInError: ws.directory.getLastSignInError()
       };
     });
     throw new Error('Interactive sign-in did not complete: ' + JSON.stringify(diagnostic), { cause });

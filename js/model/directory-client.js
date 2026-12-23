@@ -6,7 +6,7 @@
   'use strict';
   const WS = window.WS;
   const listeners = new Set();
-  let authEpoch = 0, authPending = false;
+  let authEpoch = 0, authPending = false, lastSignInError = null;
   const hosted = () => !!(WS.runtime && WS.runtime.hosted);
   const error = (code, message) => Object.assign(new Error(message), { code });
   const available = () => hosted() && WS.runtime.status === 'ready';
@@ -89,6 +89,9 @@
         return { ...authenticated, authenticationType: 'kerberos' };
       }
       return (await request('auth', 'authenticate', { username, password })).result;
+    } catch (cause) {
+      lastSignInError = { code: cause && cause.code || 'UNKNOWN', message: cause && cause.message || String(cause) };
+      throw cause;
     } finally {
       authPending = false;
       ++authEpoch;
@@ -374,6 +377,7 @@
     registerDns: (domainControllerId, expectedRevision) => mutate('dc.dns.register', { domainControllerId }, expectedRevision),
     session: () => auth('session.get'),
     signIn,
+    getLastSignInError: () => lastSignInError,
     signOut: async () => {
       const result = await auth('logout');
       if (WS.gpo && typeof WS.gpo.activateHostedUserPolicy === 'function') {

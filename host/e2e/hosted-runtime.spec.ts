@@ -1741,7 +1741,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     await expect(upnLogin).toHaveCount(0);
   } catch (cause) {
     const message = await upnLogin.locator('.msg').textContent().catch(() => null);
-    throw new Error('UPN logon did not complete. Login status: ' + (message || '(empty)'), { cause });
+    const signInError = await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.directory.getLastSignInError());
+    throw new Error('UPN logon did not complete. Login status: ' + (message || '(empty)') + '; Host error: ' + JSON.stringify(signInError), { cause });
   }
   const upnSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(upnSession).toMatchObject({ principalName: 'Administrator', domain: 'integration.example.test',
