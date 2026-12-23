@@ -4,6 +4,7 @@
   const WS = window.WS, h = WS.h;
   function launch(args = {}) {
     const win = WS.wm.create({ app: 'terminal', title: 'Windows Terminal', icon: WS.icons.powershell, width: 1000, height: 620 });
+    win.processToken = args.__processToken || WS.session?.uac?.currentToken || null;
     win.el.classList.add('terminal-window');
     const tabs = [], strip = h('div.term-tabs', { role: 'tablist', 'aria-label': 'Terminal profiles' });
     const pages = h('div.term-pages');
@@ -35,7 +36,9 @@
       if (closed) return;
       const title = kind === 'cmd' ? 'Administrator: Command Prompt' : 'Administrator: Windows PowerShell';
       const io = new WS.term.Console({ scheme: kind });
-      const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io }) : new WS.ps.Session({ console: io });
+      const session = kind === 'cmd'
+        ? new WS.term.CmdSession({ console: io, processToken: win.processToken })
+        : new WS.ps.Session({ console: io, processToken: win.processToken });
       const tab = { title, kind, key: WS.util.uid('tab'), console: io, session, page: h('div.term-page', { role: 'tabpanel' }, io.el) };
       tab.button = h('button.term-tab', { role: 'tab', onClick: () => select(tab) }, h('span.term-profile', kind === 'cmd' ? '>_' : 'PS'), kind === 'cmd' ? 'Command Prompt' : 'Windows PowerShell');
       tab.header = h('div.term-tab-wrap', tab.button, h('button.term-tab-close', { title: 'Close tab', 'aria-label': 'Close ' + title, onClick: () => remove(tab) }, '×'));
