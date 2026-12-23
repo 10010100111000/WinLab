@@ -1123,7 +1123,10 @@
       }
       // Only the captured token chooses which SIDs to display. Directory reads
       // below translate those SIDs into names; they never recalculate membership.
-      const sids = [...new Set(identity.tokenSids)].filter(sid => sid && sid !== identity.principalSid);
+      const token = identity.uac && identity.uac.currentToken || null;
+      const tokenSids = token && Array.isArray(token.tokenSids) ? token.tokenSids : identity.tokenSids;
+      const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== identity.principalSid);
+      const denyOnlySids = new Set(token && Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
       const domainLogon = identity.logonType === 'domain';
       const localGroups = new Map(WS.sys.isDC() ? [] : WS.local.groups().map(group => [
         group.sid, (group.builtin ? 'BUILTIN' : WS.sys.name) + '\\' + group.name
@@ -1142,11 +1145,20 @@
         }
         return [name || '(unresolved)', sid];
       }));
-      const width = Math.max('Group Name'.length, ...rows.map(([name]) => name.length));
+      const integrityLevel = token && token.integrityLevel === 'High' ? 'High' : 'Medium';
+      const integrityName = 'Mandatory Label\\' + integrityLevel + ' Mandatory Level';
+      const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
+      const width = Math.max('Group Name'.length, integrityName.length, ...rows.map(([name]) => name.length));
+      const sidWidth = Math.max(integritySid.length, ...sids.map(sid => sid.length));
       io.writeLine('\nGROUP INFORMATION\n-----------------\n');
-      io.writeLine('Group Name'.padEnd(width) + ' SID');
-      io.writeLine('='.repeat(width) + ' ' + '='.repeat(Math.max(3, ...sids.map(sid => sid.length))));
-      for (const [name, sid] of rows) io.writeLine(name.padEnd(width) + ' ' + sid);
+      io.writeLine('Group Name'.padEnd(width) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
+      io.writeLine('='.repeat(width) + ' ' + '='.repeat(sidWidth) + ' ' + '='.repeat(54));
+      for (const [name, sid] of rows) {
+        const attributes = denyOnlySids.has(sid) ? 'Group used for deny only'
+          : 'Mandatory group, Enabled by default, Enabled group';
+        io.writeLine(name.padEnd(width) + ' ' + sid.padEnd(sidWidth) + ' ' + attributes);
+      }
+      io.writeLine(integrityName.padEnd(width) + ' ' + integritySid.padEnd(sidWidth) + ' Mandatory label');
       return 0;
     }
     if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
@@ -1180,14 +1192,27 @@
     const groups = WS.sys.isDC() ? WS.ad.memberOf(WS.ad.get(user, 'user') || '', true).map(g => [`${g.builtin ? 'BUILTIN' : WS.ad.netbios()}\\${g.name}`, g.builtin ? 'Alias' : 'Group', g.sid])
       : WS.local.groupsOf(user).map(g => [`BUILTIN\\${g}`, 'Alias', (WS.local.group(g) || {}).sid]);
     groups.unshift(['Everyone', 'Well-known group', 'S-1-1-0']);
-    groups.push(['NT AUTHORITY\\NETWORK', 'Well-known group', 'S-1-5-2'], ['NT AUTHORITY\\Authenticated Users', 'Well-known group', 'S-1-5-11'], ['NT AUTHORITY\\This Organization', 'Well-known group', 'S-1-5-15'], ['Mandatory Label\\High Mandatory Level', 'Label', 'S-1-16-12288']);
+    groups.push(['NT AUTHORITY\\INTERACTIVE', 'Well-known group', 'S-1-5-4'],
+      ['NT AUTHORITY\\NETWORK', 'Well-known group', 'S-1-5-2'],
+      ['NT AUTHORITY\\Authenticated Users', 'Well-known group', 'S-1-5-11'],
+      ['NT AUTHORITY\\This Organization', 'Well-known group', 'S-1-5-15']);
+    const currentToken = identity && identity.uac && identity.uac.currentToken;
+    const integrityLevel = currentToken && currentToken.integrityLevel === 'High' ? 'High' : 'Medium';
+    const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
+    groups.push(['Mandatory Label\\' + integrityLevel + ' Mandatory Level', 'Label', integritySid]);
     const userBlock = () => { io.writeLine('\nUSER INFORMATION\n----------------\n'); io.writeLine('User Name' + ' '.repeat(Math.max(1, `${dom}\\${user}`.length - 8)) + 'SID'); io.writeLine('='.repeat(`${dom}\\${user}`.length) + ' ' + '='.repeat(String(sid).length)); io.writeLine(`${dom.toLowerCase()}\\${user.toLowerCase()} ${sid}`); };
     const groupBlock = () => {
       io.writeLine('\n\nGROUP INFORMATION\n-----------------\n');
       const w = Math.max(...groups.map(g => g[0].length), 10);
       io.writeLine('Group Name'.padEnd(w) + ' Type             SID          Attributes');
       io.writeLine('='.repeat(w) + ' ================ ============ ===============================================================');
-      for (const g of groups) io.writeLine(`${g[0].padEnd(w)} ${g[1].padEnd(16)} ${String(g[2]).padEnd(12)} Mandatory group, Enabled by default, Enabled group`);
+      const denyOnly = new Set(currentToken && Array.isArray(currentToken.denyOnlySids) ? currentToken.denyOnlySids : []);
+      for (const g of groups) {
+        const attributes = g[1] === 'Label' ? 'Mandatory label'
+          : denyOnly.has(g[2]) ? 'Group used for deny only'
+            : 'Mandatory group, Enabled by default, Enabled group';
+        io.writeLine(`${g[0].padEnd(w)} ${g[1].padEnd(16)} ${String(g[2]).padEnd(12)} ${attributes}`);
+      }
     };
     if (a.includes('/user')) { userBlock(); return 0; }
     if (a.includes('/groups')) { groupBlock(); return 0; }

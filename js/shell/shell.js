@@ -424,6 +424,9 @@
       domain: sessionIdentity && sessionIdentity.logonType === 'local' ? WS.state.system.computerName
         : sessionIdentity && sessionIdentity.domain || WS.state.system.domain || WS.state.system.computerName,
       logonTime: new Date().toISOString(), ...(sessionIdentity || {}) };
+    if (WS.sec && typeof WS.sec.createUacTokenPair === 'function') {
+      WS.session.uac = WS.sec.createUacTokenPair(WS.session);
+    }
     clearOverlay();
     if (WS.personal) WS.personal.apply();
     if (WS.proc) WS.proc.onLogon();

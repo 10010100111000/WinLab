@@ -98,6 +98,71 @@
     return [...new Set([...domainSids, ...groupsForToken(domainSids).map(group => group.sid)])];
   }
 
+  const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544';
+  function effectiveUacBoolean(key, fallback) {
+    const value = WS.gpo && typeof WS.gpo.effective === 'function'
+      ? WS.gpo.effective('computer', key) : undefined;
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number' && Number.isFinite(value)) return value !== 0;
+    if (typeof value === 'string') {
+      if (/^(1|true|enabled)$/i.test(value.trim())) return true;
+      if (/^(0|false|disabled)$/i.test(value.trim())) return false;
+    }
+    if (value && typeof value === 'object' && (value.state === 'Enabled' || value.state === 'Disabled')) {
+      return value.state === 'Enabled';
+    }
+    return fallback;
+  }
+
+  /**
+   * Build the interactive logon token pair used by the desktop session.
+   * The Host-authenticated token remains intact in identity.tokenSids; the
+   * filtered token is a separate local projection used for UAC diagnostics.
+   */
+  function createUacTokenPair(identity = {}) {
+    const principalSid = typeof identity.principalSid === 'string' ? identity.principalSid : '';
+    const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids : [];
+    const seen = new Set();
+    const tokenSids = [];
+    for (const sid of [...supplied, principalSid, 'S-1-1-0', 'S-1-5-4', 'S-1-5-11']) {
+      if (typeof sid !== 'string' || !sid) continue;
+      const key = sid.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); tokenSids.push(sid); }
+    }
+    const isAdministrator = tokenSids.some(sid => sid.toUpperCase() === BUILTIN_ADMINISTRATORS_SID);
+    const isBuiltInAdministrator = /-500$/i.test(principalSid);
+    const enableLUA = effectiveUacBoolean('EnableLUA', true);
+    const filterAdministratorToken = effectiveUacBoolean('FilterAdministratorToken', false);
+    const adminApprovalMode = isAdministrator && enableLUA
+      && (!isBuiltInAdministrator || filterAdministratorToken);
+    const fullToken = {
+      tokenType: adminApprovalMode ? 'Full' : 'Default',
+      elevationType: adminApprovalMode ? 'Full' : 'Default',
+      tokenSids: tokenSids.slice(),
+      denyOnlySids: [],
+      integrityLevel: isAdministrator ? 'High' : 'Medium',
+      isElevated: isAdministrator
+    };
+    const currentToken = adminApprovalMode ? {
+      tokenType: 'Limited',
+      elevationType: 'Limited',
+      tokenSids: tokenSids.slice(),
+      denyOnlySids: [BUILTIN_ADMINISTRATORS_SID],
+      integrityLevel: 'Medium',
+      isElevated: false
+    } : fullToken;
+    return {
+      enabled: enableLUA,
+      isAdministrator,
+      isBuiltInAdministrator,
+      adminApprovalMode,
+      elevationType: currentToken.elevationType,
+      policy: { enableLUA, filterAdministratorToken },
+      currentToken,
+      linkedToken: adminApprovalMode ? fullToken : null
+    };
+  }
+
   const CACHE_ITERATIONS = 120000;
   const CACHE_MAX = 50;
   const cacheState = () => WS.state.domainLogonCache;
@@ -386,6 +451,7 @@
   };
   WS.sec = {
     policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
+    createUacTokenPair,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();

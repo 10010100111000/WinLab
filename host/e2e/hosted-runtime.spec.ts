@@ -3410,3 +3410,124 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   expect(result.containsPlaintext).toBe(false);
   expect(result.localBuiltinSidStored).toBe(false);
 });
+
+test('interactive administrator logon models UAC split tokens and policy exceptions', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'UAC-Token-Model!2026');
+  const result = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const domainSid = 'S-1-5-21-101-202-303';
+    const admin = {
+      principalSid: domainSid + '-1101',
+      principalName: 'uac-admin',
+      logonType: 'local',
+      tokenSids: [domainSid + '-1101', 'S-1-5-32-544']
+    };
+    const standard = {
+      principalSid: domainSid + '-1102',
+      principalName: 'uac-user',
+      logonType: 'local',
+      tokenSids: [domainSid + '-1102', 'S-1-5-32-545']
+    };
+    const builtIn = {
+      principalSid: domainSid + '-500',
+      principalName: 'Administrator',
+      logonType: 'local',
+      tokenSids: [domainSid + '-500', 'S-1-5-32-544']
+    };
+    const adminPair = ws.sec.createUacTokenPair(admin);
+    const standardPair = ws.sec.createUacTokenPair(standard);
+    const builtInDefault = ws.sec.createUacTokenPair(builtIn);
+
+    ws.shell.startSession('uac-admin', admin);
+    const sessionPair = ws.session.uac;
+    const console = new ws.term.TextConsole();
+    const cmd = new ws.term.CmdSession({ console });
+    await cmd.execute('whoami /groups');
+    const whoamiGroups = console.text();
+
+    const applyTemplate = (name: string, value: string) => ws.gpo.applyHostedResultantPolicy('computer', {
+      targetObjectId: 'uac-policy-computer',
+      category: 'computer',
+      appliedGpos: [],
+      ignoredGpos: [],
+      resultantPolicy: [],
+      resultantSecurityTemplate: [{
+        section: 'Registry Values',
+        name: 'MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\' + name,
+        value: '4,' + value,
+        winningGpoId: 'gpo-uac-policy',
+        winningGpoName: 'UAC Policy',
+        applicationOrder: 1
+      }],
+      deletedValues: [],
+      unsupportedDirectives: []
+    });
+    const filterPolicy = applyTemplate('FilterAdministratorToken', '1');
+    const builtInWithFilter = ws.sec.createUacTokenPair(builtIn);
+    const disableLuaPolicy = applyTemplate('EnableLUA', '0');
+    const adminWithLuaDisabled = ws.sec.createUacTokenPair(admin);
+
+    return {
+      adminPair, standardPair, builtInDefault, sessionPair, whoamiGroups,
+      filterPolicy, builtInWithFilter, disableLuaPolicy, adminWithLuaDisabled
+    };
+  });
+  expect(result.adminPair).toMatchObject({
+    enabled: true,
+    isAdministrator: true,
+    isBuiltInAdministrator: false,
+    adminApprovalMode: true,
+    elevationType: 'Limited',
+    currentToken: {
+      elevationType: 'Limited',
+      integrityLevel: 'Medium',
+      denyOnlySids: ['S-1-5-32-544'],
+      isElevated: false
+    },
+    linkedToken: {
+      elevationType: 'Full',
+      integrityLevel: 'High',
+      denyOnlySids: [],
+      isElevated: true
+    }
+  });
+  expect(result.standardPair).toMatchObject({
+    isAdministrator: false,
+    adminApprovalMode: false,
+    elevationType: 'Default',
+    currentToken: { integrityLevel: 'Medium', denyOnlySids: [], isElevated: false },
+    linkedToken: null
+  });
+  expect(result.builtInDefault).toMatchObject({
+    isAdministrator: true,
+    isBuiltInAdministrator: true,
+    adminApprovalMode: false,
+    elevationType: 'Default',
+    currentToken: { integrityLevel: 'High', isElevated: true },
+    linkedToken: null
+  });
+  expect(result.sessionPair).toMatchObject({
+    adminApprovalMode: true,
+    currentToken: { integrityLevel: 'Medium', denyOnlySids: ['S-1-5-32-544'] },
+    linkedToken: { integrityLevel: 'High' }
+  });
+  expect(result.whoamiGroups).toContain('Group used for deny only');
+  expect(result.whoamiGroups).toContain('Medium Mandatory Level');
+  expect(result.filterPolicy.ok).toBe(true);
+  expect(result.builtInWithFilter).toMatchObject({
+    isBuiltInAdministrator: true,
+    adminApprovalMode: true,
+    elevationType: 'Limited'
+  });
+  expect(result.disableLuaPolicy.ok).toBe(true);
+  expect(result.adminWithLuaDisabled).toMatchObject({
+    enabled: false,
+    adminApprovalMode: false,
+    elevationType: 'Default',
+    currentToken: { integrityLevel: 'High', isElevated: true },
+    linkedToken: null
+  });
+});
+
