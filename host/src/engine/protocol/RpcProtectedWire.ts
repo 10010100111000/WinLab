@@ -67,7 +67,10 @@ export async function decodeProtectedRpc(payload:Uint8Array,context:RpcSecurityC
     check(packet[2]===(expected.type==='request'?0:2)&&h.getUint32(12,true)===expected.callId&&h.getUint16(20,true)===expected.contextId,'RPC call metadata mismatch.');
     if(expected.type==='request'&&expected.opnum!==undefined)check(h.getUint16(22,true)===expected.opnum,'RPC operation mismatch.');
     const length=h.getUint16(8,true),authLength=h.getUint16(10,true),offset=length-authLength-8;
-    check(length===packet.length&&authLength>0&&authLength<=RPC_MAX_FRAGMENT&&offset>=HEADER_LENGTH&&offset%16===0,'Invalid RPC authentication trailer offset.');
+    const alignment=context.getRpcTrailerAlignment();
+    check(Number.isInteger(alignment)&&alignment>=4&&alignment<=16&&offset%alignment===0
+      &&length===packet.length&&authLength>0&&authLength<=RPC_MAX_FRAGMENT&&offset>=HEADER_LENGTH,
+      'Invalid RPC authentication trailer offset.');
     const pad=packet[offset+2];
     check(packet[offset]===context.authenticationService&&packet[offset+1]===RPC_AUTH_LEVEL[context.protection]&&
       pad<=15&&offset-HEADER_LENGTH>=pad&&h.getUint32(offset+4,true)===context.contextId,'RPC authentication context mismatch.');

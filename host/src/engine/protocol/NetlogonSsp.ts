@@ -114,6 +114,7 @@ export class NetlogonSspContext implements RpcSecurityContext {
       'Invalid RPC PDU length.');
     return (16-(pduLength%16))%16;
   }
+  getRpcTrailerAlignment():number{return 16;}
   get role():NetlogonRole{return this.#role;}
   get disposed():boolean{return this.#disposed;}
   dispose():void{this.#disposed=true;this.#key.fill(0);}

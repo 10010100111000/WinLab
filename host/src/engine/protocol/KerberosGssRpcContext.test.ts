@@ -62,6 +62,7 @@ describe('Kerberos GSS RPC privacy context', () => {
     expect(protectedMessage.token).toEqual(expectedToken);
     expect(client.getTokenLength(rpcBody.length)).toBe(76);
     expect(client.getRpcPaddingLength(pduHeader.length + rpcBody.length)).toBe(0);
+    expect(client.getRpcTrailerAlignment()).toBe(4);
   });
 
   it('unwraps the client vector and protects the response in the reverse direction', async () => {

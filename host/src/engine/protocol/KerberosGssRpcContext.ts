@@ -142,6 +142,8 @@ export class KerberosGssRpcContext implements RpcSecurityContext {
     return (4 - (pduLength % 4)) % 4;
   }
 
+  getRpcTrailerAlignment(): number { return 4; }
+
   dispose(): void {
     this.#disposed = true;
     this.#key.fill(0);
