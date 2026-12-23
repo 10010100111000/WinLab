@@ -1791,16 +1791,22 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     ws.__originalDirectorySignIn = ws.directory.signIn;
-    ws.directory.signIn = async () => ({ authenticated: false, resultCode: 49 });
+    ws.__onlineSignInCalls = 0;
+    ws.directory.signIn = async () => {
+      ws.__onlineSignInCalls += 1;
+      return { authenticated: false, resultCode: 49 };
+    };
     await ws.directory.signOut();
     ws.shell.signOut();
   });
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await expect.poll(() => clientFrame.evaluate(() => (window as any).WS.directory.available())).toBe(true);
   await clientFrame.locator('#overlays .overlay.lock').click();
   const onlineRejectedCachedLogin = clientFrame.locator('#overlays .overlay.login');
   await onlineRejectedCachedLogin.getByPlaceholder('User name', { exact: true }).fill('Administrator@integration.example.test');
   await onlineRejectedCachedLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await onlineRejectedCachedLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect.poll(() => clientFrame.evaluate(() => (window as any).WS.__onlineSignInCalls)).toBe(1);
   await expect(onlineRejectedCachedLogin.locator('.msg')).toHaveText(/incorrect/i, { timeout: 15_000 });
   await expect(onlineRejectedCachedLogin).toBeVisible();
   await clientFrame.evaluate(async () => {
