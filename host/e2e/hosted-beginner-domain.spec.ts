@@ -199,6 +199,317 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   });
   expect(joinedComputerIdentity.runtimeName).toBe(hostname.toUpperCase());
   expect(joinedComputerIdentity.samAccountName).toBe(hostname.toUpperCase() + '
+  await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(member, dcPassword, undefined, 'TRAINING\\Administrator');
+  await runApp(member, 'powershell');
+  await command(member, 'whoami');
+  const domainOutput = member.locator('.term-page:visible .term-out');
+  await expect(domainOutput).toContainText('training\\administrator');
+  await command(member, 'whoami /user');
+  const domainSidLine = /^training\\administrator[ \t]+(S-1-5-21-(?:\d+-){3}500)\r?$/m;
+  await expect(domainOutput).toContainText(domainSidLine);
+  expect((await domainOutput.textContent())!.match(domainSidLine)![1]).not.toBe(localSid);
+  await expect(domainOutput).not.toContainText(localAccount);
+
+  // Reload the Host itself, not only the selected Windows desktop.
+  await page.reload();
+  member = await selectMachine(page, 'SERVER02');
+  await signIn(member, dcPassword, 'Administrator@' + domain, 'TRAINING\\Administrator');
+  await runApp(member, 'sysdm.cpl');
+  await expect(dialog(member, 'System Properties').locator('.member')).toHaveText(domain);
+});
+
+test('a learner manages direct and nested group membership from ADUC after reload', async ({ page }) => {
+  test.setTimeout(180_000);
+  let dc = await promoteController(page);
+
+  async function openAd(newFrame: Frame) {
+    await signIn(newFrame, dcPassword, undefined, 'TRAINING\\Administrator');
+    await runApp(newFrame, 'dsa.msc');
+    const aduc = newFrame.locator('.hosted-aduc');
+    const tree = aduc.locator('.mmc-tree');
+    await tree.getByText(domain, { exact: true }).click();
+    return { aduc, tree, list: aduc.locator('.mmc-listwrap'), form: newFrame.locator('.aduc-dlg') };
+  }
+  let { aduc, tree, list, form } = await openAd(dc);
+  const ou = 'GUI-Training';
+  const user = 'GUI-Student';
+  const child = 'GUI-Students';
+  const parent = 'GUI-Resource-Readers';
+  const dn = (name: string) => 'CN=' + name + ',OU=' + ou + ',DC=classroom,DC=example,DC=test';
+
+  async function create(kind: 'organizational unit' | 'user' | 'group', name: string, scope?: string) {
+    await aduc.getByTitle('Create a new ' + kind + ' in the current container', { exact: true }).click();
+    await form.getByLabel('name', { exact: true }).fill(name);
+    if (scope) await form.getByLabel('scope', { exact: true }).selectOption(scope);
+    await form.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+  async function membership(name: string, direction: 'Member Of' | 'Members') {
+    await list.getByText(name, { exact: true }).click({ button: 'right' });
+    await dc.locator('.menu-item').getByText(direction + '...', { exact: true }).click();
+    await expect(form).toContainText(name + ' - ' + direction);
+    return form.locator('textarea[readonly]');
+  }
+  async function change(field: 'addMember' | 'removeMember', name: string) {
+    await form.getByLabel(field, { exact: true }).selectOption({ label: dn(name) });
+    await form.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+  async function closeMembership() {
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+
+  await create('organizational unit', ou);
+  await tree.getByText(ou, { exact: true }).click();
+  await create('user', user);
+  await create('group', child);
+  await create('group', parent, 'DomainLocal');
+
+  await membership(user, 'Member Of');
+  await change('addMember', child);
+  await membership(child, 'Member Of');
+  await change('addMember', parent);
+
+  // A complete Host reload must retain directory objects and membership links.
+  await page.reload();
+  dc = await selectMachine(page, 'SERVER01');
+  ({ aduc, tree, list, form } = await openAd(dc));
+  await tree.getByText(ou, { exact: true }).click();
+  await expect(list.getByText(user, { exact: true })).toBeVisible();
+  await expect(await membership(child, 'Member Of')).toHaveValue(dn(parent));
+  await closeMembership();
+  await expect(await membership(child, 'Members')).toHaveValue(dn(user));
+  await closeMembership();
+  // Non-recursive Members shows the directly nested group, not its user.
+  await expect(await membership(parent, 'Members')).toHaveValue(dn(child));
+  await closeMembership();
+
+  await membership(child, 'Member Of');
+  await change('removeMember', parent);
+  await expect(await membership(parent, 'Members')).toHaveValue('');
+  await closeMembership();
+  await expect(await membership(child, 'Members')).toHaveValue(dn(user));
+  await closeMembership();
+});
+
+test('whoami /groups reports the captured logon token rather than current ADUC membership', async ({ page }) => {
+  const dc = await promoteController(page);
+  const admin = 'TRAINING\\Administrator';
+  const group = 'Token-Readers';
+  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+(?:[ \t]+.*)?\r?$/m;
+
+  async function readGroups(expected: 'before-change' | 'same-session' | 'new-session') {
+    await runApp(dc, 'cmd');
+    const output = dc.locator('.term-page:visible .term-out');
+    await command(dc, 'whoami /groups', /^[A-Z]:/i);
+    await expect(output).toContainText(/^Everyone[ \t]+S-1-1-0(?:[ \t]+.*)?\r?$/m);
+    if (expected === 'new-session') await expect(output).toContainText(groupLine);
+    else await expect(output).not.toContainText(group);
+    const text = await output.textContent();
+    await command(dc, 'exit', /^[A-Z]:/i);
+    await expect(output).toHaveCount(0);
+    return text;
+  }
+
+  await signIn(dc, dcPassword, undefined, admin);
+  const before = await readGroups('before-change');
+
+  await runApp(dc, 'dsa.msc');
+  const aduc = dc.locator('.hosted-aduc');
+  const tree = aduc.locator('.mmc-tree');
+  const form = dc.locator('.aduc-dlg');
+  await tree.getByText(domain, { exact: true }).click();
+  await tree.getByText('Users', { exact: true }).click();
+  await aduc.getByTitle('Create a new group in the current container', { exact: true }).click();
+  await form.getByLabel('name', { exact: true }).fill(group);
+  await form.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await aduc.locator('.mmc-listwrap').getByText(group, { exact: true }).click({ button: 'right' });
+  await dc.locator('.menu-item').getByText('Members...', { exact: true }).click();
+  const adminDn = 'CN=Administrator,CN=Users,DC=classroom,DC=example,DC=test';
+  await form.getByLabel('addMember', { exact: true }).selectOption({ label: adminDn });
+  await form.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await aduc.locator('.mmc-listwrap').getByText(group, { exact: true }).click({ button: 'right' });
+  await dc.locator('.menu-item').getByText('Members...', { exact: true }).click();
+  await expect(form.locator('textarea[readonly]')).toHaveValue(adminDn);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  expect(await readGroups('same-session')).toBe(before);
+  await dc.getByTitle('Start', { exact: true }).click();
+  await dc.locator('.start-user').click();
+  await dc.locator('.menu-item').getByText('Sign out', { exact: true }).click();
+  await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(dc, dcPassword, undefined, admin);
+  await readGroups('new-session');
+});
+);
+  expect(joinedComputerIdentity.dnsHostName).toBe(hostname + '.' + domain);
+  expect(joinedComputerIdentity.servicePrincipalNames).toEqual(expect.arrayContaining([
+    'HOST/' + hostname,
+    'HOST/' + hostname + '.' + domain,
+    'RestrictedKrbHost/' + hostname,
+    'RestrictedKrbHost/' + hostname + '.' + domain
+  ]));
+  await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
+  await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
+  await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(member, dcPassword, undefined, 'TRAINING\\Administrator');
+  await runApp(member, 'powershell');
+  await command(member, 'whoami');
+  const domainOutput = member.locator('.term-page:visible .term-out');
+  await expect(domainOutput).toContainText('training\\administrator');
+  await command(member, 'whoami /user');
+  const domainSidLine = /^training\\administrator[ \t]+(S-1-5-21-(?:\d+-){3}500)\r?$/m;
+  await expect(domainOutput).toContainText(domainSidLine);
+  expect((await domainOutput.textContent())!.match(domainSidLine)![1]).not.toBe(localSid);
+  await expect(domainOutput).not.toContainText(localAccount);
+
+  // Reload the Host itself, not only the selected Windows desktop.
+  await page.reload();
+  member = await selectMachine(page, 'SERVER02');
+  await signIn(member, dcPassword, 'Administrator@' + domain, 'TRAINING\\Administrator');
+  await runApp(member, 'sysdm.cpl');
+  await expect(dialog(member, 'System Properties').locator('.member')).toHaveText(domain);
+});
+
+test('a learner manages direct and nested group membership from ADUC after reload', async ({ page }) => {
+  test.setTimeout(180_000);
+  let dc = await promoteController(page);
+
+  async function openAd(newFrame: Frame) {
+    await signIn(newFrame, dcPassword, undefined, 'TRAINING\\Administrator');
+    await runApp(newFrame, 'dsa.msc');
+    const aduc = newFrame.locator('.hosted-aduc');
+    const tree = aduc.locator('.mmc-tree');
+    await tree.getByText(domain, { exact: true }).click();
+    return { aduc, tree, list: aduc.locator('.mmc-listwrap'), form: newFrame.locator('.aduc-dlg') };
+  }
+  let { aduc, tree, list, form } = await openAd(dc);
+  const ou = 'GUI-Training';
+  const user = 'GUI-Student';
+  const child = 'GUI-Students';
+  const parent = 'GUI-Resource-Readers';
+  const dn = (name: string) => 'CN=' + name + ',OU=' + ou + ',DC=classroom,DC=example,DC=test';
+
+  async function create(kind: 'organizational unit' | 'user' | 'group', name: string, scope?: string) {
+    await aduc.getByTitle('Create a new ' + kind + ' in the current container', { exact: true }).click();
+    await form.getByLabel('name', { exact: true }).fill(name);
+    if (scope) await form.getByLabel('scope', { exact: true }).selectOption(scope);
+    await form.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+  async function membership(name: string, direction: 'Member Of' | 'Members') {
+    await list.getByText(name, { exact: true }).click({ button: 'right' });
+    await dc.locator('.menu-item').getByText(direction + '...', { exact: true }).click();
+    await expect(form).toContainText(name + ' - ' + direction);
+    return form.locator('textarea[readonly]');
+  }
+  async function change(field: 'addMember' | 'removeMember', name: string) {
+    await form.getByLabel(field, { exact: true }).selectOption({ label: dn(name) });
+    await form.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+  async function closeMembership() {
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(form).toHaveCount(0);
+  }
+
+  await create('organizational unit', ou);
+  await tree.getByText(ou, { exact: true }).click();
+  await create('user', user);
+  await create('group', child);
+  await create('group', parent, 'DomainLocal');
+
+  await membership(user, 'Member Of');
+  await change('addMember', child);
+  await membership(child, 'Member Of');
+  await change('addMember', parent);
+
+  // A complete Host reload must retain directory objects and membership links.
+  await page.reload();
+  dc = await selectMachine(page, 'SERVER01');
+  ({ aduc, tree, list, form } = await openAd(dc));
+  await tree.getByText(ou, { exact: true }).click();
+  await expect(list.getByText(user, { exact: true })).toBeVisible();
+  await expect(await membership(child, 'Member Of')).toHaveValue(dn(parent));
+  await closeMembership();
+  await expect(await membership(child, 'Members')).toHaveValue(dn(user));
+  await closeMembership();
+  // Non-recursive Members shows the directly nested group, not its user.
+  await expect(await membership(parent, 'Members')).toHaveValue(dn(child));
+  await closeMembership();
+
+  await membership(child, 'Member Of');
+  await change('removeMember', parent);
+  await expect(await membership(parent, 'Members')).toHaveValue('');
+  await closeMembership();
+  await expect(await membership(child, 'Members')).toHaveValue(dn(user));
+  await closeMembership();
+});
+
+test('whoami /groups reports the captured logon token rather than current ADUC membership', async ({ page }) => {
+  const dc = await promoteController(page);
+  const admin = 'TRAINING\\Administrator';
+  const group = 'Token-Readers';
+  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+(?:[ \t]+.*)?\r?$/m;
+
+  async function readGroups(expected: 'before-change' | 'same-session' | 'new-session') {
+    await runApp(dc, 'cmd');
+    const output = dc.locator('.term-page:visible .term-out');
+    await command(dc, 'whoami /groups', /^[A-Z]:/i);
+    await expect(output).toContainText(/^Everyone[ \t]+S-1-1-0(?:[ \t]+.*)?\r?$/m);
+    if (expected === 'new-session') await expect(output).toContainText(groupLine);
+    else await expect(output).not.toContainText(group);
+    const text = await output.textContent();
+    await command(dc, 'exit', /^[A-Z]:/i);
+    await expect(output).toHaveCount(0);
+    return text;
+  }
+
+  await signIn(dc, dcPassword, undefined, admin);
+  const before = await readGroups('before-change');
+
+  await runApp(dc, 'dsa.msc');
+  const aduc = dc.locator('.hosted-aduc');
+  const tree = aduc.locator('.mmc-tree');
+  const form = dc.locator('.aduc-dlg');
+  await tree.getByText(domain, { exact: true }).click();
+  await tree.getByText('Users', { exact: true }).click();
+  await aduc.getByTitle('Create a new group in the current container', { exact: true }).click();
+  await form.getByLabel('name', { exact: true }).fill(group);
+  await form.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await aduc.locator('.mmc-listwrap').getByText(group, { exact: true }).click({ button: 'right' });
+  await dc.locator('.menu-item').getByText('Members...', { exact: true }).click();
+  const adminDn = 'CN=Administrator,CN=Users,DC=classroom,DC=example,DC=test';
+  await form.getByLabel('addMember', { exact: true }).selectOption({ label: adminDn });
+  await form.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await aduc.locator('.mmc-listwrap').getByText(group, { exact: true }).click({ button: 'right' });
+  await dc.locator('.menu-item').getByText('Members...', { exact: true }).click();
+  await expect(form.locator('textarea[readonly]')).toHaveValue(adminDn);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  expect(await readGroups('same-session')).toBe(before);
+  await dc.getByTitle('Start', { exact: true }).click();
+  await dc.locator('.start-user').click();
+  await dc.locator('.menu-item').getByText('Sign out', { exact: true }).click();
+  await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
+  await signIn(dc, dcPassword, undefined, admin);
+  await readGroups('new-session');
+});
+);
+  expect(joinedComputerIdentity.dnsHostName).toBe(hostname + '.' + domain);
+  expect(joinedComputerIdentity.servicePrincipalNames).toEqual(expect.arrayContaining([
+    'HOST/' + hostname,
+    'HOST/' + hostname + '.' + domain,
+    'RestrictedKrbHost/' + hostname,
+    'RestrictedKrbHost/' + hostname + '.' + domain
+  ]));
+  await memberProperties.getByRole('button', { name: 'OK', exact: true }).click();
   await dialog(member, 'Microsoft Windows').getByRole('button', { name: 'Restart Now', exact: true }).click();
   await expect(member.locator('#overlays .overlay.lock')).toBeVisible();
   await signIn(member, dcPassword, undefined, 'TRAINING\\Administrator');
