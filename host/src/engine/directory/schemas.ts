@@ -149,6 +149,15 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ sourceDcId: id, siteId: id.optional() }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('dc.promote'),
+    arguments: z.object({
+      sourceDcId: id,
+      siteId: id.optional(),
+      expectedRevision: z.number().int().nonnegative(),
+      dsrmPassword: z.string().min(8).max(1024)
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('dc.activate'),
     arguments: z.object({ domainControllerId: id }).strict()
   }).strict(),
