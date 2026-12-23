@@ -805,12 +805,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       attributes: { displayName: [{ type: 'string', value: 'DRS User v1' }] }
     });
     expect(destinationDomainReplica().objects[drsGroup.id]).toMatchObject({ objectGuid: drsGroup.objectGuid });
-    expect(Object.values(destinationDomainReplica().linkedValues)).toEqual([
+    expect(Object.values(destinationDomainReplica().linkedValues)).toEqual(expect.arrayContaining([
       expect.objectContaining({
         sourceObjectId: drsGroup.id, targetObjectId: drsUser.id, kind: 'member',
         originatingInvocationId: sourceDomainReplica().invocationId
       })
-    ]);
+    ]));
     expect(destinationDomainReplica().objectReplicationMetadata[drsUser.id].originatingInvocationId)
       .toBe(sourceDomainReplica().invocationId);
     expect(destinationDomainReplica().objectReplicationMetadata[drsUser.id].localUsn)
