@@ -240,14 +240,65 @@
       : Promise.resolve(null);
     const submit = async () => {
       const attemptedName = name ? name.value.trim() : defaultUser;
-      const recordLogon = (id, account, accountDomain) => {
-        if (WS.evt && WS.evt.audit) WS.evt.audit(id, 'Logon',
+      const formatLogonId = id => {
+        if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
+        return '0x' + (id.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
+          + ':0x' + (id.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
+      };
+      const recordLogon = (id, account, accountDomain, identity = null, failureReason = null) => {
+        if (!WS.evt || !WS.evt.audit) return null;
+        const type = identity && Number.isSafeInteger(identity.logonType)
+          ? identity.logonType : WS.sec.LOGON_TYPES.Interactive;
+        const typeName = identity && identity.logonTypeName || ({
+          2: 'Interactive', 3: 'Network', 4: 'Batch', 5: 'Service', 6: 'Proxy',
+          7: 'Unlock', 8: 'NetworkCleartext', 9: 'NewCredentials', 10: 'RemoteInteractive',
+          11: 'CachedInteractive', 12: 'CachedRemoteInteractive', 13: 'CachedUnlock'
+        })[type] || 'Unknown';
+        const authType = identity && identity.authenticationType || '';
+        const authPackage = authType === 'kerberos' ? 'Kerberos'
+          : authType === 'local' || authType === 'cached-interactive' ? 'MSV1_0'
+            : authType ? 'Negotiate' : '-';
+        const authProcess = type === WS.sec.LOGON_TYPES.Interactive || type === WS.sec.LOGON_TYPES.CachedInteractive
+          ? 'User32' : typeName;
+        const logonId = formatLogonId(identity && identity.authenticationId);
+        const fields = [
+          ['Logon Information', [
+            ['Logon Type', type + ' (' + typeName + ')'],
+            ['Account Authority', identity && identity.accountAuthority || '-'],
+            ['Logon ID', logonId]
+          ]],
+          [id === 4624 ? 'New Logon' : 'Account For Which Logon Failed', [
+            ['Security ID', identity && identity.principalSid || 'S-1-0-0'],
+            ['Account Name', account || 'Administrator'],
+            ['Account Domain', accountDomain || system.domain || WS.sys.name]
+          ]],
+          ['Process Information', [
+            ['Process Name', 'C:\\Windows\\System32\\winlogon.exe']
+          ]],
+          ['Network Information', [
+            ['Workstation Name', WS.sys.name],
+            ['Source Network Address', '-'],
+            ['Source Port', '-']
+          ]],
+          ['Detailed Authentication Information', [
+            ['Logon Process', authProcess],
+            ['Authentication Package', authPackage],
+            ['Transited Services', '-'],
+            ['Package Name (NTLM only)', '-'],
+            ['Key Length', '0']
+          ]]
+        ];
+        if (failureReason) fields.push(['Failure Information', [
+          ['Failure Reason', failureReason],
+          ['Status', failureReason === 'The requested logon type is not granted.' ? '0xC000015B' : '0xC000006D'],
+          ['Sub Status', '0x00000000']
+        ]]);
+        return WS.evt.audit(id, 'Logon',
           id === 4624 ? 'An account was successfully logged on.' : 'An account failed to log on.',
-          [[id === 4624 ? 'New Logon' : 'Account For Which Logon Failed',
-            [['Account Name', account || 'Administrator'], ['Account Domain', accountDomain || system.domain || WS.sys.name]]]]);
+          fields, id === 4625 ? 'failure' : 'success');
       };
       const genericFailure = () => {
-        recordLogon(4625, attemptedName);
+        recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, 'Unknown account or invalid credentials.');
         msg.textContent = 'The user name or password is incorrect. Try again.';
         pw.value = ''; pw.focus();
       };
@@ -371,7 +422,7 @@
           accountDomain = WS.sys.name;
         }
       } catch (cause) {
-        recordLogon(4625, attemptedName);
+        recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
         msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
           ? 'The Domain Controller is unavailable. Check the network connection and try again.'
           : cause && cause.code === 'ACCOUNT_LOCKED'
@@ -385,18 +436,49 @@
       // Domain group SIDs are cached independently of local group membership.
       // Evaluate local groups now for logon rights, then expand them again when
       // the new local session token is created.
+      const resuming = WS.session.resume === true;
+      if (resuming) {
+        const lockedSession = WS.session;
+        const unlockIdentity = { ...identity, logonType: WS.sec.LOGON_TYPES.Unlock, logonTypeName: 'Unlock',
+          authenticationId: lockedSession.authenticationId };
+        if (!lockedSession.principalSid || identity.principalSid !== lockedSession.principalSid) {
+          recordLogon(4625, accountName, accountDomain, unlockIdentity,
+            'The credentials do not match the locked logon session.');
+          if (identity.accountAuthority === 'domain' && WS.directory && WS.directory.available()) {
+            await WS.directory.signOut().catch(() => null);
+          }
+          msg.textContent = 'These credentials do not match the account that locked this session.';
+          pw.value = ''; pw.focus(); return;
+        }
+        if (WS.evt && WS.evt.audit) WS.evt.audit(4801, 'Other Logon/Logoff Events',
+          'The workstation was unlocked.', [[
+            'Logon Information', [
+              ['Account Name', lockedSession.principalName || lockedSession.user],
+              ['Account Domain', lockedSession.domain],
+              ['Security ID', lockedSession.principalSid],
+              ['Logon ID', formatLogonId(lockedSession.authenticationId)],
+              ['Logon Type', '7 (Unlock)']
+            ]
+          ]]);
+        msg.textContent = 'Welcome';
+        await U.sleep(500);
+        resumeSession();
+        return;
+      }
       const logonAuthorization = WS.sec.authorizeLogonType(identity, identity.logonType || WS.sec.LOGON_TYPES.Interactive);
       if (!logonAuthorization.ok) {
-        recordLogon(4625, accountName, accountDomain);
+        recordLogon(4625, accountName, accountDomain, identity,
+          'The requested logon type is not granted.');
         msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
         pw.value = ''; pw.focus(); return;
       }
+      identity.authenticationId = WS.sec.createLogonSessionId();
       if (identity && identity.accountAuthority === 'domain' && !identity.isCachedLogon && !WS.sys.isDC()
         && WS.sec && WS.sec.cacheDomainLogon) {
         try { await WS.sec.cacheDomainLogon(identity, pw.value); }
         catch (cause) { console.warn('Unable to update cached domain logon credentials', cause); }
       }
-      recordLogon(4624, accountName, accountDomain);
+      recordLogon(4624, accountName, accountDomain, identity);
       msg.textContent = identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome';
       await U.sleep(500);
       if (WS.session.resume) { resumeSession(); return; }
@@ -440,7 +522,8 @@
       logonTime: new Date().toISOString(), ...(sessionIdentity || {}),
       // LSA creates a new AuthenticationId for each successful logon. A
       // lock/unlock resumes this session and therefore does not call startSession.
-      authenticationId: WS.sec?.createLogonSessionId ? WS.sec.createLogonSessionId() : null };
+      authenticationId: sessionIdentity && sessionIdentity.authenticationId
+        || (WS.sec?.createLogonSessionId ? WS.sec.createLogonSessionId() : null) };
     if (WS.sec && typeof WS.sec.createUacTokenPair === 'function') {
       WS.session.uac = WS.sec.createUacTokenPair(WS.session);
     }
@@ -900,6 +983,16 @@
   /** Lock keeps the session (windows stay open behind the lock screen), as on Windows. */
   function lockSession() {
     closeFlyouts();
+    if (WS.session && WS.session.loggedIn && WS.evt && WS.evt.audit) {
+      WS.evt.audit(4800, 'Other Logon/Logoff Events', 'The workstation was locked.', [[
+        'Logon Information', [
+          ['Account Name', WS.session.principalName || WS.session.user],
+          ['Account Domain', WS.session.domain],
+          ['Security ID', WS.session.principalSid],
+          ['Logon ID', formatLogonId(WS.session.authenticationId)]
+        ]
+      ]]);
+    }
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
     lock();
