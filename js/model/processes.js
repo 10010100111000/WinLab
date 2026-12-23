@@ -211,10 +211,17 @@
       const raw = s.path || WS.svc.pathOf(s.name);
       const exe = raw.replace(/^"/, '').replace(/".*$/, '').replace(/ -.*$/, '').replace(/ \/.*$/, '');
       const image = exe.replace(/^.*\\/, '');
-      const user = s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase();
+      const serviceToken = WS.svc.logonToken ? WS.svc.logonToken(s.name) : null;
+      const user = serviceToken && serviceToken.accountName || (s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase());
+      const tokenFields = serviceToken ? {
+        tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
+        logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
+        principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority
+      } : {};
       if (/^svchost\.exe$/i.test(image)) {
         const [cpu, mem] = SVCHOST_USE[s.name] || [0, 1400 + U.hashStr(s.name) % 2600];
-        add('svc:' + s.name, { image: 'svchost.exe', path: SYS32 + 'svchost.exe', description: 'Host Process for Windows Services', user, cpuBase: cpu, memBase: mem, threads: 4 + U.hashStr(s.name) % 12,
+        add('svc:' + s.name, { image: 'svchost.exe', path: SYS32 + 'svchost.exe', description: 'Host Process for Windows Services', user,
+          ...tokenFields, session: 0, cpuBase: cpu, memBase: mem, threads: 4 + U.hashStr(s.name) % 12,
           handles: 120 + U.hashStr(s.name) % 600, services: [s.name], parentKey: 'services', cmdLine: raw, critical: s.name === 'DcomLaunch' || s.name === 'RpcSs',
           defaultPriority: 'Normal' });
         continue;
@@ -224,7 +231,8 @@
       const own = OWN[image] || [s.display, 0, 4000, ''];
       const existing = out.find(p => p.key === 'own:' + image);
       if (existing) { existing.services.push(s.name); continue; }
-      const p = add('own:' + image, { image, path: exe, description: own[0], user, cpuBase: own[1], memBase: own[2], threads: 8 + U.hashStr(image) % 20, handles: 200 + U.hashStr(image) % 900,
+      const p = add('own:' + image, { image, path: exe, description: own[0], user, ...tokenFields, session: 0,
+        cpuBase: own[1], memBase: own[2], threads: 8 + U.hashStr(image) % 20, handles: 200 + U.hashStr(image) % 900,
         services: [s.name], parentKey: 'services', protected: own[3].includes('p'), cmdLine: raw, kind: 'background' });
       if (p && image === 'MsMpEng.exe') { // Defender's helpers run while the antivirus service does
         add('nissrv', { image: 'NisSrv.exe', description: 'Microsoft Network Realtime Inspection Service', user: 'LOCAL SERVICE', memBase: 3600, threads: 6, parentKey: 'services', protected: true, kind: 'background' });
@@ -235,15 +243,21 @@
     for (const c of custom()) {
       const w = c.startWith || 'boot';
       let key = 'custom:' + c.id;
+      const serviceToken = w.startsWith('service:') && WS.svc.logonToken
+        ? WS.svc.logonToken(w.slice(8)) : null;
       if (w.startsWith('service:')) { if (!WS.svc.isRunning(w.slice(8))) continue; }
       else if (w === 'logon' || w.startsWith('startup:')) {
         if (!rt.active) continue;
         if (w.startsWith('startup:')) { const e = startupList().find(x => x.id === w.slice(8)); if (!e || !e.enabledAtLogon) continue; }
         key += ':' + rt.logon;
       }
-      const user = c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
+      const user = serviceToken && serviceToken.accountName || c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
       add(key, { image: c.image, path: c.path || 'C:\\Program Files\\' + c.image, description: c.description || c.image.replace(/\.exe$/i, ''), company: c.company || '', version: c.version,
-        user, session: /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1, kind: c.kind || 'background', cpuBase: c.cpu || 0, memBase: c.mem || 4000, leakKBps: c.leakKBps || 0,
+        user, session: serviceToken ? 0 : /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1,
+        ...(serviceToken ? { tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
+          logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
+          principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority } : {}),
+        kind: c.kind || 'background', cpuBase: c.cpu || 0, memBase: c.mem || 4000, leakKBps: c.leakKBps || 0,
         disk: c.disk || 0, net: c.net || 0, threads: c.threads || 8, handles: c.handles || 240, status: c.status || 'Running', services: w.startsWith('service:') ? [w.slice(8)] : [],
         parentKey: w.startsWith('service:') ? 'services' : w === 'boot' ? 'services' : 'explorer', cmdLine: c.cmdLine || `"${c.path || c.image}"`, customId: c.id });
     }
