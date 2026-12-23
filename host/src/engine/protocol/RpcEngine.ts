@@ -9,7 +9,6 @@ import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, hasRpcAuthTrai
 import { decodeProtectedRpc, encodeProtectedRpc, RPC_AUTH_LEVEL, RPC_C_AUTHN_NETLOGON } from './RpcProtectedWire';
 import { RPC_SECURITY_AUTHN_GSS_KERBEROS } from './RpcSecurityContext';
 import { createKerberosGssRpcClientContext } from './KerberosGssRpcContext';
-import { encodeKerberosGssApRep } from './KerberosGssWire';
 import { decodeRpcAuthBind, encodeRpcAuthBind, getRpcAuthService } from './RpcAuthBindWire';
 
 // Host-only connection-oriented association layer. No generic Runtime
@@ -342,7 +341,7 @@ export class RpcEngine {
         ||p.results[0].reason!==0||!sameSyntax(p.results[0].transfer,NDR32))
         throw new Error('Kerberos GSS RPC presentation context rejected.');
       security=await createKerberosGssRpcClientContext(ticketSessionKey,authenticator,
-        encodeKerberosGssApRep(decoded.token),link.associationId,authContextId);
+        decoded.token,link.associationId,authContextId);
       if(security.authenticationService!==RPC_SECURITY_AUTHN_GSS_KERBEROS
         ||security.role!=='client'||security.protection!=='privacy')
         throw new Error('Kerberos GSS RPC client context is invalid.');
