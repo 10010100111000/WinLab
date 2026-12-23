@@ -256,10 +256,13 @@ export class DomainJoinEngine {
     const located = await this.locator.locate(labId, machineId, { ...parsed.data, service: 'dc' }, correlationId);
     if (!located.ok) return located;
     const lab = await this.repository.getLab(labId);
-    const target = inspectTarget(lab, machineId, runtimeId, located.result.selected, caller.result);
+    const currentCaller = await resolveCaller(this.repository, labId, lab, machineId, runtimeId);
+    if (!currentCaller.ok) return currentCaller;
+    if (currentCaller.result !== caller.result) return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED', 'The Windows computer name changed during Domain discovery.');
+    const target = inspectTarget(lab, machineId, runtimeId, located.result.selected, currentCaller.result);
     if (!target.ok) return target;
     return { ok: true, result: {
-      readyForPreparation: true, readyForJoin: false, trustEstablished: false, machineName: caller.result,
+      readyForPreparation: true, readyForJoin: false, trustEstablished: false, machineName: currentCaller.result,
       domainDnsName: target.result.domain.dnsName, domainGuid: target.result.domain.domainGuid,
       directoryRevision: lab.runtimeState.directoryRevision, selected: located.result.selected,
       pendingRequirements: ['authenticated-ldap-or-rpc', 'machine-shared-secret', 'netlogon-secure-channel']
@@ -277,9 +280,12 @@ export class DomainJoinEngine {
     if(!located.ok)return located;
     const selected=located.result.selected;
     const initial=await this.repository.getLab(labId);
+    const currentCaller=await resolveCaller(this.repository,labId,initial,machineId,runtimeId);
+    if(!currentCaller.ok)return currentCaller;
+    if(currentCaller.result!==caller.result)return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED','The Windows computer name changed during Domain discovery.');
     if(initial.runtimeState.directoryRevision!==expectedRevision)
       return fail('DIRECTORY_REVISION_CONFLICT','Refresh the Domain Join status before enabling the account.');
-    const target=inspectPendingTarget(initial,machineId,runtimeId,selected,caller.result);
+    const target=inspectPendingTarget(initial,machineId,runtimeId,selected,currentCaller.result);
     if(!target.ok)return target;
     if(target.result.membership.phase&&target.result.membership.phase!=='account-provisioned')
       return fail('DOMAIN_JOIN_ACCOUNT_ALREADY_ENABLED','The prepared Computer account is already enabled.');
@@ -297,7 +303,7 @@ export class DomainJoinEngine {
         if(current.runtimeState.directoryRevision!==expectedRevision||
           current.runtimeState.networkRevision!==initial.runtimeState.networkRevision)
           return reject(fail('DIRECTORY_REVISION_CONFLICT','Directory or network changed before account enablement commit.'));
-        const fresh=inspectPendingTarget(current,machineId,runtimeId,selected,caller.result);
+        const fresh=inspectPendingTarget(current,machineId,runtimeId,selected,currentCaller.result);
         if(!fresh.ok)return reject(fresh);
         if(fresh.result.account.id!==target.result.account.id||
           (fresh.result.membership.phase??'account-provisioned')!=='account-provisioned')
@@ -335,7 +341,10 @@ export class DomainJoinEngine {
     if(parsed.data.expectedDomainGuid&&selected.domainGuid.toLowerCase()!==parsed.data.expectedDomainGuid.toLowerCase())
       return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The located DC Domain GUID does not match the requested Domain.');
     const lab=await this.repository.getLab(labId);
-    const target=inspectPendingTarget(lab,machineId,runtimeId,selected,caller.result);
+    const currentCaller=await resolveCaller(this.repository,labId,lab,machineId,runtimeId);
+    if(!currentCaller.ok)return currentCaller;
+    if(currentCaller.result!==caller.result)return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED','The Windows computer name changed during Domain discovery.');
+    const target=inspectPendingTarget(lab,machineId,runtimeId,selected,currentCaller.result);
     if(!target.ok)return target;
     const {domain,dc,account,membership}=target.result;
     if((membership.phase??'account-provisioned')==='account-provisioned')
@@ -353,12 +362,12 @@ export class DomainJoinEngine {
     const established=await establishNetlogonSecureChannel(rpc,this.vault,scope,reference,{
       address:selected.address,port,primaryName:'\\\\'+dcName
     },{
-      netbiosDomainName:domain.netbiosName,netbiosComputerName:caller.result,
+      netbiosDomainName:domain.netbiosName,netbiosComputerName:currentCaller.result,
       dnsDomainName:domain.dnsName,dnsHostName
-    },caller.result,accountRid,correlationId,this.now,async()=>{
+    },currentCaller.result,accountRid,correlationId,this.now,async()=>{
       const committed=await this.repository.mutateLab<Result<{computerObjectId:string}>>(labId,current=>{
         const previousRevision=current.runtimeState.directoryRevision;
-        const fresh=inspectPendingTarget(current,machineId,runtimeId,selected,caller.result);
+        const fresh=inspectPendingTarget(current,machineId,runtimeId,selected,currentCaller.result);
         if(!fresh.ok)return {changed:false,value:fail(fresh.error.code,fresh.error.message)};
         if(fresh.result.account.id!==account.id||fresh.result.dc.id!==dc.id||
           fresh.result.membership.machineTrustRef?.id!==reference.id||
@@ -434,7 +443,10 @@ export class DomainJoinEngine {
     if (initial.runtimeState.directoryRevision !== expectedRevision) {
       return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh the Domain membership state before leaving.');
     }
-    const target = inspectPendingTarget(initial, machineId, runtimeId, selected, currentCaller.result);
+    const freshCaller = await resolveCaller(this.repository, labId, initial, machineId, runtimeId);
+    if (!freshCaller.ok) return freshCaller;
+    if (freshCaller.result !== currentCaller.result) return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED', 'The Windows computer name changed during Domain discovery.');
+    const target = inspectPendingTarget(initial, machineId, runtimeId, selected, freshCaller.result);
     if (!target.ok) return target;
     if (target.result.membership.phase !== 'joined' || target.result.membership.secureChannelState !== 'established') {
       return fail('DOMAIN_LEAVE_NOT_JOINED', 'The Machine secure channel is not established.');
@@ -465,7 +477,7 @@ export class DomainJoinEngine {
           current.runtimeState.networkRevision !== initial.runtimeState.networkRevision) {
           return reject(fail('DIRECTORY_REVISION_CONFLICT', 'Directory or network changed before Domain Leave commit.'));
         }
-        const fresh = inspectPendingTarget(current, machineId, runtimeId, selected, currentCaller.result);
+        const fresh = inspectPendingTarget(current, machineId, runtimeId, selected, freshCaller.result);
         if (!fresh.ok) return reject(fresh);
         if (fresh.result.account.id !== target.result.account.id ||
           fresh.result.membership.phase !== 'joined' || fresh.result.membership.secureChannelState !== 'established' ||
@@ -512,8 +524,11 @@ export class DomainJoinEngine {
     if (!located.ok) return located;
     const selected = located.result.selected;
     const initial = await this.repository.getLab(labId);
+    const currentCaller = await resolveCaller(this.repository, labId, initial, machineId, runtimeId);
+    if (!currentCaller.ok) return currentCaller;
+    if (currentCaller.result !== caller.result) return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED', 'The Windows computer name changed during Domain discovery.');
     if (initial.runtimeState.directoryRevision !== expectedRevision) return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh join preflight.');
-    const target = inspectTarget(initial, machineId, runtimeId, selected, caller.result);
+    const target = inspectTarget(initial, machineId, runtimeId, selected, currentCaller.result);
     if (!target.ok) return target;
     let proof: JoinCredentialProof | null;
     try { proof = await this.authentication.verifyJoinCredentials(initial, target.result.domain.id, target.result.dc.id, username, password); }
@@ -535,7 +550,7 @@ export class DomainJoinEngine {
         if (current.runtimeState.directoryRevision !== expectedRevision || current.runtimeState.networkRevision !== initial.runtimeState.networkRevision) {
           return reject(fail('DIRECTORY_REVISION_CONFLICT', 'Directory or network changed before join preparation commit.'));
         }
-        const fresh = inspectTarget(current, machineId, runtimeId, selected, caller.result);
+        const fresh = inspectTarget(current, machineId, runtimeId, selected, currentCaller.result);
         if (!fresh.ok) return reject(fresh);
         const freshPrincipal = resolveJoinPrincipal(current, fresh.result.domain.id, fresh.result.dc.id, username)?.proof;
         if (!freshPrincipal || freshPrincipal.principalObjectId !== verifiedProof.principalObjectId
