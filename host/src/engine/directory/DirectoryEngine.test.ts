@@ -945,13 +945,27 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       timeDeleted: now
     });
 
-    const readdedMember = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'group.member.add', {
+    const readdedMemberFirstDc = await engine.execute(labId, dc.machineId, runtimeId, 'group.member.add', {
+      groupId: drsGroup.id, memberId: drsUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-readd-member-first-dc', context);
+    const readdedMemberSecondDc = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'group.member.add', {
       groupId: drsGroup.id, memberId: drsUser.id,
       expectedRevision: state().directoryRevision
     }, 'corr-drs-readd-member-second-dc', secondDcContext);
-    if (!readdedMember.ok) throw new Error('Second DC link re-creation failed: ' + JSON.stringify(readdedMember));
-    const readdedLink = destinationDomainReplica().linkedValues[originalMembershipLink.id];
-    expect(readdedLink).toMatchObject({
+    if (!readdedMemberFirstDc.ok) throw new Error('First DC link re-creation failed: ' + JSON.stringify(readdedMemberFirstDc));
+    if (!readdedMemberSecondDc.ok) throw new Error('Second DC link re-creation failed: ' + JSON.stringify(readdedMemberSecondDc));
+    const readdedLinkFirstDc = sourceDomainReplica().linkedValues[originalMembershipLink.id];
+    const readdedLinkSecondDc = destinationDomainReplica().linkedValues[originalMembershipLink.id];
+    expect(readdedLinkFirstDc).toMatchObject({
+      id: originalMembershipLink.id,
+      version: originalMembershipLink.version + 2,
+      timeCreated: originalLinkCreatedAt,
+      timeDeleted: 0,
+      originatingChangeTime: now,
+      originatingInvocationId: sourceDomainReplica().invocationId
+    });
+    expect(readdedLinkSecondDc).toMatchObject({
       id: originalMembershipLink.id,
       version: originalMembershipLink.version + 2,
       timeCreated: originalLinkCreatedAt,
@@ -959,19 +973,26 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       originatingChangeTime: now,
       originatingInvocationId: destinationDomainReplica().invocationId
     });
+    expect(readdedLinkFirstDc.originatingInvocationId).not.toBe(readdedLinkSecondDc.originatingInvocationId);
+    const expectedReaddOrigin = readdedLinkFirstDc.originatingInvocationId.localeCompare(
+      readdedLinkSecondDc.originatingInvocationId
+    ) > 0 ? readdedLinkFirstDc.originatingInvocationId : readdedLinkSecondDc.originatingInvocationId;
 
+    expect(await syncDomain('corr-drs-concurrent-readd-forward')).toMatchObject({ ok: true });
     const reverseReaddSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
       sourceDcId: secondDc.id,
       partitionId: domain.namingContextPartitionId,
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-link-readd-reverse');
-    expect(reverseReaddSync).toMatchObject({ ok: true, result: { linksAdded: 1 } });
-    expect(sourceDomainReplica().linkedValues[originalMembershipLink.id]).toMatchObject({
-      version: originalMembershipLink.version + 2,
-      timeCreated: originalLinkCreatedAt,
-      timeDeleted: 0,
-      originatingInvocationId: destinationDomainReplica().invocationId
-    });
+    }, 'corr-drs-concurrent-readd-reverse');
+    expect(reverseReaddSync).toMatchObject({ ok: true });
+    expect(sourceDomainReplica().linkedValues[originalMembershipLink.id].originatingInvocationId)
+      .toBe(expectedReaddOrigin);
+    expect(destinationDomainReplica().linkedValues[originalMembershipLink.id].originatingInvocationId)
+      .toBe(expectedReaddOrigin);
+    expect(sourceDomainReplica().linkedValues[originalMembershipLink.id].version)
+      .toBe(originalMembershipLink.version + 2);
+    expect(destinationDomainReplica().linkedValues[originalMembershipLink.id].version)
+      .toBe(originalMembershipLink.version + 2);
 
     expect(await syncDomain('corr-drs-stale-delete-after-readd')).toMatchObject({ ok: true });
     expect(sourceDomainReplica().linkedValues[originalMembershipLink.id].version)
