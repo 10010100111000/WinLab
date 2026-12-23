@@ -54,6 +54,16 @@ class MemoryLabRepository {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     return structuredClone(this.lab);
   }
+  async getSnapshot(labId: string, machineId: string) {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
+    const machine = this.lab.blueprint.machines[machineId];
+    if (!machine) return null;
+    return {
+      machineId, providerId: 'winlab' as const, schemaVersion: 1 as const, revision: 1,
+      capturedAt: 1_800_000_000_000,
+      data: { meta: {}, system: { computerName: machine.displayName } }
+    };
+  }
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     const draft = structuredClone(this.lab);
@@ -356,7 +366,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(LabRecordSchema.safeParse(mismatched).success).toBe(false);
     // The real writable Domain NC account is resolved by stable IDs and
     // credential generation, but is deliberately disabled and cannot authenticate.
-    const peer = { ...scope, runtimeId: clientRuntimeId, dcRuntimeId: runtimeId };
+    const peer = { ...scope, runtimeId: clientRuntimeId, dcRuntimeId: runtimeId, computerName: 'SERVER01' };
     const resolved = resolveDirectoryNetlogonAccount(repository.lab, peer);
     expect(resolved).toMatchObject({ computerObjectId:account.id, accountName:'SERVER01$', enabled:false, reference:account.machineTrustRef });
     expect(resolveDirectoryNetlogonAccount(repository.lab, {...peer,runtimeId:'stale-runtime'})).toBeNull();
