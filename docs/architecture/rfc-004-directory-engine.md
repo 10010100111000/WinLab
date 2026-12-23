@@ -748,7 +748,7 @@ Host 模拟器中的 Domain Join 生命周期必须依次满足：
 - 成功后 Host 在内存中创建短期 Session，绑定 LabId、调用方 MachineId / RuntimeId、选定 DC 的 DomainControllerId / MachineId / RuntimeId、DomainId、Principal ObjectId、Principal SID 和 Host 派生的 Token SID 集合。
 - 每次目录读取都重新验证调用方 Runtime 与目标 DC Runtime、AD DS / NTDS 状态、账户凭据引用和账户控制版本。Runtime logout / unmount、成功身份切换、凭据变更、账户控制版本变化或 DC 不可用都会撤销或使 Session 失效；Runtime 只能获得认证结果和非授权性 Session 摘要，不能读取 Token SID 集合或内部凭据引用。
 - Security Token 当前展开 User SID、Everyone、Authenticated Users、Interactive、Primary Group 和嵌套 Security-enabled Group；Distribution Group 不进入 Token。
-- LDAP Simple Bind 通过 Network Engine 发送 LDAPv3 PDU，并在 Host 使用 PBKDF2-SHA256 SecretRef 验证凭据；这不是 NTLM 或 Kerberos 网络认证。RFC 005 另行实现了受限的 Kerberos AS / TGS 与 PAC 协议子集，但该 LDAP Simple Bind / Host Session 不使用 Kerberos，也不等同于真实 Windows 域登录。完整 NTLM、跨域 Trust、MFA、账户锁定策略、Domain Password Policy 继承及原生 Windows 交互式登录仍未实现。
+- LDAP Simple Bind 通过 Network Engine 发送 LDAPv3 PDU，并在 Host 使用 PBKDF2-SHA256 SecretRef 验证凭据；这不是 NTLM 或 Kerberos 网络认证。RFC 005 另行实现了受限的 Kerberos AS / TGS 与 PAC 协议子集，但该 LDAP Simple Bind / Host Session 不使用 Kerberos，也不等同于真实 Windows 域登录。完整 NTLM、跨域 Trust、MFA、完整 Domain Password Policy 继承及原生 Windows 交互式登录仍未实现。
 
 ### 13.1 请求边界
 
@@ -1030,7 +1030,7 @@ Legacy AD 处理：
 
 ### Phase 6 — Remaining Protocol Integration
 - RFC 005 LDAP Bind / Search 与 Kerberos Service Adapter。
-- Windows Interactive Logon、SAMR 和其他原生 AD 认证路径。
+- 原生 Windows LogonUI / LSASS Logon Session、SAMR 和其他原生 AD 认证路径。
 - 多 DC Replication Engine 单独 RFC / 实施阶段；当前单 DC NRPC Secure Channel 不等于 DRS Replication。
 
 ## 19. 验收边界

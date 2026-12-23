@@ -1,6 +1,7 @@
 import type { LabRecord, DirectoryObjectRecord, DirectoryReplicaState, DomainState, DomainControllerState } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
-import { buildTokenSids } from '../directory/DirectoryAuthenticationEngine';
+import { buildTokenSids, resolveDomainAccountLockoutPolicy } from '../directory/DirectoryAuthenticationEngine';
+import { evaluateAccountLockout, recordBadPassword, type AccountLockoutPolicy, type AccountLockoutState } from '../directory/AccountLockoutPolicy';
 import type { NetworkEngine, HostUdpDeliveryPath } from '../network/NetworkEngine';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { MachineTrustVault, type MachineTrustScope } from '../../storage/MachineTrustVault';
@@ -341,6 +342,46 @@ export class KerberosKdcEngine {
     replayCaches.set(owner, this.replay);
     this.tgsReplay = tgsReplayCaches.get(owner) || new Map<string, KerberosReplayRecord>();
     tgsReplayCaches.set(owner, this.tgsReplay);
+  }
+
+  private async updateAccountLockout(
+    labId: string, domainId: string, dcId: string, userId: string,
+    update: (state: AccountLockoutState) => AccountLockoutState
+  ): Promise<AccountLockoutState | null> {
+    return this.repository.mutateLab(labId, lab => {
+      const domain = lab.runtimeState.domains[domainId];
+      const replica = domain && Object.values(lab.runtimeState.directoryReplicas).find(item =>
+        item.domainControllerId === dcId && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
+      const user = replica?.objects[userId];
+      if (!replica || !user || user.lifecycle !== 'live') return { value: null, changed: false };
+      const read = (name: string) => integerAttribute(user, name) ?? 0;
+      const previous: AccountLockoutState = {
+        badPwdCount: read('badPwdCount'), badPasswordTime: read('badPasswordTime'), lockoutTime: read('lockoutTime')
+      };
+      const next = update(previous);
+      if (previous.badPwdCount === next.badPwdCount && previous.badPasswordTime === next.badPasswordTime
+        && previous.lockoutTime === next.lockoutTime) return { value: previous, changed: false };
+      for (const [name, value] of Object.entries({
+        badPwdCount: next.badPwdCount, badPasswordTime: next.badPasswordTime, lockoutTime: next.lockoutTime
+      })) {
+        user.attributes[name] = [{ type: 'integer', value }];
+        const key = user.id + ':' + name.toLowerCase();
+        const prior = replica.attributeReplicationMetadata[key];
+        const usn = replica.highestCommittedUsn + 1;
+        replica.attributeReplicationMetadata[key] = {
+          objectId: user.id, attributeName: name, version: (prior?.version || 0) + 1,
+          originatingChangeTime: this.now(), originatingInvocationId: replica.invocationId,
+          originatingUsn: usn, localUsn: usn
+        };
+        replica.highestCommittedUsn = usn;
+        user.usnChanged = usn;
+      }
+      user.modifiedAt = this.now();
+      replica.revision += 1;
+      lab.runtimeState.directoryRevision += 1;
+      lab.metadata.runtimeRevision += 1;
+      return { value: next, changed: true };
+    });
   }
 
   private async computerServiceKeyReference(
@@ -1084,6 +1125,16 @@ export class KerberosKdcEngine {
     if ((integerAttribute(user, 'userAccountControl') ?? 512) & 0x0002) {
       return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is disabled.');
     }
+    const isUserPrincipal = user.objectClasses.includes('user') && !user.objectClasses.includes('computer');
+    const lockoutPolicy: AccountLockoutPolicy = resolveDomainAccountLockoutPolicy(lab, target.domain, target.dc.id);
+    const lockoutState: AccountLockoutState = {
+      badPwdCount: integerAttribute(user, 'badPwdCount') ?? 0,
+      badPasswordTime: integerAttribute(user, 'badPasswordTime') ?? 0,
+      lockoutTime: integerAttribute(user, 'lockoutTime') ?? 0
+    };
+    if (isUserPrincipal && evaluateAccountLockout(lockoutState, lockoutPolicy, this.now()).locked) {
+      return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is locked.');
+    }
 
     let clientScope: KerberosKeyScope | null = null;
     let clientReference: KerberosKeyReference | null = null;
@@ -1136,19 +1187,29 @@ export class KerberosKdcEngine {
     }
 
     let timestampPlaintext: Uint8Array | null = null;
+    let decryptedTimestamp: Uint8Array | null = null;
     let timestamp: { timestamp: Date; microseconds?: number };
     try {
-      const decrypted = await this.keyVault.withKeySet(clientScope, clientReference, keys =>
+      decryptedTimestamp = await this.keyVault.withKeySet(clientScope, clientReference, keys =>
         kerberosAesDecrypt(etype === 18 ? keys.aes256 : keys.aes128, 1, encryptedTimestamp.cipher, this.cryptoProvider)
       );
-      if (!decrypted) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be read.');
-      timestampPlaintext = decrypted;
-      timestamp = decodePaEncTsEnc(decrypted);
     } catch {
+      if (isUserPrincipal) {
+        const next = await this.updateAccountLockout(labId, target.domain.id, target.dc.id, user.id,
+          state => recordBadPassword(state, lockoutPolicy, this.now()));
+        if (next && evaluateAccountLockout(next, lockoutPolicy, this.now()).locked) {
+          return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is locked.');
+        }
+      }
       return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP could not be authenticated.');
+    }
+    if (!decryptedTimestamp) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be read.');
+    timestampPlaintext = decryptedTimestamp;
+    try {
+      timestamp = decodePaEncTsEnc(decryptedTimestamp);
+    } catch {
+      return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP is malformed.');
     } finally {
-      // The decrypted ASN.1 timestamp contains no key, but clear the transient
-      // buffer after parsing so no pre-authentication plaintext is retained.
       timestampPlaintext?.fill(0);
     }
 
@@ -1170,6 +1231,12 @@ export class KerberosKdcEngine {
         return existingReplay.response.slice();
       }
       return this.error(target.domain, KDC_ERROR.repeat, 'The pre-authentication timestamp has already been used.');
+    }
+
+    if (isUserPrincipal && (lockoutState.badPwdCount || lockoutState.badPasswordTime || lockoutState.lockoutTime)) {
+      await this.updateAccountLockout(labId, target.domain.id, target.dc.id, user.id, () => ({
+        badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0
+      }));
     }
 
     const krbtgt = await this.getKrbtgtKey(labId, target.domain, target);

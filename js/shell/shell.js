@@ -359,7 +359,11 @@
         recordLogon(4625, attemptedName);
         msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
           ? 'The Domain Controller is unavailable. Check the network connection and try again.'
-          : 'The user name or password is incorrect. Try again.';
+          : cause && cause.code === 'ACCOUNT_LOCKED'
+            ? 'The account is locked. Contact your network administrator.'
+            : cause && cause.code === 'ACCOUNT_DISABLED'
+              ? 'The account is disabled. Contact your network administrator.'
+              : 'The user name or password is incorrect. Try again.';
         pw.value = ''; pw.focus(); return;
       }
 

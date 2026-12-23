@@ -77,32 +77,16 @@
         if (!cause || cause.code !== 'DOMAIN_JOIN_NOT_SUPPORTED') throw cause;
       }
       if (membership && membership.joined === true && typeof membership.domainDnsName === 'string') {
-        const located = (await request('protocol', 'dc.validate', {
-          domainDnsName: membership.domainDnsName
+        // A joined member's interactive sign-in performs a real modeled
+        // Kerberos AS exchange. LDAP Simple Bind remains available separately
+        // through WS.protocol.ldap.bind and is not used as a Windows logon.
+        const authenticated = (await request('auth', 'kerberos.authenticate', {
+          username, password
         })).result;
-        const serverAddress = located && located.selected && located.selected.address;
-        if (typeof serverAddress !== 'string') {
-          throw error('DOMAIN_CONTROLLER_UNAVAILABLE', 'The Domain Controller could not be located and validated.');
+        if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
+          throw error('KERBEROS_LOGON_FAILED', 'The Kerberos interactive logon was rejected.');
         }
-        const bind = (await request('protocol', 'ldap.bind', {
-          serverAddress, identity: username, password
-        })).result;
-        if (!bind || bind.authenticated !== true || bind.resultCode !== 0) {
-          throw error(bind && bind.resultCode === 49 ? 'INVALID_CREDENTIALS' : 'LDAP_BIND_FAILED',
-            bind && bind.diagnosticMessage ? bind.diagnosticMessage : 'The LDAP Bind was rejected.');
-        }
-        return {
-          authenticated: true,
-          principalSid: bind.principalSid,
-          principalName: bind.principalName,
-          domainDnsName: bind.domainDnsName,
-          domainNetbiosName: located.selected.netbiosDomainName,
-          tokenSids: Array.isArray(bind.tokenSids) ? bind.tokenSids.slice() : [],
-          expiresAt: bind.expiresAt,
-          authenticationType: 'ldap-simple-bind',
-          serverAddress,
-          serverMachineId: bind.serverMachineId
-        };
+        return { ...authenticated, authenticationType: 'kerberos' };
       }
       return (await request('auth', 'authenticate', { username, password })).result;
     } finally {

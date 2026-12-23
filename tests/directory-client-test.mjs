@@ -46,31 +46,29 @@ test('revision changes and duplicate objects abort a paged query', async () => {
   }
 });
 
-test('joined member sign-in locates a DC and authenticates through LDAP Simple Bind', async () => {
+test('joined member sign-in obtains a Kerberos TGT and creates a Host logon session', async () => {
   const { client, requests } = createClient(({ engine, operation }) => {
     if (engine === 'protocol' && operation === 'domain.join.status') {
       return { ok: true, result: { joined: true, domainDnsName: 'corp.example.test' } };
     }
-    if (engine === 'protocol' && operation === 'dc.validate') {
-      return { ok: true, result: { selected: { address: '192.168.10.10' } } };
-    }
-    if (engine === 'protocol' && operation === 'ldap.bind') {
+    if (engine === 'auth' && operation === 'kerberos.authenticate') {
       return { ok: true, result: {
-        authenticated: true, resultCode: 0, principalSid: 'S-1-5-21-1-2-3-500',
+        authenticated: true, principalSid: 'S-1-5-21-1-2-3-500',
         principalName: 'Administrator', domainDnsName: 'corp.example.test',
-        serverMachineId: 'server-01', expiresAt: 1800000000000
+        domainNetbiosName: 'CORP', tokenSids: ['S-1-5-21-1-2-3-500', 'S-1-1-0'],
+        expiresAt: 1800000000000, authenticationType: 'kerberos'
       } };
     }
     throw new Error('Unexpected request: ' + engine + '/' + operation);
   });
   const result = await client.signIn('Administrator', 'fixture-password');
   assert.equal(result.authenticated, true);
-  assert.equal(result.authenticationType, 'ldap-simple-bind');
-  assert.equal(result.serverAddress, '192.168.10.10');
+  assert.equal(result.authenticationType, 'kerberos');
+  assert.equal(result.domainNetbiosName, 'CORP');
   assert.deepEqual(requests.map(item => item.request.operation), [
-    'domain.join.status', 'dc.validate', 'ldap.bind'
+    'domain.join.status', 'kerberos.authenticate'
   ]);
-  assert.equal(requests[2].request.arguments.password, 'fixture-password');
+  assert.equal(requests[1].request.arguments.password, 'fixture-password');
 });
 
 test('LDAP SACL audit results become Security Event 4662 in the Runtime', async () => {

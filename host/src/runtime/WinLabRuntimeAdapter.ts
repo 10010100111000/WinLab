@@ -590,6 +590,67 @@ export class WinLabRuntimeAdapter {
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
         return;
       }
+      if (parsed.data.operation === 'kerberos.authenticate') {
+        const args = parsed.data.arguments;
+        if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId
+          || typeof args.username !== 'string' || typeof args.password !== 'string') {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'InvalidCredentials', message: 'Username and password are required.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const identity = this.identity;
+        this.kerberosTicketCacheService.purge(identity.labId, identity.machineId, identity.runtimeId, {});
+        const ticket = await this.kerberosTicketCacheService.acquireTgt(
+          identity.labId, identity.machineId, identity.runtimeId,
+          { principal: args.username, password: args.password }, requestCorrelationId
+        );
+        if (!ticket.ok) {
+          const locked = ticket.error.kerberosErrorCode === 18;
+          const code = ticket.error.code === 'KRB_CACHE_PRINCIPAL_DISABLED' ? 'ACCOUNT_DISABLED'
+            : locked ? 'ACCOUNT_LOCKED' : ticket.error.code;
+          this.send('runtime.engine.response', {
+            ok: false, error: { code, message: locked ? 'The account is locked.' : ticket.error.message, retryable: false }
+          }, requestId);
+          return;
+        }
+        const principalSid = (ticket.result as { principalSid?: string }).principalSid;
+        if (!principalSid) {
+          this.kerberosTicketCacheService.purge(identity.labId, identity.machineId, identity.runtimeId, {});
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'KRB_CACHE_INVALID_RESULT', message: 'The KDC did not return a verified principal identity.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.authenticationEngine.authenticateKerberos(
+          identity.labId, identity.machineId, identity.runtimeId, principalSid
+        );
+        if (!result.ok) {
+          this.kerberosTicketCacheService.purge(identity.labId, identity.machineId, identity.runtimeId, {});
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: result.code, message: result.message, retryable: false }
+          }, requestId);
+          return;
+        }
+        await this.clearLdapConnection();
+        if (this.authSessionId) this.authenticationEngine.revoke(
+          this.authSessionId, identity.labId, identity.machineId, identity.runtimeId);
+        this.authSessionId = result.session.sessionId;
+        this.send('runtime.engine.response', {
+          ok: true,
+          result: {
+            authenticated: true,
+            principalSid: result.session.principalSid,
+            principalName: result.session.principalName,
+            domainDnsName: result.session.domainDnsName,
+            domainNetbiosName: result.session.domainNetbiosName,
+            tokenSids: [...result.session.tokenSids],
+            expiresAt: result.session.expiresAt,
+            authenticationType: 'kerberos'
+          }
+        }, requestId);
+        return;
+      }
       if (parsed.data.operation === 'authenticate') {
         const username = parsed.data.arguments.username;
         const password = parsed.data.arguments.password;
@@ -635,6 +696,7 @@ export class WinLabRuntimeAdapter {
           );
           this.authSessionId = null;
         }
+        this.kerberosTicketCacheService.purge(this.identity.labId, this.identity.machineId, this.identity.runtimeId, {});
         this.send('runtime.engine.response', { ok: true, result: { authenticated: false } }, requestId);
         return;
       }

@@ -18,8 +18,9 @@ const fail = (code: string, message: string, kerberosErrorCode?: number): Result
 });
 
 const KinitRequestSchema = z.object({
-  principal: z.string().trim().min(1).max(256).refine(value => !/[\\/@]/.test(value),
-    'Use the account sAMAccountName without a domain prefix.'),
+  principal: z.string().trim().min(1).max(256).refine(value => !/[\\/]/.test(value)
+    && (!value.includes('@') || /^[^@\\s]+@[^@\\s]+$/.test(value)),
+    'Use an account sAMAccountName or a UPN in the joined Domain.'),
   password: z.string().min(1).max(1024)
 }).strict();
 
@@ -126,16 +127,25 @@ export class KerberosTicketCacheService {
     if (replicas.length !== 1) {
       return fail('KRB_CACHE_DIRECTORY_UNAVAILABLE', 'The writable Domain naming context is missing or ambiguous.');
     }
+    const suppliedPrincipal = parsed.data.principal.toLowerCase();
+    const upnSeparator = suppliedPrincipal.lastIndexOf('@');
+    const isUpn = upnSeparator > 0;
+    if (isUpn && suppliedPrincipal.slice(upnSeparator + 1) !== domain.dnsName.toLowerCase()) {
+      return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The supplied UPN does not belong to the joined Domain.');
+    }
     const matches = Object.values(replicas[0].objects).filter(object =>
       object.lifecycle === 'live'
       && object.objectClasses.includes('user')
       && !object.objectClasses.includes('computer')
-      && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === parsed.data.principal.toLowerCase());
+      && (stringAttribute(object, 'sAMAccountName')?.toLowerCase() === suppliedPrincipal
+        || (isUpn && stringAttribute(object, 'userPrincipalName')?.toLowerCase() === suppliedPrincipal)));
     if (matches.length !== 1 || !matches[0].objectSid) {
       return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The requested user account does not exist uniquely in the joined Domain.');
     }
     const account = matches[0];
     const principalSid = account.objectSid;
+    const kdcPrincipal = stringAttribute(account, 'sAMAccountName');
+    if (!kdcPrincipal) return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The requested user account has no Kerberos account name.');
     if (!principalSid) return fail('KRB_CACHE_PRINCIPAL_NOT_FOUND', 'The requested user account has no SID.');
     if ((integerAttribute(account, 'userAccountControl') ?? 512) & 0x0002) {
       return fail('KRB_CACHE_PRINCIPAL_DISABLED', 'The requested user account is disabled.');
@@ -159,7 +169,7 @@ export class KerberosTicketCacheService {
       runtimeId,
       serverAddress: located.result.selected.address,
       realm: domain.dnsName,
-      principal: parsed.data.principal,
+      principal: kdcPrincipal,
       password: parsed.data.password
     });
     if (!acquired.ok) {

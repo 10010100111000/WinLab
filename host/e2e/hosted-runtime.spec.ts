@@ -1427,18 +1427,23 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   }
   const domainInteractiveLogon = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
-    return { session: { ...ws.session }, directorySession: await ws.directory.session() };
+    return { session: { ...ws.session }, directorySession: await ws.directory.session(), ticketCache: await ws.protocol.kerberos.listCache() };
   });
   expect(domainInteractiveLogon.session).toMatchObject({
     loggedIn: true, principalName: 'Administrator', domain: 'integration.example.test',
-    logonType: 'domain', authenticationType: 'ldap-simple-bind'
+    logonType: 'domain', authenticationType: 'kerberos'
   });
   expect(domainInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
   expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
   expect(domainInteractiveLogon.session.tokenSids).toContain(writes.logonTokenGroupSid);
   expect(domainInteractiveLogon.directorySession).toMatchObject({
-    authenticated: true, principalSid: domainInteractiveLogon.session.principalSid
+    authenticated: true, principalSid: domainInteractiveLogon.session.principalSid, authenticationType: 'kerberos'
   });
+  expect(domainInteractiveLogon.ticketCache).toMatchObject({
+    principalSid: domainInteractiveLogon.session.principalSid, realm: 'integration.example.test'
+  });
+  expect(domainInteractiveLogon.ticketCache.tickets).toHaveLength(1);
+  expect(domainInteractiveLogon.ticketCache.tickets[0]).toMatchObject({ kind: 'TGT', serverName: 'krbtgt/INTEGRATION.EXAMPLE.TEST' });
   // Preserve the actual token snapshot before switching the selected Machine.
   // The Host UI replaces its Runtime iframe on machine switches, so the old
   // in-memory session cannot be inspected through the newly-created frame.
@@ -1502,7 +1507,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
 
   // A successful online sign-in refreshes the cached domain token too.
   // An offline sign-in after this point must not restore the removed group SID.
-  await clientFrame.evaluate(async () => {
+  const cacheAfterSignOut = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     ws.__originalDirectorySignIn = ws.directory.signIn;
     ws.directory.signIn = async () => {
@@ -1510,7 +1515,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     };
     await ws.directory.signOut();
     ws.shell.signOut();
+    return ws.protocol.kerberos.listCache();
   });
+  expect(cacheAfterSignOut.tickets).toHaveLength(0);
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const refreshedCachedLogin = clientFrame.locator('#overlays .overlay.login');
@@ -1554,7 +1561,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     // verify the rejected account state and its visible feedback.
     await rejected.locator('.pw button[title="Submit"]').click();
     await expect(rejected).toBeVisible();
-    // Sign-in is asynchronous: wait for the LDAP/Host response to update the
+    // Sign-in is asynchronous: wait for the KDC/Host response to update the
     // message instead of reading the initially empty element immediately.
     await expect(rejected.locator('.msg')).toHaveText(/incorrect|locked|disabled|unavailable/i, { timeout: 15_000 });
     const message = await rejected.locator('.msg').textContent();
@@ -1738,7 +1745,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   }
   const upnSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(upnSession).toMatchObject({ principalName: 'Administrator', domain: 'integration.example.test',
-    logonType: 'domain', authenticationType: 'ldap-simple-bind' });
+    logonType: 'domain', authenticationType: 'kerberos' });
   expect(upnSession.principalSid).toBe(domainInteractiveLogon.session.principalSid);
 
   // Local SAM logon is independent from the domain account and SID namespace.

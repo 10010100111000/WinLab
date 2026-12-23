@@ -34,5 +34,21 @@ export function isDirectoryAuthContextCurrent(
     || user.credentialRef.id !== context.credentialRefId
     || accountControlVersion(replica, user) !== context.accountControlVersion) return false;
   const uac = user.attributes.userAccountControl?.find(value => value.type === 'integer');
-  return uac?.type === 'integer' && (uac.value & 2) === 0;
+  if (uac?.type !== 'integer' || (uac.value & 2) !== 0) return false;
+  if (context.authenticationType === 'kerberos') {
+    const membership = machine.domainMembership;
+    if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established'
+      || membership.domainId !== context.domainId || membership.domainControllerId !== context.domainControllerId
+      || !membership.machineTrustRef || membership.machineTrustRef.endpoint !== 'member'
+      || dcFacts.windowsServices.Kdc !== 'running') return false;
+    const computer = replica.objects[membership.computerObjectId];
+    const memberRef = membership.machineTrustRef;
+    const dcRef = computer?.machineTrustRef;
+    if (!computer || computer.lifecycle !== 'live' || !computer.objectClasses.includes('computer')
+      || !computer.objectSid || !dcRef || dcRef.endpoint !== 'dc'
+      || dcRef.pairId !== memberRef.pairId || dcRef.generation !== memberRef.generation
+      || dcRef.id === memberRef.id || dcRef.format !== 'utf16le-machine-password'
+      || memberRef.format !== 'utf16le-machine-password') return false;
+  }
+  return true;
 }

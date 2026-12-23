@@ -19,7 +19,7 @@ export interface DirectoryAuthContext {
   principalObjectId: string;
   principalSid: string;
   tokenSids: string[];
-  authenticationType: 'password';
+  authenticationType: 'password' | 'kerberos';
   // Host-private, never serialized to the Runtime.
   credentialRefId: string;
   accountControlVersion: number;
@@ -35,6 +35,8 @@ export interface DirectoryAuthSession {
   domainDnsName: string;
   tokenSids: string[];
   expiresAt: number;
+  authenticationType: 'password' | 'kerberos';
+  domainNetbiosName: string;
 }
 
 export type DirectoryAuthenticationFailure = { ok: false; code: string; message: string };
@@ -169,7 +171,7 @@ export function resolveJoinPrincipal(lab: LabRecord, domainId: string, dcId: str
   } };
 }
 
-function resolveDomainAccountLockoutPolicy(
+export function resolveDomainAccountLockoutPolicy(
   lab: LabRecord, domain: DomainState, domainControllerId: string
 ): AccountLockoutPolicy {
   const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
@@ -539,7 +541,100 @@ export class DirectoryAuthenticationEngine {
     return { ok: true, session: {
       sessionId, principalSid: context.principalSid,
       principalName: stringAttribute(user, 'sAMAccountName') || user.rdnValue,
-      domainDnsName: domain.dnsName, tokenSids: [...context.tokenSids], expiresAt: context.expiresAt
+      domainDnsName: domain.dnsName, tokenSids: [...context.tokenSids], expiresAt: context.expiresAt,
+      authenticationType: 'password', domainNetbiosName: domain.netbiosName
+    } };
+  }
+
+  async authenticateKerberos(
+    labId: string, callerMachineId: string, runtimeId: string, principalSid: string
+  ): Promise<DirectoryAuthenticationResult> {
+    if (typeof principalSid !== 'string' || !/^S-1-(?:[0-9]+-)*[0-9]+$/i.test(principalSid)) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    }
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return { ok: false, code: 'LAB_UNAVAILABLE', message: 'The Lab state could not be read.' }; }
+    const machine = lab.runtimeState.machines[callerMachineId];
+    const facts = lab.runtimeState.machineCapabilities[callerMachineId];
+    const membership = machine?.domainMembership;
+    if (!machine || machine.powerState !== 'running' || machine.bootState !== 'ready'
+      || !facts || facts.runtimeId !== runtimeId) {
+      return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'The calling Runtime is not active for this Machine.' };
+    }
+    if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established'
+      || !membership.machineTrustRef || membership.machineTrustRef.endpoint !== 'member') {
+      return { ok: false, code: 'DOMAIN_MEMBERSHIP_REQUIRED', message: 'A joined Machine with an established Secure Channel is required.' };
+    }
+    const domain = lab.runtimeState.domains[membership.domainId];
+    const dc = lab.runtimeState.domainControllers[membership.domainControllerId];
+    const dcMachine = dc && lab.runtimeState.machines[dc.machineId];
+    const dcFacts = dc && lab.runtimeState.machineCapabilities[dc.machineId];
+    if (!domain || !dc || dc.domainId !== domain.id || dc.promotionState !== 'active'
+      || dc.ntdsServiceState !== 'running' || !dcMachine || dcMachine.powerState !== 'running'
+      || dcMachine.bootState !== 'ready' || !dcFacts || !dcFacts.runtimeId
+      || !dcFacts.installedRoles.includes('AD-Domain-Services')
+      || dcFacts.windowsServices.NTDS !== 'running' || dcFacts.windowsServices.Kdc !== 'running') {
+      return { ok: false, code: 'DOMAIN_CONTROLLER_UNAVAILABLE', message: 'The selected Domain Controller is not ready to authenticate requests.' };
+    }
+    const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(item =>
+      item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
+    if (replicas.length !== 1) return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The writable Domain naming context is unavailable.' };
+    const replica = replicas[0];
+    const computer = replica.objects[membership.computerObjectId];
+    const memberRef = membership.machineTrustRef;
+    const dcRef = computer?.machineTrustRef;
+    if (!computer || computer.lifecycle !== 'live' || !computer.objectClasses.includes('computer')
+      || !computer.objectSid || !dcRef || dcRef.endpoint !== 'dc'
+      || dcRef.pairId !== memberRef.pairId || dcRef.generation !== memberRef.generation
+      || dcRef.id === memberRef.id || dcRef.format !== 'utf16le-machine-password'
+      || memberRef.format !== 'utf16le-machine-password') {
+      return { ok: false, code: 'DOMAIN_SECURE_CHANNEL_INVALID', message: 'The joined Machine no longer has a current paired Secure Channel.' };
+    }
+    const users = Object.values(replica.objects).filter(object => object.lifecycle === 'live'
+      && object.objectClasses.includes('user') && !object.objectClasses.includes('computer')
+      && object.objectSid?.toUpperCase() === principalSid.toUpperCase());
+    if (users.length !== 1) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    const user = users[0];
+    if ((integerAttribute(user, 'userAccountControl') ?? 512) & ACCOUNT_DISABLED) {
+      return { ok: false, code: 'ACCOUNT_DISABLED', message: 'The account is disabled.' };
+    }
+    if (!user.credentialRef || user.credentialRef.purpose !== 'directory-user-password') {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    }
+    const lockoutPolicy = this.accountLockoutPolicy || resolveDomainAccountLockoutPolicy(lab, domain, dc.id);
+    const lockoutState: AccountLockoutState = {
+      badPwdCount: integerAttribute(user, 'badPwdCount') ?? 0,
+      badPasswordTime: integerAttribute(user, 'badPasswordTime') ?? 0,
+      lockoutTime: integerAttribute(user, 'lockoutTime') ?? 0
+    };
+    if (evaluateAccountLockout(lockoutState, lockoutPolicy, this.now()).locked) {
+      return { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' };
+    }
+    const sessionId = crypto.randomUUID();
+    const issuedAt = this.now();
+    const context: DirectoryAuthContext = {
+      labId, callerMachineId, runtimeId, domainControllerId: dc.id,
+      domainControllerMachineId: dc.machineId, domainControllerRuntimeId: dcFacts.runtimeId, domainId: domain.id,
+      principalObjectId: user.id, principalSid: user.objectSid || '',
+      tokenSids: buildTokenSids(lab, user, domain.domainSid),
+      authenticationType: 'kerberos', credentialRefId: user.credentialRef.id,
+      accountControlVersion: accountControlVersion(replica, user),
+      sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
+    };
+    const current = await this.repository.getLab(labId);
+    if (!isDirectoryAuthContextCurrent(current, context, callerMachineId, runtimeId, this.now())) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account or Machine membership changed during authentication.' };
+    }
+    const currentPrincipal = current.runtimeState.directoryReplicas[replica.id]?.objects[user.id];
+    if (!currentPrincipal) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account is unavailable.' };
+    context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid);
+    this.sessions.set(sessionId, context);
+    return { ok: true, session: {
+      sessionId, principalSid: context.principalSid,
+      principalName: stringAttribute(currentPrincipal, 'sAMAccountName') || currentPrincipal.rdnValue,
+      domainDnsName: domain.dnsName, domainNetbiosName: domain.netbiosName,
+      tokenSids: [...context.tokenSids], expiresAt: context.expiresAt, authenticationType: 'kerberos'
     } };
   }
 
