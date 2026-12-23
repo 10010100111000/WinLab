@@ -3546,6 +3546,13 @@ test('Start-Process -Verb RunAs creates a separate elevated terminal process', a
     });
     const console = new ws.term.TextConsole();
     const session = new ws.ps.Session({ console, processToken: ws.session.uac.currentToken });
+    (window as typeof window & { __uacLimitedSession?: any; __uacConsole?: any }).__uacLimitedSession = session;
+    (window as typeof window & { __uacConsole?: any }).__uacConsole = console;
+    (window as typeof window & { __uacLimitedCheck?: boolean }).__uacLimitedCheck = false;
+    session.execute('Start-Service Spooler').then(() => {
+      (window as typeof window & { __uacLimitedCheck?: boolean }).__uacLimitedCheck =
+        console.text().includes('Access is denied.');
+    });
     (window as typeof window & { __uacPromise?: Promise<any> }).__uacPromise =
       session.execute('Start-Process powershell -Verb RunAs');
   });
@@ -3562,11 +3569,23 @@ test('Start-Process -Verb RunAs creates a separate elevated terminal process', a
       windowToken: terminal?.processToken,
       tabToken: tab?.session?.processToken,
       process: w.WS.proc.list().filter((item: any) => item.appId === 'terminal' || item.image === 'powershell.exe')
-        .map((item: any) => ({ image: item.image, elevated: item.elevated, integrityLevel: item.integrityLevel, elevationType: item.elevationType }))
+        .map((item: any) => ({ image: item.image, elevated: item.elevated, integrityLevel: item.integrityLevel, elevationType: item.elevationType })),
+      limitedDenied: (w as any).__uacLimitedCheck
     };
   });
   expect(result.windowToken).toMatchObject({ elevationType: 'Full', integrityLevel: 'High', isElevated: true });
   expect(result.tabToken).toMatchObject({ elevationType: 'Full', integrityLevel: 'High', isElevated: true });
   expect(result.process.some((item: any) => item.elevated && item.integrityLevel === 'High')).toBe(true);
+  expect(result.limitedDenied).toBe(true);
+  const elevated = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const terminal = ws.wm.windows.filter((item: any) => item.app === 'terminal').pop();
+    const elevatedConsole = new ws.term.TextConsole();
+    const elevatedSession = new ws.ps.Session({ console: elevatedConsole, processToken: terminal.processToken });
+    await elevatedSession.execute('Start-Service Spooler');
+    return { errors: elevatedSession.errors.length, output: elevatedConsole.text() };
+  });
+  expect(elevated.errors).toBe(0);
+  expect(elevated.output).not.toContain('Access is denied.');
 });
 
