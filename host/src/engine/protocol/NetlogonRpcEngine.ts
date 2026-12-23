@@ -17,7 +17,7 @@ import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, decodeReqChallenge, encod
   encodeAuthenticate3, decodeAuthenticate3Response, decodePasswordSet2Request, encodePasswordSet2Response,
   createClearNewPassword, encodePasswordSet2Request, decodePasswordSet2Response } from './NetlogonWire';
 
-type Reader = Pick<LabRepository, 'getLab'|'mutateLab'>;
+type Reader = Pick<LabRepository, 'getLab'|'mutateLab'|'getSnapshot'>;
 type Vault = Pick<MachineTrustVault, 'withPassword'|'rotatePair'|'deletePair'>;
 export interface NetlogonBinding {
   labId: string;
@@ -116,7 +116,7 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
   const dc = state.domainControllers[peer.domainControllerId];
   const domain = state.domains[peer.domainId];
   const membership = state.machines[peer.machineId]?.domainMembership;
-  const name = lab.blueprint.machines[peer.machineId]?.displayName;
+  const name = peer.computerName;
   if (lab.metadata.id !== peer.labId || !dc || !domain || dc.domainId !== domain.id ||
     !ready(lab, peer.machineId) || !ready(lab, dc.machineId) || dc.machineId === peer.machineId ||
     state.machineCapabilities[peer.machineId].runtimeId !== peer.runtimeId ||
@@ -326,8 +326,16 @@ export async function registerDirectoryNetlogonEndpoint(registry: RpcEndpointReg
       ctx.path.destinationInterfaceId !== pinned.interfaceId || ctx.path.destinationAddress !== pinned.address ||
       ctx.path.destinationPort !== pinned.port || machineId === pinned.machineId || !ready(lab, machineId) ||
       member?.adminState !== 'up' || !member.addresses.some(a => a.address === ctx.path.sourceAddress)) return null;
+    const snapshot = await repository.getSnapshot(pinned.labId, machineId).catch(() => null);
+    if (!snapshot || snapshot.machineId !== machineId) return null;
+    const system = snapshot.data.system;
+    const rawName = system && typeof system === 'object' && !Array.isArray(system)
+      ? (system as Record<string, unknown>).computerName : undefined;
+    if (typeof rawName !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(rawName.trim())
+      || /^\d+$/.test(rawName.trim())) return null;
     return { labId: pinned.labId, domainId: dc.domainId, domainControllerId: dc.id, machineId,
-      runtimeId: lab.runtimeState.machineCapabilities[machineId].runtimeId, dcRuntimeId, associationId: ctx.associationId };
+      runtimeId: lab.runtimeState.machineCapabilities[machineId].runtimeId, dcRuntimeId,
+      computerName: rawName.trim().toUpperCase(), associationId: ctx.associationId };
   };
   return registry.register(createNetlogonRpcEndpoint({
     labId: pinned.labId, machineId: pinned.machineId, address: pinned.address, port: pinned.port, available
