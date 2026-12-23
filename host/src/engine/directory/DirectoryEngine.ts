@@ -344,6 +344,26 @@ function recordObjectReplicationChange(
   };
 }
 
+function recordDirectoryAttributeReplicationChange(
+  replica: DirectoryReplicaState,
+  object: DirectoryObjectRecord,
+  attributeName: string,
+  now: number,
+  usn: number
+): void {
+  const key = object.id + ':' + attributeName.toLowerCase();
+  const previous = replica.attributeReplicationMetadata[key];
+  replica.attributeReplicationMetadata[key] = {
+    objectId: object.id,
+    attributeName,
+    version: (previous?.version || 0) + 1,
+    originatingChangeTime: now,
+    originatingInvocationId: replica.invocationId,
+    originatingUsn: usn,
+    localUsn: usn
+  };
+}
+
 function tombstoneLinkedValue(
   replica: DirectoryReplicaState,
   linkId: string,
@@ -1108,6 +1128,8 @@ function cloneDirectoryReplicaForDc(
     for (const metadata of Object.values(replica.attributeReplicationMetadata)) {
       if (metadata.objectId === object.id) metadata.localUsn = ++allocator.value;
     }
+    const objectMetadata = replica.objectReplicationMetadata[object.id];
+    if (objectMetadata) objectMetadata.localUsn = ++allocator.value;
     object.usnChanged = allocator.value;
   }
   replica.highestCommittedUsn = allocator.value;
@@ -1235,6 +1257,7 @@ function promoteAdditionalDc(
   computer.attributes.servicePrincipalName = servicePrincipalNames;
   computer.modifiedAt = now;
   computer.usnChanged = ++sourceAllocator.value;
+  recordObjectReplicationChange(sourceDomainReplica, computer, now, computer.usnChanged);
   for (const attributeName of ['userAccountControl', 'primaryGroupID', 'servicePrincipalName']) {
     const key = computer.id + ':' + attributeName.toLowerCase();
     const metadata = sourceDomainReplica.attributeReplicationMetadata[key];
@@ -2108,6 +2131,10 @@ function updateDirectorySubtreeDns(
     }
     object.modifiedAt = now;
     object.usnChanged = ++allocator.value;
+    if (object.id === root.id && newRdnValue != null) {
+      recordDirectoryAttributeReplicationChange(replica, object, 'name', now, object.usnChanged);
+      recordDirectoryAttributeReplicationChange(replica, object, root.rdnAttribute, now, object.usnChanged);
+    }
     recordObjectReplicationChange(replica, object, now, object.usnChanged);
   }
   replica.highestCommittedUsn = allocator.value;
