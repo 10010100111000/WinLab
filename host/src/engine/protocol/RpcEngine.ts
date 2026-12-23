@@ -4,9 +4,12 @@ import { decodeRpc, encodeRpc, NDR32, NULL_SYNTAX, RPC_MAX_FRAGMENT, sameSyntax,
 import { NetlogonSspContext } from './NetlogonSsp';
 import type { RpcSecurityContext } from './RpcSecurityContext';
 import type { NetlogonSessionMaterial } from './NetlogonNegotiation';
-import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, encodeNlAuthResponse, hasRpcAuthTrailer,
+import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, hasRpcAuthTrailer,
   verifyNlAuthResponse, type NetlogonBindNames } from './NetlogonBindWire';
 import { decodeProtectedRpc, encodeProtectedRpc, RPC_AUTH_LEVEL, RPC_C_AUTHN_NETLOGON } from './RpcProtectedWire';
+import { RPC_SECURITY_AUTHN_GSS_KERBEROS } from './RpcSecurityContext';
+import { createKerberosGssRpcClientContext } from './KerberosGssRpcContext';
+import { encodeKerberosGssApRep } from './KerberosGssWire';
 import { decodeRpcAuthBind, encodeRpcAuthBind, getRpcAuthService } from './RpcAuthBindWire';
 
 // Host-only connection-oriented association layer. No generic Runtime
@@ -298,6 +301,62 @@ export class RpcEngine {
       return {ok:true,result:new RpcClientAssociation(link,0,Math.min(p.maxXmit,p.maxRecv,RPC_MAX_FRAGMENT),security,protectedOpnums)};
     }catch{security?.dispose();link.close();return fail('RPC_SECURITY_BIND_FAILED','Could not establish Netlogon RPC Privacy context.');}
     finally{material.dispose();}
+  }
+  /**
+   * Establish a Kerberos GSS Privacy association. ticketSessionKey is consumed
+   * and zeroed after AP-REP verification; the resulting context retains only
+   * the negotiated acceptor subkey.
+   */
+  async connectKerberosProtected(
+    labId:string,
+    callerMachineId:string,
+    address:string,
+    port:number,
+    syntax:RpcSyntax,
+    apReqToken:Uint8Array,
+    ticketSessionKey:Uint8Array,
+    authenticator:{ctime:Date;cusec:number;sequenceNumber:number},
+    opnums:number|readonly number[],
+    correlationId:string=crypto.randomUUID()
+  ):Promise<Result<RpcClientAssociation>>{
+    const sourcePort=49152+crypto.getRandomValues(new Uint16Array(1))[0]%16384;
+    const link=new AssociationLink(this.network,this.registry,{labId,callerMachineId,address,port,sourcePort});
+    const authContextId=crypto.getRandomValues(new Uint32Array(1))[0]||1;
+    let security:RpcSecurityContext|undefined;
+    let established=false;
+    try{
+      const protectedOpnums=typeof opnums==='number'?[opnums]:[...opnums];
+      if(!protectedOpnums.length||new Set(protectedOpnums).size!==protectedOpnums.length
+        ||protectedOpnums.some(opnum=>!Number.isInteger(opnum)||opnum<0||opnum>65535))
+        throw new Error('Invalid protected opnum set.');
+      const bind={type:'bind' as const,callId:1,maxXmit:RPC_MAX_FRAGMENT,maxRecv:RPC_MAX_FRAGMENT,
+        associationGroup:0,supportsHeaderSigning:true,contexts:[{id:0,abstract:syntax,transfers:[NDR32]}]};
+      const result=await link.exchange(encodeRpcAuthBind(bind,RPC_SECURITY_AUTHN_GSS_KERBEROS,
+        RPC_AUTH_LEVEL.privacy,authContextId,apReqToken,4),correlationId);
+      if(!result.ok){link.close();ticketSessionKey.fill(0);return result;}
+      const decoded=decodeRpcAuthBind(result.result,4),p=decoded.pdu;
+      if(decoded.authenticationService!==RPC_SECURITY_AUTHN_GSS_KERBEROS
+        ||decoded.authenticationLevel!==RPC_AUTH_LEVEL.privacy||decoded.authContextId!==authContextId
+        ||p.type!=='bind_ack'||p.callId!==1||!p.associationGroup||p.secondaryAddress!==String(port)
+        ||p.supportsHeaderSigning!==true||p.results.length!==1||p.results[0].result!==0
+        ||p.results[0].reason!==0||!sameSyntax(p.results[0].transfer,NDR32))
+        throw new Error('Kerberos GSS RPC presentation context rejected.');
+      security=await createKerberosGssRpcClientContext(ticketSessionKey,authenticator,
+        encodeKerberosGssApRep(decoded.token),link.associationId,authContextId);
+      if(security.authenticationService!==RPC_SECURITY_AUTHN_GSS_KERBEROS
+        ||security.role!=='client'||security.protection!=='privacy')
+        throw new Error('Kerberos GSS RPC client context is invalid.');
+      established=true;
+      return {ok:true,result:new RpcClientAssociation(link,0,
+        Math.min(p.maxXmit,p.maxRecv,RPC_MAX_FRAGMENT),security,protectedOpnums)};
+    }catch{
+      security?.dispose();
+      link.close();
+      return fail('RPC_SECURITY_BIND_FAILED','Could not establish Kerberos GSS RPC Privacy context.');
+    }finally{
+      ticketSessionKey.fill(0);
+      if(!established)security?.dispose();
+    }
   }
   async connect(labId:string,callerMachineId:string,address:string,port:number,syntax:RpcSyntax,
     correlationId:string=crypto.randomUUID()):Promise<Result<RpcClientAssociation>>{
