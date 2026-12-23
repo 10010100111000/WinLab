@@ -3543,7 +3543,8 @@ test('interactive administrator logon models UAC split tokens and policy excepti
       principalSid: domainSid + '-1101',
       principalName: 'uac-admin',
       logonType: 'local',
-      tokenSids: [domainSid + '-1101', 'S-1-5-32-544']
+      tokenSids: [domainSid + '-1101', 'S-1-5-32-544'],
+      authenticationId: { lowPart: 77, highPart: 9 }
     };
     const standard = {
       principalSid: domainSid + '-1102',
@@ -3563,6 +3564,13 @@ test('interactive administrator logon models UAC split tokens and policy excepti
 
     ws.shell.startSession('uac-admin', admin);
     const sessionPair = ws.session.uac;
+    const sessionAuthenticationId = { ...ws.session.authenticationId };
+    ws.shell.lockSession();
+    const lockAuthenticationId = { ...ws.session.authenticationId };
+    // A new sign-in after sign-out creates a new LSA logon session.
+    ws.session.resume = false;
+    ws.shell.startSession('uac-admin', admin);
+    const nextAuthenticationId = { ...ws.session.authenticationId };
     const console = new ws.term.TextConsole();
     const cmd = new ws.term.CmdSession({ console });
     await cmd.execute('whoami /groups');
@@ -3592,9 +3600,16 @@ test('interactive administrator logon models UAC split tokens and policy excepti
 
     return {
       adminPair, standardPair, builtInDefault, sessionPair, whoamiGroups,
+      sessionAuthenticationId, lockAuthenticationId, nextAuthenticationId,
       filterPolicy, builtInWithFilter, disableLuaPolicy, adminWithLuaDisabled
     };
   });
+  expect(result.adminPair.currentToken.authenticationId).toEqual({ lowPart: 77, highPart: 9 });
+  expect(result.adminPair.linkedToken.authenticationId).toEqual({ lowPart: 77, highPart: 9 });
+  expect(result.sessionAuthenticationId).toMatchObject({ lowPart: expect.any(Number), highPart: expect.any(Number) });
+  expect(result.lockAuthenticationId).toEqual(result.sessionAuthenticationId);
+  expect(result.nextAuthenticationId).not.toEqual(result.sessionAuthenticationId);
+  expect(result.nextAuthenticationId.lowPart).toBe(result.sessionAuthenticationId.lowPart + 1);
   expect(result.adminPair).toMatchObject({
     enabled: true,
     isAdministrator: true,
