@@ -135,13 +135,7 @@
     const filterAdministratorToken = effectiveUacBoolean('FilterAdministratorToken', false);
     const adminApprovalMode = isAdministrator && enableLUA
       && (!isBuiltInAdministrator || filterAdministratorToken);
-    const principal = {
-      principalSid, principalName: identity.principalName || '',
-      domain: identity.domain || '', domainNetbiosName: identity.domainNetbiosName || '',
-      logonType: identity.logonType || 'local'
-    };
     const fullToken = {
-      ...principal,
       tokenType: adminApprovalMode ? 'Full' : 'Default',
       elevationType: adminApprovalMode ? 'Full' : 'Default',
       tokenSids: tokenSids.slice(),
@@ -150,7 +144,6 @@
       isElevated: isAdministrator
     };
     const currentToken = adminApprovalMode ? {
-      ...principal,
       tokenType: 'Limited',
       elevationType: 'Limited',
       tokenSids: tokenSids.slice(),
@@ -170,43 +163,6 @@
     };
   }
 
-
-  async function runAs(resolved, sourceToken) {
-    if (!resolved || !resolved.app || !WS.apps?.get(resolved.app)) {
-      return { ok: false, code: 'NOT_SUPPORTED', error: 'The selected application cannot be elevated in this lab.' };
-    }
-    const pair = WS.session?.uac;
-    const token = sourceToken || pair?.currentToken;
-    if (!token) return { ok: false, code: 'TOKEN_UNAVAILABLE', error: 'The current process token is unavailable.' };
-    if (token.isElevated === true) {
-      WS.apps.launch(resolved.app, resolved.args || {}, token);
-      return { ok: true, prompted: false, token };
-    }
-    if (!pair?.adminApprovalMode || !pair.linkedToken || token.elevationType !== 'Limited') {
-      return { ok: false, code: 'CREDENTIALS_REQUIRED', error: 'Elevation requires administrator credentials. Standard-user credential elevation is not yet implemented.' };
-    }
-    const configured = WS.gpo?.effective('computer', 'ConsentPromptBehaviorAdmin');
-    const behavior = Number.isSafeInteger(configured) ? configured : 5;
-    if (behavior === 1 || behavior === 3) {
-      return { ok: false, code: 'CREDENTIALS_REQUIRED', error: 'The current UAC policy requires administrator credentials; credential prompts are not yet implemented.' };
-    }
-    let answer = 'Yes';
-    if (behavior !== 0) {
-      answer = await WS.ui.dialog({
-        title: 'User Account Control', icon: 'warning', width: 440,
-        className: behavior === 2 ? 'uac-secure-desktop' : 'w32-dlg',
-        content: WS.h('div.uac-consent',
-          WS.h('div', { style: 'font-weight:600;margin-bottom:8px' }, 'Do you want to allow this app to make changes to your device?'),
-          WS.h('div', 'Windows PowerShell'),
-          WS.h('div', { style: 'color:#666;margin-top:4px' }, 'Verified publisher: Windows Lab Simulator'),
-          WS.h('div', { style: 'color:#666' }, 'Program: ' + resolved.app)),
-        buttons: [{ label: 'Yes', primary: true }, { label: 'No', cancel: true }]
-      });
-    }
-    if (answer !== 'Yes') return { ok: false, code: 'CANCELLED', error: 'The elevation request was cancelled.' };
-    WS.apps.launch(resolved.app, resolved.args || {}, pair.linkedToken);
-    return { ok: true, prompted: behavior !== 0, token: pair.linkedToken };
-  }
   const CACHE_ITERATIONS = 120000;
   const CACHE_MAX = 50;
   const cacheState = () => WS.state.domainLogonCache;
@@ -495,7 +451,7 @@
   };
   WS.sec = {
     policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
-    createUacTokenPair, runAs,
+    createUacTokenPair,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();

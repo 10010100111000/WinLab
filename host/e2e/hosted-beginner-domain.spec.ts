@@ -243,7 +243,7 @@ test('whoami /groups reports the captured logon token rather than current ADUC m
   const dc = await promoteController(page);
   const admin = 'TRAINING\\Administrator';
   const group = 'Token-Readers';
-  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+(?:[ \\t]+.*)?\\r?$/m;
+  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+(?:[ \t]+.*)?\r?$/m;
 
   async function readGroups(expected: 'before-change' | 'same-session' | 'new-session') {
     await runApp(dc, 'cmd');
