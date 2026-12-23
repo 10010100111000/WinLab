@@ -2314,6 +2314,11 @@ function applyDirectoryReplicaChanges(
     if (!existing || (zoneObject && zoneObject.usnChanged > sourceCursor)) {
       destination.dnsZones ||= {};
       destination.dnsZones[zoneId] = structuredClone(sourceZone);
+      const destinationZoneObject = destination.objects[zoneId];
+      if (destinationZoneObject && zoneObject) {
+        destinationZoneObject.modifiedAt = zoneObject.modifiedAt;
+        destinationZoneObject.usnChanged = ++allocator.value;
+      }
       dnsZonesApplied += 1;
     }
   }
