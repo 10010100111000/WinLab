@@ -145,6 +145,14 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ domainControllerId: id.optional() }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('replica.sync'),
+    arguments: z.object({
+      sourceDcId: id,
+      partitionId: id,
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('dc.join.preflight'),
     arguments: z.object({ sourceDcId: id, siteId: id.optional() }).strict()
   }).strict(),
