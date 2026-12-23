@@ -377,7 +377,8 @@ function tombstoneLinkedValue(
     ...link,
     version: link.version + 1,
     originatingInvocationId: replica.invocationId,
-    originatingUsn: usn
+    originatingUsn: usn,
+    localUsn: usn
   };
   delete replica.linkedValues[linkId];
   replica.highestCommittedUsn = usn;
@@ -491,7 +492,8 @@ function addLinkedValue(
     ...(kind === 'gpo-link' ? { order: options.order || 1, options: options.flags ?? 0 } : {}),
     version: 1,
     originatingInvocationId: invocationId,
-    originatingUsn: usn
+    originatingUsn: usn,
+    localUsn: usn
   };
 }
 
@@ -2284,7 +2286,8 @@ function applyDirectoryReplicaChanges(
     if (existing && (existing.version > sourceLink.version
       || (existing.version === sourceLink.version
         && existing.originatingUsn >= sourceLink.originatingUsn))) continue;
-    destination.linkedValues[linkId] = structuredClone(sourceLink);
+    const localUsn = ++allocator.value;
+    destination.linkedValues[linkId] = { ...structuredClone(sourceLink), localUsn };
     delete destination.deletedLinkedValues[linkId];
     linksAdded += 1;
   }
@@ -2295,11 +2298,12 @@ function applyDirectoryReplicaChanges(
     const currentTombstone = destination.deletedLinkedValues[linkId];
     if (currentTombstone && currentTombstone.version > sourceTombstone.version) continue;
     if (existing && existing.version > sourceTombstone.version) continue;
+    const localUsn = ++allocator.value;
     if (existing) {
       delete destination.linkedValues[linkId];
       linksRemoved += 1;
     }
-    destination.deletedLinkedValues[linkId] = structuredClone(sourceTombstone);
+    destination.deletedLinkedValues[linkId] = { ...structuredClone(sourceTombstone), localUsn };
   }
 
   for (const [zoneId, sourceZone] of Object.entries(source.dnsZones || {})) {
