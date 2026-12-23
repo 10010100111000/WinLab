@@ -167,23 +167,20 @@
       if (!WS.svc || !WS.svc.isRunning('TermService')) {
         return { ok: false, code: 'RemoteDesktopServiceUnavailable', reason: 'The Remote Desktop Services service is not running.' };
       }
-      const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids.slice() : [identity.principalSid];
-      const tokenSids = identity.logonType === 'domain' && !WS.sys.isDC() && WS.sec && WS.sec.memberLogonTokenSids
-        ? WS.sec.memberLogonTokenSids(supplied)
-        : [...new Set([identity.principalSid, ...supplied])];
-      const defaultAllowedGroups = ['S-1-5-32-544', 'S-1-5-32-555'];
-      if (!WS.sec || !WS.sec.userRightAllows
-        || !WS.sec.userRightAllows('SeRemoteInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight',
-          tokenSids, defaultAllowedGroups)) {
+      if (!WS.sec || !WS.sec.authorizeLogonType) {
+        return { ok: false, code: 'LogonAuthorizationUnavailable' };
+      }
+      const decision = WS.sec.authorizeLogonType(identity, 'RemoteInteractive');
+      if (!decision.ok) {
         return {
-          ok: false, code: 'RemoteInteractiveLogonDenied',
-          reason: 'The account is not granted the Allow log on through Remote Desktop Services user right, or it is covered by the corresponding deny right.',
-          userRight: 'SeRemoteInteractiveLogonRight'
+          ok: false, code: 'RemoteInteractiveLogonDenied', reason: decision.reason,
+          userRight: decision.userRight, logonType: decision.logonType,
+          logonTypeName: decision.logonTypeName, tokenSids: decision.tokenSids
         };
       }
       return {
-        ok: true, logonType: 'remote-interactive',
-        principalSid: identity.principalSid, tokenSids
+        ok: true, logonType: decision.logonType, logonTypeName: decision.logonTypeName,
+        principalSid: identity.principalSid, tokenSids: decision.tokenSids
       };
     },
 
