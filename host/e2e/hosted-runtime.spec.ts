@@ -1499,13 +1499,15 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { machineName: ws.sys.name, isDomainController: ws.sys.isDC(),
       domainRole: ws.state.system.domainRole, localSamAvailable: ws.local?.available(),
       localAdminExists: !!localAdmin, localAdminEnabled: localAdmin?.enabled,
-      localAdminPasswordMatches: ws.state.system.adminPassword === 'Hosted-Test-Local!2026',
+      localAdminPasswordMatches: ws.state.system.adminPassword === 'Hosted-Test-Client!2026',
+      localAdminPasswordAccepted: ws.local?.verify('Administrator', 'Hosted-Test-Client!2026')?.ok === true,
       qualifiedLookupExists: !!ws.local?.user('.\\Administrator') };
   });
   expect(localUnlockProbe).toMatchObject({ isDomainController: false, localSamAvailable: true,
-    localAdminExists: true, localAdminEnabled: true, localAdminPasswordMatches: true, qualifiedLookupExists: true });
+    localAdminExists: true, localAdminEnabled: true, localAdminPasswordMatches: true,
+    localAdminPasswordAccepted: true, qualifiedLookupExists: true });
   await unlockLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
-  await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await unlockLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
   await unlockLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(unlockLogin.locator('.msg')).toHaveText(/do not match the account that locked this session/i);
   const rejectedUnlock = await clientFrame.evaluate(() => {
