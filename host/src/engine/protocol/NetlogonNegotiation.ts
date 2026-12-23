@@ -19,6 +19,7 @@ const MAX_CHALLENGES = 256;
 export interface NetlogonPeer extends MachineTrustScope {
   runtimeId: string;
   dcRuntimeId: string;
+  computerName: string;
   associationId?: string;
 }
 export interface NetlogonAccount {
@@ -58,7 +59,7 @@ export interface Authenticate3Response {
   accountRid: number;
 }
 function peerKey(peer: NetlogonPeer): string {
-  return JSON.stringify([peer.labId, peer.domainId, peer.domainControllerId, peer.machineId, peer.runtimeId, peer.dcRuntimeId, peer.associationId ?? null]);
+  return JSON.stringify([peer.labId, peer.domainId, peer.domainControllerId, peer.machineId, peer.runtimeId, peer.dcRuntimeId, peer.computerName, peer.associationId ?? null]);
 }
 function scopeMatches(a: MachineTrustScope, b: MachineTrustScope): boolean {
   return a.labId === b.labId && a.domainId === b.domainId &&
