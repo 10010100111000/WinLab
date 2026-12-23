@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { KerberosGssRpcContext } from './KerberosGssRpcContext';
+import { kerberosAesEncrypt } from './KerberosAesCrypto';
+import { encodeKerberosGssApRep } from './KerberosGssWire';
+import { encodeApRep, encodeEncApRepPart } from './KerberosTgsWire';
+import { createKerberosGssRpcClientContext, KerberosGssRpcContext } from './KerberosGssRpcContext';
 
 function bytes(hex: string): Uint8Array {
   const compact = hex.replace(/\s/g, '');
@@ -85,6 +88,31 @@ describe('Kerberos GSS RPC privacy context', () => {
       pduHeader: responseHeader,
       secTrailer: responseTrailer
     })).toEqual(responseBody);
+  });
+
+  it('validates AP-REP and builds the initiator context from its acceptor subkey', async () => {
+    const ticketSessionKey = new Uint8Array(32).fill(0x44);
+    const acceptorSubkey = new Uint8Array(32).fill(0x77);
+    const authenticator = {
+      ctime: new Date('2026-12-24T04:00:00.000Z'),
+      cusec: 123456,
+      sequenceNumber: 0x12345678
+    };
+    const encryptedPart = await kerberosAesEncrypt(ticketSessionKey, 12, encodeEncApRepPart({
+      ctime: authenticator.ctime,
+      cusec: authenticator.cusec,
+      subkey: { etype: 18, value: acceptorSubkey },
+      sequenceNumber: 0x87654321
+    }));
+    const token = encodeKerberosGssApRep(encodeApRep({
+      encryptedPart: { etype: 18, cipher: encryptedPart }
+    }));
+    const client = await createKerberosGssRpcClientContext(
+      ticketSessionKey, authenticator, token, associationId, 0
+    );
+    expect(client).toMatchObject({
+      role: 'client', protection: 'privacy', authenticationService: 0x10, disposed: false
+    });
   });
 
   it('rejects header tampering and disposes the context', async () => {

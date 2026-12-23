@@ -15,6 +15,7 @@ export const SPNEGO_OID = '1.3.6.1.5.5.2';
 export const KERBEROS_V5_OID = '1.2.840.113554.1.2.2';
 
 const TOKEN_ID_AP_REQ = Uint8Array.of(0x01, 0x00);
+const TOKEN_ID_AP_REP = Uint8Array.of(0x02, 0x00);
 const MAX_GSS_TOKEN_LENGTH = 65_535;
 const MAX_MECHANISMS = 8;
 
@@ -49,6 +50,36 @@ export function encodeKerberosGssApReq(apReq: Uint8Array): Uint8Array {
   content.set(oid);
   content.set(value, oid.length);
   return derTlv(0x60, content);
+}
+
+export function encodeKerberosGssApRep(apRep: Uint8Array): Uint8Array {
+  requireGss(apRep instanceof Uint8Array && apRep.length > 0 && apRep.length <= 60_000
+    && apRep[0] === 0x6f, 'Kerberos GSS AP-REP message is invalid.');
+  const value = new Uint8Array(TOKEN_ID_AP_REP.length + apRep.length);
+  value.set(TOKEN_ID_AP_REP);
+  value.set(apRep, TOKEN_ID_AP_REP.length);
+  const oid = derObjectIdentifier(KERBEROS_V5_OID);
+  const content = new Uint8Array(oid.length + value.length);
+  content.set(oid);
+  content.set(value, oid.length);
+  return derTlv(0x60, content);
+}
+
+export function decodeKerberosGssApRep(data: Uint8Array): Uint8Array {
+  requireGss(data instanceof Uint8Array && data.length >= 8 && data.length <= MAX_GSS_TOKEN_LENGTH,
+    'Kerberos GSS AP-REP token is outside the supported size.');
+  const message = new KerberosDerReader(data);
+  const application = message.readApplication(0);
+  message.finish();
+  requireGss(application.readObjectIdentifier() === KERBEROS_V5_OID,
+    'The GSS mechanism token is not Kerberos V5.');
+  const tokenId = application.readBytes(2);
+  requireGss(tokenId[0] === TOKEN_ID_AP_REP[0] && tokenId[1] === TOKEN_ID_AP_REP[1],
+    'The Kerberos GSS mechanism token is not an AP-REP token.');
+  const apRep = application.readBytes(application.remaining);
+  application.finish();
+  requireGss(apRep.length > 0 && apRep[0] === 0x6f, 'The Kerberos GSS token does not contain a KRB-AP-REP.');
+  return apRep;
 }
 
 export function encodeSpnegoInitialToken(apReq: Uint8Array): Uint8Array {

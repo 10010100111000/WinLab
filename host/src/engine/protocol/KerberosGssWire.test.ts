@@ -9,8 +9,10 @@ import {
   derTlv
 } from './KerberosDer';
 import {
+  decodeKerberosGssApRep,
   decodeKerberosGssApReq,
   decodeSpnegoInitialToken,
+  encodeKerberosGssApRep,
   encodeKerberosGssApReq,
   encodeSpnegoInitialToken,
   KERBEROS_V5_OID,
@@ -25,6 +27,15 @@ describe('RFC 4178 SPNEGO and RFC 4121 Kerberos GSS token framing', () => {
     const decoded = decodeSpnegoInitialToken(token);
     expect(decoded).toEqual({ mechanismOid: KERBEROS_V5_OID, apReq });
     expect(decodeKerberosGssApReq(encodeKerberosGssApReq(apReq))).toEqual(apReq);
+  });
+
+  it('round-trips a Kerberos GSS AP-REP token independently of the AP-REQ token', () => {
+    const apRep = Uint8Array.of(0x6f, 0x01, 0x02, 0x03);
+    const token = encodeKerberosGssApRep(apRep);
+    expect(decodeKerberosGssApRep(token)).toEqual(apRep);
+    const wrongId = token.slice();
+    wrongId[wrongId.length - apRep.length - 2] = 0x01;
+    expect(() => decodeKerberosGssApRep(wrongId)).toThrow(KerberosDerError);
   });
 
   it('rejects a non-SPNEGO outer mechanism and a non-Kerberos inner mechanism', () => {

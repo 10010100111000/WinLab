@@ -1,4 +1,5 @@
 import {
+  kerberosAesDecrypt,
   kerberosAesDecryptWithSignData,
   kerberosAesEncryptWithSignData
 } from './KerberosAesCrypto';
@@ -10,6 +11,8 @@ import {
   type RpcSecurityRole
 } from './RpcSecurityContext';
 import { RPC_MAX_FRAGMENT } from './RpcWire';
+import { decodeKerberosGssApRep } from './KerberosGssWire';
+import { decodeApRep, decodeEncApRepPart } from './KerberosTgsWire';
 
 const HEADER_LENGTH = 16;
 const AES_BLOCK_LENGTH = 16;
@@ -266,5 +269,57 @@ export class KerberosGssRpcContext implements RpcSecurityContext {
       plaintext?.fill(0);
       this.#busy = false;
     }
+  }
+}
+
+/**
+ * Verify the acceptor's AP-REP with the ticket session key and build the
+ * initiator-side RPC context from the negotiated acceptor subkey. The key
+ * material is copied into the context and cleared from the decoded AP-REP.
+ */
+export async function createKerberosGssRpcClientContext(
+  ticketSessionKey: Uint8Array,
+  authenticator: { ctime: Date; cusec: number; sequenceNumber: number },
+  apRepToken: Uint8Array,
+  associationId: string,
+  contextId: number,
+  cryptoProvider: Crypto = globalThis.crypto
+): Promise<KerberosGssRpcContext> {
+  check(ticketSessionKey instanceof Uint8Array
+    && (ticketSessionKey.length === 16 || ticketSessionKey.length === 32),
+  'Kerberos AP-REP requires an AES ticket session key.');
+  check(authenticator.ctime instanceof Date && Number.isFinite(authenticator.ctime.getTime())
+    && Number.isInteger(authenticator.cusec) && authenticator.cusec >= 0 && authenticator.cusec <= 999999
+    && Number.isInteger(authenticator.sequenceNumber) && authenticator.sequenceNumber >= 0
+    && authenticator.sequenceNumber <= 0xffffffff,
+  'The AP-REQ Authenticator context is invalid.');
+  const etype = ticketSessionKey.length === 16 ? 17 : 18;
+  let plaintext: Uint8Array | undefined;
+  let acceptorSubkey: Uint8Array | undefined;
+  try {
+    const apRep = decodeApRep(decodeKerberosGssApRep(apRepToken));
+    check(apRep.encryptedPart.etype === etype,
+      'The AP-REP encryption type does not match the ticket session key.');
+    plaintext = await kerberosAesDecrypt(ticketSessionKey, 12, apRep.encryptedPart.cipher, cryptoProvider);
+    const part = decodeEncApRepPart(plaintext);
+    check(part.ctime.getTime() === authenticator.ctime.getTime() && part.cusec === authenticator.cusec,
+      'The AP-REP does not echo the AP-REQ Authenticator timestamp.');
+    check(part.subkey?.etype === etype && part.sequenceNumber !== undefined,
+      'The AP-REP must provide an AES acceptor subkey and initial sequence number.');
+    acceptorSubkey = part.subkey.value;
+    return new KerberosGssRpcContext({
+      baseKey: acceptorSubkey,
+      associationId,
+      contextId,
+      role: 'client',
+      sendSequence: authenticator.sequenceNumber,
+      receiveSequence: part.sequenceNumber,
+      acceptorSubkey: true,
+      authenticationService: RPC_SECURITY_AUTHN_GSS_KERBEROS,
+      cryptoProvider
+    });
+  } finally {
+    plaintext?.fill(0);
+    acceptorSubkey?.fill(0);
   }
 }
