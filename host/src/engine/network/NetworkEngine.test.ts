@@ -16,6 +16,14 @@ import { randomClientChallenge } from '../protocol/NetlogonCrypto';
 import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, encodeReqChallenge, decodeReqChallengeResponse,
   encodeAuthenticate3, decodeAuthenticate3Response } from '../protocol/NetlogonWire';
 import { NetworkEngineRequestSchema } from './schemas';
+import { encodeNlAuthResponse } from '../protocol/NetlogonBindWire';
+import type { KerberosApEngine } from '../protocol/KerberosApEngine';
+import { KerberosGssRpcContext } from '../protocol/KerberosGssRpcContext';
+import { createKerberosRpcEndpoint } from '../protocol/KerberosRpcEngine';
+import { kerberosAesEncrypt } from '../protocol/KerberosAesCrypto';
+import { encodeApReq, encodeApRep, encodeEncApRepPart } from '../protocol/KerberosTgsWire';
+import { encodeKerberosGssApReq } from '../protocol/KerberosGssWire';
+import { RPC_SECURITY_AUTHN_GSS_KERBEROS } from '../protocol/RpcSecurityContext';
 
 function makeMachine(id: string, displayName: string) {
   return {
@@ -352,7 +360,7 @@ describe('Network Engine v1', () => {
     const syntax={uuid:'12345678-abcd-4000-8000-123456789abc',major:1,minor:0};
     registry.register({labId:binding.labId,machineId:binding.dcMachineId,address:binding.dcAddress,port:binding.port,
       available:()=>true,security:{supportsHeaderSigning:true,authenticationServices:[0x44],protectedOpnums:[0],unprotectedOpnums:[],
-        accept:async(ctx,id,token)=>{const context=await contexts.accept(ctx,id,token);return context?{context,responseToken:new Uint8Array(12)}:null;},
+        accept:async(ctx,id,token)=>{const context=await contexts.accept(ctx,id,token);return context?{context,responseToken:encodeNlAuthResponse()}:null;},
         validate:ctx=>contexts.validate(ctx),close:id=>contexts.close(id)},
       interfaces:[{syntax,operations:new Map([[0,(stub:Uint8Array)=>{
         calls++;const reader=new NdrReader(stub);const n=reader.u32();reader.finish();
@@ -417,6 +425,122 @@ describe('Network Engine v1', () => {
     expect(await corrupt.result.call(0,w.finish())).toMatchObject({ok:false});
     expect(calls).toBe(2);
     contexts.dispose();
+  });
+
+  it('establishes a mutual Kerberos GSS RPC Privacy association over both network paths', async () => {
+    const syntax={uuid:'12345678-abcd-4000-8000-123456789abc',major:1,minor:0};
+    const registry=new RpcEndpointRegistry();
+    const ticketSessionKey=new Uint8Array(32).fill(0x44);
+    const acceptorSubkey=new Uint8Array(32).fill(0x77);
+    const authenticator={ctime:new Date('2026-12-24T04:00:00.000Z'),cusec:123456,sequenceNumber:0x12345678};
+    const acceptorSequence=0x87654321;
+    const encryptedPart=await kerberosAesEncrypt(ticketSessionKey,12,encodeEncApRepPart({
+      ctime:authenticator.ctime,
+      cusec:authenticator.cusec,
+      subkey:{etype:18,value:acceptorSubkey},
+      sequenceNumber:acceptorSequence
+    }));
+    const apRep=encodeApRep({encryptedPart:{etype:18,cipher:encryptedPart}});
+    let serverContext:KerberosGssRpcContext|undefined;
+    let apCalls=0;
+    const apEngine={
+      authenticateRpc:async(
+        labId:string,
+        serviceMachineId:string,
+        spn:string,
+        requestPayload:Uint8Array,
+        options:{associationId:string;contextId:number}
+      )=>{
+        apCalls++;
+        expect(labId).toBe('lab-test');
+        expect(serviceMachineId).toBe('server-02');
+        expect(spn).toBe('HOST/server02.corp.example.test');
+        expect(requestPayload[0]).toBe(0x6e);
+        serverContext=new KerberosGssRpcContext({
+          baseKey:acceptorSubkey,
+          associationId:options.associationId,
+          contextId:options.contextId,
+          role:'server',
+          sendSequence:acceptorSequence,
+          receiveSequence:authenticator.sequenceNumber,
+          acceptorSubkey:true,
+          authenticationService:RPC_SECURITY_AUTHN_GSS_KERBEROS
+        });
+        return {
+          ok:true as const,
+          result:{
+            authentication:{
+              authenticated:true as const,
+              serviceMachineId,
+              servicePrincipalName:spn,
+              clientName:'alice',
+              clientSid:'S-1-5-21-100-200-300-1101',
+              realm:'corp.example.test',
+              groupSids:['S-1-5-21-100-200-300-513'],
+              extraSids:[],
+              ticketEncryptionType:18,
+              sessionKeyType:18,
+              ticketFlags:'0x40',
+              authTime:authenticator.ctime.toISOString(),
+              startTime:authenticator.ctime.toISOString(),
+              endTime:'2026-12-24T14:00:00.000Z',
+              authenticatorTime:authenticator.ctime.toISOString(),
+              authenticatorMicroseconds:authenticator.cusec,
+              authenticatorSequenceNumber:authenticator.sequenceNumber,
+              gssContextFlags:0x3e,
+              mutualAuthentication:true
+            },
+            apRep,
+            context:serverContext
+          }
+        };
+      }
+    } as unknown as KerberosApEngine;
+    const rpcInterface={
+      syntax,
+      operations:new Map([[0,(stub:Uint8Array)=>{
+        const reader=new NdrReader(stub);const value=reader.u32();reader.finish();
+        const writer=new NdrWriter();writer.u32(value+1);return writer.finish();
+      }]])
+    };
+    registry.register(createKerberosRpcEndpoint({
+      labId:'lab-test',
+      machineId:'server-02',
+      address:'192.168.10.11',
+      port:49163,
+      available:()=>true
+    },[rpcInterface],apEngine,'HOST/server02.corp.example.test',[0]));
+    const apReq=encodeApReq({
+      apOptions:Uint8Array.of(0x20,0,0,0),
+      ticket:{
+        realm:'CORP.EXAMPLE.TEST',
+        sname:{nameType:2,nameString:['HOST','server02.corp.example.test']},
+        encryptedPart:{etype:18,kvno:1,cipher:new Uint8Array(64).fill(0x55)}
+      },
+      authenticator:{etype:18,cipher:new Uint8Array(64).fill(0x66)}
+    });
+    const apReqToken=encodeKerberosGssApReq(apReq);
+    const rpc=new RpcEngine(engine,registry);
+    const connected=await rpc.connectKerberosProtected(
+      'lab-test','server-01','192.168.10.11',49163,syntax,apReqToken,
+      ticketSessionKey,authenticator,0,'kerberos-rpc-bind'
+    );
+    if(!connected.ok)throw new Error(JSON.stringify(connected));
+    expect(apCalls).toBe(1);
+    expect(ticketSessionKey.every(value=>value===0)).toBe(true);
+    expect(serverContext?.disposed).toBe(false);
+    const writer=new NdrWriter();writer.u32(42);
+    expect(await connected.result.call(0,writer.finish(),'kerberos-rpc-call'))
+      .toMatchObject({ok:true,result:Uint8Array.of(43,0,0,0)});
+    const events=repository.lab.runtimeState.networkEvents.filter(event=>
+      event.type==='network.tcp.pdu.delivered'
+      &&['kerberos-rpc-bind','kerberos-rpc-call'].includes(event.correlationId));
+    expect(events.filter(event=>event.correlationId==='kerberos-rpc-bind')).toHaveLength(2);
+    expect(events.filter(event=>event.correlationId==='kerberos-rpc-call')).toHaveLength(2);
+    expect(events.every(event=>event.payload.sourceMachineId==='server-01'||event.payload.sourceMachineId==='server-02')).toBe(true);
+    connected.result.close();
+    expect(serverContext?.disposed).toBe(true);
+    acceptorSubkey.fill(0);
   });
 
   it('establishes a Netlogon Secure Channel and rotates a machine password over protected RPC', async () => {
