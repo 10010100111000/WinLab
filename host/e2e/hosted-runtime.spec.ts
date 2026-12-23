@@ -3443,13 +3443,37 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
     ws.sys.setRemoteDesktop(false);
     const disabledAfterPolicy = ws.sys.authorizeRemoteDesktopLogon(admin);
 
+    // Service and batch logons use their own User Rights Assignment entries,
+    // not the interactive or RemoteInteractive rights.
+    const savedUserRights = ws.state.security.userRights;
+    ws.state.security.userRights = {
+      SeServiceLogonRight: [standard.principalSid]
+    };
+    const serviceAllowed = ws.sec.authorizeLogonType(standard, 'Service');
+    ws.state.security.userRights = {
+      SeServiceLogonRight: [standard.principalSid],
+      SeDenyServiceLogonRight: [standard.principalSid]
+    };
+    const serviceDenyOverridesAllow = ws.sec.authorizeLogonType(standard, 'Service');
+    ws.state.security.userRights = { SeBatchLogonRight: ['S-1-5-3'] };
+    const batchAllowedByLogonGroup = ws.sec.authorizeLogonType(standard, 'Batch');
+    ws.state.security.userRights = {
+      SeBatchLogonRight: ['S-1-5-32-545'],
+      SeDenyBatchLogonRight: ['S-1-5-11']
+    };
+    const batchDenyOverridesAllow = ws.sec.authorizeLogonType(standard, 'Batch');
+    const networkLogon = ws.sec.authorizeLogonType(standard, 'Network');
+    ws.state.security.userRights = savedUserRights;
+
     return {
       disabled, administratorAllowed, standardDeniedByDefault,
       addedToRemoteDesktopUsers, remoteDesktopGroupAllowed,
       allowOnlyAdministrators, deniedByGpoAllowList,
       denyAdministrators, denyOverridesAllow, revoked,
       administratorAfterRevoke, remoteDesktopUserAfterRevoke,
-      stopped, unavailableService, disabledAfterPolicy
+      stopped, unavailableService, disabledAfterPolicy,
+      serviceAllowed, serviceDenyOverridesAllow,
+      batchAllowedByLogonGroup, batchDenyOverridesAllow, networkLogon
     };
   });
 
@@ -3468,6 +3492,23 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
   expect(result.stopped).toMatchObject({ ok: true });
   expect(result.unavailableService).toMatchObject({ ok: false, code: 'RemoteDesktopServiceUnavailable' });
   expect(result.disabledAfterPolicy).toMatchObject({ ok: false, code: 'RemoteDesktopDisabled' });
+  expect(result.serviceAllowed).toMatchObject({
+    ok: true, logonType: 5, logonTypeName: 'Service', userRight: 'SeServiceLogonRight'
+  });
+  expect(result.serviceAllowed.tokenSids).toContain('S-1-5-6');
+  expect(result.serviceDenyOverridesAllow).toMatchObject({
+    ok: false, code: 'LogonTypeDenied', logonType: 5, userRight: 'SeDenyServiceLogonRight'
+  });
+  expect(result.batchAllowedByLogonGroup).toMatchObject({
+    ok: true, logonType: 4, logonTypeName: 'Batch', userRight: 'SeBatchLogonRight'
+  });
+  expect(result.batchAllowedByLogonGroup.tokenSids).toContain('S-1-5-3');
+  expect(result.batchDenyOverridesAllow).toMatchObject({
+    ok: false, code: 'LogonTypeDenied', logonType: 4, userRight: 'SeDenyBatchLogonRight'
+  });
+  expect(result.networkLogon).toMatchObject({
+    ok: true, code: 'NoUserRightCheck', logonType: 3, logonTypeName: 'Network'
+  });
 });
 
 test('cached domain logons enforce the cached-logon count, replace old verifiers and have no wall-clock TTL', async ({ page }) => {
