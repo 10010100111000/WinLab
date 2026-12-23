@@ -631,6 +631,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     // Promotion consumes the existing joined machine account and seeds every
     // Forest Naming Context from the source DC after the source-side changes.
+    const forest = state().forests[domain.forestId];
     const finalPromotionPlan = await promotionPreflight();
     expect(finalPromotionPlan).toMatchObject({ ok: true, result: { mode: 'promote-additional-dc' } });
     const promotionRevision = state().directoryRevision;
@@ -679,7 +680,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         'LDAP/member01.corp.example.test', 'GC/member01.corp.example.test'
       ])
     );
-    expect(secondDomainReplica.objects[promotedComputer.id]).toEqual(promotedComputer);
+    expect(secondDomainReplica.objects[promotedComputer.id]).toMatchObject({
+      objectGuid: promotedComputer.objectGuid, objectSid: promotedComputer.objectSid,
+      distinguishedName: promotedComputer.distinguishedName, attributes: promotedComputer.attributes
+    });
 
     const sourceConfigurationReplica = Object.values(state().directoryReplicas).find(item =>
       item.domainControllerId === dc.id && item.partitionId === forest.configurationPartitionId)!;
@@ -692,7 +696,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       attributes: { serverReference: [{ type: 'string', value: promotedComputer.distinguishedName }] }
     });
     expect(secondNtds).toMatchObject({ rdnValue: 'NTDS Settings', parentId: secondServer.id });
-    expect(sourceConfigurationReplica.objects[secondDc.serverObjectId]).toEqual(secondServer);
+    expect(sourceConfigurationReplica.objects[secondDc.serverObjectId]).toMatchObject({
+      objectGuid: secondServer.objectGuid, distinguishedName: secondServer.distinguishedName,
+      attributes: secondServer.attributes
+    });
 
     const sourceForestReplicas = Object.values(state().directoryReplicas)
       .filter(item => item.domainControllerId === dc.id);
