@@ -2304,6 +2304,18 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'dc.join.preflight') {
+      try {
+        const lab = await this.repository.getLab(labId);
+        return preflightAdditionalDcJoin(
+          lab, callerMachineId, runtimeId, parsed.data.arguments.sourceDcId,
+          parsed.data.arguments.siteId, this.now()
+        );
+      } catch {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', 'The additional Domain Controller prerequisites could not be read.');
+      }
+    }
+
     if (parsed.data.operation === 'forest.bootstrap') {
       const bootstrapArguments = parsed.data.arguments;
       let secretRef: SecretRef;
