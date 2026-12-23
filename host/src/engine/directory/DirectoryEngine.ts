@@ -1727,7 +1727,7 @@ export function stageDomainJoinAccount(
   const machine = lab.runtimeState.machines[machineId];
   const machineName = String(computerName || '').trim().toUpperCase();
   if (!/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(machineName) || /^\d+$/.test(machineName)) {
-    return failure('DIRECTORY_INVALID_COMPUTER_NAME', 'The Runtime computer name must be a valid 1 to 15 character Windows name.');
+    return failure('DIRECTORY_INVALID_REQUEST', 'The Runtime computer name must be a valid 1 to 15 character Windows name.');
   }
   if (!machine) return failure('DIRECTORY_NOT_FOUND', 'The member Machine does not exist.');
   const fqdn = machineName.toLowerCase() + '.' + domain.dnsName.toLowerCase();
