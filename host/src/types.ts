@@ -535,6 +535,15 @@ export interface AttributeReplicationMetadata {
   localUsn: number;
 }
 
+export interface DirectoryObjectReplicationMetadata {
+  objectId: DirectoryObjectId;
+  version: number;
+  originatingChangeTime: number;
+  originatingInvocationId: string;
+  originatingUsn: number;
+  localUsn: number;
+}
+
 export type DirectoryReplicaMode = 'writable' | 'read-only' | 'partial';
 
 export interface DirectoryReplicaState {
@@ -545,9 +554,11 @@ export interface DirectoryReplicaState {
   objects: Record<DirectoryObjectId, DirectoryObjectRecord>;
   securityDescriptors: Record<SecurityDescriptorId, SecurityDescriptor>;
   linkedValues: Record<DirectoryLinkedValueId, DirectoryLinkedValue>;
+  deletedLinkedValues: Record<DirectoryLinkedValueId, DirectoryLinkedValue>;
   invocationId: string;
   highestCommittedUsn: number;
   upToDatenessVector: Record<string, number>;
+  objectReplicationMetadata: Record<DirectoryObjectId, DirectoryObjectReplicationMetadata>;
   attributeReplicationMetadata: Record<string, AttributeReplicationMetadata>;
   dnsZones?: Record<DnsZoneId, DirectoryDnsZoneState>;
   revision: number;
