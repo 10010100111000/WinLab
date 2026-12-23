@@ -145,6 +145,10 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ domainControllerId: id.optional() }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('dc.join.preflight'),
+    arguments: z.object({ sourceDcId: id, siteId: id.optional() }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('dc.activate'),
     arguments: z.object({ domainControllerId: id }).strict()
   }).strict(),
