@@ -1727,6 +1727,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.locator('#overlays .overlay.lock').click();
   const explicitAdminLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(explicitAdminLogin).toBeVisible();
+  await clientFrame.evaluate(() => {
+    const target = window as typeof window & { __lastRuntimeError?: string | null; __lastRuntimeRejection?: string | null };
+    target.__lastRuntimeError = null;
+    target.__lastRuntimeRejection = null;
+    window.addEventListener('error', event => {
+      target.__lastRuntimeError = event.error?.stack || event.message || 'Runtime error';
+    });
+    window.addEventListener('unhandledrejection', event => {
+      target.__lastRuntimeRejection = event.reason?.stack || event.reason?.message || String(event.reason);
+    });
+  });
   await explicitAdminLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await explicitAdminLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await explicitAdminLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
@@ -1741,6 +1752,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
         groupDomainMembers: group?.domainMembers || [],
         userRights: ws.state.security.userRights || {},
         projectedToken: ws.sec.memberLogonTokenSids(ws.session?.tokenSids || []),
+        directorySession: await ws.directory.session().catch((error: any) => ({ error: error?.code || error?.message || String(error) })),
+        lastSignInError: ws.directory.getLastSignInError?.() || null,
+        lastRuntimeError: (window as typeof window & { __lastRuntimeError?: string | null }).__lastRuntimeError || null,
+        lastRuntimeRejection: (window as typeof window & { __lastRuntimeRejection?: string | null }).__lastRuntimeRejection || null,
         session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
           tokenSids: ws.session?.tokenSids, authenticationType: ws.session?.authenticationType }
       };
