@@ -14,7 +14,9 @@
 
   WS.store.init('services', s => {
     const state = {};
-    for (const c of BUILTIN) state[c.name] = { startup: c.startup, status: c.status };
+    for (const c of BUILTIN) state[c.name] = {
+      startup: c.startup, status: c.status, logon: c.logon, logonIdentity: null
+    };
     s.services = { state, custom: [] };
   });
 
@@ -46,7 +48,10 @@
     const c = cat(name);
     if (!c) return null;
     const all = WS.state.services.state;
-    return all[c.name] = all[c.name] || { startup: c.startup, status: c.status };
+    const state = all[c.name] = all[c.name] || { startup: c.startup, status: c.status, logon: c.logon, logonIdentity: null };
+    if (state.logon === undefined) state.logon = c.logon;
+    if (state.logonIdentity === undefined) state.logonIdentity = null;
+    return state;
   };
 
   function present(c) {
@@ -64,7 +69,7 @@
 
   function view(c) {
     const s = st(c.name);
-    return { name: c.name, display: c.display, description: c.desc, logon: c.logon, path: pathOf(c.name), custom: !byName[c.name.toLowerCase()], startup: s.startup, status: s.status,
+    return { name: c.name, display: c.display, description: c.desc, logon: s.logon || c.logon, path: pathOf(c.name), custom: !byName[c.name.toLowerCase()], startup: s.startup, status: s.status,
       startType: baseType(s.startup), canStop: s.status === 'Running' && !WS.catalog.unstoppable.has(c.name),
       dependsOn: deps(c.name), dependents: dependents(c.name).map(d => d.name) };
   }
@@ -92,10 +97,74 @@
   const notFound = name => ({ ok: false, code: 'NoServiceFoundForGivenName', error: `Cannot find any service with service name '${name}'.` });
 
   const statusHooks = [];
+  const serviceLogonSessions = new Map();
+  const BUILTIN_SERVICE_ACCOUNTS = Object.freeze({
+    'local system': { logon: 'Local System', accountName: 'NT AUTHORITY\\SYSTEM', principalName: 'SYSTEM', principalSid: 'S-1-5-18' },
+    'system': { logon: 'Local System', accountName: 'NT AUTHORITY\\SYSTEM', principalName: 'SYSTEM', principalSid: 'S-1-5-18' },
+    'nt authority\\system': { logon: 'Local System', accountName: 'NT AUTHORITY\\SYSTEM', principalName: 'SYSTEM', principalSid: 'S-1-5-18' },
+    'local service': { logon: 'Local Service', accountName: 'NT AUTHORITY\\LOCAL SERVICE', principalName: 'LOCAL SERVICE', principalSid: 'S-1-5-19' },
+    'nt authority\\localservice': { logon: 'Local Service', accountName: 'NT AUTHORITY\\LOCAL SERVICE', principalName: 'LOCAL SERVICE', principalSid: 'S-1-5-19' },
+    'network service': { logon: 'Network Service', accountName: 'NT AUTHORITY\\NETWORK SERVICE', principalName: 'NETWORK SERVICE', principalSid: 'S-1-5-20' },
+    'nt authority\\networkservice': { logon: 'Network Service', accountName: 'NT AUTHORITY\\NETWORK SERVICE', principalName: 'NETWORK SERVICE', principalSid: 'S-1-5-20' }
+  });
+  function elevatedAdministrator() {
+    const session = WS.session;
+    if (!session || !session.loggedIn) return false;
+    const token = session.uac && session.uac.currentToken || session;
+    const sids = Array.isArray(token.tokenSids) ? token.tokenSids : [];
+    const denyOnly = new Set(Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
+    return sids.includes('S-1-5-32-544') && !denyOnly.has('S-1-5-32-544');
+  }
+  function serviceIdentity(c) {
+    const state = st(c.name);
+    const binding = state.logonIdentity;
+    if (binding && binding.kind === 'local-sam') {
+      if (!WS.local || !WS.local.available()) {
+        return { ok: false, code: 1069, error: 'The local service account is unavailable on this computer.' };
+      }
+      const user = WS.local.user(binding.accountName);
+      if (!user || !user.enabled || user.sid !== binding.principalSid) {
+        return { ok: false, code: 1069, error: 'The configured service account is missing, disabled, or has changed identity.' };
+      }
+      const groups = WS.local.groupsOf(user.name).map(name => WS.local.group(name)).filter(Boolean).map(group => group.sid);
+      return { ok: true, identity: {
+        accountAuthority: 'local', principalName: user.name, principalSid: user.sid,
+        tokenSids: [user.sid, ...groups], accountName: WS.sys.name + '\\\\' + user.name
+      } };
+    }
+    const key = String(binding && binding.logon || state.logon || c.logon || 'Local System').trim().toLowerCase();
+    const builtIn = binding && binding.kind === 'builtin'
+      ? BUILTIN_SERVICE_ACCOUNTS[String(binding.accountName || '').trim().toLowerCase()]
+      : BUILTIN_SERVICE_ACCOUNTS[key];
+    if (!builtIn) return { ok: false, code: 1069, error: 'Only built-in service identities and local SAM accounts are supported by this service logon model.' };
+    return { ok: true, identity: {
+      accountAuthority: 'builtin', principalName: builtIn.principalName,
+      principalSid: builtIn.principalSid, tokenSids: [builtIn.principalSid],
+      accountName: builtIn.accountName
+    } };
+  }
+  function createServiceLogonSession(c) {
+    const resolved = serviceIdentity(c);
+    if (!resolved.ok) return resolved;
+    const decision = WS.sec && WS.sec.authorizeLogonType
+      ? WS.sec.authorizeLogonType(resolved.identity, 'Service')
+      : { ok: false, code: 'LogonAuthorizationUnavailable' };
+    if (!decision.ok) {
+      return { ok: false, code: 1385, error: 'The account has not been granted the Log on as a service user right.',
+        detail: decision.reason, userRight: decision.userRight };
+    }
+    return { ok: true, session: {
+      ...resolved.identity, tokenSids: decision.tokenSids.slice(),
+      authenticationType: 'service', logonType: decision.logonType,
+      logonTypeName: decision.logonTypeName,
+      authenticationId: WS.sec.createLogonSessionId()
+    } };
+  }
   function setStatus(c, status) {
     const s = st(c.name);
     if (s.status === status) return;
     s.status = status;
+    if (status === 'Stopped') serviceLogonSessions.delete(c.name);
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: `The ${c.display} service entered the ${status === 'Running' ? 'running' : 'stopped'} state.` });
     for (const fn of statusHooks) { try { fn(c.name, status); } catch (e) { console.error(e); } }
     WS.store.changed('services');
@@ -112,8 +181,15 @@
       const r = start(d);
       if (!r.ok) return { ok: false, code: 1068, error: `Service '${c.display} (${c.name})' cannot be started due to the following error: Cannot start service ${c.name} on computer '.'.`, detail: 'The dependency service or group failed to start.' };
     }
+    const logon = createServiceLogonSession(c);
+    if (!logon.ok) {
+      WS.evt.write('System', { id: 7000, level: 'Error', source: 'Service Control Manager',
+        message: `The ${c.display} service failed to start because its service logon account could not be authenticated or is not granted the required logon right. ${logon.error}` });
+      return { ok: false, code: logon.code, error: logon.error, detail: logon.detail || '' };
+    }
+    serviceLogonSessions.set(c.name, logon.session);
     setStatus(c, 'Running');
-    return { ok: true, changed: true };
+    return { ok: true, changed: true, logonType: logon.session.logonType, principalSid: logon.session.principalSid };
   }
 
   /** stop(name, {force}) - without force, running dependents make it fail (as Stop-Service does). */
