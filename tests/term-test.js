@@ -6,7 +6,18 @@
   const t = (name, ok, detail) => { ok ? pass++ : fail++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${!ok && detail !== undefined ? ' :: ' + JSON.stringify(detail) : ''}`); };
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const shot = new URLSearchParams(location.search).get('shot');
-  const c = new WS.term.TextConsole(), ps = new WS.ps.Session({ console: c });
+  const c = new WS.term.TextConsole();
+  // This standalone command regression suite models an elevated Administrator
+  // console. Real interactive sessions receive their token from the UAC logon flow.
+  const administrator = WS.local.user('Administrator');
+  const administratorGroups = WS.local.groupsOf('Administrator').map(name => WS.local.group(name)).filter(Boolean).map(group => group.sid);
+  const administratorPair = WS.sec.createUacTokenPair({
+    principalSid: administrator.sid, principalName: administrator.name,
+    domain: WS.sys.name, logonType: 'local',
+    tokenSids: [administrator.sid, ...administratorGroups]
+  });
+  const administratorToken = administratorPair.linkedToken || administratorPair.currentToken;
+  const ps = new WS.ps.Session({ console: c, processToken: administratorToken });
   async function run(line) {
     c.clear(); const capture = [], before = ps.errors.length;
     await ps.execute(line, { capture });
