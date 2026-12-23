@@ -119,7 +119,8 @@
     Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
     CachedInteractive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
     Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight' },
-    Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight' },
+    Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight',
+      defaultAllowedGroups: ['S-1-5-18', 'S-1-5-19', 'S-1-5-20', 'S-1-5-80-0'] },
     RemoteInteractive: {
       allow: 'SeRemoteInteractiveLogonRight',
       deny: 'SeDenyRemoteInteractiveLogonRight',
