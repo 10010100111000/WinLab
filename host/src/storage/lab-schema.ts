@@ -288,7 +288,8 @@ const DirectoryLinkedValueSchema = z.object({
   options: z.number().int().min(0).max(3).optional(),
   version: z.number().int().positive(),
   originatingInvocationId: directoryGuid,
-  originatingUsn: z.number().int().nonnegative()
+  originatingUsn: z.number().int().nonnegative(),
+  localUsn: z.number().int().nonnegative().default(0)
 }).superRefine((value, context) => {
   if (value.kind === 'member' && (value.order != null || value.options != null)) {
     context.addIssue({ code: 'custom', path: ['options'], message: 'Membership links cannot carry GPO ordering or option flags.' });
