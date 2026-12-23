@@ -4576,7 +4576,7 @@ export class DirectoryEngine {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The source object must be a live Group.'), changed: false };
           }
           if (member.lifecycle !== 'live') return { value: failure('DIRECTORY_NOT_FOUND', 'A deleted Directory Object cannot be added to or removed from a Group.'), changed: false };
-                    const membershipPermission = checkAccess(current, groupReplica, group, DirectoryAccessMask.WriteProperty);
+          const membershipPermission = checkAccess(current, groupReplica, group, DirectoryAccessMask.WriteProperty);
           if (!membershipPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the Group.', membershipPermission.result as unknown as Record<string, unknown>), changed: false };
           }
@@ -4693,7 +4693,7 @@ export class DirectoryEngine {
           if (group.lifecycle !== 'live' || !group.objectClasses.includes('group')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The primary Group must be a live Group object.'), changed: false };
           }
-                    const primaryGroupPermission = checkAccess(current, objectReplica, object, DirectoryAccessMask.WriteProperty);
+          const primaryGroupPermission = checkAccess(current, objectReplica, object, DirectoryAccessMask.WriteProperty);
           if (!primaryGroupPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the User or Computer.', primaryGroupPermission.result as unknown as Record<string, unknown>), changed: false };
           }
@@ -4768,7 +4768,7 @@ export class DirectoryEngine {
           if (!object || object.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The target Directory Object is not present on the calling DC replica.'), changed: false };
           }
-                    const descriptor = object.securityDescriptorId
+          const descriptor = object.securityDescriptorId
             ? replica.securityDescriptors[object.securityDescriptorId]
             : undefined;
           if (!descriptor) return { value: failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.'), changed: false };
@@ -4911,7 +4911,7 @@ export class DirectoryEngine {
           const replica = writer.replica;
           const object = replica.objects[mutation.arguments.objectId];
           if (!object) return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The Directory Object is not present on the calling DC replica.'), changed: false };
-                    if (object.namingContextRoot || isProtectedDirectoryObject(object) || isPendingJoinAccount(current, object.id)) {
+          if (object.namingContextRoot || isProtectedDirectoryObject(object) || isPendingJoinAccount(current, object.id)) {
             return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The selected Directory Object is protected from this operation.'), changed: false };
           }
           const subtree = collectDirectorySubtree(replica, object.id);

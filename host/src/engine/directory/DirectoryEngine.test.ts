@@ -742,6 +742,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     );
     expect(secondDcContext?.domainControllerId).toBe(secondDc.id);
     expect(secondDcContext?.tokenSids).toContain(domain.domainSid + '-512');
+    if (!secondDcContext) throw new Error('Missing second DC administrator context.');
 
     state().machineCapabilities['server-01'].installedRoles.push('DNS');
     state().machineCapabilities['server-01'].windowsServices.DNS = 'running';
