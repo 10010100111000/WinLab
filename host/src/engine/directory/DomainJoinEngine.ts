@@ -243,7 +243,7 @@ export class DomainJoinEngine {
     const caller = await resolveCaller(this.repository, labId, lab, machineId, runtimeId);
     if (!caller.ok) return caller;
     const membership = publicMembership(lab, machineId);
-    const domain = membership.domainId ? lab.runtimeState.domains[membership.domainId] : null;
+    const domain = 'domainId' in membership ? lab.runtimeState.domains[membership.domainId] : null;
     return { ok: true, result: {
       ...membership,
       ...(domain ? { domainGuid: domain.domainGuid } : {}),
