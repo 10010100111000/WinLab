@@ -1383,12 +1383,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(preparation.uiResult).toBe(true);
   expect(preparation.joinedStatus).toMatchObject({ kind: 'account-provisioned', phase: 'joined',
     joined: true, trustEstablished: true, secureChannelState: 'established',
-    domainDnsName: 'integration.example.test' });
+    domainDnsName: 'integration.example.test', domainNetbiosName: 'INTEGRATION' });
   expect(preparation.joinedStatus.domainGuid).toMatch(/^[0-9a-f-]{36}$/i);
   expect(Number.isSafeInteger(preparation.joinedStatus.directoryRevision)).toBe(true);
   expect(preparation.localMembership).toEqual({ domain: 'integration.example.test', role: 'MemberServer' });
   expect(preparation.postRestartStatus).toMatchObject({ joined: true, trustEstablished: true,
-    domainDnsName: 'integration.example.test', computerObjectId: preparation.joinedStatus.computerObjectId });
+    domainDnsName: 'integration.example.test', domainNetbiosName: 'INTEGRATION',
+    computerObjectId: preparation.joinedStatus.computerObjectId });
   expect(preparation.postRestartSystem).toMatchObject({ domain: 'integration.example.test', role: 'MemberServer', pendingReboot: [] });
   expect(preparation.session.authenticated).toBe(false);
   expect(preparation.legacyDirectory).toBeNull();
@@ -1506,8 +1507,17 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const diagnostic = await clientFrame.evaluate(async () => {
       const ws = (window as typeof window & { WS: any }).WS;
       const safe = async (work: () => Promise<any>) => {
-        try { return await work(); }
-        catch (error: any) { return { error: error?.code || error?.message || String(error) }; }
+        let timer: number | undefined;
+        try {
+          return await Promise.race([
+            work(),
+            new Promise(resolve => { timer = window.setTimeout(() => resolve({ timeout: true }), 2_000); })
+          ]);
+        } catch (error: any) {
+          return { error: error?.code || error?.message || String(error) };
+        } finally {
+          if (timer !== undefined) window.clearTimeout(timer);
+        }
       };
       return {
         message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
