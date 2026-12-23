@@ -129,7 +129,7 @@
       const groups = WS.local.groupsOf(user.name).map(name => WS.local.group(name)).filter(Boolean).map(group => group.sid);
       return { ok: true, identity: {
         accountAuthority: 'local', principalName: user.name, principalSid: user.sid,
-        tokenSids: [user.sid, ...groups], accountName: WS.sys.name + '\\\\' + user.name
+        tokenSids: [user.sid, ...groups], accountName: WS.sys.name + '\\' + user.name
       } };
     }
     const key = String(binding && binding.logon || state.logon || c.logon || 'Local System').trim().toLowerCase();
@@ -160,6 +160,42 @@
       authenticationId: WS.sec.createLogonSessionId()
     } };
   }
+  function configureLogonAccount(name, account) {
+    if (!elevatedAdministrator()) {
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied. An elevated local Administrators token is required to change a service logon account.' };
+    }
+    const c = find(name);
+    if (!c) return notFound(name);
+    const s = st(c.name);
+    const raw = String(account || '').trim();
+    const builtin = BUILTIN_SERVICE_ACCOUNTS[raw.toLowerCase()];
+    if (builtin) {
+      s.logon = builtin.logon;
+      s.logonIdentity = { kind: 'builtin', accountName: builtin.logon };
+    } else {
+      if (!WS.local || !WS.local.available()) {
+        return { ok: false, code: 'NotSupported', error: 'Domain service-account provisioning is not implemented. Only built-in service identities and local SAM accounts are supported.' };
+      }
+      let localName = raw;
+      if (raw.includes('\\\\')) {
+        const split = raw.lastIndexOf('\\\\');
+        const prefix = raw.slice(0, split);
+        if (prefix !== '.' && prefix.toLowerCase() !== WS.sys.name.toLowerCase()) {
+          return { ok: false, code: 'NotSupported', error: 'Domain service accounts are not implemented in this Runtime service-logon slice.' };
+        }
+        localName = raw.slice(split + 2);
+      }
+      const user = WS.local.user(localName);
+      if (!user || !user.enabled) {
+        return { ok: false, code: 1069, error: 'The specified service account does not exist or is disabled.' };
+      }
+      s.logon = WS.sys.name + '\\\\' + user.name;
+      s.logonIdentity = { kind: 'local-sam', accountName: user.name, principalSid: user.sid };
+    }
+    WS.store.changed('services');
+    return { ok: true, logon: s.logon, restartRequired: s.status === 'Running' };
+  }
+
   function setStatus(c, status) {
     const s = st(c.name);
     if (s.status === status) return;
@@ -234,23 +270,38 @@
 
   /* At boot, services return to what their startup type says. */
   WS.sys.on('boot', () => {
+    serviceLogonSessions.clear();
     for (const k of Object.keys(failures)) delete failures[k];
     for (const c of all()) {
       const s = st(c.name);
       if (!present(c)) { s.status = 'Stopped'; continue; }
       const t = baseType(s.startup);
       s.status = t === 'Disabled' ? 'Stopped' : t !== 'Manual' ? 'Running' : (/Trigger/.test(s.startup) && c.status === 'Running' ? 'Running' : 'Stopped');
+      if (s.status === 'Running') {
+        const logon = createServiceLogonSession(c);
+        if (logon.ok) serviceLogonSessions.set(c.name, logon.session);
+        else {
+          s.status = 'Stopped';
+          WS.evt.write('System', { id: 7000, level: 'Error', source: 'Service Control Manager',
+            message: `The ${c.display} service failed to start during boot because its service logon account could not be authenticated or is not granted the required logon right. ${logon.error}` });
+        }
+      }
     }
     WS.store.changed('services');
   });
   /* A newly installed role's services appear with their default startup type and start. */
   WS.features.on('install', id => {
     for (const c of BUILTIN) if (c.feature === id) {
-      WS.state.services.state[c.name] = { startup: c.startup, status: 'Stopped' };
-      if (baseType(c.startup) !== 'Disabled' && c.status === 'Running') setStatus(c, 'Running');
+      WS.state.services.state[c.name] = { startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: null };
+      if (baseType(c.startup) !== 'Disabled' && c.status === 'Running') start(c.name);
     }
   });
-  WS.features.on('uninstall', id => { for (const c of BUILTIN) if (c.feature === id) st(c.name).status = 'Stopped'; });
+  WS.features.on('uninstall', id => {
+    for (const c of BUILTIN) if (c.feature === id) {
+      serviceLogonSessions.delete(c.name);
+      st(c.name).status = 'Stopped';
+    }
+  });
 
   /* ---- unexpected termination (Task Manager, Stop-Process, taskkill on a service's process) ----
    * Service Control Manager logs 7031 when a recovery action follows, 7034 when none does. Built-in services that
@@ -270,6 +321,7 @@
     const rec = recoveryOf(c);
     const restart = rec.restart && n <= 2;
     s.status = 'Stopped';
+    serviceLogonSessions.delete(c.name);
     WS.evt.write('System', restart
       ? { id: 7031, level: 'Error', source: 'Service Control Manager', message: `The ${c.display} service terminated unexpectedly.  It has done this ${n} time(s).  The following corrective action will be taken in ${rec.ms} milliseconds: Restart the service.` }
       : { id: 7034, level: 'Error', source: 'Service Control Manager', message: `The ${c.display} service terminated unexpectedly.  It has done this ${n} time(s).` });
@@ -293,13 +345,29 @@
     const c = Object.assign({ startup: 'Automatic', status: 'Running', logon: 'Local System', desc: '', feature: null }, def);
     const i = list.findIndex(x => x.name.toLowerCase() === c.name.toLowerCase());
     if (i >= 0) list[i] = c; else list.push(c);
-    WS.state.services.state[c.name] = { startup: c.startup, status: c.status };
+    const state = WS.state.services.state[c.name] = {
+      startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: c.logonIdentity || null
+    };
+    if (c.status === 'Running' && baseType(c.startup) !== 'Disabled') {
+      const logon = createServiceLogonSession(c);
+      if (logon.ok) { serviceLogonSessions.set(c.name, logon.session); state.status = 'Running'; }
+      else {
+        state.status = 'Stopped';
+        WS.evt.write('System', { id: 7000, level: 'Error', source: 'Service Control Manager',
+          message: `The ${c.display || c.name} service could not start: ${logon.error}` });
+      }
+    }
     WS.store.changed('services');
-    return { ok: true };
+    return { ok: true, status: state.status };
   }
 
   WS.svc = {
-    list, find, pathOf, crash, define, timeScale: 1,
+    list, find, pathOf, crash, define, configureLogonAccount,
+    logonToken: name => {
+      const token = serviceLogonSessions.get((cat(name) || {}).name || String(name));
+      return token ? { ...token, tokenSids: token.tokenSids.slice(), authenticationId: { ...token.authenticationId } } : null;
+    },
+    timeScale: 1,
     /** How many times a service terminated unexpectedly since the last boot. */
     failures: name => failures[(cat(name) || {}).name] || 0,
     get: name => { const c = find(name); return c ? view(c) : null; },
