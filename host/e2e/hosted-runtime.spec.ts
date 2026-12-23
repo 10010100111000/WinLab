@@ -1885,7 +1885,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     ws.__onlineSignInCalls = 0;
     ws.directory.signIn = async () => {
       ws.__onlineSignInCalls += 1;
-      return { authenticated: false, resultCode: 49 };
+      throw Object.assign(new Error('Kerberos pre-authentication failed'), {
+        code: 'KRB_CLIENT_AS_EXCHANGE_FAILED', kerberosErrorCode: 24
+      });
     };
     await ws.directory.signOut();
     ws.shell.signOut();
