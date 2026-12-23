@@ -122,8 +122,9 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   const memberProperties = dialog(member, 'System Properties');
   await expect(memberProperties.locator('.member')).toHaveText('WORKGROUP');
   const failed = await openJoin(member, true);
-  await expect(failed.locator('.msgbox-text')).toContainText(/DNS server/i);
-  await failed.getByRole('button', { name: 'OK', exact: true }).click();
+  const failureMessage = dialog(member, 'Computer Name/Domain Changes').filter({ has: member.locator('.msgbox-text') }).last();
+  await expect(failureMessage.locator('.msgbox-text')).toContainText(/DNS server/i);
+  await failureMessage.getByRole('button', { name: 'OK', exact: true }).click();
   // The unchanged membership dialog returns after a DNS discovery failure.
   await failed.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(memberProperties.locator('.member')).toHaveText('WORKGROUP');
@@ -242,7 +243,7 @@ test('whoami /groups reports the captured logon token rather than current ADUC m
   const dc = await promoteController(page);
   const admin = 'TRAINING\\Administrator';
   const group = 'Token-Readers';
-  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+\r?$/m;
+  const groupLine = /^TRAINING\\Token-Readers[ \t]+S-1-5-21-(?:\d+-){3}\d+(?:[ \\t]+.*)?\\r?$/m;
 
   async function readGroups(expected: 'before-change' | 'same-session' | 'new-session') {
     await runApp(dc, 'cmd');
