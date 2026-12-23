@@ -61,7 +61,7 @@ class MemoryLabRepository {
     return {
       machineId, providerId: 'winlab' as const, schemaVersion: 1 as const, revision: 1,
       capturedAt: 1_800_000_000_000,
-      data: { meta: {}, system: { computerName: machine.displayName } }
+      data: { meta: {}, system: { computerName: machineId === 'server-01' ? 'MEMBER01' : machine.displayName } }
     };
   }
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
@@ -341,7 +341,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const replica = Object.values(state().directoryReplicas).find(r => r.partitionId === domain.namingContextPartitionId)!;
     const account = replica.objects[pending.computerObjectId];
     expect(account).toMatchObject({ lifecycle: 'live', attributes: {
-      sAMAccountName: [{ type: 'string', value: 'SERVER01$' }], dNSHostName: [{ type: 'string', value: 'server01.corp.example.test' }],
+      sAMAccountName: [{ type: 'string', value: 'MEMBER01$' }], dNSHostName: [{ type: 'string', value: 'member01.corp.example.test' }],
       userAccountControl: [{ type: 'integer', value: 4098 }], primaryGroupID: [{ type: 'integer', value: 515 }]
     }, machineTrustRef: { endpoint: 'dc', generation: 1 } });
     expect(account.credentialRef).toBeUndefined();
@@ -366,9 +366,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(LabRecordSchema.safeParse(mismatched).success).toBe(false);
     // The real writable Domain NC account is resolved by stable IDs and
     // credential generation, but is deliberately disabled and cannot authenticate.
-    const peer = { ...scope, runtimeId: clientRuntimeId, dcRuntimeId: runtimeId, computerName: 'SERVER01' };
+    const peer = { ...scope, runtimeId: clientRuntimeId, dcRuntimeId: runtimeId, computerName: 'MEMBER01' };
     const resolved = resolveDirectoryNetlogonAccount(repository.lab, peer);
-    expect(resolved).toMatchObject({ computerObjectId:account.id, accountName:'SERVER01$', enabled:false, reference:account.machineTrustRef });
+    expect(resolved).toMatchObject({ computerObjectId:account.id, accountName:'MEMBER01$', enabled:false, reference:account.machineTrustRef });
     expect(resolveDirectoryNetlogonAccount(repository.lab, {...peer,runtimeId:'stale-runtime'})).toBeNull();
     expect(resolveDirectoryNetlogonAccount(mismatched,peer)).toBeNull();
     if(!resolved)throw new Error('Canonical prepared account is missing.');
@@ -380,7 +380,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     let nrpcSequence=0;
     const nrpc=()=>negotiateNetlogonRpc(rpc,trustVault,scope,pending.machineTrustRef!,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
-    },'SERVER01',resolved.accountRid,'canonical-nrpc-'+(++nrpcSequence),()=>now);
+    },'MEMBER01',resolved.accountRid,'canonical-nrpc-'+(++nrpcSequence),()=>now);
     const beforeNrpc=state().directoryRevision;
     expect(await nrpc()).toMatchObject({ok:false,error:{code:'NRPC_CHALLENGE_REJECTED',status:NTSTATUS.STATUS_NO_TRUST_SAM_ACCOUNT}});
     expect(state().directoryRevision).toBe(beforeNrpc);
@@ -484,8 +484,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     stalePassword.fill(0);
     const channelResult=await establishNetlogonSecureChannel(rpc,trustVault,scope,oldMemberRef,{
       address:'192.168.10.11',port:49160,primaryName:'\\\\SERVER02'
-    },{netbiosDomainName:'CORP',netbiosComputerName:'SERVER01',dnsDomainName:'corp.example.test',
-      dnsHostName:'server01.corp.example.test'},'SERVER01',resolved.accountRid,'password-rotation-channel',()=>now);
+    },{netbiosDomainName:'CORP',netbiosComputerName:'MEMBER01',dnsDomainName:'corp.example.test',
+      dnsHostName:'member01.corp.example.test'},'MEMBER01',resolved.accountRid,'password-rotation-channel',()=>now);
     if(!channelResult.ok)throw new Error(JSON.stringify(channelResult));
     const newPassword=new Uint8Array(128);for(let i=0;i<64;i++)newPassword[i*2]=0x64;
     await channelResult.result.setMachinePassword(newPassword,'\\\\SERVER02','password-rotation-e2e');
