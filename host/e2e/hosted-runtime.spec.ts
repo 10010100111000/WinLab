@@ -1432,7 +1432,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   expect(domainInteractiveLogon.session).toMatchObject({
     loggedIn: true, principalName: 'Administrator', domain: 'integration.example.test',
-    logonType: 'domain', authenticationType: 'kerberos'
+    accountAuthority: 'domain', logonType: 2, logonTypeName: 'Interactive', authenticationType: 'kerberos'
   });
   expect(domainInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
   expect(domainInteractiveLogon.session.tokenSids).toContain(domainInteractiveLogon.session.principalSid);
@@ -1918,7 +1918,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   }
   const upnSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(upnSession).toMatchObject({ principalName: 'Administrator', domain: 'integration.example.test',
-    logonType: 'domain', authenticationType: 'kerberos' });
+    accountAuthority: 'domain', logonType: 2, logonTypeName: 'Interactive', authenticationType: 'kerberos' });
   expect(upnSession.principalSid).toBe(domainInteractiveLogon.session.principalSid);
 
   // Local SAM logon is independent from the domain account and SID namespace.
@@ -1961,7 +1961,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { session: { ...ws.session }, computerName: ws.sys.name };
   });
   expect(localInteractiveLogon.session).toMatchObject({ principalName: 'Administrator',
-    domain: localInteractiveLogon.computerName, logonType: 'local', authenticationType: 'local' });
+    domain: localInteractiveLogon.computerName, accountAuthority: 'local', logonType: 2,
+    logonTypeName: 'Interactive', authenticationType: 'local' });
   expect(localInteractiveLogon.session.principalSid).toMatch(/^S-1-5-21-/);
   expect(localInteractiveLogon.session.principalSid).not.toBe(domainInteractiveLogon.session.principalSid);
 
@@ -2002,7 +2003,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     throw new Error('Local SAM sign-in did not complete: ' + JSON.stringify(diagnostic), { cause });
   }
   const standardLocalSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
-  expect(standardLocalSession).toMatchObject({ principalName: 'local-standard', logonType: 'local', authenticationType: 'local' });
+  expect(standardLocalSession).toMatchObject({ principalName: 'local-standard', accountAuthority: 'local', logonType: 2,
+    logonTypeName: 'Interactive', authenticationType: 'local' });
   expect(standardLocalSession.tokenSids).toContain('S-1-5-32-545');
   expect(standardLocalSession.tokenSids).not.toContain('S-1-5-32-544');
 
@@ -2058,8 +2060,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { session: { ...ws.session }, records: ws.state.domainLogonCache };
   });
   expect(cachedInteractiveLogon.session).toMatchObject({ principalName: 'administrator',
-    domain: 'integration.example.test', logonType: 'domain',
-    authenticationType: 'cached-interactive', isCachedLogon: true });
+    domain: 'integration.example.test', accountAuthority: 'domain', logonType: 11,
+    logonTypeName: 'CachedInteractive', authenticationType: 'cached-interactive', isCachedLogon: true });
   expect(cachedInteractiveLogon.session.tokenSids).not.toContain('S-1-5-32-544');
   expect(cachedInteractiveLogon.records).toHaveLength(1);
   expect(cachedInteractiveLogon.records[0].tokenSids).not.toContain('S-1-5-32-544');
@@ -2698,7 +2700,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   });
   expect(postLeaveIdentity.session).toMatchObject({
     loggedIn: true, principalName: 'Administrator',
-    logonType: 'local', authenticationType: 'local'
+    accountAuthority: 'local', logonType: 2, logonTypeName: 'Interactive', authenticationType: 'local'
   });
   expect(postLeaveIdentity.session.principalSid).toMatch(/^S-1-5-21-/);
   expect(postLeaveIdentity).toMatchObject({
@@ -3369,7 +3371,7 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
         .map((groupName: string) => ws.local.group(groupName))
         .filter(Boolean).map((group: any) => group.sid);
       return {
-        principalSid: user.sid, principalName: user.name, logonType: 'local',
+        principalSid: user.sid, principalName: user.name, accountAuthority: 'local',
         tokenSids: [user.sid, ...groupSids]
       };
     };
@@ -3452,17 +3454,17 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
   });
 
   expect(result.disabled).toMatchObject({ ok: false, code: 'RemoteDesktopDisabled' });
-  expect(result.administratorAllowed).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.administratorAllowed).toMatchObject({ ok: true, logonType: 10, logonTypeName: 'RemoteInteractive' });
   expect(result.standardDeniedByDefault).toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
   expect(result.addedToRemoteDesktopUsers).toMatchObject({ ok: true });
-  expect(result.remoteDesktopGroupAllowed).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.remoteDesktopGroupAllowed).toMatchObject({ ok: true, logonType: 10, logonTypeName: 'RemoteInteractive' });
   expect(result.allowOnlyAdministrators).toMatchObject({ ok: true, changed: true });
   expect(result.deniedByGpoAllowList).toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
   expect(result.denyAdministrators).toMatchObject({ ok: true, changed: true });
   expect(result.denyOverridesAllow).toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
   expect(result.revoked).toMatchObject({ ok: true, changed: true });
-  expect(result.administratorAfterRevoke).toMatchObject({ ok: true, logonType: 'remote-interactive' });
-  expect(result.remoteDesktopUserAfterRevoke).toMatchObject({ ok: true, logonType: 'remote-interactive' });
+  expect(result.administratorAfterRevoke).toMatchObject({ ok: true, logonType: 10, logonTypeName: 'RemoteInteractive' });
+  expect(result.remoteDesktopUserAfterRevoke).toMatchObject({ ok: true, logonType: 10, logonTypeName: 'RemoteInteractive' });
   expect(result.stopped).toMatchObject({ ok: true });
   expect(result.unavailableService).toMatchObject({ ok: false, code: 'RemoteDesktopServiceUnavailable' });
   expect(result.disabledAfterPolicy).toMatchObject({ ok: false, code: 'RemoteDesktopDisabled' });
@@ -3477,7 +3479,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
     const ws = (window as typeof window & { WS: any }).WS;
     const domain = 'cache.example.test';
     const identity = (name: string, sid: string, domainName = domain) => ({
-      logonType: 'domain',
+      accountAuthority: 'domain',
       domain: domainName,
       principalName: name,
       loginName: name + '@' + domain,
@@ -3605,7 +3607,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   const gpoLimitResult = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     await ws.sec.cacheDomainLogon({
-      logonType: 'domain', domain: 'cache.example.test',
+      accountAuthority: 'domain', domain: 'cache.example.test',
       principalName: 'cache-two', loginName: 'cache-two@cache.example.test',
       principalSid: 'S-1-5-21-1-2-3-1102',
       tokenSids: ['S-1-5-21-1-2-3-1102', 'S-1-5-11']
@@ -3647,7 +3649,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
       'cache-two', 'Cache-Two-Updated!Password2026', 'cache.example.test'
     );
     const newCacheAttempt = await ws.sec.cacheDomainLogon({
-      logonType: 'domain', domain: 'cache.example.test',
+      accountAuthority: 'domain', domain: 'cache.example.test',
       principalName: 'cache-five', loginName: 'cache-five@cache.example.test',
       principalSid: 'S-1-5-21-1-2-3-1105',
       tokenSids: ['S-1-5-21-1-2-3-1105', 'S-1-5-11']
@@ -3671,20 +3673,20 @@ test('interactive administrator logon models UAC split tokens and policy excepti
     const admin = {
       principalSid: domainSid + '-1101',
       principalName: 'uac-admin',
-      logonType: 'local',
+      accountAuthority: 'local',
       tokenSids: [domainSid + '-1101', 'S-1-5-32-544'],
       authenticationId: { lowPart: 77, highPart: 9 }
     };
     const standard = {
       principalSid: domainSid + '-1102',
       principalName: 'uac-user',
-      logonType: 'local',
+      accountAuthority: 'local',
       tokenSids: [domainSid + '-1102', 'S-1-5-32-545']
     };
     const builtIn = {
       principalSid: domainSid + '-500',
       principalName: 'Administrator',
-      logonType: 'local',
+      accountAuthority: 'local',
       tokenSids: [domainSid + '-500', 'S-1-5-32-544']
     };
     const adminPair = ws.sec.createUacTokenPair(admin);
