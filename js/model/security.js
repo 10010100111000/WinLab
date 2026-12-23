@@ -106,11 +106,14 @@
     Network: 3,
     Batch: 4,
     Service: 5,
+    Proxy: 6,
     Unlock: 7,
     NetworkCleartext: 8,
     NewCredentials: 9,
     RemoteInteractive: 10,
-    CachedInteractive: 11
+    CachedInteractive: 11,
+    CachedRemoteInteractive: 12,
+    CachedUnlock: 13
   });
   const LOGON_TYPE_POLICIES = Object.freeze({
     Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
@@ -118,6 +121,11 @@
     Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight' },
     Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight' },
     RemoteInteractive: {
+      allow: 'SeRemoteInteractiveLogonRight',
+      deny: 'SeDenyRemoteInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555']
+    },
+    CachedRemoteInteractive: {
       allow: 'SeRemoteInteractiveLogonRight',
       deny: 'SeDenyRemoteInteractiveLogonRight',
       defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555']
@@ -132,7 +140,9 @@
     Unlock: ['S-1-5-4'],
     NetworkCleartext: ['S-1-5-2'],
     NewCredentials: ['S-1-5-4'],
-    RemoteInteractive: ['S-1-5-14']
+    RemoteInteractive: ['S-1-5-14'],
+    CachedRemoteInteractive: ['S-1-5-14'],
+    CachedUnlock: ['S-1-5-4']
   });
   function logonTypeName(value) {
     if (Number.isSafeInteger(value)) {
