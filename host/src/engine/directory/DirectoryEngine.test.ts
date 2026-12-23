@@ -718,6 +718,32 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(state().sysvolReplicas[secondDc.id].files).toEqual(state().sysvolReplicas[dc.id].files);
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01']).toEqual(secondDc);
     expect(JSON.stringify(repository.lab)).not.toContain('Second-DC-DSRM!2026');
+
+    state().machineCapabilities['server-01'].windowsServices = {
+      NTDS: 'running', Netlogon: 'running', Kdc: 'running'
+    };
+    const activatedSecondDc = await engine.execute(labId, 'server-01', clientRuntimeId,
+      'dc.activate', { domainControllerId: secondDc.id }, 'corr-activate-second-dc');
+    expect(activatedSecondDc).toMatchObject({
+      ok: true, result: { promotionState: 'active', ntdsServiceState: 'running' }
+    });
+    const secondDcTrust = resolveDirectoryNetlogonAccount(repository.lab, peer);
+    expect(secondDcTrust).toMatchObject({
+      computerObjectId: joinedMembership.computerObjectId,
+      accountName: 'MEMBER01$', enabled: true
+    });
+
+    const secondDcLogin = await auth.authenticate(
+      labId, 'server-01', clientRuntimeId, 'Administrator', adminPassword, secondDc.id
+    );
+    if (!secondDcLogin.ok) throw new Error('Second DC could not authenticate a Domain Admin: ' + JSON.stringify(secondDcLogin));
+    const secondDcContext = auth.getContext(
+      secondDcLogin.session.sessionId, labId, 'server-01', clientRuntimeId
+    );
+    expect(secondDcContext?.domainControllerId).toBe(secondDc.id);
+    expect(secondDcContext?.tokenSids).toContain(domain.domainSid + '-512');
+    expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
+      .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
   });
 
   async function createDirectoryObject(
