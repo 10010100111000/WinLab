@@ -1719,10 +1719,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       userRights: ws.state.security.userRights || {}
     };
   }, previouslyIssuedTokenSids);
-  expect(localAdminMembership.added.ok).toBe(true);
-  expect(localAdminMembership.issuedTokenContainsDomainAdmins).toBe(true);
-  expect(localAdminMembership.projectedTokenContainsLocalAdministrators).toBe(true);
-  expect(localAdminMembership.allowDecision).toBe(true);
+  if (!localAdminMembership.added.ok || !localAdminMembership.issuedTokenContainsDomainAdmins
+    || !localAdminMembership.projectedTokenContainsLocalAdministrators || !localAdminMembership.allowDecision) {
+    throw new Error('Local Administrators SID expansion diagnostic: ' + JSON.stringify(localAdminMembership));
+  }
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const explicitAdminLogin = clientFrame.locator('#overlays .overlay.login');
