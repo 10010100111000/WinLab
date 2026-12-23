@@ -267,7 +267,7 @@
             domain: authenticated.domainDnsName || system.domain,
             tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
             authenticationType: authenticated.authenticationType || 'host-directory',
-            logonType: 'domain' };
+            accountAuthority: 'domain', logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
           accountName = identity.principalName;
           accountDomain = WS.directory.domain ? (await WS.directory.domain()).result.netbiosName : system.domain;
           identity.domainNetbiosName = accountDomain;
@@ -277,7 +277,8 @@
           const user = WS.ad.resolveIdentity(verified.user, 'user');
           const tokenSids = user ? [user.sid, ...WS.ad.memberOf(user, true).map(group => group.sid)].filter(Boolean) : [];
           identity = { principalSid: user && user.sid || null, principalName: verified.user,
-            tokenSids, authenticationType: 'domain-interactive', logonType: 'domain' };
+            tokenSids, authenticationType: 'domain-interactive', accountAuthority: 'domain',
+            logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
           accountName = verified.user;
           accountDomain = WS.ad.netbios();
         } else if (isMember) {
@@ -334,7 +335,8 @@
                   domainNetbiosName: authenticated.domainNetbiosName,
                   tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
                   authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
-                  logonType: 'domain', serverAddress: authenticated.serverAddress,
+                  accountAuthority: 'domain', logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive',
+                  serverAddress: authenticated.serverAddress,
                   serverMachineId: authenticated.serverMachineId };
               }
             }
@@ -348,7 +350,8 @@
             identity = { principalSid: localAccount.sid, principalName: localAccount.name,
               tokenSids: [localAccount.sid, ...WS.local.groupsOf(localAccount.name)
                 .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
-              authenticationType: 'local', logonType: 'local' };
+              authenticationType: 'local', accountAuthority: 'local',
+              logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
             accountName = localAccount.name;
             accountDomain = WS.sys.name;
           }
@@ -381,21 +384,13 @@
       // Domain group SIDs are cached independently of local group membership.
       // Evaluate local groups now for logon rights, then expand them again when
       // the new local session token is created.
-      const groups = identity && identity.logonType === 'domain'
-        ? (WS.sys.isDC()
-          ? (Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).filter(Boolean)
-          : WS.sec.memberLogonTokenSids(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]))
-        : identity && identity.principalSid
-          ? [identity.principalSid, ...(WS.local && WS.local.groupsOf ? WS.local.groupsOf(identity.principalName)
-            .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid) : [])]
-          : [];
-      if (WS.sec && WS.sec.userRightAllows
-        && !WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', groups)) {
+      const logonAuthorization = WS.sec.authorizeLogonType(identity, identity.logonType || WS.sec.LOGON_TYPES.Interactive);
+      if (!logonAuthorization.ok) {
         recordLogon(4625, accountName, accountDomain);
         msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
         pw.value = ''; pw.focus(); return;
       }
-      if (identity && identity.logonType === 'domain' && !identity.isCachedLogon && !WS.sys.isDC()
+      if (identity && identity.accountAuthority === 'domain' && !identity.isCachedLogon && !WS.sys.isDC()
         && WS.sec && WS.sec.cacheDomainLogon) {
         try { await WS.sec.cacheDomainLogon(identity, pw.value); }
         catch (cause) { console.warn('Unable to update cached domain logon credentials', cause); }
@@ -434,12 +429,12 @@
 
   function startSession(user, identity = null) {
     const sessionIdentity = identity ? { ...identity } : null;
-    if (sessionIdentity && sessionIdentity.logonType === 'domain' && !WS.sys.isDC()) {
+    if (sessionIdentity && sessionIdentity.accountAuthority === 'domain' && !WS.sys.isDC()) {
       sessionIdentity.tokenSids = WS.sec.memberLogonTokenSids(
         Array.isArray(sessionIdentity.tokenSids) ? sessionIdentity.tokenSids : [sessionIdentity.principalSid]);
     }
     WS.session = { loggedIn: true, user,
-      domain: sessionIdentity && sessionIdentity.logonType === 'local' ? WS.state.system.computerName
+      domain: sessionIdentity && sessionIdentity.accountAuthority === 'local' ? WS.state.system.computerName
         : sessionIdentity && sessionIdentity.domain || WS.state.system.domain || WS.state.system.computerName,
       logonTime: new Date().toISOString(), ...(sessionIdentity || {}),
       // LSA creates a new AuthenticationId for each successful logon. A
