@@ -1498,8 +1498,34 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await refreshedGroupLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await refreshedGroupLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await refreshedGroupLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
-  await expect(refreshedGroupLogin.locator('.msg')).toHaveText(/Welcome/, { timeout: 15_000 });
-  await expect(refreshedGroupLogin).toHaveCount(0, { timeout: 5_000 });
+  // Welcome is transient; verify the authoritative desktop transition and
+  // capture Host/Runtime state if the interactive logon is rejected or stalls.
+  try {
+    await expect(refreshedGroupLogin).toHaveCount(0, { timeout: 20_000 });
+  } catch (cause) {
+    const diagnostic = await clientFrame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const safe = async (work: () => Promise<any>) => {
+        try { return await work(); }
+        catch (error: any) { return { error: error?.code || error?.message || String(error) }; }
+      };
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        attemptedUser: (document.querySelector('#overlays .overlay.login input[type="text"]') as HTMLInputElement | null)?.value || '',
+        systemDomain: ws.state.system.domain,
+        computerName: ws.sys.name,
+        domainRole: ws.state.system.domainRole,
+        runtimeStatus: ws.runtime?.status,
+        directoryAvailable: ws.directory?.available?.(),
+        signInError: ws.directory?.getLastSignInError?.() || null,
+        membership: await safe(() => ws.directory.joinStatus()),
+        directorySession: await safe(() => ws.directory.session()),
+        ticketCache: await safe(() => ws.protocol.kerberos.listCache()),
+        session: { ...ws.session }
+      };
+    });
+    throw new Error('Refreshed domain logon did not complete: ' + JSON.stringify(diagnostic), { cause });
+  }
   const refreshedToken = await clientFrame.evaluate(() => ({
     ...((window as typeof window & { WS: any }).WS.session)
   }));
