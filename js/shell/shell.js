@@ -304,8 +304,12 @@
               try {
                 authenticated = await WS.directory.signIn(domainUser, pw.value);
               } catch (cause) {
+                // A verified DC can still be unreachable at the KDC service
+                // boundary. Only transport failures may use cached credentials;
+                // KDC pre-authentication / account errors must remain online denials.
                 const offlineCodes = new Set(['DC_LOCATOR_NO_VERIFIED_CANDIDATE', 'DOMAIN_CONTROLLER_UNAVAILABLE',
-                  'LDAP_SERVER_UNAVAILABLE', 'NETWORK_UNREACHABLE', 'DNS_NO_RECORDS']);
+                  'LDAP_SERVER_UNAVAILABLE', 'NETWORK_UNREACHABLE', 'DNS_NO_RECORDS',
+                  'KDC_TRANSPORT_FAILURE', 'KRB_CLIENT_TRANSPORT_FAILED']);
                 if (!cause || !offlineCodes.has(cause.code)) throw cause;
                 identity = await offline();
                 if (!identity) {
