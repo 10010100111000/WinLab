@@ -1800,7 +1800,8 @@ export function stageDomainJoinAccount(
   }
   machine.domainMembership = { kind: 'account-provisioned', phase:'account-provisioned',
     secureChannelState:'not-established',domainId: domain.id,
-    domainControllerId: dc.id, computerObjectId: object.id, preparedAt: now, machineTrustRef: credential.member };
+    domainControllerId: dc.id, computerObjectId: object.id, computerName: machineName,
+    preparedAt: now, machineTrustRef: credential.member };
   machine.revision += 1;
   synchronizeDirectoryUsn(lab, dc.id, allocator);
   lab.runtimeState.directoryRevision += 1;
