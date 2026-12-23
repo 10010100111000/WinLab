@@ -123,6 +123,7 @@ export function resolveDirectoryNetlogonAccount(lab: LabRecord, peer: NetlogonPe
     state.machineCapabilities[dc.machineId].runtimeId !== peer.dcRuntimeId ||
     dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running' ||
     !membership || membership.domainId !== domain.id || membership.domainControllerId !== dc.id ||
+    (membership.computerName && membership.computerName.toLowerCase() !== peer.computerName.toLowerCase()) ||
     !name || !/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(name)) return null;
   const dcFacts = state.machineCapabilities[dc.machineId];
   if (!dcFacts.installedRoles.includes('AD-Domain-Services') || dcFacts.windowsServices.NTDS !== 'running' ||
