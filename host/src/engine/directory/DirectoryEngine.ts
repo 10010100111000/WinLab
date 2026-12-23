@@ -1135,6 +1135,8 @@ function cloneDirectoryReplicaForDc(
     if (objectMetadata) objectMetadata.localUsn = ++allocator.value;
     object.usnChanged = allocator.value;
   }
+  for (const link of Object.values(replica.linkedValues)) link.localUsn = ++allocator.value;
+  for (const link of Object.values(replica.deletedLinkedValues)) link.localUsn = ++allocator.value;
   replica.highestCommittedUsn = allocator.value;
   replica.upToDatenessVector[targetInvocationId] = allocator.value;
   return replica;
@@ -5040,7 +5042,7 @@ export class DirectoryEngine {
             || (partition.kind === 'domain'
               && (partition.domainId !== sourceDomain.id || partition.domainId !== destinationDomain.id))
             || (partition.domainId !== undefined
-              && partition.domainId !== sourceDomain.id && partition.domainId !== destinationDomain.id)) {
+              && (partition.domainId !== sourceDomain.id || partition.domainId !== destinationDomain.id))) {
             return { value: failure('DIRECTORY_PARTITION_NOT_FOUND', 'The selected Naming Context is not shared by the source and destination Forest.'), changed: false };
           }
 
