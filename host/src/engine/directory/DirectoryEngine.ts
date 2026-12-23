@@ -737,16 +737,29 @@ function registerDirectoryDns(
       changed = true;
       continue;
     }
+    const stableRecords = new Map<string, DnsResourceRecord>();
+    for (const zone of plan.existing) {
+      for (const record of zone.records) {
+        const key = directoryDnsRecordKey(record);
+        if (!stableRecords.has(key)) stableRecords.set(key, record);
+      }
+    }
+    const next = plan.desired.map(record => {
+      const key = directoryDnsRecordKey(record);
+      const previous = stableRecords.get(key);
+      if (previous) return { ...record, id: previous.id };
+      const created = { ...record, id: makeId('dns-record') };
+      stableRecords.set(key, created);
+      return created;
+    });
     for (let index = 0; index < plan.replicas.length; index++) {
       const replica = plan.replicas[index];
       const zone = plan.existing[index];
       const previous = new Map(zone.records.map(record => [directoryDnsRecordKey(record), record]));
-      const next = plan.desired.map(record => previous.get(directoryDnsRecordKey(record))
-        || { ...record, id: makeId('dns-record') });
       const unchanged = next.length === zone.records.length
         && next.every(record => previous.has(directoryDnsRecordKey(record)));
       if (!unchanged) {
-        zone.records = next;
+        zone.records = next.map(record => ({ ...record }));
         zone.serial = zone.serial === 0xffffffff ? 1 : zone.serial + 1;
         const object = replica.objects[zone.id];
         const allocator = allocators.get(replica.domainControllerId)!;
