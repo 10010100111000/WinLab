@@ -996,43 +996,34 @@ function promoteAdditionalDc(
     return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source DC no longer hosts exactly one writable replica for every Forest Naming Context.');
   }
 
-  const targetInvocationId = crypto.randomUUID();
-  const allocator = { value: 0 };
-  const replicasByPartition = new Map<string, DirectoryReplicaState>();
-  for (const partition of forestPartitions) {
-    const source = sourceReplicas.find(replica =>
-      replica.partitionId === partition.id && replica.mode === 'writable');
-    if (!source) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'A required source Naming Context replica disappeared.');
-    const replica = cloneDirectoryReplicaForDc(source, targetDcId, targetInvocationId, allocator);
-    replicasByPartition.set(partition.id, replica);
-  }
-
-  const configurationReplica = replicasByPartition.get(forest.configurationPartitionId);
-  const domainReplica = replicasByPartition.get(domain.namingContextPartitionId);
+  const sourceConfigurationReplica = sourceReplicas.find(replica =>
+    replica.partitionId === forest.configurationPartitionId && replica.mode === 'writable');
+  const sourceDomainReplica = sourceReplicas.find(replica =>
+    replica.partitionId === domain.namingContextPartitionId && replica.mode === 'writable');
   const configurationPartition = lab.runtimeState.directoryPartitions[forest.configurationPartitionId];
   const domainPartition = lab.runtimeState.directoryPartitions[domain.namingContextPartitionId];
-  if (!configurationReplica || !domainReplica || !configurationPartition || !domainPartition) {
-    return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The target Configuration or Domain Naming Context replica could not be seeded.');
+  if (!sourceConfigurationReplica || !sourceDomainReplica || !configurationPartition || !domainPartition) {
+    return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source Configuration or Domain Naming Context replica is unavailable.');
   }
 
   const siteId = requestedSiteId || sourceDc.siteId;
-  const site = siteId ? configurationReplica.objects[siteId] : undefined;
-  const servers = site && Object.values(configurationReplica.objects).find(object =>
+  const site = siteId ? sourceConfigurationReplica.objects[siteId] : undefined;
+  const servers = site && Object.values(sourceConfigurationReplica.objects).find(object =>
     object.lifecycle === 'live' && object.parentId === site.id
       && object.rdnValue.toLowerCase() === 'servers' && object.objectClasses.includes('container'));
   if (!site || site.lifecycle !== 'live' || !servers) {
     return failure('DIRECTORY_SITE_NOT_FOUND', 'The target Active Directory Site has no Servers container.');
   }
 
-  const computer = domainReplica.objects[membership.computerObjectId];
-  const domainControllersOu = Object.values(domainReplica.objects).find(object =>
+  const computer = sourceDomainReplica.objects[membership.computerObjectId];
+  const domainControllersOu = Object.values(sourceDomainReplica.objects).find(object =>
     object.lifecycle === 'live' && object.rdnValue.toLowerCase() === 'domain controllers'
       && object.objectClasses.includes('organizationalUnit'));
-  const domainControllersGroup = findPrimaryGroupByRid(domainReplica, domain.domainSid, 516);
+  const domainControllersGroup = findPrimaryGroupByRid(sourceDomainReplica, domain.domainSid, 516);
   if (!computer || !domainControllersOu || !domainControllersGroup) {
     return failure('DIRECTORY_DC_ACCOUNT_MISMATCH', 'The target Computer, Domain Controllers OU or Domain Controllers group is unavailable.');
   }
-  if (Object.values(configurationReplica.objects).some(object =>
+  if (Object.values(sourceConfigurationReplica.objects).some(object =>
     object.lifecycle === 'live' && object.parentId === servers.id
       && object.rdnValue.toLowerCase() === membership.computerName!.toLowerCase())) {
     return failure('DIRECTORY_OBJECT_EXISTS', 'The target Server object already exists in the selected Site.');
@@ -1040,12 +1031,20 @@ function promoteAdditionalDc(
 
   const computerName = membership.computerName.toUpperCase();
   const fqdn = computerName.toLowerCase() + '.' + domain.dnsName.toLowerCase();
-  const server = addObject(configurationReplica, configurationPartition.id, domain.domainSid,
-    now, allocator, ['top', 'server'], 'CN', computerName, servers, {
-      name: stringValue(computerName)
+  const sourceAllocator = {
+    value: Math.max(0, ...sourceReplicas.map(replica => replica.highestCommittedUsn))
+  };
+
+  const subtree = collectDirectorySubtree(sourceDomainReplica, computer.id);
+  updateDirectorySubtreeDns(sourceDomainReplica, subtree, computer, domainControllersOu, null, sourceAllocator, now);
+
+  const server = addObject(sourceConfigurationReplica, configurationPartition.id, domain.domainSid,
+    now, sourceAllocator, ['top', 'server'], 'CN', computerName, servers, {
+      name: stringValue(computerName),
+      serverReference: stringValue(computer.distinguishedName)
     });
-  const ntdsSettings = addObject(configurationReplica, configurationPartition.id, domain.domainSid,
-    now, allocator, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
+  const ntdsSettings = addObject(sourceConfigurationReplica, configurationPartition.id, domain.domainSid,
+    now, sourceAllocator, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
       options: integerValue(0)
     });
 
@@ -1066,38 +1065,46 @@ function promoteAdditionalDc(
   }, computer.id);
   if (uniqueError) return { ok: false, error: uniqueError };
 
-  const subtree = collectDirectorySubtree(domainReplica, computer.id);
-  updateDirectorySubtreeDns(domainReplica, subtree, computer, domainControllersOu, null, allocator, now);
-  server.attributes.serverReference = stringValue(computer.distinguishedName);
-  const serverReferenceMetadata = configurationReplica.attributeReplicationMetadata[server.id + ':serverreference'];
-  if (!serverReferenceMetadata) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The new Server object is missing serverReference replication metadata.');
-  serverReferenceMetadata.version += 1;
-  serverReferenceMetadata.originatingChangeTime = now;
-  serverReferenceMetadata.originatingInvocationId = targetInvocationId;
-  serverReferenceMetadata.originatingUsn = ++allocator.value;
-  serverReferenceMetadata.localUsn = serverReferenceMetadata.originatingUsn;
-  server.usnChanged = serverReferenceMetadata.originatingUsn;
   computer.attributes.userAccountControl = integerValue(8192);
   computer.attributes.primaryGroupID = integerValue(516);
   computer.attributes.servicePrincipalName = servicePrincipalNames;
   computer.modifiedAt = now;
-  computer.usnChanged = ++allocator.value;
-
+  computer.usnChanged = ++sourceAllocator.value;
   for (const attributeName of ['userAccountControl', 'primaryGroupID', 'servicePrincipalName']) {
     const key = computer.id + ':' + attributeName.toLowerCase();
-    const metadata = domainReplica.attributeReplicationMetadata[key];
+    const metadata = sourceDomainReplica.attributeReplicationMetadata[key];
     if (!metadata) {
-      return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The target Computer is missing ' + attributeName + ' replication metadata.');
+      return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source Computer is missing ' + attributeName + ' replication metadata.');
     }
     metadata.version += 1;
     metadata.originatingChangeTime = now;
-    metadata.originatingInvocationId = targetInvocationId;
+    metadata.originatingInvocationId = sourceDomainReplica.invocationId;
     metadata.originatingUsn = computer.usnChanged;
     metadata.localUsn = computer.usnChanged;
   }
 
-  addLinkedValue(domainReplica, domainPartition.id, targetInvocationId, allocator,
-    domainControllersGroup.id, computer.id, 'member');
+  addLinkedValue(sourceDomainReplica, domainPartition.id, sourceDomainReplica.invocationId,
+    sourceAllocator, domainControllersGroup.id, computer.id, 'member');
+  synchronizeDirectoryUsn(lab, sourceDc.id, sourceAllocator);
+
+  // Seed the new DC from the post-promotion source state. Object GUIDs, SIDs,
+  // linked-value origins and originating attribute metadata remain stable;
+  // local USNs and the new invocation ID are independent.
+  const targetInvocationId = crypto.randomUUID();
+  const targetAllocator = { value: 0 };
+  const replicasByPartition = new Map<string, DirectoryReplicaState>();
+  for (const partition of forestPartitions) {
+    const source = sourceReplicas.find(replica =>
+      replica.partitionId === partition.id && replica.mode === 'writable');
+    if (!source) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'A required source Naming Context replica disappeared.');
+    replicasByPartition.set(partition.id,
+      cloneDirectoryReplicaForDc(source, targetDcId, targetInvocationId, targetAllocator));
+  }
+  for (const replica of replicasByPartition.values()) {
+    replica.highestCommittedUsn = targetAllocator.value;
+    replica.upToDatenessVector[targetInvocationId] = targetAllocator.value;
+    replica.revision += 1;
+  }
 
   const sysvolSource = lab.runtimeState.sysvolReplicas[sourceDc.id];
   if (!sysvolSource) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source SYSVOL replica is unavailable.');
@@ -1118,9 +1125,6 @@ function promoteAdditionalDc(
   };
 
   for (const replica of replicasByPartition.values()) {
-    replica.highestCommittedUsn = Math.max(replica.highestCommittedUsn, allocator.value);
-    replica.upToDatenessVector[targetInvocationId] = allocator.value;
-    replica.revision += 1;
     lab.runtimeState.directoryReplicas[replica.id] = replica;
   }
   lab.runtimeState.sysvolReplicas[targetDcId] = sysvolReplica;
