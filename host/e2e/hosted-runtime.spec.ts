@@ -3565,6 +3565,12 @@ test('interactive administrator logon models UAC split tokens and policy excepti
     ws.shell.startSession('uac-admin', admin);
     const sessionPair = ws.session.uac;
     const sessionAuthenticationId = { ...ws.session.authenticationId };
+    const logonConsole = new ws.term.TextConsole();
+    const logonCmd = new ws.term.CmdSession({ console: logonConsole });
+    await logonCmd.execute('whoami /logonid');
+    const whoamiLogonId = logonConsole.text().trim();
+    const expectedLogonId = '0x' + (sessionAuthenticationId.highPart >>> 0).toString(16).padStart(8, '0')
+      + ':0x' + (sessionAuthenticationId.lowPart >>> 0).toString(16).padStart(8, '0');
     ws.shell.lockSession();
     const lockAuthenticationId = { ...ws.session.authenticationId };
     // A new sign-in after sign-out creates a new LSA logon session.
@@ -3600,7 +3606,7 @@ test('interactive administrator logon models UAC split tokens and policy excepti
 
     return {
       adminPair, standardPair, builtInDefault, sessionPair, whoamiGroups,
-      sessionAuthenticationId, lockAuthenticationId, nextAuthenticationId,
+      sessionAuthenticationId, lockAuthenticationId, nextAuthenticationId, whoamiLogonId, expectedLogonId,
       filterPolicy, builtInWithFilter, disableLuaPolicy, adminWithLuaDisabled
     };
   });
@@ -3608,6 +3614,7 @@ test('interactive administrator logon models UAC split tokens and policy excepti
   expect(result.adminPair.linkedToken.authenticationId).toEqual({ lowPart: 77, highPart: 9 });
   expect(result.sessionAuthenticationId).toMatchObject({ lowPart: expect.any(Number), highPart: expect.any(Number) });
   expect(result.lockAuthenticationId).toEqual(result.sessionAuthenticationId);
+  expect(result.whoamiLogonId.toLowerCase()).toBe(result.expectedLogonId);
   expect(result.nextAuthenticationId).not.toEqual(result.sessionAuthenticationId);
   expect(result.nextAuthenticationId.lowPart).toBe(result.sessionAuthenticationId.lowPart + 1);
   expect(result.adminPair).toMatchObject({
