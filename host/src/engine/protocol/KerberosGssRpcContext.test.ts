@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { KerberosGssRpcContext } from './KerberosGssRpcContext';
 
 function bytes(hex: string): Uint8Array {
-  return Uint8Array.from(hex.trim().split(/\s+/).map(value => Number.parseInt(value, 16)));
+  const compact = hex.replace(/\s/g, '');
+  if (compact.length % 2 !== 0) throw new Error('Hex fixture must contain complete bytes.');
+  return Uint8Array.from(compact.match(/../g)!.map(value => Number.parseInt(value, 16)));
 }
 function hex(data: Uint8Array): string {
   return Array.from(data, value => value.toString(16).padStart(2, '0')).join('');
@@ -11,11 +13,7 @@ const key = bytes('61 3f 2d fa bd 35 d1 7d 86 b0 0c f1 00 1c e9 45 8b f3 79 c1 d
 const confounder = bytes('ae b6 3f 1d b8 e2 cb 61 54 88 67 a0 e4 07 4e 85');
 const pduHeader = bytes('05 00 00 03 10 00 00 00 fc 00 4c 00 03 00 00 00 8c 00 00 00 01 00 0c 00');
 const rpcBody = bytes(
-  '00 00 00 00 1b c1 04 a4 0f 04 6e 43 bd 2a 4b 27 22 09 28 07 01 00 00 00 01 00 00 00 00 00 00 00 ' +
-  'e4 04 00 00 09 04 00 00 00 00 00 00 01 00 00 00 06 00 00 00 01 00 00 00 00 00 02 00 00 00 00 00 01 ' +
-  '00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 12 00 00 00 00 00 00 00 00 00 00 00 00 00 12 00 00 ' +
-  '00 00 00 00 00 44 00 43 00 3d 00 63 00 6f 00 6e 00 74 00 6f 00 73 00 6f 00 2c 00 44 00 43 00 3d ' +
-  '00 63 00 6f 00 6d 00 00 00 00 00 00 00'
+  '000000001bc104a40f046e43bd2a4b2722092807010000000100000000000000e40400000904000000000000010000000600000001000000000002000000000001000000000000000000020000000000120000000000000000000000000000001200000000000000440043003d0063006f006e0074006f0073006f002c00440043003d0063006f006d00000000000000'
 );
 const secTrailer = bytes('09 06 04 00 00 00 00 00');
 const expectedBody = bytes(
