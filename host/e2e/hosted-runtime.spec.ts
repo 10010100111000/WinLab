@@ -1788,7 +1788,26 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await standardLocalLogin.getByPlaceholder('User name', { exact: true }).fill('.\\local-standard');
   await standardLocalLogin.getByPlaceholder('Password', { exact: true }).fill('Training-Desktop!2026');
   await standardLocalLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
-  await expect(standardLocalLogin).toHaveCount(0);
+  try {
+    await expect(standardLocalLogin).toHaveCount(0, { timeout: 15_000 });
+  } catch (cause) {
+    const diagnostic = await clientFrame.evaluate(() => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const user = ws.local.user('local-standard');
+      const verified = ws.local.verify('local-standard', 'Training-Desktop!2026');
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        systemDomain: ws.state.system.domain,
+        computerName: ws.sys.name,
+        isDC: ws.sys.isDC(),
+        localAvailable: ws.local.available(),
+        localUser: user ? { name: user.name, sid: user.sid, enabled: user.enabled } : null,
+        verification: { ok: !!verified?.ok, code: verified?.code || null },
+        session: { loggedIn: ws.session?.loggedIn, user: ws.session?.user, resume: ws.session?.resume }
+      };
+    });
+    throw new Error('Local SAM sign-in did not complete: ' + JSON.stringify(diagnostic), { cause });
+  }
   const standardLocalSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
   expect(standardLocalSession).toMatchObject({ principalName: 'local-standard', logonType: 'local', authenticationType: 'local' });
   expect(standardLocalSession.tokenSids).toContain('S-1-5-32-545');
