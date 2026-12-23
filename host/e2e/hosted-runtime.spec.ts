@@ -225,6 +225,32 @@ test('two WinLab Server runtimes keep independent state across switch and reload
     return { failureOnly, successOnly, policy: ws.state.events.auditPolicy };
   });
   expect(hostedLogonAudit).toMatchObject({ failureOnly: true, successOnly: true, policy: {} });
+  const hostedOtherLogonAudit = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const base = {
+      targetObjectId: 'computer-object-1', category: 'computer',
+      appliedGpos: [{ gpoObjectId: 'gpo-other-logon-audit', displayName: 'Other Logon Audit',
+        applicationOrder: 1, scopeObjectId: 'domain-root', linkOrder: 1, enforced: false }],
+      ignoredGpos: [], resultantPolicy: [], deletedValues: [], unsupportedDirectives: []
+    };
+    const entry = (value: string) => ({
+      section: 'Event Audit', name: 'AuditOtherLogonLogoffEvents', value,
+      winningGpoId: 'gpo-other-logon-audit', winningGpoName: 'Other Logon Audit', applicationOrder: 1
+    });
+    const count = (id: number) => ws.state.events.logs.Security.filter((event: any) => event.id === id).length;
+    const beforeLock = count(4800), beforeUnlock = count(4801);
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('2')] });
+    ws.evt.audit(4800, 'Other Logon/Logoff Events', 'Lock success must be suppressed.');
+    ws.evt.audit(4801, 'Other Logon/Logoff Events', 'Unlock success must be suppressed.');
+    const failureOnly = count(4800) === beforeLock && count(4801) === beforeUnlock;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [entry('1')] });
+    ws.evt.audit(4800, 'Other Logon/Logoff Events', 'Lock success must be recorded.');
+    ws.evt.audit(4801, 'Other Logon/Logoff Events', 'Unlock success must be recorded.');
+    const successOnly = count(4800) === beforeLock + 1 && count(4801) === beforeUnlock + 1;
+    ws.gpo.applyHostedResultantPolicy('computer', { ...base, resultantSecurityTemplate: [] });
+    return { failureOnly, successOnly, policy: ws.state.events.auditPolicy };
+  });
+  expect(hostedOtherLogonAudit).toMatchObject({ failureOnly: true, successOnly: true, policy: {} });
   const hostedSystemAudit = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const base = {
