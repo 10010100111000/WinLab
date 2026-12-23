@@ -2169,7 +2169,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(ldap.second.entries).toHaveLength(1);
   expect(ldap.unbound).toEqual({ unbound: true });
   expect(ldap.invalid).toMatchObject({ authenticated: false, resultCode: 49 });
-  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'ldap-simple-bind', serverAddress: '192.168.10.10' });
+  // Explicit LDAP Simple Bind is covered by ldap.bind above; interactive
+  // member sign-in now follows the separate Kerberos AS authentication path.
+  expect(ldap.memberLogin).toMatchObject({ authenticated: true, authenticationType: 'kerberos' });
   expect(ldap.memberSession).toMatchObject({ authenticated: true, principalSid: ldap.memberLogin.principalSid });
   expect(ldap.memberSearch).toMatchObject({ total: 1, objects: [{ rdnValue: 'Administrator' }] });
   expect(ldap.signedOut).toMatchObject({ authenticated: false });
