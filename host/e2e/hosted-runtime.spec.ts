@@ -1891,7 +1891,28 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await localLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
   await localLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
   await localLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
-  await expect(localLogin).toHaveCount(0);
+  try {
+    await expect(localLogin).toHaveCount(0, { timeout: 20_000 });
+  } catch (cause) {
+    const diagnostic = await clientFrame.evaluate(() => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      const verified = ws.local.verify('Administrator', 'Hosted-Test-Client!2026');
+      const groups = [ws.local.user('Administrator')?.sid,
+        ...ws.local.groupsOf('Administrator').map((name: string) => ws.local.group(name)?.sid)].filter(Boolean);
+      return {
+        message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        systemDomain: ws.state.system.domain,
+        domainRole: ws.state.system.domainRole,
+        localAccount: { exists: !!ws.local.user('Administrator'), enabled: ws.local.user('Administrator')?.enabled,
+          passwordAccepted: verified?.ok === true, groups },
+        userRights: ws.state.security.userRights || {},
+        localAdminAllowed: ws.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', groups),
+        session: { loggedIn: ws.session?.loggedIn, principalSid: ws.session?.principalSid,
+          logonType: ws.session?.logonType, authenticationType: ws.session?.authenticationType }
+      };
+    });
+    throw new Error('Local SAM logon failed after domain policy cleanup: ' + JSON.stringify(diagnostic), { cause });
+  }
   const localInteractiveLogon = await clientFrame.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     return { session: { ...ws.session }, computerName: ws.sys.name };
