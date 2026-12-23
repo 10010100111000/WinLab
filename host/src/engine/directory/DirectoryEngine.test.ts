@@ -662,11 +662,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(Object.keys(state().domainControllers)).toHaveLength(2);
 
-    const sourceDomainReplica = Object.values(state().directoryReplicas).find(item =>
+    const sourceDomainReplicaSnapshot = Object.values(state().directoryReplicas).find(item =>
       item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
     const secondDomainReplica = Object.values(state().directoryReplicas).find(item =>
       item.domainControllerId === secondDc.id && item.partitionId === domain.namingContextPartitionId)!;
-    const promotedComputer = sourceDomainReplica().objects[joinedMembership.computerObjectId];
+    const promotedComputer = sourceDomainReplicaSnapshot.objects[joinedMembership.computerObjectId];
     expect(promotedComputer).toMatchObject({
       distinguishedName: expect.stringContaining('OU=Domain Controllers'),
       attributes: {
