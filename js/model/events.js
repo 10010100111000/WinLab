@@ -212,7 +212,7 @@
     const user = (WS.session && WS.session.user) || 'SYSTEM';
     const sid = WS.session && WS.session.principalSid || 'S-1-5-18';
     const logonId = formatLogonId(WS.session && WS.session.authenticationId);
-    return `Subject:\\n\\tSecurity ID:\\t\\t${sid}\\n\\tAccount Name:\\t\\t${user}\\n\\tAccount Domain:\\t\\t${dom}\\n\\tLogon ID:\\t\\t${logonId}`;
+    return `Subject:\n\tSecurity ID:\t\t${sid}\n\tAccount Name:\t\t${user}\n\tAccount Domain:\t\t${dom}\n\tLogon ID:\t\t${logonId}`;
   }
   const AUDIT_ACCOUNT_MANAGEMENT_IDS = new Set([
     4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
