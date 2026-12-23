@@ -1,9 +1,9 @@
 import { decodeRpc, encodeRpc, RPC_MAX_FRAGMENT, type RpcPdu } from './RpcWire';
-import { NetlogonSspContext, netlogonSignatureLength } from './NetlogonSsp';
+import type { RpcSecurityContext } from './RpcSecurityContext';
 
 // MS-RPCE single-fragment Request/Response protection with negotiated
-// PFC_SUPPORT_HEADER_SIGN. Netlogon signs the complete 24-byte PDU header,
-// encrypted stub and sec_trailer; Privacy seals the stub and auth padding.
+// PFC_SUPPORT_HEADER_SIGN. The selected provider signs the complete 24-byte
+// PDU header, protected stub and sec_trailer; Privacy seals the stub and padding.
 export const RPC_C_AUTHN_NETLOGON=0x44;
 export const RPC_AUTH_LEVEL={integrity:5,privacy:6} as const;
 export type ProtectedRpcPdu=Extract<RpcPdu,{type:'request'|'response'}>;
@@ -11,14 +11,16 @@ export type ExpectedRpcPdu={type:'request';callId:number;contextId:number;opnum?
 const HEADER_LENGTH=24;
 const view=(bytes:Uint8Array)=>new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 function check(ok:unknown,message:string):asserts ok{if(!ok)throw new Error(message);}
-export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:NetlogonSspContext,associationId:string):Promise<Uint8Array>{
+export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:RpcSecurityContext,associationId:string):Promise<Uint8Array>{
   try{
     context.assertBinding(associationId);
     check((context.role==='client'&&pdu.type==='request')||(context.role==='server'&&pdu.type==='response'),'Invalid protected RPC direction.');
     const plain=encodeRpc(pdu);
     const pad=(16-(plain.length%16))%16;
-    const trailerOffset=plain.length+pad,tokenLength=netlogonSignatureLength(context.protection);
-    const length=trailerOffset+8+tokenLength;
+    check(Number.isInteger(context.authenticationService)&&context.authenticationService>=0&&context.authenticationService<=255,
+      'Invalid RPC authentication service.');
+    const trailerOffset=plain.length+pad;
+    const length=trailerOffset+8+RPC_MAX_FRAGMENT;
     check(length<=RPC_MAX_FRAGMENT,'Protected RPC fragment exceeds limit.');
     const out=new Uint8Array(length);
     out.set(plain.subarray(0,HEADER_LENGTH));
@@ -26,7 +28,7 @@ export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:NetlogonSsp
     h.setUint16(8,length,true);
     h.setUint16(10,tokenLength,true);
     const secTrailer=new Uint8Array(8);
-    secTrailer.set([RPC_C_AUTHN_NETLOGON,RPC_AUTH_LEVEL[context.protection],pad,0]);
+    secTrailer.set([context.authenticationService,RPC_AUTH_LEVEL[context.protection],pad,0]);
     view(secTrailer).setUint32(4,context.contextId,true);
     out.set(secTrailer,trailerOffset);
     const pduHeader=out.slice(0,HEADER_LENGTH);
@@ -41,14 +43,21 @@ export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:NetlogonSsp
       pduHeader.fill(0);
       secTrailer.fill(0);
     }
-    out.set(protectedMessage.data,HEADER_LENGTH);
-    out.set(protectedMessage.token,trailerOffset+8);
+    check(protectedMessage.token.length>0&&protectedMessage.token.length<=RPC_MAX_FRAGMENT
+      &&trailerOffset+8+protectedMessage.token.length<=RPC_MAX_FRAGMENT,
+      'RPC authentication token exceeds the fragment limit.');
+    const exactLength=trailerOffset+8+protectedMessage.token.length;
+    const exact=new Uint8Array(exactLength);
+    exact.set(out.subarray(0,trailerOffset+8));
+    view(exact).setUint16(8,exactLength,true);
+    exact.set(protectedMessage.data,HEADER_LENGTH);
+    exact.set(protectedMessage.token,trailerOffset+8);
     protectedMessage.data.fill(0);
     protectedMessage.token.fill(0);
-    return out;
+    return exact;
   }catch(e){context.dispose();throw e;}
 }
-export async function decodeProtectedRpc(payload:Uint8Array,context:NetlogonSspContext,associationId:string,
+export async function decodeProtectedRpc(payload:Uint8Array,context:RpcSecurityContext,associationId:string,
   expected:ExpectedRpcPdu):Promise<ProtectedRpcPdu>{
   try{
     context.assertBinding(associationId);
@@ -59,9 +68,9 @@ export async function decodeProtectedRpc(payload:Uint8Array,context:NetlogonSspC
     check(packet[2]===(expected.type==='request'?0:2)&&h.getUint32(12,true)===expected.callId&&h.getUint16(20,true)===expected.contextId,'RPC call metadata mismatch.');
     if(expected.type==='request'&&expected.opnum!==undefined)check(h.getUint16(22,true)===expected.opnum,'RPC operation mismatch.');
     const length=h.getUint16(8,true),authLength=h.getUint16(10,true),offset=length-authLength-8;
-    check(length===packet.length&&authLength===netlogonSignatureLength(context.protection)&&offset>=HEADER_LENGTH&&offset%16===0,'Invalid RPC authentication trailer offset.');
+    check(length===packet.length&&authLength>0&&authLength<=RPC_MAX_FRAGMENT&&offset>=HEADER_LENGTH&&offset%16===0,'Invalid RPC authentication trailer offset.');
     const pad=packet[offset+2];
-    check(packet[offset]===RPC_C_AUTHN_NETLOGON&&packet[offset+1]===RPC_AUTH_LEVEL[context.protection]&&
+    check(packet[offset]===context.authenticationService&&packet[offset+1]===RPC_AUTH_LEVEL[context.protection]&&
       pad<=15&&offset-HEADER_LENGTH>=pad&&h.getUint32(offset+4,true)===context.contextId,'RPC authentication context mismatch.');
     const stubLength=offset-HEADER_LENGTH-pad;
     check(h.getUint32(16,true)===stubLength,'Invalid RPC allocation hint.');

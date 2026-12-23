@@ -1,6 +1,7 @@
 import { describe,expect,it } from 'vitest';
 import { NetlogonSessionMaterial } from './NetlogonNegotiation';
 import { NetlogonSspContext,type NetlogonProtection } from './NetlogonSsp';
+import type { RpcSecurityContext } from './RpcSecurityContext';
 import { decodeProtectedRpc,encodeProtectedRpc } from './RpcProtectedWire';
 import { decodeRpc } from './RpcWire';
 
@@ -32,6 +33,15 @@ describe('Netlogon AES message protection',()=>{
     expect(hex(p.token)).toBe('13001a00ffff000046edb8a0911cfbfbd455f3d66622bd10274a075aa1f393cf000000000000000000000000000000000000000000000000');
     expect(hex(p.data)).toBe('f3b0f223c35aae5553d2');
     expect(await client.unprotect(association,p.data,p.token)).toEqual(message);
+  });
+  it('implements the provider-neutral RPC security context contract',async()=>{
+    const {client,server}=await pair('privacy');
+    const clientContext:RpcSecurityContext=client;
+    const serverContext:RpcSecurityContext=server;
+    expect(clientContext).toMatchObject({contextId:7,role:'client',protection:'privacy',authenticationService:0x44,disposed:false});
+    expect(serverContext).toMatchObject({contextId:7,role:'server',protection:'privacy',authenticationService:0x44,disposed:false});
+    const protectedMessage=await clientContext.protect(association,message);
+    expect(await serverContext.unprotect(association,protectedMessage.data,protectedMessage.token)).toEqual(message);
   });
   for(const mode of ['integrity','privacy'] as const){
     it('protects RPC request and response stubs at '+mode+' level',async()=>{

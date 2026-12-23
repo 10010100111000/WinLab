@@ -2,6 +2,7 @@ import type { HostUdpDeliveryPath, NetworkEngine } from '../network/NetworkEngin
 import { decodeRpc, encodeRpc, NDR32, NULL_SYNTAX, RPC_MAX_FRAGMENT, sameSyntax,
   type RpcPdu, type RpcSyntax } from './RpcWire';
 import { NetlogonSspContext } from './NetlogonSsp';
+import type { RpcSecurityContext } from './RpcSecurityContext';
 import type { NetlogonSessionMaterial } from './NetlogonNegotiation';
 import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, encodeNlAuthResponse, hasRpcAuthTrailer,
   verifyNlAuthResponse, type NetlogonBindNames } from './NetlogonBindWire';
@@ -20,7 +21,7 @@ export interface RpcEndpointSecurity {
   supportsHeaderSigning:boolean;
   protectedOpnums:readonly number[];
   unprotectedOpnums:readonly number[];
-  accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array)=>Promise<NetlogonSspContext|null>;
+  accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array)=>Promise<RpcSecurityContext|null>;
   validate:(ctx:RpcCallContext)=>boolean|Promise<boolean>;
   validateAfterHandler?:(ctx:RpcCallContext,opnum:number)=>boolean|Promise<boolean>;
   afterResponse?:(ctx:RpcCallContext,opnum:number)=>void;
@@ -81,7 +82,7 @@ class ServerAssociation {
   private limit=RPC_MAX_FRAGMENT;
   private bound=false;
   private closed=false;
-  private security?:NetlogonSspContext;
+  private security?:RpcSecurityContext;
   private protectedContextId?:number;
   private headerSigning=false;
   constructor(private readonly endpoint:RpcEndpoint) {}
@@ -214,7 +215,7 @@ export class RpcClientAssociation {
   readonly associationId:string;
   private readonly protectedOpnums?:ReadonlySet<number>;
   constructor(private readonly link:AssociationLink,private readonly contextId:number,private readonly limit:number,
-    private readonly security?:NetlogonSspContext,protectedOpnums?:readonly number[]){
+    private readonly security?:RpcSecurityContext,protectedOpnums?:readonly number[]){
     this.associationId=link.associationId;
     this.protectedOpnums=protectedOpnums?new Set(protectedOpnums):undefined;
   }

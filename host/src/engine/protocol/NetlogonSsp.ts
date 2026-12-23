@@ -1,13 +1,15 @@
 import type { NetlogonSessionMaterial } from './NetlogonNegotiation';
 import { RPC_MAX_FRAGMENT } from './RpcWire';
+import { RPC_SECURITY_AUTHN_NETLOGON, type RpcSecurityContext, type RpcSecurityHeader,
+  type RpcSecurityProtection, type RpcSecurityRole } from './RpcSecurityContext';
 
 // MS-NRPC 2.2.1.3.3 and 3.3.4.2. AES-only message protection.
 // This context consumes already-negotiated material, not passwords or a
 // client-supplied session key. It is not an SSP bind/token exchange.
-export type NetlogonProtection = 'integrity' | 'privacy';
-export type NetlogonRole = 'client' | 'server';
-export interface ProtectedMessage { data: Uint8Array; token: Uint8Array }
-export interface NetlogonRpcHeaderProtection { pduHeader:Uint8Array; secTrailer:Uint8Array }
+export type NetlogonProtection = RpcSecurityProtection;
+export type NetlogonRole = RpcSecurityRole;
+export type ProtectedMessage = import('./RpcSecurityContext').RpcProtectedMessage;
+export type NetlogonRpcHeaderProtection = RpcSecurityHeader;
 const MAX_SEQUENCE = (1n << 63n) - 1n;
 const buffer = (v: Uint8Array): ArrayBuffer => Uint8Array.from(v).buffer;
 function check(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
@@ -78,7 +80,7 @@ async function checksum(key:Uint8Array,header:Uint8Array,conf:Uint8Array,data:Ui
 // Contexts are bound to a trusted internal RPC association and auth ID.
 // No concurrent sends/receives. Any failure disposes the context; there
 // is no fallback to unsigned packets, retry or rollback of a used nonce.
-export class NetlogonSspContext {
+export class NetlogonSspContext implements RpcSecurityContext {
   #key:Uint8Array;
   #sequence=0n;
   #busy=false;
@@ -101,6 +103,7 @@ export class NetlogonSspContext {
   }
   get contextId():number{return this.#contextId;}
   get protection():NetlogonProtection{return this.#mode;}
+  get authenticationService():number{return RPC_SECURITY_AUTHN_NETLOGON;}
   get role():NetlogonRole{return this.#role;}
   get disposed():boolean{return this.#disposed;}
   dispose():void{this.#disposed=true;this.#key.fill(0);}
