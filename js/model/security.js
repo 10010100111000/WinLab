@@ -123,6 +123,17 @@
       defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555']
     }
   });
+  const LOGON_GROUP_SIDS = Object.freeze({
+    Interactive: ['S-1-5-4'],
+    CachedInteractive: ['S-1-5-4'],
+    Network: ['S-1-5-2'],
+    Batch: ['S-1-5-3'],
+    Service: ['S-1-5-6'],
+    Unlock: ['S-1-5-4'],
+    NetworkCleartext: ['S-1-5-2'],
+    NewCredentials: ['S-1-5-4'],
+    RemoteInteractive: ['S-1-5-14']
+  });
   function logonTypeName(value) {
     if (Number.isSafeInteger(value)) {
       return Object.keys(LOGON_TYPES).find(name => LOGON_TYPES[name] === value) || null;
@@ -532,9 +543,14 @@
         return { ok: false, code: 'InvalidLogonIdentity', reason: 'An authenticated principal and supported Windows logon type are required.' };
       }
       const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid];
-      const tokenSids = identity.accountAuthority === 'domain' && !WS.sys.isDC()
+      const accountSids = identity.accountAuthority === 'domain' && !WS.sys.isDC()
         ? memberLogonTokenSids(supplied)
         : [...new Set([identity.principalSid, ...supplied].filter(Boolean))];
+      // LSA adds well-known logon groups to the token according to the
+      // authentication package / logon type. They are not account authority.
+      const tokenSids = [...new Set([
+        ...accountSids, 'S-1-1-0', 'S-1-5-11', ...(LOGON_GROUP_SIDS[typeName] || [])
+      ])];
       const policy = LOGON_TYPE_POLICIES[typeName];
       if (!policy) {
         return { ok: true, code: 'NoUserRightCheck', reason: 'not-applicable',
