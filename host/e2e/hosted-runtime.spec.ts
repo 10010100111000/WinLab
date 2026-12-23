@@ -3531,3 +3531,42 @@ test('interactive administrator logon models UAC split tokens and policy excepti
   });
 });
 
+test('Start-Process -Verb RunAs creates a separate elevated terminal process', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'UAC-RunAs-Process!2026');
+  await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.shell.startSession('uac-admin', {
+      principalSid: 'S-1-5-21-101-202-303-1101',
+      principalName: 'uac-admin',
+      logonType: 'local',
+      domain: ws.sys.name,
+      tokenSids: ['S-1-5-21-101-202-303-1101', 'S-1-5-32-544']
+    });
+    const console = new ws.term.TextConsole();
+    const session = new ws.ps.Session({ console, processToken: ws.session.uac.currentToken });
+    (window as typeof window & { __uacPromise?: Promise<any> }).__uacPromise =
+      session.execute('Start-Process powershell -Verb RunAs');
+  });
+  const prompt = page.locator('#dialogs .dlg').filter({ hasText: 'User Account Control' });
+  await expect(prompt).toBeVisible();
+  await expect(prompt).toContainText('Do you want to allow this app to make changes to your device?');
+  await prompt.getByRole('button', { name: 'Yes', exact: true }).click();
+  const result = await runtime.evaluate(async () => {
+    const w = window as typeof window & { WS: any; __uacPromise?: Promise<any> };
+    await w.__uacPromise;
+    const terminal = w.WS.wm.windows.filter((item: any) => item.app === 'terminal').pop();
+    const tab = terminal?.terminal?.tabs?.[0];
+    return {
+      windowToken: terminal?.processToken,
+      tabToken: tab?.session?.processToken,
+      process: w.WS.proc.list().filter((item: any) => item.appId === 'terminal' || item.image === 'powershell.exe')
+        .map((item: any) => ({ image: item.image, elevated: item.elevated, integrityLevel: item.integrityLevel, elevationType: item.elevationType }))
+    };
+  });
+  expect(result.windowToken).toMatchObject({ elevationType: 'Full', integrityLevel: 'High', isElevated: true });
+  expect(result.tabToken).toMatchObject({ elevationType: 'Full', integrityLevel: 'High', isElevated: true });
+  expect(result.process.some((item: any) => item.elevated && item.integrityLevel === 'High')).toBe(true);
+});
+
