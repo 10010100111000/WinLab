@@ -1947,7 +1947,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const kdcOfflineLogin = clientFrame.locator('#overlays .overlay.login');
-  await kdcOfflineLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await kdcOfflineLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
   await kdcOfflineLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await kdcOfflineLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   await expect(kdcOfflineLogin).toHaveCount(0);
