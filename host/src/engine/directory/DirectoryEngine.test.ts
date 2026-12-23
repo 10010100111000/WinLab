@@ -335,10 +335,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup' } });
     const result = await prepare();
     if (!result.ok) throw new Error('Domain Join preparation failed: ' + JSON.stringify(result));
-    expect(result).toMatchObject({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false,
-      secureChannel: 'not-established', domainId: domain.id, directoryRevision: revision + 1 } });
-    expect(await status()).toMatchObject({ ok: true, result: { kind: 'account-provisioned', joined: false, trustEstablished: false } });
+    expect(result).toMatchObject({ ok: true, result: { kind: 'account-provisioned', computerName: 'MEMBER01',
+      joined: false, trustEstablished: false, secureChannel: 'not-established', domainId: domain.id, directoryRevision: revision + 1 } });
+    expect(await status()).toMatchObject({ ok: true, result: { kind: 'account-provisioned', computerName: 'MEMBER01',
+      joined: false, trustEstablished: false } });
     const pending = state().machines['server-01'].domainMembership!;
+    expect(pending.computerName).toBe('MEMBER01');
     const replica = Object.values(state().directoryReplicas).find(r => r.partitionId === domain.namingContextPartitionId)!;
     const account = replica.objects[pending.computerObjectId];
     expect(account).toMatchObject({ lifecycle: 'live', attributes: {
