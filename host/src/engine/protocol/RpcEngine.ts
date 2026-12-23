@@ -6,7 +6,8 @@ import type { RpcSecurityContext } from './RpcSecurityContext';
 import type { NetlogonSessionMaterial } from './NetlogonNegotiation';
 import { decodeSecureBind, encodeSecureBind, encodeNlAuthRequest, encodeNlAuthResponse, hasRpcAuthTrailer,
   verifyNlAuthResponse, type NetlogonBindNames } from './NetlogonBindWire';
-import { decodeProtectedRpc, encodeProtectedRpc } from './RpcProtectedWire';
+import { decodeProtectedRpc, encodeProtectedRpc, RPC_AUTH_LEVEL, RPC_C_AUTHN_NETLOGON } from './RpcProtectedWire';
+import { decodeRpcAuthBind, encodeRpcAuthBind, getRpcAuthService } from './RpcAuthBindWire';
 
 // Host-only connection-oriented association layer. No generic Runtime
 // socket/RPC capability. A trusted service installs explicit interfaces
@@ -17,11 +18,16 @@ export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<numbe
 // Protected associations pin a fixed allow-list of protected operations. An endpoint may separately
 // expose a small unprotected bootstrap allow-list for session-key negotiation.
 // No unprotected header can select an operation outside either fixed list.
+export interface RpcSecurityAcceptResult {
+  context: RpcSecurityContext;
+  responseToken: Uint8Array;
+}
 export interface RpcEndpointSecurity {
   supportsHeaderSigning:boolean;
+  authenticationServices:readonly number[];
   protectedOpnums:readonly number[];
   unprotectedOpnums:readonly number[];
-  accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array)=>Promise<RpcSecurityContext|null>;
+  accept:(ctx:RpcCallContext,authContextId:number,token:Uint8Array,authenticationService:number)=>Promise<RpcSecurityAcceptResult|null>;
   validate:(ctx:RpcCallContext)=>boolean|Promise<boolean>;
   validateAfterHandler?:(ctx:RpcCallContext,opnum:number)=>boolean|Promise<boolean>;
   afterResponse?:(ctx:RpcCallContext,opnum:number)=>void;
@@ -48,8 +54,11 @@ export class RpcEndpointRegistry {
     if(endpoint.security){
       if(endpoint.security.supportsHeaderSigning!==true)throw new Error('Protected RPC endpoints must support header signing.');
       const allowed=[...endpoint.security.protectedOpnums,...endpoint.security.unprotectedOpnums];
-      if(!endpoint.security.protectedOpnums.length||interfaces.length!==1||new Set(allowed).size!==allowed.length||
-        allowed.some(op=>!Number.isInteger(op)||op<0||op>65535||!interfaces[0].operations.has(op)))
+      if(!endpoint.security.protectedOpnums.length||!endpoint.security.authenticationServices.length
+        ||new Set(endpoint.security.authenticationServices).size!==endpoint.security.authenticationServices.length
+        ||endpoint.security.authenticationServices.some(service=>!Number.isInteger(service)||service<0||service>255)
+        ||interfaces.length!==1||new Set(allowed).size!==allowed.length
+        ||allowed.some(op=>!Number.isInteger(op)||op<0||op>65535||!interfaces[0].operations.has(op)))
         throw new Error('Protected endpoint requires pinned protected and bootstrap operations.');
     }
     const registered={...endpoint,interfaces,security:endpoint.security?{...endpoint.security}:undefined};
@@ -112,14 +121,18 @@ class ServerAssociation {
     if(this.closed)throw new Error('RPC association closed.');
     const profile=this.endpoint.security;
     if(this.bound&&this.security)return this.receiveProtected(payload,ctx);
-    const secure=profile&&hasRpcAuthTrailer(payload)?decodeSecureBind(payload):undefined;
-    const p=secure?secure.pdu:decodeRpc(payload);
+    const authService = profile && hasRpcAuthTrailer(payload) ? getRpcAuthService(payload) : undefined;
+    const secure = authService === RPC_C_AUTHN_NETLOGON ? decodeSecureBind(payload) : undefined;
+    const genericAuth = authService !== undefined && authService !== RPC_C_AUTHN_NETLOGON
+      ? decodeRpcAuthBind(payload, 4) : undefined;
+    const bindPdu = secure?.pdu ?? genericAuth?.pdu;
+    const p=bindPdu ?? decodeRpc(payload);
     if(p.callId<=this.lastCallId)throw new Error('Reused or out-of-order RPC call ID.');
     this.lastCallId=p.callId;
     if(!this.bound){
       if(p.type!=='bind'||p.associationGroup!==0)throw new Error('First RPC PDU must bind a new association.');
       if(profile&&(p.contexts.length!==1||p.callId!==1))throw new Error('Invalid Netlogon presentation context.');
-      if(profile&&!secure&&profile.unprotectedOpnums.length===0)throw new Error('This endpoint requires an authenticated Bind.');
+      if(profile&&!secure&&!genericAuth&&profile.unprotectedOpnums.length===0)throw new Error('This endpoint requires an authenticated Bind.');
       this.bound=true;
       this.limit=Math.min(p.maxXmit,p.maxRecv,RPC_MAX_FRAGMENT);
       const results=p.contexts.map(c=>{
@@ -130,17 +143,29 @@ class ServerAssociation {
       });
       const associationGroup=(crypto.getRandomValues(new Uint32Array(1))[0]||1);
       const headerSigningNegotiated=!!profile?.supportsHeaderSigning&&p.supportsHeaderSigning===true;
-      if(profile&&secure&&!headerSigningNegotiated)throw new Error('RPC header signing was not negotiated.');
+      if(profile&&(secure||genericAuth)&&!headerSigningNegotiated)throw new Error('RPC header signing was not negotiated.');
       const ack={type:'bind_ack' as const,callId:p.callId,maxXmit:this.limit,maxRecv:this.limit,associationGroup,
         secondaryAddress:String(this.endpoint.port),results,...(headerSigningNegotiated?{supportsHeaderSigning:true}:{})};
-      if(profile&&secure){
+      if(profile&&(secure||genericAuth)){
         if(results.length!==1||results[0].result!==0)throw new Error('Protected presentation context rejected.');
-        const security=await profile.accept(ctx,secure.authContextId,secure.token);
-        if(!security||this.closed||security.role!=='server'||security.protection!=='privacy'||security.contextId!==secure.authContextId){
-          security?.dispose();profile.close(ctx.associationId);throw new Error('Netlogon security bind rejected.');
+        const authenticationService=secure?RPC_C_AUTHN_NETLOGON:genericAuth!.authenticationService;
+        const authenticationLevel=secure?RPC_AUTH_LEVEL.privacy:genericAuth!.authenticationLevel;
+        const authContextId=secure?secure.authContextId:genericAuth!.authContextId;
+        const token=secure?secure.token:genericAuth!.token;
+        if(!profile.authenticationServices.includes(authenticationService)||authenticationLevel!==RPC_AUTH_LEVEL.privacy){
+          profile.close(ctx.associationId);throw new Error('RPC authentication service or level is not allowed.');
+        }
+        const accepted=await profile.accept(ctx,authContextId,token,authenticationService);
+        const security=accepted?.context;
+        if(!accepted||!security||this.closed||security.role!=='server'||security.protection!=='privacy'
+          ||security.contextId!==authContextId||security.authenticationService!==authenticationService){
+          security?.dispose();profile.close(ctx.associationId);throw new Error('RPC security bind rejected.');
         }
         this.security=security;this.protectedContextId=p.contexts[0].id;this.headerSigning=true;
-        return encodeSecureBind(ack,secure.authContextId,encodeNlAuthResponse());
+        if(authenticationService===RPC_C_AUTHN_NETLOGON){
+          return encodeSecureBind(ack,authContextId,accepted.responseToken);
+        }
+        return encodeRpcAuthBind(ack,authenticationService,authenticationLevel,authContextId,accepted.responseToken,4);
       }
       return encodeRpc(ack);
     }

@@ -12,6 +12,7 @@ import { NetlogonChallengeServer, prepareNetlogonAuthenticate3, NETLOGON_NEG_SUP
   NetlogonSessionMaterial, type NetlogonAccount, type NetlogonPeer } from './NetlogonNegotiation';
 import type { NetlogonBindNames } from './NetlogonBindWire';
 import { encryptNetlogonPassword } from './NetlogonSsp';
+import { RPC_SECURITY_AUTHN_NETLOGON } from './RpcSecurityContext';
 import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, decodeReqChallenge, encodeReqChallengeResponse,
   decodeAuthenticate3, encodeAuthenticate3Response, encodeReqChallenge, decodeReqChallengeResponse,
   encodeAuthenticate3, decodeAuthenticate3Response, decodePasswordSet2Request, encodePasswordSet2Response,
@@ -190,9 +191,13 @@ export function createNetlogonRpcEndpoint(
     onClose: id => { server.discardAssociation(id); securityContexts.close(id); },
     security: {
       supportsHeaderSigning: true,
+      authenticationServices: [RPC_SECURITY_AUTHN_NETLOGON],
       protectedOpnums: [NETLOGON_OPNUM.GET_CAPABILITIES,NETLOGON_OPNUM.PASSWORD_SET2],
       unprotectedOpnums: [NETLOGON_OPNUM.REQ_CHALLENGE, NETLOGON_OPNUM.AUTHENTICATE3],
-      accept: (ctx, authContextId, token) => securityContexts.accept(ctx, authContextId, token),
+      accept: async (ctx, authContextId, token) => {
+        const context = await securityContexts.accept(ctx, authContextId, token);
+        return context ? { context, responseToken: encodeNlAuthResponse() } : null;
+      },
       validate: ctx => securityContexts.validate(ctx),
       validateAfterHandler: (ctx,opnum) => securityContexts.validateAfterHandler(ctx,opnum),
       afterResponse: (ctx,opnum) => securityContexts.afterResponse(ctx,opnum),
