@@ -1413,7 +1413,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   try {
     await expect(memberLogin).toHaveCount(0, { timeout: 20_000 });
   } catch {
-    const diagnostic = await clientFrame.evaluate(async () => {
+    const diagnostic = await clientFrame.evaluate(async (input: { initial: string; afterFill: string }) => {
       const ws = (window as typeof window & { WS: any }).WS;
       return {
         session: { ...ws.session },
@@ -1525,8 +1525,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       return {
         message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
         attemptedUser: (document.querySelector('#overlays .overlay.login input[type="text"]') as HTMLInputElement | null)?.value || '',
-        userFieldInitial: '${refreshedUserInitial}',
-        userFieldAfterFill: '${refreshedUserAfterFill}',
+        userFieldInitial: input.initial,
+        userFieldAfterFill: input.afterFill,
         systemDomain: ws.state.system.domain,
         computerName: ws.sys.name,
         domainRole: ws.state.system.domainRole,
@@ -1538,7 +1538,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
         ticketCache: await safe(() => ws.protocol.kerberos.listCache()),
         session: { ...ws.session }
       };
-    });
+    }, { initial: refreshedUserInitial, afterFill: refreshedUserAfterFill });
     throw new Error('Refreshed domain logon did not complete: ' + JSON.stringify(diagnostic), { cause });
   }
   const refreshedToken = await clientFrame.evaluate(() => ({
