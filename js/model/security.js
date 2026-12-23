@@ -99,6 +99,37 @@
   }
 
   const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544';
+  // SECURITY_LOGON_TYPE values from the Windows LSA contract. Account
+  // authority (local SAM vs Domain) is represented separately by accountAuthority.
+  const LOGON_TYPES = Object.freeze({
+    Interactive: 2,
+    Network: 3,
+    Batch: 4,
+    Service: 5,
+    Unlock: 7,
+    NetworkCleartext: 8,
+    NewCredentials: 9,
+    RemoteInteractive: 10,
+    CachedInteractive: 11
+  });
+  const LOGON_TYPE_POLICIES = Object.freeze({
+    Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    CachedInteractive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight' },
+    Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight' },
+    RemoteInteractive: {
+      allow: 'SeRemoteInteractiveLogonRight',
+      deny: 'SeDenyRemoteInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555']
+    }
+  });
+  function logonTypeName(value) {
+    if (Number.isSafeInteger(value)) {
+      return Object.keys(LOGON_TYPES).find(name => LOGON_TYPES[name] === value) || null;
+    }
+    const normalized = String(value || '').replace(/[-_\\s]/g, '').toLowerCase();
+    return Object.keys(LOGON_TYPES).find(name => name.toLowerCase() === normalized) || null;
+  }
   function effectiveUacBoolean(key, fallback) {
     const value = WS.gpo && typeof WS.gpo.effective === 'function'
       ? WS.gpo.effective('computer', key) : undefined;
@@ -225,7 +256,7 @@
   async function cacheDomainLogon(identity, password) {
     const count = cachedLogonLimit();
     enforceCachedLogonLimit(count);
-    if (!count || !identity || identity.logonType !== 'domain' || !identity.domain || !identity.principalSid || !password) {
+    if (!count || !identity || identity.accountAuthority !== 'domain' || !identity.domain || !identity.principalSid || !password) {
       return { ok: true, cached: false };
     }
     const salt = window.crypto.getRandomValues(new Uint8Array(16));
@@ -275,7 +306,8 @@
       return {
         principalSid: record.principalSid, principalName: record.principalName,
         domain: record.domainDnsName, tokenSids: memberDomainTokenSids(record.tokenSids),
-        authenticationType: 'cached-interactive', logonType: 'domain',
+        authenticationType: 'cached-interactive', accountAuthority: 'domain',
+        logonType: LOGON_TYPES.CachedInteractive, logonTypeName: 'CachedInteractive',
         isCachedLogon: true
       };
     } catch { return null; }
@@ -477,7 +509,7 @@
     addDomainMember, removeDomainMember, groupsForToken
   };
   WS.sec = {
-    policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
+    LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
@@ -488,6 +520,45 @@
       const allowed = Array.isArray(rights[allowRight]) ? rights[allowRight] : defaultAllowedGroups;
       if (Array.isArray(allowed) && !allowed.some(value => token.has(normalize(value)))) return false;
       return true;
+    },
+    /**
+     * Apply the user-right boundary for an already authenticated principal.
+     * This does not authenticate credentials or create a logon session.
+     */
+    authorizeLogonType(identity, requestedType) {
+      const typeName = logonTypeName(requestedType);
+      const logonType = typeName ? LOGON_TYPES[typeName] : null;
+      if (!identity || typeof identity.principalSid !== 'string' || !identity.principalSid || !logonType) {
+        return { ok: false, code: 'InvalidLogonIdentity', reason: 'An authenticated principal and supported Windows logon type are required.' };
+      }
+      const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid];
+      const tokenSids = identity.accountAuthority === 'domain' && !WS.sys.isDC()
+        ? memberLogonTokenSids(supplied)
+        : [...new Set([identity.principalSid, ...supplied].filter(Boolean))];
+      const policy = LOGON_TYPE_POLICIES[typeName];
+      if (!policy) {
+        return { ok: true, code: 'NoUserRightCheck', reason: 'not-applicable',
+          logonType, logonTypeName: typeName, principalSid: identity.principalSid, tokenSids };
+      }
+      const allowed = WS.sec.userRightAllows(
+        policy.allow, policy.deny, tokenSids, policy.defaultAllowedGroups || null
+      );
+      if (!allowed) {
+        const rights = WS.state.security.userRights || {};
+        const denied = Array.isArray(rights[policy.deny])
+          && rights[policy.deny].some(value => tokenSids.some(sid => String(sid).replace(/^\\*/, '').toLowerCase() === String(value).replace(/^\\*/, '').toLowerCase()));
+        return {
+          ok: false, code: denied ? 'LogonTypeDenied' : 'LogonTypeNotAllowed',
+          reason: denied ? 'denied' : 'not-allowed',
+          logonType, logonTypeName: typeName, principalSid: identity.principalSid,
+          tokenSids, userRight: denied ? policy.deny : policy.allow
+        };
+      }
+      return {
+        ok: true, code: 'Allowed', reason: 'allowed',
+        logonType, logonTypeName: typeName, principalSid: identity.principalSid,
+        tokenSids, userRight: policy.allow
+      };
     },
     setPolicy(props) {
       const p = WS.state.security.policy;
