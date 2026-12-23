@@ -1042,8 +1042,7 @@ function promoteAdditionalDc(
   const fqdn = computerName.toLowerCase() + '.' + domain.dnsName.toLowerCase();
   const server = addObject(configurationReplica, configurationPartition.id, domain.domainSid,
     now, allocator, ['top', 'server'], 'CN', computerName, servers, {
-      name: stringValue(computerName),
-      serverReference: stringValue(computer.distinguishedName)
+      name: stringValue(computerName)
     });
   const ntdsSettings = addObject(configurationReplica, configurationPartition.id, domain.domainSid,
     now, allocator, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
@@ -1069,6 +1068,15 @@ function promoteAdditionalDc(
 
   const subtree = collectDirectorySubtree(domainReplica, computer.id);
   updateDirectorySubtreeDns(domainReplica, subtree, computer, domainControllersOu, null, allocator, now);
+  server.attributes.serverReference = stringValue(computer.distinguishedName);
+  const serverReferenceMetadata = configurationReplica.attributeReplicationMetadata[server.id + ':serverreference'];
+  if (!serverReferenceMetadata) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The new Server object is missing serverReference replication metadata.');
+  serverReferenceMetadata.version += 1;
+  serverReferenceMetadata.originatingChangeTime = now;
+  serverReferenceMetadata.originatingInvocationId = targetInvocationId;
+  serverReferenceMetadata.originatingUsn = ++allocator.value;
+  serverReferenceMetadata.localUsn = serverReferenceMetadata.originatingUsn;
+  server.usnChanged = serverReferenceMetadata.originatingUsn;
   computer.attributes.userAccountControl = integerValue(8192);
   computer.attributes.primaryGroupID = integerValue(516);
   computer.attributes.servicePrincipalName = servicePrincipalNames;
@@ -2549,6 +2557,71 @@ export class DirectoryEngine {
         );
       } catch {
         return failure('DIRECTORY_PERSISTENCE_FAILED', 'The additional Domain Controller prerequisites could not be read.');
+      }
+    }
+
+    if (parsed.data.operation === 'dc.promote') {
+      const promotionArguments = parsed.data.arguments;
+      let initial: LabRecord;
+      try {
+        initial = await this.repository.getLab(labId);
+      } catch {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', 'The Lab could not be read for additional DC promotion.');
+      }
+      const target = initial.runtimeState.machines[callerMachineId];
+      const membership = target?.domainMembership;
+      const domain = membership ? initial.runtimeState.domains[membership.domainId] : undefined;
+      if (!authContext || !domain
+        || authContext.domainId !== domain.id
+        || authContext.domainControllerId !== promotionArguments.sourceDcId
+        || !isDirectoryAuthContextCurrent(initial, authContext,
+          authContext.callerMachineId, authContext.runtimeId, this.now())
+        || (!authContext.tokenSids.includes(domain.domainSid + '-512')
+          && !authContext.tokenSids.includes(domain.domainSid + '-519'))) {
+        return failure('DIRECTORY_NOT_AUTHORIZED',
+          'Additional Domain Controller promotion requires a current Domain Admin or Enterprise Admin authentication context from the selected source DC.');
+      }
+      if (promotionArguments.expectedRevision !== initial.runtimeState.directoryRevision) {
+        return failure('DIRECTORY_REVISION_CONFLICT', 'Refresh the additional DC promotion preflight before continuing.');
+      }
+      const preflight = preflightAdditionalDcJoin(initial, callerMachineId, runtimeId,
+        promotionArguments.sourceDcId, promotionArguments.siteId, this.now());
+      if (!preflight.ok) return preflight;
+
+      let dsrmSecretRef: SecretRef;
+      try {
+        dsrmSecretRef = await this.secretVault.create(
+          labId, 'dsrm-password', promotionArguments.dsrmPassword, callerMachineId
+        );
+      } catch (cause) {
+        return failure('DIRECTORY_DSRM_SECRET_FAILED',
+          cause instanceof Error ? cause.message : 'The additional DC DSRM secret could not be created.');
+      }
+      try {
+        const result = await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (!isDirectoryAuthContextCurrent(current, authContext,
+            authContext.callerMachineId, authContext.runtimeId, this.now())) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The Domain Admin authentication context expired during DC promotion.'), changed: false };
+          }
+          const currentTarget = current.runtimeState.machines[callerMachineId]?.domainMembership;
+          const currentDomain = currentTarget ? current.runtimeState.domains[currentTarget.domainId] : undefined;
+          if (!currentDomain || authContext.domainId !== currentDomain.id
+            || authContext.domainControllerId !== promotionArguments.sourceDcId
+            || (!authContext.tokenSids.includes(currentDomain.domainSid + '-512')
+              && !authContext.tokenSids.includes(currentDomain.domainSid + '-519'))) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The Domain Admin context no longer authorizes this promotion.'), changed: false };
+          }
+          const value = promoteAdditionalDc(current, callerMachineId, runtimeId,
+            promotionArguments.sourceDcId, promotionArguments.siteId,
+            promotionArguments.expectedRevision, dsrmSecretRef, this.now(), correlationId);
+          return { value, changed: value.ok };
+        });
+        if (!result.ok) await this.secretVault.delete(labId, dsrmSecretRef, callerMachineId);
+        return result;
+      } catch (cause) {
+        await this.secretVault.delete(labId, dsrmSecretRef, callerMachineId).catch(() => {});
+        return failure('DIRECTORY_PERSISTENCE_FAILED',
+          cause instanceof Error ? cause.message : 'The additional Domain Controller could not be persisted.');
       }
     }
 
