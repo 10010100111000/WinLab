@@ -1454,12 +1454,23 @@
   cmdlet({ name: 'Start-Process', module: MGMT, synopsis: 'Starts one or more processes on the local computer.',
     params: { FilePath: { type: 'string', pos: 0, mandatory: true, alias: ['PSPath', 'Path'] }, ArgumentList: { type: 'string[]', pos: 1, alias: ['Args'] }, PassThru: { type: 'switch' }, Verb: { type: 'string' },
       WindowStyle: { type: 'string' }, Wait: { type: 'switch' }, NoNewWindow: { type: 'switch' }, WorkingDirectory: { type: 'string' }, Credential: { type: 'object' } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const text = p.FilePath + (p.ArgumentList ? ' ' + p.ArgumentList.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ') : '');
       const r = WS.term.resolveLaunch(/\s/.test(p.FilePath) && !p.ArgumentList ? `"${p.FilePath}"` : text, ctx.session.cwd);
       if (!r) ctx.throw({ message: 'This command cannot be run due to the error: The system cannot find the file specified.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand' });
+      if (p.Verb && String(p.Verb).toLowerCase() !== 'runas') {
+        ctx.throw({ message: `The verb "${p.Verb}" is not supported by this lab simulator.`, category: 'InvalidArgument', exception: 'ArgumentException', id: 'InvalidVerb,Microsoft.PowerShell.Commands.StartProcessCommand' });
+      }
       const before = new Set(WS.proc.list().map(x => x.pid));
-      WS.term.launchResolved(r);
+      if (p.Verb && String(p.Verb).toLowerCase() === 'runas') {
+        const result = await WS.sec.runAs(r, ctx.session.processToken);
+        if (!result.ok && result.code !== 'CANCELLED') {
+          ctx.throw({ message: result.error || 'The elevation request failed.', category: 'PermissionDenied', exception: 'UnauthorizedAccessException', id: 'ElevationFailed,Microsoft.PowerShell.Commands.StartProcessCommand' });
+        }
+        if (!result.ok) return;
+      } else {
+        WS.term.launchResolved(r, ctx.session.processToken);
+      }
       if (!p.PassThru) return;
       const started = WS.proc.list().filter(x => !before.has(x.pid) && x.kind === 'app' && !x.tab).pop() || WS.proc.list().filter(x => x.appId === r.app).pop();
       if (started) ctx.out(procObj(started));
