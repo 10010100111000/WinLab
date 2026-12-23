@@ -775,7 +775,9 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       (promotedDc && (promotedDc.domainId !== domain.id || phase !== 'joined' || channelState !== 'established')) ||
       !account || account.lifecycle !== 'live' || !account.objectClasses.includes('computer') ||
       !account.objectSid?.startsWith(domain.domainSid + '-') || (!paired && !legacy) ||
-      sam?.value.toLowerCase() !== name + '
+      sam?.value.toLowerCase() !== name + String.fromCharCode(36) || dns?.value.toLowerCase() !== name + '.' + domain.dnsName.toLowerCase() ||
+      uac?.value !== expectedUac || (channelState==='established'&&phase!=='joined') ||
+      primary?.value !== expectedPrimaryGroup || preparedAccounts.has(pending.computerObjectId)) {
       issue(path, 'Membership requires a unique Computer whose UAC matches its recorded lifecycle phase in the writable Domain Replica.');
     }
     preparedAccounts.add(pending.computerObjectId);
