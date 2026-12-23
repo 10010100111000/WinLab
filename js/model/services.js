@@ -177,19 +177,19 @@
         return { ok: false, code: 'NotSupported', error: 'Domain service-account provisioning is not implemented. Only built-in service identities and local SAM accounts are supported.' };
       }
       let localName = raw;
-      if (raw.includes('\\\\')) {
-        const split = raw.lastIndexOf('\\\\');
+      if (raw.includes('\\')) {
+        const split = raw.lastIndexOf('\\');
         const prefix = raw.slice(0, split);
         if (prefix !== '.' && prefix.toLowerCase() !== WS.sys.name.toLowerCase()) {
           return { ok: false, code: 'NotSupported', error: 'Domain service accounts are not implemented in this Runtime service-logon slice.' };
         }
-        localName = raw.slice(split + 2);
+        localName = raw.slice(split + 1);
       }
       const user = WS.local.user(localName);
       if (!user || !user.enabled) {
         return { ok: false, code: 1069, error: 'The specified service account does not exist or is disabled.' };
       }
-      s.logon = WS.sys.name + '\\\\' + user.name;
+      s.logon = WS.sys.name + '\\' + user.name;
       s.logonIdentity = { kind: 'local-sam', accountName: user.name, principalSid: user.sid };
     }
     WS.store.changed('services');
