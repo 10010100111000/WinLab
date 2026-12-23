@@ -336,34 +336,53 @@ export async function kerberosAesVerifyChecksum(
   finally { expected.fill(0); }
 }
 
+export async function kerberosAesEncryptWithSignData(
+  baseKey: Uint8Array,
+  usage: number,
+  plaintext: Uint8Array,
+  signData: Uint8Array,
+  cryptoProvider: Crypto = globalThis.crypto,
+  confounderInput?: Uint8Array
+): Promise<Uint8Array> {
+  requireCrypto(baseKey.length === 16 || baseKey.length === 32, 'Kerberos AES base key must be 128 or 256 bits.');
+  requireCrypto(plaintext instanceof Uint8Array && plaintext.length <= 65520
+    && signData instanceof Uint8Array && signData.length <= 65536,
+  'Kerberos AES plaintext or signed data exceeds the supported size.');
+  requireCrypto(confounderInput === undefined || confounderInput.length === BLOCK_SIZE,
+    'Kerberos AES confounder must be exactly one block.');
+  const encryptionKey = await deriveKey(baseKey, usageConstant(usage, 0xaa), cryptoProvider);
+  const integrityKey = await deriveKey(baseKey, usageConstant(usage, 0x55), cryptoProvider);
+  const confounder = confounderInput
+    ? Uint8Array.from(confounderInput) : cryptoProvider.getRandomValues(new Uint8Array(BLOCK_SIZE));
+  const encryptedCleartext = concat(confounder, plaintext);
+  const signedCleartext = concat(confounder, signData);
+  try {
+    const encrypted = await kerberosAesCtsEncrypt(encryptionKey, encryptedCleartext, cryptoProvider);
+    const checksum = (await hmacSha1(integrityKey, signedCleartext, cryptoProvider)).slice(0, CHECKSUM_SIZE);
+    return concat(encrypted, checksum);
+  } finally {
+    encryptionKey.fill(0);
+    integrityKey.fill(0);
+    confounder.fill(0);
+    encryptedCleartext.fill(0);
+    signedCleartext.fill(0);
+  }
+}
+
 export async function kerberosAesEncrypt(
   baseKey: Uint8Array,
   usage: number,
   plaintext: Uint8Array,
   cryptoProvider: Crypto = globalThis.crypto
 ): Promise<Uint8Array> {
-  requireCrypto(baseKey.length === 16 || baseKey.length === 32, 'Kerberos AES base key must be 128 or 256 bits.');
-  requireCrypto(plaintext instanceof Uint8Array && plaintext.length <= 65520, 'Kerberos plaintext exceeds the supported size.');
-  const encryptionKey = await deriveKey(baseKey, usageConstant(usage, 0xaa), cryptoProvider);
-  const integrityKey = await deriveKey(baseKey, usageConstant(usage, 0x55), cryptoProvider);
-  const confounder = cryptoProvider.getRandomValues(new Uint8Array(BLOCK_SIZE));
-  const cleartext = concat(confounder, plaintext);
-  try {
-    const encrypted = await kerberosAesCtsEncrypt(encryptionKey, cleartext, cryptoProvider);
-    const checksum = (await hmacSha1(integrityKey, cleartext, cryptoProvider)).slice(0, CHECKSUM_SIZE);
-    return concat(encrypted, checksum);
-  } finally {
-    encryptionKey.fill(0);
-    integrityKey.fill(0);
-    confounder.fill(0);
-    cleartext.fill(0);
-  }
+  return kerberosAesEncryptWithSignData(baseKey, usage, plaintext, plaintext, cryptoProvider);
 }
 
-export async function kerberosAesDecrypt(
+export async function kerberosAesDecryptWithSignData(
   baseKey: Uint8Array,
   usage: number,
   ciphertext: Uint8Array,
+  createSignData: (plaintext: Uint8Array) => Uint8Array,
   cryptoProvider: Crypto = globalThis.crypto
 ): Promise<Uint8Array> {
   requireCrypto(baseKey.length === 16 || baseKey.length === 32, 'Kerberos AES base key must be 128 or 256 bits.');
@@ -374,18 +393,42 @@ export async function kerberosAesDecrypt(
   const encryptionKey = await deriveKey(baseKey, usageConstant(usage, 0xaa), cryptoProvider);
   const integrityKey = await deriveKey(baseKey, usageConstant(usage, 0x55), cryptoProvider);
   let cleartext: Uint8Array | null = null;
+  let plaintext: Uint8Array | null = null;
+  let signData: Uint8Array | null = null;
+  let signedCleartext: Uint8Array | null = null;
   try {
     cleartext = await kerberosAesCtsDecrypt(encryptionKey, encrypted, cryptoProvider);
-    const expectedChecksum = (await hmacSha1(integrityKey, cleartext, cryptoProvider)).slice(0, CHECKSUM_SIZE);
-    requireCrypto(equalBytes(suppliedChecksum, expectedChecksum), 'Kerberos AES integrity verification failed.');
     requireCrypto(cleartext.length >= BLOCK_SIZE, 'Kerberos AES confounder is missing.');
-    return cleartext.slice(BLOCK_SIZE);
+    plaintext = cleartext.slice(BLOCK_SIZE);
+    signData = createSignData(plaintext);
+    requireCrypto(signData instanceof Uint8Array && signData.length <= 65536,
+      'Kerberos AES signed data exceeds the supported size.');
+    signedCleartext = concat(cleartext.subarray(0, BLOCK_SIZE), signData);
+    const expectedChecksum = (await hmacSha1(integrityKey, signedCleartext, cryptoProvider)).slice(0, CHECKSUM_SIZE);
+    try {
+      requireCrypto(equalBytes(suppliedChecksum, expectedChecksum), 'Kerberos AES integrity verification failed.');
+    } finally {
+      expectedChecksum.fill(0);
+    }
+    return plaintext.slice();
   } finally {
     encryptionKey.fill(0);
     integrityKey.fill(0);
     encrypted.fill(0);
     cleartext?.fill(0);
+    plaintext?.fill(0);
+    signData?.fill(0);
+    signedCleartext?.fill(0);
   }
+}
+
+export async function kerberosAesDecrypt(
+  baseKey: Uint8Array,
+  usage: number,
+  ciphertext: Uint8Array,
+  cryptoProvider: Crypto = globalThis.crypto
+): Promise<Uint8Array> {
+  return kerberosAesDecryptWithSignData(baseKey, usage, ciphertext, plaintext => plaintext, cryptoProvider);
 }
 
 export function kerberosUserSalt(realm: string, accountName: string): string {
