@@ -3549,14 +3549,14 @@ test('Start-Process -Verb RunAs creates a separate elevated terminal process', a
     (window as typeof window & { __uacLimitedSession?: any; __uacConsole?: any }).__uacLimitedSession = session;
     (window as typeof window & { __uacConsole?: any }).__uacConsole = console;
     (window as typeof window & { __uacLimitedCheck?: boolean }).__uacLimitedCheck = false;
-    session.execute('Start-Service Spooler').then(() => {
+    const limitedCheck = session.execute('Start-Service Spooler').then(() => {
       (window as typeof window & { __uacLimitedCheck?: boolean }).__uacLimitedCheck =
         console.text().includes('Access is denied.');
     });
     (window as typeof window & { __uacPromise?: Promise<any> }).__uacPromise =
-      session.execute('Start-Process powershell -Verb RunAs');
+      limitedCheck.then(() => session.execute('Start-Process powershell -Verb RunAs'));
   });
-  const prompt = page.locator('#dialogs .dlg').filter({ hasText: 'User Account Control' });
+  const prompt = runtime.locator('#dialogs .dlg').filter({ hasText: 'User Account Control' });
   await expect(prompt).toBeVisible();
   await expect(prompt).toContainText('Do you want to allow this app to make changes to your device?');
   await prompt.getByRole('button', { name: 'Yes', exact: true }).click();
