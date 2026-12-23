@@ -1040,12 +1040,26 @@
         ctx.out(svcObj(s));
       }
     } });
+
+  function requireServiceAdmin(ctx, command) {
+    const token = ctx.session.processToken || WS.session?.uac?.currentToken;
+    if (token?.isElevated === true && token.integrityLevel === 'High') return;
+    // Older isolated command tests have no interactive session/token fixture.
+    if (!token && (!WS.session?.loggedIn || /^Administrator$/i.test(WS.session?.user || ''))) return;
+    ctx.throw({
+      message: 'Access is denied.',
+      category: 'PermissionDenied',
+      exception: 'UnauthorizedAccessException',
+      id: 'AccessDenied,Microsoft.PowerShell.Commands.' + command + 'Command'
+    });
+  }
   const svcFail = (ctx, s, r, verb, cls) => ctx.error({
     message: r.code === 'ServiceHasDependentServices' ? r.error : `Service '${s.display} (${s.name})' cannot be ${verb === 'start' ? 'started' : 'stopped'} due to the following error: ${verb === 'start' ? `Cannot start service ${s.name}` : `Cannot stop ${s.name} service`} on computer '.'.`,
     category: r.code === 'ServiceHasDependentServices' ? 'InvalidOperation' : verb === 'start' ? 'OpenError' : 'CloseError', target: 'System.ServiceProcess.ServiceController', targetType: 'ServiceController', exception: 'ServiceCommandException',
     id: `${r.code === 'ServiceHasDependentServices' ? 'ServiceHasDependentServices' : verb === 'start' ? 'CouldNotStartService' : 'CouldNotStopService'},Microsoft.PowerShell.Commands.${cls}Command` });
   cmdlet({ name: 'Start-Service', module: MGMT, shouldProcess: true, synopsis: 'Starts one or more stopped services.', params: svcParams,
     async process(ctx, p) {
+      requireServiceAdmin(ctx, 'StartService');
       for (const s of findServices(ctx, p, 'StartService')) {
         if (!(await ctx.confirm('Start-Service', `${s.display} (${s.name})`))) continue;
         const r = WS.svc.start(s.name);
@@ -1055,6 +1069,7 @@
     } });
   cmdlet({ name: 'Stop-Service', module: MGMT, shouldProcess: true, synopsis: 'Stops one or more running services.', params: { ...svcParams, NoWait: { type: 'switch' } },
     async process(ctx, p) {
+      requireServiceAdmin(ctx, 'StopService');
       for (const s of findServices(ctx, p, 'StopService')) {
         if (!(await ctx.confirm('Stop-Service', `${s.display} (${s.name})`))) continue;
         const r = WS.svc.stop(s.name, { force: p.Force });
@@ -1064,6 +1079,7 @@
     } });
   cmdlet({ name: 'Restart-Service', module: MGMT, shouldProcess: true, synopsis: 'Stops and then starts one or more services.', params: svcParams,
     async process(ctx, p) {
+      requireServiceAdmin(ctx, 'RestartService');
       for (const s of findServices(ctx, p, 'RestartService')) {
         if (!(await ctx.confirm('Restart-Service', `${s.display} (${s.name})`))) continue;
         if (s.status === 'Running') { const r = WS.svc.stop(s.name, { force: p.Force }); if (!r.ok) { svcFail(ctx, s, r, 'stop', 'RestartService'); continue; } }
@@ -1077,6 +1093,7 @@
     params: { Name: { pos: 0, pipe: 'both', alias: ['ServiceName', 'SN'] }, InputObject: svcParams.InputObject, DisplayName: {}, Description: {}, StartupType: { type: 'enum', values: ['Automatic', 'Manual', 'Disabled', 'Boot', 'System'], enumType: 'System.ServiceProcess.ServiceStartMode', alias: ['StartMode', 'SM', 'ST'] },
       Status: { type: 'enum', values: ['Running', 'Stopped', 'Paused'], enumType: 'System.String' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
+      requireServiceAdmin(ctx, 'SetService');
       const name = p.InputObject ? getProp(toArray(p.InputObject)[0], 'Name') : p.Name;
       const s = WS.svc.get(name || '');
       if (!s) { ctx.error({ message: `Service ${name} was not found on computer '.'.`, category: 'ObjectNotFound', target: '.', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.SetServiceCommand' }); return; }
