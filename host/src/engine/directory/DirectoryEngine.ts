@@ -1,6 +1,5 @@
 import type {
   AccessControlEntry,
-  AttributeReplicationMetadata,
   DirectoryAttributeValue,
   DirectoryEvent,
   DirectoryObjectRecord,
@@ -2195,6 +2194,7 @@ function applyDirectoryReplicaChanges(
 
     let objectChanged = false;
     let structuralMetadataApplied = false;
+    const appliedAttributeKeys: string[] = [];
     const currentObjectMetadata = destination.objectReplicationMetadata[sourceObject.id];
     if (objectMetadataFresh && (!currentObjectMetadata
       || compareReplicationMetadata(sourceObjectMetadata, currentObjectMetadata) > 0)) {
@@ -2230,6 +2230,7 @@ function applyDirectoryReplicaChanges(
         delete targetObject.attributes[destinationAttributeName];
       }
       destination.attributeReplicationMetadata[key] = { ...metadata };
+      appliedAttributeKeys.push(key);
       objectChanged = true;
       attributesApplied += 1;
     }
@@ -2239,10 +2240,9 @@ function applyDirectoryReplicaChanges(
       if (structuralMetadataApplied) {
         destination.objectReplicationMetadata[sourceObject.id].localUsn = localUsn;
       }
-      for (const [key, metadata] of Object.entries(destination.attributeReplicationMetadata)) {
-        if (metadata.objectId === sourceObject.id && metadata.localUsn === undefined) {
-          destination.attributeReplicationMetadata[key] = { ...metadata, localUsn };
-        }
+      for (const key of appliedAttributeKeys) {
+        const metadata = destination.attributeReplicationMetadata[key];
+        destination.attributeReplicationMetadata[key] = { ...metadata, localUsn };
       }
       objectsApplied += 1;
     }
