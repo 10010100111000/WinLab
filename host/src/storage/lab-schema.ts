@@ -38,7 +38,9 @@ const MachineRuntimeBaseSchema = z.object({
     phase: z.enum(['account-provisioned','account-enabled','joined']).optional(),
     secureChannelState: z.enum(['not-established','established']).optional(),
     domainId: id, domainControllerId: id,
-    computerObjectId: id, preparedAt: z.number().finite(),
+    computerObjectId: id,
+    computerName: z.string().regex(/^(?!\\d+$)[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i).optional(),
+    preparedAt: z.number().finite(),
     machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('member') }).optional()
   }).strict().optional(),
   machineId: id,
@@ -745,7 +747,7 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     const replica = domain && Object.values(runtimeState.directoryReplicas).find(r =>
       r.domainControllerId === pending.domainControllerId && r.partitionId === domain.namingContextPartitionId && r.mode === 'writable');
     const account = replica?.objects[pending.computerObjectId];
-    const name = blueprint.machines[machineId]?.displayName.toLowerCase();
+    const name = (pending.computerName || blueprint.machines[machineId]?.displayName || '').toLowerCase();
     const sam = account?.attributes.sAMAccountName?.find(v => v.type === 'string');
     const dns = account?.attributes.dNSHostName?.find(v => v.type === 'string');
     const uac = account?.attributes.userAccountControl?.find(v => v.type === 'integer');
