@@ -790,6 +790,23 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         expectedRevision: state().directoryRevision
       }, correlationId
     );
+    const revisionBeforeStaleSync = state().directoryRevision;
+    const sourceFactsForSync = state().machineCapabilities[dc.machineId];
+    const destinationFactsForSync = state().machineCapabilities[secondDc.machineId];
+    const sourceCapturedAt = sourceFactsForSync.capturedAt;
+    sourceFactsForSync.capturedAt = now - 6 * 60_000;
+    expect(await syncDomain('corr-drs-stale-source')).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_DC_SOURCE_UNAVAILABLE' }
+    });
+    sourceFactsForSync.capturedAt = sourceCapturedAt;
+    const destinationCapturedAt = destinationFactsForSync.capturedAt;
+    destinationFactsForSync.capturedAt = now - 6 * 60_000;
+    expect(await syncDomain('corr-drs-stale-destination')).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_CAPABILITY_UNAVAILABLE' }
+    });
+    destinationFactsForSync.capturedAt = destinationCapturedAt;
+    expect(state().directoryRevision).toBe(revisionBeforeStaleSync);
+
     const firstSync = await syncDomain('corr-drs-first-sync');
     expect(firstSync).toMatchObject({
       ok: true,
@@ -859,6 +876,47 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(repository.lab).toEqual(rollbackSnapshot);
     destinationDomainReplica().upToDatenessVector[sourceDomainReplica().invocationId] = savedCursor!;
+
+    if (!secondDcContext) throw new Error('Missing second DC administrator context.');
+    const secondDcGpoLink = Object.values(destinationDomainReplica().linkedValues)
+      .find(link => link.kind === 'gpo-link');
+    if (!secondDcGpoLink) throw new Error('The second DC is missing the seeded GPO link.');
+    const gpoLinkUpdate = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'gpo.link.mutate', {
+      action: 'update',
+      scopeObjectId: secondDcGpoLink.sourceObjectId,
+      gpoObjectId: secondDcGpoLink.targetObjectId,
+      enabled: false,
+      enforced: true,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-gpo-link-update', secondDcContext);
+    if (!gpoLinkUpdate.ok) throw new Error('Second DC GPO link update failed: ' + JSON.stringify(gpoLinkUpdate));
+    const updatedSecondDcGpoLink = destinationDomainReplica().linkedValues[secondDcGpoLink.id];
+    expect(updatedSecondDcGpoLink).toMatchObject({
+      options: 3,
+      originatingInvocationId: destinationDomainReplica().invocationId
+    });
+    expect(updatedSecondDcGpoLink.localUsn).toBe(updatedSecondDcGpoLink.originatingUsn);
+
+    const reverseGpoSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-gpo-link-replication');
+    expect(reverseGpoSync).toMatchObject({
+      ok: true,
+      result: {
+        sourceDomainControllerId: secondDc.id,
+        destinationDomainControllerId: dc.id
+      }
+    });
+    const firstDcGpoLink = sourceDomainReplica().linkedValues[secondDcGpoLink.id];
+    expect(firstDcGpoLink).toMatchObject({
+      options: 3,
+      version: updatedSecondDcGpoLink.version,
+      originatingInvocationId: destinationDomainReplica().invocationId,
+      originatingUsn: updatedSecondDcGpoLink.originatingUsn
+    });
+    expect(firstDcGpoLink.localUsn).toBeGreaterThan(0);
 
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
       .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });

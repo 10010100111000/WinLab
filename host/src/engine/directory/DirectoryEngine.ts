@@ -4197,7 +4197,9 @@ export class DirectoryEngine {
             if (changed) {
               link.order = order;
               link.version += 1;
+              link.originatingInvocationId = writer.replica.invocationId;
               link.originatingUsn = ++allocator.value;
+              link.localUsn = link.originatingUsn;
             }
             // Options are encoded as bit 0 = disabled and bit 1 = enforced.
             link.options = flags;
@@ -5019,6 +5021,10 @@ export class DirectoryEngine {
           if (!destinationFacts || destinationFacts.runtimeId !== runtimeId) {
             return { value: failure('DIRECTORY_RUNTIME_MISMATCH', 'The destination capability snapshot belongs to another Runtime.'), changed: false };
           }
+          const syncNow = this.now();
+          if (syncNow - destinationFacts.capturedAt > 5 * 60_000) {
+            return { value: failure('DIRECTORY_CAPABILITY_UNAVAILABLE', 'The destination Machine Capability snapshot is stale; reconnect the Runtime and retry.'), changed: false };
+          }
           if (!destinationMachine || destinationMachine.powerState !== 'running' || destinationMachine.bootState !== 'ready'
             || !destinationFacts.installedRoles.includes('AD-Domain-Services')
             || destinationFacts.windowsServices.NTDS !== 'running'
@@ -5035,8 +5041,11 @@ export class DirectoryEngine {
           }
           const sourceMachine = current.runtimeState.machines[sourceDc.machineId];
           const sourceFacts = current.runtimeState.machineCapabilities[sourceDc.machineId];
+          if (!sourceFacts || syncNow - sourceFacts.capturedAt > 5 * 60_000) {
+            return { value: failure('DIRECTORY_DC_SOURCE_UNAVAILABLE', 'The source DC capability snapshot is missing or stale.'), changed: false };
+          }
           if (!sourceMachine || sourceMachine.powerState !== 'running' || sourceMachine.bootState !== 'ready'
-            || !sourceFacts || !sourceFacts.installedRoles.includes('AD-Domain-Services')
+            || !sourceFacts.installedRoles.includes('AD-Domain-Services')
             || sourceFacts.windowsServices.NTDS !== 'running' || sourceFacts.windowsServices.Netlogon !== 'running') {
             return { value: failure('DIRECTORY_DC_SOURCE_UNAVAILABLE', 'The source DC Runtime is not ready with NTDS and Netlogon running.'), changed: false };
           }
