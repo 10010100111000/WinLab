@@ -628,6 +628,89 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!context) throw new Error('Missing administrator session.');
     expect(await engine.execute(labId, 'server-02', runtimeId, 'object.delete',
       { objectId: account.id, expectedRevision: state().directoryRevision }, 'corr-protected', context)).toMatchObject({ ok: false, error: { code: 'DIRECTORY_OBJECT_PROTECTED' } });
+
+    // Promotion consumes the existing joined machine account and seeds every
+    // Forest Naming Context from the source DC after the source-side changes.
+    const finalPromotionPlan = await promotionPreflight();
+    expect(finalPromotionPlan).toMatchObject({ ok: true, result: { mode: 'promote-additional-dc' } });
+    const promotionRevision = state().directoryRevision;
+    const promotionArguments = {
+      sourceDcId: dc.id, expectedRevision: promotionRevision,
+      dsrmPassword: 'Second-DC-DSRM!2026'
+    };
+    const beforeUnauthenticatedPromotion = structuredClone(repository.lab);
+    expect(await engine.execute(labId, 'server-01', clientRuntimeId, 'dc.promote',
+      promotionArguments, 'corr-promote-unauthorized')).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' }
+    });
+    expect(repository.lab).toEqual(beforeUnauthenticatedPromotion);
+    expect(await engine.execute(labId, 'server-01', clientRuntimeId, 'dc.promote',
+      { ...promotionArguments, expectedRevision: promotionRevision - 1 },
+      'corr-promote-stale-revision', context)).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_REVISION_CONFLICT' }
+    });
+    expect(repository.lab).toEqual(beforeUnauthenticatedPromotion);
+
+    const promoted = await engine.execute(labId, 'server-01', clientRuntimeId, 'dc.promote',
+      promotionArguments, 'corr-promote-second-dc', context);
+    if (!promoted.ok) throw new Error('Additional DC promotion failed: ' + JSON.stringify(promoted));
+    const secondDc = state().domainControllers['dc-server-01'];
+    expect(secondDc).toMatchObject({
+      machineId: 'server-01', domainId: domain.id, promotionState: 'provisioning',
+      ntdsServiceState: 'stopped', isGlobalCatalog: true
+    });
+    expect(Object.keys(state().domainControllers)).toHaveLength(2);
+
+    const sourceDomainReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
+    const secondDomainReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === secondDc.id && item.partitionId === domain.namingContextPartitionId)!;
+    const promotedComputer = sourceDomainReplica.objects[joinedMembership.computerObjectId];
+    expect(promotedComputer).toMatchObject({
+      distinguishedName: expect.stringContaining('OU=Domain Controllers'),
+      attributes: {
+        userAccountControl: [{ type: 'integer', value: 8192 }],
+        primaryGroupID: [{ type: 'integer', value: 516 }]
+      }
+    });
+    expect(promotedComputer.attributes.servicePrincipalName.map(value => value.value)).toEqual(
+      expect.arrayContaining([
+        'HOST/MEMBER01', 'HOST/member01.corp.example.test',
+        'LDAP/member01.corp.example.test', 'GC/member01.corp.example.test'
+      ])
+    );
+    expect(secondDomainReplica.objects[promotedComputer.id]).toEqual(promotedComputer);
+
+    const sourceConfigurationReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === dc.id && item.partitionId === forest.configurationPartitionId)!;
+    const secondConfigurationReplica = Object.values(state().directoryReplicas).find(item =>
+      item.domainControllerId === secondDc.id && item.partitionId === forest.configurationPartitionId)!;
+    const secondServer = secondConfigurationReplica.objects[secondDc.serverObjectId];
+    const secondNtds = secondConfigurationReplica.objects[secondDc.ntdsSettingsObjectId];
+    expect(secondServer).toMatchObject({
+      rdnValue: 'MEMBER01',
+      attributes: { serverReference: [{ type: 'string', value: promotedComputer.distinguishedName }] }
+    });
+    expect(secondNtds).toMatchObject({ rdnValue: 'NTDS Settings', parentId: secondServer.id });
+    expect(sourceConfigurationReplica.objects[secondDc.serverObjectId]).toEqual(secondServer);
+
+    const sourceForestReplicas = Object.values(state().directoryReplicas)
+      .filter(item => item.domainControllerId === dc.id);
+    const secondForestReplicas = Object.values(state().directoryReplicas)
+      .filter(item => item.domainControllerId === secondDc.id);
+    expect(secondForestReplicas).toHaveLength(sourceForestReplicas.length);
+    for (const replica of secondForestReplicas) {
+      const sourceReplica = sourceForestReplicas.find(item => item.partitionId === replica.partitionId)!;
+      expect(replica).toMatchObject({
+        mode: 'writable',
+        invocationId: secondForestReplicas[0].invocationId,
+        upToDatenessVector: { [sourceReplica.invocationId]: sourceReplica.highestCommittedUsn }
+      });
+      expect(replica.invocationId).not.toBe(sourceReplica.invocationId);
+    }
+    expect(state().sysvolReplicas[secondDc.id].files).toEqual(state().sysvolReplicas[dc.id].files);
+    expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01']).toEqual(secondDc);
+    expect(JSON.stringify(repository.lab)).not.toContain('Second-DC-DSRM!2026');
   });
 
   async function createDirectoryObject(
