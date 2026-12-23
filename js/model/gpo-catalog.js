@@ -157,6 +157,7 @@
     ['AuditAccountManage', 'Audit account management', 'each event of account management on a computer: a user account or group is created, changed, or deleted; a user account is renamed, disabled, or enabled; or a password is set or changed'],
     ['AuditDSAccess', 'Audit directory service access', 'the event of a user accessing an Active Directory object that has its own system access control list (SACL) specified'],
     ['AuditLogonEvents', 'Audit logon events', 'each instance of a user logging on to or logging off from a computer'],
+    ['AuditOtherLogonLogoffEvents', 'Audit other logon/logoff events', 'workstation lock and unlock events and other logon or logoff activity not covered by account logon auditing'],
     ['AuditObjectAccess', 'Audit object access', 'the event of a user accessing an object, such as a file, folder, registry key or printer, that has its own system access control list (SACL) specified'],
     ['AuditPolicyChange', 'Audit policy change', 'every incident of a change to user rights assignment policies, audit policies, or trust policies'],
     ['AuditPrivilegeUse', 'Audit privilege use', 'each instance of a user exercising a user right'],
