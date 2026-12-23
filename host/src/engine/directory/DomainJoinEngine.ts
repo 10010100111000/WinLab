@@ -193,6 +193,7 @@ function publicMembership(lab: LabRecord, machineId: string) {
     computerObjectId: pending.computerObjectId, preparedAt: pending.preparedAt,
     credentialState: pending.machineTrustRef ? 'paired' as const : 'legacy-verifier' as const,
     domainDnsName: lab.runtimeState.domains[pending.domainId].dnsName,
+    domainNetbiosName: lab.runtimeState.domains[pending.domainId].netbiosName,
     domainGuid: lab.runtimeState.domains[pending.domainId].domainGuid,
     joined: phase==='joined', trustEstablished: phase==='joined', secureChannel: secureChannelState }
     : { kind: 'workgroup' as const, joined: false as const, trustEstablished: false as const, secureChannel:'not-established' as const };
