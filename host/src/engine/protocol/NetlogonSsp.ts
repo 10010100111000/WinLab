@@ -109,6 +109,11 @@ export class NetlogonSspContext implements RpcSecurityContext {
       'Invalid protected message length.');
     return netlogonSignatureLength(this.#mode);
   }
+  getRpcPaddingLength(pduLength:number):number{
+    check(Number.isInteger(pduLength)&&pduLength>=0&&pduLength<=RPC_MAX_FRAGMENT,
+      'Invalid RPC PDU length.');
+    return (16-(pduLength%16))%16;
+  }
   get role():NetlogonRole{return this.#role;}
   get disposed():boolean{return this.#disposed;}
   dispose():void{this.#disposed=true;this.#key.fill(0);}

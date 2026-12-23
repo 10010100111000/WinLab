@@ -18,7 +18,8 @@ export async function encodeProtectedRpc(pdu:ProtectedRpcPdu,context:RpcSecurity
     check(Number.isInteger(context.authenticationService)&&context.authenticationService>=0&&context.authenticationService<=255,
       'Invalid RPC authentication service.');
     const plain=encodeRpc(pdu);
-    const pad=(16-(plain.length%16))%16;
+    const pad=context.getRpcPaddingLength(plain.length);
+    check(Number.isInteger(pad)&&pad>=0&&pad<=15,'RPC security provider returned invalid authentication padding.');
     const trailerOffset=plain.length+pad;
     const padded=new Uint8Array(pdu.stub.length+pad);
     padded.set(pdu.stub);

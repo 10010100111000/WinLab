@@ -136,6 +136,12 @@ export class KerberosGssRpcContext implements RpcSecurityContext {
     return RPC_TOKEN_LENGTH;
   }
 
+  getRpcPaddingLength(pduLength: number): number {
+    check(Number.isInteger(pduLength) && pduLength >= 0 && pduLength <= RPC_MAX_FRAGMENT,
+      'Invalid RPC PDU length.');
+    return (4 - (pduLength % 4)) % 4;
+  }
+
   dispose(): void {
     this.#disposed = true;
     this.#key.fill(0);

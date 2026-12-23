@@ -24,6 +24,7 @@ export interface RpcSecurityContext {
   readonly authenticationService: number;
   readonly disposed: boolean;
   getTokenLength(protectedMessageLength: number): number;
+  getRpcPaddingLength(pduLength: number): number;
   dispose(): void;
   assertBinding(associationId: string): void;
   protect(
