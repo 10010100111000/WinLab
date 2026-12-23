@@ -1934,6 +1934,26 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(cachedInteractiveLogon.records[0].tokenSids).not.toContain('S-1-5-32-544');
   expect(JSON.stringify(cachedInteractiveLogon.records)).not.toContain('Hosted-Test-Local!2026');
 
+  // A DC Locator success does not guarantee that the KDC transport remains
+  // reachable. A KDC network transport failure is also an offline condition,
+  // while a Kerberos pre-authentication rejection is not.
+  await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.directory.signIn = async () => {
+      throw Object.assign(new Error('KDC transport failed'), { code: 'KDC_TRANSPORT_FAILURE' });
+    };
+    ws.shell.signOut();
+  });
+  await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+  await clientFrame.locator('#overlays .overlay.lock').click();
+  const kdcOfflineLogin = clientFrame.locator('#overlays .overlay.login');
+  await kdcOfflineLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\\\Administrator');
+  await kdcOfflineLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await kdcOfflineLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(kdcOfflineLogin).toHaveCount(0);
+  const kdcOfflineSession = await clientFrame.evaluate(() => ({ ...((window as typeof window & { WS: any }).WS.session) }));
+  expect(kdcOfflineSession).toMatchObject({ authenticationType: 'cached-interactive', isCachedLogon: true });
+
   // Local Administrators membership is evaluated when each new token is built.
   // The cached domain verifier stores domain SIDs only, never this machine's alias SID.
   const localAdminAdded = await clientFrame.evaluate((principalSid: string) => {
