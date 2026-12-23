@@ -507,18 +507,14 @@ function registerDirectoryDns(
   }
   const domain = lab.runtimeState.domains[dc.domainId];
   const forest = domain && lab.runtimeState.forests[domain.forestId];
-  if (!domain || !forest || forest.rootDomainId !== domain.id || Object.keys(lab.runtimeState.domainControllers).length !== 1) {
-    return reject('DIRECTORY_NOT_SUPPORTED', 'Only the first DC in a single root Domain is supported for DNS registration.');
+  if (!domain || !forest || forest.rootDomainId !== domain.id) {
+    return reject('DIRECTORY_NOT_SUPPORTED', 'Managed DNS registration currently supports the root Domain of a single Forest.');
   }
-  const config = Object.values(lab.runtimeState.directoryReplicas).find(r => r.domainControllerId === dc.id && r.partitionId === forest.configurationPartitionId);
-  const server = config?.objects[dc.serverObjectId];
-  const settings = config?.objects[dc.ntdsSettingsObjectId];
-  const site = dc.siteId ? config?.objects[dc.siteId] : undefined;
   const domainPartition = lab.runtimeState.directoryPartitions[domain.namingContextPartitionId];
-  if (!config || !server || !settings || !site || !domainPartition || [server, settings, site].some(o => o.lifecycle !== 'live')) {
-    return reject('DIRECTORY_DNS_NOT_READY', 'The DC configuration, site or Domain Naming Context is unavailable.');
-  }
-  const service = Object.values(lab.runtimeState.services).find(s => s.hostMachineId === callerMachineId && s.serviceType === 'dns');
+  if (!domainPartition) return reject('DIRECTORY_DNS_NOT_READY', 'The Domain Naming Context is unavailable.');
+
+  const service = Object.values(lab.runtimeState.services).find(item =>
+    item.hostMachineId === callerMachineId && item.serviceType === 'dns');
   if (!service || service.serviceType !== 'dns' || service.status !== 'running') {
     return reject('DIRECTORY_DNS_NOT_READY', 'Synchronize the running DNS Service Instance before registration.');
   }
@@ -527,66 +523,131 @@ function registerDirectoryDns(
     if (binding.port !== 53 || binding.transport !== 'udp') return [];
     const nic = network?.interfaces[binding.interfaceId];
     if (!nic || nic.adminState !== 'up' || lab.blueprint.networkInterfaces[binding.interfaceId]?.machineId !== callerMachineId) return [];
-    return nic.addresses.filter(a => a.origin === 'static' && (!binding.address || binding.address === a.address))
-      .map(a => ({ interfaceId: binding.interfaceId, address: a.address }));
+    return nic.addresses.filter(address => address.origin === 'static'
+      && isIpv4Address(address.address) && (!binding.address || binding.address === address.address))
+      .map(address => ({ interfaceId: binding.interfaceId, address: address.address }));
   }).sort((a, b) => a.interfaceId.localeCompare(b.interfaceId) || a.address.localeCompare(b.address));
-  const addresses = [...new Set(endpoints.map(e => e.address))];
-  if (!addresses.length) return reject('DIRECTORY_DNS_NOT_READY', 'The DNS Service needs a binding on an active NIC with a static IPv4 address.');
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(server.rdnValue)
-    || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(site.rdnValue)) {
-    return reject('DIRECTORY_DNS_NOT_READY', 'The DC and Site must have valid DNS labels.');
+  const currentAddresses = [...new Set(endpoints.map(endpoint => endpoint.address))];
+  if (!currentAddresses.length) return reject('DIRECTORY_DNS_NOT_READY', 'The DNS Service needs a binding on an active NIC with a static IPv4 address.');
+
+  type DcDnsContext = {
+    dc: DomainControllerState;
+    server: DirectoryObjectRecord;
+    settings: DirectoryObjectRecord;
+    siteName: string;
+    hostname: string;
+    fqdn: string;
+    addresses: string[];
+  };
+  const activeDcs = Object.values(lab.runtimeState.domainControllers)
+    .filter(item => item.domainId === domain.id && item.promotionState === 'active' && item.ntdsServiceState === 'running')
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const dcContexts: DcDnsContext[] = [];
+  for (const candidate of activeDcs) {
+    const candidateFacts = lab.runtimeState.machineCapabilities[candidate.machineId];
+    if (!candidateFacts || candidateFacts.windowsServices.NTDS !== 'running'
+      || candidateFacts.windowsServices.Netlogon !== 'running' || candidateFacts.windowsServices.Kdc !== 'running') {
+      return reject('DIRECTORY_DNS_NOT_READY', 'Every active Domain Controller must have NTDS, Netlogon and KDC running before DNS records are reconciled.');
+    }
+    const config = Object.values(lab.runtimeState.directoryReplicas).find(replica =>
+      replica.domainControllerId === candidate.id && replica.partitionId === forest.configurationPartitionId
+        && replica.mode === 'writable');
+    const server = config?.objects[candidate.serverObjectId];
+    const settings = config?.objects[candidate.ntdsSettingsObjectId];
+    const site = candidate.siteId ? config?.objects[candidate.siteId] : undefined;
+    if (!config || !server || !settings || !site
+      || [server, settings, site].some(object => object.lifecycle !== 'live')) {
+      return reject('DIRECTORY_DNS_NOT_READY', 'An active DC is missing its Server, NTDS Settings or Site object.');
+    }
+    const hostname = server.rdnValue.toLowerCase();
+    const siteName = site.rdnValue.toLowerCase();
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(hostname)
+      || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(siteName)) {
+      return reject('DIRECTORY_DNS_NOT_READY', 'Every active DC and Site must have valid DNS labels.');
+    }
+    const expectedName = lab.runtimeState.machines[candidate.machineId]?.domainMembership?.computerName
+      || lab.blueprint.machines[candidate.machineId]?.displayName;
+    if (!expectedName || hostname !== expectedName.toLowerCase()) {
+      return reject('DIRECTORY_NOT_SUPPORTED', 'Domain Controller rename reconciliation is not implemented.');
+    }
+    const candidateNetwork = lab.runtimeState.machineNetworks[candidate.machineId];
+    const addresses = candidate.id === dc.id ? currentAddresses
+      : [...new Set(candidateNetwork ? Object.values(candidateNetwork.interfaces)
+        .filter(nic => nic.adminState === 'up')
+        .flatMap(nic => nic.addresses.filter(address =>
+          address.origin === 'static' && isIpv4Address(address.address)).map(address => address.address)) : [])];
+    if (!addresses.length) return reject('DIRECTORY_DNS_NOT_READY', 'An active DC has no usable static IPv4 address.');
+    dcContexts.push({
+      dc: candidate, server, settings, siteName, hostname,
+      fqdn: hostname + '.' + domain.dnsName.toLowerCase() + '.', addresses
+    });
   }
-  // Check the canonical DNS identity against the actual machine name. DC
-  // rename reconciliation is a separate feature, not a silent alias.
-  if (server.rdnValue.toLowerCase() !== lab.blueprint.machines[callerMachineId].displayName.toLowerCase()) {
-    return reject('DIRECTORY_NOT_SUPPORTED', 'Domain Controller rename reconciliation is not implemented.');
-  }
+  const currentContext = dcContexts.find(item => item.dc.id === dc.id);
+  if (!currentContext) return reject('DIRECTORY_DNS_NOT_READY', 'The current Domain Controller is not in the active DC set.');
+  const primaryContext = dcContexts.find(item => item.dc.id === domain.ridAllocation.ridMasterDcId) || dcContexts[0];
   const dnsName = domain.dnsName.toLowerCase();
-  const hostname = server.rdnValue.toLowerCase();
-  const siteName = site.rdnValue.toLowerCase();
-  const fqdn = hostname + '.' + dnsName + '.';
   const msdcs = '_msdcs.' + dnsName;
   const domainDns = 'DC=DomainDnsZones,' + domainPartition.namingContextDn;
   const forestDns = 'DC=ForestDnsZones,' + domainPartition.namingContextDn;
 
-  // Construct the desired record set independently from persisted state.
-  // Stable record IDs within a zone are assigned at commit.
   const records = (forestScope: boolean): DnsResourceRecord[] => {
     const zoneName = forestScope ? msdcs : dnsName;
     const output: DnsResourceRecord[] = [
-      { id: '', ownerName: '@', ttl: 3600, type: 'SOA', data: { primaryServer: fqdn,
-        responsibleParty: 'hostmaster.' + dnsName + '.', refresh: 900, retry: 600, expire: 86400, minimum: 3600 } },
-      { id: '', ownerName: '@', ttl: 3600, type: 'NS', data: { target: fqdn } }
+      { id: '', ownerName: '@', ttl: 3600, type: 'SOA', data: {
+        primaryServer: primaryContext.fqdn, responsibleParty: 'hostmaster.' + dnsName + '.',
+        refresh: 900, retry: 600, expire: 86400, minimum: 3600
+      } },
+      { id: '', ownerName: '@', ttl: 3600, type: 'NS', data: { target: primaryContext.fqdn } }
     ];
-    const a = (ownerName: string) => { for (const address of addresses) output.push({ id: '', ownerName, ttl: 600, type: 'A', data: { address } }); };
-    const srv = (ownerName: string, port: number) => output.push({
-      id: '', ownerName, ttl: 600, type: 'SRV', data: { target: fqdn, port, priority: 0, weight: 100 }
+    const addA = (ownerName: string, addresses: string[]) => {
+      for (const address of addresses) output.push({ id: '', ownerName, ttl: 600, type: 'A', data: { address } });
+    };
+    const srv = (ownerName: string, target: DcDnsContext, port: number) => output.push({
+      id: '', ownerName, ttl: 600, type: 'SRV',
+      data: { target: target.fqdn, port, priority: 0, weight: 100 }
     });
     if (!forestScope) {
-      a('@'); a(hostname);
-      output.push({ id: '', ownerName: '_msdcs', ttl: 3600, type: 'NS', data: { target: fqdn } });
-      srv('_ldap._tcp', 389);
-      srv('_ldap._tcp.' + siteName + '._sites', 389);
-      srv('_kerberos._tcp', 88); srv('_kerberos._udp', 88);
-      srv('_kerberos._tcp.' + siteName + '._sites', 88);
-      srv('_kpasswd._tcp', 464); srv('_kpasswd._udp', 464);
-      if (dc.isGlobalCatalog) srv('_gc._tcp', 3268);
-      if (dc.isGlobalCatalog) srv('_gc._tcp.' + siteName + '._sites', 3268);
-    } else {
-      srv('_ldap._tcp.dc', 389); srv('_ldap._tcp.' + siteName + '._sites.dc', 389);
-      srv('_kerberos._tcp.dc', 88); srv('_kerberos._tcp.' + siteName + '._sites.dc', 88);
-      srv('_ldap._tcp.pdc', 389);
-      srv('_ldap._tcp.' + domain.domainGuid.toLowerCase() + '.domains', 389);
-      if (dc.isGlobalCatalog) {
-        a('gc'); srv('_ldap._tcp.gc', 3268); srv('_ldap._tcp.' + siteName + '._sites.gc', 3268);
+      addA('@', [...new Set(dcContexts.flatMap(context => context.addresses))]);
+      output.push({ id: '', ownerName: '_msdcs', ttl: 3600, type: 'NS', data: { target: primaryContext.fqdn } });
+      for (const context of dcContexts) {
+        addA(context.hostname, context.addresses);
+        srv('_ldap._tcp', context, 389);
+        srv('_ldap._tcp.' + context.siteName + '._sites', context, 389);
+        srv('_kerberos._tcp', context, 88);
+        srv('_kerberos._udp', context, 88);
+        srv('_kerberos._tcp.' + context.siteName + '._sites', context, 88);
+        srv('_kpasswd._tcp', context, 464);
+        srv('_kpasswd._udp', context, 464);
+        if (context.dc.isGlobalCatalog) {
+          srv('_gc._tcp', context, 3268);
+          srv('_gc._tcp.' + context.siteName + '._sites', context, 3268);
+        }
       }
-      output.push({ id: '', ownerName: settings.objectGuid.toLowerCase(), ttl: 600, type: 'CNAME', data: { target: fqdn } });
+    } else {
+      for (const context of dcContexts) {
+        srv('_ldap._tcp.dc', context, 389);
+        srv('_ldap._tcp.' + context.siteName + '._sites.dc', context, 389);
+        srv('_kerberos._tcp.dc', context, 88);
+        srv('_kerberos._tcp.' + context.siteName + '._sites.dc', context, 88);
+        srv('_ldap._tcp.' + domain.domainGuid.toLowerCase() + '.domains', context, 389);
+        if (context.dc.id === primaryContext.dc.id) srv('_ldap._tcp.pdc', context, 389);
+        if (context.dc.isGlobalCatalog) {
+          addA('gc', context.addresses);
+          srv('_ldap._tcp.gc', context, 3268);
+          srv('_ldap._tcp.' + context.siteName + '._sites.gc', context, 3268);
+        }
+        output.push({
+          id: '', ownerName: context.settings.objectGuid.toLowerCase(), ttl: 600,
+          type: 'CNAME', data: { target: context.fqdn }
+        });
+      }
     }
-    // Verify every generated FQDN before any state mutation.
     canonicalizeDnsName(zoneName);
-    canonicalizeDnsName(fqdn);
+    canonicalizeDnsName(primaryContext.fqdn);
     canonicalizeDnsName('hostmaster.' + dnsName);
-    for (const record of output) canonicalizeDnsName(record.ownerName === '@' ? zoneName : record.ownerName + '.' + zoneName);
+    for (const record of output) canonicalizeDnsName(
+      record.ownerName === '@' ? zoneName : record.ownerName + '.' + zoneName
+    );
     return output;
   };
 
@@ -595,55 +656,91 @@ function registerDirectoryDns(
     { scope: 'forest' as const, name: msdcs, nc: forestDns, label: 'ForestDnsZones' }
   ];
   const plans: Array<{
-    spec: typeof specs[number]; partition?: DirectoryPartitionState; replica?: DirectoryReplicaState;
-    existing?: DirectoryDnsZoneState; desired: DnsResourceRecord[]
+    spec: typeof specs[number];
+    partition?: DirectoryPartitionState;
+    replicas: DirectoryReplicaState[];
+    existing: DirectoryDnsZoneState[];
+    desired: DnsResourceRecord[];
   }> = [];
   for (const spec of specs) {
-    if (Object.values(service.runtimeData.zones).some(z => z.name.toLowerCase().replace(/\.$/, '') === spec.name)) {
+    if (Object.values(service.runtimeData.zones).some(zone =>
+      zone.name.toLowerCase().replace(/\.$/, '') === spec.name)) {
       return reject('DIRECTORY_DNS_ZONE_CONFLICT', 'A file-backed zone already uses ' + spec.name + '. Automatic conversion is not supported.');
     }
-    const partition = Object.values(lab.runtimeState.directoryPartitions).find(p => p.namingContextDn.toLowerCase() === spec.nc.toLowerCase());
-    const replica = partition && Object.values(lab.runtimeState.directoryReplicas).find(r => r.partitionId === partition.id && r.domainControllerId === dc.id);
-    const existing = replica && Object.values(replica.dnsZones || {}).find(z => z.name.toLowerCase().replace(/\.$/, '') === spec.name);
-    if (partition && (partition.kind !== 'application' || partition.forestId !== forest.id
-      || partition.domainId !== (spec.scope === 'domain' ? domain.id : undefined)
-      || !replica || replica.mode !== 'writable' || !existing || existing.replicationScope !== spec.scope)) {
-      return reject('DIRECTORY_DNS_ZONE_CONFLICT', 'An existing DNS Application Partition does not match the managed zone.');
+    const partition = Object.values(lab.runtimeState.directoryPartitions).find(item =>
+      item.namingContextDn.toLowerCase() === spec.nc.toLowerCase());
+    let replicas: DirectoryReplicaState[] = [];
+    let existing: DirectoryDnsZoneState[] = [];
+    if (partition) {
+      if (partition.kind !== 'application' || partition.forestId !== forest.id
+        || partition.domainId !== (spec.scope === 'domain' ? domain.id : undefined)) {
+        return reject('DIRECTORY_DNS_ZONE_CONFLICT', 'An existing DNS Application Partition does not match the managed zone.');
+      }
+      for (const context of dcContexts) {
+        const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
+          item.partitionId === partition.id && item.domainControllerId === context.dc.id && item.mode === 'writable');
+        const zone = replica && Object.values(replica.dnsZones || {}).find(item =>
+          item.name.toLowerCase().replace(/\.$/, '') === spec.name);
+        if (!replica || !zone || zone.replicationScope !== spec.scope) {
+          return reject('DIRECTORY_DNS_ZONE_CONFLICT', 'An active DC does not host the expected writable DNS Application Partition replica.');
+        }
+        replicas.push(replica);
+        existing.push(zone);
+      }
+    } else if (dcContexts.length !== 1) {
+      return reject('DIRECTORY_REPLICA_UNAVAILABLE', 'Managed DNS Application Partitions must exist before multiple DCs become active.');
     }
     let desired: DnsResourceRecord[];
     try { desired = records(spec.scope === 'forest'); }
     catch { return reject('DIRECTORY_DNS_NOT_READY', 'A generated DNS record exceeds the supported DNS name limits.'); }
-    plans.push({ spec, partition, replica, existing, desired });
+    plans.push({ spec, partition, replicas, existing, desired });
   }
-  const allocator = { value: Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas).filter(r => r.domainControllerId === dc.id).map(r => r.highestCommittedUsn)) };
+
+  const allocators = new Map<string, { value: number }>();
+  for (const context of dcContexts) {
+    allocators.set(context.dc.id, {
+      value: Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas)
+        .filter(replica => replica.domainControllerId === context.dc.id)
+        .map(replica => replica.highestCommittedUsn))
+    });
+  }
   let changed = false;
-  const zones: DirectoryDnsZoneState[] = [];
+  const currentZones: DirectoryDnsZoneState[] = [];
   for (const plan of plans) {
-    const { spec, desired } = plan;
-    let replica = plan.replica;
-    let zone = plan.existing;
-    if (!replica || !zone) {
+    if (!plan.partition) {
       const partitionId = makeId('partition-dns');
-      replica = createReplica(makeId('directory-replica'), partitionId, dc.id, config.invocationId);
-      const root = addObject(replica, partitionId, domain.domainSid, now, allocator, ['top', 'domainDNS'], 'DC', spec.label, null,
-        { name: stringValue(spec.label) }, { rootDn: spec.nc });
-      const container = addObject(replica, partitionId, domain.domainSid, now, allocator, ['top', 'container'], 'CN', 'MicrosoftDNS', root, {});
-      const zoneObject = addObject(replica, partitionId, domain.domainSid, now, allocator, ['top', 'dnsZone'], 'DC', spec.name, container, {});
+      const replica = createReplica(makeId('directory-replica'), partitionId, dc.id, currentContext.settings.objectGuid);
+      const allocator = allocators.get(dc.id)!;
+      const root = addObject(replica, partitionId, domain.domainSid, now, allocator,
+        ['top', 'domainDNS'], 'DC', plan.spec.label, null, { name: stringValue(plan.spec.label) },
+        { rootDn: plan.spec.nc });
+      const container = addObject(replica, partitionId, domain.domainSid, now, allocator,
+        ['top', 'container'], 'CN', 'MicrosoftDNS', root, {});
+      const zoneObject = addObject(replica, partitionId, domain.domainSid, now, allocator,
+        ['top', 'dnsZone'], 'DC', plan.spec.name, container, {});
       lab.runtimeState.directoryPartitions[partitionId] = {
-        id: partitionId, forestId: forest.id, kind: 'application', namingContextDn: spec.nc, rootObjectId: root.id,
-        ...(spec.scope === 'domain' ? { domainId: domain.id } : {})
+        id: partitionId, forestId: forest.id, kind: 'application', namingContextDn: plan.spec.nc,
+        rootObjectId: root.id, ...(plan.spec.scope === 'domain' ? { domainId: domain.id } : {})
       };
       lab.runtimeState.directoryReplicas[replica.id] = replica;
-      zone = {
-        id: zoneObject.id, name: spec.name + '.', kind: 'primary', storage: 'directory',
-        partitionId, replicationScope: spec.scope, paused: false, serial: 1,
-        records: desired.map(record => ({ ...record, id: makeId('dns-record') }))
+      const zone: DirectoryDnsZoneState = {
+        id: zoneObject.id, name: plan.spec.name + '.', kind: 'primary', storage: 'directory',
+        partitionId, replicationScope: plan.spec.scope, paused: false, serial: 1,
+        records: plan.desired.map(record => ({ ...record, id: makeId('dns-record') }))
       };
       replica.dnsZones = { [zone.id]: zone };
+      replica.highestCommittedUsn = allocator.value;
+      replica.upToDatenessVector[replica.invocationId] = allocator.value;
+      replica.revision += 1;
+      if (dc.id === callerMachineId || dc.machineId === callerMachineId) currentZones.push(zone);
       changed = true;
-    } else {
+      continue;
+    }
+    for (let index = 0; index < plan.replicas.length; index++) {
+      const replica = plan.replicas[index];
+      const zone = plan.existing[index];
       const previous = new Map(zone.records.map(record => [directoryDnsRecordKey(record), record]));
-      const next = desired.map(record => previous.get(directoryDnsRecordKey(record))
+      const next = plan.desired.map(record => previous.get(directoryDnsRecordKey(record))
         || { ...record, id: makeId('dns-record') });
       const unchanged = next.length === zone.records.length
         && next.every(record => previous.has(directoryDnsRecordKey(record)));
@@ -651,25 +748,30 @@ function registerDirectoryDns(
         zone.records = next;
         zone.serial = zone.serial === 0xffffffff ? 1 : zone.serial + 1;
         const object = replica.objects[zone.id];
+        const allocator = allocators.get(replica.domainControllerId)!;
         object.usnChanged = ++allocator.value;
         object.modifiedAt = now;
         replica.revision += 1;
         changed = true;
       }
+      if (replica.domainControllerId === dc.id) currentZones.push(zone);
     }
-    zones.push(zone);
   }
   if (changed) {
-    synchronizeDirectoryUsn(lab, dc.id, allocator);
+    for (const context of dcContexts) {
+      const allocator = allocators.get(context.dc.id)!;
+      synchronizeDirectoryUsn(lab, context.dc.id, allocator);
+    }
     lab.runtimeState.directoryRevision += 1;
     lab.metadata.runtimeRevision += 1;
     appendDirectoryEvent(lab, callerMachineId, correlationId, now, 'directory.dns.registered', {
-      domainControllerId: dc.id, zoneIds: zones.map(zone => zone.id), addresses, fqdn
+      domainControllerId: dc.id, domainControllerIds: dcContexts.map(context => context.dc.id),
+      zoneIds: currentZones.map(zone => zone.id), addresses: currentAddresses, fqdn: currentContext.fqdn
     }, dc.id);
   }
   return { changed, value: { ok: true, result: {
-    zones: zones.map(({ records: list, ...zone }) => ({ ...zone, recordCount: list.length })),
-    fqdn, endpoints, domainDnsName: dnsName
+    zones: currentZones.map(({ records: list, ...zone }) => ({ ...zone, recordCount: list.length })),
+    fqdn: currentContext.fqdn, endpoints, domainDnsName: dnsName
   }, directoryRevision: lab.runtimeState.directoryRevision } };
 }
 
