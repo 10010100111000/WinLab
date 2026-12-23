@@ -212,7 +212,9 @@
       const exe = raw.replace(/^"/, '').replace(/".*$/, '').replace(/ -.*$/, '').replace(/ \/.*$/, '');
       const image = exe.replace(/^.*\\/, '');
       const serviceToken = WS.svc.logonToken ? WS.svc.logonToken(s.name) : null;
-      const user = serviceToken && serviceToken.accountName || (s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase());
+      const user = serviceToken
+        ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
+        : (s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase());
       const tokenFields = serviceToken ? {
         tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
         logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
@@ -251,7 +253,9 @@
         if (w.startsWith('startup:')) { const e = startupList().find(x => x.id === w.slice(8)); if (!e || !e.enabledAtLogon) continue; }
         key += ':' + rt.logon;
       }
-      const user = serviceToken && serviceToken.accountName || c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
+      const user = serviceToken
+        ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
+        : c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
       add(key, { image: c.image, path: c.path || 'C:\\Program Files\\' + c.image, description: c.description || c.image.replace(/\.exe$/i, ''), company: c.company || '', version: c.version,
         user, session: serviceToken ? 0 : /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1,
         ...(serviceToken ? { tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
