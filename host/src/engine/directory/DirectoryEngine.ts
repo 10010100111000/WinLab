@@ -2261,6 +2261,12 @@ function applyDirectoryReplicaChanges(
       } else {
         delete targetObject.attributes[destinationAttributeName];
       }
+      if (metadata.attributeName.toLowerCase() === 'unicodepwd') {
+        if (sourceObject.credentialRef) targetObject.credentialRef = structuredClone(sourceObject.credentialRef);
+        else delete targetObject.credentialRef;
+        if (sourceObject.machineTrustRef) targetObject.machineTrustRef = structuredClone(sourceObject.machineTrustRef);
+        else delete targetObject.machineTrustRef;
+      }
       destination.attributeReplicationMetadata[key] = { ...metadata };
       appliedAttributeKeys.push(key);
       objectChanged = true;
@@ -4561,10 +4567,7 @@ export class DirectoryEngine {
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
-          delete groupReplica.linkedValues[existingLink.id];
-          allocator.value += 1;
-          groupReplica.highestCommittedUsn = allocator.value;
-          groupReplica.revision += 1;
+          tombstoneLinkedValue(groupReplica, existingLink.id, allocator);
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
           current.runtimeState.directoryRevision += 1;
           current.metadata.runtimeRevision += 1;
