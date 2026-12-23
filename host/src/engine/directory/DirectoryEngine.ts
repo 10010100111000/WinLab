@@ -4985,6 +4985,131 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'replica.sync') {
+      const syncArguments = parsed.data.arguments;
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== syncArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed after the replication request was prepared.', {
+              expectedRevision: syncArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          const destinationDc = Object.values(current.runtimeState.domainControllers).find(item =>
+            item.machineId === callerMachineId && item.promotionState === 'active' && item.ntdsServiceState === 'running');
+          if (!destinationDc) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Incremental replication must be requested by an active destination Domain Controller Runtime.'), changed: false };
+          }
+          const destinationFacts = current.runtimeState.machineCapabilities[callerMachineId];
+          const destinationMachine = current.runtimeState.machines[callerMachineId];
+          if (!destinationFacts || destinationFacts.runtimeId !== runtimeId) {
+            return { value: failure('DIRECTORY_RUNTIME_MISMATCH', 'The destination capability snapshot belongs to another Runtime.'), changed: false };
+          }
+          if (!destinationMachine || destinationMachine.powerState !== 'running' || destinationMachine.bootState !== 'ready'
+            || !destinationFacts.installedRoles.includes('AD-Domain-Services')
+            || destinationFacts.windowsServices.NTDS !== 'running'
+            || destinationFacts.windowsServices.Netlogon !== 'running') {
+            return { value: failure('DIRECTORY_NTDS_NOT_RUNNING', 'The destination DC must be ready with NTDS and Netlogon running.'), changed: false };
+          }
+
+          const sourceDc = current.runtimeState.domainControllers[syncArguments.sourceDcId];
+          if (!sourceDc || sourceDc.promotionState !== 'active' || sourceDc.ntdsServiceState !== 'running') {
+            return { value: failure('DIRECTORY_DC_SOURCE_UNAVAILABLE', 'The source Domain Controller is not active.'), changed: false };
+          }
+          if (sourceDc.id === destinationDc.id) {
+            return { value: failure('DIRECTORY_INVALID_REQUEST', 'A Domain Controller cannot replicate a Naming Context from itself.'), changed: false };
+          }
+          const sourceMachine = current.runtimeState.machines[sourceDc.machineId];
+          const sourceFacts = current.runtimeState.machineCapabilities[sourceDc.machineId];
+          if (!sourceMachine || sourceMachine.powerState !== 'running' || sourceMachine.bootState !== 'ready'
+            || !sourceFacts || !sourceFacts.installedRoles.includes('AD-Domain-Services')
+            || sourceFacts.windowsServices.NTDS !== 'running' || sourceFacts.windowsServices.Netlogon !== 'running') {
+            return { value: failure('DIRECTORY_DC_SOURCE_UNAVAILABLE', 'The source DC Runtime is not ready with NTDS and Netlogon running.'), changed: false };
+          }
+
+          const sourceDomain = current.runtimeState.domains[sourceDc.domainId];
+          const destinationDomain = current.runtimeState.domains[destinationDc.domainId];
+          const partition = current.runtimeState.directoryPartitions[syncArguments.partitionId];
+          if (!sourceDomain || !destinationDomain || !partition
+            || sourceDomain.forestId !== destinationDomain.forestId
+            || partition.forestId !== sourceDomain.forestId
+            || (partition.kind === 'domain'
+              && (partition.domainId !== sourceDomain.id || partition.domainId !== destinationDomain.id))
+            || (partition.domainId !== undefined
+              && partition.domainId !== sourceDomain.id && partition.domainId !== destinationDomain.id)) {
+            return { value: failure('DIRECTORY_PARTITION_NOT_FOUND', 'The selected Naming Context is not shared by the source and destination Forest.'), changed: false };
+          }
+
+          const sourceReplica = Object.values(current.runtimeState.directoryReplicas).find(item =>
+            item.domainControllerId === sourceDc.id && item.partitionId === partition.id && item.mode === 'writable');
+          const destinationReplica = Object.values(current.runtimeState.directoryReplicas).find(item =>
+            item.domainControllerId === destinationDc.id && item.partitionId === partition.id && item.mode === 'writable');
+          if (!sourceReplica || !destinationReplica) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'Both DCs must host a writable Replica for the selected Naming Context.'), changed: false };
+          }
+          if (sourceReplica.invocationId === destinationReplica.invocationId) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source and destination Replicas cannot share an Invocation ID.'), changed: false };
+          }
+
+          const sourceCursor = destinationReplica.upToDatenessVector[sourceReplica.invocationId] || 0;
+          if (sourceCursor > sourceReplica.highestCommittedUsn) {
+            return { value: failure('DIRECTORY_REPLICATION_USN_ROLLBACK',
+              'The destination has already seen a USN beyond the source high-watermark for this Invocation ID. Replication is blocked until the source Invocation ID is reset.'), changed: false };
+          }
+
+          const allocator = {
+            value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
+              .filter(item => item.domainControllerId === destinationDc.id)
+              .map(item => item.highestCommittedUsn))
+          };
+          const result = applyDirectoryReplicaChanges(sourceReplica, destinationReplica, allocator);
+          if (!result.changed) {
+            return {
+              value: { ok: true, result: {
+                sourceDomainControllerId: sourceDc.id,
+                destinationDomainControllerId: destinationDc.id,
+                partitionId: partition.id,
+                ...result
+              }, directoryRevision: current.runtimeState.directoryRevision },
+              changed: false
+            };
+          }
+
+          synchronizeDirectoryUsn(current, destinationDc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, this.now(), 'directory.replica.synced', {
+            sourceDomainControllerId: sourceDc.id,
+            destinationDomainControllerId: destinationDc.id,
+            partitionId: partition.id,
+            sourceInvocationId: sourceReplica.invocationId,
+            destinationInvocationId: destinationReplica.invocationId,
+            sourceCursor: result.sourceCursor,
+            sourceHighWatermark: result.sourceHighWatermark,
+            objectsApplied: result.objectsApplied,
+            attributesApplied: result.attributesApplied,
+            linksAdded: result.linksAdded,
+            linksRemoved: result.linksRemoved,
+            dnsZonesApplied: result.dnsZonesApplied
+          }, destinationDc.id);
+          return {
+            value: { ok: true, result: {
+              sourceDomainControllerId: sourceDc.id,
+              destinationDomainControllerId: destinationDc.id,
+              partitionId: partition.id,
+              ...result,
+              destinationHighWatermark: destinationReplica.highestCommittedUsn,
+              destinationUpToDatenessVector: destinationReplica.upToDatenessVector
+            }, directoryRevision: current.runtimeState.directoryRevision },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED',
+          cause instanceof Error ? cause.message : 'The Naming Context replication could not be committed.');
+      }
+    }
+
     try {
       const lab = await this.repository.getLab(labId);
       if (!lab.blueprint.machines[callerMachineId]) return failure('DIRECTORY_MACHINE_NOT_FOUND', 'The caller Machine does not exist in this Lab.');
