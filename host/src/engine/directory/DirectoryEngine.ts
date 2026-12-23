@@ -921,6 +921,242 @@ function preflightAdditionalDcJoin(
   };
 }
 
+function cloneDirectoryReplicaForDc(
+  source: DirectoryReplicaState,
+  targetDcId: string,
+  targetInvocationId: string,
+  allocator: { value: number }
+): DirectoryReplicaState {
+  const replica = structuredClone(source);
+  replica.id = makeId('directory-replica');
+  replica.domainControllerId = targetDcId;
+  replica.invocationId = targetInvocationId;
+  replica.mode = 'writable';
+  replica.revision = 0;
+  replica.upToDatenessVector = {
+    ...source.upToDatenessVector,
+    [source.invocationId]: source.highestCommittedUsn
+  };
+
+  for (const object of Object.values(replica.objects)) {
+    object.usnCreated = ++allocator.value;
+    for (const metadata of Object.values(replica.attributeReplicationMetadata)) {
+      if (metadata.objectId === object.id) metadata.localUsn = ++allocator.value;
+    }
+    object.usnChanged = allocator.value;
+  }
+  replica.highestCommittedUsn = allocator.value;
+  replica.upToDatenessVector[targetInvocationId] = allocator.value;
+  return replica;
+}
+
+function promoteAdditionalDc(
+  lab: LabRecord,
+  targetMachineId: string,
+  targetRuntimeId: string,
+  sourceDcId: string,
+  requestedSiteId: string | undefined,
+  expectedRevision: number,
+  dsrmSecretRef: SecretRef,
+  now: number,
+  correlationId: string
+): DirectoryEngineResult<unknown> {
+  if (lab.runtimeState.directoryRevision !== expectedRevision) {
+    return failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed after the additional DC promotion preflight.');
+  }
+  const preflight = preflightAdditionalDcJoin(
+    lab, targetMachineId, targetRuntimeId, sourceDcId, requestedSiteId, now
+  );
+  if (!preflight.ok) return preflight;
+
+  const target = lab.runtimeState.machines[targetMachineId];
+  const membership = target?.domainMembership;
+  if (!target || !membership || !membership.computerName || !membership.machineTrustRef) {
+    return failure('DIRECTORY_DOMAIN_MEMBERSHIP_REQUIRED', 'The target machine no longer has a valid joined Domain membership.');
+  }
+  const domain = lab.runtimeState.domains[membership.domainId];
+  const forest = domain && lab.runtimeState.forests[domain.forestId];
+  const sourceDc = lab.runtimeState.domainControllers[sourceDcId];
+  if (!domain || !forest || !sourceDc) {
+    return failure('DIRECTORY_DC_SOURCE_UNAVAILABLE', 'The source Domain Controller or Forest is no longer available.');
+  }
+
+  const targetDcId = 'dc-' + targetMachineId;
+  if (lab.runtimeState.domainControllers[targetDcId]
+    || Object.values(lab.runtimeState.domainControllers).some(dc => dc.machineId === targetMachineId)) {
+    return failure('DIRECTORY_DC_ALREADY_EXISTS', 'The target Machine already has a Domain Controller record.');
+  }
+
+  const sourceReplicas = Object.values(lab.runtimeState.directoryReplicas)
+    .filter(replica => replica.domainControllerId === sourceDc.id);
+  const forestPartitions = Object.values(lab.runtimeState.directoryPartitions)
+    .filter(partition => partition.forestId === forest.id);
+  if (!forestPartitions.length || forestPartitions.some(partition =>
+    sourceReplicas.filter(replica => replica.partitionId === partition.id && replica.mode === 'writable').length !== 1)) {
+    return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source DC no longer hosts exactly one writable replica for every Forest Naming Context.');
+  }
+
+  const targetInvocationId = crypto.randomUUID();
+  const allocator = { value: 0 };
+  const replicasByPartition = new Map<string, DirectoryReplicaState>();
+  for (const partition of forestPartitions) {
+    const source = sourceReplicas.find(replica =>
+      replica.partitionId === partition.id && replica.mode === 'writable');
+    if (!source) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'A required source Naming Context replica disappeared.');
+    const replica = cloneDirectoryReplicaForDc(source, targetDcId, targetInvocationId, allocator);
+    replicasByPartition.set(partition.id, replica);
+  }
+
+  const configurationReplica = replicasByPartition.get(forest.configurationPartitionId);
+  const domainReplica = replicasByPartition.get(domain.namingContextPartitionId);
+  const configurationPartition = lab.runtimeState.directoryPartitions[forest.configurationPartitionId];
+  const domainPartition = lab.runtimeState.directoryPartitions[domain.namingContextPartitionId];
+  if (!configurationReplica || !domainReplica || !configurationPartition || !domainPartition) {
+    return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The target Configuration or Domain Naming Context replica could not be seeded.');
+  }
+
+  const siteId = requestedSiteId || sourceDc.siteId;
+  const site = siteId ? configurationReplica.objects[siteId] : undefined;
+  const servers = site && Object.values(configurationReplica.objects).find(object =>
+    object.lifecycle === 'live' && object.parentId === site.id
+      && object.rdnValue.toLowerCase() === 'servers' && object.objectClasses.includes('container'));
+  if (!site || site.lifecycle !== 'live' || !servers) {
+    return failure('DIRECTORY_SITE_NOT_FOUND', 'The target Active Directory Site has no Servers container.');
+  }
+
+  const computer = domainReplica.objects[membership.computerObjectId];
+  const domainControllersOu = Object.values(domainReplica.objects).find(object =>
+    object.lifecycle === 'live' && object.rdnValue.toLowerCase() === 'domain controllers'
+      && object.objectClasses.includes('organizationalUnit'));
+  const domainControllersGroup = findPrimaryGroupByRid(domainReplica, domain.domainSid, 516);
+  if (!computer || !domainControllersOu || !domainControllersGroup) {
+    return failure('DIRECTORY_DC_ACCOUNT_MISMATCH', 'The target Computer, Domain Controllers OU or Domain Controllers group is unavailable.');
+  }
+  if (Object.values(configurationReplica.objects).some(object =>
+    object.lifecycle === 'live' && object.parentId === servers.id
+      && object.rdnValue.toLowerCase() === membership.computerName!.toLowerCase())) {
+    return failure('DIRECTORY_OBJECT_EXISTS', 'The target Server object already exists in the selected Site.');
+  }
+
+  const computerName = membership.computerName.toUpperCase();
+  const fqdn = computerName.toLowerCase() + '.' + domain.dnsName.toLowerCase();
+  const server = addObject(configurationReplica, configurationPartition.id, domain.domainSid,
+    now, allocator, ['top', 'server'], 'CN', computerName, servers, {
+      name: stringValue(computerName),
+      serverReference: stringValue(computer.distinguishedName)
+    });
+  const ntdsSettings = addObject(configurationReplica, configurationPartition.id, domain.domainSid,
+    now, allocator, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
+      options: integerValue(0)
+    });
+
+  const servicePrincipalNames = [
+    'HOST/' + computerName,
+    'HOST/' + fqdn,
+    'RestrictedKrbHost/' + computerName,
+    'RestrictedKrbHost/' + fqdn,
+    'LDAP/' + computerName,
+    'LDAP/' + fqdn,
+    'LDAP/' + ntdsSettings.objectGuid.toLowerCase() + '._msdcs.' + domain.dnsName.toLowerCase(),
+    'GC/' + fqdn,
+    'E3514235-4B06-11D1-AB04-00C04FC2DCD2/' + ntdsSettings.objectGuid.toLowerCase()
+      + '/' + domain.domainGuid.toLowerCase()
+  ].map(value => ({ type: 'string' as const, value }));
+  const uniqueError = validateUniqueDirectoryAttributes(lab, domainPartition.id, {
+    servicePrincipalName: servicePrincipalNames
+  }, computer.id);
+  if (uniqueError) return { ok: false, error: uniqueError };
+
+  const subtree = collectDirectorySubtree(domainReplica, computer.id);
+  updateDirectorySubtreeDns(domainReplica, subtree, computer, domainControllersOu, null, allocator, now);
+  computer.attributes.userAccountControl = integerValue(8192);
+  computer.attributes.primaryGroupID = integerValue(516);
+  computer.attributes.servicePrincipalName = servicePrincipalNames;
+  computer.modifiedAt = now;
+  computer.usnChanged = ++allocator.value;
+
+  for (const attributeName of ['userAccountControl', 'primaryGroupID', 'servicePrincipalName']) {
+    const key = computer.id + ':' + attributeName.toLowerCase();
+    const metadata = domainReplica.attributeReplicationMetadata[key];
+    if (!metadata) {
+      return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The target Computer is missing ' + attributeName + ' replication metadata.');
+    }
+    metadata.version += 1;
+    metadata.originatingChangeTime = now;
+    metadata.originatingInvocationId = targetInvocationId;
+    metadata.originatingUsn = computer.usnChanged;
+    metadata.localUsn = computer.usnChanged;
+  }
+
+  addLinkedValue(domainReplica, domainPartition.id, targetInvocationId, allocator,
+    domainControllersGroup.id, computer.id, 'member');
+
+  const sysvolSource = lab.runtimeState.sysvolReplicas[sourceDc.id];
+  if (!sysvolSource) return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source SYSVOL replica is unavailable.');
+  const sysvolReplica = structuredClone(sysvolSource);
+  sysvolReplica.domainControllerId = targetDcId;
+
+  const dc: DomainControllerState = {
+    id: targetDcId,
+    machineId: targetMachineId,
+    domainId: domain.id,
+    serverObjectId: server.id,
+    ntdsSettingsObjectId: ntdsSettings.id,
+    dsrmSecretRef,
+    siteId: site.id,
+    isGlobalCatalog: true,
+    promotionState: 'provisioning',
+    ntdsServiceState: 'stopped'
+  };
+
+  for (const replica of replicasByPartition.values()) {
+    replica.highestCommittedUsn = Math.max(replica.highestCommittedUsn, allocator.value);
+    replica.upToDatenessVector[targetInvocationId] = allocator.value;
+    replica.revision += 1;
+    lab.runtimeState.directoryReplicas[replica.id] = replica;
+  }
+  lab.runtimeState.sysvolReplicas[targetDcId] = sysvolReplica;
+  lab.runtimeState.domainControllers[targetDcId] = dc;
+  target.revision += 1;
+  lab.runtimeState.directoryRevision += 1;
+  lab.metadata.runtimeRevision += 1;
+  appendDirectoryEvent(lab, targetMachineId, correlationId, now, 'directory.dc.provisioning', {
+    domainControllerId: targetDcId,
+    sourceDomainControllerId: sourceDc.id,
+    machineId: targetMachineId,
+    computerObjectId: computer.id,
+    serverObjectId: server.id,
+    ntdsSettingsObjectId: ntdsSettings.id,
+    namingContexts: forestPartitions.map(partition => partition.namingContextDn),
+    invocationId: targetInvocationId,
+    ntdsServiceState: 'stopped'
+  }, targetDcId);
+
+  return {
+    ok: true,
+    result: {
+      domainController: dc,
+      computerAccount: {
+        objectId: computer.id,
+        distinguishedName: computer.distinguishedName,
+        objectSid: computer.objectSid,
+        userAccountControl: 8192,
+        primaryGroupID: 516,
+        servicePrincipalNames: servicePrincipalNames.map(value => value.value)
+      },
+      server,
+      ntdsSettings,
+      replicas: [...replicasByPartition.values()].map(replica => ({
+        id: replica.id, partitionId: replica.partitionId, mode: replica.mode,
+        invocationId: replica.invocationId, highestCommittedUsn: replica.highestCommittedUsn,
+        upToDatenessVector: replica.upToDatenessVector
+      })),
+      sysvolVersion: sysvolReplica.version
+    },
+    directoryRevision: lab.runtimeState.directoryRevision
+  };
+}
+
 function createForest(
   lab: LabRecord,
   callerMachineId: string,
