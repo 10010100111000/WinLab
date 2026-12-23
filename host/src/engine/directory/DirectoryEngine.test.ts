@@ -760,11 +760,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       item.domainControllerId === dc.id && item.partitionId === domainDnsPartition.id)!;
     const secondDnsReplica = Object.values(state().directoryReplicas).find(item =>
       item.domainControllerId === secondDc.id && item.partitionId === domainDnsPartition.id)!;
-    const sourceDnsZone = Object.values(sourceDnsReplica.dnsZones || {})[0];
-    const secondDnsZone = Object.values(secondDnsReplica.dnsZones || {})[0];
+    const sourceDnsZone = Object.values(sourceDnsReplica.dnsZones || {})[0]!;
+    const secondDnsZone = Object.values(secondDnsReplica.dnsZones || {})[0]!;
     expect(secondDnsZone.records).toEqual(sourceDnsZone.records);
     expect(secondDnsZone.records.filter(record => record.type === 'SRV' && record.ownerName === '_ldap._tcp')
-      .map(record => record.data.target).sort()).toEqual([
+      .map(record => (record.data as { target: string }).target).sort()).toEqual([
         'member01.corp.example.test.', 'server02.corp.example.test.'
       ]);
     expect(secondDnsZone.records.filter(record => record.type === 'A' && record.ownerName === '@')
