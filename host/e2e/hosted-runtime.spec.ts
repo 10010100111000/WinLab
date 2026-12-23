@@ -3593,6 +3593,74 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
   });
 });
 
+test('service logon rights create a dedicated service token and process identity', async ({ page }) => {
+  await page.goto('/');
+  const runtime = await getRuntimeFrame(page, 'server-01');
+  await finishOobe(runtime, 'Service-Logon-Model!2026');
+  const result = await runtime.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const administrator = ws.local.user('Administrator');
+    if (!administrator) throw new Error('The local Administrator account is missing.');
+    const adminGroups = ws.local.groupsOf('Administrator')
+      .map((name: string) => ws.local.group(name)).filter(Boolean).map((group: any) => group.sid);
+    ws.shell.startSession('Administrator', {
+      accountAuthority: 'local', principalName: 'Administrator', principalSid: administrator.sid,
+      tokenSids: [administrator.sid, ...adminGroups], logonType: 2,
+      logonTypeName: 'Interactive', authenticationType: 'local'
+    });
+    const created = ws.local.createUser('svc-logon', { password: 'Service-Account!2026' });
+    if (!created.ok) throw new Error('Could not create the service test account: ' + created.error);
+    const account = ws.local.user('svc-logon');
+    const defined = ws.svc.define({
+      name: 'WinLabSvcToken', display: 'WinLab Service Token', startup: 'Manual',
+      status: 'Stopped', logon: 'Local System', path: 'C:\\Program Files\\WinLab\\svc.exe'
+    });
+    const configured = ws.svc.configureLogonAccount('WinLabSvcToken', '.' + String.fromCharCode(92) + 'svc-logon');
+    ws.state.security.userRights = { SeDenyServiceLogonRight: [account.sid] };
+    const denied = ws.svc.start('WinLabSvcToken');
+    const deniedStatus = ws.svc.get('WinLabSvcToken').status;
+    const deniedToken = ws.svc.logonToken('WinLabSvcToken');
+    ws.state.security.userRights = { SeServiceLogonRight: [account.sid] };
+    const allowed = ws.svc.start('WinLabSvcToken');
+    const token = ws.svc.logonToken('WinLabSvcToken');
+    const process = ws.proc.list().find((item: any) => item.services.includes('WinLabSvcToken'));
+    const stopped = ws.svc.stop('WinLabSvcToken', { force: true });
+    const tokenAfterStop = ws.svc.logonToken('WinLabSvcToken');
+    return {
+      defined, configured, denied, deniedStatus, deniedToken,
+      allowed, token, process: process ? {
+        image: process.image, user: process.user, session: process.session,
+        tokenSids: process.tokenSids, authenticationId: process.authenticationId,
+        logonType: process.logonType, principalSid: process.principalSid
+      } : null,
+      stopped, tokenAfterStop,
+      storedState: JSON.stringify(ws.state.services)
+    };
+  });
+  expect(result.defined).toMatchObject({ ok: true, status: 'Stopped' });
+  expect(result.configured).toMatchObject({ ok: true, restartRequired: false });
+  expect(result.denied).toMatchObject({ ok: false, code: 1385 });
+  expect(result.deniedStatus).toBe('Stopped');
+  expect(result.deniedToken).toBeNull();
+  expect(result.allowed).toMatchObject({ ok: true, changed: true, logonType: 5 });
+  expect(result.token).toMatchObject({
+    accountAuthority: 'local', principalName: 'svc-logon',
+    logonType: 5, logonTypeName: 'Service'
+  });
+  expect(result.token.tokenSids).toContain(result.token.principalSid);
+  expect(result.token.tokenSids).toContain('S-1-5-6');
+  expect(result.token.authenticationId).toBeTruthy();
+  expect(result.process).toMatchObject({
+    image: 'svc.exe', user: expect.stringMatching(/\\\\svc-logon$/i),
+    session: 0, principalSid: result.token.principalSid,
+    authenticationId: result.token.authenticationId, logonType: 5
+  });
+  expect(result.process.tokenSids).toContain('S-1-5-6');
+  expect(result.stopped).toMatchObject({ ok: true, changed: true });
+  expect(result.tokenAfterStop).toBeNull();
+  expect(result.storedState).not.toContain('Service-Account!2026');
+});
+
 test('cached domain logons enforce the cached-logon count, replace old verifiers and have no wall-clock TTL', async ({ page }) => {
   await page.goto('/');
   await page.locator('.machine-tab').nth(1).click();
