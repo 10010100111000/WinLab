@@ -55,6 +55,8 @@ export interface DomainMembershipPreparation {
   domainId: DomainId;
   domainControllerId: DomainControllerId;
   computerObjectId: DirectoryObjectId;
+  /** Windows Runtime computer name captured when the member account was prepared. */
+  computerName?: string;
   preparedAt: number;
   machineTrustRef?: MachineTrustReference;
 }
