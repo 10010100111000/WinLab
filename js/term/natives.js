@@ -1138,7 +1138,7 @@
       const tokenSids = token && Array.isArray(token.tokenSids) ? token.tokenSids : identity.tokenSids;
       const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== identity.principalSid);
       const denyOnlySids = new Set(token && Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
-      const domainLogon = identity.logonType === 'domain';
+      const domainLogon = identity.accountAuthority === 'domain';
       const localGroups = new Map(WS.sys.isDC() ? [] : WS.local.groups().map(group => [
         group.sid, (group.builtin ? 'BUILTIN' : WS.sys.name) + '\\' + group.name
       ]));
@@ -1175,8 +1175,8 @@
     if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
       // Use the desktop logon, not the machine's role, current AD membership,
       // or the local account with the same name on a domain member.
-      const authority = identity?.logonType === 'domain' ? identity.domainNetbiosName || identity.domain
-        : identity?.logonType === 'local' ? WS.sys.name : null;
+      const authority = identity?.accountAuthority === 'domain' ? identity.domainNetbiosName || identity.domain
+        : identity?.accountAuthority === 'local' ? WS.sys.name : null;
       if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
         io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
         return 1;
@@ -1192,7 +1192,7 @@
       } else io.writeLine(account);
       return 0;
     }
-    if (hostedDC() || (WS.runtime?.hosted && identity?.logonType === 'domain')) {
+    if (hostedDC() || (WS.runtime?.hosted && identity?.accountAuthority === 'domain')) {
       return unsupportedDomainTool(io, 'whoami ' + argv.join(' '));
     }
     const user = (WS.session && WS.session.user) || 'Administrator';
