@@ -768,7 +768,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         'member01.corp.example.test.', 'server02.corp.example.test.'
       ]);
     expect(secondDnsZone.records.filter(record => record.type === 'A' && record.ownerName === '@')
-      .map(record => record.data.address).sort()).toEqual(['192.168.10.10', '192.168.10.11']);
+      .map(record => (record.data as { address: string }).address).sort()).toEqual(['192.168.10.10', '192.168.10.11']);
 
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
       .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
