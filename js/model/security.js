@@ -127,7 +127,7 @@
     if (Number.isSafeInteger(value)) {
       return Object.keys(LOGON_TYPES).find(name => LOGON_TYPES[name] === value) || null;
     }
-    const normalized = String(value || '').replace(/[-_\\s]/g, '').toLowerCase();
+    const normalized = String(value || '').replace(/[-_\s]/g, '').toLowerCase();
     return Object.keys(LOGON_TYPES).find(name => name.toLowerCase() === normalized) || null;
   }
   function effectiveUacBoolean(key, fallback) {
@@ -546,7 +546,7 @@
       if (!allowed) {
         const rights = WS.state.security.userRights || {};
         const denied = Array.isArray(rights[policy.deny])
-          && rights[policy.deny].some(value => tokenSids.some(sid => String(sid).replace(/^\\*/, '').toLowerCase() === String(value).replace(/^\\*/, '').toLowerCase()));
+          && rights[policy.deny].some(value => tokenSids.some(sid => String(sid).replace(/^[*]/, '').toLowerCase() === String(value).replace(/^[*]/, '').toLowerCase()));
         return {
           ok: false, code: denied ? 'LogonTypeDenied' : 'LogonTypeNotAllowed',
           reason: denied ? 'denied' : 'not-allowed',
