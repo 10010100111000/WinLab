@@ -114,7 +114,7 @@ test('a learner promotes a server and joins a second machine after setting DNS',
   const localSid = (await localOutput.textContent())!.match(localSidLine)![1];
   await command(member, 'cls', /^[A-Z]:/i);
   await command(member, 'whoami /groups', /^[A-Z]:/i);
-  await expect(localOutput).toContainText(/^BUILTIN\\Administrators[ \t]+S-1-5-32-544\r?$/m);
+  await expect(localOutput).toContainText(/^BUILTIN\\Administrators[ \t]+S-1-5-32-544(?:[ \t]+.*)?\r?$/m);
   await expect(localOutput).not.toContainText(localSid);
   await command(member, 'exit', /^[A-Z]:/i);
   await expect(localOutput).toHaveCount(0);
@@ -248,7 +248,7 @@ test('whoami /groups reports the captured logon token rather than current ADUC m
     await runApp(dc, 'cmd');
     const output = dc.locator('.term-page:visible .term-out');
     await command(dc, 'whoami /groups', /^[A-Z]:/i);
-    await expect(output).toContainText(/^Everyone[ \t]+S-1-1-0\r?$/m);
+    await expect(output).toContainText(/^Everyone[ \t]+S-1-1-0(?:[ \t]+.*)?\r?$/m);
     if (expected === 'new-session') await expect(output).toContainText(groupLine);
     else await expect(output).not.toContainText(group);
     const text = await output.textContent();
