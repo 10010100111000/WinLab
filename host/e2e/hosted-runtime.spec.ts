@@ -1496,7 +1496,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
   await clientFrame.locator('#overlays .overlay.lock').click();
   const refreshedGroupLogin = clientFrame.locator('#overlays .overlay.login');
-  await refreshedGroupLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  const refreshedUserField = refreshedGroupLogin.getByPlaceholder('User name', { exact: true });
+  const refreshedUserInitial = await refreshedUserField.inputValue();
+  await refreshedUserField.fill('INTEGRATION\\Administrator');
+  const refreshedUserAfterFill = await refreshedUserField.inputValue();
   await refreshedGroupLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
   await refreshedGroupLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   // Welcome is transient; verify the authoritative desktop transition and
@@ -1522,6 +1525,8 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       return {
         message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
         attemptedUser: (document.querySelector('#overlays .overlay.login input[type="text"]') as HTMLInputElement | null)?.value || '',
+        userFieldInitial: '${refreshedUserInitial}',
+        userFieldAfterFill: '${refreshedUserAfterFill}',
         systemDomain: ws.state.system.domain,
         computerName: ws.sys.name,
         domainRole: ws.state.system.domainRole,
