@@ -3164,6 +3164,19 @@ export class DirectoryEngine {
     const mutationObjectResult = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord) =>
       projectReadableObject(lab, replica, object) || { id: object.id, redacted: true };
 
+    const findCallerReplicaContaining = (lab: LabRecord, objectId: string): DirectoryReplicaState | undefined => {
+      const replicas = Object.values(lab.runtimeState.directoryReplicas);
+      const callerDcId = authContext?.domainControllerId
+        ?? Object.values(lab.runtimeState.domainControllers).find(dc =>
+          dc.machineId === callerMachineId && dc.promotionState === 'active' && dc.ntdsServiceState === 'running')?.id;
+      if (callerDcId) {
+        const localReplica = replicas.find(replica =>
+          replica.domainControllerId === callerDcId && !!replica.objects[objectId]);
+        if (localReplica || authContext) return localReplica;
+      }
+      return replicas.find(replica => !!replica.objects[objectId]);
+    };
+
     const canReadDescriptor = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): boolean =>
       !authContext || (isReadableIdentity(lab, replica, object)
         && checkAccess(lab, replica, object, DirectoryAccessMask.ReadControl).granted);
@@ -3320,9 +3333,8 @@ export class DirectoryEngine {
         if (!isDirectoryAuthContextCurrent(lab, authContext, callerMachineId, runtimeId, this.now())) {
           return failure('DIRECTORY_NOT_AUTHORIZED', 'The Host Authentication Context is invalid or expired.');
         }
-        const located = Object.values(lab.runtimeState.directoryReplicas)
-          .map(replica => ({ replica, object: replica.objects[accessArguments.objectId] }))
-          .find(item => !!item.object);
+        const locatedReplica = findCallerReplicaContaining(lab, accessArguments.objectId);
+        const located = locatedReplica ? { replica: locatedReplica, object: locatedReplica.objects[accessArguments.objectId] } : undefined;
         if (!located || !located.object || located.object.lifecycle !== 'live') {
           return failure('DIRECTORY_NOT_FOUND', 'The target Directory Object does not exist.');
         }
@@ -4432,14 +4444,14 @@ export class DirectoryEngine {
               actualRevision: current.runtimeState.directoryRevision
             }), changed: false };
           }
-          const located = Object.values(current.runtimeState.directoryReplicas)
-            .map(replica => ({ replica, object: replica.objects[updateArguments.objectId] }))
-            .find(item => !!item.object);
-          if (!located || !located.object) return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.'), changed: false };
-          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, located.replica.partitionId);
+          const sourceReplica = Object.values(current.runtimeState.directoryReplicas)
+            .find(replica => !!replica.objects[updateArguments.objectId]);
+          if (!sourceReplica) return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, sourceReplica.partitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
-          if (writer.replica.id !== located.replica.id) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The caller DC does not own the selected Directory Replica.'), changed: false };
-          const object = located.object;
+          const replica = writer.replica;
+          const object = replica.objects[updateArguments.objectId];
+          if (!object) return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The Directory Object is not present on the calling DC replica.'), changed: false };
           if (isPendingJoinAccount(current, object.id)) {
             return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'Pending join accounts require the dedicated membership lifecycle.'), changed: false };
           }
@@ -4466,7 +4478,7 @@ export class DirectoryEngine {
           for (const attributeName of Object.keys(attributes)) {
             const attributePermission = checkAccess(
               current,
-              located.replica,
+              replica,
               object,
               DirectoryAccessMask.WriteProperty,
               undefined,
@@ -4494,22 +4506,22 @@ export class DirectoryEngine {
               object.attributes[attributeName] = structuredClone(values);
             }
             const metadataKey = object.id + ':' + key;
-            const previous = located.replica.attributeReplicationMetadata[metadataKey];
+            const previous = replica.attributeReplicationMetadata[metadataKey];
             const usn = ++allocator.value;
-            located.replica.attributeReplicationMetadata[metadataKey] = {
+            replica.attributeReplicationMetadata[metadataKey] = {
               objectId: object.id,
               attributeName,
               version: (previous?.version || 0) + 1,
               originatingChangeTime: this.now(),
-              originatingInvocationId: located.replica.invocationId,
+              originatingInvocationId: replica.invocationId,
               originatingUsn: usn,
               localUsn: usn
             };
           }
           object.modifiedAt = this.now();
           object.usnChanged = allocator.value;
-          located.replica.highestCommittedUsn = allocator.value;
-          located.replica.revision += 1;
+          replica.highestCommittedUsn = allocator.value;
+          replica.revision += 1;
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
           current.runtimeState.directoryRevision += 1;
           current.metadata.runtimeRevision += 1;
@@ -4519,7 +4531,7 @@ export class DirectoryEngine {
             attributes: Object.keys(attributes)
           }, writer.dc.id);
           return {
-            value: { ok: true, result: mutationObjectResult(current, located.replica, object), directoryRevision: current.runtimeState.directoryRevision },
+            value: { ok: true, result: mutationObjectResult(current, replica, object), directoryRevision: current.runtimeState.directoryRevision },
             changed: true
           };
         });
@@ -4539,25 +4551,32 @@ export class DirectoryEngine {
               actualRevision: current.runtimeState.directoryRevision
             }), changed: false };
           }
-          const groupReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[membershipArguments.groupId]);
-          const group = groupReplica?.objects[membershipArguments.groupId];
-          if (!groupReplica || !group) return { value: failure('DIRECTORY_NOT_FOUND', 'The target Group does not exist.'), changed: false };
-          const memberReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[membershipArguments.memberId]);
-          const member = memberReplica?.objects[membershipArguments.memberId];
-          if (!memberReplica || !member) return { value: failure('DIRECTORY_NOT_FOUND', 'The target Group member does not exist.'), changed: false };
-          if (groupReplica.id !== memberReplica.id || group.partitionId !== member.partitionId) {
+          const groupSourceReplica = Object.values(current.runtimeState.directoryReplicas)
+            .find(replica => !!replica.objects[membershipArguments.groupId]);
+          const memberSourceReplica = Object.values(current.runtimeState.directoryReplicas)
+            .find(replica => !!replica.objects[membershipArguments.memberId]);
+          if (!groupSourceReplica || !groupSourceReplica.objects[membershipArguments.groupId]) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The target Group does not exist.'), changed: false };
+          }
+          if (!memberSourceReplica || !memberSourceReplica.objects[membershipArguments.memberId]) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The target Group member does not exist.'), changed: false };
+          }
+          if (groupSourceReplica.partitionId !== memberSourceReplica.partitionId) {
             return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Cross-Naming-Context and cross-Domain group membership is not supported in Directory Engine v1.'), changed: false };
+          }
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, groupSourceReplica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const groupReplica = writer.replica;
+          const group = groupReplica.objects[membershipArguments.groupId];
+          const member = groupReplica.objects[membershipArguments.memberId];
+          if (!group || !member) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The Group or member is not present on the calling DC replica.'), changed: false };
           }
           if (group.lifecycle !== 'live' || !group.objectClasses.includes('group')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The source object must be a live Group.'), changed: false };
           }
           if (member.lifecycle !== 'live') return { value: failure('DIRECTORY_NOT_FOUND', 'A deleted Directory Object cannot be added to or removed from a Group.'), changed: false };
-          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, groupReplica.partitionId);
-          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
-          if (writer.replica.id !== groupReplica.id) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
-          }
-          const membershipPermission = checkAccess(current, groupReplica, group, DirectoryAccessMask.WriteProperty);
+                    const membershipPermission = checkAccess(current, groupReplica, group, DirectoryAccessMask.WriteProperty);
           if (!membershipPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the Group.', membershipPermission.result as unknown as Record<string, unknown>), changed: false };
           }
@@ -4643,18 +4662,30 @@ export class DirectoryEngine {
               actualRevision: current.runtimeState.directoryRevision
             }), changed: false };
           }
-          const objectReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[primaryGroupArguments.objectId]);
-          const object = objectReplica?.objects[primaryGroupArguments.objectId];
-          if (!objectReplica || !object || object.lifecycle !== 'live') {
+          const objectSourceReplica = Object.values(current.runtimeState.directoryReplicas)
+            .find(replica => !!replica.objects[primaryGroupArguments.objectId]);
+          const groupSourceReplica = Object.values(current.runtimeState.directoryReplicas)
+            .find(replica => !!replica.objects[primaryGroupArguments.groupId]);
+          if (!objectSourceReplica || !objectSourceReplica.objects[primaryGroupArguments.objectId]) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The target User or Computer does not exist.'), changed: false };
+          }
+          if (!groupSourceReplica || !groupSourceReplica.objects[primaryGroupArguments.groupId]
+            || groupSourceReplica.partitionId !== objectSourceReplica.partitionId) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The primary Group must exist in the same Domain Naming Context.'), changed: false };
+          }
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, objectSourceReplica.partitionId);
+          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
+          const objectReplica = writer.replica;
+          const object = objectReplica.objects[primaryGroupArguments.objectId];
+          const group = objectReplica.objects[primaryGroupArguments.groupId];
+          if (!object || !group) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The User, Computer or primary Group is not present on the calling DC replica.'), changed: false };
+          }
+          if (object.lifecycle !== 'live') {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The target User or Computer does not exist.'), changed: false };
           }
           if (isPendingJoinAccount(current, object.id)) {
             return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'Pending join accounts require the dedicated membership lifecycle.'), changed: false };
-          }
-          const groupReplica = Object.values(current.runtimeState.directoryReplicas).find(replica => !!replica.objects[primaryGroupArguments.groupId]);
-          const group = groupReplica?.objects[primaryGroupArguments.groupId];
-          if (!groupReplica || !group || groupReplica.id !== objectReplica.id) {
-            return { value: failure('DIRECTORY_NOT_FOUND', 'The primary Group must exist in the same Domain Naming Context.'), changed: false };
           }
           if (!isUserOrComputer(object)) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'primaryGroupID can only be assigned to a User or Computer object.'), changed: false };
@@ -4662,12 +4693,7 @@ export class DirectoryEngine {
           if (group.lifecycle !== 'live' || !group.objectClasses.includes('group')) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The primary Group must be a live Group object.'), changed: false };
           }
-          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, objectReplica.partitionId);
-          if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
-          if (writer.replica.id !== objectReplica.id) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
-          }
-          const primaryGroupPermission = checkAccess(current, objectReplica, object, DirectoryAccessMask.WriteProperty);
+                    const primaryGroupPermission = checkAccess(current, objectReplica, object, DirectoryAccessMask.WriteProperty);
           if (!primaryGroupPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the User or Computer.', primaryGroupPermission.result as unknown as Record<string, unknown>), changed: false };
           }
@@ -4730,18 +4756,19 @@ export class DirectoryEngine {
               actualRevision: current.runtimeState.directoryRevision
             }), changed: false };
           }
-          const replica = Object.values(current.runtimeState.directoryReplicas)
+          const sourceReplica = Object.values(current.runtimeState.directoryReplicas)
             .find(candidate => !!candidate.objects[objectId]);
-          const object = replica?.objects[objectId];
-          if (!replica || !object || object.lifecycle !== 'live') {
+          if (!sourceReplica) {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The target Directory Object does not exist.'), changed: false };
           }
-          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, replica.partitionId);
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, sourceReplica.partitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
-          if (writer.replica.id !== replica.id) {
-            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The calling Domain Controller does not own the selected Directory Replica.'), changed: false };
+          const replica = writer.replica;
+          const object = replica.objects[objectId];
+          if (!object || object.lifecycle !== 'live') {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The target Directory Object is not present on the calling DC replica.'), changed: false };
           }
-          const descriptor = object.securityDescriptorId
+                    const descriptor = object.securityDescriptorId
             ? replica.securityDescriptors[object.securityDescriptorId]
             : undefined;
           if (!descriptor) return { value: failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.'), changed: false };
@@ -4876,18 +4903,17 @@ export class DirectoryEngine {
               actualRevision: current.runtimeState.directoryRevision
             }), changed: false };
           }
-          const located = Object.values(current.runtimeState.directoryReplicas)
-            .map(replica => ({ replica, object: replica.objects[mutation.arguments.objectId] }))
-            .find(item => !!item.object);
-          if (!located || !located.object) return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.'), changed: false };
-          const object = located.object;
-          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, located.replica.partitionId);
+          const sourceReplica = Object.values(current.runtimeState.directoryReplicas)
+            .find(replica => !!replica.objects[mutation.arguments.objectId]);
+          if (!sourceReplica) return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object was not found.'), changed: false };
+          const writer = findDirectoryWriter(current, callerMachineId, runtimeId, sourceReplica.partitionId);
           if (!writer.ok) return { value: { ok: false, error: writer.error }, changed: false };
-          if (writer.replica.id !== located.replica.id) return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The caller DC does not own the selected Directory Replica.'), changed: false };
-          if (object.namingContextRoot || isProtectedDirectoryObject(object) || isPendingJoinAccount(current, object.id)) {
+          const replica = writer.replica;
+          const object = replica.objects[mutation.arguments.objectId];
+          if (!object) return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The Directory Object is not present on the calling DC replica.'), changed: false };
+                    if (object.namingContextRoot || isProtectedDirectoryObject(object) || isPendingJoinAccount(current, object.id)) {
             return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The selected Directory Object is protected from this operation.'), changed: false };
           }
-          const replica = located.replica;
           const subtree = collectDirectorySubtree(replica, object.id);
           const subtreeIds = new Set(subtree.map(item => item.id));
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
@@ -5413,8 +5439,9 @@ export class DirectoryEngine {
         }
         case 'gpo.effective': {
           const target = Object.values(lab.runtimeState.directoryReplicas)
-            .filter(replica => !request.arguments.domainControllerId
-              || replica.domainControllerId === request.arguments.domainControllerId)
+            .filter(replica => request.arguments.domainControllerId
+              ? replica.domainControllerId === request.arguments.domainControllerId
+              : (!authContext || replica.domainControllerId === authContext.domainControllerId))
             .flatMap(replica => Object.values(replica.objects).map(object => ({ replica, object })))
             .find(entry => entry.object.id === request.arguments.targetObjectId);
           if (!target || target.object.lifecycle !== 'live') {
@@ -5673,7 +5700,7 @@ export class DirectoryEngine {
         }
         case 'security-descriptor.get': {
           const objectId = request.arguments.objectId;
-          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
+          const replica = findCallerReplicaContaining(lab, objectId);
           const object = replica?.objects[objectId];
           if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
           if (!canReadDescriptor(lab, replica, object)) return failure('DIRECTORY_NOT_AUTHORIZED', 'Reading a Security Descriptor requires READ_CONTROL.');
@@ -5684,7 +5711,7 @@ export class DirectoryEngine {
         }
         case 'security-descriptor.effective.get': {
           const objectId = request.arguments.objectId;
-          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
+          const replica = findCallerReplicaContaining(lab, objectId);
           const object = replica?.objects[objectId];
           if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
           const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
@@ -5732,7 +5759,7 @@ export class DirectoryEngine {
         }
         case 'group.members.list': {
           const groupId = request.arguments.groupId;
-          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[groupId]);
+          const replica = findCallerReplicaContaining(lab, groupId);
           const group = replica?.objects[groupId];
           if (!replica || !group || group.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Group does not exist.');
           if (!group.objectClasses.includes('group')) return failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected Directory Object is not a Group.');
@@ -5757,7 +5784,7 @@ export class DirectoryEngine {
         }
         case 'object.memberof.list': {
           const objectId = request.arguments.objectId;
-          const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[objectId]);
+          const replica = findCallerReplicaContaining(lab, objectId);
           const object = replica?.objects[objectId];
           if (!replica || !object || object.lifecycle !== 'live') return failure('DIRECTORY_NOT_FOUND', 'The requested Directory Object does not exist.');
           const domain = Object.values(lab.runtimeState.domains).find(item => item.namingContextPartitionId === replica.partitionId);

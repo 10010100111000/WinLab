@@ -847,12 +847,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       groupId: concurrentGroup.id,
       memberId: concurrentUser.id,
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-concurrent-add-first-dc');
+    }, 'corr-drs-concurrent-add-first-dc', context);
     const secondDcConcurrentAdd = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'group.member.add', {
       groupId: concurrentGroup.id,
       memberId: concurrentUser.id,
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-concurrent-add-second-dc');
+    }, 'corr-drs-concurrent-add-second-dc', secondDcContext);
     expect(firstDcConcurrentAdd.ok).toBe(true);
     expect(secondDcConcurrentAdd.ok).toBe(true);
     const firstDcConcurrentLink = Object.values(sourceDomainReplica().linkedValues).find(link =>
@@ -886,17 +886,38 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(destinationConcurrentLinksAfterReverse[0].id).toBe(convergedConcurrentLinkId);
     expect(sourceDomainReplica().deletedLinkedValues[losingConcurrentLinkId]).toBeDefined();
 
-    const changedUser = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
+    const changedUser = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'object.update', {
       objectId: drsUser.id,
       attributes: { displayName: [{ type: 'string', value: 'DRS User v2' }] },
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-update-user');
-    expect(changedUser.ok).toBe(true);
-    expect(await syncDomain('corr-drs-attribute-update')).toMatchObject({
-      ok: true, result: { attributesApplied: expect.any(Number) }
-    });
-    expect(destinationDomainReplica().objects[drsUser.id].attributes.displayName)
+    }, 'corr-drs-update-user', secondDcContext);
+    if (!changedUser.ok) throw new Error('Second DC object.update failed: ' + JSON.stringify(changedUser));
+    const reverseAttributeSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-attribute-update');
+    expect(reverseAttributeSync).toMatchObject({ ok: true, result: { attributesApplied: expect.any(Number) } });
+    expect(sourceDomainReplica().objects[drsUser.id].attributes.displayName)
       .toEqual([{ type: 'string', value: 'DRS User v2' }]);
+
+    const primaryGroupUser = await createDirectoryObject('user', 'drs-primary-user');
+    const primaryGroupTarget = await createDirectoryObject('group', 'DRS-Primary-Group');
+    expect(await syncDomain('corr-drs-primary-group-seed')).toMatchObject({ ok: true });
+    const primaryGroupChange = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'object.primary-group.set', {
+      objectId: primaryGroupUser.id,
+      groupId: primaryGroupTarget.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-primary-group-set', secondDcContext);
+    if (!primaryGroupChange.ok) throw new Error('Second DC primaryGroupID write failed: ' + JSON.stringify(primaryGroupChange));
+    const reversePrimaryGroupSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-primary-group-replication');
+    expect(reversePrimaryGroupSync).toMatchObject({ ok: true, result: { attributesApplied: expect.any(Number) } });
+    expect(sourceDomainReplica().objects[primaryGroupUser.id].attributes.primaryGroupID)
+      .toEqual(destinationDomainReplica().objects[primaryGroupUser.id].attributes.primaryGroupID);
 
     const removedMember = await engine.execute(labId, 'server-02', runtimeId, 'group.member.remove', {
       groupId: drsGroup.id, memberId: drsUser.id,
@@ -912,6 +933,31 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(Object.values(destinationDomainReplica().deletedLinkedValues).some(link =>
       link.sourceObjectId === drsGroup.id && link.targetObjectId === drsUser.id
     )).toBe(true);
+
+    const aclAce = {
+      aceType: 'allow' as const,
+      trusteeSid: 'S-1-5-11',
+      accessMask: 0x20,
+      inheritanceFlags: [],
+      propagationFlags: [],
+      inherited: false as const
+    };
+    const aclWrite = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'security-descriptor.ace.add', {
+      objectId: drsUser.id,
+      section: 'dacl',
+      ace: aclAce,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-second-dc-acl-write', secondDcContext);
+    if (!aclWrite.ok) throw new Error('Second DC ACL write failed: ' + JSON.stringify(aclWrite));
+    const aclReverseSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-second-dc-acl-replication');
+    expect(aclReverseSync).toMatchObject({ ok: true });
+    const sourceAclObject = sourceDomainReplica().objects[drsUser.id];
+    const sourceAcl = sourceDomainReplica().securityDescriptors[sourceAclObject.securityDescriptorId!];
+    expect(sourceAcl.dacl).toContainEqual(aclAce);
 
     const savedCursor = destinationDomainReplica().upToDatenessVector[sourceDomainReplica().invocationId];
     destinationDomainReplica().upToDatenessVector[sourceDomainReplica().invocationId] =
