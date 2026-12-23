@@ -3745,13 +3745,13 @@ export class DirectoryEngine {
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
           for (const link of relatedLinks) {
-            delete writer.replica.linkedValues[link.id];
-            allocator.value += 1;
+            tombstoneLinkedValue(writer.replica, link.id, allocator);
           }
           const now = this.now();
           gpo.lifecycle = 'deleted';
           gpo.modifiedAt = now;
           gpo.usnChanged = ++allocator.value;
+          recordObjectReplicationChange(writer.replica, gpo, now, gpo.usnChanged);
           writer.replica.highestCommittedUsn = allocator.value;
           writer.replica.revision += 1;
           for (const path of ownedPaths) delete sysvol.files[path];
@@ -3935,8 +3935,7 @@ export class DirectoryEngine {
           const originalOptions = existing?.options || 0;
           const originalOrders = new Map(links.map(link => [link.id, link.order || 1]));
           if (action === 'unlink') {
-            delete writer.replica.linkedValues[existing!.id];
-            allocator.value += 1;
+            tombstoneLinkedValue(writer.replica, existing!.id, allocator);
             links.splice(links.findIndex(link => link.id === existing!.id), 1);
           } else if (action === 'link') {
             const flags = (argumentsValue.enabled === false ? 1 : 0) | (argumentsValue.enforced === true ? 2 : 0);
@@ -4560,6 +4559,7 @@ export class DirectoryEngine {
             .map(candidate => candidate.highestCommittedUsn)) };
           object.modifiedAt = this.now();
           object.usnChanged = ++allocator.value;
+          recordObjectReplicationChange(replica, object, this.now(), object.usnChanged);
           replica.highestCommittedUsn = allocator.value;
           replica.revision += 1;
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
@@ -4671,13 +4671,13 @@ export class DirectoryEngine {
             }
             for (const [linkId, link] of Object.entries(replica.linkedValues)) {
               if (link.sourceObjectId === object.id || link.targetObjectId === object.id) {
-                delete replica.linkedValues[linkId];
-                allocator.value += 1;
+                tombstoneLinkedValue(replica, linkId, allocator);
               }
             }
             object.lifecycle = 'deleted';
             object.modifiedAt = now;
             object.usnChanged = ++allocator.value;
+            recordObjectReplicationChange(replica, object, now, object.usnChanged);
             replica.highestCommittedUsn = allocator.value;
             replica.revision += 1;
           } else {
@@ -4700,6 +4700,7 @@ export class DirectoryEngine {
             object.lifecycle = 'live';
             object.modifiedAt = now;
             object.usnChanged = ++allocator.value;
+            recordObjectReplicationChange(replica, object, now, object.usnChanged);
             replica.highestCommittedUsn = allocator.value;
             replica.revision += 1;
           }
