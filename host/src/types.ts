@@ -501,6 +501,7 @@ export interface DirectoryLinkedValue {
   version: number;
   originatingInvocationId: string;
   originatingUsn: number;
+  localUsn: number;
 }
 
 export interface AccessControlEntry {
