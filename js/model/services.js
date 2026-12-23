@@ -345,6 +345,7 @@
     const c = Object.assign({ startup: 'Automatic', status: 'Running', logon: 'Local System', desc: '', feature: null }, def);
     const i = list.findIndex(x => x.name.toLowerCase() === c.name.toLowerCase());
     if (i >= 0) list[i] = c; else list.push(c);
+    serviceLogonSessions.delete(c.name);
     const state = WS.state.services.state[c.name] = {
       startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: c.logonIdentity || null
     };
@@ -376,6 +377,14 @@
     /** on('status', (name, status) => ...) fires when a service starts or stops outside a boot (boot uses WS.sys.on('boot')). */
     on(event, fn) { if (event === 'status') statusHooks.push(fn); },
     /** Used by models when a role (e.g. AD DS) brings its services up outside a feature install. */
-    reset(name) { const c = cat(name); if (c) { WS.state.services.state[c.name] = { startup: c.startup, status: 'Stopped' }; if (c.status === 'Running') setStatus(c, 'Running'); } }
+    reset(name) {
+      const c = cat(name);
+      if (!c) return notFound(name);
+      serviceLogonSessions.delete(c.name);
+      WS.state.services.state[c.name] = {
+        startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: null
+      };
+      return c.status === 'Running' ? start(c.name) : { ok: true, changed: true };
+    }
   };
 })();
