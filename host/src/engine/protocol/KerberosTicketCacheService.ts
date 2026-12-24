@@ -6,7 +6,7 @@ import { KerberosAsClient } from './KerberosAsClient';
 import { KerberosTgsClient } from './KerberosTgsClient';
 import { kerberosAesEncrypt } from './KerberosAesCrypto';
 import { encodeApReq, encodeAuthenticator } from './KerberosTgsWire';
-import { encodeSpnegoInitialToken } from './KerberosGssWire';
+import { encodeKerberosGssApReq, encodeSpnegoInitialToken } from './KerberosGssWire';
 import type { KerberosKdcEngine } from './KerberosKdcEngine';
 import type { CldapDcLocator } from './CldapEngine';
 
@@ -80,6 +80,15 @@ function randomSequenceNumber(cryptoProvider: Crypto): number {
 
 export interface KerberosSpnegoClientToken {
   authorization: string;
+  servicePrincipalName: string;
+  clientName: string;
+  endTime: string;
+}
+
+export interface KerberosRpcApRequest {
+  apReqToken: Uint8Array;
+  ticketSessionKey: Uint8Array;
+  authenticator: { ctime: Date; cusec: number; sequenceNumber: number };
   servicePrincipalName: string;
   clientName: string;
   endTime: string;
@@ -239,6 +248,109 @@ export class KerberosTicketCacheService {
       return { ok: true, result: this.cache.list(scope, this.now()) };
     } finally {
       clearServiceTicket(acquired.result);
+    }
+  }
+
+  /**
+   * Create the one-use Kerberos GSS AP-REQ used by connection-oriented RPC.
+   * This differs from the HTTP Negotiate profile: RPC requires mutual
+   * authentication and negotiates GSS integrity/confidentiality at bind time.
+   */
+  async createRpcApRequest(
+    labId: string,
+    machineId: string,
+    runtimeId: string,
+    request: unknown
+  ): Promise<Result<KerberosRpcApRequest>> {
+    const parsed = ServiceTicketRequestSchema.safeParse(request);
+    if (!parsed.success) {
+      return fail('KRB_CACHE_INVALID_REQUEST', 'A service principal name in service/host form is required.');
+    }
+
+    const servicePrincipalName = parsed.data.servicePrincipalName;
+    const ticket = this.cache.getServiceTicket(
+      { labId, machineId, runtimeId },
+      servicePrincipalName,
+      this.now()
+    );
+    if (!ticket) {
+      return fail('KRB_CACHE_SERVICE_TICKET_REQUIRED',
+        'No valid service ticket is cached for this SPN. Run klist get first.');
+    }
+
+    const now = this.now();
+    const expectedKeyLength = ticket.sessionKey.etype === 17 ? 16
+      : ticket.sessionKey.etype === 18 ? 32 : 0;
+    if (ticket.servicePrincipalName.toLowerCase() !== servicePrincipalName.toLowerCase()
+      || ticket.endTime.getTime() <= now
+      || ticket.startTime.getTime() > now + 5 * 60 * 1000
+      || expectedKeyLength === 0
+      || ticket.sessionKey.value.length !== expectedKeyLength) {
+      clearServiceTicket(ticket);
+      return fail('KRB_CACHE_SERVICE_TICKET_INVALID',
+        'The cached service ticket is not valid for Kerberos RPC AP-REQ construction.');
+    }
+
+    const checksum = new Uint8Array(24);
+    const checksumView = new DataView(checksum.buffer, checksum.byteOffset, checksum.byteLength);
+    checksumView.setUint32(0, 16, true);
+    // RFC 4121 GSS_C_MUTUAL_FLAG | REPLAY_FLAG | SEQUENCE_FLAG |
+    // CONF_FLAG | INTEG_FLAG. Delegation and channel bindings are not requested.
+    checksumView.setUint32(20, 0x3e, true);
+    const ctime = new Date(Math.floor(now / 1000) * 1000);
+    const cusec = randomMicroseconds(this.cryptoProvider);
+    const sequenceNumber = randomSequenceNumber(this.cryptoProvider);
+    let authenticatorPlaintext: Uint8Array | null = null;
+    let authenticatorCiphertext: Uint8Array | null = null;
+    let apReq: Uint8Array | null = null;
+    let apReqToken: Uint8Array | null = null;
+    let sessionKeyCopy: Uint8Array | null = null;
+    let returned = false;
+    try {
+      authenticatorPlaintext = encodeAuthenticator({
+        crealm: ticket.realm.toUpperCase(),
+        cname: { nameType: 1, nameString: [ticket.clientName] },
+        checksum: { type: 0x8003, value: checksum },
+        cusec,
+        ctime,
+        sequenceNumber
+      });
+      authenticatorCiphertext = await kerberosAesEncrypt(
+        ticket.sessionKey.value, 11, authenticatorPlaintext, this.cryptoProvider
+      );
+      apReq = encodeApReq({
+        apOptions: Uint8Array.of(0x20, 0, 0, 0),
+        ticket: ticket.ticket,
+        authenticator: {
+          etype: ticket.sessionKey.etype,
+          cipher: authenticatorCiphertext
+        }
+      });
+      apReqToken = encodeKerberosGssApReq(apReq);
+      sessionKeyCopy = Uint8Array.from(ticket.sessionKey.value);
+      const result: KerberosRpcApRequest = {
+        apReqToken,
+        ticketSessionKey: sessionKeyCopy,
+        authenticator: { ctime, cusec, sequenceNumber },
+        servicePrincipalName: ticket.servicePrincipalName,
+        clientName: ticket.clientName,
+        endTime: ticket.endTime.toISOString()
+      };
+      returned = true;
+      return { ok: true, result };
+    } catch (cause) {
+      return fail('KRB_CACHE_RPC_APREQ_FAILED',
+        cause instanceof Error ? cause.message : 'The Host could not construct a Kerberos RPC AP-REQ.');
+    } finally {
+      checksum.fill(0);
+      authenticatorPlaintext?.fill(0);
+      authenticatorCiphertext?.fill(0);
+      apReq?.fill(0);
+      if (!returned) {
+        apReqToken?.fill(0);
+        sessionKeyCopy?.fill(0);
+      }
+      clearServiceTicket(ticket);
     }
   }
 

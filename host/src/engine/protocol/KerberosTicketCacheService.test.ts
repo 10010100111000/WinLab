@@ -31,7 +31,7 @@ function makeServiceTicket():NonNullable<ReturnType<KerberosTicketCache['getServ
 describe('Kerberos RPC AP-REQ creation from a cached service ticket',()=>{
   it('sets mutual APOptions and RFC 4121 GSS checksum flags with a one-use session key copy',async()=>{
     const cache=new KerberosTicketCache();
-    cache.storeServiceTicket(scope,makeServiceTicket(),now);
+    cache.storeServiceTicket(scope,'S-1-5-21-1-2-3-1101',makeServiceTicket(),now);
     const service=new KerberosTicketCacheService(
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[0],
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[1],

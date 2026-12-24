@@ -4,7 +4,6 @@ import type { RpcEngine, RpcClientAssociation } from './RpcEngine';
 import {
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
-  DRSUAPI_RPC_PORT,
   DRSUAPI_WERROR,
   encodeDsBindResponse,
   encodeDsUnbindResponse,
@@ -12,6 +11,7 @@ import {
   type DrsuapiPolicyHandle
 } from './DrsuapiWire';
 import { DrsuapiClientService } from './DrsuapiClientService';
+import { DRSUAPI_RPC_PORT } from './DrsuapiEngine';
 
 const handle:DrsuapiPolicyHandle={type:0,uuid:'12345678-1234-4abc-8def-0123456789ab'};
 const bindInfo:DrsuapiBindInfo={
