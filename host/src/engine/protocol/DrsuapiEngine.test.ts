@@ -20,6 +20,7 @@ import {
   decodeDsGetNCChangesRequest10,
   decodeDsGetNCChangesResponse6,
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
+  DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,
   encodeDsGetNCChangesRequest10
 } from './DrsuapiGetNCChangesWire';
 
@@ -180,12 +181,15 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(response.sourceDsaGuid).toBe('33333333-2222-3333-4444-555555555555');
   });
 
-  it('recognizes the replication extended right but does not claim object replication is implemented',async()=>{
+  it('requires both replication extended rights but does not claim object replication is implemented',async()=>{
     const lab=testLab();
     const replica=lab.runtimeState.directoryReplicas['domain-replica'];
     replica.securityDescriptors['domain-root-sd'].dacl.push({
       aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
       objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    },{
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
     });
     const repository={getLab:async()=>lab} as unknown as LabRepository;
     const endpoint=createDrsuapiEndpoint({
@@ -206,6 +210,57 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
     expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     expect(response.objectCount).toBe(0);
+  });
+
+
+  it('does not allow Get-Changes alone to reveal the all-attributes set',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-get-changes-only');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
+    expect(response.drsError).toBe(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
+  });
+
+  it('rejects unsupported replication flags before evaluating replication rights',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-unsupported-flags');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:1,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
   });
 
   it('rejects a GetNCChanges request for a different naming context',async()=>{

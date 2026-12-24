@@ -7,6 +7,7 @@ import type { RpcCallContext, RpcEndpoint, RpcInterface, RpcOperation } from './
 import {
   decodeDsGetNCChangesRequest10,
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
+  DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,
   encodeDsGetNCChangesResponse6
 } from './DrsuapiGetNCChangesWire';
 import {
@@ -272,6 +273,13 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     if (!identity || identity.clientSid.toUpperCase() !== bindState.clientSid.toUpperCase()) {
       return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
     }
+    // Only the zero-flag, ordinary replication request is implemented. In
+    // particular, do not accept secret-processing or extended-operation flags
+    // that would change the access-control decision.
+    if (request.replicaFlags !== 0 || request.extendedOp !== 0
+      || request.fsmoInfo !== 0n || request.moreFlags !== 0) {
+      return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    }
 
     const dc = await getDcContext(options.repository, context.labId, options.endpoint.machineId);
     if (!dc || dc.dcId !== bindState.domainControllerId || dc.invocationId !== bindState.invocationId) {
@@ -316,6 +324,21 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       objectTypeGuid: DRSUAPI_GET_CHANGES_RIGHT_GUID
     }) : null;
     if (!access?.granted) {
+      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+
+    // This bounded decoder accepts only NULL partial-attribute-set pointers,
+    // which requests all attributes. MS-DRSR IsRevealSecretRequest treats that
+    // as a secret-data request, so Get-Changes-All is also required.
+    const accessAll = descriptor ? evaluateDirectoryAccess({
+      descriptor,
+      object: root,
+      principalSid: bindState.clientSid,
+      tokenSids: [...bindState.clientGroupSids, ...bindState.clientExtraSids],
+      requestedAccessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID
+    }) : null;
+    if (!accessAll?.granted) {
       return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
