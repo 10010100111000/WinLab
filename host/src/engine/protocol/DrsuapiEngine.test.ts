@@ -104,7 +104,9 @@ function testLab(): LabRecord {
     distinguishedName:'CN=Engineering,DC=corp,DC=test'
   };
   const operations={
-    ...object('group-2',operationsGuid,'Operations'),
+    ...object('group-2',operationsGuid,'Operations',{
+      description:[{type:'string',value:'Operations group'}]
+    }),
     partitionId:'domain-partition',
     objectClasses:['top','group'],
     objectSid:domainSid+'-1201',
@@ -193,7 +195,8 @@ function testLab(): LabRecord {
           attributeReplicationMetadata:{
             'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
             'user-1:description':{objectId:'user-1',attributeName:'description',version:1,originatingChangeTime:3000,originatingInvocationId:sourceInvocationId,originatingUsn:3,localUsn:3},
-            'group-1:description':{objectId:'group-1',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5}
+            'group-1:description':{objectId:'group-1',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5},
+            'group-2:description':{objectId:'group-2',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5}
           },
           revision:1
         }
@@ -428,18 +431,39 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     });
     expect(nextResponse.objects[0].attributes[0].metadata.originatingUsn).toBe(3n);
 
+    const limitedRequest={...request,highWatermark:nextResponse.usnvecTo,maxObjectCount:1};
+    const limitedResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,limitedRequest),context
+    ));
+    expect(limitedResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+
     const linkedRequest={...request,highWatermark:nextResponse.usnvecTo};
     const linkedResponse=decodeDsGetNCChangesResponse6(await getChanges(
       encodeDsGetNCChangesRequest10(bound.bindHandle,linkedRequest),context
     ));
     expect(linkedResponse.status).toBe(DRSUAPI_WERROR.OK);
     expect(linkedResponse.ncLinkedAttributesCount).toBe(0);
-    expect(linkedResponse.objectCount).toBe(1);
+    expect(linkedResponse.objectCount).toBe(2);
     expect(linkedResponse.objects[0]).toMatchObject({
       identifier:{
         guid:groupGuid,
         sid:domainSid+'-1200',
         dn:'CN=Engineering,DC=corp,DC=test'
+      },
+      attributes:[{
+        oid:'2.5.4.13',
+        metadata:{
+          version:1,
+          originatingInvocationId:sourceInvocationId,
+          originatingUsn:5n
+        }
+      }]
+    });
+    expect(linkedResponse.objects[1]).toMatchObject({
+      identifier:{
+        guid:operationsGuid,
+        sid:domainSid+'-1201',
+        dn:'CN=Operations,DC=corp,DC=test'
       },
       attributes:[{
         oid:'2.5.4.13',

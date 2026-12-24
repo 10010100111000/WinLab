@@ -313,12 +313,16 @@ function writeReplicaObjectReferent(
   writer:NdrWriter,
   deferred:Array<() => void>,
   nextReferent:{value:number},
-  object:DrsuapiReplicaObject,
+  objects:readonly DrsuapiReplicaObject[],
+  index:number,
   attributeTypes:ReadonlyMap<string,number>
 ):void {
-  // The first bounded success slice deliberately returns one REPLENTINFLIST
-  // node. pNextEntInf is therefore NULL; later pages advance by USN_VECTOR.
-  writer.u32(0); // pNextEntInf
+  const object=objects[index];
+  // REPLENTINFLIST is a linked list. Queue the next node before this node's
+  // nested pointers, matching NDR deferred-pointer order.
+  writeUniquePointer(writer,deferred,nextReferent,index+1<objects.length
+    ? ()=>writeReplicaObjectReferent(writer,deferred,nextReferent,objects,index+1,attributeTypes)
+    : undefined);
   writeUniquePointer(writer,deferred,nextReferent,()=>writeObjectIdentifier(writer,object.identifier));
   check(object.flags === DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
     'Unsupported DRSUAPI replica object flags.');
@@ -435,8 +439,10 @@ interface DecodedReplicaObjectInternal {
 function readReplicaObjectReferent(
   reader:NdrReader,
   prefixEntries:readonly DrsuapiPrefixEntry[],
-  deferred:Array<() => void>
-):DecodedReplicaObjectInternal {
+  deferred:Array<() => void>,
+  objects:DecodedReplicaObjectInternal[],
+  expectedCount:number
+):void {
   const nextPointer=reader.u32();
   const namePointer=reader.u32();
   const objectFlags=reader.u32();
@@ -445,7 +451,6 @@ function readReplicaObjectReferent(
   const isNamingContextPrefix=reader.u32();
   const parentGuidPointer=reader.u32();
   const metadataPointer=reader.u32();
-  check(nextPointer===0,'Multi-node DRSUAPI object lists are not supported in this slice.');
   check(namePointer!==0 && objectFlags===DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER
     && (isNamingContextPrefix===0 || isNamingContextPrefix===1),
     'Invalid DRSUAPI REPLENTINFLIST fixed fields.');
@@ -458,6 +463,11 @@ function readReplicaObjectReferent(
     isNamingContextPrefix:isNamingContextPrefix===1,
     attributes:[]
   };
+  objects.push(result);
+  if(nextPointer!==0) {
+    check(objects.length<expectedCount,'DRSUAPI object list contains more nodes than cNumObjects.');
+    deferred.push(()=>readReplicaObjectReferent(reader,prefixEntries,deferred,objects,expectedCount));
+  }
   deferred.push(()=>{result.identifier=readObjectIdentifier(reader);});
   if(attributePointer!==0) deferred.push(()=>{
     result.attributes=readAttributeArrayReferent(reader,attributeCount,prefixEntries,deferred);
@@ -891,7 +901,7 @@ export function encodeDsGetNCChangesResponse6(value:{
 }):Uint8Array {
   const objects=value.objects||[];
   const linkedAttributes=value.linkedAttributes||[];
-  check(objects.length<=1,'This DRSUAPI response slice emits at most one object per call.');
+  check(objects.length<=1_048_576,'DRSUAPI response has too many replicated objects.');
   check(linkedAttributes.length<=1_048_576
     && (value.ncLinkedAttributesCount===undefined
       || value.ncLinkedAttributesCount>=linkedAttributes.length),
@@ -927,7 +937,7 @@ export function encodeDsGetNCChangesResponse6(value:{
   const ndrSizeOffset=writer.offset;
   writer.u32(0); // cNumBytes / NDR size field, patched below
   writeUniquePointer(writer,deferred,nextReferent,objects.length
-    ? ()=>writeReplicaObjectReferent(writer,deferred,nextReferent,objects[0],attributeTypes)
+    ? ()=>writeReplicaObjectReferent(writer,deferred,nextReferent,objects,0,attributeTypes)
     : undefined);
   writer.u32(value.moreData?1:0); // fMoreData
   writer.u32(0); // cNumNcSizeObjects
@@ -981,7 +991,7 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
     'DRSUAPI response object pointer does not match cNumObjects.');
   check((prefixPointer===0)===(prefixCount===0),
     'DRSUAPI response prefix table pointer does not match PrefixCount.');
-  check(objectCount<=1,'Multi-object DRSUAPI response lists are not supported in this slice.');
+  check(objectCount<=1_048_576,'DRSUAPI response has too many replicated objects.');
 
   const deferred:Array<() => void>=[];
   let namingContext:DrsuapiReplicaObjectIdentifier|undefined;
@@ -993,7 +1003,7 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
     prefixEntries=readPrefixTableReferentDeferred(reader,prefixCount,deferred);
   });
   if(firstObjectPointer!==0) deferred.push(()=>{
-    rawObjects.push(readReplicaObjectReferent(reader,prefixEntries,deferred));
+    readReplicaObjectReferent(reader,prefixEntries,deferred,rawObjects,objectCount);
   });
   if(linkedAttributesPointer!==0) deferred.push(()=>{
     rawLinkedAttributes=readLinkedAttributesReferent(reader,linkedAttributeCount,prefixEntries,deferred);

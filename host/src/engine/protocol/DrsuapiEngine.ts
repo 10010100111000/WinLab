@@ -794,7 +794,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         : left.sourceObject.distinguishedName.localeCompare(right.sourceObject.distinguishedName));
 
       const selected = candidates[0];
-      let selectedObject:DrsuapiReplicaObject|undefined;
+      let selectedObjects:DrsuapiReplicaObject[]=[];
       let selectedAttributes:DrsuapiPendingAttribute[] = [];
       let selectedLinkedAttributes:DrsuapiPendingLinkedAttribute[]=[];
       let moreData = false;
@@ -820,7 +820,10 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           item.linkedAttributes.filter(link=>link.localUsn<=boundary));
         const objectCandidates=pageCandidates.filter(item=>
           item.attributes.some(attribute=>attribute.localUsn<=boundary));
-        if(objectCandidates.length>1) {
+        const maxObjects=request.maxObjectCount===0?100:Math.min(request.maxObjectCount,100);
+        if(objectCandidates.length>maxObjects) {
+          // Objects with the same first USN must be emitted together; splitting
+          // that group would advance the high-watermark past unsent objects.
           return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         }
         selectedLinkedAttributes.sort(compareDrsuapiLinkedAttributes);
@@ -845,13 +848,17 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           usnReserved:0n,
           usnHighPropUpdate:BigInt(replica.highestCommittedUsn)
         };
-        const objectCandidate=objectCandidates[0];
-        if(objectCandidate?.object && selectedAttributes.length) {
-          selectedObject={
+        selectedObjects=objectCandidates.map(objectCandidate=>{
+          if(!objectCandidate.object) {
+            throw new Error('A DRSUAPI object update has no object identifier.');
+          }
+          return {
             ...objectCandidate.object,
-            attributes:selectedAttributes.map(item=>item.attribute)
+            attributes:objectCandidate.attributes
+              .filter(attribute=>attribute.localUsn<=boundary)
+              .map(attribute=>attribute.attribute)
           };
-        }
+        });
       }
 
       const encoded = response(
@@ -866,7 +873,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
             sid:root.objectSid || '',
             dn:root.distinguishedName
           },
-          objects:selectedObject?[selectedObject]:[],
+          objects:selectedObjects,
           linkedAttributes:selectedLinkedAttributes.map(item=>item.attribute),
           moreData
         }
