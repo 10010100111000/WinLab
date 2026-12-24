@@ -421,7 +421,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(nextResponse.moreData).toBe(true);
     expect(nextResponse.usnvecTo).toEqual({usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:3n});
     expect(nextResponse.objects[0]).toMatchObject({
-      identifier:{guid:'88888888-2222-3333-4444-555555555555',sid:domainSid+'-1101',dn:'CN=alice,DC=corp,DC=test'},
+      identifier:{guid:aliceGuid,sid:domainSid+'-1101',dn:'CN=alice,DC=corp,DC=test'},
       flags:1,
       parentGuid:domainGuid,
       isNamingContextPrefix:false
