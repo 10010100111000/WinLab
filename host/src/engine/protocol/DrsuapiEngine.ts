@@ -16,6 +16,8 @@ import {
   type DrsuapiPolicyHandle
 } from './DrsuapiWire';
 
+export const DRSUAPI_RPC_PORT = 49161;
+
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const DRSUAPI_SUPPORTED_EXTENSION_BASE = 0x00000001;
 

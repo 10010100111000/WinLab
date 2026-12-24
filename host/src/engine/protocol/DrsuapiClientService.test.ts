@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { KerberosTicketCacheService } from './KerberosTicketCacheService';
+import type { RpcEngine, RpcClientAssociation } from './RpcEngine';
+import {
+  DRSUAPI_INTERFACE,
+  DRSUAPI_OPNUM,
+  DRSUAPI_RPC_PORT,
+  DRSUAPI_WERROR,
+  encodeDsBindResponse,
+  encodeDsUnbindResponse,
+  type DrsuapiBindInfo,
+  type DrsuapiPolicyHandle
+} from './DrsuapiWire';
+import { DrsuapiClientService } from './DrsuapiClientService';
+
+const handle:DrsuapiPolicyHandle={type:0,uuid:'12345678-1234-4abc-8def-0123456789ab'};
+const bindInfo:DrsuapiBindInfo={
+  length:52,supportedExtensions:1,siteGuid:'11111111-2222-3333-4444-555555555555',
+  pid:0,replEpoch:0,supportedExtensionsExt:0,
+  configDnGuid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',supportedCapabilitiesExt:0
+};
+
+function ticketCache() {
+  return {
+    createRpcApRequest:async()=>({
+      ok:true as const,
+      result:{
+        apReqToken:new Uint8Array([1,2,3,4]),
+        ticketSessionKey:new Uint8Array(32).fill(0x44),
+        authenticator:{ctime:new Date('2026-12-24T00:00:00.000Z'),cusec:1,sequenceNumber:7},
+        servicePrincipalName:'LDAP/dc01.corp.test',
+        clientName:'alice',
+        endTime:'2026-12-24T01:00:00.000Z'
+      }
+    })
+  } as unknown as KerberosTicketCacheService;
+}
+
+describe('DRSUAPI client association lifecycle',()=>{
+  it('binds over Kerberos GSS Privacy and retains the RPC association for Unbind',async()=>{
+    const call=vi.fn(async(opnum:number)=>{
+      if(opnum===DRSUAPI_OPNUM.DS_BIND) return {ok:true as const,result:encodeDsBindResponse({bindInfo,bindHandle:handle,status:0})};
+      return {ok:true as const,result:encodeDsUnbindResponse({
+        type:0,uuid:'00000000-0000-0000-0000-000000000000'
+      },0)};
+    });
+    const close=vi.fn();
+    const association={call,close} as unknown as RpcClientAssociation;
+    const connect=vi.fn(async(...args:unknown[])=>({ok:true as const,result:association}));
+    const service=new DrsuapiClientService({connectKerberosProtected:connect} as unknown as RpcEngine,ticketCache());
+    const bound=await service.bind('lab-1','machine-1','runtime-1',{
+      serverAddress:'192.0.2.10',servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    expect(bound.ok).toBe(true);
+    if(!bound.ok) return;
+    expect(bound.result.bindInfo).toEqual(bindInfo);
+    expect(service.activeSessionCount).toBe(1);
+    expect(connect).toHaveBeenCalledWith(
+      'lab-1','machine-1','192.0.2.10',DRSUAPI_RPC_PORT,DRSUAPI_INTERFACE,
+      expect.any(Uint8Array),expect.any(Uint8Array),expect.objectContaining({sequenceNumber:7}),
+      [DRSUAPI_OPNUM.DS_BIND,DRSUAPI_OPNUM.DS_UNBIND],expect.any(String)
+    );
+    const unbound=await service.unbind('lab-1','machine-1','runtime-1',bound.result.connectionId);
+    expect(unbound).toEqual({ok:true,result:{status:DRSUAPI_WERROR.OK}});
+    expect(call).toHaveBeenNthCalledWith(2,DRSUAPI_OPNUM.DS_UNBIND,expect.any(Uint8Array),expect.any(String));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(service.activeSessionCount).toBe(0);
+  });
+
+  it('prevents a different Runtime from reusing the DRSUAPI association',async()=>{
+    const association={call:vi.fn(),close:vi.fn()} as unknown as RpcClientAssociation;
+    const service=new DrsuapiClientService({
+      connectKerberosProtected:async()=>({ok:true as const,result:association})
+    } as unknown as RpcEngine,ticketCache());
+    const bound=await service.bind('lab-1','machine-1','runtime-1',{
+      serverAddress:'192.0.2.10',servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    if(!bound.ok) throw new Error('Bind failed.');
+    const unbound=await service.unbind('lab-1','machine-1','runtime-2',bound.result.connectionId);
+    expect(unbound.ok).toBe(false);
+    expect(association.close).not.toHaveBeenCalled();
+    service.dispose('lab-1','machine-1','runtime-1');
+    expect(association.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the association when DsBind returns a non-success WERROR',async()=>{
+    const association={call:async()=>({ok:true as const,result:encodeDsBindResponse({
+      bindInfo:null,bindHandle:{type:0,uuid:'00000000-0000-0000-0000-000000000000'},
+      status:DRSUAPI_WERROR.ACCESS_DENIED
+    })}),close:vi.fn()} as unknown as RpcClientAssociation;
+    const service=new DrsuapiClientService({
+      connectKerberosProtected:async()=>({ok:true as const,result:association})
+    } as unknown as RpcEngine,ticketCache());
+    const result=await service.bind('lab-1','machine-1','runtime-1',{
+      serverAddress:'192.0.2.10',servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    expect(result.ok).toBe(false);
+    expect(association.close).toHaveBeenCalledTimes(1);
+    expect(service.activeSessionCount).toBe(0);
+  });
+});
