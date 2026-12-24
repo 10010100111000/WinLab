@@ -25,6 +25,7 @@ import { MachineTrustVault } from '../storage/MachineTrustVault';
 import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRpcEngine';
 import { createDrsuapiEndpoint, DRSUAPI_RPC_PORT } from '../engine/protocol/DrsuapiEngine';
+import { DRSUAPI_DS_BIND_GUID_W2K3 } from '../engine/protocol/DrsuapiWire';
 import { DrsuapiClientService } from '../engine/protocol/DrsuapiClientService';
 import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/LdapServiceEngine';
 import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
@@ -75,6 +76,17 @@ interface PendingRequest {
 const PROTOCOL_VERSION = 1;
 const REQUEST_TIMEOUT_MS = 15000;
 const HANDSHAKE_TIMEOUT_MS = 20000;
+
+function parseUnsigned64(value: unknown): bigint {
+  if (value === undefined || value === null) return 0n;
+  if (typeof value === 'bigint' && value >= 0n && value <= 0xffffffffffffffffn) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === 'string' && /^\\d+$/.test(value)) {
+    const parsed = BigInt(value);
+    if (parsed <= 0xffffffffffffffffn) return parsed;
+  }
+  throw new Error('A DRSUAPI USN or hyper value must be an unsigned 64-bit integer.');
+}
 
 function stripHostOnlyDirectoryFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripHostOnlyDirectoryFields);
@@ -913,7 +925,7 @@ export class WinLabRuntimeAdapter {
     }
 
     if (parsed.data.engine === 'protocol'
-      && ['drsuapi.bind', 'drsuapi.unbind'].includes(parsed.data.operation)) {
+      && ['drsuapi.bind', 'drsuapi.unbind', 'drsuapi.getncchanges'].includes(parsed.data.operation)) {
       if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
         this.send('runtime.engine.response', {
           ok: false,
@@ -939,7 +951,7 @@ export class WinLabRuntimeAdapter {
             { serverAddress: args.serverAddress, servicePrincipalName: args.servicePrincipalName },
             requestCorrelationId
           );
-        } else {
+        } else if (parsed.data.operation === 'drsuapi.unbind') {
           const connectionId = parsed.data.arguments.connectionId;
           if (typeof connectionId !== 'string' || !connectionId) {
             this.send('runtime.engine.response', {
@@ -951,6 +963,60 @@ export class WinLabRuntimeAdapter {
           result = await this.drsuapiClientService.unbind(
             identity.labId, identity.machineId, identity.runtimeId, connectionId, requestCorrelationId
           );
+        } else {
+          const args = parsed.data.arguments;
+          const connectionId = args.connectionId;
+          const namingContext = args.namingContext;
+          if (typeof connectionId !== 'string' || !connectionId || !namingContext || typeof namingContext !== 'object'
+            || typeof (namingContext as Record<string, unknown>).guid !== 'string'
+            || typeof (namingContext as Record<string, unknown>).sid !== 'string'
+            || typeof (namingContext as Record<string, unknown>).dn !== 'string') {
+            this.send('runtime.engine.response', {
+              ok: false,
+              error: { code: 'DRSUAPI_INVALID_ARGUMENT', message: 'connectionId and namingContext {guid, sid, dn} are required.', retryable: false }
+            }, requestId);
+            return;
+          }
+          const nc = namingContext as { guid: string; sid: string; dn: string };
+          const high = args.highWatermark && typeof args.highWatermark === 'object'
+            ? args.highWatermark as Record<string, unknown> : {};
+          const getChanges = await this.drsuapiClientService.getNCChanges(
+            identity.labId, identity.machineId, identity.runtimeId, connectionId,
+            {
+              destinationDsaGuid: typeof args.destinationDsaGuid === 'string' ? args.destinationDsaGuid : DRSUAPI_DS_BIND_GUID_W2K3,
+              sourceDsaInvocationId: typeof args.sourceDsaInvocationId === 'string'
+                ? args.sourceDsaInvocationId : '00000000-0000-0000-0000-000000000000',
+              namingContext: nc,
+              highWatermark: {
+                tmpHighestUsn: parseUnsigned64(high.tmpHighestUsn),
+                reservedUsn: parseUnsigned64(high.reservedUsn),
+                highestUsn: parseUnsigned64(high.highestUsn)
+              },
+              replicaFlags: typeof args.replicaFlags === 'number' ? args.replicaFlags : 0,
+              maxObjectCount: typeof args.maxObjectCount === 'number' ? args.maxObjectCount : 100,
+              maxNdrSize: typeof args.maxNdrSize === 'number' ? args.maxNdrSize : 1024 * 1024,
+              extendedOp: typeof args.extendedOp === 'number' ? args.extendedOp : 0,
+              fsmoInfo: parseUnsigned64(args.fsmoInfo),
+              moreFlags: typeof args.moreFlags === 'number' ? args.moreFlags : 0
+            },
+            requestCorrelationId
+          );
+          result = getChanges.ok ? {
+            ok: true as const,
+            result: {
+              ...getChanges.result,
+              oldHighWatermark: {
+                tmpHighestUsn: getChanges.result.oldHighWatermark.tmpHighestUsn.toString(),
+                reservedUsn: getChanges.result.oldHighWatermark.reservedUsn.toString(),
+                highestUsn: getChanges.result.oldHighWatermark.highestUsn.toString()
+              },
+              newHighWatermark: {
+                tmpHighestUsn: getChanges.result.newHighWatermark.tmpHighestUsn.toString(),
+                reservedUsn: getChanges.result.newHighWatermark.reservedUsn.toString(),
+                highestUsn: getChanges.result.newHighWatermark.highestUsn.toString()
+              }
+            }
+          } : getChanges;
         }
         this.send('runtime.engine.response', result.ok
           ? { ok: true, result: result.result }
