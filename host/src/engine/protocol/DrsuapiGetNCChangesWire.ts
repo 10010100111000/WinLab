@@ -289,6 +289,8 @@ function writeAttributeArrayReferent(
     check(attributeType!==undefined,'DRSUAPI response attribute is missing from its prefix table.');
     check(validUint32(attribute.metadata.version) && attribute.metadata.version>0,
       'Invalid DRSUAPI property metadata version.');
+    check(!attribute.oidValues || attribute.oid==='2.5.4.0',
+      'DRSUAPI String(Object-Identifier) values are supported only for objectClass.');
     check(!attribute.oidValues || attribute.values.length===0,
       'DRSUAPI OID values cannot be mixed with pre-encoded attribute values.');
     const values=attribute.oidValues
@@ -897,7 +899,7 @@ export function decodeDsGetNCChangesRequest10(data:Uint8Array):DecodedDsGetNCCha
   };
 }
 
-/** Encodes an empty error response or one bounded REPLENTINFLIST success object. */
+/** Encodes an empty error response or a bounded REPLENTINFLIST success response. */
 export function encodeDsGetNCChangesResponse6(value:{
   sourceDsaGuid:string;
   sourceDsaInvocationId:string;

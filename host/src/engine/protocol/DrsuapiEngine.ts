@@ -9,6 +9,7 @@ import type {
 import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
 import {
   DIRECTORY_ATTRIBUTE_CATALOG,
+  DIRECTORY_CLASS_CATALOG,
   DIRECTORY_LINKED_ATTRIBUTE_SCHEMA
 } from '../directory/schema-catalog';
 import type { KerberosApEngine } from './KerberosApEngine';
@@ -26,7 +27,7 @@ import {
   encodeDsReplicaObjectIdentifier3,
   encodeDsGetNCChangesResponse6
 } from './DrsuapiGetNCChangesWire';
-import { encodeDrsuapiSecurityDescriptor } from './DrsuapiSecurityDescriptor';
+import { encodeDrsuapiSecurityDescriptor, encodeDrsuapiSid } from './DrsuapiSecurityDescriptor';
 import {
   decodeDsBindRequest,
   decodeDsUnbindRequest,
@@ -87,7 +88,7 @@ export interface DrsuapiEndpointOptions {
 interface DrsuapiAttributeDefinition {
   oid: string;
   name: string;
-  syntax: 'string' | 'integer' | 'security-descriptor';
+  syntax: 'string' | 'integer' | 'sid' | 'object-class' | 'security-descriptor';
   omSyntax: number;
 }
 
@@ -103,12 +104,34 @@ const DRSUAPI_ATTRIBUTE_DEFINITIONS: DrsuapiAttributeDefinition[] = [
       syntax: definition.attributeSyntax,
       omSyntax: definition.adSchema.omSyntax
     })),
+  { oid: '2.5.4.0', name: 'objectClass', syntax: 'object-class', omSyntax: 6 },
+  { oid: '1.2.840.113556.1.2.1', name: 'instanceType', syntax: 'integer', omSyntax: 2 },
+  { oid: '1.2.840.113556.1.4.1', name: 'name', syntax: 'string', omSyntax: 64 },
+  { oid: '2.5.4.3', name: 'cn', syntax: 'string', omSyntax: 64 },
+  { oid: '2.5.4.11', name: 'ou', syntax: 'string', omSyntax: 64 },
+  { oid: '1.2.840.113556.1.4.146', name: 'objectSid', syntax: 'sid', omSyntax: 4 },
   { oid: '1.2.840.113556.1.2.281', name: 'nTSecurityDescriptor', syntax: 'security-descriptor', omSyntax: 66 }
 ];
 
 const DRSUAPI_ATTRIBUTE_BY_OID = new Map(
   DRSUAPI_ATTRIBUTE_DEFINITIONS.map(definition => [definition.oid, definition])
 );
+
+const DRSUAPI_OBJECT_CLASS_OIDS = new Map<string,string>([
+  ['top','2.5.6.0'],
+  ['person','2.5.6.6'],
+  ['organizationalperson','2.5.6.7'],
+  ...Object.values(DIRECTORY_CLASS_CATALOG).map(definition => [
+    definition.ldapDisplayName.toLowerCase(),definition.adSchema.governsId
+  ] as [string,string])
+]);
+
+const DRSUAPI_NEW_OBJECT_REQUIRED_OIDS = [
+  '2.5.4.0',
+  '1.2.840.113556.1.2.1',
+  '1.2.840.113556.1.4.1',
+  '1.2.840.113556.1.2.281'
+];
 
 function findDirectoryAttributeValues(
   object: DirectoryObjectRecord,
@@ -146,6 +169,10 @@ function encodeDrsuapiAttributeValue(
       bytes[index * 2 + 1] = code >>> 8;
     }
     return bytes;
+  }
+
+  if (definition.syntax === 'sid' && value.type === 'sid') {
+    return encodeDrsuapiSid(value.value);
   }
 
   if (definition.syntax === 'integer' && value.type === 'integer'
@@ -255,97 +282,102 @@ function compareDrsuapiLinkedAttributes(
 
 interface DrsuapiPendingObject {
   sourceObject:DirectoryObjectRecord;
-  object?: DrsuapiReplicaObject;
-  attributes: DrsuapiPendingAttribute[];
+  object?:DrsuapiReplicaObject;
+  attributes:DrsuapiPendingAttribute[];
   linkedAttributes:DrsuapiPendingLinkedAttribute[];
-  firstUsn: bigint;
+  firstUsn:bigint;
+  isNewObject:boolean;
 }
 
 function buildDrsuapiPendingObject(
-  replica: DirectoryReplicaState,
-  partitionRootId: string,
-  object: DirectoryObjectRecord,
-  definitions: readonly DrsuapiAttributeDefinition[],
-  highWatermark: DrsuapiHighWatermark
-): DrsuapiPendingObject | null {
-  const pending: DrsuapiPendingAttribute[] = [];
-
-  for (const definition of definitions) {
-    if (definition.syntax === 'security-descriptor') {
-      const metadata = findDirectoryAttributeMetadata(replica, object, definition.name);
-      const descriptor = object.securityDescriptorId
-        ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
-      if (!metadata) {
-        if (object.securityDescriptorId || descriptor) throw new Error('Directory Security Descriptor has no replication metadata.');
+  replica:DirectoryReplicaState,
+  partitionRootId:string,
+  object:DirectoryObjectRecord,
+  definitions:readonly DrsuapiAttributeDefinition[],
+  highWatermark:DrsuapiHighWatermark,
+  includeAllForNewObject:boolean
+):DrsuapiPendingObject|null {
+  const pending:DrsuapiPendingAttribute[]=[];
+  for(const definition of definitions) {
+    const metadata=findDirectoryAttributeMetadata(replica,object,definition.name);
+    if(definition.syntax==='object-class') {
+      if(!metadata) {
+        if(object.objectClasses.length) throw new Error('Directory objectClass has no replication metadata.');
         continue;
       }
-      if (!descriptor) throw new Error('Directory Security Descriptor replication metadata has no descriptor.');
-      if (!Number.isSafeInteger(metadata.localUsn) || metadata.localUsn < 0
-        || metadata.localUsn > replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory Security Descriptor.');
-      const localUsn = BigInt(metadata.localUsn);
-      if (localUsn <= highWatermark.usnHighPropUpdate) continue;
-      pending.push({
-        localUsn,
-        attribute: {
-          oid: definition.oid,
-          values: [encodeDrsuapiSecurityDescriptor(descriptor)],
-          metadata: toDrsuapiPropertyMetadata(metadata)
-        }
+      if(!Number.isSafeInteger(metadata.localUsn)||metadata.localUsn<0||metadata.localUsn>replica.highestCommittedUsn) {
+        throw new Error('Invalid local USN for Directory objectClass.');
+      }
+      const localUsn=BigInt(metadata.localUsn);
+      if(localUsn<=highWatermark.usnHighPropUpdate&&!includeAllForNewObject) continue;
+      const oidValues=object.objectClasses.map(name=>{
+        const oid=DRSUAPI_OBJECT_CLASS_OIDS.get(name.toLowerCase());
+        if(!oid) throw new Error('Unsupported Directory object class for DRSUAPI: '+name);
+        return oid;
       });
+      if(!oidValues.length) throw new Error('A replicated Directory object has no objectClass values.');
+      pending.push({localUsn,attribute:{oid:definition.oid,values:[],oidValues,metadata:toDrsuapiPropertyMetadata(metadata)}});
       continue;
     }
-
-    const values = findDirectoryAttributeValues(object, definition.name);
-    const metadata = findDirectoryAttributeMetadata(replica, object, definition.name);
-    if (!metadata) {
-      if (values !== undefined) {
-        throw new Error('Directory attribute has no replication metadata: ' + definition.name);
-      }
+    if(definition.name==='instanceType') {
+      if(!metadata) throw new Error('Directory instanceType has no replication metadata.');
+      if(!Number.isSafeInteger(metadata.localUsn)||metadata.localUsn<0||metadata.localUsn>replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory instanceType.');
+      const localUsn=BigInt(metadata.localUsn);
+      if(localUsn<=highWatermark.usnHighPropUpdate&&!includeAllForNewObject) continue;
+      pending.push({localUsn,attribute:{oid:definition.oid,
+        values:[encodeDrsuapiAttributeValue({type:'integer',value:object.namingContextRoot?5:4},definition)],
+        metadata:toDrsuapiPropertyMetadata(metadata)}});
       continue;
     }
-
-    if (!Number.isSafeInteger(metadata.localUsn) || metadata.localUsn < 0
-      || metadata.localUsn > replica.highestCommittedUsn) {
-      throw new Error('Invalid local USN for Directory attribute: ' + definition.name);
-    }
-    const localUsn = BigInt(metadata.localUsn);
-    if (localUsn <= highWatermark.usnHighPropUpdate) continue;
-
-    pending.push({
-      localUsn,
-      attribute: {
-        oid: definition.oid,
-        values: (values || []).map(value => encodeDrsuapiAttributeValue(value, definition)),
-        metadata: toDrsuapiPropertyMetadata(metadata)
+    if(definition.syntax==='sid') {
+      if(!object.objectSid) {
+        if(metadata) throw new Error('Directory objectSid metadata exists without an objectSid.');
+        continue;
       }
-    });
+      if(!metadata) throw new Error('Directory objectSid has no replication metadata.');
+      if(!Number.isSafeInteger(metadata.localUsn)||metadata.localUsn<0||metadata.localUsn>replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory objectSid.');
+      const localUsn=BigInt(metadata.localUsn);
+      if(localUsn<=highWatermark.usnHighPropUpdate&&!includeAllForNewObject) continue;
+      pending.push({localUsn,attribute:{oid:definition.oid,values:[encodeDrsuapiSid(object.objectSid)],metadata:toDrsuapiPropertyMetadata(metadata)}});
+      continue;
+    }
+    if(definition.syntax==='security-descriptor') {
+      const descriptor=object.securityDescriptorId?replica.securityDescriptors[object.securityDescriptorId]:undefined;
+      if(!metadata) {
+        if(object.securityDescriptorId||descriptor) throw new Error('Directory Security Descriptor has no replication metadata.');
+        continue;
+      }
+      if(!descriptor) throw new Error('Directory Security Descriptor replication metadata has no descriptor.');
+      if(!Number.isSafeInteger(metadata.localUsn)||metadata.localUsn<0||metadata.localUsn>replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory Security Descriptor.');
+      const localUsn=BigInt(metadata.localUsn);
+      if(localUsn<=highWatermark.usnHighPropUpdate&&!includeAllForNewObject) continue;
+      pending.push({localUsn,attribute:{oid:definition.oid,values:[encodeDrsuapiSecurityDescriptor(descriptor)],metadata:toDrsuapiPropertyMetadata(metadata)}});
+      continue;
+    }
+    const values=findDirectoryAttributeValues(object,definition.name);
+    if(!metadata) {
+      if(values!==undefined) throw new Error('Directory attribute has no replication metadata: '+definition.name);
+      continue;
+    }
+    if(!Number.isSafeInteger(metadata.localUsn)||metadata.localUsn<0||metadata.localUsn>replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory attribute: '+definition.name);
+    const localUsn=BigInt(metadata.localUsn);
+    if(localUsn<=highWatermark.usnHighPropUpdate&&!includeAllForNewObject) continue;
+    pending.push({localUsn,attribute:{oid:definition.oid,values:(values||[]).map(value=>encodeDrsuapiAttributeValue(value,definition)),metadata:toDrsuapiPropertyMetadata(metadata)}});
   }
-
-  if (pending.length === 0) return null;
-  pending.sort((left, right) => left.localUsn < right.localUsn ? -1
-    : left.localUsn > right.localUsn ? 1 : left.attribute.oid.localeCompare(right.attribute.oid));
-
-  const parent = object.parentId ? replica.objects[object.parentId] : undefined;
-  if (object.parentId && (!parent || parent.lifecycle !== 'live')) {
-    throw new Error('A replicated Directory object has no live parent.');
-  }
-
+  if(!pending.length) return null;
+  pending.sort((a,b)=>a.localUsn<b.localUsn?-1:a.localUsn>b.localUsn?1:a.attribute.oid.localeCompare(b.attribute.oid));
+  const parent=object.parentId?replica.objects[object.parentId]:undefined;
+  if(object.parentId&&(!parent||parent.lifecycle!=='live')) throw new Error('A replicated Directory object has no live parent.');
   return {
     sourceObject:object,
-    object: {
-      identifier: {
-        guid: object.objectGuid,
-        sid: object.objectSid || '',
-        dn: object.distinguishedName
-      },
-      flags: DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
-      isNamingContextPrefix: object.namingContextRoot || object.id === partitionRootId,
-      ...(parent ? { parentGuid: parent.objectGuid } : {}),
-      attributes: pending.map(item => item.attribute)
+    object:{
+      identifier:{guid:object.objectGuid,sid:object.objectSid||'',dn:object.distinguishedName},
+      flags:DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
+      isNamingContextPrefix:object.namingContextRoot||object.id===partitionRootId,
+      ...(parent?{parentGuid:parent.objectGuid}:{}),
+      attributes:pending.map(item=>item.attribute)
     },
-    attributes: pending,
-    linkedAttributes:[],
-    firstUsn: pending[0].localUsn
+    attributes:pending,linkedAttributes:[],firstUsn:pending[0].localUsn,isNewObject:includeAllForNewObject
   };
 }
 
@@ -798,31 +830,25 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           continue;
         }
 
-        // This slice does not create new objects or replicate structural / SD
-        // changes. Such changes must never be skipped by advancing a cursor.
-        if (BigInt(object.usnCreated) > highObj || objectLocalUsn > highObj) {
-          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        const createdUsn=BigInt(object.usnCreated);
+        const isNewObject=createdUsn>highObj;
+        if(isNewObject) {
+          if(objectLocalUsn!==createdUsn) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+          const rdnOid=object.rdnAttribute.toLowerCase()==='ou'?'2.5.4.11'
+            :object.rdnAttribute.toLowerCase()==='cn'?'2.5.4.3':null;
+          if(!rdnOid||!DRSUAPI_NEW_OBJECT_REQUIRED_OIDS.every(oid=>request.partialAttributeSet!.includes(oid))
+            ||!request.partialAttributeSet!.includes(rdnOid)) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+        } else if(objectLocalUsn>highObj) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         }
-
-        const attributeCandidate = buildDrsuapiPendingObject(
-          replica,
-          partition.rootObjectId,
-          object,
-          definitions,
-          request.highWatermark
-        );
+        const attributeCandidate=buildDrsuapiPendingObject(replica,partition.rootObjectId,object,definitions,request.highWatermark,isNewObject);
+        if(isNewObject&&!attributeCandidate) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         const linkedAttributes=linkedBySource.get(object.id)||[];
-        if(attributeCandidate || linkedAttributes.length) {
+        if(attributeCandidate||linkedAttributes.length) {
           const attributes=attributeCandidate?.attributes||[];
-          const firstUsn=[...attributes.map(item=>item.localUsn),...linkedAttributes.map(item=>item.localUsn)]
+          const firstUsn=isNewObject?objectLocalUsn:[...attributes.map(item=>item.localUsn),...linkedAttributes.map(item=>item.localUsn)]
             .reduce((current,item)=>item<current?item:current,BigInt(Number.MAX_SAFE_INTEGER));
-          candidates.push({
-            sourceObject:object,
-            ...(attributeCandidate?{object:attributeCandidate.object}:{}),
-            attributes,
-            linkedAttributes,
-            firstUsn
-          });
+          candidates.push({sourceObject:object,...(attributeCandidate?{object:attributeCandidate.object}:{}),attributes,linkedAttributes,firstUsn,isNewObject});
         }
       }
 
@@ -851,12 +877,11 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           ? BigInt(replica.highestCommittedUsn)
           : nextFirstUsn-1n;
         const pageCandidates=candidates.filter(item=>item.firstUsn<=boundary);
-        selectedAttributes=pageCandidates.flatMap(item=>
-          item.attributes.filter(attribute=>attribute.localUsn<=boundary));
-        selectedLinkedAttributes=pageCandidates.flatMap(item=>
-          item.linkedAttributes.filter(link=>link.localUsn<=boundary));
-        const objectCandidates=pageCandidates.filter(item=>
-          item.attributes.some(attribute=>attribute.localUsn<=boundary));
+        const isAttributeInPage=(item:DrsuapiPendingObject,attribute:DrsuapiPendingAttribute):boolean=>
+          attribute.localUsn<=boundary||(item.isNewObject&&attribute.localUsn<=highProp);
+        selectedAttributes=pageCandidates.flatMap(item=>item.attributes.filter(attribute=>isAttributeInPage(item,attribute)));
+        selectedLinkedAttributes=pageCandidates.flatMap(item=>item.linkedAttributes.filter(link=>link.localUsn<=boundary));
+        const objectCandidates=pageCandidates.filter(item=>item.attributes.some(attribute=>isAttributeInPage(item,attribute)));
         const maxObjects=request.maxObjectCount===0?100:Math.min(request.maxObjectCount,100);
         if(objectCandidates.length>maxObjects) {
           // Objects with the same first USN must be emitted together; splitting
@@ -876,8 +901,10 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           ...selectedAttributes.map(item=>item.localUsn),
           ...selectedLinkedAttributes.map(item=>item.localUsn)
         ].reduce((current,item)=>item>current?item:current,highProp);
+        const pageHighObj=pageCandidates.filter(item=>item.isNewObject)
+          .reduce((current,item)=>item.firstUsn>current?item.firstUsn:current,highObj);
         nextHighWatermark=moreData?{
-          usnHighObjUpdate:highObj,
+          usnHighObjUpdate:pageHighObj,
           usnReserved:0n,
           usnHighPropUpdate:pageHighProp
         }:{
@@ -892,7 +919,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           return {
             ...objectCandidate.object,
             attributes:objectCandidate.attributes
-              .filter(attribute=>attribute.localUsn<=boundary)
+              .filter(attribute=>isAttributeInPage(objectCandidate,attribute))
               .map(attribute=>attribute.attribute)
           };
         });

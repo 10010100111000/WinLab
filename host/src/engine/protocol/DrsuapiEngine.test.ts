@@ -212,7 +212,8 @@ function testLab(): LabRecord {
     const localUsn=object.usnCreated;
     const addMetadata=(attributeName:string)=>{
       const key=object.id+':'+attributeName.toLowerCase();
-      if(replica.attributeReplicationMetadata[key]) return;
+      if(Object.values(replica.attributeReplicationMetadata).some(metadata=>
+        metadata.objectId===object.id && metadata.attributeName.toLowerCase()===attributeName.toLowerCase())) return;
       replica.attributeReplicationMetadata[key]={
         objectId:object.id,attributeName,version:1,originatingChangeTime:object.createdAt,
         originatingInvocationId:sourceInvocationId,originatingUsn:localUsn,localUsn
