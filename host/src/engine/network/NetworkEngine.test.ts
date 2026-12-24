@@ -442,6 +442,7 @@ describe('Network Engine v1', () => {
     }));
     const apRep=encodeApRep({encryptedPart:{etype:18,cipher:encryptedPart}});
     let serverContext:KerberosGssRpcContext|undefined;
+    let observedIdentity:unknown;
     let apCalls=0;
     const apEngine={
       authenticateRpc:async(
@@ -469,6 +470,7 @@ describe('Network Engine v1', () => {
         return {
           ok:true as const,
           result:{
+            expiresAt:Date.now()+60_000,
             authentication:{
               authenticated:true as const,
               serviceMachineId,
@@ -498,7 +500,8 @@ describe('Network Engine v1', () => {
     } as unknown as KerberosApEngine;
     const rpcInterface={
       syntax,
-      operations:new Map([[0,(stub:Uint8Array)=>{
+      operations:new Map([[0,(stub:Uint8Array,context:RpcCallContext)=>{
+        observedIdentity=context.authenticatedIdentity;
         const reader=new NdrReader(stub);const value=reader.u32();reader.finish();
         const writer=new NdrWriter();writer.u32(value+1);return writer.finish();
       }]])
@@ -527,6 +530,7 @@ describe('Network Engine v1', () => {
     );
     if(!connected.ok)throw new Error(JSON.stringify(connected));
     expect(apCalls).toBe(1);
+    expect(observedIdentity).toMatchObject({clientName:'alice',clientSid:'S-1-5-21-100-200-300-1101',realm:'corp.example.test'});
     expect(ticketSessionKey.every(value=>value===0)).toBe(true);
     expect(serverContext?.disposed).toBe(false);
     const writer=new NdrWriter();writer.u32(42);

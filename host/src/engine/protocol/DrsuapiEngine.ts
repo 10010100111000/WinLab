@@ -39,6 +39,9 @@ interface DrsuapiBindState {
   invocationId: string;
   clientBindGuid: string | null;
   requestedExtensions: number;
+  clientSid: string;
+  clientGroupSids: readonly string[];
+  clientExtraSids: readonly string[];
   createdAt: number;
 }
 
@@ -165,6 +168,10 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           status: DRSUAPI_WERROR.INVALID_PARAMETER
         });
       }
+      const identity = context.authenticatedIdentity;
+      if (!identity) {
+        return encodeDsBindResponse({bindInfo:null,bindHandle:zeroHandle(),status:DRSUAPI_WERROR.ACCESS_DENIED});
+      }
       const dc = await getDcContext(options.repository, context.labId, options.endpoint.machineId);
       if (!dc) {
         return encodeDsBindResponse({
@@ -184,6 +191,9 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         invocationId: dc.invocationId,
         clientBindGuid: request.bindGuid,
         requestedExtensions: request.bindInfo?.supportedExtensions ?? 0,
+        clientSid: identity.clientSid,
+        clientGroupSids: [...identity.groupSids],
+        clientExtraSids: [...identity.extraSids],
         createdAt: now()
       };
       handles.set(key(context.associationId, bindHandle), state);

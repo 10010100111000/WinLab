@@ -42,7 +42,15 @@ export function createKerberosRpcEndpoint(
         if (!accepted.ok) return null;
         return {
           context: accepted.result.context,
-          responseToken: encodeKerberosGssApRep(accepted.result.apRep)
+          responseToken: encodeKerberosGssApRep(accepted.result.apRep),
+          expiresAt: accepted.result.expiresAt,
+          identity: {
+            clientName: accepted.result.authentication.clientName,
+            clientSid: accepted.result.authentication.clientSid,
+            realm: accepted.result.authentication.realm,
+            groupSids: accepted.result.authentication.groupSids,
+            extraSids: accepted.result.authentication.extraSids
+          }
         };
       },
       validate: async context => context.labId === endpoint.labId && await endpoint.available(context),

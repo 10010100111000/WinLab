@@ -14,7 +14,20 @@ import { decodeRpcAuthBind, encodeRpcAuthBind, getRpcAuthService } from './RpcAu
 // Host-only connection-oriented association layer. No generic Runtime
 // socket/RPC capability. A trusted service installs explicit interfaces
 // and an availability predicate; an IP/port alone cannot create a service.
-export type RpcCallContext = Readonly<{ labId: string; path: HostUdpDeliveryPath; correlationId: string; associationId: string }>;
+export interface RpcAuthenticatedIdentity {
+  readonly clientName: string;
+  readonly clientSid: string;
+  readonly realm: string;
+  readonly groupSids: readonly string[];
+  readonly extraSids: readonly string[];
+}
+export type RpcCallContext = Readonly<{
+  labId: string;
+  path: HostUdpDeliveryPath;
+  correlationId: string;
+  associationId: string;
+  authenticatedIdentity?: RpcAuthenticatedIdentity;
+}>;
 export type RpcOperation = (stub: Uint8Array, context: RpcCallContext) => Uint8Array | Promise<Uint8Array>;
 export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<number, RpcOperation> }
 // Protected associations pin a fixed allow-list of protected operations. An endpoint may separately
@@ -23,6 +36,8 @@ export interface RpcInterface { syntax: RpcSyntax; operations: ReadonlyMap<numbe
 export interface RpcSecurityAcceptResult {
   context: RpcSecurityContext;
   responseToken: Uint8Array;
+  identity?: RpcAuthenticatedIdentity;
+  expiresAt?: number;
 }
 export interface RpcEndpointSecurity {
   supportsHeaderSigning:boolean;
@@ -94,14 +109,19 @@ class ServerAssociation {
   private bound=false;
   private closed=false;
   private security?:RpcSecurityContext;
+  private authenticatedIdentity?:RpcAuthenticatedIdentity;
+  private securityExpiresAt?:number;
   private protectedContextId?:number;
   private headerSigning=false;
   constructor(private readonly endpoint:RpcEndpoint) {}
-  close(){this.closed=true;this.security?.dispose();this.security=undefined;}
+  close(){this.closed=true;this.security?.dispose();this.security=undefined;this.authenticatedIdentity=undefined;this.securityExpiresAt=undefined;}
   private async receiveProtected(payload:Uint8Array,ctx:RpcCallContext):Promise<Uint8Array>{
     const profile=this.endpoint.security;
     if(!profile||!profile.supportsHeaderSigning||!this.headerSigning||!this.security||this.protectedContextId===undefined||this.closed||payload.length>this.limit||
       this.lastCallId>=0xffffffff||!await profile.validate(ctx))throw new Error('Protected RPC context unavailable.');
+    if(this.securityExpiresAt!==undefined&&this.securityExpiresAt<=Date.now()){
+      this.close();profile.close(ctx.associationId);throw new Error('Kerberos RPC ticket has expired.');
+    }
     const callId=this.lastCallId+1,contextId=this.protectedContextId;
     const request=await decodeProtectedRpc(payload,this.security,ctx.associationId,{type:'request',callId,contextId});
     if(request.type!=='request'||!profile.protectedOpnums.includes(request.opnum)||this.closed||!await profile.validate(ctx))
@@ -110,10 +130,15 @@ class ServerAssociation {
     if(!handler)throw new Error('Protected operation unavailable.');
     this.lastCallId=callId;
     // Never send an unsigned Fault on a protected association.
-    const stub=await handler(request.stub,ctx);
+    const operationContext:RpcCallContext=this.authenticatedIdentity
+      ? {...ctx,authenticatedIdentity:this.authenticatedIdentity}:ctx;
+    const stub=await handler(request.stub,operationContext);
     const responseValid=profile.validateAfterHandler
       ? await profile.validateAfterHandler(ctx,request.opnum) : await profile.validate(ctx);
-    if(!(stub instanceof Uint8Array)||this.closed||!responseValid)throw new Error('Protected RPC result invalidated.');
+    if(!(stub instanceof Uint8Array)||this.closed||!responseValid
+      ||(this.securityExpiresAt!==undefined&&this.securityExpiresAt<=Date.now())){
+      this.close();profile.close(ctx.associationId);throw new Error('Protected RPC result invalidated or ticket expired.');
+    }
     const reply=await encodeProtectedRpc({type:'response',callId,contextId,stub},this.security,ctx.associationId);
     if(reply.length>this.limit)throw new Error('Protected response exceeds negotiated limit.');
     profile.afterResponse?.(ctx,request.opnum);
@@ -160,10 +185,22 @@ class ServerAssociation {
         const accepted=await profile.accept(ctx,authContextId,token,authenticationService);
         const security=accepted?.context;
         if(!accepted||!security||this.closed||security.role!=='server'||security.protection!=='privacy'
-          ||security.contextId!==authContextId||security.authenticationService!==authenticationService){
+          ||security.contextId!==authContextId||security.authenticationService!==authenticationService
+          ||(accepted.expiresAt!==undefined&&(!Number.isFinite(accepted.expiresAt)||accepted.expiresAt<=Date.now()))){
           security?.dispose();profile.close(ctx.associationId);throw new Error('RPC security bind rejected.');
         }
-        this.security=security;this.protectedContextId=p.contexts[0].id;this.headerSigning=true;
+        if(accepted.identity&&(!accepted.identity.clientName||!accepted.identity.clientSid
+          ||!/^S-1-(?:[0-9]+-)*[0-9]+$/i.test(accepted.identity.clientSid)||!accepted.identity.realm)){
+          security.dispose();profile.close(ctx.associationId);throw new Error('RPC authenticated identity is invalid.');
+        }
+        this.security=security;
+        this.authenticatedIdentity=accepted.identity?Object.freeze({
+          ...accepted.identity,
+          groupSids:Object.freeze([...accepted.identity.groupSids]),
+          extraSids:Object.freeze([...accepted.identity.extraSids])
+        }):undefined;
+        this.securityExpiresAt=accepted.expiresAt;
+        this.protectedContextId=p.contexts[0].id;this.headerSigning=true;
         if(authenticationService===RPC_C_AUTHN_NETLOGON){
           return encodeSecureBind(ack,authContextId,accepted.responseToken);
         }

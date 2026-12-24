@@ -17,6 +17,7 @@ import { createDrsuapiEndpoint } from './DrsuapiEngine';
 const dcId='dc-1';
 const siteGuid='11111111-2222-3333-4444-555555555555';
 const configGuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const identity={clientName:'alice',clientSid:'S-1-5-21-1-2-3-1101',realm:'corp.test',groupSids:['S-1-5-21-1-2-3-513'],extraSids:[]};
 
 function testLab(): LabRecord {
   const object=(id:string,objectGuid:string,rdnValue:string,attributes:Record<string,Array<{type:'integer'|'string';value:number|string}>>={})=>({
@@ -55,7 +56,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       repository,apEngine,servicePrincipalName:'LDAP/dc01.corp.test',now:()=>1000
     });
     const operation=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
-    const context={labId:'lab-1',associationId:'association-1'} as RpcCallContext;
+    const context={labId:'lab-1',associationId:'association-1',authenticatedIdentity:identity} as RpcCallContext;
     const request=encodeDsBindRequest({
       bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       bindInfo:{length:52,supportedExtensions:0x20000001,siteGuid:'00000000-0000-0000-0000-000000000000',pid:123,replEpoch:0,supportedExtensionsExt:0,configDnGuid:'00000000-0000-0000-0000-000000000000',supportedCapabilitiesExt:0}
@@ -79,8 +80,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     });
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const unbind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_UNBIND)!;
-    const first={labId:'lab-1',associationId:'association-1'} as RpcCallContext;
-    const second={labId:'lab-1',associationId:'association-2'} as RpcCallContext;
+    const first={labId:'lab-1',associationId:'association-1',authenticatedIdentity:identity} as RpcCallContext;
+    const second={labId:'lab-1',associationId:'association-2',authenticatedIdentity:identity} as RpcCallContext;
     const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),first));
     expect(result.status).toBe(0);
     const request=encodeDsUnbindRequest(result.bindHandle);
@@ -100,11 +101,24 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     });
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const unbind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_UNBIND)!;
-    const context={labId:'lab-1',associationId:'association-close'} as RpcCallContext;
+    const context={labId:'lab-1',associationId:'association-close',authenticatedIdentity:identity} as RpcCallContext;
     const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),context));
     endpoint.onClose?.(context.associationId);
     expect(decodeDsUnbindResponse(await unbind(encodeDsUnbindRequest(result.bindHandle),context)).status)
       .toBe(DRSUAPI_WERROR.INVALID_HANDLE);
+  });
+
+  it('rejects a bind that has no authenticated Kerberos identity',async()=>{
+    const repository={getLab:async()=>testLab()} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),{
+      labId:'lab-1',associationId:'anonymous-association'
+    } as RpcCallContext));
+    expect(response.status).toBe(DRSUAPI_WERROR.ACCESS_DENIED);
   });
 
   it('fails closed when the Domain Controller or NTDS service is unavailable',async()=>{
@@ -117,7 +131,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     });
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),{
-      labId:'lab-1',associationId:'association-1'
+      labId:'lab-1',associationId:'association-1',authenticatedIdentity:identity
     } as RpcCallContext));
     expect(response.status).toBe(DRSUAPI_WERROR.DS_UNAVAILABLE);
   });

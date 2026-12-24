@@ -65,6 +65,7 @@ export interface KerberosApRpcAccept {
   authentication: KerberosApAuthentication;
   apRep: Uint8Array;
   context: KerberosGssRpcContext;
+  expiresAt: number;
 }
 
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -546,7 +547,7 @@ export class KerberosApEngine {
         authenticationService: 0x10,
         cryptoProvider: this.cryptoProvider
       });
-      return { ok: true, result: { authentication, apRep, context } };
+      return { ok: true, result: { authentication, apRep, context, expiresAt: ticketPart.endtime.getTime() } };
     } catch {
       return fail('KRB_AP_VERIFICATION_FAILED', 'The Host could not verify the AP-REQ and its authorization data.', AP_ERROR.badIntegrity);
     } finally {
