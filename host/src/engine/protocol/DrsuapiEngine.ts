@@ -1,5 +1,10 @@
 import type { LabRepository } from '../../storage/LabRepository';
-import type { DirectoryObjectRecord, LabRecord } from '../../types';
+import type {
+  DirectoryAttributeValue,
+  DirectoryObjectRecord,
+  DirectoryReplicaState,
+  LabRecord
+} from '../../types';
 import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
 import { DIRECTORY_ATTRIBUTE_CATALOG } from '../directory/schema-catalog';
 import type { KerberosApEngine } from './KerberosApEngine';
@@ -9,6 +14,10 @@ import {
   decodeDsGetNCChangesRequest10,
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
   DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,
+  DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
+  type DrsuapiHighWatermark,
+  type DrsuapiReplicaAttribute,
+  type DrsuapiReplicaObject,
   encodeDsGetNCChangesResponse6
 } from './DrsuapiGetNCChangesWire';
 import {
@@ -63,6 +72,187 @@ export interface DrsuapiEndpointOptions {
   /** Normally LDAP/<dc-fqdn>, matching the DC computer account SPN. */
   servicePrincipalName: string;
   now?: () => number;
+}
+
+
+interface DrsuapiAttributeDefinition {
+  oid: string;
+  name: string;
+  syntax: 'string' | 'integer';
+  omSyntax: number;
+}
+
+const DRSUAPI_ATTRIBUTE_DEFINITIONS: DrsuapiAttributeDefinition[] =
+  Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
+    .filter(definition => definition.ldapDisplayName.toLowerCase() !== 'gplink'
+      && ((definition.attributeSyntax === 'string' && definition.adSchema.omSyntax === 64)
+        || (definition.attributeSyntax === 'integer'
+          && (definition.adSchema.omSyntax === 2 || definition.adSchema.omSyntax === 65))))
+    .map(definition => ({
+      oid: definition.adSchema.attributeId,
+      name: definition.ldapDisplayName,
+      syntax: definition.attributeSyntax,
+      omSyntax: definition.adSchema.omSyntax
+    }));
+
+const DRSUAPI_ATTRIBUTE_BY_OID = new Map(
+  DRSUAPI_ATTRIBUTE_DEFINITIONS.map(definition => [definition.oid, definition])
+);
+
+function findDirectoryAttributeValues(
+  object: DirectoryObjectRecord,
+  name: string
+): DirectoryAttributeValue[] | undefined {
+  const key = Object.keys(object.attributes || {}).find(
+    candidate => candidate.toLowerCase() === name.toLowerCase()
+  );
+  return key ? object.attributes[key] : undefined;
+}
+
+function findDirectoryAttributeMetadata(
+  replica: DirectoryReplicaState,
+  object: DirectoryObjectRecord,
+  name: string
+) {
+  const key = object.id + ':' + name.toLowerCase();
+  return replica.attributeReplicationMetadata[key]
+    || Object.values(replica.attributeReplicationMetadata).find(metadata =>
+      metadata.objectId === object.id
+      && metadata.attributeName.toLowerCase() === name.toLowerCase());
+}
+
+function encodeDrsuapiAttributeValue(
+  value: DirectoryAttributeValue,
+  definition: DrsuapiAttributeDefinition
+): Uint8Array {
+  if (definition.syntax === 'string' && value.type === 'string') {
+    if (value.value.includes('\0')) throw new Error('Embedded NUL in a DRSUAPI Unicode attribute.');
+    // Samba's Unicode syntax conversion emits a terminated UTF-16LE value.
+    const bytes = new Uint8Array((value.value.length + 1) * 2);
+    for (let index = 0; index < value.value.length; index++) {
+      const code = value.value.charCodeAt(index);
+      bytes[index * 2] = code & 0xff;
+      bytes[index * 2 + 1] = code >>> 8;
+    }
+    return bytes;
+  }
+
+  if (definition.syntax === 'integer' && value.type === 'integer'
+    && Number.isSafeInteger(value.value)) {
+    const bytes = new Uint8Array(definition.omSyntax === 65 ? 8 : 4);
+    const view = new DataView(bytes.buffer);
+    if (definition.omSyntax === 65) {
+      view.setBigInt64(0, BigInt(value.value), true);
+    } else if (definition.omSyntax === 2
+      && value.value >= -0x80000000 && value.value <= 0x7fffffff) {
+      view.setInt32(0, value.value, true);
+    } else {
+      throw new Error('DRSUAPI integer value does not match its Schema omSyntax.');
+    }
+    return bytes;
+  }
+
+  if (definition.syntax === 'integer' && definition.omSyntax === 2 && value.type === 'boolean') {
+    const bytes = new Uint8Array(4);
+    new DataView(bytes.buffer).setInt32(0, value.value ? 1 : 0, true);
+    return bytes;
+  }
+
+  throw new Error('Unsupported DRSUAPI value type for ' + definition.name + '.');
+}
+
+function toDrsuapiPropertyMetadata(metadata: {
+  version: number;
+  originatingChangeTime: number;
+  originatingInvocationId: string;
+  originatingUsn: number;
+}): DrsuapiReplicaAttribute['metadata'] {
+  if (!Number.isSafeInteger(metadata.version) || metadata.version < 1
+    || !Number.isFinite(metadata.originatingChangeTime) || metadata.originatingChangeTime < 0
+    || !Number.isSafeInteger(metadata.originatingUsn) || metadata.originatingUsn < 0
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(metadata.originatingInvocationId)
+    || metadata.originatingInvocationId.toLowerCase() === '00000000-0000-0000-0000-000000000000') {
+    throw new Error('Invalid Directory attribute replication metadata.');
+  }
+  return {
+    version: metadata.version,
+    // WinLab stores Unix milliseconds; DRSUAPI DSTIME is seconds since 1601.
+    timeChanged: BigInt(Math.floor(metadata.originatingChangeTime / 1000)) + 11644473600n,
+    originatingInvocationId: metadata.originatingInvocationId,
+    originatingUsn: BigInt(metadata.originatingUsn)
+  };
+}
+
+interface DrsuapiPendingAttribute {
+  localUsn: bigint;
+  attribute: DrsuapiReplicaAttribute;
+}
+
+interface DrsuapiPendingObject {
+  object: DrsuapiReplicaObject;
+  attributes: DrsuapiPendingAttribute[];
+  firstUsn: bigint;
+}
+
+function buildDrsuapiPendingObject(
+  replica: DirectoryReplicaState,
+  partitionRootId: string,
+  object: DirectoryObjectRecord,
+  definitions: readonly DrsuapiAttributeDefinition[],
+  highWatermark: DrsuapiHighWatermark
+): DrsuapiPendingObject | null {
+  const pending: DrsuapiPendingAttribute[] = [];
+
+  for (const definition of definitions) {
+    const values = findDirectoryAttributeValues(object, definition.name);
+    const metadata = findDirectoryAttributeMetadata(replica, object, definition.name);
+    if (!metadata) {
+      if (values !== undefined) {
+        throw new Error('Directory attribute has no replication metadata: ' + definition.name);
+      }
+      continue;
+    }
+
+    if (!Number.isSafeInteger(metadata.localUsn) || metadata.localUsn < 0) {
+      throw new Error('Invalid local USN for Directory attribute: ' + definition.name);
+    }
+    const localUsn = BigInt(metadata.localUsn);
+    if (localUsn <= highWatermark.usnHighPropUpdate) continue;
+
+    pending.push({
+      localUsn,
+      attribute: {
+        oid: definition.oid,
+        values: (values || []).map(value => encodeDrsuapiAttributeValue(value, definition)),
+        metadata: toDrsuapiPropertyMetadata(metadata)
+      }
+    });
+  }
+
+  if (pending.length === 0) return null;
+  pending.sort((left, right) => left.localUsn < right.localUsn ? -1
+    : left.localUsn > right.localUsn ? 1 : left.attribute.oid.localeCompare(right.attribute.oid));
+
+  const parent = object.parentId ? replica.objects[object.parentId] : undefined;
+  if (object.parentId && (!parent || parent.lifecycle !== 'live')) {
+    throw new Error('A replicated Directory object has no live parent.');
+  }
+
+  return {
+    object: {
+      identifier: {
+        guid: object.objectGuid,
+        sid: object.objectSid || '',
+        dn: object.distinguishedName
+      },
+      flags: DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
+      isNamingContextPrefix: object.namingContextRoot || object.id === partitionRootId,
+      ...(parent ? { parentGuid: parent.objectGuid } : {}),
+      attributes: pending.map(item => item.attribute)
+    },
+    attributes: pending,
+    firstUsn: pending[0].localUsn
+  };
 }
 
 function integerAttribute(object: DirectoryObjectRecord, name: string): number | null {
@@ -256,15 +446,30 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     const request = decoded.request;
     const bindState = handles.get(key(context.associationId, decoded.bindHandle));
     const usnvecFrom = request.highWatermark;
-    const response = (status:number, sourceDsaGuid=ZERO_GUID, sourceInvocationId=ZERO_GUID, extendedRet=0) =>
-      encodeDsGetNCChangesResponse6({
-        sourceDsaGuid,
-        sourceDsaInvocationId: sourceInvocationId,
-        usnvecFrom,
-        usnvecTo: usnvecFrom,
-        extendedRet,
-        status
-      });
+    const response = (
+      status:number,
+      sourceDsaGuid=ZERO_GUID,
+      sourceInvocationId=ZERO_GUID,
+      extendedRet=0,
+      success?:{
+        usnvecTo:DrsuapiHighWatermark;
+        namingContext:{guid:string;sid:string;dn:string};
+        objects:DrsuapiReplicaObject[];
+        moreData:boolean;
+      }
+    ) => encodeDsGetNCChangesResponse6({
+      sourceDsaGuid,
+      sourceDsaInvocationId: sourceInvocationId,
+      usnvecFrom,
+      usnvecTo: success?.usnvecTo ?? usnvecFrom,
+      extendedRet,
+      status,
+      ...(success ? {
+        namingContext:success.namingContext,
+        objects:success.objects,
+        moreData:success.moreData
+      } : {})
+    });
 
     if (!bindState || decoded.bindHandle.type !== DRSUAPI_BIND_HANDLE_TYPE
       || bindState.associationId !== context.associationId) {
@@ -281,7 +486,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       || request.fsmoInfo !== 0n || request.moreFlags !== 0
       || request.highWatermark.usnReserved !== 0n
       || request.maxObjectCount < 1 || request.maxObjectCount > 10000
-      || request.maxNdrSize < 1 || request.maxNdrSize > 16 * 1024 * 1024) {
+      || request.maxNdrSize > 16 * 1024 * 1024) {
       return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     }
 
@@ -360,18 +565,131 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
       }
     } else {
-      const supportedAttributeOids = new Set(Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
-        .filter(definition => definition.attributeSyntax === 'string' || definition.attributeSyntax === 'integer')
-        .map(definition => definition.adSchema.attributeId));
-      if (!request.partialAttributeSet.every(oid => supportedAttributeOids.has(oid))) {
+      if (!request.partialAttributeSet.every(oid => DRSUAPI_ATTRIBUTE_BY_OID.has(oid))) {
         return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
       }
     }
 
-    // The protocol request and extended-right gate are now implemented.
-    // Object-list, attribute metadata and linked-value NDR serialization are
-    // deliberately not advertised until their replication path is complete.
-    return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+    // Full attribute replication includes secrets, Security Descriptors and
+    // linked values which this bounded response path does not serialize.
+    // A non-NULL PAS may replicate only existing objects' changed attributes.
+    if (!request.partialAttributeSet) {
+      return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+
+    try {
+      const definitions = request.partialAttributeSet.map(oid => DRSUAPI_ATTRIBUTE_BY_OID.get(oid)!);
+      const highObj = request.highWatermark.usnHighObjUpdate;
+      const highProp = request.highWatermark.usnHighPropUpdate;
+
+      const linkedChanges = [
+        ...Object.values(replica.linkedValues),
+        ...Object.values(replica.deletedLinkedValues)
+      ];
+      if (linkedChanges.some(link => BigInt(link.localUsn) > highProp)) {
+        return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+      }
+
+      const candidates:DrsuapiPendingObject[] = [];
+      for (const object of Object.values(replica.objects)) {
+        const objectMetadata = replica.objectReplicationMetadata[object.id];
+        if (!objectMetadata || !Number.isSafeInteger(objectMetadata.localUsn)
+          || objectMetadata.localUsn < 0) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        }
+        const objectLocalUsn = BigInt(objectMetadata.localUsn);
+
+        if (object.lifecycle === 'deleted') {
+          if (objectLocalUsn > highObj || BigInt(object.usnChanged) > highObj) {
+            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+          }
+          continue;
+        }
+
+        // This slice does not create new objects or replicate structural / SD
+        // changes. Such changes must never be skipped by advancing a cursor.
+        if (BigInt(object.usnCreated) > highObj || objectLocalUsn > highObj) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        }
+
+        const candidate = buildDrsuapiPendingObject(
+          replica,
+          partition.rootObjectId,
+          object,
+          definitions,
+          request.highWatermark
+        );
+        if (candidate) candidates.push(candidate);
+      }
+
+      candidates.sort((left,right) => left.firstUsn < right.firstUsn ? -1
+        : left.firstUsn > right.firstUsn ? 1
+        : left.object.identifier.dn.localeCompare(right.object.identifier.dn));
+
+      const selected = candidates[0];
+      let selectedAttributes:DrsuapiPendingAttribute[] = [];
+      let moreData = false;
+      let nextHighWatermark:DrsuapiHighWatermark = {
+        usnHighObjUpdate: BigInt(replica.highestCommittedUsn),
+        usnReserved: 0n,
+        usnHighPropUpdate: BigInt(replica.highestCommittedUsn)
+      };
+
+      if (selected) {
+        const otherFirstUsn = candidates.slice(1)
+          .reduce<bigint | null>((current,item) =>
+            current === null || item.firstUsn < current ? item.firstUsn : current, null);
+        if (otherFirstUsn !== null && otherFirstUsn === selected.firstUsn) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        }
+        const boundary = otherFirstUsn === null
+          ? BigInt(replica.highestCommittedUsn)
+          : otherFirstUsn - 1n;
+        selectedAttributes = selected.attributes.filter(item => item.localUsn <= boundary);
+        if (selectedAttributes.length === 0) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        }
+
+        const pendingCount = candidates.reduce((total,item) => total + item.attributes.length, 0);
+        moreData = pendingCount > selectedAttributes.length;
+        const pageHighProp = selectedAttributes.reduce((current,item) =>
+          item.localUsn > current ? item.localUsn : current, highProp);
+        nextHighWatermark = moreData ? {
+          usnHighObjUpdate: highObj,
+          usnReserved: 0n,
+          usnHighPropUpdate: pageHighProp
+        } : {
+          usnHighObjUpdate: BigInt(replica.highestCommittedUsn),
+          usnReserved: 0n,
+          usnHighPropUpdate: BigInt(replica.highestCommittedUsn)
+        };
+        selected.object.attributes = selectedAttributes.map(item => item.attribute);
+      }
+
+      const encoded = response(
+        DRSUAPI_WERROR.OK,
+        dc.ntdsSettingsGuid,
+        dc.invocationId,
+        0,
+        {
+          usnvecTo:nextHighWatermark,
+          namingContext:{
+            guid:root.objectGuid,
+            sid:root.objectSid || '',
+            dn:root.distinguishedName
+          },
+          objects:selected ? [selected.object] : [],
+          moreData
+        }
+      );
+      const maxBytes = request.maxNdrSize === 0 ? 16 * 1024 * 1024 : request.maxNdrSize;
+      if (encoded.length - 4 > maxBytes) {
+        return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+      }
+      return encoded;
+    } catch {
+      return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+    }
   };
 
   const drsuapiInterface: RpcInterface = {

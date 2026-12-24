@@ -51,12 +51,25 @@ function testLab(): LabRecord {
   const destinationServer=object('server-2','77777777-2222-3333-4444-555555555555','DC02');
   const destinationSettings=object('ntds-2',destinationDsaGuid,'NTDS Settings');
   const domainRoot={
-    ...object('domain-root',domainGuid,'corp'),
+    ...object('domain-root',domainGuid,'corp',{
+      description:[{type:'string',value:'Test domain'}]
+    }),
     partitionId:'domain-partition',
     objectSid:domainSid,
     namingContextRoot:true,
     distinguishedName:'DC=corp,DC=test',
+    usnChanged:2,
     securityDescriptorId:'domain-root-sd'
+  };
+  const alice={
+    ...object('user-1','88888888-2222-3333-4444-555555555555','alice',{
+      description:[{type:'string',value:'Alice record'}]
+    }),
+    partitionId:'domain-partition',
+    objectSid:domainSid+'-1101',
+    parentId:'domain-root',
+    distinguishedName:'CN=alice,DC=corp,DC=test',
+    usnChanged:3
   };
   const domainRootDescriptor={
     id:'domain-root-sd',revision:1,ownerSid:'S-1-5-21-1-2-3-512',
@@ -83,7 +96,21 @@ function testLab(): LabRecord {
       },
       directoryReplicas:{
         'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root,'server-2':destinationServer,'ntds-2':destinationSettings},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1},
-        'domain-replica':{id:'domain-replica',partitionId:'domain-partition',domainControllerId:dcId,mode:'writable',objects:{'domain-root':domainRoot},securityDescriptors:{'domain-root-sd':domainRootDescriptor},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1}
+        'domain-replica':{
+          id:'domain-replica',partitionId:'domain-partition',domainControllerId:dcId,mode:'writable',
+          objects:{'domain-root':domainRoot,'user-1':alice},securityDescriptors:{'domain-root-sd':domainRootDescriptor},
+          linkedValues:{},deletedLinkedValues:{},invocationId:sourceInvocationId,highestCommittedUsn:7,
+          upToDatenessVector:{},
+          objectReplicationMetadata:{
+            'domain-root':{objectId:'domain-root',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
+            'user-1':{objectId:'user-1',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1}
+          },
+          attributeReplicationMetadata:{
+            'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
+            'user-1:description':{objectId:'user-1',attributeName:'description',version:1,originatingChangeTime:3000,originatingInvocationId:sourceInvocationId,originatingUsn:3,localUsn:3}
+          },
+          revision:1
+        }
       }
     }
   } as unknown as LabRecord;
@@ -271,14 +298,47 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
-      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+      highWatermark:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:1n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
-      partialAttributeSet:['1.2.840.113556.1.4.221']
+      partialAttributeSet:['2.5.4.13']
     });
-    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
-    // Authorization succeeded; object-list NDR serialization is still the next
-    // unimplemented stage and must not be confused with an access denial.
-    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    const response=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
+    ));
+    expect(response.status).toBe(DRSUAPI_WERROR.OK);
+    expect(response.objectCount).toBe(1);
+    expect(response.moreData).toBe(true);
+    expect(response.usnvecTo).toEqual({usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:2n});
+    expect(response.namingContext).toEqual({guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'});
+    expect(response.objects[0]).toMatchObject({
+      identifier:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      flags:1,
+      isNamingContextPrefix:true
+    });
+    expect(response.objects[0].attributes).toHaveLength(1);
+    expect(response.objects[0].attributes[0].oid).toBe('2.5.4.13');
+    expect([...response.objects[0].attributes[0].values[0]]).toEqual(
+      [...'Test domain'].flatMap(character=>[character.charCodeAt(0),0]).concat([0,0])
+    );
+    expect(response.objects[0].attributes[0].metadata).toMatchObject({
+      version:1,originatingInvocationId:sourceInvocationId,originatingUsn:2n
+    });
+
+    const nextRequest={...request,highWatermark:response.usnvecTo};
+    const nextResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,nextRequest),context
+    ));
+    expect(nextResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(nextResponse.objectCount).toBe(1);
+    expect(nextResponse.moreData).toBe(false);
+    expect(nextResponse.usnvecTo).toEqual({usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n});
+    expect(nextResponse.objects[0]).toMatchObject({
+      identifier:{guid:'88888888-2222-3333-4444-555555555555',sid:domainSid+'-1101',dn:'CN=alice,DC=corp,DC=test'},
+      flags:1,
+      parentGuid:domainGuid,
+      isNamingContextPrefix:false
+    });
+    expect(nextResponse.objects[0].attributes[0].metadata.originatingUsn).toBe(3n);
   });
 
   it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{
