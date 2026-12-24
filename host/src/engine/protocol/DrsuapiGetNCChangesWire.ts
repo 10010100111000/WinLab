@@ -791,15 +791,8 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const valueCount=reader.u32();
   const linkedAttributesPointer=reader.u32();
   const drsError=reader.u32();
-  const status=reader.u32();
   check(uptodatenessPointer===0 && linkedAttributesPointer===0 && valueCount===0,
     'DRSUAPI response contains unsupported uptodateness or linked-value pointers.');
-  check((namingContextPointer===0) === (objectCount===0 && status!==DRSUAPI_WERROR.OK),
-    'DRSUAPI response naming-context pointer is inconsistent with its status/object count.');
-  check(status===DRSUAPI_WERROR.OK || objectCount===0,
-    'A DRSUAPI error response must not contain replicated objects.');
-  check(drsError===status,
-    'The DRSUAPI outer status and dwDRSError fields must agree.');
   check((firstObjectPointer===0)===(objectCount===0),
     'DRSUAPI response object pointer does not match cNumObjects.');
   check((prefixPointer===0)===(prefixCount===0),
@@ -818,7 +811,16 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
     rawObjects.push(readReplicaObjectReferent(reader,prefixEntries,deferred));
   });
   flushDeferred(deferred);
+  // The RPC operation's return WERROR follows all deferred NDR pointer
+  // referents. It is not adjacent to dwDRSError when the response has data.
+  const status=reader.u32();
   reader.finish();
+  check((namingContextPointer===0) === (objectCount===0 && status!==DRSUAPI_WERROR.OK),
+    'DRSUAPI response naming-context pointer is inconsistent with its status/object count.');
+  check(status===DRSUAPI_WERROR.OK || objectCount===0,
+    'A DRSUAPI error response must not contain replicated objects.');
+  check(drsError===status,
+    'The DRSUAPI outer status and dwDRSError fields must agree.');
   check(rawObjects.length===objectCount,'DRSUAPI object count does not match the object list.');
   if(rawObjects.length) check(!!namingContext,'A successful DRSUAPI object response must include its naming context.');
   const objects:DrsuapiReplicaObject[]=rawObjects.map(object=>{
