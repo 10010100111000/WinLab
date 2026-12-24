@@ -188,12 +188,11 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
       status:0,
       namingContext:request.namingContext,
       linkedAttributes,
-      ncLinkedAttributesCount:2,
       moreData:false
     });
     const response=decodeDsGetNCChangesResponse6(encoded);
     expect(response.objectCount).toBe(0);
-    expect(response.ncLinkedAttributesCount).toBe(2);
+    expect(response.ncLinkedAttributesCount).toBe(0);
     expect(response.linkedAttributeCount).toBe(2);
     expect(response.linkedAttributes).toEqual(linkedAttributes);
     expect(decodeDsReplicaObjectIdentifier3(response.linkedAttributes[1].value)).toEqual(deletedTarget);

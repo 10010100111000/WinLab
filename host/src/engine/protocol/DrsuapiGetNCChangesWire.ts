@@ -975,9 +975,8 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const linkedAttributesPointer=reader.u32();
   const drsError=reader.u32();
   check(uptodatenessPointer===0
-    && ((linkedAttributeCount===0)===(linkedAttributesPointer===0))
-    && ncLinkedAttributesCount>=linkedAttributeCount,
-  'DRSUAPI response contains unsupported uptodateness or inconsistent linked-value counts.');
+    && ((linkedAttributeCount===0)===(linkedAttributesPointer===0)),
+  'DRSUAPI response contains unsupported uptodateness or inconsistent linked-value pointers.');
   check((firstObjectPointer===0)===(objectCount===0),
     'DRSUAPI response object pointer does not match cNumObjects.');
   check((prefixPointer===0)===(prefixCount===0),
