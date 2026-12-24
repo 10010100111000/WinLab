@@ -314,26 +314,10 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       return response(DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
-    const forest = lab.runtimeState.forests[domain.forestId];
-    const configurationPartition = forest
-      ? lab.runtimeState.directoryPartitions[forest.configurationPartitionId]
-      : undefined;
-    const configurationReplica = configurationPartition
-      ? Object.values(lab.runtimeState.directoryReplicas).find(candidate =>
-        candidate.domainControllerId === dc.dcId
-        && candidate.partitionId === configurationPartition.id
-        && candidate.mode === 'writable')
-      : undefined;
-    const destinationDc = Object.values(lab.runtimeState.domainControllers).find(candidate => {
-      if (candidate.id === dc.dcId || candidate.domainId !== dc.domainId
-        || candidate.promotionState !== 'active' || candidate.ntdsServiceState !== 'running') return false;
-      const machine = lab.runtimeState.machines[candidate.machineId];
-      const settings = configurationReplica?.objects[candidate.ntdsSettingsObjectId];
-      return !!machine && machine.powerState === 'running' && machine.bootState === 'ready'
-        && !!settings && settings.lifecycle === 'live'
-        && settings.objectGuid.toLowerCase() === request.destinationDsaGuid.toLowerCase();
-    });
-    if (!destinationDc) {
+    // DRSUAPI also serves non-DC replication clients (for example, DCSync
+    // clients using NTDSAPI_CLIENT_GUID). The destination GUID is a caller-
+    // supplied replication identity, not proof that a second active DC exists.
+    if (request.destinationDsaGuid.toLowerCase() === ZERO_GUID) {
       return response(DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER, dc.ntdsSettingsGuid, dc.invocationId);
     }
 

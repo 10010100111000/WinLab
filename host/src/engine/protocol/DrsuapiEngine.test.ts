@@ -332,7 +332,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
   });
 
 
-  it('rejects a destination GUID that is not an active destination DSA object',async()=>{
+  it('rejects a NULL destination DSA GUID',async()=>{
     const lab=testLab();
     const repository={getLab:async()=>lab} as unknown as LabRepository;
     const endpoint=createDrsuapiEndpoint({
@@ -344,7 +344,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-invalid-destination');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:'88888888-2222-3333-4444-555555555555',
+      destinationDsaGuid:'00000000-0000-0000-0000-000000000000',
       sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
