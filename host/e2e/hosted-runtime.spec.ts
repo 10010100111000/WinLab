@@ -1492,9 +1492,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       displayName: 'Hosted User Rights Integration'
     }, domain.directoryRevision);
     const gpoObject = created.result.object;
-    const policyText = '[Privilege Rights]\\r\\n'
-      + 'SeRemoteInteractiveLogonRight = *' + domain.result.domainSid + '-512\\r\\n'
-      + 'SeNetworkLogonRight = *' + domain.result.domainSid + '-512\\r\\n';
+    const policyText = '[Privilege Rights]\r\n'
+      + 'SeRemoteInteractiveLogonRight = *' + domain.result.domainSid + '-512\r\n'
+      + 'SeNetworkLogonRight = *' + domain.result.domainSid + '-512\r\n';
     const updated = await D.updateGpoPolicy({
       gpoObjectId: gpoObject.id,
       category: 'computer',
@@ -1553,11 +1553,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const ws = (window as typeof window & { WS: any }).WS;
     const D = ws.directory;
     const domain = await D.domain();
-    const policyText = '[Privilege Rights]\\r\\n'
-      + 'SeRemoteInteractiveLogonRight = *' + input.domainSid + '-512\\r\\n'
-      + 'SeDenyRemoteInteractiveLogonRight = *' + input.domainSid + '-512\\r\\n'
-      + 'SeNetworkLogonRight = *' + input.domainSid + '-512\\r\\n'
-      + 'SeDenyNetworkLogonRight = *' + input.domainSid + '-512\\r\\n';
+    const policyText = '[Privilege Rights]\r\n'
+      + 'SeRemoteInteractiveLogonRight = *' + input.domainSid + '-512\r\n'
+      + 'SeDenyRemoteInteractiveLogonRight = *' + input.domainSid + '-512\r\n'
+      + 'SeNetworkLogonRight = *' + input.domainSid + '-512\r\n'
+      + 'SeDenyNetworkLogonRight = *' + input.domainSid + '-512\r\n';
     await D.updateGpoPolicy({
       gpoObjectId: input.gpoObjectId,
       category: 'computer',

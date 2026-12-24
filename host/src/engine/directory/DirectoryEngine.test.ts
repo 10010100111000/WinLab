@@ -2613,8 +2613,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       }));
     }
 
-    const machinePolicyContent = btoa('[Privilege Rights]\\r\\n'
-      + 'SeRemoteInteractiveLogonRight = *' + domain.domainSid + '-512\\r\\n');
+    const machinePolicyContent = btoa('[Privilege Rights]\r\n'
+      + 'SeRemoteInteractiveLogonRight = *' + domain.domainSid + '-512\r\n');
     const machinePolicyUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
       gpoObjectId: filteredGpo.id,
       category: 'computer',
