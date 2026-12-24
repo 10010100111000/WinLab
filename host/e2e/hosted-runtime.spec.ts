@@ -1485,12 +1485,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInteractiveLogon.logonAudit).toContain('Logon ID:\t\t' + expectedDomainLogonId);
 
   // Prepare the member's local RDP group and service while its domain session is live.
-  const addedToRemoteDesktopUsers = await clientFrame.evaluate((domainSid: string) => {
+  const addedToRemoteDesktopUsers = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
+    const domain = await ws.directory.domain();
     ws.sys.setRemoteDesktop(true, true);
-    return ws.local.addDomainMember('Remote Desktop Users', domainSid + '-512',
+    return ws.local.addDomainMember('Remote Desktop Users', domain.result.domainSid + '-512',
       'INTEGRATION\\\\Domain Admins');
-  }, domainInteractiveLogon.session.domainSid);
+  });
   expect(addedToRemoteDesktopUsers).toMatchObject({ ok: true });
 
   await page.locator('.machine-tab').nth(0).click();
