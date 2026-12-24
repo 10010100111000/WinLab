@@ -93,9 +93,14 @@ async function openJoin(frame: Frame, selectDomain: boolean) {
   }
   await membership.getByRole('button', { name: 'OK', exact: true }).click();
   const credentials = dialog(frame, 'Windows Security');
-  await credentials.locator('input[type="text"]').fill('Administrator');
-  await credentials.locator('input[type="password"]').fill(dcPassword);
+  const username = credentials.locator('input[type="text"]');
+  const password = credentials.locator('input[type="password"]');
+  await username.fill('Administrator');
+  await password.fill(dcPassword);
+  await expect(username).toHaveValue('Administrator');
+  await expect(password).toHaveValue(dcPassword);
   await credentials.getByRole('button', { name: 'OK', exact: true }).click();
+  await expect(credentials).toHaveCount(0);
   return membership;
 }
 

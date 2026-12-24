@@ -499,6 +499,9 @@ function addObject(
       localUsn: usn
     };
   }
+  recordDirectoryAttributeReplicationChange(replica, object, 'objectClass', now, usn);
+  recordDirectoryAttributeReplicationChange(replica, object, 'instanceType', now, usn);
+  if (object.objectSid) recordDirectoryAttributeReplicationChange(replica, object, 'objectSid', now, usn);
   recordDirectoryAttributeReplicationChange(replica, object, 'nTSecurityDescriptor', now, usn);
   return object;
 }

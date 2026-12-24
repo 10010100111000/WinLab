@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.27  
+> 版本：0.28  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -46,7 +46,7 @@ Directory Engine 负责：
 
 以下能力不得通过本 RFC 的数据模型被误认为已经实现：
 
-- 完整 MS-DRSR / DRSUAPI 复制周期、多主冲突解决、复制拓扑与调度。当前 DRSUAPI 支持受限 PAS 下的既有对象属性、`nTSecurityDescriptor` 和 `member` Linked Value 增量响应；新建 / 删除对象、完整属性集、机密属性、Linked Value 多主冲突解决、Up-to-date Vector、特殊扩展操作与自动拓扑调度仍未实现。
+- 完整 MS-DRSR / DRSUAPI 复制周期、多主冲突解决、复制拓扑与调度。当前 DRSUAPI 支持受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种已实现对象类的受限新建对象复制和 `member` Linked Value 增量响应。新对象响应要求 PAS 同时包含 objectClass、instanceType、name、RDN 属性和 nTSecurityDescriptor；删除对象、Rename / Move 等结构修改、完整属性集、机密属性、Linked Value 多主冲突解决、Up-to-date Vector、特殊扩展操作与自动拓扑调度仍未实现。
 - RODC、GC Partial Attribute Set 和跨站点复制。
 - 完整 LDAP RFC 4511 Server 语义、SASL / GSSAPI / NTLM Bind、StartTLS / LDAPS、LDAP Modify / Extended Operation、Referral 和完整 Matching Rule。当前仅通过 RFC 005 实现受限 Simple Bind / Search 子集。
 - 完整 Kerberos KDC、AS/TGS、PAC、跨域票据和委派认证流程。
@@ -1034,7 +1034,9 @@ Legacy AD 处理：
 ### Phase 6 — Remaining Protocol Integration
 - RFC 005 LDAP Bind / Search 与 Kerberos Service Adapter。
 - 原生 Windows LogonUI / LSASS Logon Session、SAMR 和其他原生 AD 认证路径。
-- `replica.sync` 仍是 Host-owned 的手动 Naming Context 增量同步，不等同于 MS-DRSR 数据复制，也不实现复制拓扑 / 自动调度。独立 DRSUAPI endpoint 已具备 Kerberos-Privacy RPC、DsBind / DsUnbind、V10 请求 / V6 响应能力协商，以及受限 PAS 下的既有对象属性与 `group.member` Linked Value 增量响应。链接值分别编码源对象 DSNAME 与目标对象 DSNAME3 blob，保留 ATTID、ACTIVE / tombstone、originating-add-time 和属性复制元数据，并与普通属性共用 USN_VECTOR 分页。Linked Attribute 列表按 MS-DRSR CompareLinks 规则排序（源 GUID、ATTID、非活动链接优先、目标 GUID）；同一 local USN 上来自不同源对象的链接会合并到同一响应；同页可同时携带一个普通对象属性更新与多条链接更新，避免推进 USN_VECTOR 时丢失链接。由于当前拒绝 DRS_GET_NC_SIZE，V6 响应的 nc_linked_attributes_count 保持为零。仅支持 member；不发送反向 memberOf，也不把内部 gpo-link 伪装成 DRS linked attribute。新建 / 删除对象、结构和 Security Descriptor 修改、完整属性集、机密属性、Up-to-date Vector、PASEx、特殊扩展操作、多主冲突解决及自动复制拓扑仍未实现。NRPC Secure Channel 也不等于 DRS RPC 认证。
+- `replica.sync` 仍是 Host-owned 的手动 Naming Context 增量同步，不等同于 MS-DRSR 数据复制，也不实现复制拓扑 / 自动调度。独立 DRSUAPI endpoint 已具备 Kerberos-Privacy RPC、DsBind / DsUnbind、V10 请求 / V6 响应能力协商，以及受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种当前 Schema 对象类的新建对象记录和 `group.member` Linked Value 增量响应。新对象记录携带 objectClass 的 ATTRTYP 值、instanceType、name / RDN、DSNAME 中的 objectGUID / objectSid、父对象 GUID、nTSecurityDescriptor 及对应属性复制元数据；结构元数据与创建 USN 不一致时拒绝响应，避免将后续 Rename / Move 错当成首次创建。链接值分别编码源对象 DSNAME 与目标对象 DSNAME3 blob，保留 ATTID、ACTIVE / tombstone、originating-add-time 和属性复制元数据，并与普通属性共用 USN_VECTOR 分页。Linked Attribute 列表按 MS-DRSR CompareLinks 规则排序（源 GUID、ATTID、非活动链接优先、目标 GUID）；同一 local USN 上来自不同源对象的链接会合并到同一响应；同页可同时携带一个普通对象属性更新与多条链接更新，避免推进 USN_VECTOR 时丢失链接。由于当前拒绝 DRS_GET_NC_SIZE，V6 响应的 nc_linked_attributes_count 保持为零。仅支持 member；不发送反向 memberOf，也不把内部 gpo-link 伪装成 DRS linked attribute。删除对象、Rename / Move 等对象结构修改、完整属性集、机密属性、Up-to-date Vector、PASEx、特殊扩展操作、多主冲突解决及自动复制拓扑仍未实现。NRPC Secure Channel 也不等于 DRS RPC 认证。
+
+对象属性值编码参考：[MS-DRSR §5.16.3 Converting Between Abstract and Concrete Value Representations](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/0d7070d2-f716-4710-9f92-812dc4cd8a53)、[MS-DRSR §4.1.10.5.8 AddObjToResponse](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/55f1585c-46c1-4047-8cb0-040335f7264f)、[MS-ADA3 objectClass](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/03113baf-428a-45c5-a3e4-2002e6454b17)、[MS-ADA1 instanceType](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/7f9903b0-af48-4bca-98f2-dfb1cfab4d13)。
 
 参考规范：[MS-DTYP §2.4.6 SECURITY_DESCRIPTOR](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/7d4dac05-9cef-4563-a058-f108abecce1d)、[MS-ADLS §2.257 nTSecurityDescriptor](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adls/09aea023-3917-43f7-ba84-d0a574d2c649)。
 

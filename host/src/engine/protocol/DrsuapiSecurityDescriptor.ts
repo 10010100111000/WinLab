@@ -30,7 +30,7 @@ function parseDecimal(value: string, maximum: bigint, label: string): bigint {
   return parsed;
 }
 
-function encodeSid(value: string): Uint8Array {
+export function encodeDrsuapiSid(value: string): Uint8Array {
   const parts = value.trim().split('-');
   if (parts.length < 3 || parts[0].toUpperCase() !== 'S') {
     throw new Error('Invalid SID in DRSUAPI Security Descriptor.');
@@ -142,7 +142,7 @@ function encodeAce(ace: AccessControlEntry, section: AclSection): { bytes: Uint8
     if (ace.objectTypeGuid) body.push(...encodeGuid(ace.objectTypeGuid));
     if (ace.inheritedObjectTypeGuid) body.push(...encodeGuid(ace.inheritedObjectTypeGuid));
   }
-  body.push(...encodeSid(ace.trusteeSid));
+  body.push(...encodeDrsuapiSid(ace.trusteeSid));
 
   const aceType = objectAce
     ? (ace.aceType === 'allow' ? 0x05 : ace.aceType === 'deny' ? 0x06 : 0x07)
@@ -198,8 +198,8 @@ export function encodeDrsuapiSecurityDescriptor(descriptor: SecurityDescriptor):
     throw new Error('A Security Descriptor with SACL entries must set SACL_PRESENT.');
   }
 
-  const owner = descriptor.ownerSid === undefined ? undefined : encodeSid(descriptor.ownerSid);
-  const group = descriptor.groupSid === undefined ? undefined : encodeSid(descriptor.groupSid);
+  const owner = descriptor.ownerSid === undefined ? undefined : encodeDrsuapiSid(descriptor.ownerSid);
+  const group = descriptor.groupSid === undefined ? undefined : encodeDrsuapiSid(descriptor.groupSid);
   const sacl = flags.has('SACL_PRESENT') ? encodeAcl(descriptor.sacl, 'sacl') : undefined;
   const dacl = encodeAcl(descriptor.dacl, 'dacl');
 

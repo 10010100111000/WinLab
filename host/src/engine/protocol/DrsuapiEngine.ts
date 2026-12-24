@@ -743,6 +743,9 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       );
       const highObj = request.highWatermark.usnHighObjUpdate;
       const highProp = request.highWatermark.usnHighPropUpdate;
+      const newObjectIds=new Set(Object.values(replica.objects)
+        .filter(object=>object.lifecycle==='live' && BigInt(object.usnCreated)>highObj)
+        .map(object=>object.id));
 
       const activeLinkIds=new Set(Object.keys(replica.linkedValues));
       if(Object.keys(replica.deletedLinkedValues).some(id=>activeLinkIds.has(id))) {
@@ -764,7 +767,14 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
             || link.localUsn>replica.highestCommittedUsn) {
             return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
           }
-          if(BigInt(link.localUsn)<=highProp) continue;
+          if(BigInt(link.localUsn)<=highProp) {
+            if(newObjectIds.has(link.sourceObjectId) || newObjectIds.has(link.targetObjectId)) {
+              // The property watermark may have advanced before the receiver
+              // learned about this object. Do not silently lose its membership.
+              return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+            }
+            continue;
+          }
           const pending=buildDrsuapiPendingLinkedAttribute(replica,link,active);
           const list=linkedBySource.get(link.sourceObjectId)||[];
           list.push(pending);

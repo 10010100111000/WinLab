@@ -25,6 +25,8 @@ export interface DrsuapiPropertyMetaDataExt {
 export interface DrsuapiReplicaAttribute {
   oid: string;
   values: Uint8Array[];
+  /** String(Object-Identifier) values, mapped through the response PrefixTable as ATTRTYP. */
+  oidValues?: string[];
   metadata: DrsuapiPropertyMetaDataExt;
 }
 
@@ -281,16 +283,27 @@ function writeAttributeArrayReferent(
   attributeTypes:ReadonlyMap<string,number>
 ):void {
   check(attributes.length<=1_048_576,'DRSUAPI object has too many attributes.');
-  writer.u32(attributes.length); // conformant array maximum count
+  writer.u32(attributes.length);
   for(const attribute of attributes) {
     const attributeType=attributeTypes.get(attribute.oid);
     check(attributeType!==undefined,'DRSUAPI response attribute is missing from its prefix table.');
     check(validUint32(attribute.metadata.version) && attribute.metadata.version>0,
       'Invalid DRSUAPI property metadata version.');
+    check(!attribute.oidValues || attribute.values.length===0,
+      'DRSUAPI OID values cannot be mixed with pre-encoded attribute values.');
+    const values=attribute.oidValues
+      ? attribute.oidValues.map(oid=>{
+        const valueType=attributeTypes.get(oid);
+        check(valueType!==undefined,'DRSUAPI object-class value is missing from its prefix table.');
+        const bytes=new Uint8Array(4);
+        new DataView(bytes.buffer).setUint32(0,valueType,true);
+        return bytes;
+      })
+      : attribute.values;
     writer.u32(attributeType);
-    writer.u32(attribute.values.length);
-    writeUniquePointer(writer,deferred,nextReferent,attribute.values.length
-      ? ()=>writeAttributeValueArrayReferent(writer,deferred,nextReferent,attribute.values)
+    writer.u32(values.length);
+    writeUniquePointer(writer,deferred,nextReferent,values.length
+      ? ()=>writeAttributeValueArrayReferent(writer,deferred,nextReferent,values)
       : undefined);
   }
 }
@@ -910,7 +923,9 @@ export function encodeDsGetNCChangesResponse6(value:{
     : objects.length===0 && linkedAttributes.length===0 && !value.namingContext,
   'DRSUAPI response status, naming context and object data are inconsistent.');
   const oids=[...new Set([
-    ...objects.flatMap(object=>object.attributes.map(attribute=>attribute.oid)),
+    ...objects.flatMap(object=>object.attributes.flatMap(attribute=>[
+      attribute.oid,...(attribute.oidValues || [])
+    ])),
     ...linkedAttributes.map(attribute=>attribute.oid)
   ])];
   const oidTable=buildOidTable(oids);
@@ -1033,7 +1048,14 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
       ...(object.parentGuid?{parentGuid:object.parentGuid}:{}),
       attributes:object.attributes.map(attribute=>({
         oid:attribute.oid,
-        values:attribute.values,
+        values:attribute.oid === '2.5.4.0' ? [] : attribute.values,
+        ...(attribute.oid === '2.5.4.0' ? {
+          oidValues:attribute.values.map(value=>{
+            check(value.length===4,'DRSUAPI String(Object-Identifier) value must be an ATTRTYP.');
+            const view=new DataView(value.buffer,value.byteOffset,value.byteLength);
+            return oidFromAttributeType(view.getUint32(0,true),prefixEntries);
+          })
+        } : {}),
         metadata:attribute.metadata
       }))
     };

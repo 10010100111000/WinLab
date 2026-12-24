@@ -113,6 +113,16 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
           originatingInvocationId:'55555555-2222-3333-4444-555555555555',
           originatingUsn:7n
         }
+      },{
+        oid:'2.5.4.0',
+        values:[],
+        oidValues:['2.5.6.0','2.5.6.6','2.5.6.7','1.2.840.113556.1.5.9'],
+        metadata:{
+          version:1,
+          timeChanged:11644473601n,
+          originatingInvocationId:'55555555-2222-3333-4444-555555555555',
+          originatingUsn:7n
+        }
       }]
     };
     const encoded=encodeDsGetNCChangesResponse6({
@@ -131,6 +141,9 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(response.moreData).toBe(true);
     expect(response.namingContext).toEqual(request.namingContext);
     expect(response.objects).toEqual([object]);
+    expect(response.objects[0].attributes[1].oidValues).toEqual([
+      '2.5.6.0','2.5.6.6','2.5.6.7','1.2.840.113556.1.5.9'
+    ]);
     expect(response.ndrSize).toBeGreaterThan(195);
   });
 

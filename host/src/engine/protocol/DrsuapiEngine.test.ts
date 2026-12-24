@@ -135,7 +135,7 @@ function testLab(): LabRecord {
     id:'domain-root-sd',revision:1,ownerSid:'S-1-5-21-1-2-3-512',
     controlFlags:['DACL_PRESENT'],dacl:[],sacl:[]
   };
-  return {
+  const lab = {
     format:'ad-lab',schemaVersion:4,
     metadata:{id:'lab-1',name:'Test',createdAt:1,updatedAt:1,blueprintRevision:1,runtimeRevision:1,layoutRevision:1,tags:[]},
     blueprint:{labId:'lab-1',machines:{'machine-1':{id:'machine-1',labId:'lab-1',displayName:'DC01',kind:'windows-server',osProfileId:'ws2019',osProfileVersion:'1',hardware:{vcpu:2,memoryMB:2048},tags:[]}}},
@@ -207,6 +207,23 @@ function testLab(): LabRecord {
       }
     }
   } as unknown as LabRecord;
+  const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+  for(const object of Object.values(replica.objects)) {
+    const localUsn=object.usnCreated;
+    const addMetadata=(attributeName:string)=>{
+      const key=object.id+':'+attributeName.toLowerCase();
+      if(replica.attributeReplicationMetadata[key]) return;
+      replica.attributeReplicationMetadata[key]={
+        objectId:object.id,attributeName,version:1,originatingChangeTime:object.createdAt,
+        originatingInvocationId:sourceInvocationId,originatingUsn:localUsn,localUsn
+      };
+    };
+    addMetadata('objectClass');
+    addMetadata('instanceType');
+    if(object.objectSid) addMetadata('objectSid');
+    if(object.securityDescriptorId) addMetadata('nTSecurityDescriptor');
+  }
+  return lab;
 }
 
 describe('DRSUAPI DsBind and DsUnbind service state',()=>{
@@ -702,49 +719,85 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(deletionResponse.objectCount).toBe(0);
     expect(deletionResponse.usnvecTo).toEqual(readdResponse.usnvecTo);
 
-    // New objects also require a complete structural-attribute and security
-    // descriptor projection; the current bounded endpoint must fail closed.
-    replica.objects['user-2']={
-      ...replica.objects['user-2'],
-      lifecycle:'live',
-      usnChanged:1
-    };
+    // New objects require a complete creation record, not just an attribute delta.
+    replica.objects['user-2']={...replica.objects['user-2'],lifecycle:'live',usnChanged:1};
     replica.objects['user-4']={
       ...replica.objects['user-1'],
-      id:'user-4',
-      objectGuid:'dddddddd-2222-3333-4444-555555555555',
-      objectSid:domainSid+'-1104',
-      partitionId:'domain-partition',
-      objectClasses:['top','user'],
-      rdnAttribute:'cn',
-      rdnValue:'dave',
-      namingContextRoot:false,
-      distinguishedName:'CN=dave,DC=corp,DC=test',
-      parentId:'domain-root',
-      attributes:{description:[{type:'string',value:'Dave record'}]},
-      createdAt:11000,
-      modifiedAt:11000,
-      usnCreated:11,
-      usnChanged:11
+      id:'user-4',objectGuid:'dddddddd-2222-3333-4444-555555555555',
+      objectSid:domainSid+'-1104',partitionId:'domain-partition',
+      objectClasses:['top','person','organizationalPerson','user'],
+      rdnAttribute:'cn',rdnValue:'dave',namingContextRoot:false,
+      distinguishedName:'CN=dave,DC=corp,DC=test',parentId:'domain-root',
+      securityDescriptorId:'user-4-sd',
+      attributes:{
+        name:[{type:'string',value:'dave'}],
+        cn:[{type:'string',value:'dave'}],
+        sAMAccountName:[{type:'string',value:'dave'}],
+        description:[{type:'string',value:'Dave record'}]
+      },
+      createdAt:11000,modifiedAt:11000,usnCreated:11,usnChanged:11
+    };
+    replica.securityDescriptors['user-4-sd']={
+      id:'user-4-sd',revision:1,ownerSid:domainSid+'-1104',groupSid:domainSid+'-513',
+      controlFlags:['DACL_PRESENT'],dacl:[],sacl:[]
     };
     replica.objectReplicationMetadata['user-4']={
       objectId:'user-4',version:1,originatingChangeTime:11000,
       originatingInvocationId:sourceInvocationId,originatingUsn:11,localUsn:11
     };
-    replica.attributeReplicationMetadata['user-4:description']={
-      objectId:'user-4',attributeName:'description',version:1,
-      originatingChangeTime:11000,originatingInvocationId:sourceInvocationId,
-      originatingUsn:11,localUsn:11
-    };
+    for(const attributeName of ['objectClass','instanceType','objectSid','nTSecurityDescriptor','name','cn','sAMAccountName','description']) {
+      replica.attributeReplicationMetadata['user-4:'+attributeName.toLowerCase()]={
+        objectId:'user-4',attributeName,version:1,originatingChangeTime:11000,
+        originatingInvocationId:sourceInvocationId,originatingUsn:11,localUsn:11
+      };
+    }
     replica.highestCommittedUsn=11;
-    const creationRequest={...request,highWatermark:readdResponse.usnvecTo};
+    const creationPas=[
+      '2.5.4.0','1.2.840.113556.1.2.1','1.2.840.113556.1.4.1','2.5.4.3',
+      '1.2.840.113556.1.4.221','2.5.4.13','1.2.840.113556.1.4.146','1.2.840.113556.1.2.281'
+    ];
+    const creationRequest={...request,highWatermark:readdResponse.usnvecTo,partialAttributeSet:creationPas};
     const creationResponse=decodeDsGetNCChangesResponse6(await getChanges(
       encodeDsGetNCChangesRequest10(bound.bindHandle,creationRequest),context
     ));
-    expect(creationResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
-    expect(creationResponse.objectCount).toBe(0);
-    expect(creationResponse.usnvecTo).toEqual(readdResponse.usnvecTo);
+    expect(creationResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(creationResponse.objectCount).toBe(1);
+    expect(creationResponse.moreData).toBe(false);
+    expect(creationResponse.usnvecTo).toEqual({usnHighObjUpdate:11n,usnReserved:0n,usnHighPropUpdate:11n});
+    expect(creationResponse.objects[0]).toMatchObject({
+      identifier:{guid:'dddddddd-2222-3333-4444-555555555555',sid:domainSid+'-1104',dn:'CN=dave,DC=corp,DC=test'},
+      parentGuid:domainGuid,flags:1,isNamingContextPrefix:false
+    });
+    const createdAttributes=creationResponse.objects[0].attributes;
+    const classAttribute=createdAttributes.find(attribute=>attribute.oid==='2.5.4.0');
+    expect(classAttribute?.oidValues).toEqual(['2.5.6.0','2.5.6.6','2.5.6.7','1.2.840.113556.1.5.9']);
+    expect(classAttribute?.metadata).toMatchObject({version:1,originatingInvocationId:sourceInvocationId,originatingUsn:11n});
+    const instanceType=createdAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.2.1');
+    expect([...instanceType!.values[0]]).toEqual([4,0,0,0]);
+    const objectSid=createdAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.4.146');
+    expect(objectSid?.values[0].length).toBe(28);
+    const securityDescriptor=createdAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.2.281');
+    expect(securityDescriptor?.values[0][0]).toBe(1);
+
+    const incompleteRequest={...creationRequest,partialAttributeSet:creationPas.filter(oid=>oid!=='2.5.4.0')};
+    const incompleteResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,incompleteRequest),context
+    ));
+    expect(incompleteResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(incompleteResponse.objectCount).toBe(0);
+    expect(incompleteResponse.usnvecTo).toEqual(creationRequest.highWatermark);
+
+    delete replica.attributeReplicationMetadata['user-4:objectclass'];
+    const missingMetadataResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,creationRequest),context
+    ));
+    expect(missingMetadataResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(missingMetadataResponse.objectCount).toBe(0);
+    expect(missingMetadataResponse.usnvecTo).toEqual(creationRequest.highWatermark);
   });
+
+
+  it('replicates nTSecurityDescriptor as a self-relative Windows security descriptor',async()=>{  });
 
 
   it('replicates nTSecurityDescriptor as a self-relative Windows security descriptor',async()=>{
