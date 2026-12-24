@@ -13,9 +13,9 @@ export interface DrsuapiReplicaObjectIdentifier {
 }
 
 export interface DrsuapiHighWatermark {
-  tmpHighestUsn: bigint;
-  reservedUsn: bigint;
-  highestUsn: bigint;
+  usnHighObjUpdate: bigint;
+  usnReserved: bigint;
+  usnHighPropUpdate: bigint;
 }
 
 export interface DrsuapiGetNCChangesRequest10 {
@@ -35,15 +35,15 @@ export interface DrsuapiGetNCChangesResponse6 {
   level: 6;
   sourceDsaGuid: string;
   sourceDsaInvocationId: string;
-  oldHighWatermark: DrsuapiHighWatermark;
-  newHighWatermark: DrsuapiHighWatermark;
+  usnvecFrom: DrsuapiHighWatermark;
+  usnvecTo: DrsuapiHighWatermark;
   extendedRet: number;
   objectCount: number;
-  ndrSize: number;
+  objectByteCount: number;
   moreData: boolean;
   ncObjectCount: number;
-  ncLinkedAttributesCount: number;
-  linkedAttributesCount: number;
+  ncValueCount: number;
+  valueCount: number;
   drsError: number;
   status: number;
 }
@@ -145,16 +145,16 @@ function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier
 }
 
 function writeHighWatermark(writer:NdrWriter,value:DrsuapiHighWatermark):void {
-  writer.u64(value.tmpHighestUsn);
-  writer.u64(value.reservedUsn);
-  writer.u64(value.highestUsn);
+  writer.u64(value.usnHighObjUpdate);
+  writer.u64(value.usnReserved);
+  writer.u64(value.usnHighPropUpdate);
 }
 
 function readHighWatermark(reader:NdrReader):DrsuapiHighWatermark {
   return {
-    tmpHighestUsn:reader.u64(),
-    reservedUsn:reader.u64(),
-    highestUsn:reader.u64()
+    usnHighObjUpdate:reader.u64(),
+    usnReserved:reader.u64(),
+    usnHighPropUpdate:reader.u64()
   };
 }
 
@@ -233,38 +233,33 @@ export function decodeDsGetNCChangesRequest10(data:Uint8Array):DecodedDsGetNCCha
 export function encodeDsGetNCChangesResponse6(value:{
   sourceDsaGuid:string;
   sourceDsaInvocationId:string;
-  oldHighWatermark:DrsuapiHighWatermark;
-  newHighWatermark:DrsuapiHighWatermark;
+  usnvecFrom:DrsuapiHighWatermark;
+  usnvecTo:DrsuapiHighWatermark;
   extendedRet:number;
   status:number;
 }):Uint8Array {
   const writer=new NdrWriter();
   writer.u32(DRSUAPI_GET_CHANGES_REPLY_LEVEL);
   writer.align(8);
-  const ctrStart=writer.offset;
   writeGuid(writer,value.sourceDsaGuid);
   writeGuid(writer,value.sourceDsaInvocationId);
-  writer.u32(0); // naming_context
-  writeHighWatermark(writer,value.oldHighWatermark);
-  writeHighWatermark(writer,value.newHighWatermark);
+  writer.u32(0); // pNC
+  writeHighWatermark(writer,value.usnvecFrom);
+  writeHighWatermark(writer,value.usnvecTo);
   writer.u32(0); // uptodateness_vector
   writer.u32(0); // mapping_ctr.num_mappings
   writer.u32(0); // mapping_ctr.mappings
   writer.u32(value.extendedRet);
-  writer.u32(0); // object_count
-  const ndrSizeOffset=writer.offset;
-  writer.u32(0); // __ndr_size, patched below
-  writer.u32(0); // first_object
+  writer.u32(0); // cNumObjects
+  writer.u32(0); // cNumBytes: no REPLENTINFLIST entries
+  writer.u32(0); // pObjects
   writer.u32(0); // more_data
-  writer.u32(0); // nc_object_count
-  writer.u32(0); // nc_linked_attributes_count
-  writer.u32(0); // linked_attributes_count
-  writer.u32(0); // linked_attributes
-  writer.u32(value.status); // drs_error
-  const ctrEnd=writer.offset;
+  writer.u32(0); // cNumNcSizeObjects
+  writer.u32(0); // cNumNcSizeValues
+  writer.u32(0); // cNumValues
+  writer.u32(0); // rgValues
+  writer.u32(value.status); // dwDRSError
   const prefix=writer.finish();
-  new DataView(prefix.buffer,prefix.byteOffset,prefix.byteLength)
-    .setUint32(ndrSizeOffset,ctrEnd-ctrStart+55,true);
   const result=new Uint8Array(prefix.length+4);
   result.set(prefix);
   new DataView(result.buffer).setUint32(prefix.length,value.status,true);
@@ -280,19 +275,19 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const sourceDsaInvocationId=readGuid(reader);
   const namingContextPointer=reader.u32();
   check(namingContextPointer===0,'DRSUAPI error response unexpectedly returned a naming context pointer.');
-  const oldHighWatermark=readHighWatermark(reader);
-  const newHighWatermark=readHighWatermark(reader);
+  const usnvecFrom=readHighWatermark(reader);
+  const usnvecTo=readHighWatermark(reader);
   const uptodatenessPointer=reader.u32();
   const mappingCount=reader.u32();
   const mappingPointer=reader.u32();
   const extendedRet=reader.u32();
   const objectCount=reader.u32();
-  const ndrSize=reader.u32();
+  const objectByteCount=reader.u32();
   const firstObjectPointer=reader.u32();
   const moreData=reader.u32()!==0;
   const ncObjectCount=reader.u32();
-  const ncLinkedAttributesCount=reader.u32();
-  const linkedAttributesCount=reader.u32();
+  const ncValueCount=reader.u32();
+  const valueCount=reader.u32();
   const linkedAttributesPointer=reader.u32();
   const drsError=reader.u32();
   const status=reader.u32();
@@ -301,8 +296,8 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   'DRSUAPI response contains unsupported optional pointers.');
   reader.finish();
   return {
-    level:6,sourceDsaGuid,sourceDsaInvocationId,oldHighWatermark,newHighWatermark,
-    extendedRet,objectCount,ndrSize,moreData,ncObjectCount,ncLinkedAttributesCount,
-    linkedAttributesCount,drsError,status
+    level:6,sourceDsaGuid,sourceDsaInvocationId,usnvecFrom,usnvecTo,
+    extendedRet,objectCount,objectByteCount,moreData,ncObjectCount,ncValueCount,
+    valueCount,drsError,status
   };
 }

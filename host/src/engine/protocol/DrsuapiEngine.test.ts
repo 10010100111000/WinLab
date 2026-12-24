@@ -171,7 +171,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
-      highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
     });
     const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
@@ -200,7 +200,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
-      highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
     });
     const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
@@ -228,7 +228,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=other,DC=test'},
-      highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
     });
     const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));

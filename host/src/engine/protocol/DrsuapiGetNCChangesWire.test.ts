@@ -18,9 +18,9 @@ const request:DrsuapiGetNCChangesRequest10={
     dn:'DC=corp,DC=example,DC=test'
   },
   highWatermark:{
-    tmpHighestUsn:0x0102030405060708n,
-    reservedUsn:0n,
-    highestUsn:0x0102030405060708n
+    usnHighObjUpdate:0x0102030405060708n,
+    usnReserved:0n,
+    usnHighPropUpdate:0x0102030405060708n
   },
   replicaFlags:0,
   maxObjectCount:100,
@@ -41,8 +41,8 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     const response=decodeDsGetNCChangesResponse6(encodeDsGetNCChangesResponse6({
       sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
       sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
-      oldHighWatermark:request.highWatermark,
-      newHighWatermark:request.highWatermark,
+      usnvecFrom:request.highWatermark,
+      usnvecTo:request.highWatermark,
       extendedRet:0x0f,
       status:0x2105
     }));
@@ -55,7 +55,9 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
       drsError:0x2105,
       status:0x2105
     });
-    expect(response.ndrSize).toBeGreaterThan(55);
+    expect(response.objectByteCount).toBe(0);
+    expect(response.usnvecFrom).toEqual(request.highWatermark);
+    expect(response.usnvecTo).toEqual(request.highWatermark);
   });
 
   it('rejects non-empty optional request vectors until their NDR referents are implemented',()=>{

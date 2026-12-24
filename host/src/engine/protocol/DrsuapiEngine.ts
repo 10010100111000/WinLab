@@ -244,8 +244,8 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       return encodeDsGetNCChangesResponse6({
         sourceDsaGuid: ZERO_GUID,
         sourceDsaInvocationId: ZERO_GUID,
-        oldHighWatermark: {tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
-        newHighWatermark: {tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+        usnvecFrom: {usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+        usnvecTo: {usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
         extendedRet: 0,
         status: DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER
       });
@@ -253,13 +253,13 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
 
     const request = decoded.request;
     const bindState = handles.get(key(context.associationId, decoded.bindHandle));
-    const zeroHighWatermark = request.highWatermark;
+    const usnvecFrom = request.highWatermark;
     const response = (status:number, sourceDsaGuid=ZERO_GUID, sourceInvocationId=ZERO_GUID, extendedRet=0) =>
       encodeDsGetNCChangesResponse6({
         sourceDsaGuid,
         sourceDsaInvocationId: sourceInvocationId,
-        oldHighWatermark: zeroHighWatermark,
-        newHighWatermark: zeroHighWatermark,
+        usnvecFrom,
+        usnvecTo: usnvecFrom,
         extendedRet,
         status
       });

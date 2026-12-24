@@ -67,8 +67,8 @@ describe('DRSUAPI client association lifecycle',()=>{
         return {ok:true as const,result:encodeDsGetNCChangesResponse6({
           sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
           sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
-          oldHighWatermark:getChangesRequest.highWatermark,
-          newHighWatermark:getChangesRequest.highWatermark,
+          usnvecFrom:getChangesRequest.highWatermark,
+          usnvecTo:getChangesRequest.highWatermark,
           extendedRet:0x0f,status:DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED
         })};
       }
