@@ -1614,7 +1614,15 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       gpoObjectId
     }, domain.directoryRevision);
   }, hostedRightsGpo.gpoObjectId);
-  expect(unlinkedHostedRightsGpo.result).toMatchObject({ changed: true });
+  expect(unlinkedHostedRightsGpo).toMatchObject({
+    ok: true,
+    result: {
+      action: 'unlink',
+      scopeObjectId: expect.any(String),
+      gpoObjectId: hostedRightsGpo.gpoObjectId,
+      link: null
+    }
+  });
 
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
