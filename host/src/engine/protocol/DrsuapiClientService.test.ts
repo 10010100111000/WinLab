@@ -21,8 +21,9 @@ const bindInfo:DrsuapiBindInfo={
 };
 
 function ticketCache() {
+  const getServiceTicket=vi.fn(async()=>({ok:true as const,result:{tickets:[]}}));
   return {
-    getServiceTicket:vi.fn(async()=>({ok:true as const,result:{tickets:[]}})),
+    getServiceTicket,
     createRpcApRequest:async()=>({
       ok:true as const,
       result:{
@@ -48,7 +49,8 @@ describe('DRSUAPI client association lifecycle',()=>{
     const close=vi.fn();
     const association={call,close} as unknown as RpcClientAssociation;
     const connect=vi.fn(async(...args:unknown[])=>({ok:true as const,result:association}));
-    const service=new DrsuapiClientService({connectKerberosProtected:connect} as unknown as RpcEngine,ticketCache());
+    const cache=ticketCache();
+    const service=new DrsuapiClientService({connectKerberosProtected:connect} as unknown as RpcEngine,cache);
     const bound=await service.bind('lab-1','machine-1','runtime-1',{
       serverAddress:'192.0.2.10',servicePrincipalName:'LDAP/dc01.corp.test'
     });
@@ -56,7 +58,9 @@ describe('DRSUAPI client association lifecycle',()=>{
     if(!bound.ok) return;
     expect(bound.result.bindInfo).toEqual(bindInfo);
     expect(service.activeSessionCount).toBe(1);
-    expect(ticketCache().getServiceTicket).toBeDefined();
+    expect(cache.getServiceTicket).toHaveBeenCalledWith('lab-1','machine-1','runtime-1',{
+      servicePrincipalName:'LDAP/dc01.corp.test'
+    });
     expect(connect).toHaveBeenCalledWith(
       'lab-1','machine-1','192.0.2.10',DRSUAPI_RPC_PORT,DRSUAPI_INTERFACE,
       expect.any(Uint8Array),expect.any(Uint8Array),expect.objectContaining({sequenceNumber:7}),
