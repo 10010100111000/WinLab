@@ -28,6 +28,20 @@ describe('AD Schema reference catalog', () => {
       adSchema: { attributeId: '1.2.840.113556.1.2.48', attributeSyntaxOid: '2.5.5.8', omSyntax: 1 },
       schemaIdGuid: 'bf96798f-0de6-11d0-a285-00aa003049e2'
     });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.isRecycled).toMatchObject({
+      ldapDisplayName: 'isRecycled',
+      attributeSyntax: 'boolean',
+      systemOnly: true,
+      adSchema: { attributeId: '1.2.840.113556.1.4.2058', searchFlags: 0x8 },
+      schemaIdGuid: '8fb59256-55f1-444b-aacb-f5b482fe3459'
+    });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG['msDS-LastKnownRDN']).toMatchObject({
+      ldapDisplayName: 'msDS-LastKnownRDN',
+      attributeSyntax: 'string',
+      systemOnly: true,
+      adSchema: { attributeId: '1.2.840.113556.1.4.2067', omSyntax: 64, rangeUpper: 255 },
+      schemaIdGuid: '8ab15858-683e-466d-877f-d640e1f9a611'
+    });
     expect(DIRECTORY_ATTRIBUTE_CATALOG.lastKnownParent).toMatchObject({
       ldapDisplayName: 'lastKnownParent',
       attributeSyntax: 'dn',

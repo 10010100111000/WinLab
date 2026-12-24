@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.30  
+> 版本：0.31  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -46,7 +46,7 @@ Directory Engine 负责：
 
 以下能力不得通过本 RFC 的数据模型被误认为已经实现：
 
-- 完整 MS-DRSR / DRSUAPI 复制周期、多主冲突解决、复制拓扑与调度。当前 DRSUAPI 支持受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种已实现对象类的新建对象记录、经典 Tombstone 删除对象响应和 `member` Linked Value 增量响应。新对象响应要求 PAS 同时包含 objectClass、instanceType、name、RDN 属性和 nTSecurityDescriptor；Tombstone 响应还要求 `isDeleted`、`lastKnownParent`，并在对象具有 SID 或 `systemFlags` 时要求相应属性。`lastKnownParent` 使用 MS-DRSR 定义的手工封送 DSNAME ATTRVAL，不使用 NDR RPC 参数中的 DSNAME 结构。Rename / Move 等结构修改、Recycle Bin Deleted Object / Recycled Object 转换、Tombstone 生命周期回收、LDAP Show-Deleted 控制、完整属性集、机密属性、Linked Value 多主冲突解决、Up-to-date Vector、特殊扩展操作与自动拓扑调度仍未实现。
+- 完整 MS-DRSR / DRSUAPI 复制周期、多主冲突解决、复制拓扑与调度。当前 DRSUAPI 支持受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种已实现对象类的新建对象记录、经典 Tombstone 删除对象响应和 `member` Linked Value 增量响应。新对象响应要求 PAS 同时包含 objectClass、instanceType、name、RDN 属性和 nTSecurityDescriptor；Tombstone 响应还要求 `isDeleted`、`lastKnownParent`，并在对象具有 SID 或 `systemFlags` 时要求相应属性；PAS 请求 `isRecycled`、`msDS-LastKnownRDN` 时也会按其 Boolean / Unicode Schema 语法复制。`lastKnownParent` 使用 MS-DRSR 定义的手工封送 DSNAME ATTRVAL，不使用 NDR RPC 参数中的 DSNAME 结构。Rename / Move 等结构修改、Recycle Bin Deleted Object / Recycled Object 转换、Tombstone 生命周期回收、LDAP Show-Deleted 控制、完整属性集、机密属性、Linked Value 多主冲突解决、Up-to-date Vector、特殊扩展操作与自动拓扑调度仍未实现。
 - RODC、GC Partial Attribute Set 和跨站点复制。
 - 完整 LDAP RFC 4511 Server 语义、SASL / GSSAPI / NTLM Bind、StartTLS / LDAPS、LDAP Modify / Extended Operation、Referral 和完整 Matching Rule。当前仅通过 RFC 005 实现受限 Simple Bind / Search 子集。
 - 完整 Kerberos KDC、AS/TGS、PAC、跨域票据和委派认证流程。

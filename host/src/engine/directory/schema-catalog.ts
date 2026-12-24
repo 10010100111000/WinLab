@@ -61,6 +61,16 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-isdeleted'
     }, ldapDisplayName: 'isDeleted', attributeSyntax: 'boolean', singleValued: true, systemOnly: true,
     schemaIdGuid: 'bf96798f-0de6-11d0-a285-00aa003049e2', writePolicy: 'dedicated-operation' },
+  isRecycled: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.2058',
+      attributeSyntaxOid: '2.5.5.8',
+      omSyntax: 1,
+      isSingleValued: true,
+      systemOnly: true,
+      searchFlags: 0x00000008,
+      source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-isrecycled'
+    }, ldapDisplayName: 'isRecycled', attributeSyntax: 'boolean', singleValued: true, systemOnly: true,
+    schemaIdGuid: '8fb59256-55f1-444b-aacb-f5b482fe3459', writePolicy: 'dedicated-operation' },
   lastKnownParent: { adSchema: {
       attributeId: '1.2.840.113556.1.4.781',
       attributeSyntaxOid: '2.5.5.1',
@@ -70,6 +80,17 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/1f4d6c57-cb7f-4fd4-9f37-d21789f9aa0d'
     }, ldapDisplayName: 'lastKnownParent', attributeSyntax: 'dn', singleValued: true, systemOnly: false,
     schemaIdGuid: '52ab8670-5709-11d1-a9c6-0000f80367c1', writePolicy: 'dedicated-operation' },
+  'msDS-LastKnownRDN': { adSchema: {
+      attributeId: '1.2.840.113556.1.4.2067',
+      attributeSyntaxOid: '2.5.5.12',
+      omSyntax: 64,
+      isSingleValued: true,
+      systemOnly: true,
+      rangeLower: 1,
+      rangeUpper: 255,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/c9bce56d-5d32-4381-8c2d-fb46e119d7b5'
+    }, ldapDisplayName: 'msDS-LastKnownRDN', attributeSyntax: 'string', singleValued: true, systemOnly: true,
+    maxLength: 255, schemaIdGuid: '8ab15858-683e-466d-877f-d640e1f9a611', writePolicy: 'dedicated-operation' },
   systemFlags: { adSchema: {
       attributeId: '1.2.840.113556.1.4.375',
       attributeSyntaxOid: '2.5.5.9',

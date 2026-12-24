@@ -712,8 +712,18 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
     };
     replica.objects['user-2'].attributes.systemFlags=[{type:'integer',value:0}];
+    replica.objects['user-2'].attributes.isRecycled=[{type:'boolean',value:false}];
+    replica.objects['user-2'].attributes['msDS-LastKnownRDN']=[{type:'string',value:'bob'}];
     replica.attributeReplicationMetadata['user-2:systemflags']={
       objectId:'user-2',attributeName:'systemFlags',version:1,originatingChangeTime:1000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
+    };
+    replica.attributeReplicationMetadata['user-2:isrecycled']={
+      objectId:'user-2',attributeName:'isRecycled',version:1,originatingChangeTime:1000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
+    };
+    replica.attributeReplicationMetadata['user-2:msds-lastknownrdn']={
+      objectId:'user-2',attributeName:'msDS-LastKnownRDN',version:1,originatingChangeTime:1000,
       originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
     };
     const originalBob=structuredClone(replica.objects['user-2']);
@@ -781,6 +791,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       cn:[{type:'string',value:mangledRdn}],
       isDeleted:[{type:'boolean',value:true}],
       lastKnownParent:[{type:'dn',value:originalBobParent.distinguishedName}],
+      isRecycled:[{type:'boolean',value:false}],
+      'msDS-LastKnownRDN':[{type:'string',value:'bob'}],
       systemFlags:[{type:'integer',value:0}]
     };
     replica.objectReplicationMetadata['user-2']={
@@ -790,7 +802,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       originatingUsn:10,
       localUsn:10
     };
-    for(const attributeName of ['name','cn','isDeleted','lastKnownParent','description','systemFlags','nTSecurityDescriptor']) {
+    for(const attributeName of ['name','cn','isDeleted','lastKnownParent','description','isrecycled','msds-lastknownrdn','systemFlags','nTSecurityDescriptor']) {
       replica.attributeReplicationMetadata['user-2:'+attributeName.toLowerCase()]={
         objectId:'user-2',attributeName,version:attributeName==='description'?2:1,
         originatingChangeTime:attributeName==='nTSecurityDescriptor'?1000:10000,
@@ -810,7 +822,9 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       '1.2.840.113556.1.2.281',
       '1.2.840.113556.1.2.48',
       '1.2.840.113556.1.4.781',
-      '1.2.840.113556.1.4.375'
+      '1.2.840.113556.1.4.375',
+      '1.2.840.113556.1.4.2058',
+      '1.2.840.113556.1.4.2067'
     ];
     const deletionRequest={
       ...request,
@@ -847,6 +861,10 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     });
     const systemFlags=tombstoneAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.4.375');
     expect([...systemFlags!.values[0]]).toEqual([0,0,0,0]);
+    const isRecycled=tombstoneAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.4.2058');
+    expect([...isRecycled!.values[0]]).toEqual([0,0,0,0]);
+    const lastKnownRdn=tombstoneAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.4.2067');
+    expect([...lastKnownRdn!.values[0]]).toEqual([0x62,0,0x6f,0,0x62,0,0,0]);
     const removedDescription=tombstoneAttributes.find(attribute=>attribute.oid==='2.5.4.13');
     expect(removedDescription?.values).toHaveLength(0);
 
