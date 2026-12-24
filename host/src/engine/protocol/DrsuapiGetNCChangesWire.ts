@@ -1,5 +1,5 @@
 import { NdrReader, NdrWriter } from './RpcWire';
-import type { DrsuapiPolicyHandle } from './DrsuapiWire';
+import { DRSUAPI_WERROR, type DrsuapiPolicyHandle } from './DrsuapiWire';
 
 export const DRSUAPI_GET_CHANGES_RIGHT_GUID = '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2';
 export const DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID = '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2';
@@ -474,7 +474,7 @@ function readPrefixTableReferentDeferred(
     check(!indexes.has(entry.index),'Duplicate DRSUAPI prefix index.');
     indexes.add(entry.index);
   }
-  const result=entries.map(({index})=>({index,prefix:new Uint8Array(0)}));
+  const result:DrsuapiPrefixEntry[]=entries.map(({index})=>({index,prefix:new Uint8Array(0)}));
   for(let index=0;index<entries.length;index++) deferred.push(()=>{
     const byteCount=reader.u32();
     check(byteCount===entries[index].length,'DRSUAPI prefix byte count mismatch.');
