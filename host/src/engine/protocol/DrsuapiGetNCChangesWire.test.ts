@@ -226,6 +226,90 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(response.ndrSize).toBeGreaterThan(195);
   });
 
+
+  it('matches an independent NDR32 golden vector for one DsReplicaLinkedAttribute',()=>{
+    const source={
+      guid:'bbbbbbbb-2222-3333-4444-555555555555',
+      sid:'S-1-5-21-100-200-300-513',
+      dn:'CN=G,DC=x'
+    };
+    const target={
+      guid:'cccccccc-2222-3333-4444-555555555555',
+      sid:'S-1-5-21-100-200-300-1101',
+      dn:'CN=A,DC=x'
+    };
+    const encoded=encodeDsGetNCChangesResponse6({
+      sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+      sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
+      usnvecFrom:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:3n},
+      usnvecTo:{usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n},
+      extendedRet:0,
+      status:0,
+      namingContext:{
+        guid:'aaaaaaaa-2222-3333-4444-555555555555',
+        sid:'',
+        dn:'DC=x'
+      },
+      linkedAttributes:[{
+        identifier:source,
+        oid:'2.5.4.31',
+        value:Uint8Array.from([
+          0x4c,0x00,0x00,0x00,0x1c,0x00,0x00,0x00,
+          0xcc,0xcc,0xcc,0xcc,0x22,0x22,0x33,0x33,
+          0x44,0x44,0x55,0x55,0x55,0x55,0x55,0x55,
+          0x01,0x05,0x00,0x00,0x00,0x00,0x00,0x05,
+          0x15,0x00,0x00,0x00,0x64,0x00,0x00,0x00,
+          0xc8,0x00,0x00,0x00,0x2c,0x01,0x00,0x00,
+          0x4d,0x04,0x00,0x00,0x09,0x00,0x00,0x00,
+          0x43,0x00,0x4e,0x00,0x3d,0x00,0x41,0x00,
+          0x2c,0x00,0x44,0x00,0x43,0x00,0x3d,0x00,
+          0x78,0x00,0x00,0x00
+        ]),
+        flags:1,
+        originatingAddTime:11644473603n,
+        metadata:{
+          version:1,
+          timeChanged:11644473604n,
+          originatingInvocationId:'55555555-2222-3333-4444-555555555555',
+          originatingUsn:4n
+        }
+      }],
+      moreData:false
+    });
+    const expectedHex=[
+      '060000000000000033333333222233334444555555555555555555552222333344445555555555550000020000000000',
+      '010000000000000000000000000000000300000000000000070000000000000000000000000000000700000000000000',
+      '00000000010000000400020000000000000000000f020000000000000000000000000000000000000100000008000200',
+      '00000000050000004400000000000000aaaaaaaa22223333444455555555555500000000000000000000000000000000',
+      '00000000000000000000000004000000440043003d007800000000000100000000000000020000000c00020001000000',
+      '100002001f0000004c000000140002000100000000000000039110b6020000000100000000000000049110b602000000',
+      '55555555222233334444555555555555040000000000000002000000550400000a0000004c0000001c000000bbbbbbbb',
+      '22223333444455555555555501050000000000051500000064000000c80000002c010000010200000900000043004e00',
+      '3d0047002c00440043003d00780000004c0000004c0000001c000000cccccccc22223333444455555555555501050000',
+      '000000051500000064000000c80000002c0100004d0400000900000043004e003d0041002c00440043003d0078000000',
+      '00000000'
+    ].join('');
+    const expected=Uint8Array.from(expectedHex.match(/../g)!.map(byte=>Number.parseInt(byte,16)));
+    expect(encoded).toEqual(expected);
+    const response=decodeDsGetNCChangesResponse6(expected);
+    expect(response.objectCount).toBe(0);
+    expect(response.ncLinkedAttributesCount).toBe(0);
+    expect(response.linkedAttributeCount).toBe(1);
+    expect(response.linkedAttributes[0]).toMatchObject({
+      identifier:source,
+      oid:'2.5.4.31',
+      flags:1,
+      originatingAddTime:11644473603n,
+      metadata:{
+        version:1,
+        timeChanged:11644473604n,
+        originatingInvocationId:'55555555-2222-3333-4444-555555555555',
+        originatingUsn:4n
+      }
+    });
+    expect(decodeDsReplicaObjectIdentifier3(response.linkedAttributes[0].value)).toEqual(target);
+  });
+
   it('encodes a no-SID object DSNAME with a zero SID slot',()=>{
     const object={
       identifier:{
