@@ -917,7 +917,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       partitionId: domain.namingContextPartitionId,
       expectedRevision: state().directoryRevision
     }, 'corr-drs-move-people-ou-sync', secondDcContext);
-    expect(reverseStructuralSync).toMatchObject({ ok: true });
+    if (!reverseStructuralSync.ok) {
+      throw new Error('Reverse structural replication failed: ' + JSON.stringify(reverseStructuralSync));
+    }
     expect(sourceDomainReplica().objects[peopleOu.id]).toMatchObject({
       parentId: departmentsOu.id,
       rdnValue: 'PeopleRenamed'
