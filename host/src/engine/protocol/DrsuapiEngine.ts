@@ -1,8 +1,14 @@
 import type { LabRepository } from '../../storage/LabRepository';
 import type { DirectoryObjectRecord, LabRecord } from '../../types';
+import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
 import type { KerberosApEngine } from './KerberosApEngine';
 import { createKerberosRpcEndpoint } from './KerberosRpcEngine';
 import type { RpcCallContext, RpcEndpoint, RpcInterface, RpcOperation } from './RpcEngine';
+import {
+  decodeDsGetNCChangesRequest10,
+  DRSUAPI_GET_CHANGES_RIGHT_GUID,
+  encodeDsGetNCChangesResponse6
+} from './DrsuapiGetNCChangesWire';
 import {
   decodeDsBindRequest,
   decodeDsUnbindRequest,
@@ -28,6 +34,7 @@ interface DrsuapiDcContext {
   domainId: string;
   domainDnsName: string;
   invocationId: string;
+  ntdsSettingsGuid: string;
   siteGuid: string;
   configDnGuid: string;
   replEpoch: number;
@@ -108,6 +115,7 @@ async function getDcContext(
     domainId: domain.id,
     domainDnsName: domain.dnsName,
     invocationId: replica.invocationId,
+    ntdsSettingsGuid: settings.objectGuid,
     siteGuid: site.objectGuid,
     configDnGuid: configRoot.objectGuid,
     replEpoch: integerAttribute(settings, 'ms-DS-ReplicationEpoch') ?? 0,
@@ -222,11 +230,100 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       return encodeDsUnbindResponse(zeroHandle(), DRSUAPI_WERROR.OK);
     };
 
+  const getNcChanges: RpcOperation = async (stub, context) => {
+    let decoded;
+    try { decoded = decodeDsGetNCChangesRequest10(stub); }
+    catch {
+      return encodeDsGetNCChangesResponse6({
+        sourceDsaGuid: ZERO_GUID,
+        sourceDsaInvocationId: ZERO_GUID,
+        oldHighWatermark: {tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+        newHighWatermark: {tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+        extendedRet: 0x10,
+        status: DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER
+      });
+    }
+
+    const request = decoded.request;
+    const bindState = handles.get(key(context.associationId, decoded.bindHandle));
+    const zeroHighWatermark = request.highWatermark;
+    const response = (status:number, sourceDsaGuid=ZERO_GUID, sourceInvocationId=ZERO_GUID, extendedRet=0) =>
+      encodeDsGetNCChangesResponse6({
+        sourceDsaGuid,
+        sourceDsaInvocationId: sourceInvocationId,
+        oldHighWatermark: zeroHighWatermark,
+        newHighWatermark: zeroHighWatermark,
+        extendedRet,
+        status
+      });
+
+    if (!bindState || decoded.bindHandle.type !== DRSUAPI_BIND_HANDLE_TYPE
+      || bindState.associationId !== context.associationId) {
+      return response(DRSUAPI_WERROR.INVALID_HANDLE);
+    }
+    const identity = context.authenticatedIdentity;
+    if (!identity || identity.clientSid.toUpperCase() !== bindState.clientSid.toUpperCase()) {
+      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, ZERO_GUID, ZERO_GUID, 0x0f);
+    }
+
+    const dc = await getDcContext(options.repository, context.labId, options.endpoint.machineId);
+    if (!dc || dc.dcId !== bindState.domainControllerId || dc.invocationId !== bindState.invocationId) {
+      return response(DRSUAPI_WERROR.DS_UNAVAILABLE);
+    }
+
+    let lab: LabRecord;
+    try { lab = await options.repository.getLab(context.labId); }
+    catch { return response(DRSUAPI_WERROR.DS_UNAVAILABLE, dc.ntdsSettingsGuid, dc.invocationId); }
+    const domain = lab.runtimeState.domains[bindState.domainId];
+    const partition = domain
+      ? lab.runtimeState.directoryPartitions[domain.namingContextPartitionId]
+      : undefined;
+    if (!domain || !partition || partition.kind !== 'domain') {
+      return response(DRSUAPI_WERROR.DS_DRA_BAD_NC, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+    const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(replica =>
+      replica.domainControllerId === dc.dcId
+      && replica.partitionId === partition.id
+      && replica.mode === 'writable');
+    if (replicas.length !== 1) {
+      return response(DRSUAPI_WERROR.DS_UNAVAILABLE, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+    const replica = replicas[0];
+    const root = replica.objects[partition.rootObjectId];
+    if (!root || root.lifecycle !== 'live'
+      || root.objectGuid.toLowerCase() !== request.namingContext.guid.toLowerCase()
+      || (root.objectSid || '').toUpperCase() !== request.namingContext.sid.toUpperCase()
+      || root.distinguishedName.toLowerCase() !== request.namingContext.dn.toLowerCase()) {
+      return response(DRSUAPI_WERROR.DS_DRA_BAD_NC, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+
+    const descriptor = root.securityDescriptorId
+      ? replica.securityDescriptors[root.securityDescriptorId]
+      : undefined;
+    const access = descriptor ? evaluateDirectoryAccess({
+      descriptor,
+      object: root,
+      principalSid: bindState.clientSid,
+      tokenSids: [...bindState.clientGroupSids, ...bindState.clientExtraSids],
+      requestedAccessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: DRSUAPI_GET_CHANGES_RIGHT_GUID
+    }) : null;
+    if (!access?.granted) {
+      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId, 0x0f);
+    }
+
+    // The protocol request and extended-right gate are now implemented.
+    // Object-list, attribute metadata and linked-value NDR serialization are
+    // deliberately not advertised until their replication path is complete.
+    return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+  };
+
   const drsuapiInterface: RpcInterface = {
     syntax: DRSUAPI_INTERFACE,
     operations: new Map([
       [DRSUAPI_OPNUM.DS_BIND, bind],
-      [DRSUAPI_OPNUM.DS_UNBIND, unbind]
+      [DRSUAPI_OPNUM.DS_UNBIND, unbind],
+      [DRSUAPI_OPNUM.DS_GET_NC_CHANGES, getNcChanges]
     ])
   };
 
@@ -241,7 +338,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     [drsuapiInterface],
     options.apEngine,
     options.servicePrincipalName,
-    [DRSUAPI_OPNUM.DS_BIND, DRSUAPI_OPNUM.DS_UNBIND]
+    [DRSUAPI_OPNUM.DS_BIND, DRSUAPI_OPNUM.DS_UNBIND, DRSUAPI_OPNUM.DS_GET_NC_CHANGES]
   );
 
   return {

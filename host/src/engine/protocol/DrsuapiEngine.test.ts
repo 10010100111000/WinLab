@@ -13,10 +13,19 @@ import {
   encodeDsUnbindRequest
 } from './DrsuapiWire';
 import { createDrsuapiEndpoint } from './DrsuapiEngine';
+import { DirectoryAccessMask } from '../directory/access-check';
+import {
+  decodeDsGetNCChangesRequest10,
+  decodeDsGetNCChangesResponse6,
+  DRSUAPI_GET_CHANGES_RIGHT_GUID,
+  encodeDsGetNCChangesRequest10
+} from './DrsuapiGetNCChangesWire';
 
 const dcId='dc-1';
 const siteGuid='11111111-2222-3333-4444-555555555555';
 const configGuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const domainGuid='44444444-2222-3333-4444-555555555555';
+const domainSid='S-1-5-21-1-2-3';
 const identity={clientName:'alice',clientSid:'S-1-5-21-1-2-3-1101',realm:'corp.test',groupSids:['S-1-5-21-1-2-3-513'],extraSids:[]};
 const rpcContext=(associationId:string,authenticated=true):RpcCallContext=>({
   labId:'lab-1',associationId,correlationId:'drsuapi-test',path:{} as RpcCallContext['path'],
@@ -35,6 +44,18 @@ function testLab(): LabRecord {
     'ms-DS-ReplicationEpoch':[{type:'integer',value:7}]
   });
   const root=object('config-root',configGuid,'Configuration');
+  const domainRoot={
+    ...object('domain-root',domainGuid,'corp'),
+    partitionId:'domain-partition',
+    objectSid:domainSid,
+    namingContextRoot:true,
+    distinguishedName:'DC=corp,DC=test',
+    securityDescriptorId:'domain-root-sd'
+  };
+  const domainRootDescriptor={
+    id:'domain-root-sd',revision:1,ownerSid:'S-1-5-21-1-2-3-512',
+    controlFlags:['DACL_PRESENT'],dacl:[],sacl:[]
+  };
   return {
     format:'ad-lab',schemaVersion:4,
     metadata:{id:'lab-1',name:'Test',createdAt:1,updatedAt:1,blueprintRevision:1,runtimeRevision:1,layoutRevision:1,tags:[]},
@@ -44,8 +65,14 @@ function testLab(): LabRecord {
       domainControllers:{[dcId]:{id:dcId,machineId:'machine-1',domainId:'domain-1',serverObjectId:'server-1',ntdsSettingsObjectId:'ntds-1',siteId:'site-1',dsrmSecretRef:{id:'dsrm',purpose:'dsrm-password',format:'pbkdf2-sha256'},isGlobalCatalog:true,promotionState:'active',ntdsServiceState:'running'}},
       domains:{'domain-1':{id:'domain-1',forestId:'forest-1',namingContextPartitionId:'domain-partition',rootObjectId:'domain-root',netbiosName:'CORP',dnsName:'corp.test',domainGuid:'44444444-2222-3333-4444-555555555555',domainSid:'S-1-5-21-1-2-3',ridAllocation:{nextRid:1001}}},
       forests:{'forest-1':{id:'forest-1',rootDomainId:'domain-1',schemaPartitionId:'schema',configurationPartitionId:'config'}},
-      directoryPartitions:{config:{id:'config',forestId:'forest-1',kind:'configuration',namingContextDn:'CN=Configuration,DC=corp,DC=test',rootObjectId:'config-root'}},
-      directoryReplicas:{'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1}}
+      directoryPartitions:{
+        config:{id:'config',forestId:'forest-1',kind:'configuration',namingContextDn:'CN=Configuration,DC=corp,DC=test',rootObjectId:'config-root'},
+        'domain-partition':{id:'domain-partition',forestId:'forest-1',kind:'domain',namingContextDn:'DC=corp,DC=test',rootObjectId:'domain-root',domainId:'domain-1'}
+      },
+      directoryReplicas:{
+        'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1},
+        'domain-replica':{id:'domain-replica',partitionId:'domain-partition',domainControllerId:dcId,mode:'writable',objects:{'domain-root':domainRoot},securityDescriptors:{'domain-root-sd':domainRootDescriptor},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1}
+      }
     }
   } as unknown as LabRecord;
 }
@@ -110,6 +137,85 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     endpoint.onClose?.(context.associationId);
     expect(decodeDsUnbindResponse(await unbind(encodeDsUnbindRequest(result.bindHandle),context)).status)
       .toBe(DRSUAPI_WERROR.INVALID_HANDLE);
+  });
+
+  it('checks DS-Replication-Get-Changes on the requested naming-context root before replication',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-denied');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
+    expect(response.drsError).toBe(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
+    expect(response.sourceDsaGuid).toBe('33333333-2222-3333-4444-555555555555');
+  });
+
+  it('recognizes the replication extended right but does not claim object replication is implemented',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-allowed');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(response.objectCount).toBe(0);
+  });
+
+  it('rejects a GetNCChanges request for a different naming context',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-wrong-nc');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=other,DC=test'},
+      highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_BAD_NC);
   });
 
   it('rejects a bind that has no authenticated Kerberos identity',async()=>{

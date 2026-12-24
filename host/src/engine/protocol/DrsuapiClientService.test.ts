@@ -64,7 +64,7 @@ describe('DRSUAPI client association lifecycle',()=>{
     expect(connect).toHaveBeenCalledWith(
       'lab-1','machine-1','192.0.2.10',DRSUAPI_RPC_PORT,DRSUAPI_INTERFACE,
       expect.any(Uint8Array),expect.any(Uint8Array),expect.objectContaining({sequenceNumber:7}),
-      [DRSUAPI_OPNUM.DS_BIND,DRSUAPI_OPNUM.DS_UNBIND],expect.any(String)
+      [DRSUAPI_OPNUM.DS_BIND,DRSUAPI_OPNUM.DS_UNBIND,DRSUAPI_OPNUM.DS_GET_NC_CHANGES],expect.any(String)
     );
     const unbound=await service.unbind('lab-1','machine-1','runtime-1',bound.result.connectionId);
     expect(unbound).toEqual({ok:true,result:{status:DRSUAPI_WERROR.OK}});

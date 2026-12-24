@@ -105,7 +105,7 @@ export class DrsuapiClientService {
         apRequest.result.apReqToken,
         apRequest.result.ticketSessionKey,
         apRequest.result.authenticator,
-        [DRSUAPI_OPNUM.DS_BIND, DRSUAPI_OPNUM.DS_UNBIND],
+        [DRSUAPI_OPNUM.DS_BIND, DRSUAPI_OPNUM.DS_UNBIND, DRSUAPI_OPNUM.DS_GET_NC_CHANGES],
         correlationId
       );
       if (!connected.ok) return fail(connected.error.code, connected.error.message);
