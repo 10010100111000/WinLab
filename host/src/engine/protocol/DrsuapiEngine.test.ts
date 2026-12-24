@@ -558,7 +558,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     // preserves originating-add-time, increments metadata version and
     // replaces the tombstone with an ACTIVE linked value.
     const removedLink=replica.deletedLinkedValues['member-link-deleted'];
-    expect(removedLink).toBeDefined();
+    if(!removedLink) throw new Error('The membership tombstone is missing before re-add.');
     replica.linkedValues['member-link-deleted']={
       ...removedLink,
       version:3,
