@@ -2716,10 +2716,6 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[engineering.id].distinguishedName)
       .toBe('OU=Engineering,OU=People,DC=corp,DC=example,DC=test');
 
-    const deleted = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
-      objectId: createdObject.id,
-      expectedRevision: repository.lab.runtimeState.directoryRevision
-    }, 'corr-directory-delete-alice');
     const aliceReplicaObject = repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id];
     aliceReplicaObject.attributes.systemFlags = [{ type: 'integer', value: 0 }];
     repository.lab.runtimeState.directoryReplicas[replica.id].attributeReplicationMetadata[createdObject.id + ':systemflags'] = {
