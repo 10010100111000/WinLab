@@ -27,7 +27,9 @@ import {
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
-  DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
+  DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,
+  DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6,
+  DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION,
   encodeDsBindResponse,
   encodeDsUnbindResponse,
   type DrsuapiBindInfo,
@@ -325,9 +327,9 @@ function createLocalBindInfo(dc: DrsuapiDcContext, request: DrsuapiBindInfo | nu
   const length = negotiatedInfoLength(request);
   return {
     length,
-    // Advertise only compatibility/reserved bits. GetNCChanges V10/V6
-    // remains unavailable until the response data path is implemented.
-    supportedExtensions: DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
+    // Advertise the implemented V10 request / V6 reply subset. Unsupported
+    // vectors, flags, full attribute sets and linked values are rejected per call.
+    supportedExtensions: DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,
     siteGuid: dc.siteGuid,
     pid: 0,
     replEpoch: dc.replEpoch,
@@ -478,6 +480,11 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     const identity = context.authenticatedIdentity;
     if (!identity || identity.clientSid.toUpperCase() !== bindState.clientSid.toUpperCase()) {
       return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
+    }
+    const requiredClientExtensions = DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6
+      | DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION;
+    if ((bindState.requestedExtensions & requiredClientExtensions) !== requiredClientExtensions) {
+      return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     }
     // Only the zero-flag, ordinary replication request is implemented. In
     // particular, do not accept secret-processing or extended-operation flags

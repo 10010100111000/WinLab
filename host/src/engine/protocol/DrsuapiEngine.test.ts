@@ -7,7 +7,10 @@ import {
   decodeDsBindResponse,
   decodeDsUnbindResponse,
   DRSUAPI_NTDSAPI_CLIENT_GUID,
-  DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
+  DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,
+  DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,
+  DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6,
+  DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
   encodeDsBindRequest,
@@ -35,6 +38,19 @@ const rpcContext=(associationId:string,authenticated=true):RpcCallContext=>({
   labId:'lab-1',associationId,correlationId:'drsuapi-test',path:{} as RpcCallContext['path'],
   ...(authenticated?{authenticatedIdentity:identity}:{})
 });
+
+function clientBindRequest() {
+  return encodeDsBindRequest({
+    bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,
+    bindInfo:{
+      length:28,
+      supportedExtensions:DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,
+      siteGuid:'00000000-0000-0000-0000-000000000000',
+      pid:0,
+      replEpoch:0
+    }
+  });
+}
 
 function testLab(): LabRecord {
   const object=(id:string,objectGuid:string,rdnValue:string,attributes:Record<string,Array<{type:'integer'|'string';value:number|string}>>={})=>({
@@ -129,12 +145,12 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('association-1');
     const request=encodeDsBindRequest({
       bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,
-      bindInfo:{length:52,supportedExtensions:0x20000001,siteGuid:'00000000-0000-0000-0000-000000000000',pid:123,replEpoch:0,supportedExtensionsExt:0,configDnGuid:'00000000-0000-0000-0000-000000000000',supportedCapabilitiesExt:0}
+      bindInfo:{length:52,supportedExtensions:DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,siteGuid:'00000000-0000-0000-0000-000000000000',pid:123,replEpoch:0,supportedExtensionsExt:0,configDnGuid:'00000000-0000-0000-0000-000000000000',supportedCapabilitiesExt:0}
     });
     const response=decodeDsBindResponse(await operation(request,context));
     expect(response.status).toBe(DRSUAPI_WERROR.OK);
     expect(response.bindInfo).toMatchObject({
-      length:52,supportedExtensions:DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,siteGuid, pid:0,replEpoch:7,
+      length:52,supportedExtensions:DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,siteGuid, pid:0,replEpoch:7,
       supportedExtensionsExt:0,configDnGuid:configGuid,supportedCapabilitiesExt:0
     });
     expect(response.bindHandle.type).toBe(0);
@@ -203,7 +219,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-denied');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
@@ -235,7 +251,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-allowed');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
@@ -264,7 +280,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-get-changes-only');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
@@ -293,7 +309,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-selected-attributes');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
@@ -356,7 +372,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-unknown-attribute');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
@@ -366,6 +382,43 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       partialAttributeSet:['1.2.840.113556.1.4.999999']
     });
     const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+  });
+
+
+  it('rejects GetNCChanges when the client did not negotiate a V6 reply',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({
+      bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,
+      bindInfo:{
+        length:28,
+        supportedExtensions:DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION,
+        siteGuid:'00000000-0000-0000-0000-000000000000',
+        pid:0,
+        replEpoch:0
+      }
+    }),rpcContext('replication-no-v6')));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:1n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
+      partialAttributeSet:['2.5.4.13']
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,rpcContext('replication-no-v6')));
     expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
   });
 
@@ -379,7 +432,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-unsupported-flags');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
@@ -402,7 +455,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-invalid-destination');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid:'00000000-0000-0000-0000-000000000000',
       sourceDsaInvocationId:sourceInvocationId,
@@ -424,7 +477,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-invalid-source-epoch');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:'99999999-2222-3333-4444-555555555555',
@@ -451,7 +504,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-wrong-nc');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
