@@ -931,7 +931,7 @@ export function encodeDsGetNCChangesResponse6(value:{
     : undefined);
   writer.u32(value.moreData?1:0); // fMoreData
   writer.u32(0); // cNumNcSizeObjects
-  writer.u32(value.ncLinkedAttributesCount ?? linkedAttributes.length); // cNumNcSizeValues
+  writer.u32(value.ncLinkedAttributesCount ?? 0); // cNumNcSizeValues (only populated for DRS_GET_NC_SIZE)
   writer.u32(linkedAttributes.length); // linked_attributes_count
   writeUniquePointer(writer,deferred,nextReferent,linkedAttributes.length
     ? ()=>writeLinkedAttributesReferent(writer,deferred,nextReferent,linkedAttributes,attributeTypes)

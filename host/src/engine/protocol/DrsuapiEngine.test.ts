@@ -32,6 +32,7 @@ const configGuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const domainGuid='44444444-2222-3333-4444-555555555555';
 const domainSid='S-1-5-21-1-2-3';
 const groupGuid='aaaaaaaa-2222-3333-4444-555555555555';
+const charlieGuid='77777777-2222-3333-4444-555555555555';
 const bobGuid='bbbbbbbb-2222-3333-4444-555555555555';
 const sourceInvocationId='55555555-2222-3333-4444-555555555555';
 const destinationDsaGuid='66666666-2222-3333-4444-555555555555';
@@ -98,6 +99,14 @@ function testLab(): LabRecord {
     parentId:'domain-root',
     distinguishedName:'CN=Engineering,DC=corp,DC=test'
   };
+  const charlie={
+    ...object('user-3',charlieGuid,'charlie'),
+    partitionId:'domain-partition',
+    objectClasses:['top','user'],
+    objectSid:domainSid+'-1103',
+    parentId:'domain-root',
+    distinguishedName:'CN=charlie,DC=corp,DC=test'
+  };
   const bob={
     ...object('user-2',bobGuid,'bob'),
     partitionId:'domain-partition',
@@ -133,13 +142,18 @@ function testLab(): LabRecord {
         'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root,'server-2':destinationServer,'ntds-2':destinationSettings},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1},
         'domain-replica':{
           id:'domain-replica',partitionId:'domain-partition',domainControllerId:dcId,mode:'writable',
-          objects:{'domain-root':domainRoot,'user-1':alice,'group-1':group,'user-2':bob},
+          objects:{'domain-root':domainRoot,'user-1':alice,'group-1':group,'user-2':bob,'user-3':charlie},
           securityDescriptors:{'domain-root-sd':domainRootDescriptor},
           linkedValues:{
             'member-link-active':{
               id:'member-link-active',partitionId:'domain-partition',sourceObjectId:'group-1',targetObjectId:'user-1',
               kind:'member',version:1,originatingChangeTime:4000,timeCreated:3500,timeDeleted:0,
               originatingInvocationId:sourceInvocationId,originatingUsn:4,localUsn:4
+            },
+            'member-link-active-charlie':{
+              id:'member-link-active-charlie',partitionId:'domain-partition',sourceObjectId:'group-1',targetObjectId:'user-3',
+              kind:'member',version:1,originatingChangeTime:6000,timeCreated:5500,timeDeleted:0,
+              originatingInvocationId:sourceInvocationId,originatingUsn:6,localUsn:6
             }
           },
           deletedLinkedValues:{
@@ -155,7 +169,8 @@ function testLab(): LabRecord {
             'domain-root':{objectId:'domain-root',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
             'user-1':{objectId:'user-1',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
             'group-1':{objectId:'group-1',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
-            'user-2':{objectId:'user-2',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1}
+            'user-2':{objectId:'user-2',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
+            'user-3':{objectId:'user-3',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1}
           },
           attributeReplicationMetadata:{
             'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
@@ -358,6 +373,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
     ));
     expect(response.status).toBe(DRSUAPI_WERROR.OK);
+    expect(response.ncLinkedAttributesCount).toBe(0);
     expect(response.objectCount).toBe(1);
     expect(response.moreData).toBe(true);
     expect(response.usnvecTo).toEqual({usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:2n});
@@ -381,6 +397,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       encodeDsGetNCChangesRequest10(bound.bindHandle,nextRequest),context
     ));
     expect(nextResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(nextResponse.ncLinkedAttributesCount).toBe(0);
     expect(nextResponse.objectCount).toBe(1);
     expect(nextResponse.moreData).toBe(true);
     expect(nextResponse.usnvecTo).toEqual({usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:3n});
@@ -397,34 +414,20 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       encodeDsGetNCChangesRequest10(bound.bindHandle,linkedRequest),context
     ));
     expect(linkedResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(linkedResponse.ncLinkedAttributesCount).toBe(0);
     expect(linkedResponse.objectCount).toBe(0);
-    expect(linkedResponse.ncLinkedAttributesCount).toBe(2);
-    expect(linkedResponse.linkedAttributeCount).toBe(2);
-    expect(linkedResponse.linkedAttributes).toHaveLength(2);
+    expect(linkedResponse.linkedAttributeCount).toBe(3);
+    expect(linkedResponse.linkedAttributes).toHaveLength(3);
     expect(linkedResponse.moreData).toBe(false);
     expect(linkedResponse.usnvecTo).toEqual({usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n});
+    // CompareLinks orders the inactive tombstone before active values, then
+    // orders active values by target GUID in NDR byte order.
     expect(linkedResponse.linkedAttributes[0]).toMatchObject({
       identifier:{
         guid:groupGuid,
         sid:domainSid+'-1200',
         dn:'CN=Engineering,DC=corp,DC=test'
       },
-      oid:'2.5.4.31',
-      flags:1,
-      originatingAddTime:11644473603n,
-      metadata:{
-        version:1,
-        timeChanged:11644473604n,
-        originatingInvocationId:sourceInvocationId,
-        originatingUsn:4n
-      }
-    });
-    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[0].value)).toEqual({
-      guid:'88888888-2222-3333-4444-555555555555',
-      sid:domainSid+'-1101',
-      dn:'CN=alice,DC=corp,DC=test'
-    });
-    expect(linkedResponse.linkedAttributes[1]).toMatchObject({
       oid:'2.5.4.31',
       flags:0,
       originatingAddTime:11644473602n,
@@ -435,10 +438,42 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
         originatingUsn:5n
       }
     });
-    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[1].value)).toEqual({
+    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[0].value)).toEqual({
       guid:bobGuid,
       sid:domainSid+'-1102',
       dn:'CN=bob,DC=corp,DC=test'
+    });
+    expect(linkedResponse.linkedAttributes[1]).toMatchObject({
+      oid:'2.5.4.31',
+      flags:1,
+      originatingAddTime:11644473605n,
+      metadata:{
+        version:1,
+        timeChanged:11644473606n,
+        originatingInvocationId:sourceInvocationId,
+        originatingUsn:6n
+      }
+    });
+    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[1].value)).toEqual({
+      guid:charlieGuid,
+      sid:domainSid+'-1103',
+      dn:'CN=charlie,DC=corp,DC=test'
+    });
+    expect(linkedResponse.linkedAttributes[2]).toMatchObject({
+      oid:'2.5.4.31',
+      flags:1,
+      originatingAddTime:11644473603n,
+      metadata:{
+        version:1,
+        timeChanged:11644473604n,
+        originatingInvocationId:sourceInvocationId,
+        originatingUsn:4n
+      }
+    });
+    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[2].value)).toEqual({
+      guid:'88888888-2222-3333-4444-555555555555',
+      sid:domainSid+'-1101',
+      dn:'CN=alice,DC=corp,DC=test'
     });
   });
 

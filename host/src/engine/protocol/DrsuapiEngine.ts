@@ -205,7 +205,49 @@ interface DrsuapiPendingAttribute {
 
 interface DrsuapiPendingLinkedAttribute {
   localUsn:bigint;
+  targetGuid:string;
   attribute:DrsuapiLinkedAttribute;
+}
+
+function guidNdrBytes(value:string):number[] {
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    throw new Error('Invalid GUID in DRSUAPI linked attribute.');
+  }
+  const [a,b,c,d,e]=value.split('-');
+  const first=Number.parseInt(a,16);
+  const second=Number.parseInt(b,16);
+  const third=Number.parseInt(c,16);
+  return [
+    first&0xff,(first>>>8)&0xff,(first>>>16)&0xff,(first>>>24)&0xff,
+    second&0xff,(second>>>8)&0xff,
+    third&0xff,(third>>>8)&0xff,
+    ...[...(d+e).match(/../g)!].map(part=>Number.parseInt(part,16))
+  ];
+}
+
+function compareGuidNdr(left:string,right:string):number {
+  const leftBytes=guidNdrBytes(left);
+  const rightBytes=guidNdrBytes(right);
+  for(let index=0;index<16;index++) {
+    if(leftBytes[index]!==rightBytes[index]) return leftBytes[index]-rightBytes[index];
+  }
+  return 0;
+}
+
+/** MS-DRSR CompareLinks ordering. Only the member ATTID is currently supported. */
+function compareDrsuapiLinkedAttributes(
+  left:DrsuapiPendingLinkedAttribute,
+  right:DrsuapiPendingLinkedAttribute
+):number {
+  const sourceOrder=compareGuidNdr(left.attribute.identifier.guid,right.attribute.identifier.guid);
+  if(sourceOrder!==0) return sourceOrder;
+  if(left.attribute.oid!==right.attribute.oid) {
+    return left.attribute.oid<right.attribute.oid?-1:1;
+  }
+  const leftActive=(left.attribute.flags&1)!==0;
+  const rightActive=(right.attribute.flags&1)!==0;
+  if(leftActive!==rightActive) return leftActive?1:-1;
+  return compareGuidNdr(left.targetGuid,right.targetGuid);
 }
 
 interface DrsuapiPendingObject {
@@ -311,6 +353,7 @@ function buildDrsuapiPendingLinkedAttribute(
   });
   return {
     localUsn:BigInt(link.localUsn),
+    targetGuid:target.objectGuid,
     attribute:{
       identifier:{
         guid:source.objectGuid,
@@ -531,7 +574,6 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         namingContext:{guid:string;sid:string;dn:string};
         objects:DrsuapiReplicaObject[];
         linkedAttributes:DrsuapiLinkedAttribute[];
-        ncLinkedAttributesCount:number;
         moreData:boolean;
       }
     ) => encodeDsGetNCChangesResponse6({
@@ -545,7 +587,6 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         namingContext:success.namingContext,
         objects:success.objects,
         linkedAttributes:success.linkedAttributes,
-        ncLinkedAttributesCount:success.ncLinkedAttributesCount,
         moreData:success.moreData
       } : {})
     });
@@ -680,7 +721,6 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       }
 
       const linkedBySource=new Map<string,DrsuapiPendingLinkedAttribute[]>();
-      let totalPendingLinkedAttributes=0;
       if(includeMemberLinks) {
         const linkedChanges=[
           ...Object.values(replica.linkedValues).map(link=>({link,active:true})),
@@ -700,7 +740,6 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           const list=linkedBySource.get(link.sourceObjectId)||[];
           list.push(pending);
           linkedBySource.set(link.sourceObjectId,list);
-          totalPendingLinkedAttributes++;
         }
       }
 
@@ -774,6 +813,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           : otherFirstUsn - 1n;
         selectedAttributes = selected.attributes.filter(item => item.localUsn <= boundary);
         selectedLinkedAttributes=selected.linkedAttributes.filter(item=>item.localUsn<=boundary);
+        selectedLinkedAttributes.sort(compareDrsuapiLinkedAttributes);
         const pageEventCount=selectedAttributes.length+selectedLinkedAttributes.length;
         if(pageEventCount===0) {
           return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
@@ -816,7 +856,6 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
             ? [{...selected.object,attributes:selectedAttributes.map(item=>item.attribute)}]
             : [],
           linkedAttributes:selectedLinkedAttributes.map(item=>item.attribute),
-          ncLinkedAttributesCount:totalPendingLinkedAttributes,
           moreData
         }
       );
