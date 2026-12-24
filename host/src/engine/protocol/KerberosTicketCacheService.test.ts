@@ -10,7 +10,7 @@ const realm='CORP.EXAMPLE.TEST';
 const scope={labId:'lab-1',machineId:'machine-1',runtimeId:'runtime-1'};
 const servicePrincipalName='LDAP/dc01.corp.example.test';
 
-function makeServiceTicket():Parameters<KerberosTicketCache['storeServiceTicket']>[1] {
+function makeServiceTicket():NonNullable<ReturnType<KerberosTicketCache['getServiceTicket']>> {
   return {
     realm,
     clientName:'alice',
