@@ -39,7 +39,7 @@ export interface DrsuapiGetNCChangesResponse6 {
   usnvecTo: DrsuapiHighWatermark;
   extendedRet: number;
   objectCount: number;
-  objectByteCount: number;
+  ndrSize: number;
   moreData: boolean;
   ncObjectCount: number;
   ncValueCount: number;
@@ -241,6 +241,7 @@ export function encodeDsGetNCChangesResponse6(value:{
   const writer=new NdrWriter();
   writer.u32(DRSUAPI_GET_CHANGES_REPLY_LEVEL);
   writer.align(8);
+  const ctrStart=writer.offset;
   writeGuid(writer,value.sourceDsaGuid);
   writeGuid(writer,value.sourceDsaInvocationId);
   writer.u32(0); // pNC
@@ -251,7 +252,8 @@ export function encodeDsGetNCChangesResponse6(value:{
   writer.u32(0); // mapping_ctr.mappings
   writer.u32(value.extendedRet);
   writer.u32(0); // cNumObjects
-  writer.u32(0); // cNumBytes: no REPLENTINFLIST entries
+  const ndrSizeOffset=writer.offset;
+  writer.u32(0); // cNumBytes / NDR size field, patched after the fixed response
   writer.u32(0); // pObjects
   writer.u32(0); // more_data
   writer.u32(0); // cNumNcSizeObjects
@@ -259,7 +261,12 @@ export function encodeDsGetNCChangesResponse6(value:{
   writer.u32(0); // cNumValues
   writer.u32(0); // rgValues
   writer.u32(value.status); // dwDRSError
+  const ctrEnd=writer.offset;
   const prefix=writer.finish();
+  // Samba's DRSUAPI IDL models this wire slot as
+  // ndr_size(DsGetNCChangesCtr6) + 55, including the empty response case.
+  new DataView(prefix.buffer,prefix.byteOffset,prefix.byteLength)
+    .setUint32(ndrSizeOffset,ctrEnd-ctrStart+55,true);
   const result=new Uint8Array(prefix.length+4);
   result.set(prefix);
   new DataView(result.buffer).setUint32(prefix.length,value.status,true);
@@ -282,7 +289,7 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const mappingPointer=reader.u32();
   const extendedRet=reader.u32();
   const objectCount=reader.u32();
-  const objectByteCount=reader.u32();
+  const ndrSize=reader.u32();
   const firstObjectPointer=reader.u32();
   const moreData=reader.u32()!==0;
   const ncObjectCount=reader.u32();
@@ -297,7 +304,7 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   reader.finish();
   return {
     level:6,sourceDsaGuid,sourceDsaInvocationId,usnvecFrom,usnvecTo,
-    extendedRet,objectCount,objectByteCount,moreData,ncObjectCount,ncValueCount,
+    extendedRet,objectCount,ndrSize,moreData,ncObjectCount,ncValueCount,
     valueCount,drsError,status
   };
 }

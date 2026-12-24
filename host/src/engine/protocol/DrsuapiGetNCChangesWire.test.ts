@@ -55,7 +55,7 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
       drsError:0x2105,
       status:0x2105
     });
-    expect(response.objectByteCount).toBe(0);
+    expect(response.ndrSize).toBe(195);
     expect(response.usnvecFrom).toEqual(request.highWatermark);
     expect(response.usnvecTo).toEqual(request.highWatermark);
   });

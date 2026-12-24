@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.22  
+> 版本：0.23  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -824,7 +824,7 @@ DirectoryAuthContext 不是 Runtime 可提交的参数。tokenSids 和 principal
 | acl.set | 修改显式 ACE |
 | acl.check | 对当前 Auth Context 执行 Access Check |
 
-后续实现已加入受限的 Hosted Domain Join、额外 DC promotion、DC activation、AD-integrated DNS registration 与手动 `replica.sync`。当前 DRSUAPI 协议骨架包含 Kerberos-Privacy RPC、DsBind / DsUnbind、GetNCChanges Level 10 请求解码与 Level 6 错误响应。DsBind 拒绝 NULL client DSA GUID。非 DC 客户端使用 NTDSAPI_CLIENT_GUID，并发送 28-byte DRS_EXTENSIONS_INT；客户端在自己的 dwFlags 中设置 GETCHGREPLY_V6（请求服务端选择 V6 响应）和 STRONG_ENCRYPTION。服务端必须宣告 GETCHGREQ_V10 与 RESTORE_USN_OPTIMIZATION 才接受 V10 请求，并须宣告 GETCHGREPLY_V6 才能提供该响应；客户端自身的 GETCHGREPLY_V6 标志也不可缺少。其中 RESTORE_USN_OPTIMIZATION 在 MS-DRSR 5.39 中标为 SHOULD 置位且 MUST 忽略的兼容位，但 MS-DRSR 4.1.3.2 仍将其列为 V10 请求支持条件。服务端目前只返回 SHOULD/MUST 置位的兼容标志，不宣告 V10/V6 复制能力，也未实现对象、属性元数据或 Linked Value 的响应序列化。V6 的 cNumBytes 表示 pObjects 中对象更新数据的字节数，不是整个 NDR 响应长度；空对象响应必须为 0。USN_VECTOR 的三个 64-bit 字段按 MS-DRSR 定义为 usnHighObjUpdate、usnReserved、usnHighPropUpdate。`dc.demote`、Trust、FSMO Transfer、自动复制拓扑 / 调度和完整 GPO Client Processing 仍未实现；未实现操作必须返回 NotSupported。
+后续实现已加入受限的 Hosted Domain Join、额外 DC promotion、DC activation、AD-integrated DNS registration 与手动 `replica.sync`。当前 DRSUAPI 协议骨架包含 Kerberos-Privacy RPC、DsBind / DsUnbind、GetNCChanges Level 10 请求解码与 Level 6 错误响应。DsBind 拒绝 NULL client DSA GUID。非 DC 客户端使用 NTDSAPI_CLIENT_GUID，并发送 28-byte DRS_EXTENSIONS_INT；客户端在自己的 dwFlags 中设置 GETCHGREPLY_V6（请求服务端选择 V6 响应）和 STRONG_ENCRYPTION。服务端必须宣告 GETCHGREQ_V10 与 RESTORE_USN_OPTIMIZATION 才接受 V10 请求，并须宣告 GETCHGREPLY_V6 才能提供该响应；客户端自身的 GETCHGREPLY_V6 标志也不可缺少。其中 RESTORE_USN_OPTIMIZATION 在 MS-DRSR 5.39 中标为 SHOULD 置位且 MUST 忽略的兼容位，但 MS-DRSR 4.1.3.2 仍将其列为 V10 请求支持条件。服务端目前只返回 SHOULD/MUST 置位的兼容标志，不宣告 V10/V6 复制能力，也未实现对象、属性元数据或 Linked Value 的响应序列化。MS-DRSR 将 V6 响应中的该字段称为 cNumBytes；Samba 的 DRSUAPI IDL 则将同一 wire slot 建模为 ndr_size(DsGetNCChangesCtr6) + 55（包括空响应），WinLab 暂按该兼容行为编码，并用固定长度回归测试锁定。不能仅因 pObjects 为空就将其置零。参考 [Samba drsuapi.idl](https://github.com/samba-team/samba/blob/master/librpc/idl/drsuapi.idl)。USN_VECTOR 的三个 64-bit 字段按 MS-DRSR 定义为 usnHighObjUpdate、usnReserved、usnHighPropUpdate。`dc.demote`、Trust、FSMO Transfer、自动复制拓扑 / 调度和完整 GPO Client Processing 仍未实现；未实现操作必须返回 NotSupported。
 
 ### 13.3 Search Filter
 
