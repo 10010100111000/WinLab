@@ -241,6 +241,65 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(response.drsError).toBe(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
   });
 
+
+  it('allows Get-Changes-only for an explicitly selected non-secret schema attribute set',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-selected-attributes');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
+      partialAttributeSet:['1.2.840.113556.1.4.221']
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    // Authorization succeeded; object-list NDR serialization is still the next
+    // unimplemented stage and must not be confused with an access denial.
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+  });
+
+  it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-unknown-attribute');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
+      partialAttributeSet:['1.2.840.113556.1.4.999999']
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+  });
+
   it('rejects unsupported replication flags before evaluating replication rights',async()=>{
     const lab=testLab();
     const repository={getLab:async()=>lab} as unknown as LabRepository;

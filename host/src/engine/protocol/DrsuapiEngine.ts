@@ -1,6 +1,7 @@
 import type { LabRepository } from '../../storage/LabRepository';
 import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
+import { DIRECTORY_ATTRIBUTE_CATALOG } from '../directory/schema-catalog';
 import type { KerberosApEngine } from './KerberosApEngine';
 import { createKerberosRpcEndpoint } from './KerberosRpcEngine';
 import type { RpcCallContext, RpcEndpoint, RpcInterface, RpcOperation } from './RpcEngine';
@@ -327,19 +328,28 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
-    // This bounded decoder accepts only NULL partial-attribute-set pointers,
-    // which requests all attributes. MS-DRSR IsRevealSecretRequest treats that
-    // as a secret-data request, so Get-Changes-All is also required.
-    const accessAll = descriptor ? evaluateDirectoryAccess({
-      descriptor,
-      object: root,
-      principalSid: bindState.clientSid,
-      tokenSids: [...bindState.clientGroupSids, ...bindState.clientExtraSids],
-      requestedAccessMask: DirectoryAccessMask.ControlAccess,
-      objectTypeGuid: DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID
-    }) : null;
-    if (!accessAll?.granted) {
-      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
+    // A NULL partial-attribute-set pointer means "all attributes", including
+    // secrets, and therefore requires Get-Changes-All. A bounded PAS is allowed
+    // only for OIDs in the implemented, non-secret Schema catalogue.
+    if (!request.partialAttributeSet) {
+      const accessAll = descriptor ? evaluateDirectoryAccess({
+        descriptor,
+        object: root,
+        principalSid: bindState.clientSid,
+        tokenSids: [...bindState.clientGroupSids, ...bindState.clientExtraSids],
+        requestedAccessMask: DirectoryAccessMask.ControlAccess,
+        objectTypeGuid: DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID
+      }) : null;
+      if (!accessAll?.granted) {
+        return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
+      }
+    } else {
+      const supportedAttributeOids = new Set(Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
+        .filter(definition => definition.attributeSyntax === 'string' || definition.attributeSyntax === 'integer')
+        .map(definition => definition.adSchema.attributeId));
+      if (!request.partialAttributeSet.every(oid => supportedAttributeOids.has(oid))) {
+        return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+      }
     }
 
     // The protocol request and extended-right gate are now implemented.
