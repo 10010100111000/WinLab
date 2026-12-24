@@ -9,7 +9,6 @@ import {
   DRSUAPI_NTDSAPI_CLIENT_GUID,
   DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,
   DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,
-  DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6,
   DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
@@ -310,14 +309,14 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-selected-attributes');
     const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
-    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+    const request={
       destinationDsaGuid,
       sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:1n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
       partialAttributeSet:['2.5.4.13']
-    });
+    };
     const response=decodeDsGetNCChangesResponse6(await getChanges(
       encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
     ));
