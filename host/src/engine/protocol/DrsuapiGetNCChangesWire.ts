@@ -479,7 +479,6 @@ function readReplicaObjectReferent(
       'DRSUAPI property metadata arrived before its attribute array.');
     for(let index=0;index<attributeCount;index++) result.attributes[index].metadata=metadata[index];
   });
-  return result;
 }
 
 
