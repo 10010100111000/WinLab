@@ -912,11 +912,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(destinationDomainReplica().objects[nestedUser.id].usnChanged).toBe(destinationNestedUserUsn);
     expect(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(destinationNestedUserMetadata);
 
-    const reverseStructuralSync = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'replica.sync', {
+    const reverseStructuralSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
       sourceDcId: secondDc.id,
       partitionId: domain.namingContextPartitionId,
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-move-people-ou-sync', secondDcContext);
+    }, 'corr-drs-move-people-ou-sync', context);
     if (!reverseStructuralSync.ok) {
       throw new Error('Reverse structural replication failed: ' + JSON.stringify(reverseStructuralSync));
     }
