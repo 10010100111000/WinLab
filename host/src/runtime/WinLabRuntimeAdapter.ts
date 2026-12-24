@@ -81,7 +81,7 @@ function parseUnsigned64(value: unknown): bigint {
   if (value === undefined || value === null) return 0n;
   if (typeof value === 'bigint' && value >= 0n && value <= 0xffffffffffffffffn) return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
-  if (typeof value === 'string' && /^\\d+$/.test(value)) {
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
     const parsed = BigInt(value);
     if (parsed <= 0xffffffffffffffffn) return parsed;
   }
