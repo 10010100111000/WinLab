@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { KerberosTicketCache } from '../../storage/KerberosTicketCache';
-import type { KerberosTicketCacheScope } from '../../storage/KerberosTicketCache';
 import { kerberosAesDecrypt } from './KerberosAesCrypto';
 import { KerberosTicketCacheService } from './KerberosTicketCacheService';
 import { decodeApReq, decodeAuthenticator } from './KerberosTgsWire';
@@ -8,7 +7,7 @@ import { decodeKerberosGssApReq } from './KerberosGssWire';
 
 const now=1_800_000_000_000;
 const realm='CORP.EXAMPLE.TEST';
-const scope:KerberosTicketCacheScope={labId:'lab-1',machineId:'machine-1',runtimeId:'runtime-1'};
+const scope={labId:'lab-1',machineId:'machine-1',runtimeId:'runtime-1'};
 const servicePrincipalName='LDAP/dc01.corp.example.test';
 
 function makeServiceTicket():Parameters<KerberosTicketCache['storeServiceTicket']>[1] {
@@ -76,7 +75,7 @@ describe('Kerberos RPC AP-REQ creation from a cached service ticket',()=>{
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[0],
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[1],
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[2],
-      new KerberosTicketCache(),()=>now
+      {getServiceTicket:()=>null} as unknown as KerberosTicketCache,()=>now
     );
     const result=await service.createRpcApRequest(
       scope.labId,scope.machineId,scope.runtimeId,{servicePrincipalName}
