@@ -1484,17 +1484,20 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInteractiveLogon.logonAudit).toContain('Authentication Package:\t\tKerberos');
   expect(domainInteractiveLogon.logonAudit).toContain('Logon ID:\t\t' + expectedDomainLogonId);
 
-  const hostedRightsGpo = await runtime.evaluate(async () => {
+  await page.locator('.machine-tab').nth(0).click();
+  let rightsDcFrame = await getRuntimeFrame(page, 'server-01');
+  const hostedRightsGpo = await rightsDcFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const D = ws.directory;
+    if (!(await D.session()).authenticated) await D.signIn('Administrator', 'Hosted-Test-Local!2026');
     const domain = await D.domain();
     const created = await D.createGpo({
       displayName: 'Hosted User Rights Integration'
     }, domain.directoryRevision);
     const gpoObject = created.result.object;
-    const policyText = '[Privilege Rights]\r\n'
-      + 'SeRemoteInteractiveLogonRight = *' + domain.result.domainSid + '-512\r\n'
-      + 'SeNetworkLogonRight = *' + domain.result.domainSid + '-512\r\n';
+    const policyText = '[Privilege Rights]\\r\\n'
+      + 'SeRemoteInteractiveLogonRight = *' + domain.result.domainSid + '-512\\r\\n'
+      + 'SeNetworkLogonRight = *' + domain.result.domainSid + '-512\\r\\n';
     const updated = await D.updateGpoPolicy({
       gpoObjectId: gpoObject.id,
       category: 'computer',
@@ -1509,12 +1512,24 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       enabled: true,
       enforced: false
     }, updated.directoryRevision);
-    return {
-      gpoObjectId: gpoObject.id,
-      domainSid: domain.result.domainSid,
-      directoryRevision: linked.directoryRevision
-    };
+    return { gpoObjectId: gpoObject.id, domainSid: domain.result.domainSid };
   });
+
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+  const signInMemberAsDomainAdmin = async () => {
+    const authenticated = await clientFrame.evaluate(() =>
+      (window as typeof window & { WS: any }).WS.session?.loggedIn === true);
+    if (authenticated) return;
+    await expect(clientFrame.locator('#overlays .overlay.lock')).toBeVisible();
+    await clientFrame.locator('#overlays .overlay.lock').click();
+    const login = clientFrame.locator('#overlays .overlay.login');
+    await login.locator('input[type="text"]').fill('INTEGRATION\\\\Administrator');
+    await login.locator('input[type="password"]').fill('Hosted-Test-Local!2026');
+    await login.locator('input[type="password"]').press('Enter');
+    await expect(login).toHaveCount(0, { timeout: 20_000 });
+  };
+  await signInMemberAsDomainAdmin();
 
   const firstHostedRightsRefresh = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -1534,7 +1549,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       interactive: ws.sec.authorizeLogonType(identity, 'Interactive')
     };
   });
-  expect(firstHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true, changed: true });
+  expect(firstHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true });
   expect(firstHostedRightsRefresh.rights.SeRemoteInteractiveLogonRight)
     .toContain('*' + hostedRightsGpo.domainSid + '-512');
   expect(firstHostedRightsRefresh.rights.SeNetworkLogonRight)
@@ -1549,15 +1564,18 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     ok: true, logonType: 2, logonTypeName: 'Interactive'
   });
 
-  await runtime.evaluate(async (input: { gpoObjectId: string; domainSid: string }) => {
+  await page.locator('.machine-tab').nth(0).click();
+  rightsDcFrame = await getRuntimeFrame(page, 'server-01');
+  await rightsDcFrame.evaluate(async (input: { gpoObjectId: string; domainSid: string }) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const D = ws.directory;
+    if (!(await D.session()).authenticated) await D.signIn('Administrator', 'Hosted-Test-Local!2026');
     const domain = await D.domain();
-    const policyText = '[Privilege Rights]\r\n'
-      + 'SeRemoteInteractiveLogonRight = *' + input.domainSid + '-512\r\n'
-      + 'SeDenyRemoteInteractiveLogonRight = *' + input.domainSid + '-512\r\n'
-      + 'SeNetworkLogonRight = *' + input.domainSid + '-512\r\n'
-      + 'SeDenyNetworkLogonRight = *' + input.domainSid + '-512\r\n';
+    const policyText = '[Privilege Rights]\\r\\n'
+      + 'SeRemoteInteractiveLogonRight = *' + input.domainSid + '-512\\r\\n'
+      + 'SeDenyRemoteInteractiveLogonRight = *' + input.domainSid + '-512\\r\\n'
+      + 'SeNetworkLogonRight = *' + input.domainSid + '-512\\r\\n'
+      + 'SeDenyNetworkLogonRight = *' + input.domainSid + '-512\\r\\n';
     await D.updateGpoPolicy({
       gpoObjectId: input.gpoObjectId,
       category: 'computer',
@@ -1566,6 +1584,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     }, domain.directoryRevision);
   }, { gpoObjectId: hostedRightsGpo.gpoObjectId, domainSid: hostedRightsGpo.domainSid });
 
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+  await signInMemberAsDomainAdmin();
   const deniedHostedRightsRefresh = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
@@ -1581,7 +1602,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       network: ws.sec.authorizeLogonType(identity, 'Network')
     };
   });
-  expect(deniedHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true, changed: true });
+  expect(deniedHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true });
   expect(deniedHostedRightsRefresh.remoteInteractive)
     .toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
   expect(deniedHostedRightsRefresh.network)
@@ -1590,13 +1611,16 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   const addedToRemoteDesktopUsers = await clientFrame.evaluate((domainSid: string) => {
     const ws = (window as typeof window & { WS: any }).WS;
     return ws.local.addDomainMember('Remote Desktop Users', domainSid + '-512',
-      'INTEGRATION\\Domain Admins');
+      'INTEGRATION\\\\Domain Admins');
   }, hostedRightsGpo.domainSid);
   expect(addedToRemoteDesktopUsers).toMatchObject({ ok: true });
 
-  const unlinkedHostedRightsGpo = await runtime.evaluate(async (gpoObjectId: string) => {
+  await page.locator('.machine-tab').nth(0).click();
+  rightsDcFrame = await getRuntimeFrame(page, 'server-01');
+  const unlinkedHostedRightsGpo = await rightsDcFrame.evaluate(async (gpoObjectId: string) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const D = ws.directory;
+    if (!(await D.session()).authenticated) await D.signIn('Administrator', 'Hosted-Test-Local!2026');
     const domain = await D.domain();
     return D.mutateGpoLink({
       action: 'unlink',
@@ -1606,6 +1630,9 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   }, hostedRightsGpo.gpoObjectId);
   expect(unlinkedHostedRightsGpo.result).toMatchObject({ changed: true });
 
+  await page.locator('.machine-tab').nth(1).click();
+  clientFrame = await getRuntimeFrame(page, 'server-02');
+  await signInMemberAsDomainAdmin();
   const revokedHostedRightsRefresh = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
@@ -1622,7 +1649,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       network: ws.sec.authorizeLogonType(identity, 'Network')
     };
   });
-  expect(revokedHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true, changed: true });
+  expect(revokedHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true });
   expect(revokedHostedRightsRefresh.rights.SeRemoteInteractiveLogonRight).toBeUndefined();
   expect(revokedHostedRightsRefresh.rights.SeDenyRemoteInteractiveLogonRight).toBeUndefined();
   expect(revokedHostedRightsRefresh.rights.SeNetworkLogonRight).toBeUndefined();

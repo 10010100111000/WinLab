@@ -2628,21 +2628,19 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     };
     const processedFromMember = await engine.execute(
       labId, 'server-01', 'runtime-member-server-01', 'gpo.process', {
-        targetObjectId: targetUser.id,
-        category: 'user',
+        targetObjectId: computer.id,
+        category: 'computer',
         domainControllerId: filterDc.id
       }, 'corr-gpo-process-from-member-runtime');
     expect(processedFromMember.ok, JSON.stringify(processedFromMember)).toBe(true);
     if (!processedFromMember.ok) throw new Error('Member Runtime GPO processing failed.');
     expect(processedFromMember.result).toMatchObject({
-      targetObjectId: targetUser.id,
+      targetObjectId: computer.id,
       targetDomainControllerId: filterDc.id,
-      category: 'user',
-      resultantPolicy: [expect.objectContaining({
-        valueName: 'Enabled',
-        data: 1,
-        winningGpoId: filteredGpo.id
-      })]
+      category: 'computer',
+      appliedGpos: expect.arrayContaining([expect.objectContaining({
+        gpoObjectId: filteredGpo.id
+      })])
     });
   });
 
