@@ -39,7 +39,8 @@ describe('AD Schema reference catalog', () => {
       attributeSyntax: 'integer',
       systemOnly: true,
       adSchema: { attributeId: '1.2.840.113556.1.4.375', searchFlags: 0x00000008 },
-      schemaIdGuid: 'e0fa1e62-9b45-11d0-afdd-00c04fd930c9'
+      schemaIdGuid: 'e0fa1e62-9b45-11d0-afdd-00c04fd930c9',
+      attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050'
     });
     expect(DIRECTORY_ATTRIBUTE_CATALOG.systemFlags.adSchema.searchFlags! & 0x8).toBe(0x8);
   });

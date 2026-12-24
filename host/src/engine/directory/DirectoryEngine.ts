@@ -579,7 +579,7 @@ function transformDirectoryObjectToTombstone(
     'grouptype','instancetype','ldapdisplayname','legacyexchangedn','m-s-ds-creatorsid',
     'msmqownerid','ncname','objectclass','distinguishedname','objectguid','objectsid',
     'omsyntax','proxiedobjectname','name','replpropertymetadata','samaccountname',
-    'securityidentifier','sidhistory','subclassof','systemflags','trustpartner',
+    'securityidentifier','sidhistory','subclassof','systemflags','isrecycled','msds-lastknownrdn','trustpartner',
     'trustdirection','trusttype','trustattributes','useraccountcontrol','usnchanged',
     'usncreated','whencreated','ntsecuritydescriptor'
   ]);

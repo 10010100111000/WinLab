@@ -1078,6 +1078,85 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(firstDcGpoLink.localUsn).toBeGreaterThan(0);
 
+    // Delete a live member on DC02, then verify the originating Tombstone
+    // and all of its structural/attribute metadata converge on DC01.
+    const deletedOnSecondDc = await engine.execute(
+      labId, secondDc.machineId, clientRuntimeId, 'object.delete', {
+        objectId: drsUser.id,
+        expectedRevision: state().directoryRevision
+      }, 'corr-drs-second-dc-tombstone-delete', secondDcContext
+    );
+    if (!deletedOnSecondDc.ok) {
+      throw new Error('Second DC Tombstone deletion failed: ' + JSON.stringify(deletedOnSecondDc));
+    }
+    const secondDcTombstone = destinationDomainReplica().objects[drsUser.id];
+    const tombstonePartition = state().directoryPartitions[domain.namingContextPartitionId];
+    const secondDcDeletedObjects = destinationDomainReplica().objects[tombstonePartition.deletedObjectsContainerId!];
+    expect(secondDcTombstone).toMatchObject({
+      lifecycle: 'deleted',
+      parentId: secondDcDeletedObjects.id,
+      objectGuid: drsUser.objectGuid,
+      attributes: {
+        isDeleted: [{ type: 'boolean', value: true }],
+        lastKnownParent: [{ type: 'dn', value: expect.any(String) }]
+      }
+    });
+    expect(secondDcTombstone.attributes.displayName).toBeUndefined();
+    const tombstoneParentId = secondDcTombstone.lastKnownParentId!;
+    const tombstoneParentDn = secondDcTombstone.lastKnownParentDn!;
+    expect(secondDcTombstone.attributes.lastKnownParent).toEqual([{ type: 'dn', value: tombstoneParentDn }]);
+    expect(Object.values(destinationDomainReplica().linkedValues).some(link =>
+      link.sourceObjectId === drsUser.id || link.targetObjectId === drsUser.id)).toBe(false);
+    expect(Object.values(destinationDomainReplica().deletedLinkedValues).some(link =>
+      link.sourceObjectId === drsUser.id || link.targetObjectId === drsUser.id)).toBe(false);
+
+    const tombstoneForwardSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-tombstone-forward');
+    if (!tombstoneForwardSync.ok) {
+      throw new Error('Tombstone forward replication failed: ' + JSON.stringify(tombstoneForwardSync));
+    }
+    const firstDcTombstone = sourceDomainReplica().objects[drsUser.id];
+    const firstDcDeletedObjects = sourceDomainReplica().objects[tombstonePartition.deletedObjectsContainerId!];
+    expect(firstDcTombstone).toMatchObject({
+      lifecycle: 'deleted',
+      parentId: firstDcDeletedObjects.id,
+      objectGuid: secondDcTombstone.objectGuid,
+      distinguishedName: secondDcTombstone.distinguishedName,
+      lastKnownParentId: tombstoneParentId,
+      lastKnownParentDn: tombstoneParentDn,
+      attributes: secondDcTombstone.attributes
+    });
+    expect(firstDcDeletedObjects.objectGuid).toBe(secondDcDeletedObjects.objectGuid);
+    expect(Object.values(sourceDomainReplica().linkedValues).some(link =>
+      link.sourceObjectId === drsUser.id || link.targetObjectId === drsUser.id)).toBe(false);
+    expect(Object.values(sourceDomainReplica().deletedLinkedValues).some(link =>
+      link.sourceObjectId === drsUser.id || link.targetObjectId === drsUser.id)).toBe(false);
+
+    const repeatedTombstoneSync = await engine.execute(labId, dc.machineId, runtimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-tombstone-repeat');
+    expect(repeatedTombstoneSync).toMatchObject({
+      ok: true,
+      result: { changed: false, objectsApplied: 0, attributesApplied: 0, linksAdded: 0, linksRemoved: 0 }
+    });
+
+    const reverseTombstoneSync = await engine.execute(
+      labId, secondDc.machineId, clientRuntimeId, 'replica.sync', {
+        sourceDcId: dc.id,
+        partitionId: domain.namingContextPartitionId,
+        expectedRevision: state().directoryRevision
+      }, 'corr-drs-tombstone-reverse'
+    );
+    expect(reverseTombstoneSync.ok).toBe(true);
+    expect(destinationDomainReplica().objects[drsUser.id].lifecycle).toBe('deleted');
+    expect(Object.values(destinationDomainReplica().linkedValues).some(link =>
+      link.sourceObjectId === drsUser.id || link.targetObjectId === drsUser.id)).toBe(false);
+
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
       .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
   });
@@ -2727,6 +2806,22 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       originatingUsn: aliceReplicaObject.usnChanged,
       localUsn: aliceReplicaObject.usnChanged
     };
+    aliceReplicaObject.attributes.isRecycled = [{ type: 'boolean', value: false }];
+    aliceReplicaObject.attributes['msDS-LastKnownRDN'] = [{ type: 'string', value: 'alice-renamed' }];
+    for (const [key, attributeName] of [
+      [createdObject.id + ':isrecycled', 'isRecycled'],
+      [createdObject.id + ':msds-lastknownrdn', 'msDS-LastKnownRDN']
+    ]) {
+      repository.lab.runtimeState.directoryReplicas[replica.id].attributeReplicationMetadata[key] = {
+        objectId: createdObject.id,
+        attributeName,
+        version: 1,
+        originatingChangeTime: aliceReplicaObject.modifiedAt,
+        originatingInvocationId: replica.invocationId,
+        originatingUsn: aliceReplicaObject.usnChanged,
+        localUsn: aliceReplicaObject.usnChanged
+      };
+    }
     const domainUsersGroup = Object.values(repository.lab.runtimeState.directoryReplicas[replica.id].objects)
       .find(item => item.objectSid === domain.domainSid + '-513')!;
     const deletionLinkId = 'directory-delete-linked-value-test';
@@ -2768,7 +2863,9 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       lastKnownParentDn: 'OU=People,DC=corp,DC=example,DC=test',
       attributes: {
         isDeleted: [{ type: 'boolean', value: true }],
+        isRecycled: [{ type: 'boolean', value: false }],
         lastKnownParent: [{ type: 'dn', value: 'OU=People,DC=corp,DC=example,DC=test' }],
+        'msDS-LastKnownRDN': [{ type: 'string', value: 'alice-renamed' }],
         sAMAccountName: [{ type: 'string', value: 'alice' }],
         systemFlags: [{ type: 'integer', value: 0 }]
       }

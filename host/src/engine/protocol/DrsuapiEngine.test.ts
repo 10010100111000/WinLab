@@ -850,6 +850,17 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const removedDescription=tombstoneAttributes.find(attribute=>attribute.oid==='2.5.4.13');
     expect(removedDescription?.values).toHaveLength(0);
 
+    const repeatedDeletionResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,{
+        ...deletionRequest,
+        highWatermark:deletionResponse.usnvecTo
+      }),context
+    ));
+    expect(repeatedDeletionResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(repeatedDeletionResponse.objectCount).toBe(0);
+    expect(repeatedDeletionResponse.moreData).toBe(false);
+    expect(repeatedDeletionResponse.usnvecTo).toEqual(deletionResponse.usnvecTo);
+
     // Restore the fixture before the independent new-object replication case.
     replica.objects['user-2']=originalBob;
     replica.objectReplicationMetadata['user-2']=originalBobMetadata;

@@ -79,7 +79,8 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       searchFlags: 0x00000008,
       source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-systemflags'
     }, ldapDisplayName: 'systemFlags', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
-    schemaIdGuid: 'e0fa1e62-9b45-11d0-afdd-00c04fd930c9', writePolicy: 'dedicated-operation' },
+    schemaIdGuid: 'e0fa1e62-9b45-11d0-afdd-00c04fd930c9',
+    attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'dedicated-operation' },
   sAMAccountName: { adSchema: {
       attributeId: '1.2.840.113556.1.4.221',
       attributeSyntaxOid: '2.5.5.12',
