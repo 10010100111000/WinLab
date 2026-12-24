@@ -37,6 +37,18 @@ export interface DrsuapiReplicaObject {
   attributes: DrsuapiReplicaAttribute[];
 }
 
+export interface DrsuapiLinkedAttribute {
+  /** Source object that owns the linked attribute (for member, the group). */
+  identifier: DrsuapiReplicaObjectIdentifier;
+  oid: string;
+  /** NDR32 DsReplicaObjectIdentifier3 blob for the target object. */
+  value: Uint8Array;
+  /** DRSUAPI_DS_LINKED_ATTRIBUTE_FLAG_ACTIVE; zero represents a tombstone. */
+  flags: number;
+  originatingAddTime: bigint;
+  metadata: DrsuapiPropertyMetaDataExt;
+}
+
 export interface DrsuapiHighWatermark {
   usnHighObjUpdate: bigint;
   usnReserved: bigint;
@@ -71,12 +83,13 @@ export interface DrsuapiGetNCChangesResponse6 {
   ndrSize: number;
   moreData: boolean;
   ncObjectCount: number;
-  ncValueCount: number;
-  valueCount: number;
+  ncLinkedAttributesCount: number;
+  linkedAttributeCount: number;
   drsError: number;
   status: number;
   namingContext?: DrsuapiReplicaObjectIdentifier;
   objects: DrsuapiReplicaObject[];
+  linkedAttributes: DrsuapiLinkedAttribute[];
 }
 
 function check(condition: unknown, message: string): asserts condition {
@@ -459,6 +472,101 @@ function readReplicaObjectReferent(
   return result;
 }
 
+
+function writeLinkedAttributesReferent(
+  writer:NdrWriter,
+  deferred:Array<() => void>,
+  nextReferent:{value:number},
+  linkedAttributes:readonly DrsuapiLinkedAttribute[],
+  attributeTypes:ReadonlyMap<string,number>
+):void {
+  check(linkedAttributes.length<=1_048_576,'DRSUAPI response has too many linked attributes.');
+  writer.u32(linkedAttributes.length); // conformant array maximum count
+  for(const linked of linkedAttributes) {
+    writeUniquePointer(writer,deferred,nextReferent,
+      ()=>writeObjectIdentifier(writer,linked.identifier));
+    const attributeType=attributeTypes.get(linked.oid);
+    check(attributeType!==undefined,'DRSUAPI linked attribute is missing from the prefix table.');
+    check(linked.value.length>0 && linked.value.length<=26_214_400,
+      'Invalid DRSUAPI linked-attribute value size.');
+    check(linked.flags===0 || linked.flags===1,'Invalid DRSUAPI linked-attribute flags.');
+    check(validUint32(linked.metadata.version) && linked.metadata.version>0,
+      'Invalid DRSUAPI linked-attribute metadata version.');
+    writer.u32(attributeType);
+    writer.u32(linked.value.length); // DsAttributeValue.__ndr_size
+    writeUniquePointer(writer,deferred,nextReferent,()=>{
+      writer.u32(linked.value.length); // DATA_BLOB conformant count
+      writer.bytes(linked.value);
+    });
+    writer.u32(linked.flags);
+    writer.u64(linked.originatingAddTime);
+    writer.u32(linked.metadata.version);
+    writer.u64(linked.metadata.timeChanged);
+    writeGuid(writer,linked.metadata.originatingInvocationId);
+    writer.u64(linked.metadata.originatingUsn);
+  }
+}
+
+interface DecodedLinkedAttributeInternal {
+  identifier?:DrsuapiReplicaObjectIdentifier;
+  oid:string;
+  value:Uint8Array;
+  valueLength:number;
+  valuePointer:number;
+  flags:number;
+  originatingAddTime:bigint;
+  metadata:DrsuapiPropertyMetaDataExt;
+}
+
+function readLinkedAttributesReferent(
+  reader:NdrReader,
+  expectedCount:number,
+  prefixEntries:readonly DrsuapiPrefixEntry[],
+  deferred:Array<() => void>
+):DecodedLinkedAttributeInternal[] {
+  const maximumCount=reader.u32();
+  check(maximumCount===expectedCount && maximumCount<=1_048_576,
+    'DRSUAPI linked-attribute count mismatch.');
+  const result:DecodedLinkedAttributeInternal[]=[];
+  for(let index=0;index<maximumCount;index++) {
+    const identifierPointer=reader.u32();
+    const attributeType=reader.u32();
+    const valueLength=reader.u32();
+    const valuePointer=reader.u32();
+    const flags=reader.u32();
+    const originatingAddTime=reader.u64();
+    const metadata:DrsuapiPropertyMetaDataExt={
+      version:reader.u32(),
+      timeChanged:reader.u64(),
+      originatingInvocationId:readGuid(reader),
+      originatingUsn:reader.u64()
+    };
+    check(identifierPointer!==0 && valuePointer!==0
+      && valueLength>0 && valueLength<=26_214_400
+      && (flags===0 || flags===1)
+      && metadata.version>0,
+    'Invalid DRSUAPI linked-attribute fixed fields.');
+    const linked:DecodedLinkedAttributeInternal={
+      oid:oidFromAttributeType(attributeType,prefixEntries),
+      value:new Uint8Array(0),
+      valueLength,
+      valuePointer,
+      flags,
+      originatingAddTime,
+      metadata
+    };
+    result.push(linked);
+    deferred.push(()=>{linked.identifier=readObjectIdentifier(reader);});
+    deferred.push(()=>{
+      const byteCount=reader.u32();
+      check(byteCount===linked.valueLength,
+        'DRSUAPI linked-attribute DATA_BLOB size mismatch.');
+      linked.value=reader.bytes(byteCount);
+    });
+  }
+  return result;
+}
+
 function readPrefixTableReferentDeferred(
   reader:NdrReader,
   expectedCount:number,
@@ -577,6 +685,49 @@ function writeObjectIdentifier(writer: NdrWriter, value: DrsuapiReplicaObjectIde
   // example, a short schema OID prefix). Align the DSNAME structure itself.
   writer.align(4);
   writer.bytes(bytes);
+}
+
+
+/** Encodes the DSNAME3 value carried inside a linked-attribute DATA_BLOB. */
+export function encodeDsReplicaObjectIdentifier3(value:DrsuapiReplicaObjectIdentifier):Uint8Array {
+  check(typeof value.dn==='string' && value.dn.length<=32768 && !value.dn.includes('\0'),
+    'Invalid DRSUAPI linked-value target DN.');
+  const inner=new NdrWriter();
+  inner.u32(0); // __ndr_size, patched after serialization
+  inner.u32(28); // __ndr_size_sid: dom_sid28 is a fixed 28-byte structure
+  writeGuid(inner,value.guid);
+  if(value.sid) writeSid28(inner,value.sid);
+  else inner.bytes(new Uint8Array(28));
+  inner.u32(value.dn.length);
+  for(let index=0;index<value.dn.length;index++) inner.u16(value.dn.charCodeAt(index));
+  inner.u16(0);
+  inner.align(4);
+  const bytes=inner.finish();
+  new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(0,bytes.length-4,true);
+  return bytes;
+}
+
+export function decodeDsReplicaObjectIdentifier3(data:Uint8Array):DrsuapiReplicaObjectIdentifier {
+  const reader=new NdrReader(data);
+  const ndrSize=reader.u32();
+  const sidSize=reader.u32();
+  check(sidSize===28,'Unsupported DRSUAPI DSNAME3 SID size.');
+  const guid=readGuid(reader);
+  const sidBytes=reader.bytes(28);
+  const sid=sidBytes.every(byte=>byte===0)?'':readSid28(new NdrReader(sidBytes));
+  const dnLength=reader.u32();
+  check(dnLength<=32768,'DRSUAPI linked-value target DN exceeds the limit.');
+  let dn='';
+  for(let index=0;index<dnLength;index++) {
+    const code=reader.u16();
+    check(code!==0,'Embedded NUL in DRSUAPI linked-value target DN.');
+    dn+=String.fromCharCode(code);
+  }
+  check(reader.u16()===0,'Missing DRSUAPI DSNAME3 DN terminator.');
+  reader.align(4);
+  check(data.length-4===ndrSize,'DRSUAPI DSNAME3 size mismatch.');
+  reader.finish();
+  return {guid,sid,dn};
 }
 
 function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier {
@@ -727,15 +878,25 @@ export function encodeDsGetNCChangesResponse6(value:{
   status:number;
   namingContext?:DrsuapiReplicaObjectIdentifier;
   objects?:DrsuapiReplicaObject[];
+  linkedAttributes?:DrsuapiLinkedAttribute[];
+  ncLinkedAttributesCount?:number;
   moreData?:boolean;
 }):Uint8Array {
   const objects=value.objects||[];
+  const linkedAttributes=value.linkedAttributes||[];
   check(objects.length<=1,'This DRSUAPI response slice emits at most one object per call.');
+  check(linkedAttributes.length<=1_048_576
+    && (value.ncLinkedAttributesCount===undefined
+      || value.ncLinkedAttributesCount>=linkedAttributes.length),
+  'Invalid DRSUAPI linked-attribute response counts.');
   check(value.status===DRSUAPI_WERROR.OK
     ? !!value.namingContext
     : objects.length===0 && !value.namingContext,
   'DRSUAPI response status, naming context and object data are inconsistent.');
-  const oids=[...new Set(objects.flatMap(object=>object.attributes.map(attribute=>attribute.oid)))];
+  const oids=[...new Set([
+    ...objects.flatMap(object=>object.attributes.map(attribute=>attribute.oid)),
+    ...linkedAttributes.map(attribute=>attribute.oid)
+  ])];
   const oidTable=buildOidTable(oids);
   const attributeTypes=new Map(oids.map((oid,index)=>[oid,oidTable.attributeTypes[index]]));
   const writer=new NdrWriter();
@@ -763,9 +924,11 @@ export function encodeDsGetNCChangesResponse6(value:{
     : undefined);
   writer.u32(value.moreData?1:0); // fMoreData
   writer.u32(0); // cNumNcSizeObjects
-  writer.u32(0); // cNumNcSizeValues
-  writer.u32(0); // cNumValues (linked-value replication is not implemented)
-  writer.u32(0); // rgValues
+  writer.u32(value.ncLinkedAttributesCount ?? linkedAttributes.length); // cNumNcSizeValues
+  writer.u32(linkedAttributes.length); // linked_attributes_count
+  writeUniquePointer(writer,deferred,nextReferent,linkedAttributes.length
+    ? ()=>writeLinkedAttributesReferent(writer,deferred,nextReferent,linkedAttributes,attributeTypes)
+    : undefined);
   writer.u32(value.status); // dwDRSError
   flushDeferred(deferred);
   // The RPC procedure return WERROR follows the deferred referents of the
@@ -800,12 +963,14 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const firstObjectPointer=reader.u32();
   const moreData=reader.u32()!==0;
   const ncObjectCount=reader.u32();
-  const ncValueCount=reader.u32();
-  const valueCount=reader.u32();
+  const ncLinkedAttributesCount=reader.u32();
+  const linkedAttributeCount=reader.u32();
   const linkedAttributesPointer=reader.u32();
   const drsError=reader.u32();
-  check(uptodatenessPointer===0 && linkedAttributesPointer===0 && valueCount===0,
-    'DRSUAPI response contains unsupported uptodateness or linked-value pointers.');
+  check(uptodatenessPointer===0
+    && ((linkedAttributeCount===0)===(linkedAttributesPointer===0))
+    && ncLinkedAttributesCount>=linkedAttributeCount,
+  'DRSUAPI response contains unsupported uptodateness or inconsistent linked-value counts.');
   check((firstObjectPointer===0)===(objectCount===0),
     'DRSUAPI response object pointer does not match cNumObjects.');
   check((prefixPointer===0)===(prefixCount===0),
@@ -816,12 +981,16 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   let namingContext:DrsuapiReplicaObjectIdentifier|undefined;
   let prefixEntries:DrsuapiPrefixEntry[]=[];
   const rawObjects:DecodedReplicaObjectInternal[]=[];
+  let rawLinkedAttributes:DecodedLinkedAttributeInternal[]=[];
   if(namingContextPointer!==0) deferred.push(()=>{namingContext=readObjectIdentifier(reader);});
   if(prefixPointer!==0) deferred.push(()=>{
     prefixEntries=readPrefixTableReferentDeferred(reader,prefixCount,deferred);
   });
   if(firstObjectPointer!==0) deferred.push(()=>{
     rawObjects.push(readReplicaObjectReferent(reader,prefixEntries,deferred));
+  });
+  if(linkedAttributesPointer!==0) deferred.push(()=>{
+    rawLinkedAttributes=readLinkedAttributesReferent(reader,linkedAttributeCount,prefixEntries,deferred);
   });
   flushDeferred(deferred);
   // The RPC operation's return WERROR follows all deferred NDR pointer
@@ -835,7 +1004,11 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   check(drsError===status,
     'The DRSUAPI outer status and dwDRSError fields must agree.');
   check(rawObjects.length===objectCount,'DRSUAPI object count does not match the object list.');
-  if(rawObjects.length) check(!!namingContext,'A successful DRSUAPI object response must include its naming context.');
+  check(rawLinkedAttributes.length===linkedAttributeCount,
+    'DRSUAPI linked-attribute count does not match the linked-value list.');
+  if(rawObjects.length || rawLinkedAttributes.length) {
+    check(!!namingContext,'A successful DRSUAPI data response must include its naming context.');
+  }
   const objects:DrsuapiReplicaObject[]=rawObjects.map(object=>{
     check(!!object.identifier,'DRSUAPI replicated object is missing its DSNAME.');
     return {
@@ -850,11 +1023,22 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
       }))
     };
   });
+  const linkedAttributes:DrsuapiLinkedAttribute[]=rawLinkedAttributes.map(linked=>{
+    check(!!linked.identifier,'DRSUAPI linked attribute is missing its source identifier.');
+    return {
+      identifier:linked.identifier,
+      oid:linked.oid,
+      value:linked.value,
+      flags:linked.flags,
+      originatingAddTime:linked.originatingAddTime,
+      metadata:linked.metadata
+    };
+  });
   return {
     level:6,sourceDsaGuid,sourceDsaInvocationId,usnvecFrom,usnvecTo,
-    extendedRet,objectCount,ndrSize,moreData,ncObjectCount,ncValueCount,
-    valueCount,drsError,status,
+    extendedRet,objectCount,ndrSize,moreData,ncObjectCount,ncLinkedAttributesCount,
+    linkedAttributeCount,drsError,status,
     ...(namingContext?{namingContext}:{}),
-    objects
+    objects,linkedAttributes
   };
 }
