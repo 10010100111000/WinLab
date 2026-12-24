@@ -613,7 +613,6 @@ function transformDirectoryObjectToTombstone(
 
   // FLAG_DISALLOW_MOVE_ON_DELETE keeps the tombstone under its current parent.
   const staysInPlace = (directorySystemFlags(object) & 0x02000000) !== 0;
-  const originalParentId = object.parentId;
   if (!staysInPlace) {
     object.parentId = deletedObjects.id;
     object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(mangledRdn)
