@@ -756,15 +756,16 @@ export function encodeDsGetNCChangesResponse6(value:{
   writer.u32(0); // rgValues
   writer.u32(value.status); // dwDRSError
   flushDeferred(deferred);
+  // The RPC procedure return WERROR follows the deferred referents of the
+  // output structure and is naturally 4-byte aligned by NDR.
+  writer.align(4);
   const ctrEnd=writer.offset;
-  const prefix=writer.finish();
+  writer.u32(value.status);
+  const result=writer.finish();
   // Samba's DRSUAPI IDL models this wire slot as
   // ndr_size(DsGetNCChangesCtr6) + 55, including the empty response case.
-  new DataView(prefix.buffer,prefix.byteOffset,prefix.byteLength)
+  new DataView(result.buffer,result.byteOffset,result.byteLength)
     .setUint32(ndrSizeOffset,ctrEnd-ctrStart+55,true);
-  const result=new Uint8Array(prefix.length+4);
-  result.set(prefix);
-  new DataView(result.buffer).setUint32(prefix.length,value.status,true);
   return result;
 }
 
