@@ -573,10 +573,14 @@ function writeObjectIdentifier(writer: NdrWriter, value: DrsuapiReplicaObjectIde
   inner.align(4);
   const bytes=inner.finish();
   new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(4,bytes.length-4,true);
+  // A pointer referent may follow an odd-length byte-array referent (for
+  // example, a short schema OID prefix). Align the DSNAME structure itself.
+  writer.align(4);
   writer.bytes(bytes);
 }
 
 function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier {
+  reader.align(4);
   const start=reader.remaining;
   const dnArrayCount=reader.u32();
   const ndrSize=reader.u32();
