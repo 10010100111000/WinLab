@@ -46,6 +46,24 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(view.getUint32(dsnameOffset+8,true)).toBe(28); // dom_sid28 size
   });
 
+
+  it('round-trips a bounded partial attribute set through the destination prefix table',()=>{
+    const partialAttributeSet=[
+      '1.2.840.113556.1.4.221',
+      '1.2.840.113556.1.4.8',
+      '2.5.4.13'
+    ];
+    const encoded=encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSet});
+    const decoded=decodeDsGetNCChangesRequest10(encoded);
+    expect(decoded.request.partialAttributeSet).toEqual(partialAttributeSet);
+    expect(decoded.request.partialAttributeSetEx).toBeUndefined();
+  });
+
+  it('rejects empty or invalid partial attribute sets before encoding',()=>{
+    expect(()=>encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSet:[]})).toThrow();
+    expect(()=>encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSet:['not-an-oid']})).toThrow();
+  });
+
   it('encodes a valid empty level-6 error response with both DRS and RPC status',()=>{
     const response=decodeDsGetNCChangesResponse6(encodeDsGetNCChangesResponse6({
       sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
