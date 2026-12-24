@@ -530,12 +530,12 @@ describe('Network Engine v1', () => {
     );
     if(!connected.ok)throw new Error(JSON.stringify(connected));
     expect(apCalls).toBe(1);
-    expect(observedIdentity).toMatchObject({clientName:'alice',clientSid:'S-1-5-21-100-200-300-1101',realm:'corp.example.test'});
     expect(ticketSessionKey.every(value=>value===0)).toBe(true);
     expect(serverContext?.disposed).toBe(false);
     const writer=new NdrWriter();writer.u32(42);
     expect(await connected.result.call(0,writer.finish(),'kerberos-rpc-call'))
       .toMatchObject({ok:true,result:Uint8Array.of(43,0,0,0)});
+    expect(observedIdentity).toMatchObject({clientName:'alice',clientSid:'S-1-5-21-100-200-300-1101',realm:'corp.example.test'});
     const events=repository.lab.runtimeState.networkEvents.filter(event=>
       event.type==='network.tcp.pdu.delivered'
       &&['kerberos-rpc-bind','kerberos-rpc-call'].includes(event.correlationId));
