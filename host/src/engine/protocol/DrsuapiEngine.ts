@@ -849,8 +849,14 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
             ?BigInt(findDirectoryAttributeMetadata(replica,sourceObject,'name')?.localUsn??0):0n;
           const targetNameUsn=targetObject
             ?BigInt(findDirectoryAttributeMetadata(replica,targetObject,'name')?.localUsn??0):0n;
+          const sourceParentUsn=sourceObject
+            ?BigInt(findDirectoryAttributeMetadata(replica,sourceObject,'parentId')?.localUsn??0):0n;
+          const targetParentUsn=targetObject
+            ?BigInt(findDirectoryAttributeMetadata(replica,targetObject,'parentId')?.localUsn??0):0n;
           if((sourceNameUsn>highProp&&sourceNameUsn>linkUsn)
-            ||(targetNameUsn>highProp&&targetNameUsn>linkUsn)) {
+            ||(targetNameUsn>highProp&&targetNameUsn>linkUsn)
+            ||(sourceParentUsn>highProp&&sourceParentUsn>linkUsn)
+            ||(targetParentUsn>highProp&&targetParentUsn>linkUsn)) {
             return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
           }
           const pending=buildDrsuapiPendingLinkedAttribute(replica,link,active);

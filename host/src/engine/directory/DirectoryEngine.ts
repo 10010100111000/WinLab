@@ -613,6 +613,7 @@ function transformDirectoryObjectToTombstone(
 
   // FLAG_DISALLOW_MOVE_ON_DELETE keeps the tombstone under its current parent.
   const staysInPlace = (directorySystemFlags(object) & 0x02000000) !== 0;
+  const originalParentId = object.parentId;
   if (!staysInPlace) {
     object.parentId = deletedObjects.id;
     object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(mangledRdn)
@@ -628,6 +629,9 @@ function transformDirectoryObjectToTombstone(
     ...removedAttributes,'name',object.rdnAttribute,'isDeleted','lastKnownParent'
   ])) {
     recordDirectoryAttributeReplicationChange(replica, object, attributeName, now, object.usnChanged);
+  }
+  if (!staysInPlace && originalParentId !== object.parentId) {
+    recordDirectoryAttributeReplicationChange(replica, object, 'parentId', now, object.usnChanged);
   }
   recordObjectReplicationChange(replica, object, now, object.usnChanged);
 
@@ -2332,6 +2336,7 @@ function updateDirectorySubtreeDns(
     root.attributes.name = stringValue(newRdnValue);
     root.attributes[root.rdnAttribute.toLowerCase()] = stringValue(newRdnValue);
   }
+  const parentChanged = root.parentId !== parent?.id;
   root.parentId = parent?.id;
   if (!subtree.some(object => object.id === root.id)) {
     throw new Error('Directory subtree does not contain its structural root.');
@@ -2343,11 +2348,14 @@ function updateDirectorySubtreeDns(
   // or uSNChanged. Only the root receives the originating update.
   root.modifiedAt = now;
   root.usnChanged = ++allocator.value;
-  // The name stamp signals a DN/parent change to DRSR even for a pure Move,
-  // where the name value itself is unchanged. A Rename also changes the RDN
-  // attribute's value and stamp.
-  recordDirectoryAttributeReplicationChange(replica, root, 'name', now, root.usnChanged);
+  // Parent and RDN are independent structural updates. A Move receives an
+  // internal parentId replication stamp; a Rename updates name and the RDN
+  // attribute. A Move does not fabricate a change to the name attribute.
+  if (parentChanged) {
+    recordDirectoryAttributeReplicationChange(replica, root, 'parentId', now, root.usnChanged);
+  }
   if (newRdnValue != null) {
+    recordDirectoryAttributeReplicationChange(replica, root, 'name', now, root.usnChanged);
     recordDirectoryAttributeReplicationChange(replica, root, root.rdnAttribute, now, root.usnChanged);
   }
   recordObjectReplicationChange(replica, root, now, root.usnChanged);
@@ -2484,11 +2492,9 @@ function applyDirectoryReplicaChanges(
       || compareReplicationMetadata(sourceObjectMetadata, currentObjectMetadata) > 0)) {
       targetObject.objectClasses = [...sourceObject.objectClasses];
       targetObject.rdnAttribute = sourceObject.rdnAttribute;
-      targetObject.rdnValue = sourceObject.rdnValue;
       targetObject.namingContextRoot = sourceObject.namingContextRoot;
-      targetObject.distinguishedName = sourceObject.distinguishedName;
-      if (sourceObject.parentId) targetObject.parentId = sourceObject.parentId;
-      else delete targetObject.parentId;
+      // parentId and rdnValue have independent replication metadata. Applying
+      // the object-level stamp must not overwrite a concurrent Move or Rename.
       targetObject.lifecycle = sourceObject.lifecycle;
       targetObject.isDeletedObjectsContainer = sourceObject.isDeletedObjectsContainer;
       targetObject.lastKnownParentId = sourceObject.lastKnownParentId;
@@ -2508,12 +2514,26 @@ function applyDirectoryReplicaChanges(
       if (metadata.objectId !== sourceObject.id || !metadataIsNew(metadata)) continue;
       const currentMetadata = destination.attributeReplicationMetadata[key];
       if (currentMetadata && compareReplicationMetadata(metadata, currentMetadata) <= 0) continue;
+      const normalizedAttributeName = metadata.attributeName.toLowerCase();
+      if (normalizedAttributeName === 'parentid') {
+        if (sourceObject.parentId) targetObject.parentId = sourceObject.parentId;
+        else delete targetObject.parentId;
+        destination.attributeReplicationMetadata[key] = { ...metadata };
+        appliedAttributeKeys.push(key);
+        objectChanged = true;
+        structuralMetadataApplied = true;
+        continue;
+      }
       const sourceAttributeName = Object.keys(sourceObject.attributes)
-        .find(name => name.toLowerCase() === metadata.attributeName.toLowerCase());
+        .find(name => name.toLowerCase() === normalizedAttributeName);
       const destinationAttributeName = Object.keys(targetObject.attributes)
-        .find(name => name.toLowerCase() === metadata.attributeName.toLowerCase()) || metadata.attributeName;
+        .find(name => name.toLowerCase() === normalizedAttributeName) || metadata.attributeName;
       if (sourceAttributeName) {
         targetObject.attributes[destinationAttributeName] = structuredClone(sourceObject.attributes[sourceAttributeName]);
+        if (normalizedAttributeName === targetObject.rdnAttribute.toLowerCase()) {
+          targetObject.rdnValue = sourceObject.rdnValue;
+          structuralMetadataApplied = true;
+        }
       } else {
         delete targetObject.attributes[destinationAttributeName];
       }

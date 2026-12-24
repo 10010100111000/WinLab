@@ -1066,16 +1066,11 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const alice=replica.objects['user-1'];
     alice.parentId=people.id;
     alice.distinguishedName='CN=alice,OU=People,DC=corp,DC=test';
-    alice.attributes.name=[{type:'string',value:'alice'}];
     alice.modifiedAt=8000;
     alice.usnChanged=8;
     replica.objectReplicationMetadata[alice.id]={
       ...replica.objectReplicationMetadata[alice.id],
       version:2,originatingChangeTime:8000,originatingUsn:8,localUsn:8
-    };
-    replica.attributeReplicationMetadata[alice.id+':name']={
-      objectId:alice.id,attributeName:'name',version:1,originatingChangeTime:8000,
-      originatingInvocationId:sourceInvocationId,originatingUsn:8,localUsn:8
     };
     replica.highestCommittedUsn=8;
 
@@ -1105,8 +1100,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       identifier:{guid:alice.objectGuid,sid:alice.objectSid,dn:'CN=alice,OU=People,DC=corp,DC=test'},
       parentGuid:people.objectGuid
     });
-    expect(moveResponse.objects[0].attributes.map(attribute=>attribute.oid))
-      .toEqual(['1.2.840.113556.1.4.1']);
+    expect(moveResponse.objects[0].attributes).toEqual([]);
     expect(moveResponse.usnvecTo).toEqual({usnHighObjUpdate:8n,usnReserved:0n,usnHighPropUpdate:8n});
     expect(moveResponse.moreData).toBe(false);
 

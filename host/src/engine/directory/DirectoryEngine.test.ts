@@ -885,31 +885,47 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!renamedPeopleOu.ok) throw new Error('People OU rename failed: ' + JSON.stringify(renamedPeopleOu));
     expect(sourceDomainReplica().objects[nestedUser.id].distinguishedName)
       .toBe('CN=nested-child,OU=PeopleRenamed,DC=corp,DC=example,DC=test');
-    expect(sourceDomainReplica().objects[nestedUser.id].usnChanged).toBe(sourceNestedUserUsn);
-    expect(sourceDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(sourceNestedUserMetadata);
 
-    expect(await syncDomain('corr-drs-rename-people-ou-sync')).toMatchObject({ ok: true });
-    expect(destinationDomainReplica().objects[nestedUser.id].distinguishedName)
-      .toBe('CN=nested-child,OU=PeopleRenamed,DC=corp,DC=example,DC=test');
-    expect(destinationDomainReplica().objects[nestedUser.id].usnChanged).toBe(destinationNestedUserUsn);
-    expect(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(destinationNestedUserMetadata);
-
-    const movedPeopleOu = await engine.execute(labId, dc.machineId, runtimeId, 'object.move', {
+    const movedPeopleOu = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'object.move', {
       objectId: peopleOu.id,
       newParentId: departmentsOu.id,
       expectedRevision: state().directoryRevision
-    }, 'corr-drs-move-people-ou');
+    }, 'corr-drs-move-people-ou', secondDcContext);
     if (!movedPeopleOu.ok) throw new Error('People OU move failed: ' + JSON.stringify(movedPeopleOu));
+    expect(destinationDomainReplica().objects[nestedUser.id].distinguishedName)
+      .toBe('CN=nested-child,OU=People,OU=Departments,DC=corp,DC=example,DC=test');
+
+    expect(sourceDomainReplica().attributeReplicationMetadata[peopleOu.id + ':name'].localUsn)
+      .toBe(sourceDomainReplica().objects[peopleOu.id].usnChanged);
+    expect(destinationDomainReplica().attributeReplicationMetadata[peopleOu.id + ':parentid'].localUsn)
+      .toBe(destinationDomainReplica().objects[peopleOu.id].usnChanged);
+
+    // Concurrent Rename and Move are independent structural changes. They
+    // must converge to the renamed RDN under the moved parent on both DCs.
+    expect(await syncDomain('corr-drs-rename-people-ou-sync')).toMatchObject({ ok: true });
+    expect(destinationDomainReplica().objects[peopleOu.id]).toMatchObject({
+      parentId: departmentsOu.id,
+      rdnValue: 'PeopleRenamed'
+    });
+    expect(destinationDomainReplica().objects[nestedUser.id].distinguishedName)
+      .toBe('CN=nested-child,OU=PeopleRenamed,OU=Departments,DC=corp,DC=example,DC=test');
+    expect(destinationDomainReplica().objects[nestedUser.id].usnChanged).toBe(destinationNestedUserUsn);
+    expect(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(destinationNestedUserMetadata);
+
+    const reverseStructuralSync = await engine.execute(labId, secondDc.machineId, clientRuntimeId, 'replica.sync', {
+      sourceDcId: secondDc.id,
+      partitionId: domain.namingContextPartitionId,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-move-people-ou-sync', secondDcContext);
+    expect(reverseStructuralSync).toMatchObject({ ok: true });
+    expect(sourceDomainReplica().objects[peopleOu.id]).toMatchObject({
+      parentId: departmentsOu.id,
+      rdnValue: 'PeopleRenamed'
+    });
     expect(sourceDomainReplica().objects[nestedUser.id].distinguishedName)
       .toBe('CN=nested-child,OU=PeopleRenamed,OU=Departments,DC=corp,DC=example,DC=test');
     expect(sourceDomainReplica().objects[nestedUser.id].usnChanged).toBe(sourceNestedUserUsn);
     expect(sourceDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(sourceNestedUserMetadata);
-    expect(sourceDomainReplica().attributeReplicationMetadata[peopleOu.id + ':name'].localUsn)
-      .toBe(sourceDomainReplica().objects[peopleOu.id].usnChanged);
-
-    expect(await syncDomain('corr-drs-move-people-ou-sync')).toMatchObject({ ok: true });
-    expect(destinationDomainReplica().objects[nestedUser.id].distinguishedName)
-      .toBe('CN=nested-child,OU=PeopleRenamed,OU=Departments,DC=corp,DC=example,DC=test');
     expect(destinationDomainReplica().objects[nestedUser.id].usnChanged).toBe(destinationNestedUserUsn);
     expect(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(destinationNestedUserMetadata);
 
