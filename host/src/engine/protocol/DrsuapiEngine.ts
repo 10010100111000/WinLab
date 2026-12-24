@@ -26,6 +26,7 @@ import {
   encodeDsReplicaObjectIdentifier3,
   encodeDsGetNCChangesResponse6
 } from './DrsuapiGetNCChangesWire';
+import { encodeDrsuapiSecurityDescriptor } from './DrsuapiSecurityDescriptor';
 import {
   decodeDsBindRequest,
   decodeDsUnbindRequest,
@@ -86,12 +87,12 @@ export interface DrsuapiEndpointOptions {
 interface DrsuapiAttributeDefinition {
   oid: string;
   name: string;
-  syntax: 'string' | 'integer';
+  syntax: 'string' | 'integer' | 'security-descriptor';
   omSyntax: number;
 }
 
-const DRSUAPI_ATTRIBUTE_DEFINITIONS: DrsuapiAttributeDefinition[] =
-  Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
+const DRSUAPI_ATTRIBUTE_DEFINITIONS: DrsuapiAttributeDefinition[] = [
+  ...Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
     .filter(definition => definition.ldapDisplayName.toLowerCase() !== 'gplink'
       && ((definition.attributeSyntax === 'string' && definition.adSchema.omSyntax === 64)
         || (definition.attributeSyntax === 'integer'
@@ -101,7 +102,9 @@ const DRSUAPI_ATTRIBUTE_DEFINITIONS: DrsuapiAttributeDefinition[] =
       name: definition.ldapDisplayName,
       syntax: definition.attributeSyntax,
       omSyntax: definition.adSchema.omSyntax
-    }));
+    })),
+  { oid: '1.2.840.113556.1.2.281', name: 'nTSecurityDescriptor', syntax: 'security-descriptor', omSyntax: 66 }
+];
 
 const DRSUAPI_ATTRIBUTE_BY_OID = new Map(
   DRSUAPI_ATTRIBUTE_DEFINITIONS.map(definition => [definition.oid, definition])
@@ -268,6 +271,30 @@ function buildDrsuapiPendingObject(
   const pending: DrsuapiPendingAttribute[] = [];
 
   for (const definition of definitions) {
+    if (definition.syntax === 'security-descriptor') {
+      const metadata = findDirectoryAttributeMetadata(replica, object, definition.name);
+      const descriptor = object.securityDescriptorId
+        ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
+      if (!metadata) {
+        if (object.securityDescriptorId || descriptor) throw new Error('Directory Security Descriptor has no replication metadata.');
+        continue;
+      }
+      if (!descriptor) throw new Error('Directory Security Descriptor replication metadata has no descriptor.');
+      if (!Number.isSafeInteger(metadata.localUsn) || metadata.localUsn < 0
+        || metadata.localUsn > replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory Security Descriptor.');
+      const localUsn = BigInt(metadata.localUsn);
+      if (localUsn <= highWatermark.usnHighPropUpdate) continue;
+      pending.push({
+        localUsn,
+        attribute: {
+          oid: definition.oid,
+          values: [encodeDrsuapiSecurityDescriptor(descriptor)],
+          metadata: toDrsuapiPropertyMetadata(metadata)
+        }
+      });
+      continue;
+    }
+
     const values = findDirectoryAttributeValues(object, definition.name);
     const metadata = findDirectoryAttributeMetadata(replica, object, definition.name);
     if (!metadata) {

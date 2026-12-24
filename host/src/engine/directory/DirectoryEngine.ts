@@ -499,6 +499,7 @@ function addObject(
       localUsn: usn
     };
   }
+  recordDirectoryAttributeReplicationChange(replica, object, 'nTSecurityDescriptor', now, usn);
   return object;
 }
 
@@ -4885,9 +4886,11 @@ export class DirectoryEngine {
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(candidate => candidate.domainControllerId === writer.dc.id)
             .map(candidate => candidate.highestCommittedUsn)) };
-          object.modifiedAt = this.now();
+          const changedAt = this.now();
+          object.modifiedAt = changedAt;
           object.usnChanged = ++allocator.value;
-          recordObjectReplicationChange(replica, object, this.now(), object.usnChanged);
+          recordObjectReplicationChange(replica, object, changedAt, object.usnChanged);
+          recordDirectoryAttributeReplicationChange(replica, object, 'nTSecurityDescriptor', changedAt, object.usnChanged);
           replica.highestCommittedUsn = allocator.value;
           replica.revision += 1;
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);

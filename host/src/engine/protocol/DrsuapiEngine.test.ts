@@ -196,6 +196,7 @@ function testLab(): LabRecord {
           },
           attributeReplicationMetadata:{
             'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
+            'domain-root:nTSecurityDescriptor':{objectId:'domain-root',attributeName:'nTSecurityDescriptor',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
             'user-1:description':{objectId:'user-1',attributeName:'description',version:1,originatingChangeTime:3000,originatingInvocationId:sourceInvocationId,originatingUsn:3,localUsn:3},
             'group-1:description':{objectId:'group-1',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5},
             'group-2:description':{objectId:'group-2',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5},
@@ -743,6 +744,56 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(creationResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     expect(creationResponse.objectCount).toBe(0);
     expect(creationResponse.usnvecTo).toEqual(readdResponse.usnvecTo);
+  });
+
+
+  it('replicates nTSecurityDescriptor as a self-relative Windows security descriptor',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-security-descriptor');
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
+    const request={
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
+      partialAttributeSet:['1.2.840.113556.1.2.281']
+    };
+    const response=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
+    ));
+    expect(response.status).toBe(DRSUAPI_WERROR.OK);
+    expect(response.objectCount).toBe(1);
+    expect(response.objects[0].identifier).toMatchObject({guid:domainGuid,dn:'DC=corp,DC=test'});
+    const attribute=response.objects[0].attributes[0];
+    expect(attribute.oid).toBe('1.2.840.113556.1.2.281');
+    expect(attribute.metadata).toMatchObject({version:1,originatingInvocationId:sourceInvocationId,originatingUsn:1n});
+    const value=attribute.values[0];
+    const view=new DataView(value.buffer,value.byteOffset,value.byteLength);
+    expect(value[0]).toBe(1);
+    expect(view.getUint16(2,true)&0x8004).toBe(0x8004);
+    expect(view.getUint32(4,true)).toBeGreaterThan(0);
+    expect(view.getUint32(16,true)).toBeGreaterThan(0);
+
+    delete replica.attributeReplicationMetadata['domain-root:nTSecurityDescriptor'];
+    const missingMetadata=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
+    ));
+    expect(missingMetadata.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(missingMetadata.objectCount).toBe(0);
+    expect(missingMetadata.usnvecTo).toEqual(request.highWatermark);
   });
 
   it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{
