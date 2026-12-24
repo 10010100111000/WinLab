@@ -45,6 +45,7 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     const view=new DataView(encoded.buffer,encoded.byteOffset,encoded.byteLength);
     const dsnameOffset=56; // policy handle + request level + two GUIDs
     expect(view.getUint32(dsnameOffset,true)).toBe(request.namingContext.dn.length+1);
+    expect(view.getUint32(dsnameOffset+4,true)).toBe(112); // structLen excludes the leading conformant count
     expect(view.getUint32(dsnameOffset+8,true)).toBe(28); // dom_sid28 size
   });
 
