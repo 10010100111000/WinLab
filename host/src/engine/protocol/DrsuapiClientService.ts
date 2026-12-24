@@ -15,6 +15,10 @@ import {
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
+  DRSUAPI_SUPPORTED_EXTENSION_BASE,
+  DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6,
+  DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10,
+  DRSUAPI_REQUIRED_GET_NC_CHANGES_EXTENSIONS,
   encodeDsBindRequest,
   encodeDsUnbindRequest,
   type DrsuapiBindInfo,
@@ -47,6 +51,7 @@ interface DrsuapiClientSession {
   runtimeId: string;
   association: RpcClientAssociation;
   bindHandle: DrsuapiPolicyHandle;
+  serverSupportedExtensions: number;
 }
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
@@ -58,7 +63,9 @@ function fail<T>(code: string, message: string): DrsuapiClientResult<T> {
 function clientBindInfo(): DrsuapiBindInfo {
   return {
     length: 52,
-    supportedExtensions: 0x00000001,
+    supportedExtensions: DRSUAPI_SUPPORTED_EXTENSION_BASE
+      | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6
+      | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10,
     siteGuid: ZERO_GUID,
     pid: 0,
     replEpoch: 0,
@@ -134,7 +141,8 @@ export class DrsuapiClientService {
         machineId: callerMachineId,
         runtimeId,
         association,
-        bindHandle: response.bindHandle
+        bindHandle: response.bindHandle,
+        serverSupportedExtensions: response.bindInfo.supportedExtensions
       });
       accepted = true;
       return {
@@ -168,6 +176,11 @@ export class DrsuapiClientService {
     if (!session || session.labId !== labId || session.machineId !== callerMachineId
       || session.runtimeId !== runtimeId) {
       return fail('DRSUAPI_CONNECTION_NOT_FOUND', 'The DRSUAPI association does not belong to this Runtime.');
+    }
+    if ((session.serverSupportedExtensions & DRSUAPI_REQUIRED_GET_NC_CHANGES_EXTENSIONS)
+      !== DRSUAPI_REQUIRED_GET_NC_CHANGES_EXTENSIONS) {
+      return fail('DRSUAPI_VERSION_NOT_SUPPORTED',
+        'The Domain Controller did not advertise both GetNCChanges V10 request and V6 reply support.');
     }
     try {
       const call = await session.association.call(
