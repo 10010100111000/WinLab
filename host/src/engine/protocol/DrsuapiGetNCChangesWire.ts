@@ -708,7 +708,9 @@ export function encodeDsReplicaObjectIdentifier3(value:DrsuapiReplicaObjectIdent
   inner.u16(0);
   inner.align(4);
   const bytes=inner.finish();
-  new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(0,bytes.length-4,true);
+  // ndr_size_struct() includes the __ndr_size field itself (the sizing pass
+  // suppresses recursive size calculation but still writes that 4-byte slot).
+  new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(0,bytes.length,true);
   return bytes;
 }
 
@@ -730,7 +732,7 @@ export function decodeDsReplicaObjectIdentifier3(data:Uint8Array):DrsuapiReplica
   }
   check(reader.u16()===0,'Missing DRSUAPI DSNAME3 DN terminator.');
   reader.align(4);
-  check(data.length-4===ndrSize,'DRSUAPI DSNAME3 size mismatch.');
+  check(data.length===ndrSize,'DRSUAPI DSNAME3 size mismatch.');
   reader.finish();
   return {guid,sid,dn};
 }
