@@ -4,7 +4,7 @@ import type { LabRecord } from '../../types';
 import { createDefaultLab, LabRepository } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
 import { NetworkEngine } from './NetworkEngine';
-import { RpcEngine, RpcEndpointRegistry, RPC_FAULT } from '../protocol/RpcEngine';
+import { RpcEngine, RpcEndpointRegistry, RPC_FAULT, type RpcCallContext } from '../protocol/RpcEngine';
 import { NdrReader, NdrWriter } from '../protocol/RpcWire';
 import { IDBFactory } from 'fake-indexeddb';
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
