@@ -20,6 +20,30 @@ describe('AD Schema reference catalog', () => {
     expect(DIRECTORY_ATTRIBUTE_CATALOG.groupType.attributeSecurityGuid).toBeUndefined();
   });
 
+  it('models native tombstone attributes and fPRESERVEONDELETE metadata', () => {
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.isDeleted).toMatchObject({
+      ldapDisplayName: 'isDeleted',
+      attributeSyntax: 'boolean',
+      systemOnly: true,
+      adSchema: { attributeId: '1.2.840.113556.1.2.48', attributeSyntaxOid: '2.5.5.8', omSyntax: 1 },
+      schemaIdGuid: 'bf96798f-0de6-11d0-a285-00aa003049e2'
+    });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.lastKnownParent).toMatchObject({
+      ldapDisplayName: 'lastKnownParent',
+      attributeSyntax: 'dn',
+      adSchema: { attributeId: '1.2.840.113556.1.4.781', attributeSyntaxOid: '2.5.5.1', omSyntax: 127 },
+      schemaIdGuid: '52ab8670-5709-11d1-a9c6-0000f80367c1'
+    });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.systemFlags).toMatchObject({
+      ldapDisplayName: 'systemFlags',
+      attributeSyntax: 'integer',
+      systemOnly: true,
+      adSchema: { attributeId: '1.2.840.113556.1.4.375', searchFlags: 0x00000008 },
+      schemaIdGuid: 'e0fa1e62-9b45-11d0-afdd-00c04fd930c9'
+    });
+    expect(DIRECTORY_ATTRIBUTE_CATALOG.systemFlags.adSchema.searchFlags! & 0x8).toBe(0x8);
+  });
+
   it('uses unique schema identities and records official references', () => {
     const attrs = Object.values(DIRECTORY_ATTRIBUTE_CATALOG);
     const classes = Object.values(DIRECTORY_CLASS_CATALOG);

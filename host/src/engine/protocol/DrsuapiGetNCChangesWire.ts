@@ -793,6 +793,54 @@ function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier
   return {guid,sid,dn};
 }
 
+/** Encodes an Object(DS-DN) ATTRVAL payload as the hand-marshaled DSNAME structure. */
+export function encodeDrsuapiDsName(value:DrsuapiReplicaObjectIdentifier):Uint8Array {
+  check(typeof value.dn==='string' && value.dn.length<=32768 && !value.dn.includes('\0'),
+    'Invalid DRSUAPI Object(DS-DN) value.');
+  const inner=new NdrWriter();
+  inner.u32(0); // structLen, patched to the complete DSNAME byte length
+  inner.u32(value.sid ? 28 : 0);
+  writeGuid(inner,value.guid);
+  if(value.sid) writeSid28(inner,value.sid);
+  else inner.bytes(new Uint8Array(28));
+  inner.u32(value.dn.length);
+  for(let index=0;index<value.dn.length;index++) inner.u16(value.dn.charCodeAt(index));
+  inner.u16(0);
+  const bytes=inner.finish();
+  new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(0,bytes.length,true);
+  return bytes;
+}
+
+/** Decodes the hand-marshaled DSNAME payload used by Object(DS-DN) ATTRVAL values. */
+export function decodeDrsuapiDsName(data:Uint8Array):DrsuapiReplicaObjectIdentifier {
+  const reader=new NdrReader(data);
+  const structLen=reader.u32();
+  const sidLen=reader.u32();
+  check(sidLen===0 || sidLen===28,'Unsupported DRSUAPI Object(DS-DN) SID length.');
+  const guid=readGuid(reader);
+  const sidBytes=reader.bytes(28);
+  let sid='';
+  if(sidLen===28) {
+    const sidReader=new NdrReader(sidBytes);
+    sid=readSid28(sidReader);
+    sidReader.finish();
+  } else {
+    check(sidBytes.every(byte=>byte===0),'A DSNAME without SID must contain a zero SID slot.');
+  }
+  const nameLen=reader.u32();
+  check(nameLen<=32768,'DRSUAPI Object(DS-DN) DN exceeds the limit.');
+  let dn='';
+  for(let index=0;index<nameLen;index++) {
+    const code=reader.u16();
+    check(code!==0,'Embedded NUL in DRSUAPI Object(DS-DN) DN.');
+    dn+=String.fromCharCode(code);
+  }
+  check(reader.u16()===0,'Missing DRSUAPI Object(DS-DN) DN terminator.');
+  check(structLen===data.length,'DRSUAPI Object(DS-DN) DSNAME size mismatch.');
+  reader.finish();
+  return {guid,sid,dn};
+}
+
 function writeHighWatermark(writer:NdrWriter,value:DrsuapiHighWatermark):void {
   writer.u64(value.usnHighObjUpdate);
   writer.u64(value.usnReserved);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LabRepository } from '../../storage/LabRepository';
-import type { LabRecord } from '../../types';
+import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import type { KerberosApEngine } from './KerberosApEngine';
 import type { RpcCallContext } from './RpcEngine';
 import {
@@ -21,6 +21,7 @@ import {
   decodeDsGetNCChangesRequest10,
   decodeDsGetNCChangesResponse6,
   decodeDsReplicaObjectIdentifier3,
+  decodeDrsuapiDsName,
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
   DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,
   encodeDsGetNCChangesRequest10
@@ -701,24 +702,169 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(overlappingResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     expect(overlappingResponse.linkedAttributeCount).toBe(0);
 
-    // DirectoryObjectRecord.lifecycle='deleted' is not an AD tombstone.
-    // A deletion newer than the caller's object high-watermark must not be
-    // skipped or projected as an ordinary object update.
+    // Classic AD deletion moves the object into Deleted Objects, preserves
+    // the last-known parent, mangles the RDN and removes non-retained values.
     delete replica.deletedLinkedValues['member-link-deleted'];
     delete replica.linkedValues['member-link-deleted'];
-    replica.objects['user-2']={
-      ...replica.objects['user-2'],
-      lifecycle:'deleted',
-      usnChanged:10
+    replica.objects['user-2'].attributes.description=[{type:'string',value:'Bob profile'}];
+    replica.attributeReplicationMetadata['user-2:description']={
+      objectId:'user-2',attributeName:'description',version:1,originatingChangeTime:1000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
     };
+    replica.objects['user-2'].attributes.systemFlags=[{type:'integer',value:0}];
+    replica.attributeReplicationMetadata['user-2:systemflags']={
+      objectId:'user-2',attributeName:'systemFlags',version:1,originatingChangeTime:1000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
+    };
+    const originalBob=structuredClone(replica.objects['user-2']);
+    const originalBobMetadata=structuredClone(replica.objectReplicationMetadata['user-2']);
+    const originalBobAttributeMetadata=Object.fromEntries(Object.entries(replica.attributeReplicationMetadata)
+      .filter(([,metadata])=>metadata.objectId==='user-2'));
+    const originalBobParent=replica.objects['domain-root'];
+    const deletedObjects={
+      id:'deleted-objects',
+      objectGuid:'eeeeeeee-2222-3333-4444-555555555555',
+      partitionId:'domain-partition',
+      objectClasses:['top','container'],
+      rdnAttribute:'CN',
+      rdnValue:'Deleted Objects',
+      namingContextRoot:false,
+      distinguishedName:'CN=Deleted Objects,DC=corp,DC=test',
+      parentId:'domain-root',
+      attributes:{
+        name:[{type:'string',value:'Deleted Objects'}],
+        cn:[{type:'string',value:'Deleted Objects'}],
+        isDeleted:[{type:'boolean',value:true}],
+        systemFlags:[{type:'integer',value:-1946157056}]
+      },
+      securityDescriptorId:'deleted-objects-sd',
+      lifecycle:'live',
+      isDeletedObjectsContainer:true,
+      createdAt:1000,
+      modifiedAt:1000,
+      usnCreated:1,
+      usnChanged:1
+    };
+    replica.objects['deleted-objects']=deletedObjects as unknown as DirectoryObjectRecord;
+    replica.securityDescriptors['deleted-objects-sd']={
+      id:'deleted-objects-sd',revision:1,ownerSid:domainSid+'-512',groupSid:domainSid+'-512',
+      controlFlags:['DACL_PRESENT'],dacl:[],sacl:[]
+    };
+    replica.objectReplicationMetadata['deleted-objects']={
+      objectId:'deleted-objects',version:1,originatingChangeTime:1000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
+    };
+    for(const attributeName of ['objectClass','instanceType','name','cn','isDeleted','systemFlags','nTSecurityDescriptor']) {
+      replica.attributeReplicationMetadata['deleted-objects:'+attributeName.toLowerCase()]={
+        objectId:'deleted-objects',attributeName,version:1,originatingChangeTime:1000,
+        originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1
+      };
+    }
+    replica.securityDescriptors['user-2-sd']={
+      id:'user-2-sd',revision:1,ownerSid:domainSid+'-1102',groupSid:domainSid+'-513',
+      controlFlags:['DACL_PRESENT'],dacl:[],sacl:[]
+    };
+    const bob=replica.objects['user-2'];
+    bob.securityDescriptorId='user-2-sd';
+    const mangledRdn='bob\nDEL:'+bob.objectGuid.toLowerCase();
+    bob.rdnValue=mangledRdn;
+    bob.distinguishedName='CN=bob\\0ADEL:'+bob.objectGuid.toLowerCase()+',CN=Deleted Objects,DC=corp,DC=test';
+    bob.parentId='deleted-objects';
+    bob.lastKnownParentId=originalBobParent.id;
+    bob.lastKnownParentDn=originalBobParent.distinguishedName;
+    bob.deletedAt=10000;
+    bob.lifecycle='deleted';
+    bob.modifiedAt=10000;
+    bob.usnChanged=10;
+    bob.attributes={
+      name:[{type:'string',value:mangledRdn}],
+      cn:[{type:'string',value:mangledRdn}],
+      isDeleted:[{type:'boolean',value:true}],
+      lastKnownParent:[{type:'dn',value:originalBobParent.distinguishedName}],
+      systemFlags:[{type:'integer',value:0}]
+    };
+    replica.objectReplicationMetadata['user-2']={
+      ...originalBobMetadata,
+      version:2,
+      originatingChangeTime:10000,
+      originatingUsn:10,
+      localUsn:10
+    };
+    for(const attributeName of ['name','cn','isDeleted','lastKnownParent','description','systemFlags','nTSecurityDescriptor']) {
+      replica.attributeReplicationMetadata['user-2:'+attributeName.toLowerCase()]={
+        objectId:'user-2',attributeName,version:attributeName==='description'?2:1,
+        originatingChangeTime:attributeName==='nTSecurityDescriptor'?1000:10000,
+        originatingInvocationId:sourceInvocationId,
+        originatingUsn:attributeName==='nTSecurityDescriptor'?1:10,
+        localUsn:attributeName==='nTSecurityDescriptor'?1:10
+      };
+    }
     replica.highestCommittedUsn=10;
-    const deletionRequest={...request,highWatermark:readdResponse.usnvecTo};
+    const tombstonePas=[
+      '2.5.4.0',
+      '1.2.840.113556.1.2.1',
+      '1.2.840.113556.1.4.1',
+      '2.5.4.3',
+      '2.5.4.13',
+      '1.2.840.113556.1.4.146',
+      '1.2.840.113556.1.2.281',
+      '1.2.840.113556.1.2.48',
+      '1.2.840.113556.1.4.781',
+      '1.2.840.113556.1.4.375'
+    ];
+    const deletionRequest={
+      ...request,
+      highWatermark:readdResponse.usnvecTo,
+      partialAttributeSet:tombstonePas
+    };
     const deletionResponse=decodeDsGetNCChangesResponse6(await getChanges(
       encodeDsGetNCChangesRequest10(bound.bindHandle,deletionRequest),context
     ));
-    expect(deletionResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
-    expect(deletionResponse.objectCount).toBe(0);
-    expect(deletionResponse.usnvecTo).toEqual(readdResponse.usnvecTo);
+    expect(deletionResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(deletionResponse.objectCount).toBe(1);
+    expect(deletionResponse.moreData).toBe(false);
+    expect(deletionResponse.usnvecTo).toEqual({
+      usnHighObjUpdate:10n,usnReserved:0n,usnHighPropUpdate:10n
+    });
+    expect(deletionResponse.objects[0]).toMatchObject({
+      identifier:{
+        guid:bob.objectGuid,
+        sid:domainSid+'-1102',
+        dn:'CN=bob\\0ADEL:'+bob.objectGuid.toLowerCase()+',CN=Deleted Objects,DC=corp,DC=test'
+      },
+      parentGuid:deletedObjects.objectGuid,
+      flags:1,
+      isNamingContextPrefix:false
+    });
+    const tombstoneAttributes=deletionResponse.objects[0].attributes;
+    const isDeleted=tombstoneAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.2.48');
+    expect([...isDeleted!.values[0]]).toEqual([1,0,0,0]);
+    const lastKnownParent=tombstoneAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.4.781');
+    expect(decodeDrsuapiDsName(lastKnownParent!.values[0])).toEqual({
+      guid:originalBobParent.objectGuid,
+      sid:domainSid,
+      dn:originalBobParent.distinguishedName
+    });
+    const systemFlags=tombstoneAttributes.find(attribute=>attribute.oid==='1.2.840.113556.1.4.375');
+    expect([...systemFlags!.values[0]]).toEqual([0,0,0,0]);
+    const removedDescription=tombstoneAttributes.find(attribute=>attribute.oid==='2.5.4.13');
+    expect(removedDescription?.values).toHaveLength(0);
+
+    // Restore the fixture before the independent new-object replication case.
+    replica.objects['user-2']=originalBob;
+    replica.objectReplicationMetadata['user-2']=originalBobMetadata;
+    for(const [key,metadata] of Object.entries(replica.attributeReplicationMetadata)) {
+      if(metadata.objectId==='user-2') delete replica.attributeReplicationMetadata[key];
+    }
+    Object.assign(replica.attributeReplicationMetadata,originalBobAttributeMetadata);
+    delete replica.securityDescriptors['user-2-sd'];
+    delete replica.objects['deleted-objects'];
+    delete replica.objectReplicationMetadata['deleted-objects'];
+    for(const [key,metadata] of Object.entries(replica.attributeReplicationMetadata)) {
+      if(metadata.objectId==='deleted-objects') delete replica.attributeReplicationMetadata[key];
+    }
+    delete replica.securityDescriptors['deleted-objects-sd'];
+    replica.highestCommittedUsn=10;
 
     // New objects require a complete creation record, not just an attribute delta.
     replica.objects['user-2']={...replica.objects['user-2'],lifecycle:'live',usnChanged:1};

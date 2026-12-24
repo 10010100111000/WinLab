@@ -442,6 +442,7 @@ export interface DirectoryPartitionState {
   kind: 'domain' | 'schema' | 'configuration' | 'application';
   namingContextDn: string;
   rootObjectId: DirectoryObjectId;
+  deletedObjectsContainerId?: DirectoryObjectId;
   domainId?: DomainId;
 }
 
@@ -481,6 +482,12 @@ export interface DirectoryObjectRecord {
   credentialRef?: SecretRef;
   machineTrustRef?: MachineTrustReference;
   securityDescriptorId?: SecurityDescriptorId;
+  /** Marks the per-NC Deleted Objects special container. */
+  isDeletedObjectsContainer?: boolean;
+  /** Original parent identity retained after a tombstone transformation. */
+  lastKnownParentId?: DirectoryObjectId;
+  lastKnownParentDn?: string;
+  deletedAt?: number;
   lifecycle: 'live' | 'deleted';
   createdAt: number;
   modifiedAt: number;

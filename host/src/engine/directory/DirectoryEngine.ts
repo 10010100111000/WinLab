@@ -73,7 +73,8 @@ export type DirectoryEngineErrorCode =
   | 'DIRECTORY_REPLICATION_USN_ROLLBACK'
   | 'DIRECTORY_PARTITION_NOT_FOUND'
   | 'DIRECTORY_RID_POOL_EXHAUSTED'
-  | 'DIRECTORY_OBJECT_PROTECTED';
+  | 'DIRECTORY_OBJECT_PROTECTED'
+  | 'DIRECTORY_RECYCLE_BIN_DISABLED';
 
 export interface DirectoryEngineError {
   code: DirectoryEngineErrorCode;
@@ -99,6 +100,10 @@ function stringValue(value: string) {
 
 function integerValue(value: number) {
   return [{ type: 'integer' as const, value }];
+}
+
+function booleanValue(value: boolean) {
+  return [{ type: 'boolean' as const, value }];
 }
 
 const REGISTRY_CSE_GUID = '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}';
@@ -174,7 +179,9 @@ function escapeRdnValue(value: string): string {
     .replace(/=/g, '\\=')
     .replace(/^ /, '\\ ')
     .replace(/ $/, '\\ ')
-    .replace(/^#/, '\\#');
+    .replace(/^#/, '\\#')
+    .replace(/[\u0000-\u001f\u007f]/g, character =>
+      '\\' + character.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase());
 }
 
 function normalizeDomainDnsName(value: string): string | null {
@@ -504,6 +511,142 @@ function addObject(
   if (object.objectSid) recordDirectoryAttributeReplicationChange(replica, object, 'objectSid', now, usn);
   recordDirectoryAttributeReplicationChange(replica, object, 'nTSecurityDescriptor', now, usn);
   return object;
+}
+
+function addDeletedObjectsContainer(
+  replica: DirectoryReplicaState,
+  partitionId: string,
+  domainSid: string,
+  now: number,
+  allocator: { value: number },
+  namingContextRoot: DirectoryObjectRecord
+): DirectoryObjectRecord {
+  // FLAG_DISALLOW_DELETE | FLAG_DOMAIN_DISALLOW_RENAME | FLAG_DOMAIN_DISALLOW_MOVE.
+  const systemFlags = 0x80000000 | 0x08000000 | 0x04000000;
+  const object = addObject(
+    replica, partitionId, domainSid, now, allocator,
+    ['top', 'container'], 'CN', 'Deleted Objects', namingContextRoot,
+    {
+      name: stringValue('Deleted Objects'),
+      cn: stringValue('Deleted Objects'),
+      isDeleted: booleanValue(true),
+      systemFlags: integerValue(systemFlags)
+    }
+  );
+  object.isDeletedObjectsContainer = true;
+  return object;
+}
+
+function transformDirectoryObjectToTombstone(
+  replica: DirectoryReplicaState,
+  partition: DirectoryPartitionState,
+  domainSid: string,
+  object: DirectoryObjectRecord,
+  parent: DirectoryObjectRecord,
+  allocator: { value: number },
+  now: number
+): { ok: true; removedLinkedValueIds: string[] } | { ok: false; message: string } {
+  let deletedObjects = partition.deletedObjectsContainerId
+    ? replica.objects[partition.deletedObjectsContainerId] : undefined;
+  if (!partition.deletedObjectsContainerId) {
+    const existingContainer = Object.values(replica.objects)
+      .find(candidate => candidate.isDeletedObjectsContainer && candidate.lifecycle === 'live');
+    if (existingContainer) {
+      deletedObjects = existingContainer;
+      partition.deletedObjectsContainerId = existingContainer.id;
+    } else {
+      const root = replica.objects[partition.rootObjectId];
+      if (!root || root.lifecycle !== 'live') {
+        return { ok: false, message: 'The Naming Context root is unavailable for Tombstone provisioning.' };
+      }
+      deletedObjects = addDeletedObjectsContainer(replica, partition.id, domainSid, now, allocator, root);
+      partition.deletedObjectsContainerId = deletedObjects.id;
+    }
+  }
+  if (!deletedObjects || deletedObjects.lifecycle !== 'live' || !deletedObjects.isDeletedObjectsContainer) {
+    return { ok: false, message: 'The Naming Context Deleted Objects container is unavailable on this DC replica.' };
+  }
+
+  const originalParentDn = parent.distinguishedName;
+  const originalParentId = parent.id;
+  const nameEntry = Object.entries(object.attributes).find(([name]) => name.toLowerCase() === 'name');
+  const originalName = nameEntry?.[1].find(value => value.type === 'string');
+  const nameValue = originalName?.type === 'string' ? originalName.value : object.rdnValue;
+  const suffix = '\nDEL:' + object.objectGuid.toLowerCase();
+  const mangledRdn = nameValue.slice(0, Math.max(0, 255 - suffix.length)) + suffix;
+  const retained = new Set([
+    'attributeid','attributesyntax','dnreferenceupdate','dnshostname','flatname','governsid',
+    'grouptype','instancetype','ldapdisplayname','legacyexchangedn','m-s-ds-creatorsid',
+    'msmqownerid','ncname','objectclass','distinguishedname','objectguid','objectsid',
+    'omsyntax','proxiedobjectname','name','replpropertymetadata','samaccountname',
+    'securityidentifier','sidhistory','subclassof','systemflags','trustpartner',
+    'trustdirection','trusttype','trustattributes','useraccountcontrol','usnchanged',
+    'usncreated','whencreated','ntsecuritydescriptor'
+  ]);
+  for (const [attributeName, definition] of Object.entries(DIRECTORY_ATTRIBUTE_CATALOG)) {
+    if (((definition.adSchema.searchFlags || 0) & 0x8) !== 0) retained.add(attributeName.toLowerCase());
+  }
+  const removedAttributes = Object.keys(object.attributes).filter(name => {
+    const key = name.toLowerCase();
+    return key === 'objectcategory' || key === 'samaccounttype'
+      || (key !== 'name' && key !== object.rdnAttribute.toLowerCase()
+        && key !== 'isdeleted' && key !== 'lastknownparent' && !retained.has(key));
+  });
+  object.attributes = Object.fromEntries(Object.entries(object.attributes).filter(([name]) => {
+    const key = name.toLowerCase();
+    return key !== 'objectcategory' && key !== 'samaccounttype'
+      && (retained.has(key) || key === object.rdnAttribute.toLowerCase());
+  }));
+  for (const key of Object.keys(object.attributes)) {
+    if (key.toLowerCase() === 'name' || key.toLowerCase() === object.rdnAttribute.toLowerCase()) {
+      delete object.attributes[key];
+    }
+  }
+  object.rdnValue = mangledRdn;
+  object.attributes.name = stringValue(mangledRdn);
+  object.attributes[object.rdnAttribute.toLowerCase()] = stringValue(mangledRdn);
+  object.attributes.isDeleted = booleanValue(true);
+  object.attributes.lastKnownParent = [{ type: 'dn', value: originalParentDn }];
+  object.lastKnownParentId = originalParentId;
+  object.lastKnownParentDn = originalParentDn;
+  object.deletedAt = now;
+
+  // FLAG_DISALLOW_MOVE_ON_DELETE keeps the tombstone under its current parent.
+  const staysInPlace = (directorySystemFlags(object) & 0x02000000) !== 0;
+  if (!staysInPlace) {
+    object.parentId = deletedObjects.id;
+    object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(mangledRdn)
+      + ',' + deletedObjects.distinguishedName;
+  } else {
+    object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(mangledRdn)
+      + ',' + originalParentDn;
+  }
+  object.lifecycle = 'deleted';
+  object.modifiedAt = now;
+  object.usnChanged = ++allocator.value;
+  for (const attributeName of new Set([
+    ...removedAttributes,'name',object.rdnAttribute,'isDeleted','lastKnownParent'
+  ])) {
+    recordDirectoryAttributeReplicationChange(replica, object, attributeName, now, object.usnChanged);
+  }
+  recordObjectReplicationChange(replica, object, now, object.usnChanged);
+
+  const removedLinkedValueIds = new Set<string>();
+  for (const [linkId, link] of Object.entries(replica.linkedValues)) {
+    if (link.sourceObjectId === object.id || link.targetObjectId === object.id) {
+      removedLinkedValueIds.add(linkId);
+      delete replica.linkedValues[linkId];
+    }
+  }
+  for (const [linkId, link] of Object.entries(replica.deletedLinkedValues)) {
+    if (link.sourceObjectId === object.id || link.targetObjectId === object.id) {
+      removedLinkedValueIds.add(linkId);
+      delete replica.deletedLinkedValues[linkId];
+    }
+  }
+  replica.highestCommittedUsn = allocator.value;
+  replica.revision += 1;
+  return { ok: true, removedLinkedValueIds: [...removedLinkedValueIds] };
 }
 
 function addLinkedValue(
@@ -836,13 +979,15 @@ function registerDirectoryDns(
       const root = addObject(replica, partitionId, domain.domainSid, now, allocator,
         ['top', 'domainDNS'], 'DC', plan.spec.label, null, { name: stringValue(plan.spec.label) },
         { rootDn: plan.spec.nc });
+      const deletedObjects = addDeletedObjectsContainer(replica, partitionId, domain.domainSid, now, allocator, root);
       const container = addObject(replica, partitionId, domain.domainSid, now, allocator,
         ['top', 'container'], 'CN', 'MicrosoftDNS', root, {});
       const zoneObject = addObject(replica, partitionId, domain.domainSid, now, allocator,
         ['top', 'dnsZone'], 'DC', plan.spec.name, container, {});
       lab.runtimeState.directoryPartitions[partitionId] = {
         id: partitionId, forestId: forest.id, kind: 'application', namingContextDn: plan.spec.nc,
-        rootObjectId: root.id, ...(plan.spec.scope === 'domain' ? { domainId: domain.id } : {})
+        rootObjectId: root.id, deletedObjectsContainerId: deletedObjects.id,
+        ...(plan.spec.scope === 'domain' ? { domainId: domain.id } : {})
       };
       lab.runtimeState.directoryReplicas[replica.id] = replica;
       const zone: DirectoryDnsZoneState = {
@@ -1471,6 +1616,15 @@ function createForest(
   const domainPartition: DirectoryPartitionState = {
     id: domainPartitionId, forestId, kind: 'domain', namingContextDn: domainDn, rootObjectId: domainRoot.id, domainId
   };
+  schemaPartition.deletedObjectsContainerId = addDeletedObjectsContainer(
+    schemaReplica, schemaPartitionId, domainSid, now, usnAllocator, schemaRoot
+  ).id;
+  configurationPartition.deletedObjectsContainerId = addDeletedObjectsContainer(
+    configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, configurationRoot
+  ).id;
+  domainPartition.deletedObjectsContainerId = addDeletedObjectsContainer(
+    domainReplica, domainPartitionId, domainSid, now, usnAllocator, domainRoot
+  ).id;
 
   const sites = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Sites', configurationRoot, {});
   const site = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'site'], 'CN', 'Default-First-Site-Name', sites, {
@@ -2033,8 +2187,15 @@ function isDirectoryContainer(object: DirectoryObjectRecord): boolean {
   return ['domainDNS', 'organizationalUnit', 'container', 'builtinDomain'].some(name => object.objectClasses.includes(name));
 }
 
+function directorySystemFlags(object: DirectoryObjectRecord): number {
+  const entry = Object.entries(object.attributes).find(([name]) => name.toLowerCase() === 'systemflags');
+  const value = entry?.[1].find(candidate => candidate.type === 'integer');
+  return value?.type === 'integer' ? value.value : 0;
+}
+
 function isProtectedDirectoryObject(object: DirectoryObjectRecord): boolean {
-  if (object.namingContextRoot || object.objectClasses.includes('domainDNS')) return true;
+  if (object.isDeletedObjectsContainer || object.namingContextRoot || object.objectClasses.includes('domainDNS')) return true;
+  if ((directorySystemFlags(object) & 0x80000000) !== 0) return true;
   if (object.objectSid && /-(500|502)$/.test(object.objectSid)) return true;
   return ['Domain Admins', 'Domain Controllers', 'Enterprise Admins', 'Schema Admins', 'Administrators']
     .some(name => object.rdnValue.toLowerCase() === name.toLowerCase());
@@ -2271,6 +2432,19 @@ function applyDirectoryReplicaChanges(
         attributesApplied += 1;
       }
       objectsApplied += 1;
+      if (targetObject.lifecycle === 'deleted') {
+        for (const [linkId, link] of Object.entries(destination.linkedValues)) {
+          if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
+            delete destination.linkedValues[linkId];
+            linksRemoved += 1;
+          }
+        }
+        for (const [linkId, link] of Object.entries(destination.deletedLinkedValues)) {
+          if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
+            delete destination.deletedLinkedValues[linkId];
+          }
+        }
+      }
       continue;
     }
 
@@ -2288,6 +2462,10 @@ function applyDirectoryReplicaChanges(
       if (sourceObject.parentId) targetObject.parentId = sourceObject.parentId;
       else delete targetObject.parentId;
       targetObject.lifecycle = sourceObject.lifecycle;
+      targetObject.isDeletedObjectsContainer = sourceObject.isDeletedObjectsContainer;
+      targetObject.lastKnownParentId = sourceObject.lastKnownParentId;
+      targetObject.lastKnownParentDn = sourceObject.lastKnownParentDn;
+      targetObject.deletedAt = sourceObject.deletedAt;
       targetObject.securityDescriptorId = sourceObject.securityDescriptorId;
       if (sourceObject.securityDescriptorId) {
         const descriptor = source.securityDescriptors[sourceObject.securityDescriptorId];
@@ -2321,6 +2499,20 @@ function applyDirectoryReplicaChanges(
       appliedAttributeKeys.push(key);
       objectChanged = true;
       attributesApplied += 1;
+    }
+
+    if (targetObject.lifecycle === 'deleted') {
+      for (const [linkId, link] of Object.entries(destination.linkedValues)) {
+        if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
+          delete destination.linkedValues[linkId];
+          linksRemoved += 1;
+        }
+      }
+      for (const [linkId, link] of Object.entries(destination.deletedLinkedValues)) {
+        if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
+          delete destination.deletedLinkedValues[linkId];
+        }
+      }
     }
 
     if (objectChanged) {
@@ -3168,6 +3360,7 @@ export class DirectoryEngine {
     };
 
     const projectReadableObject = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): DirectoryObjectRecord | null => {
+      if (object.lifecycle !== 'live' || object.isDeletedObjectsContainer) return null;
       if (!authContext) return object;
       if (!isReadableIdentity(lab, replica, object)
         || !checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty).granted) return null;
@@ -4026,6 +4219,9 @@ export class DirectoryEngine {
             || !gpo.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')) {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The requested Group Policy Container does not exist.'), changed: false };
           }
+          if (isProtectedDirectoryObject(gpo)) {
+            return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The selected Group Policy Container is protected from deletion.'), changed: false };
+          }
           const sysvol = current.runtimeState.sysvolReplicas[writer.dc.id];
           if (!sysvol) return { value: failure('DIRECTORY_NOT_FOUND', 'The active Domain Controller has no SYSVOL Replica.'), changed: false };
           const gpoParent = gpo.parentId ? writer.replica.objects[gpo.parentId] : undefined;
@@ -4062,15 +4258,16 @@ export class DirectoryEngine {
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
           const now = this.now();
-          for (const link of relatedLinks) {
-            tombstoneLinkedValue(writer.replica, link.id, allocator, now);
+          const partition = current.runtimeState.directoryPartitions[gpo.partitionId];
+          if (!partition || !gpoParent) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The GPO Naming Context or parent object is unavailable.'), changed: false };
           }
-          gpo.lifecycle = 'deleted';
-          gpo.modifiedAt = now;
-          gpo.usnChanged = ++allocator.value;
-          recordObjectReplicationChange(writer.replica, gpo, now, gpo.usnChanged);
-          writer.replica.highestCommittedUsn = allocator.value;
-          writer.replica.revision += 1;
+          const tombstone = transformDirectoryObjectToTombstone(
+            writer.replica, partition, callerDomain.domainSid, gpo, gpoParent, allocator, now
+          );
+          if (!tombstone.ok) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', tombstone.message), changed: false };
+          }
           for (const path of ownedPaths) delete sysvol.files[path];
           if (ownedPaths.length) sysvol.version += 1;
           synchronizeDirectoryUsn(current, writer.dc.id, allocator);
@@ -4334,7 +4531,7 @@ export class DirectoryEngine {
           const objectClass = createArguments.objectClass;
           const classDefinition = DIRECTORY_CLASS_CATALOG[objectClass];
           const parent = writer.replica.objects[createArguments.parentObjectId];
-          if (!parent || parent.lifecycle !== 'live') {
+          if (!parent || parent.lifecycle !== 'live' || parent.isDeletedObjectsContainer) {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The parent Directory Object does not exist or is deleted.'), changed: false };
           }
           const createPermission = checkAccess(current, writer.replica, parent, DirectoryAccessMask.CreateChild, classDefinition.schemaIdGuid);
@@ -4940,6 +5137,9 @@ export class DirectoryEngine {
           if (object.namingContextRoot || isProtectedDirectoryObject(object) || isPendingJoinAccount(current, object.id)) {
             return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The selected Directory Object is protected from this operation.'), changed: false };
           }
+          if (object.lifecycle !== 'live' && mutation.operation !== 'object.restore') {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object is already deleted.'), changed: false };
+          }
           const subtree = collectDirectorySubtree(replica, object.id);
           const subtreeIds = new Set(subtree.map(item => item.id));
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
@@ -4975,7 +5175,7 @@ export class DirectoryEngine {
             if (!oldParentPermission.granted || !newParentPermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Moving an object requires Delete Child on its current parent and Create Child on its destination.'), changed: false };
             }
-            if (!parent || parent.lifecycle !== 'live' || !isDirectoryContainer(parent)) {
+            if (!parent || parent.lifecycle !== 'live' || parent.isDeletedObjectsContainer || !isDirectoryContainer(parent)) {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination must be a live container in the same Naming Context.'), changed: false };
             }
             if (!structuralClass) {
@@ -4993,8 +5193,14 @@ export class DirectoryEngine {
             }
             updateDirectorySubtreeDns(replica, subtree, object, parent, null, allocator, now);
           } else if (mutation.operation === 'object.delete') {
+            if (object.lifecycle !== 'live') {
+              return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object is already deleted.'), changed: false };
+            }
             const parent = object.parentId ? replica.objects[object.parentId] : undefined;
-            const deleteChild = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild, objectClassGuid) : { granted: false };
+            if (!parent || parent.lifecycle !== 'live' || parent.isDeletedObjectsContainer) {
+              return { value: failure('DIRECTORY_NOT_FOUND', 'The current parent of the Directory Object is unavailable.'), changed: false };
+            }
+            const deleteChild = checkAccess(current, replica, parent, DirectoryAccessMask.DeleteChild, objectClassGuid);
             const deleteObject = checkAccess(current, replica, object, DirectoryAccessMask.Delete);
             if (!deleteChild.granted && !deleteObject.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Deleting an object requires Delete Child on its parent or Delete permission on the object.'), changed: false };
@@ -5002,42 +5208,24 @@ export class DirectoryEngine {
             if (subtree.length > 1) {
               return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'A container with live child objects cannot be tombstoned until its children are moved or deleted.'), changed: false };
             }
-            for (const [linkId, link] of Object.entries(replica.linkedValues)) {
-              if (link.sourceObjectId === object.id || link.targetObjectId === object.id) {
-                tombstoneLinkedValue(replica, linkId, allocator, now);
-              }
+
+            const partition = current.runtimeState.directoryPartitions[object.partitionId];
+            if (!partition) {
+              return { value: failure('DIRECTORY_PARTITION_NOT_FOUND', 'The Directory Object Naming Context is unavailable.'), changed: false };
             }
-            object.lifecycle = 'deleted';
-            object.modifiedAt = now;
-            object.usnChanged = ++allocator.value;
-            recordObjectReplicationChange(replica, object, now, object.usnChanged);
-            replica.highestCommittedUsn = allocator.value;
-            replica.revision += 1;
+            const tombstone = transformDirectoryObjectToTombstone(
+              replica, partition, writer.domain.domainSid, object, parent, allocator, now
+            );
+            if (!tombstone.ok) {
+              return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', tombstone.message), changed: false };
+            }
           } else {
             if (object.lifecycle !== 'deleted') {
               return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Only a tombstoned Directory Object can be restored.'), changed: false };
             }
-            const parent = object.parentId ? replica.objects[object.parentId] : null;
-            const restorePermission = parent ? checkAccess(current, replica, parent, DirectoryAccessMask.CreateChild, objectClassGuid) : { granted: false };
-            if (!restorePermission.granted) {
-              return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Restoring an object requires Create Child permission on its original parent.'), changed: false };
-            }
-            if (object.parentId && (!parent || parent.lifecycle !== 'live')) {
-              return { value: failure('DIRECTORY_NOT_FOUND', 'The original parent container is no longer available.'), changed: false };
-            }
-            if (directoryDnConflict(replica, object.distinguishedName, new Set([object.id]))) {
-              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The original distinguished name has been reused.'), changed: false };
-            }
-            const uniqueError = validateUniqueDirectoryAttributes(current, object.partitionId, object.attributes, object.id);
-            if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
-            object.lifecycle = 'live';
-            object.modifiedAt = now;
-            object.usnChanged = ++allocator.value;
-            recordObjectReplicationChange(replica, object, now, object.usnChanged);
-            replica.highestCommittedUsn = allocator.value;
-            replica.revision += 1;
+            return { value: failure('DIRECTORY_RECYCLE_BIN_DISABLED',
+              'The Recycle Bin optional feature is not enabled. A classic AD tombstone cannot be undeleted.'), changed: false };
           }
-          synchronizeDirectoryUsn(current, writer.dc.id, allocator);
           current.runtimeState.directoryRevision += 1;
           current.metadata.runtimeRevision += 1;
           appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.object.' + mutation.operation.split('.')[1], {
@@ -5880,7 +6068,8 @@ export class DirectoryEngine {
           const candidates = Object.values(lab.runtimeState.directoryReplicas)
             .filter(replica => !search.partitionId || replica.partitionId === search.partitionId)
             .flatMap(replica => Object.values(replica.objects)
-              .filter(object => object.lifecycle === 'live' && objectMatchesSearchScope(object, search.baseDn, search.scope))
+              .filter(object => object.lifecycle === 'live' && !object.isDeletedObjectsContainer
+                && objectMatchesSearchScope(object, search.baseDn, search.scope))
               // Check all filter leaves before evaluating the expression, including
               // negation and disjunction, so hidden attributes are not searchable.
               .filter(object => filterAttributes.every(name => canReadFilterAttribute(replica, object, name)))

@@ -1895,7 +1895,17 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     const persistedReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
-    expect(persistedReplica.objects[result.object.id].lifecycle).toBe('deleted');
+    const persistedGpo = persistedReplica.objects[result.object.id];
+    const partition = repository.lab.runtimeState.directoryPartitions[domain.namingContextPartitionId];
+    const deletedObjects = persistedReplica.objects[partition.deletedObjectsContainerId!];
+    expect(persistedGpo).toMatchObject({
+      lifecycle: 'deleted',
+      parentId: deletedObjects.id,
+      attributes: { isDeleted: [{ type: 'boolean', value: true }] }
+    });
+    expect(persistedGpo.attributes.displayName).toBeUndefined();
+    expect(Object.values(persistedReplica.deletedLinkedValues).some(link =>
+      link.kind === 'gpo-link' && link.targetObjectId === result.object.id)).toBe(false);
     const persistedSysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
     expect(persistedSysvol.files['Policies/{' + guid + '}/GPT.INI']).toBeUndefined();
     expect(persistedSysvol.files['Policies/{' + guid + '}/User/Registry.pol']).toBeUndefined();
@@ -2710,15 +2720,131 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       objectId: createdObject.id,
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-directory-delete-alice');
+    const aliceReplicaObject = repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id];
+    aliceReplicaObject.attributes.systemFlags = [{ type: 'integer', value: 0 }];
+    repository.lab.runtimeState.directoryReplicas[replica.id].attributeReplicationMetadata[createdObject.id + ':systemflags'] = {
+      objectId: createdObject.id,
+      attributeName: 'systemFlags',
+      version: 1,
+      originatingChangeTime: aliceReplicaObject.modifiedAt,
+      originatingInvocationId: replica.invocationId,
+      originatingUsn: aliceReplicaObject.usnChanged,
+      localUsn: aliceReplicaObject.usnChanged
+    };
+    const domainUsersGroup = Object.values(repository.lab.runtimeState.directoryReplicas[replica.id].objects)
+      .find(item => item.objectSid === domain.domainSid + '-513')!;
+    const deletionLinkId = 'directory-delete-linked-value-test';
+    repository.lab.runtimeState.directoryReplicas[replica.id].linkedValues[deletionLinkId] = {
+      id: deletionLinkId,
+      partitionId: domain.namingContextPartitionId,
+      sourceObjectId: domainUsersGroup.id,
+      targetObjectId: createdObject.id,
+      kind: 'member',
+      version: 1,
+      originatingChangeTime: aliceReplicaObject.modifiedAt,
+      timeCreated: aliceReplicaObject.modifiedAt,
+      timeDeleted: 0,
+      originatingInvocationId: replica.invocationId,
+      originatingUsn: aliceReplicaObject.usnChanged,
+      localUsn: aliceReplicaObject.usnChanged
+    };
+
+    const deleted = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
+      objectId: createdObject.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-delete-alice');
     expect(deleted.ok).toBe(true);
-    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id].lifecycle).toBe('deleted');
+    const tombstone = repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id];
+    const deletedObjects = repository.lab.runtimeState.directoryReplicas[replica.id]
+      .objects[repository.lab.runtimeState.directoryPartitions[domain.namingContextPartitionId].deletedObjectsContainerId!];
+    expect(deletedObjects).toMatchObject({
+      isDeletedObjectsContainer: true,
+      lifecycle: 'live',
+      attributes: {
+        isDeleted: [{ type: 'boolean', value: true }],
+        systemFlags: [{ type: 'integer', value: -1946157056 }]
+      }
+    });
+    expect(tombstone).toMatchObject({
+      lifecycle: 'deleted',
+      parentId: deletedObjects.id,
+      lastKnownParentId: staff.id,
+      lastKnownParentDn: 'OU=People,DC=corp,DC=example,DC=test',
+      attributes: {
+        isDeleted: [{ type: 'boolean', value: true }],
+        lastKnownParent: [{ type: 'dn', value: 'OU=People,DC=corp,DC=example,DC=test' }],
+        sAMAccountName: [{ type: 'string', value: 'alice' }],
+        systemFlags: [{ type: 'integer', value: 0 }]
+      }
+    });
+    expect(tombstone.rdnValue).toBe('alice-renamed\nDEL:' + createdObject.objectGuid.toLowerCase());
+    expect(tombstone.distinguishedName).toBe(
+      'CN=alice-renamed\\0ADEL:' + createdObject.objectGuid.toLowerCase() + ',CN=Deleted Objects,DC=corp,DC=example,DC=test'
+    );
+    expect(tombstone.attributes.description).toBeUndefined();
+    expect(tombstone.attributes.userPrincipalName).toBeUndefined();
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].linkedValues[deletionLinkId]).toBeUndefined();
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].deletedLinkedValues[deletionLinkId]).toBeUndefined();
+
+    const hiddenById = await engine.execute(labId, 'server-02', runtimeId, 'object.get', {
+      objectId: createdObject.id
+    }, 'corr-directory-get-tombstone');
+    expect(hiddenById.ok).toBe(false);
+    const ordinarySearch = await engine.execute(labId, 'server-02', runtimeId, 'object.search', {
+      partitionId: domain.namingContextPartitionId,
+      baseDn: 'DC=corp,DC=example,DC=test',
+      scope: 'subtree',
+      pageSize: 100,
+      offset: 0
+    }, 'corr-directory-search-tombstones');
+    expect(ordinarySearch.ok).toBe(true);
+    if (ordinarySearch.ok) {
+      const objects = (ordinarySearch.result as { objects: DirectoryObjectRecord[] }).objects;
+      expect(objects.some(object => object.id === createdObject.id || object.id === deletedObjects.id)).toBe(false);
+    }
 
     const restored = await engine.execute(labId, 'server-02', runtimeId, 'object.restore', {
       objectId: createdObject.id,
       expectedRevision: repository.lab.runtimeState.directoryRevision
     }, 'corr-directory-restore-alice');
-    expect(restored.ok).toBe(true);
-    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id].lifecycle).toBe('live');
+    expect(restored.ok).toBe(false);
+    if (!restored.ok) expect(restored.error.code).toBe('DIRECTORY_RECYCLE_BIN_DISABLED');
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[createdObject.id].lifecycle).toBe('deleted');
+
+    const pinnedCreated = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'pinned',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'pinned' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-create-pinned');
+    expect(pinnedCreated.ok).toBe(true);
+    if (!pinnedCreated.ok) return;
+    const pinned = pinnedCreated.result as DirectoryObjectRecord;
+    const pinnedReplica = repository.lab.runtimeState.directoryReplicas[replica.id];
+    pinnedReplica.objects[pinned.id].attributes.systemFlags = [{ type: 'integer', value: 0x02000000 }];
+    pinnedReplica.attributeReplicationMetadata[pinned.id + ':systemflags'] = {
+      objectId: pinned.id,
+      attributeName: 'systemFlags',
+      version: 1,
+      originatingChangeTime: pinned.modifiedAt,
+      originatingInvocationId: replica.invocationId,
+      originatingUsn: pinned.usnChanged,
+      localUsn: pinned.usnChanged
+    };
+    const pinnedDeleted = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
+      objectId: pinned.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-directory-delete-pinned');
+    expect(pinnedDeleted.ok).toBe(true);
+    const pinnedTombstone = repository.lab.runtimeState.directoryReplicas[replica.id].objects[pinned.id];
+    expect(pinnedTombstone.lifecycle).toBe('deleted');
+    expect(pinnedTombstone.parentId).toBe(users.id);
+    expect(pinnedTombstone.lastKnownParentId).toBe(users.id);
+    expect(pinnedTombstone.distinguishedName).toBe(
+      'CN=pinned\\0ADEL:' + pinned.objectGuid.toLowerCase() + ',CN=Users,DC=corp,DC=example,DC=test'
+    );
 
     const stale = await engine.execute(labId, 'server-02', runtimeId, 'object.update', {
       objectId: createdObject.id,

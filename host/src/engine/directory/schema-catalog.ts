@@ -4,7 +4,7 @@
 // Source: MS-ADA1/2/3 and MS-ADSC; sn is cross-checked against the Win32 AD Schema and MS-ADLS.
 
 export type DirectoryObjectClassName = 'user' | 'group' | 'computer' | 'organizationalUnit' | 'container';
-type DirectoryAttributeSyntax = 'string' | 'integer';
+type DirectoryAttributeSyntax = 'string' | 'integer' | 'boolean' | 'dn';
 
 export interface AdAttributeMetadata {
   attributeId: string;
@@ -12,6 +12,7 @@ export interface AdAttributeMetadata {
   omSyntax: number;
   isSingleValued: boolean;
   systemOnly: boolean;
+  searchFlags?: number;
   rangeLower?: number;
   rangeUpper?: number;
   source: string;
@@ -51,6 +52,34 @@ export interface DirectoryObjectClassDefinition {
 }
 
 export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefinition> = {
+  isDeleted: { adSchema: {
+      attributeId: '1.2.840.113556.1.2.48',
+      attributeSyntaxOid: '2.5.5.8',
+      omSyntax: 1,
+      isSingleValued: true,
+      systemOnly: true,
+      source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-isdeleted'
+    }, ldapDisplayName: 'isDeleted', attributeSyntax: 'boolean', singleValued: true, systemOnly: true,
+    schemaIdGuid: 'bf96798f-0de6-11d0-a285-00aa003049e2', writePolicy: 'dedicated-operation' },
+  lastKnownParent: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.781',
+      attributeSyntaxOid: '2.5.5.1',
+      omSyntax: 127,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/1f4d6c57-cb7f-4fd4-9f37-d21789f9aa0d'
+    }, ldapDisplayName: 'lastKnownParent', attributeSyntax: 'dn', singleValued: true, systemOnly: false,
+    schemaIdGuid: '52ab8670-5709-11d1-a9c6-0000f80367c1', writePolicy: 'dedicated-operation' },
+  systemFlags: { adSchema: {
+      attributeId: '1.2.840.113556.1.4.375',
+      attributeSyntaxOid: '2.5.5.9',
+      omSyntax: 2,
+      isSingleValued: true,
+      systemOnly: true,
+      searchFlags: 0x00000008,
+      source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-systemflags'
+    }, ldapDisplayName: 'systemFlags', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
+    schemaIdGuid: 'e0fa1e62-9b45-11d0-afdd-00c04fd930c9', writePolicy: 'dedicated-operation' },
   sAMAccountName: { adSchema: {
       attributeId: '1.2.840.113556.1.4.221',
       attributeSyntaxOid: '2.5.5.12',

@@ -25,6 +25,7 @@ import {
   type DrsuapiReplicaAttribute,
   type DrsuapiReplicaObject,
   encodeDsReplicaObjectIdentifier3,
+  encodeDrsuapiDsName,
   encodeDsGetNCChangesResponse6
 } from './DrsuapiGetNCChangesWire';
 import { encodeDrsuapiSecurityDescriptor, encodeDrsuapiSid } from './DrsuapiSecurityDescriptor';
@@ -88,7 +89,7 @@ export interface DrsuapiEndpointOptions {
 interface DrsuapiAttributeDefinition {
   oid: string;
   name: string;
-  syntax: 'string' | 'integer' | 'sid' | 'object-class' | 'security-descriptor';
+  syntax: 'string' | 'integer' | 'boolean' | 'dn' | 'sid' | 'object-class' | 'security-descriptor';
   omSyntax: number;
 }
 
@@ -97,7 +98,9 @@ const DRSUAPI_ATTRIBUTE_DEFINITIONS: DrsuapiAttributeDefinition[] = [
     .filter(definition => definition.ldapDisplayName.toLowerCase() !== 'gplink'
       && ((definition.attributeSyntax === 'string' && definition.adSchema.omSyntax === 64)
         || (definition.attributeSyntax === 'integer'
-          && (definition.adSchema.omSyntax === 2 || definition.adSchema.omSyntax === 65))))
+          && (definition.adSchema.omSyntax === 2 || definition.adSchema.omSyntax === 65))
+        || (definition.attributeSyntax === 'boolean' && definition.adSchema.omSyntax === 1)
+        || (definition.attributeSyntax === 'dn' && definition.adSchema.omSyntax === 127)))
     .map(definition => ({
       oid: definition.adSchema.attributeId,
       name: definition.ldapDisplayName,
@@ -131,6 +134,12 @@ const DRSUAPI_NEW_OBJECT_REQUIRED_OIDS = [
   '1.2.840.113556.1.2.1',
   '1.2.840.113556.1.4.1',
   '1.2.840.113556.1.2.281'
+];
+
+const DRSUAPI_TOMBSTONE_REQUIRED_OIDS = [
+  ...DRSUAPI_NEW_OBJECT_REQUIRED_OIDS,
+  '1.2.840.113556.1.2.48',
+  '1.2.840.113556.1.4.781'
 ];
 
 function findDirectoryAttributeValues(
@@ -173,6 +182,12 @@ function encodeDrsuapiAttributeValue(
 
   if (definition.syntax === 'sid' && value.type === 'sid') {
     return encodeDrsuapiSid(value.value);
+  }
+
+  if (definition.syntax === 'boolean' && definition.omSyntax === 1 && value.type === 'boolean') {
+    const bytes = new Uint8Array(4);
+    new DataView(bytes.buffer).setInt32(0, value.value ? 1 : 0, true);
+    return bytes;
   }
 
   if (definition.syntax === 'integer' && value.type === 'integer'
@@ -362,7 +377,21 @@ function buildDrsuapiPendingObject(
     if(!Number.isSafeInteger(metadata.localUsn)||metadata.localUsn<0||metadata.localUsn>replica.highestCommittedUsn) throw new Error('Invalid local USN for Directory attribute: '+definition.name);
     const localUsn=BigInt(metadata.localUsn);
     if(localUsn<=highWatermark.usnHighPropUpdate&&!includeAllForNewObject) continue;
-    pending.push({localUsn,attribute:{oid:definition.oid,values:(values||[]).map(value=>encodeDrsuapiAttributeValue(value,definition)),metadata:toDrsuapiPropertyMetadata(metadata)}});
+    pending.push({localUsn,attribute:{oid:definition.oid,values:(values||[]).map(value=>{
+      if(definition.syntax==='dn' && value.type==='dn') {
+        const target=object.lastKnownParentId
+          ? replica.objects[object.lastKnownParentId]
+          : Object.values(replica.objects).find(candidate=>
+            candidate.distinguishedName.toLowerCase()===value.value.toLowerCase());
+        if(!target) throw new Error('DRSUAPI Object(DS-DN) value has no Directory object identity.');
+        return encodeDrsuapiDsName({
+          guid:target.objectGuid,
+          sid:target.objectSid||'',
+          dn:object.lastKnownParentDn||value.value
+        });
+      }
+      return encodeDrsuapiAttributeValue(value,definition);
+    }),metadata:toDrsuapiPropertyMetadata(metadata)}});
   }
   if(!pending.length) return null;
   pending.sort((a,b)=>a.localUsn<b.localUsn?-1:a.localUsn>b.localUsn?1:a.attribute.oid.localeCompare(b.attribute.oid));
@@ -776,7 +805,9 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       const highObj = request.highWatermark.usnHighObjUpdate;
       const highProp = request.highWatermark.usnHighPropUpdate;
       const newObjectIds=new Set(Object.values(replica.objects)
-        .filter(object=>object.lifecycle==='live' && BigInt(object.usnCreated)>highObj)
+        .filter(object=>(object.lifecycle==='live' && BigInt(object.usnCreated)>highObj)
+          || (object.lifecycle==='deleted'
+            && BigInt(replica.objectReplicationMetadata[object.id]?.localUsn ?? 0)>highObj))
         .map(object=>object.id));
 
       const activeLinkIds=new Set(Object.keys(replica.linkedValues));
@@ -823,32 +854,56 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         }
         const objectLocalUsn = BigInt(objectMetadata.localUsn);
 
-        if (object.lifecycle === 'deleted') {
-          if (objectLocalUsn > highObj || BigInt(object.usnChanged) > highObj) {
-            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        const isTombstone=object.lifecycle==='deleted';
+        if(isTombstone && objectLocalUsn<=highObj) {
+          if(BigInt(object.usnChanged)>highObj) {
+            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
           }
           continue;
         }
-
+        if(isTombstone && objectLocalUsn!==BigInt(object.usnChanged)) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+        }
         const createdUsn=BigInt(object.usnCreated);
-        const isNewObject=createdUsn>highObj;
+        const isNewObject=!isTombstone && createdUsn>highObj;
+        const isObjectStateChange=isNewObject || isTombstone;
+        const rdnOid=object.rdnAttribute.toLowerCase()==='ou'?'2.5.4.11'
+          :object.rdnAttribute.toLowerCase()==='cn'?'2.5.4.3':null;
+        const hasSystemFlags=(findDirectoryAttributeValues(object,'systemFlags')?.length || 0)>0;
         if(isNewObject) {
           if(objectLocalUsn!==createdUsn) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
-          const rdnOid=object.rdnAttribute.toLowerCase()==='ou'?'2.5.4.11'
-            :object.rdnAttribute.toLowerCase()==='cn'?'2.5.4.3':null;
           if(!rdnOid||!DRSUAPI_NEW_OBJECT_REQUIRED_OIDS.every(oid=>request.partialAttributeSet!.includes(oid))
-            ||!request.partialAttributeSet!.includes(rdnOid)) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+            ||!request.partialAttributeSet!.includes(rdnOid)
+            ||(hasSystemFlags && !request.partialAttributeSet!.includes('1.2.840.113556.1.4.375'))
+            ||(object.isDeletedObjectsContainer
+              && (!request.partialAttributeSet!.includes('1.2.840.113556.1.2.48')
+                || !request.partialAttributeSet!.includes('1.2.840.113556.1.4.375')))) {
+            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+          }
+        } else if(isTombstone) {
+          if(!rdnOid||!DRSUAPI_TOMBSTONE_REQUIRED_OIDS.every(oid=>request.partialAttributeSet!.includes(oid))
+            ||!request.partialAttributeSet!.includes(rdnOid)
+            ||(object.objectSid && !request.partialAttributeSet!.includes('1.2.840.113556.1.4.146'))
+            ||(hasSystemFlags && !request.partialAttributeSet!.includes('1.2.840.113556.1.4.375'))) {
+            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+          }
         } else if(objectLocalUsn>highObj) {
           return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         }
-        const attributeCandidate=buildDrsuapiPendingObject(replica,partition.rootObjectId,object,definitions,request.highWatermark,isNewObject);
-        if(isNewObject&&!attributeCandidate) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+        const attributeCandidate=buildDrsuapiPendingObject(
+          replica,partition.rootObjectId,object,definitions,request.highWatermark,isObjectStateChange
+        );
+        if(isObjectStateChange&&!attributeCandidate) return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         const linkedAttributes=linkedBySource.get(object.id)||[];
+        if(isTombstone && linkedAttributes.length) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+        }
         if(attributeCandidate||linkedAttributes.length) {
           const attributes=attributeCandidate?.attributes||[];
-          const firstUsn=isNewObject?objectLocalUsn:[...attributes.map(item=>item.localUsn),...linkedAttributes.map(item=>item.localUsn)]
+          const firstUsn=isObjectStateChange?objectLocalUsn:[...attributes.map(item=>item.localUsn),...linkedAttributes.map(item=>item.localUsn)]
             .reduce((current,item)=>item<current?item:current,BigInt(Number.MAX_SAFE_INTEGER));
-          candidates.push({sourceObject:object,...(attributeCandidate?{object:attributeCandidate.object}:{}),attributes,linkedAttributes,firstUsn,isNewObject});
+          candidates.push({sourceObject:object,...(attributeCandidate?{object:attributeCandidate.object}:{}),
+            attributes,linkedAttributes,firstUsn,isNewObject:isObjectStateChange});
         }
       }
 

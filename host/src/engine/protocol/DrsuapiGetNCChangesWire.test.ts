@@ -5,6 +5,8 @@ import {
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
   encodeDsGetNCChangesRequest10,
   encodeDsGetNCChangesResponse6,
+  encodeDrsuapiDsName,
+  decodeDrsuapiDsName,
   encodeDsReplicaObjectIdentifier3,
   decodeDsReplicaObjectIdentifier3,
   type DrsuapiGetNCChangesRequest10
@@ -39,6 +41,22 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(DRSUAPI_GET_CHANGES_RIGHT_GUID).toBe('1131f6aa-9c07-11d1-f79f-00c04fc2dcd2');
   });
 
+
+  it('round-trips the hand-marshaled DSNAME used by Object(DS-DN) ATTRVAL',()=>{
+    const value={
+      guid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      sid:'S-1-5-21-100-200-300',
+      dn:'OU=People,DC=corp,DC=example,DC=test'
+    };
+    const encoded=encodeDrsuapiDsName(value);
+    const view=new DataView(encoded.buffer,encoded.byteOffset,encoded.byteLength);
+    expect(view.getUint32(0,true)).toBe(encoded.length);
+    expect(view.getUint32(4,true)).toBe(28);
+    expect(view.getUint32(52,true)).toBe(value.dn.length);
+    expect(decodeDrsuapiDsName(encoded)).toEqual(value);
+    const withoutSid={...value,sid:''};
+    expect(decodeDrsuapiDsName(encodeDrsuapiDsName(withoutSid))).toEqual(withoutSid);
+  });
 
   it('places the DSNAME conformant-array maximum count before its structure fields',()=>{
     const encoded=encodeDsGetNCChangesRequest10(handle,request);

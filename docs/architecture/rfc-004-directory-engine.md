@@ -1,7 +1,7 @@
 # RFC 004 — Active Directory Directory Engine
 
 > 状态：Draft  
-> 版本：0.28  
+> 版本：0.29  
 > 关联文档：[RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 003 — Network Engine](./rfc-003-network-engine.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. 目的
@@ -46,7 +46,7 @@ Directory Engine 负责：
 
 以下能力不得通过本 RFC 的数据模型被误认为已经实现：
 
-- 完整 MS-DRSR / DRSUAPI 复制周期、多主冲突解决、复制拓扑与调度。当前 DRSUAPI 支持受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种已实现对象类的受限新建对象复制和 `member` Linked Value 增量响应。新对象响应要求 PAS 同时包含 objectClass、instanceType、name、RDN 属性和 nTSecurityDescriptor；删除对象、Rename / Move 等结构修改、完整属性集、机密属性、Linked Value 多主冲突解决、Up-to-date Vector、特殊扩展操作与自动拓扑调度仍未实现。
+- 完整 MS-DRSR / DRSUAPI 复制周期、多主冲突解决、复制拓扑与调度。当前 DRSUAPI 支持受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种已实现对象类的新建对象记录、经典 Tombstone 删除对象响应和 `member` Linked Value 增量响应。新对象响应要求 PAS 同时包含 objectClass、instanceType、name、RDN 属性和 nTSecurityDescriptor；Tombstone 响应还要求 `isDeleted`、`lastKnownParent`，并在对象具有 SID 或 `systemFlags` 时要求相应属性。`lastKnownParent` 使用 MS-DRSR 定义的手工封送 DSNAME ATTRVAL，不使用 NDR RPC 参数中的 DSNAME 结构。Rename / Move 等结构修改、Recycle Bin Deleted Object / Recycled Object 转换、Tombstone 生命周期回收、LDAP Show-Deleted 控制、完整属性集、机密属性、Linked Value 多主冲突解决、Up-to-date Vector、特殊扩展操作与自动拓扑调度仍未实现。
 - RODC、GC Partial Attribute Set 和跨站点复制。
 - 完整 LDAP RFC 4511 Server 语义、SASL / GSSAPI / NTLM Bind、StartTLS / LDAPS、LDAP Modify / Extended Operation、Referral 和完整 Matching Rule。当前仅通过 RFC 005 实现受限 Simple Bind / Search 子集。
 - 完整 Kerberos KDC、AS/TGS、PAC、跨域票据和委派认证流程。
@@ -1034,7 +1034,11 @@ Legacy AD 处理：
 ### Phase 6 — Remaining Protocol Integration
 - RFC 005 LDAP Bind / Search 与 Kerberos Service Adapter。
 - 原生 Windows LogonUI / LSASS Logon Session、SAMR 和其他原生 AD 认证路径。
-- `replica.sync` 仍是 Host-owned 的手动 Naming Context 增量同步，不等同于 MS-DRSR 数据复制，也不实现复制拓扑 / 自动调度。独立 DRSUAPI endpoint 已具备 Kerberos-Privacy RPC、DsBind / DsUnbind、V10 请求 / V6 响应能力协商，以及受限 PAS 下的既有对象属性、`nTSecurityDescriptor`、五种当前 Schema 对象类的新建对象记录和 `group.member` Linked Value 增量响应。新对象记录携带 objectClass 的 ATTRTYP 值、instanceType、name / RDN、DSNAME 中的 objectGUID / objectSid、父对象 GUID、nTSecurityDescriptor 及对应属性复制元数据；结构元数据与创建 USN 不一致时拒绝响应，避免将后续 Rename / Move 错当成首次创建。链接值分别编码源对象 DSNAME 与目标对象 DSNAME3 blob，保留 ATTID、ACTIVE / tombstone、originating-add-time 和属性复制元数据，并与普通属性共用 USN_VECTOR 分页。Linked Attribute 列表按 MS-DRSR CompareLinks 规则排序（源 GUID、ATTID、非活动链接优先、目标 GUID）；同一 local USN 上来自不同源对象的链接会合并到同一响应；同页可同时携带一个普通对象属性更新与多条链接更新，避免推进 USN_VECTOR 时丢失链接。由于当前拒绝 DRS_GET_NC_SIZE，V6 响应的 nc_linked_attributes_count 保持为零。仅支持 member；不发送反向 memberOf，也不把内部 gpo-link 伪装成 DRS linked attribute。删除对象、Rename / Move 等对象结构修改、完整属性集、机密属性、Up-to-date Vector、PASEx、特殊扩展操作、多主冲突解决及自动复制拓扑仍未实现。NRPC Secure Channel 也不等于 DRS RPC 认证。
+- \`replica.sync\` 仍是 Host-owned 的手动 Naming Context 增量同步，不等同于 MS-DRSR 数据复制，也不实现复制拓扑 / 自动调度。独立 DRSUAPI endpoint 已具备 Kerberos-Privacy RPC、DsBind / DsUnbind、V10 请求 / V6 响应能力协商，以及受限 PAS 下的既有对象属性、\`nTSecurityDescriptor\`、五种当前 Schema 对象类的新建对象记录、经典 Tombstone 状态更新和 \`group.member\` Linked Value 增量响应。新建对象记录携带 objectClass 的 ATTRTYP 值、instanceType、name / RDN、DSNAME 中的 objectGUID / objectSid、父对象 GUID、nTSecurityDescriptor 及对应属性复制元数据；结构元数据与创建 USN 不一致时拒绝响应，避免将后续 Rename / Move 错当成首次创建。Tombstone 响应携带 delete-mangled DN、Deleted Objects 父 GUID（若命中 FLAG_DISALLOW_MOVE_ON_DELETE 则为原父对象 GUID）、\`isDeleted\`、\`lastKnownParent\` DSNAME、保留属性及其复制元数据，并在对象状态更新时推进对象高水位线。链接值分别编码源对象 DSNAME 与目标对象 DSNAME3 blob，保留 ATTID、ACTIVE / tombstone、originating-add-time 和属性复制元数据，并与普通属性共用 USN_VECTOR 分页。Linked Attribute 列表按 MS-DRSR CompareLinks 规则排序（源 GUID、ATTID、非活动链接优先、目标 GUID）；同一 local USN 上来自不同源对象的链接会合并到同一响应；同页可同时携带一个普通对象属性更新与多条链接更新，避免推进 USN_VECTOR 时丢失链接。由于当前拒绝 DRS_GET_NC_SIZE，V6 响应的 nc_linked_attributes_count 保持为零。仅支持 member；不发送反向 memberOf，也不把内部 gpo-link 伪装成 DRS linked attribute。Rename / Move 等对象结构修改、Recycle Bin Deleted Object / Recycled Object 转换、Tombstone lifetime 物理回收、LDAP Show-Deleted 控制、完整属性集、机密属性、Up-to-date Vector、PASEx、特殊扩展操作、多主冲突解决及自动复制拓扑仍未实现。NRPC Secure Channel 也不等于 DRS RPC 认证。
+
+DirectoryEngine 的删除路径按 Recycle Bin 未启用时的经典 Tombstone 处理：每个 Naming Context 创建专属 \`CN=Deleted Objects\` 特殊容器；删除对象被移动至该容器，RDN 使用 delete-mangled \`\\0ADEL:<objectGUID>\` 格式，设置 \`isDeleted=TRUE\` 和 \`lastKnownParent\`，保留 MS-ADTS Transformation into a Tombstone 列表指定的属性及带有 \`fPRESERVEONDELETE\` 的属性；\`objectCategory\` 与 \`sAMAccountType\` 始终移除。所有 incoming / outgoing linked attribute values 直接清理，不产生独立的 originating link tombstone。对象设置 \`FLAG_DISALLOW_MOVE_ON_DELETE\` 时保留在原父对象下，但仍执行 Tombstone 属性和 RDN 转换；\`FLAG_DISALLOW_DELETE\` 对象受保护。普通 LDAP Search 和对象读取隐藏 Tombstone 与 Deleted Objects 容器。普通对象删除与 GPO 删除共用同一 Tombstone 转换。当前不模拟 Recycle Bin 的 Deleted Object / Recycled Object 转换；\`object.restore\` 返回 \`DIRECTORY_RECYCLE_BIN_DISABLED\`。Tombstone lifetime 的物理回收和 LDAP_SERVER_SHOW_DELETED 控制仍未实现。
+
+参考规范：[MS-ADTS §3.1.1.5.5.6.1 Transformation into a Tombstone](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/17eabe88-5dad-4b56-831f-e2e07004ad22)、[MS-ADTS §3.1.1.5.5.1.1 Tombstone Requirements](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-adts/89e942fa-e1f4-4c2e-ac3a-fd1b770a9799)、[MS-DRSR §5.16.3.10 Object(DS-DN)](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/20a20e57-cce2-4f33-84fe-9c41cfec394b)、[System-Flags attribute](https://learn.microsoft.com/en-us/windows/win32/adschema/a-systemflags)。
 
 对象属性值编码参考：[MS-DRSR §5.16.3 Converting Between Abstract and Concrete Value Representations](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/0d7070d2-f716-4710-9f92-812dc4cd8a53)、[MS-DRSR §4.1.10.5.8 AddObjToResponse](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-drsr/55f1585c-46c1-4047-8cb0-040335f7264f)、[MS-ADA3 objectClass](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/03113baf-428a-45c5-a3e4-2002e6454b17)、[MS-ADA1 instanceType](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/7f9903b0-af48-4bca-98f2-dfb1cfab4d13)。
 

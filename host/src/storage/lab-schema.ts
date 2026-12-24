@@ -248,6 +248,10 @@ const DirectoryObjectRecordSchema = z.object({
   credentialRef: SecretRefSchema.optional(),
   machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('dc') }).optional(),
   securityDescriptorId: id.optional(),
+  isDeletedObjectsContainer: z.boolean().optional(),
+  lastKnownParentId: id.optional(),
+  lastKnownParentDn: z.string().min(1).max(2048).optional(),
+  deletedAt: z.number().finite().optional(),
   lifecycle: z.enum(['live', 'deleted']),
   createdAt: z.number().finite(),
   modifiedAt: z.number().finite(),
@@ -376,6 +380,7 @@ const DirectoryPartitionStateSchema = z.object({
   kind: z.enum(['domain', 'schema', 'configuration', 'application']),
   namingContextDn: z.string().min(1).max(2048),
   rootObjectId: id,
+  deletedObjectsContainerId: id.optional(),
   domainId: id.optional()
 });
 const DomainControllerStateSchema = z.object({
