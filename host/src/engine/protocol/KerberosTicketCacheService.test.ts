@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { LabRepository } from '../../storage/LabRepository';
 import { KerberosTicketCache } from '../../storage/KerberosTicketCache';
 import type { KerberosTicketCacheScope } from '../../storage/KerberosTicketCache';
-import type { CldapDcLocator } from './DcLocatorEngine';
-import type { KerberosKdcEngine } from './KerberosKdcEngine';
 import { kerberosAesDecrypt } from './KerberosAesCrypto';
 import { KerberosTicketCacheService } from './KerberosTicketCacheService';
 import { decodeApReq, decodeAuthenticator } from './KerberosTgsWire';
@@ -37,7 +34,9 @@ describe('Kerberos RPC AP-REQ creation from a cached service ticket',()=>{
     const cache=new KerberosTicketCache();
     cache.storeServiceTicket(scope,makeServiceTicket(),now);
     const service=new KerberosTicketCacheService(
-      {} as LabRepository,{} as CldapDcLocator,{} as KerberosKdcEngine,cache,()=>now
+      {} as ConstructorParameters<typeof KerberosTicketCacheService>[0],
+      {} as ConstructorParameters<typeof KerberosTicketCacheService>[1],
+      {} as ConstructorParameters<typeof KerberosTicketCacheService>[2],cache,()=>now
     );
     const result=await service.createRpcApRequest(
       scope.labId,scope.machineId,scope.runtimeId,{servicePrincipalName}
@@ -74,7 +73,9 @@ describe('Kerberos RPC AP-REQ creation from a cached service ticket',()=>{
 
   it('fails closed when the requested service ticket is absent',async()=>{
     const service=new KerberosTicketCacheService(
-      {} as LabRepository,{} as CldapDcLocator,{} as KerberosKdcEngine,
+      {} as ConstructorParameters<typeof KerberosTicketCacheService>[0],
+      {} as ConstructorParameters<typeof KerberosTicketCacheService>[1],
+      {} as ConstructorParameters<typeof KerberosTicketCacheService>[2],
       new KerberosTicketCache(),()=>now
     );
     const result=await service.createRpcApRequest(
