@@ -1649,6 +1649,36 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     ok: true, logonType: 3, logonTypeName: 'Network'
   });
 
+  // Switching the selected Machine destroys its old Runtime iframe. A
+  // Directory Session is not an interactive Windows logon session, so restore
+  // the member's shell identity before testing same-session Unlock semantics.
+  const memberShellLoggedIn = await clientFrame.evaluate(() =>
+    (window as typeof window & { WS: any }).WS.session?.loggedIn === true);
+  if (!memberShellLoggedIn) {
+    const lockOverlay = clientFrame.locator('#overlays .overlay.lock');
+    if (await lockOverlay.isVisible()) await lockOverlay.click();
+    const shellLogin = clientFrame.locator('#overlays .overlay.login');
+    await expect(shellLogin).toBeVisible();
+    await shellLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+    await shellLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+    await shellLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+    await expect(shellLogin).toHaveCount(0, { timeout: 20_000 });
+  }
+  const domainUnlockSession = await clientFrame.evaluate(() => ({
+    ...((window as typeof window & { WS: any }).WS.session)
+  }));
+  expect(domainUnlockSession).toMatchObject({
+    loggedIn: true,
+    accountAuthority: 'domain',
+    authenticationType: 'kerberos',
+    logonType: 2,
+    logonTypeName: 'Interactive'
+  });
+  const expectedUnlockLogonId = '0x'
+    + (domainUnlockSession.authenticationId.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
+    + ':0x'
+    + (domainUnlockSession.authenticationId.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
+
   // A different valid account cannot unlock another principal's existing desktop.
   const logon4624BeforeUnlock = await clientFrame.evaluate(() =>
     (window as typeof window & { WS: any }).WS.state.events.logs.Security.filter((event: any) => event.id === 4624).length
@@ -1685,7 +1715,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
       latestFailure: [...ws.state.events.logs.Security].reverse().find((event: any) => event.id === 4625)?.message || '' };
   });
   expect(rejectedUnlock).toMatchObject({
-    loggedIn: false, resume: true, principalSid: domainInteractiveLogon.session.principalSid
+    loggedIn: false, resume: true, principalSid: domainUnlockSession.principalSid
   });
   expect(rejectedUnlock.latestFailure).toContain('7 (Unlock)');
 
@@ -1704,11 +1734,11 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     };
   });
   expect(resumedSession.session.loggedIn).toBe(true);
-  expect(resumedSession.session.principalSid).toBe(domainInteractiveLogon.session.principalSid);
-  expect(resumedSession.session.authenticationId).toEqual(domainInteractiveLogon.session.authenticationId);
+  expect(resumedSession.session.principalSid).toBe(domainUnlockSession.principalSid);
+  expect(resumedSession.session.authenticationId).toEqual(domainUnlockSession.authenticationId);
   expect(resumedSession.successCount).toBe(logon4624BeforeUnlock);
-  expect(resumedSession.lockEvent).toContain(expectedDomainLogonId);
-  expect(resumedSession.unlockEvent).toContain(expectedDomainLogonId);
+  expect(resumedSession.lockEvent).toContain(expectedUnlockLogonId);
+  expect(resumedSession.unlockEvent).toContain(expectedUnlockLogonId);
   // Preserve the actual token snapshot before switching the selected Machine.
   // The Host UI replaces its Runtime iframe on machine switches, so the old
   // in-memory session cannot be inspected through the newly-created frame.
