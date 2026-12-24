@@ -9,6 +9,24 @@ const now=1_800_000_000_000;
 const realm='CORP.EXAMPLE.TEST';
 const scope={labId:'lab-1',machineId:'machine-1',runtimeId:'runtime-1'};
 const servicePrincipalName='LDAP/dc01.corp.example.test';
+const principalSid='S-1-5-21-1-2-3-1101';
+
+function makeTgt():Parameters<KerberosTicketCache['storeTgt']>[3] {
+  return {
+    realm,
+    clientName:'alice',
+    ticket:{
+      realm,
+      sname:{nameType:2,nameString:['krbtgt',realm]},
+      encryptedPart:{etype:18,kvno:1,cipher:new Uint8Array(96).fill(0x33)}
+    },
+    sessionKey:{etype:18,value:new Uint8Array(32).fill(0x66)},
+    flags:new Uint8Array(4),
+    authTime:new Date(now-1000),
+    startTime:new Date(now-1000),
+    endTime:new Date(now+8*60*60*1000)
+  };
+}
 
 function makeServiceTicket():NonNullable<ReturnType<KerberosTicketCache['getServiceTicket']>> {
   return {
@@ -31,7 +49,8 @@ function makeServiceTicket():NonNullable<ReturnType<KerberosTicketCache['getServ
 describe('Kerberos RPC AP-REQ creation from a cached service ticket',()=>{
   it('sets mutual APOptions and RFC 4121 GSS checksum flags with a one-use session key copy',async()=>{
     const cache=new KerberosTicketCache();
-    cache.storeServiceTicket(scope,'S-1-5-21-1-2-3-1101',makeServiceTicket(),now);
+    cache.storeTgt(scope,principalSid,'192.0.2.20',makeTgt(),now);
+    cache.storeServiceTicket(scope,principalSid,makeServiceTicket(),now);
     const service=new KerberosTicketCacheService(
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[0],
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[1],

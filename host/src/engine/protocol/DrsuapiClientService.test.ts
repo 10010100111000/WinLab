@@ -68,7 +68,10 @@ describe('DRSUAPI client association lifecycle',()=>{
   });
 
   it('prevents a different Runtime from reusing the DRSUAPI association',async()=>{
-    const association={call:vi.fn(),close:vi.fn()} as unknown as RpcClientAssociation;
+    const association={
+      call:vi.fn(async()=>({ok:true as const,result:encodeDsBindResponse({bindInfo,bindHandle:handle,status:0})})),
+      close:vi.fn()
+    } as unknown as RpcClientAssociation;
     const service=new DrsuapiClientService({
       connectKerberosProtected:async()=>({ok:true as const,result:association})
     } as unknown as RpcEngine,ticketCache());
