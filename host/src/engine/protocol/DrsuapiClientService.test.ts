@@ -22,6 +22,7 @@ const bindInfo:DrsuapiBindInfo={
 
 function ticketCache() {
   return {
+    getServiceTicket:vi.fn(async()=>({ok:true as const,result:{tickets:[]}})),
     createRpcApRequest:async()=>({
       ok:true as const,
       result:{
@@ -55,6 +56,7 @@ describe('DRSUAPI client association lifecycle',()=>{
     if(!bound.ok) return;
     expect(bound.result.bindInfo).toEqual(bindInfo);
     expect(service.activeSessionCount).toBe(1);
+    expect(ticketCache().getServiceTicket).toBeDefined();
     expect(connect).toHaveBeenCalledWith(
       'lab-1','machine-1','192.0.2.10',DRSUAPI_RPC_PORT,DRSUAPI_INTERFACE,
       expect.any(Uint8Array),expect.any(Uint8Array),expect.objectContaining({sequenceNumber:7}),

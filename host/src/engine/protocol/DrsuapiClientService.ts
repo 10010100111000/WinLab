@@ -83,6 +83,11 @@ export class DrsuapiClientService {
       || !/^ldap\//i.test(options.servicePrincipalName)) {
       return fail('DRSUAPI_INVALID_ARGUMENT', 'A target address and LDAP service SPN are required.');
     }
+    const serviceTicket = await this.ticketCache.getServiceTicket(
+      labId, callerMachineId, runtimeId,
+      { servicePrincipalName: options.servicePrincipalName }
+    );
+    if (!serviceTicket.ok) return fail(serviceTicket.error.code, serviceTicket.error.message);
     const apRequest = await this.ticketCache.createRpcApRequest(
       labId, callerMachineId, runtimeId,
       { servicePrincipalName: options.servicePrincipalName }
