@@ -5640,6 +5640,15 @@ export class DirectoryEngine {
             appliedGpos: Array<{ gpoObject: DirectoryObjectRecord; applicationOrder: number; scopeObjectId: string; linkOrder: number; enforced: boolean }>;
             ignoredGpos: Array<{ gpoObjectId: string; scopeObjectId: string; reason: string }>;
           };
+          const policyDc = lab.runtimeState.domainControllers[effectiveResult.targetDomainControllerId];
+          const policyDcFacts = policyDc
+            ? lab.runtimeState.machineCapabilities[policyDc.machineId] : undefined;
+          if (!policyDc || policyDc.promotionState !== 'active'
+            || policyDc.ntdsServiceState !== 'running' || !policyDcFacts) {
+            return failure('DIRECTORY_DC_SOURCE_UNAVAILABLE',
+              'The Domain Controller selected for Group Policy processing is unavailable.');
+          }
+          const policyRuntimeId = policyDcFacts.runtimeId;
           const policySources: Array<{
             gpoObjectId: string;
             displayName: string;
@@ -5650,8 +5659,11 @@ export class DirectoryEngine {
             entries: ReturnType<typeof decodeRegistryPolicyBase64>;
             securityEntries: ReturnType<typeof decodeSecurityTemplateBase64>;
           }> = [];
+          // The Group Policy client may be a domain member, not a DC. GPO
+          // scope and security filtering were already evaluated against the
+          // target token above; fetch GPT data from the selected DC replica.
           for (const applied of effectiveResult.appliedGpos) {
-            const read = await this.execute(labId, callerMachineId, runtimeId, 'gpo.gpt.read', {
+            const read = await this.execute(labId, policyDc.machineId, policyRuntimeId, 'gpo.gpt.read', {
               gpoObjectId: applied.gpoObject.id,
               category: args.category
             }, correlationId + ':gpt:' + applied.gpoObject.id);

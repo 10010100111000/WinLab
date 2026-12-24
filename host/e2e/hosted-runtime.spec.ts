@@ -1484,6 +1484,156 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   expect(domainInteractiveLogon.logonAudit).toContain('Authentication Package:\t\tKerberos');
   expect(domainInteractiveLogon.logonAudit).toContain('Logon ID:\t\t' + expectedDomainLogonId);
 
+  const hostedRightsGpo = await runtime.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = await D.domain();
+    const created = await D.createGpo({
+      displayName: 'Hosted User Rights Integration'
+    }, domain.directoryRevision);
+    const gpoObject = created.result.object;
+    const policyText = '[Privilege Rights]\\r\\n'
+      + 'SeRemoteInteractiveLogonRight = *' + domain.result.domainSid + '-512\\r\\n'
+      + 'SeNetworkLogonRight = *' + domain.result.domainSid + '-512\\r\\n';
+    const updated = await D.updateGpoPolicy({
+      gpoObjectId: gpoObject.id,
+      category: 'computer',
+      relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+      contentBase64: btoa(policyText)
+    }, created.directoryRevision);
+    const linked = await D.mutateGpoLink({
+      action: 'link',
+      scopeObjectId: domain.result.rootObjectId,
+      gpoObjectId: gpoObject.id,
+      order: 1,
+      enabled: true,
+      enforced: false
+    }, updated.directoryRevision);
+    return {
+      gpoObjectId: gpoObject.id,
+      domainSid: domain.result.domainSid,
+      directoryRevision: linked.directoryRevision
+    };
+  });
+
+  const firstHostedRightsRefresh = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
+    ws.sys.setRemoteDesktop(true, true);
+    const identity = {
+      principalSid: ws.session.principalSid,
+      principalName: ws.session.principalName,
+      accountAuthority: ws.session.accountAuthority,
+      tokenSids: [...ws.session.tokenSids]
+    };
+    return {
+      refresh,
+      rights: ws.state.security.userRights,
+      remoteInteractive: ws.sys.authorizeRemoteDesktopLogon(identity),
+      network: ws.sec.authorizeLogonType(identity, 'Network'),
+      interactive: ws.sec.authorizeLogonType(identity, 'Interactive')
+    };
+  });
+  expect(firstHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true, changed: true });
+  expect(firstHostedRightsRefresh.rights.SeRemoteInteractiveLogonRight)
+    .toContain('*' + hostedRightsGpo.domainSid + '-512');
+  expect(firstHostedRightsRefresh.rights.SeNetworkLogonRight)
+    .toContain('*' + hostedRightsGpo.domainSid + '-512');
+  expect(firstHostedRightsRefresh.remoteInteractive).toMatchObject({
+    ok: true, logonType: 10, logonTypeName: 'RemoteInteractive'
+  });
+  expect(firstHostedRightsRefresh.network).toMatchObject({
+    ok: true, logonType: 3, logonTypeName: 'Network'
+  });
+  expect(firstHostedRightsRefresh.interactive).toMatchObject({
+    ok: true, logonType: 2, logonTypeName: 'Interactive'
+  });
+
+  await runtime.evaluate(async (input: { gpoObjectId: string; domainSid: string }) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = await D.domain();
+    const policyText = '[Privilege Rights]\\r\\n'
+      + 'SeRemoteInteractiveLogonRight = *' + input.domainSid + '-512\\r\\n'
+      + 'SeDenyRemoteInteractiveLogonRight = *' + input.domainSid + '-512\\r\\n'
+      + 'SeNetworkLogonRight = *' + input.domainSid + '-512\\r\\n'
+      + 'SeDenyNetworkLogonRight = *' + input.domainSid + '-512\\r\\n';
+    await D.updateGpoPolicy({
+      gpoObjectId: input.gpoObjectId,
+      category: 'computer',
+      relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+      contentBase64: btoa(policyText)
+    }, domain.directoryRevision);
+  }, { gpoObjectId: hostedRightsGpo.gpoObjectId, domainSid: hostedRightsGpo.domainSid });
+
+  const deniedHostedRightsRefresh = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
+    const identity = {
+      principalSid: ws.session.principalSid,
+      principalName: ws.session.principalName,
+      accountAuthority: ws.session.accountAuthority,
+      tokenSids: [...ws.session.tokenSids]
+    };
+    return {
+      refresh,
+      remoteInteractive: ws.sys.authorizeRemoteDesktopLogon(identity),
+      network: ws.sec.authorizeLogonType(identity, 'Network')
+    };
+  });
+  expect(deniedHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true, changed: true });
+  expect(deniedHostedRightsRefresh.remoteInteractive)
+    .toMatchObject({ ok: false, code: 'RemoteInteractiveLogonDenied' });
+  expect(deniedHostedRightsRefresh.network)
+    .toMatchObject({ ok: false, code: 'LogonTypeDenied', userRight: 'SeDenyNetworkLogonRight' });
+
+  const addedToRemoteDesktopUsers = await clientFrame.evaluate((domainSid: string) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    return ws.local.addDomainMember('Remote Desktop Users', domainSid + '-512',
+      'INTEGRATION\\Domain Admins');
+  }, hostedRightsGpo.domainSid);
+  expect(addedToRemoteDesktopUsers).toMatchObject({ ok: true });
+
+  const unlinkedHostedRightsGpo = await runtime.evaluate(async (gpoObjectId: string) => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const D = ws.directory;
+    const domain = await D.domain();
+    return D.mutateGpoLink({
+      action: 'unlink',
+      scopeObjectId: domain.result.rootObjectId,
+      gpoObjectId
+    }, domain.directoryRevision);
+  }, hostedRightsGpo.gpoObjectId);
+  expect(unlinkedHostedRightsGpo.result).toMatchObject({ changed: true });
+
+  const revokedHostedRightsRefresh = await clientFrame.evaluate(async () => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
+    const identity = {
+      principalSid: ws.session.principalSid,
+      principalName: ws.session.principalName,
+      accountAuthority: ws.session.accountAuthority,
+      tokenSids: [...ws.session.tokenSids]
+    };
+    return {
+      refresh,
+      rights: ws.state.security.userRights,
+      remoteInteractive: ws.sys.authorizeRemoteDesktopLogon(identity),
+      network: ws.sec.authorizeLogonType(identity, 'Network')
+    };
+  });
+  expect(revokedHostedRightsRefresh.refresh.computer).toMatchObject({ ok: true, changed: true });
+  expect(revokedHostedRightsRefresh.rights.SeRemoteInteractiveLogonRight).toBeUndefined();
+  expect(revokedHostedRightsRefresh.rights.SeDenyRemoteInteractiveLogonRight).toBeUndefined();
+  expect(revokedHostedRightsRefresh.rights.SeNetworkLogonRight).toBeUndefined();
+  expect(revokedHostedRightsRefresh.rights.SeDenyNetworkLogonRight).toBeUndefined();
+  expect(revokedHostedRightsRefresh.remoteInteractive).toMatchObject({
+    ok: true, logonType: 10, logonTypeName: 'RemoteInteractive'
+  });
+  expect(revokedHostedRightsRefresh.network).toMatchObject({
+    ok: true, logonType: 3, logonTypeName: 'Network'
+  });
+
   // A different valid account cannot unlock another principal's existing desktop.
   const logon4624BeforeUnlock = await clientFrame.evaluate(() =>
     (window as typeof window & { WS: any }).WS.state.events.logs.Security.filter((event: any) => event.id === 4624).length
