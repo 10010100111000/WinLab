@@ -93,7 +93,9 @@ function testLab(): LabRecord {
     usnChanged:3
   };
   const group={
-    ...object('group-1',groupGuid,'Engineering'),
+    ...object('group-1',groupGuid,'Engineering',{
+      description:[{type:'string',value:'Engineering group'}]
+    }),
     partitionId:'domain-partition',
     objectClasses:['top','group'],
     objectSid:domainSid+'-1200',
@@ -189,7 +191,8 @@ function testLab(): LabRecord {
           },
           attributeReplicationMetadata:{
             'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
-            'user-1:description':{objectId:'user-1',attributeName:'description',version:1,originatingChangeTime:3000,originatingInvocationId:sourceInvocationId,originatingUsn:3,localUsn:3}
+            'user-1:description':{objectId:'user-1',attributeName:'description',version:1,originatingChangeTime:3000,originatingInvocationId:sourceInvocationId,originatingUsn:3,localUsn:3},
+            'group-1:description':{objectId:'group-1',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5}
           },
           revision:1
         }
@@ -430,7 +433,22 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     ));
     expect(linkedResponse.status).toBe(DRSUAPI_WERROR.OK);
     expect(linkedResponse.ncLinkedAttributesCount).toBe(0);
-    expect(linkedResponse.objectCount).toBe(0);
+    expect(linkedResponse.objectCount).toBe(1);
+    expect(linkedResponse.objects[0]).toMatchObject({
+      identifier:{
+        guid:groupGuid,
+        sid:domainSid+'-1200',
+        dn:'CN=Engineering,DC=corp,DC=test'
+      },
+      attributes:[{
+        oid:'2.5.4.13',
+        metadata:{
+          version:1,
+          originatingInvocationId:sourceInvocationId,
+          originatingUsn:5n
+        }
+      }]
+    });
     expect(linkedResponse.linkedAttributeCount).toBe(2);
     expect(linkedResponse.linkedAttributes).toHaveLength(2);
     expect(linkedResponse.moreData).toBe(true);
