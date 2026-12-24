@@ -24,6 +24,8 @@ import { DomainJoinEngine } from '../engine/directory/DomainJoinEngine';
 import { MachineTrustVault } from '../storage/MachineTrustVault';
 import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
 import { registerDirectoryNetlogonEndpoint } from '../engine/protocol/NetlogonRpcEngine';
+import { createDrsuapiEndpoint, DRSUAPI_RPC_PORT } from '../engine/protocol/DrsuapiEngine';
+import { DrsuapiClientService } from '../engine/protocol/DrsuapiClientService';
 import { LdapServiceEngine, type LdapBoundConnection } from '../engine/protocol/LdapServiceEngine';
 import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
 import { KerberosApEngine } from '../engine/protocol/KerberosApEngine';
@@ -95,6 +97,7 @@ export class WinLabRuntimeAdapter {
   private readonly httpServiceEngine: HttpServiceEngine;
   private readonly smbServiceEngine: SmbServiceEngine;
   private readonly kerberosTicketCacheService: KerberosTicketCacheService;
+  private readonly drsuapiClientService: DrsuapiClientService;
   private readonly ldapServiceEngine: LdapServiceEngine;
   private authSessionId: string | null = null;
   private ldapConnection: LdapBoundConnection | null = null;
@@ -122,6 +125,8 @@ export class WinLabRuntimeAdapter {
   private readonly rpcEngine: RpcEngine;
   private netlogonEndpointKey: string | null = null;
   private netlogonEndpointUnregister: Array<() => void> = [];
+  private drsuapiEndpointKey: string | null = null;
+  private drsuapiEndpointUnregister: Array<() => void> = [];
 
   constructor(
     private readonly runtimeUrl: string,
@@ -148,6 +153,7 @@ export class WinLabRuntimeAdapter {
     this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcEndpointRegistry);
     this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
     this.kerberosTicketCacheService = new KerberosTicketCacheService(repository, this.cldapLocator, this.kerberosKdcEngine);
+    this.drsuapiClientService = new DrsuapiClientService(this.rpcEngine, this.kerberosTicketCacheService);
     this.httpServiceEngine = new HttpServiceEngine(
       repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
     );
@@ -402,6 +408,89 @@ export class WinLabRuntimeAdapter {
       for (const unregister of this.netlogonEndpointUnregister) unregister();
       this.netlogonEndpointUnregister = [];
       this.netlogonEndpointKey = null;
+      throw error;
+    }
+  }
+
+  /**
+   * Register every active writable DC's DRSUAPI endpoint in this Host-owned
+   * RPC registry. The endpoint remains unavailable unless the DC, NTDS
+   * service and writable Configuration replica are all ready.
+   */
+  private async ensureDrsuapiEndpoints(): Promise<void> {
+    if (!this.identity) throw new Error('A Runtime identity is required before registering DRSUAPI.');
+    const lab = await this.repository.getLab(this.identity.labId);
+    const registrations: Array<{
+      machineId: string;
+      address: string;
+      servicePrincipalName: string;
+    }> = [];
+
+    for (const dc of Object.values(lab.runtimeState.domainControllers)) {
+      if (dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running') continue;
+      const machine = lab.runtimeState.machines[dc.machineId];
+      const domain = lab.runtimeState.domains[dc.domainId];
+      if (!machine || machine.powerState !== 'running' || machine.bootState !== 'ready' || !domain) continue;
+      const forest = lab.runtimeState.forests[domain.forestId];
+      const configurationPartition = forest
+        ? lab.runtimeState.directoryPartitions[forest.configurationPartitionId]
+        : undefined;
+      if (!configurationPartition) continue;
+      const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(replica =>
+        replica.domainControllerId === dc.id
+        && replica.partitionId === configurationPartition.id
+        && replica.mode === 'writable');
+      if (replicas.length !== 1) continue;
+      const server = replicas[0].objects[dc.serverObjectId];
+      if (!server || server.lifecycle !== 'live') continue;
+      const hostname = machine.domainMembership?.computerName || server.rdnValue;
+      if (!hostname || !domain.dnsName) continue;
+      const fqdn = hostname.includes('.') ? hostname.toLowerCase()
+        : (hostname + '.' + domain.dnsName).toLowerCase();
+      const interfaces = lab.runtimeState.machineNetworks[dc.machineId]?.interfaces || {};
+      for (const nic of Object.values(interfaces)) {
+        if (nic.adminState !== 'up') continue;
+        for (const address of nic.addresses) {
+          if (address.address) registrations.push({
+            machineId: dc.machineId,
+            address: address.address,
+            servicePrincipalName: 'LDAP/' + fqdn
+          });
+        }
+      }
+    }
+
+    registrations.sort((left, right) =>
+      (left.machineId + ':' + left.address + ':' + left.servicePrincipalName)
+        .localeCompare(right.machineId + ':' + right.address + ':' + right.servicePrincipalName));
+    if (!registrations.length) throw new Error('No active writable Domain Controller has a DRSUAPI network endpoint.');
+    const key = JSON.stringify([this.identity.labId, DRSUAPI_RPC_PORT, registrations]);
+    if (key === this.drsuapiEndpointKey) return;
+
+    for (const unregister of this.drsuapiEndpointUnregister) unregister();
+    this.drsuapiEndpointUnregister = [];
+    this.drsuapiEndpointKey = null;
+    try {
+      for (const registration of registrations) {
+        const unregister = this.rpcEndpointRegistry.register(createDrsuapiEndpoint({
+          endpoint: {
+            labId: this.identity.labId,
+            machineId: registration.machineId,
+            address: registration.address,
+            port: DRSUAPI_RPC_PORT,
+            available: () => true
+          },
+          repository: this.repository,
+          apEngine: this.kerberosApEngine,
+          servicePrincipalName: registration.servicePrincipalName
+        }));
+        this.drsuapiEndpointUnregister.push(unregister);
+      }
+      this.drsuapiEndpointKey = key;
+    } catch (error) {
+      for (const unregister of this.drsuapiEndpointUnregister) unregister();
+      this.drsuapiEndpointUnregister = [];
+      this.drsuapiEndpointKey = null;
       throw error;
     }
   }
@@ -818,6 +907,62 @@ export class WinLabRuntimeAdapter {
       } catch {
         this.send('runtime.engine.response', {
           ok: false, error: { code: 'KRB_CACHE_OPERATION_FAILED', message: 'The Host Kerberos ticket-cache operation failed.', retryable: true }
+        }, requestId);
+      }
+      return;
+    }
+
+    if (parsed.data.engine === 'protocol'
+      && ['drsuapi.bind', 'drsuapi.unbind'].includes(parsed.data.operation)) {
+      if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: { code: 'InvalidReference', message: 'DRSUAPI uses a selected network DC address and LDAP SPN, not a Service Instance or Domain ID.', retryable: false }
+        }, requestId);
+        return;
+      }
+      try {
+        const identity = this.identity;
+        let result;
+        if (parsed.data.operation === 'drsuapi.bind') {
+          const args = parsed.data.arguments;
+          if (typeof args.serverAddress !== 'string' || typeof args.servicePrincipalName !== 'string') {
+            this.send('runtime.engine.response', {
+              ok: false,
+              error: { code: 'DRSUAPI_INVALID_ARGUMENT', message: 'serverAddress and servicePrincipalName are required.', retryable: false }
+            }, requestId);
+            return;
+          }
+          await this.ensureDrsuapiEndpoints();
+          result = await this.drsuapiClientService.bind(
+            identity.labId, identity.machineId, identity.runtimeId,
+            { serverAddress: args.serverAddress, servicePrincipalName: args.servicePrincipalName },
+            requestCorrelationId
+          );
+        } else {
+          const connectionId = parsed.data.arguments.connectionId;
+          if (typeof connectionId !== 'string' || !connectionId) {
+            this.send('runtime.engine.response', {
+              ok: false,
+              error: { code: 'DRSUAPI_INVALID_ARGUMENT', message: 'connectionId is required.', retryable: false }
+            }, requestId);
+            return;
+          }
+          result = await this.drsuapiClientService.unbind(
+            identity.labId, identity.machineId, identity.runtimeId, connectionId, requestCorrelationId
+          );
+        }
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: { ...result.error, retryable: false } }, requestId);
+      } catch (cause) {
+        this.send('runtime.engine.response', {
+          ok: false,
+          error: {
+            code: 'DRSUAPI_OPERATION_FAILED',
+            message: cause instanceof Error ? cause.message : 'The Host could not complete the DRSUAPI operation.',
+            retryable: true
+          }
         }, requestId);
       }
       return;
@@ -1358,7 +1503,13 @@ export class WinLabRuntimeAdapter {
     }
 
     await this.clearLdapConnection();
+    if (this.identity) this.drsuapiClientService.dispose(
+      this.identity.labId, this.identity.machineId, this.identity.runtimeId
+    );
     this.kerberosTicketCacheService.dispose();
+    for (const unregister of this.drsuapiEndpointUnregister) unregister();
+    this.drsuapiEndpointUnregister = [];
+    this.drsuapiEndpointKey = null;
     for (const unregister of this.netlogonEndpointUnregister) unregister();
     this.netlogonEndpointUnregister = [];
     this.netlogonEndpointKey = null;

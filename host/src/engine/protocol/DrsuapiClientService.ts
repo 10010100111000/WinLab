@@ -22,7 +22,6 @@ export interface DrsuapiClientBindOptions {
 
 export interface DrsuapiClientBindResult {
   connectionId: string;
-  bindHandle: DrsuapiPolicyHandle;
   bindInfo: DrsuapiBindInfo;
   serverAddress: string;
   servicePrincipalName: string;
@@ -136,7 +135,6 @@ export class DrsuapiClientService {
         ok: true,
         result: {
           connectionId,
-          bindHandle: response.bindHandle,
           bindInfo: response.bindInfo,
           serverAddress: options.serverAddress,
           servicePrincipalName: options.servicePrincipalName
