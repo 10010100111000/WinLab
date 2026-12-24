@@ -681,6 +681,62 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     ));
     expect(overlappingResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     expect(overlappingResponse.linkedAttributeCount).toBe(0);
+
+    // DirectoryObjectRecord.lifecycle='deleted' is not an AD tombstone.
+    // A deletion newer than the caller's object high-watermark must not be
+    // skipped or projected as an ordinary object update.
+    delete replica.deletedLinkedValues['member-link-deleted'];
+    delete replica.linkedValues['member-link-deleted'];
+    replica.objects['user-2']={
+      ...replica.objects['user-2'],
+      lifecycle:'deleted',
+      usnChanged:10
+    };
+    replica.highestCommittedUsn=10;
+    const deletionRequest={...request,highWatermark:readdResponse.usnvecTo};
+    const deletionResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,deletionRequest),context
+    ));
+    expect(deletionResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(deletionResponse.objectCount).toBe(0);
+    expect(deletionResponse.usnvecTo).toEqual(readdResponse.usnvecTo);
+
+    // New objects also require a complete structural-attribute and security
+    // descriptor projection; the current bounded endpoint must fail closed.
+    replica.objects['user-2']={
+      ...replica.objects['user-2'],
+      lifecycle:'live',
+      usnChanged:1
+    };
+    replica.objects['user-4']={
+      ...object('user-4','dddddddd-2222-3333-4444-555555555555','dave',{
+        description:[{type:'string',value:'Dave record'}]
+      }),
+      partitionId:'domain-partition',
+      objectClasses:['top','user'],
+      objectSid:domainSid+'-1104',
+      parentId:'domain-root',
+      distinguishedName:'CN=dave,DC=corp,DC=test',
+      usnCreated:11,
+      usnChanged:11
+    };
+    replica.objectReplicationMetadata['user-4']={
+      objectId:'user-4',version:1,originatingChangeTime:11000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:11,localUsn:11
+    };
+    replica.attributeReplicationMetadata['user-4:description']={
+      objectId:'user-4',attributeName:'description',version:1,
+      originatingChangeTime:11000,originatingInvocationId:sourceInvocationId,
+      originatingUsn:11,localUsn:11
+    };
+    replica.highestCommittedUsn=11;
+    const creationRequest={...request,highWatermark:readdResponse.usnvecTo};
+    const creationResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,creationRequest),context
+    ));
+    expect(creationResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(creationResponse.objectCount).toBe(0);
+    expect(creationResponse.usnvecTo).toEqual(readdResponse.usnvecTo);
   });
 
   it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{
