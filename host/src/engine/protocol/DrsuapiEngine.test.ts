@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import type { LabRepository } from '../../storage/LabRepository';
+import type { LabRecord } from '../../types';
+import type { KerberosApEngine } from './KerberosApEngine';
+import type { RpcCallContext } from './RpcEngine';
+import {
+  decodeDsBindResponse,
+  decodeDsUnbindResponse,
+  DRSUAPI_DS_BIND_GUID_W2K3,
+  DRSUAPI_OPNUM,
+  DRSUAPI_WERROR,
+  encodeDsBindRequest,
+  encodeDsUnbindRequest
+} from './DrsuapiWire';
+import { createDrsuapiEndpoint } from './DrsuapiEngine';
+
+const dcId='dc-1';
+const siteGuid='11111111-2222-3333-4444-555555555555';
+const configGuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+function testLab(): LabRecord {
+  const object=(id:string,objectGuid:string,rdnValue:string,attributes:Record<string,Array<{type:'integer'|'string';value:number|string}>>={})=>({
+    id,objectGuid,partitionId:'config',objectClasses:['top'],rdnAttribute:'CN',rdnValue,
+    namingContextRoot:false,distinguishedName:'CN='+rdnValue+',CN=Configuration,DC=corp,DC=test',
+    attributes,lifecycle:'live' as const,createdAt:1,modifiedAt:1,usnCreated:1,usnChanged:1
+  });
+  const site=object('site-1',siteGuid,'Default-First-Site-Name');
+  const server=object('server-1','22222222-2222-3333-4444-555555555555','DC01');
+  const settings=object('ntds-1','33333333-2222-3333-4444-555555555555','NTDS Settings',{
+    'ms-DS-ReplicationEpoch':[{type:'integer',value:7}]
+  });
+  const root=object('config-root',configGuid,'Configuration');
+  return {
+    format:'ad-lab',schemaVersion:4,
+    metadata:{id:'lab-1',name:'Test',createdAt:1,updatedAt:1,blueprintRevision:1,runtimeRevision:1,layoutRevision:1,tags:[]},
+    blueprint:{labId:'lab-1',machines:{'machine-1':{id:'machine-1',labId:'lab-1',displayName:'DC01',kind:'windows-server',osProfileId:'ws2019',osProfileVersion:'1',hardware:{vcpu:2,memoryMB:2048},tags:[]}}},
+    runtimeState:{
+      machines:{'machine-1':{powerState:'running',bootState:'ready',domainMembership:{computerName:'DC01'}}},
+      domainControllers:{[dcId]:{id:dcId,machineId:'machine-1',domainId:'domain-1',serverObjectId:'server-1',ntdsSettingsObjectId:'ntds-1',siteId:'site-1',dsrmSecretRef:{id:'dsrm',purpose:'dsrm-password',format:'pbkdf2-sha256'},isGlobalCatalog:true,promotionState:'active',ntdsServiceState:'running'}},
+      domains:{'domain-1':{id:'domain-1',forestId:'forest-1',namingContextPartitionId:'domain-partition',rootObjectId:'domain-root',netbiosName:'CORP',dnsName:'corp.test',domainGuid:'44444444-2222-3333-4444-555555555555',domainSid:'S-1-5-21-1-2-3',ridAllocation:{nextRid:1001}}},
+      forests:{'forest-1':{id:'forest-1',rootDomainId:'domain-1',schemaPartitionId:'schema',configurationPartitionId:'config'}},
+      directoryPartitions:{config:{id:'config',forestId:'forest-1',kind:'configuration',namingContextDn:'CN=Configuration,DC=corp,DC=test',rootObjectId:'config-root'}},
+      directoryReplicas:{'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1}}
+    }
+  } as unknown as LabRecord;
+}
+
+describe('DRSUAPI DsBind and DsUnbind service state',()=>{
+  it('returns DC metadata, an association-scoped handle and negotiated extension version',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const apEngine={} as KerberosApEngine;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine,servicePrincipalName:'LDAP/dc01.corp.test',now:()=>1000
+    });
+    const operation=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const context={labId:'lab-1',associationId:'association-1'} as RpcCallContext;
+    const request=encodeDsBindRequest({
+      bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      bindInfo:{length:52,supportedExtensions:0x20000001,siteGuid:'00000000-0000-0000-0000-000000000000',pid:123,replEpoch:0,supportedExtensionsExt:0,configDnGuid:'00000000-0000-0000-0000-000000000000',supportedCapabilitiesExt:0}
+    });
+    const response=decodeDsBindResponse(await operation(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.OK);
+    expect(response.bindInfo).toMatchObject({
+      length:52,supportedExtensions:1,siteGuid, pid:0,replEpoch:7,
+      supportedExtensionsExt:0,configDnGuid:configGuid,supportedCapabilitiesExt:0
+    });
+    expect(response.bindHandle.type).toBe(0);
+    expect(response.bindHandle.uuid).not.toBe('00000000-0000-0000-0000-000000000000');
+  });
+
+  it('rejects handle reuse across associations and invalidates it after DsUnbind',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const unbind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_UNBIND)!;
+    const first={labId:'lab-1',associationId:'association-1'} as RpcCallContext;
+    const second={labId:'lab-1',associationId:'association-2'} as RpcCallContext;
+    const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),first));
+    expect(result.status).toBe(0);
+    const request=encodeDsUnbindRequest(result.bindHandle);
+    expect(decodeDsUnbindResponse(await unbind(request,second)).status).toBe(DRSUAPI_WERROR.INVALID_HANDLE);
+    const closed=decodeDsUnbindResponse(await unbind(request,first));
+    expect(closed.status).toBe(DRSUAPI_WERROR.OK);
+    expect(closed.bindHandle.uuid).toBe('00000000-0000-0000-0000-000000000000');
+    expect(decodeDsUnbindResponse(await unbind(request,first)).status).toBe(DRSUAPI_WERROR.INVALID_HANDLE);
+  });
+
+  it('removes outstanding DRS handles when the RPC association closes',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const unbind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_UNBIND)!;
+    const context={labId:'lab-1',associationId:'association-close'} as RpcCallContext;
+    const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),context));
+    endpoint.onClose?.(context.associationId);
+    expect(decodeDsUnbindResponse(await unbind(encodeDsUnbindRequest(result.bindHandle),context)).status)
+      .toBe(DRSUAPI_WERROR.INVALID_HANDLE);
+  });
+
+  it('fails closed when the Domain Controller or NTDS service is unavailable',async()=>{
+    const lab=testLab();
+    lab.runtimeState.domainControllers[dcId].ntdsServiceState='stopped';
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:null,bindInfo:null}),{
+      labId:'lab-1',associationId:'association-1'
+    } as RpcCallContext));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_UNAVAILABLE);
+  });
+});

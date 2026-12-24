@@ -1,0 +1,251 @@
+import type { LabRepository } from '../../storage/LabRepository';
+import type { DirectoryObjectRecord, LabRecord } from '../../types';
+import type { KerberosApEngine } from './KerberosApEngine';
+import { createKerberosRpcEndpoint } from './KerberosRpcEngine';
+import type { RpcCallContext, RpcEndpoint, RpcInterface } from './RpcEngine';
+import {
+  decodeDsBindRequest,
+  decodeDsUnbindRequest,
+  DRSUAPI_BIND_HANDLE_TYPE,
+  DRSUAPI_INTERFACE,
+  DRSUAPI_OPNUM,
+  DRSUAPI_WERROR,
+  encodeDsBindResponse,
+  encodeDsUnbindResponse,
+  type DrsuapiBindInfo,
+  type DrsuapiPolicyHandle
+} from './DrsuapiWire';
+
+const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
+const DRSUAPI_SUPPORTED_EXTENSION_BASE = 0x00000001;
+
+type Repository = Pick<LabRepository, 'getLab'>;
+
+interface DrsuapiDcContext {
+  dcId: string;
+  domainId: string;
+  domainDnsName: string;
+  invocationId: string;
+  siteGuid: string;
+  configDnGuid: string;
+  replEpoch: number;
+  hostname: string;
+}
+
+interface DrsuapiBindState {
+  associationId: string;
+  domainControllerId: string;
+  domainId: string;
+  invocationId: string;
+  clientBindGuid: string | null;
+  requestedExtensions: number;
+  createdAt: number;
+}
+
+export interface DrsuapiEndpointOptions {
+  endpoint: Omit<RpcEndpoint, 'interfaces' | 'onClose' | 'security'>;
+  repository: Repository;
+  apEngine: KerberosApEngine;
+  /** Normally LDAP/<dc-fqdn>, matching the DC computer account SPN. */
+  servicePrincipalName: string;
+  now?: () => number;
+}
+
+function stringAttribute(object: DirectoryObjectRecord, name: string): string | null {
+  const key = Object.keys(object.attributes || {}).find(value => value.toLowerCase() === name.toLowerCase());
+  if (!key) return null;
+  const value = object.attributes[key].find(item => item.type === 'string');
+  return value ? String(value.value) : null;
+}
+
+function integerAttribute(object: DirectoryObjectRecord, name: string): number | null {
+  const key = Object.keys(object.attributes || {}).find(value => value.toLowerCase() === name.toLowerCase());
+  if (!key) return null;
+  const value = object.attributes[key].find(item => item.type === 'integer');
+  if (!value) return null;
+  const number = Number(value.value);
+  return Number.isSafeInteger(number) && number >= 0 && number <= 0xffffffff ? number : null;
+}
+
+async function getDcContext(
+  repository: Repository,
+  labId: string,
+  machineId: string
+): Promise<DrsuapiDcContext | null> {
+  let lab: LabRecord;
+  try { lab = await repository.getLab(labId); }
+  catch { return null; }
+
+  const machine = lab.runtimeState.machines[machineId];
+  if (!machine || machine.powerState !== 'running' || machine.bootState !== 'ready') return null;
+
+  const controllers = Object.values(lab.runtimeState.domainControllers).filter(dc =>
+    dc.machineId === machineId && dc.promotionState === 'active' && dc.ntdsServiceState === 'running');
+  if (controllers.length !== 1) return null;
+  const dc = controllers[0];
+  const domain = lab.runtimeState.domains[dc.domainId];
+  if (!domain) return null;
+  const forest = lab.runtimeState.forests[domain.forestId];
+  if (!forest) return null;
+  const configurationPartition = lab.runtimeState.directoryPartitions[forest.configurationPartitionId];
+  if (!configurationPartition) return null;
+
+  const replicas = Object.values(lab.runtimeState.directoryReplicas).filter(replica =>
+    replica.domainControllerId === dc.id
+    && replica.partitionId === configurationPartition.id
+    && replica.mode === 'writable');
+  if (replicas.length !== 1) return null;
+  const replica = replicas[0];
+  const server = replica.objects[dc.serverObjectId];
+  const settings = replica.objects[dc.ntdsSettingsObjectId];
+  const site = dc.siteId ? replica.objects[dc.siteId] : undefined;
+  const configRoot = replica.objects[configurationPartition.rootObjectId];
+  if (!server || !settings || !site || !configRoot
+    || [server, settings, site, configRoot].some(object => object.lifecycle !== 'live')) return null;
+
+  const hostname = machine.domainMembership?.computerName || server.rdnValue;
+  if (!hostname || !replica.invocationId) return null;
+  return {
+    dcId: dc.id,
+    domainId: domain.id,
+    domainDnsName: domain.dnsName,
+    invocationId: replica.invocationId,
+    siteGuid: site.objectGuid,
+    configDnGuid: configRoot.objectGuid,
+    replEpoch: integerAttribute(settings, 'ms-DS-ReplicationEpoch') ?? 0,
+    hostname: hostname.toLowerCase()
+  };
+}
+
+function negotiatedInfoLength(request: DrsuapiBindInfo | null): 28 | 48 | 52 {
+  if (request && request.length >= 52) return 52;
+  if (request && request.length >= 48) return 48;
+  return 28;
+}
+
+function createLocalBindInfo(dc: DrsuapiDcContext, request: DrsuapiBindInfo | null): DrsuapiBindInfo {
+  const length = negotiatedInfoLength(request);
+  return {
+    length,
+    // Do not advertise GetNCChanges versions or compression until those
+    // operations are implemented and verified by this Host.
+    supportedExtensions: DRSUAPI_SUPPORTED_EXTENSION_BASE,
+    siteGuid: dc.siteGuid,
+    pid: 0,
+    replEpoch: dc.replEpoch,
+    ...(length >= 48 ? {
+      supportedExtensionsExt: 0,
+      configDnGuid: dc.configDnGuid
+    } : {}),
+    ...(length >= 52 ? { supportedCapabilitiesExt: 0 } : {})
+  };
+}
+
+function key(associationId: string, handle: DrsuapiPolicyHandle): string {
+  return associationId + ':' + handle.type + ':' + handle.uuid.toLowerCase();
+}
+
+function zeroHandle(): DrsuapiPolicyHandle {
+  return { type: DRSUAPI_BIND_HANDLE_TYPE, uuid: ZERO_GUID };
+}
+
+/**
+ * Installs the first bounded DRSUAPI slice on a Kerberos-authenticated,
+ * Privacy-protected RPC endpoint. DsBind handles are scoped to one RPC
+ * association and are invalidated on Unbind or association close.
+ */
+export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpoint {
+  if (!options.servicePrincipalName || !options.endpoint.labId || !options.endpoint.machineId) {
+    throw new Error('DRSUAPI requires a Lab, Domain Controller Machine and LDAP service SPN.');
+  }
+  const now = options.now ?? (() => Date.now());
+  const handles = new Map<string, DrsuapiBindState>();
+
+  const bind: RpcInterface['operations'] extends ReadonlyMap<number, infer T> ? T : never =
+    async (stub, context: RpcCallContext) => {
+      let request;
+      try { request = decodeDsBindRequest(stub); }
+      catch {
+        return encodeDsBindResponse({
+          bindInfo: null,
+          bindHandle: zeroHandle(),
+          status: DRSUAPI_WERROR.INVALID_PARAMETER
+        });
+      }
+      const dc = await getDcContext(options.repository, context.labId, options.endpoint.machineId);
+      if (!dc) {
+        return encodeDsBindResponse({
+          bindInfo: null,
+          bindHandle: zeroHandle(),
+          status: DRSUAPI_WERROR.DS_UNAVAILABLE
+        });
+      }
+      const bindHandle: DrsuapiPolicyHandle = {
+        type: DRSUAPI_BIND_HANDLE_TYPE,
+        uuid: crypto.randomUUID()
+      };
+      const state: DrsuapiBindState = {
+        associationId: context.associationId,
+        domainControllerId: dc.dcId,
+        domainId: dc.domainId,
+        invocationId: dc.invocationId,
+        clientBindGuid: request.bindGuid,
+        requestedExtensions: request.bindInfo?.supportedExtensions ?? 0,
+        createdAt: now()
+      };
+      handles.set(key(context.associationId, bindHandle), state);
+      return encodeDsBindResponse({
+        bindInfo: createLocalBindInfo(dc, request.bindInfo),
+        bindHandle,
+        status: DRSUAPI_WERROR.OK
+      });
+    };
+
+  const unbind: RpcInterface['operations'] extends ReadonlyMap<number, infer T> ? T : never =
+    async (stub, context: RpcCallContext) => {
+      let handle: DrsuapiPolicyHandle;
+      try { handle = decodeDsUnbindRequest(stub); }
+      catch {
+        return encodeDsUnbindResponse(zeroHandle(), DRSUAPI_WERROR.INVALID_PARAMETER);
+      }
+      const handleKey = key(context.associationId, handle);
+      const state = handles.get(handleKey);
+      if (handle.type !== DRSUAPI_BIND_HANDLE_TYPE || !state || state.associationId !== context.associationId) {
+        return encodeDsUnbindResponse(zeroHandle(), DRSUAPI_WERROR.INVALID_HANDLE);
+      }
+      handles.delete(handleKey);
+      return encodeDsUnbindResponse(zeroHandle(), DRSUAPI_WERROR.OK);
+    };
+
+  const drsuapiInterface: RpcInterface = {
+    syntax: DRSUAPI_INTERFACE,
+    operations: new Map([
+      [DRSUAPI_OPNUM.DS_BIND, bind],
+      [DRSUAPI_OPNUM.DS_UNBIND, unbind]
+    ])
+  };
+
+  const baseEndpoint = {
+    ...options.endpoint,
+    available: async (context: RpcCallContext) =>
+      await options.endpoint.available(context)
+      && !!await getDcContext(options.repository, context.labId, options.endpoint.machineId)
+  };
+  const secureEndpoint = createKerberosRpcEndpoint(
+    baseEndpoint,
+    [drsuapiInterface],
+    options.apEngine,
+    options.servicePrincipalName,
+    [DRSUAPI_OPNUM.DS_BIND, DRSUAPI_OPNUM.DS_UNBIND]
+  );
+
+  return {
+    ...secureEndpoint,
+    onClose: associationId => {
+      for (const [handleKey, state] of handles) {
+        if (state.associationId === associationId) handles.delete(handleKey);
+      }
+      secureEndpoint.onClose?.(associationId);
+    }
+  };
+}
