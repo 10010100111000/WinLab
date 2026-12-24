@@ -11,7 +11,7 @@ import {
   decodeDsBindResponse,
   decodeDsUnbindResponse,
   DRSUAPI_BIND_HANDLE_TYPE,
-  DRSUAPI_DS_BIND_GUID_W2K3,
+  DRSUAPI_NTDSAPI_CLIENT_GUID,
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
@@ -60,14 +60,13 @@ function fail<T>(code: string, message: string): DrsuapiClientResult<T> {
 
 function clientBindInfo(): DrsuapiBindInfo {
   return {
-    length: 52,
+    // Non-DC callers use the 28-byte base structure. ConfigObjGUID,
+    // dwFlagsExt and dwExtCaps are DC-side fields and are not sent here.
+    length: 28,
     supportedExtensions: DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,
     siteGuid: ZERO_GUID,
     pid: 0,
-    replEpoch: 0,
-    supportedExtensionsExt: 0,
-    configDnGuid: ZERO_GUID,
-    supportedCapabilitiesExt: 0
+    replEpoch: 0
   };
 }
 
@@ -120,7 +119,7 @@ export class DrsuapiClientService {
       if (!connected.ok) return fail(connected.error.code, connected.error.message);
       association = connected.result;
       const request = encodeDsBindRequest({
-        bindGuid: DRSUAPI_DS_BIND_GUID_W2K3,
+        bindGuid: DRSUAPI_NTDSAPI_CLIENT_GUID,
         bindInfo: clientBindInfo()
       });
       const call = await association.call(DRSUAPI_OPNUM.DS_BIND, request, correlationId + '-dsbind');

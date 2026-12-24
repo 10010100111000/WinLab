@@ -7,6 +7,8 @@ import {
   DRSUAPI_WERROR,
   DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
   DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,
+  DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,
+  DRSUAPI_NTDSAPI_CLIENT_GUID,
   DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6,
   DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10,
   DRSUAPI_SUPPORTED_EXTENSION_RESTORE_USN_OPTIMIZATION,
@@ -26,7 +28,7 @@ import { DRSUAPI_RPC_PORT } from './DrsuapiEngine';
 
 const handle:DrsuapiPolicyHandle={type:0,uuid:'12345678-1234-4abc-8def-0123456789ab'};
 const bindInfo:DrsuapiBindInfo={
-  length:52,supportedExtensions:DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,siteGuid:'11111111-2222-3333-4444-555555555555',
+  length:52,supportedExtensions:DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS,siteGuid:'11111111-2222-3333-4444-555555555555',
   pid:0,replEpoch:0,supportedExtensionsExt:0,
   configDnGuid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',supportedCapabilitiesExt:0
 };
@@ -86,6 +88,9 @@ describe('DRSUAPI client association lifecycle',()=>{
     if(!bound.ok) return;
     expect(bound.result.bindInfo).toEqual(bindInfo);
     const bindRequest=decodeDsBindRequest(call.mock.calls[0][1]!);
+    expect(bindRequest.bindGuid).toBe(DRSUAPI_NTDSAPI_CLIENT_GUID);
+    expect(bindRequest.bindInfo?.length).toBe(28);
+    expect(bindRequest.bindInfo?.configDnGuid).toBeUndefined();
     expect(bindRequest.bindInfo?.supportedExtensions).toBe(DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS);
     expect(service.activeSessionCount).toBe(1);
     expect(cache.getServiceTicket).toHaveBeenCalledWith('lab-1','machine-1','runtime-1',{

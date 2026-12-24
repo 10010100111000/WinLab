@@ -15,7 +15,10 @@ export const DRSUAPI_OPNUM = {
   DS_GET_NC_CHANGES: 3
 } as const;
 
-export const DRSUAPI_DS_BIND_GUID = 'e24d201a-4fd6-11d1-a3da-0000f875ae0d';
+// MS-DRSR NTDSAPI_CLIENT_GUID used by non-DC DRSUAPI callers.
+export const DRSUAPI_NTDSAPI_CLIENT_GUID = 'e24d201a-4fd6-11d1-a3da-0000f875ae0d';
+// Legacy name retained for existing protocol fixtures.
+export const DRSUAPI_DS_BIND_GUID = DRSUAPI_NTDSAPI_CLIENT_GUID;
 export const DRSUAPI_DS_BIND_GUID_W2K = '6abec3d1-3054-41c8-a362-5a0c5b7d5d71';
 export const DRSUAPI_DS_BIND_GUID_W2K3 = '6afab99c-6e26-464a-975f-f58f105218bc';
 export const DRSUAPI_BIND_HANDLE_TYPE = 0;
@@ -27,6 +30,7 @@ export const DRSUAPI_SUPPORTED_EXTENSION_INSTANCE_TYPE_NOT_REQ_ON_MOD = 0x000010
 export const DRSUAPI_SUPPORTED_EXTENSION_POST_BETA3 = 0x00080000;
 export const DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V5 = 0x02000000;
 export const DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6 = 0x04000000;
+export const DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION = 0x00008000;
 export const DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10 = 0x20000000;
 
 // Compatibility/reserved bits which the specification says SHOULD/MUST be set
@@ -38,15 +42,22 @@ export const DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS =
   | DRSUAPI_SUPPORTED_EXTENSION_POST_BETA3
   | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V5;
 
-// The client can decode V6 replies and encode V10 requests.
+// A non-DC client advertises the reply version it can receive and strong
+// encryption support. GETCHGREPLY_V6 is a client-context flag: it asks the
+// server to select a V6 response when the server supports that response level.
 export const DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS =
+  DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6
+  | DRSUAPI_SUPPORTED_EXTENSION_STRONG_ENCRYPTION;
+
+// Server-side capabilities for a V10 request and V6 response.
+export const DRSUAPI_SERVER_GET_NC_CHANGES_EXTENSIONS =
   DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS
   | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6
   | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10;
 
 // MS-DRSR 4.1.3.2 lists GETCHGREQ_V10 + RESTORE_USN_OPTIMIZATION as the
-// server-side prerequisite for a V10 request. The client separately requires
-// GETCHGREPLY_V6 because its reply decoder only accepts that response level.
+// server-side prerequisite for a V10 request. GETCHGREPLY_V6 is a separate
+// server response capability; the client must also set that bit in its bind flags.
 export const DRSUAPI_REQUIRED_GET_NC_CHANGES_EXTENSIONS =
   DRSUAPI_SUPPORTED_EXTENSION_RESTORE_USN_OPTIMIZATION
   | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6

@@ -7,6 +7,7 @@ import {
   decodeDsBindResponse,
   decodeDsUnbindResponse,
   DRSUAPI_DS_BIND_GUID_W2K3,
+  DRSUAPI_NTDSAPI_CLIENT_GUID,
   DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
@@ -90,7 +91,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const operation=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const context=rpcContext('association-1');
     const request=encodeDsBindRequest({
-      bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,
+      bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,
       bindInfo:{length:52,supportedExtensions:0x20000001,siteGuid:'00000000-0000-0000-0000-000000000000',pid:123,replEpoch:0,supportedExtensionsExt:0,configDnGuid:'00000000-0000-0000-0000-000000000000',supportedCapabilitiesExt:0}
     });
     const response=decodeDsBindResponse(await operation(request,context));
@@ -129,7 +130,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const unbind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_UNBIND)!;
     const first=rpcContext('association-1');
     const second=rpcContext('association-2');
-    const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),first));
+    const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),first));
     expect(result.status).toBe(0);
     const request=encodeDsUnbindRequest(result.bindHandle);
     expect(decodeDsUnbindResponse(await unbind(request,second)).status).toBe(DRSUAPI_WERROR.INVALID_HANDLE);
@@ -149,7 +150,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const unbind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_UNBIND)!;
     const context=rpcContext('association-close');
-    const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const result=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     endpoint.onClose?.(context.associationId);
     expect(decodeDsUnbindResponse(await unbind(encodeDsUnbindRequest(result.bindHandle),context)).status)
       .toBe(DRSUAPI_WERROR.INVALID_HANDLE);
@@ -165,7 +166,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-denied');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
@@ -194,7 +195,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-allowed');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
@@ -222,7 +223,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
     const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
     const context=rpcContext('replication-wrong-nc');
-    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),context));
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
       destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
       sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
@@ -241,7 +242,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
     });
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
-    const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),{
+    const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),{
       ...rpcContext('anonymous-association',false)
     }));
     expect(response.status).toBe(DRSUAPI_WERROR.ACCESS_DENIED);
@@ -256,7 +257,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
     });
     const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
-    const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_DS_BIND_GUID_W2K3,bindInfo:null}),{
+    const response=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),{
       ...rpcContext('association-1')
     }));
     expect(response.status).toBe(DRSUAPI_WERROR.DS_UNAVAILABLE);
