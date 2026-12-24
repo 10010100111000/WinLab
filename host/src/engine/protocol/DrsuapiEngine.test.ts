@@ -6,7 +6,6 @@ import type { RpcCallContext } from './RpcEngine';
 import {
   decodeDsBindResponse,
   decodeDsUnbindResponse,
-  DRSUAPI_DS_BIND_GUID_W2K3,
   DRSUAPI_NTDSAPI_CLIENT_GUID,
   DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
   DRSUAPI_OPNUM,
