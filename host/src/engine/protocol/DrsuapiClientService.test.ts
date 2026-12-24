@@ -33,8 +33,8 @@ const bindInfo:DrsuapiBindInfo={
   configDnGuid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',supportedCapabilitiesExt:0
 };
 const getChangesRequest:DrsuapiGetNCChangesRequest10={
-  destinationDsaGuid:'6afab99c-6e26-464a-975f-f58f105218bc',
-  sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+  destinationDsaGuid:'66666666-2222-3333-4444-555555555555',
+  sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
   namingContext:{guid:'44444444-2222-3333-4444-555555555555',sid:'S-1-5-21-1-2-3',dn:'DC=corp,DC=test'},
   highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
   replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0

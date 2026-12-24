@@ -29,6 +29,8 @@ const siteGuid='11111111-2222-3333-4444-555555555555';
 const configGuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const domainGuid='44444444-2222-3333-4444-555555555555';
 const domainSid='S-1-5-21-1-2-3';
+const sourceInvocationId='55555555-2222-3333-4444-555555555555';
+const destinationDsaGuid='66666666-2222-3333-4444-555555555555';
 const identity={clientName:'alice',clientSid:'S-1-5-21-1-2-3-1101',realm:'corp.test',groupSids:['S-1-5-21-1-2-3-513'],extraSids:[]};
 const rpcContext=(associationId:string,authenticated=true):RpcCallContext=>({
   labId:'lab-1',associationId,correlationId:'drsuapi-test',path:{} as RpcCallContext['path'],
@@ -47,6 +49,8 @@ function testLab(): LabRecord {
     'ms-DS-ReplicationEpoch':[{type:'integer',value:7}]
   });
   const root=object('config-root',configGuid,'Configuration');
+  const destinationServer=object('server-2','77777777-2222-3333-4444-555555555555','DC02');
+  const destinationSettings=object('ntds-2',destinationDsaGuid,'NTDS Settings');
   const domainRoot={
     ...object('domain-root',domainGuid,'corp'),
     partitionId:'domain-partition',
@@ -64,8 +68,14 @@ function testLab(): LabRecord {
     metadata:{id:'lab-1',name:'Test',createdAt:1,updatedAt:1,blueprintRevision:1,runtimeRevision:1,layoutRevision:1,tags:[]},
     blueprint:{labId:'lab-1',machines:{'machine-1':{id:'machine-1',labId:'lab-1',displayName:'DC01',kind:'windows-server',osProfileId:'ws2019',osProfileVersion:'1',hardware:{vcpu:2,memoryMB:2048},tags:[]}}},
     runtimeState:{
-      machines:{'machine-1':{powerState:'running',bootState:'ready',domainMembership:{computerName:'DC01'}}},
-      domainControllers:{[dcId]:{id:dcId,machineId:'machine-1',domainId:'domain-1',serverObjectId:'server-1',ntdsSettingsObjectId:'ntds-1',siteId:'site-1',dsrmSecretRef:{id:'dsrm',purpose:'dsrm-password',format:'pbkdf2-sha256'},isGlobalCatalog:true,promotionState:'active',ntdsServiceState:'running'}},
+      machines:{
+        'machine-1':{powerState:'running',bootState:'ready',domainMembership:{computerName:'DC01'}},
+        'machine-2':{powerState:'running',bootState:'ready',domainMembership:{computerName:'DC02'}}
+      },
+      domainControllers:{
+        [dcId]:{id:dcId,machineId:'machine-1',domainId:'domain-1',serverObjectId:'server-1',ntdsSettingsObjectId:'ntds-1',siteId:'site-1',dsrmSecretRef:{id:'dsrm',purpose:'dsrm-password',format:'pbkdf2-sha256'},isGlobalCatalog:true,promotionState:'active',ntdsServiceState:'running'},
+        'dc-2':{id:'dc-2',machineId:'machine-2',domainId:'domain-1',serverObjectId:'server-2',ntdsSettingsObjectId:'ntds-2',siteId:'site-1',dsrmSecretRef:{id:'dsrm-2',purpose:'dsrm-password',format:'pbkdf2-sha256'},isGlobalCatalog:true,promotionState:'active',ntdsServiceState:'running'}
+      },
       domains:{'domain-1':{id:'domain-1',forestId:'forest-1',namingContextPartitionId:'domain-partition',rootObjectId:'domain-root',netbiosName:'CORP',dnsName:'corp.test',domainGuid:'44444444-2222-3333-4444-555555555555',domainSid:'S-1-5-21-1-2-3',ridAllocation:{nextRid:1001}}},
       forests:{'forest-1':{id:'forest-1',rootDomainId:'domain-1',schemaPartitionId:'schema',configurationPartitionId:'config'}},
       directoryPartitions:{
@@ -73,7 +83,7 @@ function testLab(): LabRecord {
         'domain-partition':{id:'domain-partition',forestId:'forest-1',kind:'domain',namingContextDn:'DC=corp,DC=test',rootObjectId:'domain-root',domainId:'domain-1'}
       },
       directoryReplicas:{
-        'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1},
+        'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root,'server-2':destinationServer,'ntds-2':destinationSettings},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1},
         'domain-replica':{id:'domain-replica',partitionId:'domain-partition',domainControllerId:dcId,mode:'writable',objects:{'domain-root':domainRoot},securityDescriptors:{'domain-root-sd':domainRootDescriptor},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1}
       }
     }
@@ -169,8 +179,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-denied');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
@@ -201,8 +211,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-allowed');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
@@ -230,8 +240,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-get-changes-only');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
@@ -259,8 +269,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-selected-attributes');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
@@ -289,8 +299,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-unknown-attribute');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
@@ -312,14 +322,59 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-unsupported-flags');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:1,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
     });
     const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
     expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+  });
+
+
+  it('rejects a destination GUID that is not an active destination DSA object',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-invalid-destination');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid:'88888888-2222-3333-4444-555555555555',
+      sourceDsaInvocationId:sourceInvocationId,
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER);
+  });
+
+  it('rejects a source invocation ID or high-watermark from a different replication epoch',async()=>{
+    const lab=testLab();
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-invalid-source-epoch');
+    const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
+    const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
+      destinationDsaGuid,
+      sourceDsaInvocationId:'99999999-2222-3333-4444-555555555555',
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:8n,usnReserved:0n,usnHighPropUpdate:0n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
+    });
+    const response=decodeDsGetNCChangesResponse6(await getChanges(request,context));
+    expect(response.status).toBe(DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER);
   });
 
   it('rejects a GetNCChanges request for a different naming context',async()=>{
@@ -339,8 +394,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     const context=rpcContext('replication-wrong-nc');
     const bound=decodeDsBindResponse(await bind(encodeDsBindRequest({bindGuid:DRSUAPI_NTDSAPI_CLIENT_GUID,bindInfo:null}),context));
     const request=encodeDsGetNCChangesRequest10(bound.bindHandle,{
-      destinationDsaGuid:DRSUAPI_DS_BIND_GUID_W2K3,
-      sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=other,DC=test'},
       highWatermark:{usnHighObjUpdate:0n,usnReserved:0n,usnHighPropUpdate:0n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0

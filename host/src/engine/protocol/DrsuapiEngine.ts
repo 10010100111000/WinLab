@@ -278,7 +278,10 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     // particular, do not accept secret-processing or extended-operation flags
     // that would change the access-control decision.
     if (request.replicaFlags !== 0 || request.extendedOp !== 0
-      || request.fsmoInfo !== 0n || request.moreFlags !== 0) {
+      || request.fsmoInfo !== 0n || request.moreFlags !== 0
+      || request.highWatermark.usnReserved !== 0n
+      || request.maxObjectCount < 1 || request.maxObjectCount > 10000
+      || request.maxNdrSize < 1 || request.maxNdrSize > 16 * 1024 * 1024) {
       return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
     }
 
@@ -305,6 +308,35 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       return response(DRSUAPI_WERROR.DS_UNAVAILABLE, dc.ntdsSettingsGuid, dc.invocationId);
     }
     const replica = replicas[0];
+    if (request.sourceDsaInvocationId.toLowerCase() !== dc.invocationId.toLowerCase()
+      || request.highWatermark.usnHighObjUpdate > BigInt(replica.highestCommittedUsn)
+      || request.highWatermark.usnHighPropUpdate > BigInt(replica.highestCommittedUsn)) {
+      return response(DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+
+    const forest = lab.runtimeState.forests[domain.forestId];
+    const configurationPartition = forest
+      ? lab.runtimeState.directoryPartitions[forest.configurationPartitionId]
+      : undefined;
+    const configurationReplica = configurationPartition
+      ? Object.values(lab.runtimeState.directoryReplicas).find(candidate =>
+        candidate.domainControllerId === dc.dcId
+        && candidate.partitionId === configurationPartition.id
+        && candidate.mode === 'writable')
+      : undefined;
+    const destinationDc = Object.values(lab.runtimeState.domainControllers).find(candidate => {
+      if (candidate.id === dc.dcId || candidate.domainId !== dc.domainId
+        || candidate.promotionState !== 'active' || candidate.ntdsServiceState !== 'running') return false;
+      const machine = lab.runtimeState.machines[candidate.machineId];
+      const settings = configurationReplica?.objects[candidate.ntdsSettingsObjectId];
+      return !!machine && machine.powerState === 'running' && machine.bootState === 'ready'
+        && !!settings && settings.lifecycle === 'live'
+        && settings.objectGuid.toLowerCase() === request.destinationDsaGuid.toLowerCase();
+    });
+    if (!destinationDc) {
+      return response(DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER, dc.ntdsSettingsGuid, dc.invocationId);
+    }
+
     const root = replica.objects[partition.rootObjectId];
     if (!root || root.lifecycle !== 'live'
       || root.objectGuid.toLowerCase() !== request.namingContext.guid.toLowerCase()
