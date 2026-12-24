@@ -37,6 +37,15 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(DRSUAPI_GET_CHANGES_RIGHT_GUID).toBe('1131f6aa-9c07-11d1-f79f-00c04fc2dcd2');
   });
 
+
+  it('places the DSNAME conformant-array maximum count before its structure fields',()=>{
+    const encoded=encodeDsGetNCChangesRequest10(handle,request);
+    const view=new DataView(encoded.buffer,encoded.byteOffset,encoded.byteLength);
+    const dsnameOffset=56; // policy handle + request level + two GUIDs
+    expect(view.getUint32(dsnameOffset,true)).toBe(request.namingContext.dn.length+1);
+    expect(view.getUint32(dsnameOffset+8,true)).toBe(28); // dom_sid28 size
+  });
+
   it('encodes a valid empty level-6 error response with both DRS and RPC status',()=>{
     const response=decodeDsGetNCChangesResponse6(encodeDsGetNCChangesResponse6({
       sourceDsaGuid:'33333333-2222-3333-4444-555555555555',

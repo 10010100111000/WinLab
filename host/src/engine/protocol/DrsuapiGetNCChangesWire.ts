@@ -107,22 +107,25 @@ function writeObjectIdentifier(writer: NdrWriter, value: DrsuapiReplicaObjectIde
   check(typeof value.dn==='string' && value.dn.length<=32768 && !value.dn.includes('\0'),
     'Invalid DRSUAPI naming context DN.');
   const inner=new NdrWriter();
-  inner.u32(0);
+  // DSNAME ends in a conformant UTF-16 array. NDR32 moves its maximum
+  // element count to the beginning of the containing structure.
+  inner.u32(value.dn.length+1);
+  inner.u32(0); // structLen, patched below
   inner.u32(28);
   writeGuid(inner,value.guid);
   writeSid28(inner,value.sid);
   inner.u32(value.dn.length);
-  inner.u32(value.dn.length+1); // conformant array maximum count, including UTF-16 terminator
   for(let i=0;i<value.dn.length;i++) inner.u16(value.dn.charCodeAt(i));
   inner.u16(0);
   inner.align(4);
   const bytes=inner.finish();
-  new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(0,bytes.length-4,true);
+  new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).setUint32(4,bytes.length-4,true);
   writer.bytes(bytes);
 }
 
 function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier {
   const start=reader.remaining;
+  const dnArrayCount=reader.u32();
   const ndrSize=reader.u32();
   const sidSize=reader.u32();
   check(sidSize===28,'Unsupported DRSUAPI SID structure size.');
@@ -130,7 +133,6 @@ function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier
   const sid=readSid28(reader);
   const dnLength=reader.u32();
   check(dnLength<=32768,'DRSUAPI naming context DN exceeds the limit.');
-  const dnArrayCount=reader.u32();
   check(dnArrayCount===dnLength+1,'DRSUAPI naming context DN array count mismatch.');
   let dn='';
   for(let i=0;i<dnLength;i++) {
