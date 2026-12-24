@@ -399,15 +399,13 @@ function buildDrsuapiPendingObject(
   pending.sort((a,b)=>a.localUsn<b.localUsn?-1:a.localUsn>b.localUsn?1:a.attribute.oid.localeCompare(b.attribute.oid));
   const parent=object.parentId?replica.objects[object.parentId]:undefined;
   if(object.parentId&&(!parent||parent.lifecycle!=='live')) throw new Error('A replicated Directory object has no live parent.');
-  const includesNameAttribute=pending.some(item=>item.attribute.oid===
-    [...DRSUAPI_ATTRIBUTE_BY_OID.values()].find(definition=>definition.name.toLowerCase()==='name')?.oid);
   return {
     sourceObject:object,
     object:{
       identifier:{guid:object.objectGuid,sid:object.objectSid||'',dn:object.distinguishedName},
       flags:DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
       isNamingContextPrefix:object.namingContextRoot||object.id===partitionRootId,
-      ...(includesNameAttribute&&parent?{parentGuid:parent.objectGuid}:{}),
+      ...(parent?{parentGuid:parent.objectGuid}:{}),
       attributes:pending.map(item=>item.attribute)
     },
     attributes:pending,linkedAttributes:[],
