@@ -99,6 +99,7 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
         dn:'CN=alice,DC=corp,DC=example,DC=test'
       },
       parentGuid:'99999999-2222-3333-4444-555555555555',
+      flags:1,
       isNamingContextPrefix:false,
       attributes:[{
         oid:'1.2.840.113556.1.4.221',
@@ -137,6 +138,7 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
         sid:'',
         dn:'OU=People,DC=corp,DC=example,DC=test'
       },
+      flags:1,
       isNamingContextPrefix:false,
       attributes:[]
     };

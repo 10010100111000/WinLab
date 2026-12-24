@@ -5,6 +5,7 @@ export const DRSUAPI_GET_CHANGES_RIGHT_GUID = '1131f6aa-9c07-11d1-f79f-00c04fc2d
 export const DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID = '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2';
 export const DRSUAPI_GET_CHANGES_REQUEST_LEVEL = 10;
 export const DRSUAPI_GET_CHANGES_REPLY_LEVEL = 6;
+export const DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER = 0x00000001;
 
 export interface DrsuapiReplicaObjectIdentifier {
   guid: string;
@@ -29,6 +30,8 @@ export interface DrsuapiReplicaAttribute {
 
 export interface DrsuapiReplicaObject {
   identifier: DrsuapiReplicaObjectIdentifier;
+  /** DRSUAPI_DS_REPLICA_OBJECT_* flags; this slice emits FROM_MASTER only. */
+  flags: number;
   isNamingContextPrefix: boolean;
   parentGuid?: string;
   attributes: DrsuapiReplicaAttribute[];
@@ -304,7 +307,9 @@ function writeReplicaObjectReferent(
   // node. pNextEntInf is therefore NULL; later pages advance by USN_VECTOR.
   writer.u32(0); // pNextEntInf
   writeUniquePointer(writer,deferred,nextReferent,()=>writeObjectIdentifier(writer,object.identifier));
-  writer.u32(0); // ENTINF.ulFlags
+  check(object.flags === DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
+    'Unsupported DRSUAPI replica object flags.');
+  writer.u32(object.flags); // ENTINF.ulFlags
   writer.u32(object.attributes.length);
   writeUniquePointer(writer,deferred,nextReferent,object.attributes.length
     ? ()=>writeAttributeArrayReferent(writer,deferred,nextReferent,object.attributes,attributeTypes)
@@ -408,6 +413,7 @@ function readAttributeArrayReferent(
 
 interface DecodedReplicaObjectInternal {
   identifier?:DrsuapiReplicaObjectIdentifier;
+  flags:number;
   isNamingContextPrefix:boolean;
   parentGuid?:string;
   attributes:DecodedAttributeHeader[];
@@ -427,13 +433,15 @@ function readReplicaObjectReferent(
   const parentGuidPointer=reader.u32();
   const metadataPointer=reader.u32();
   check(nextPointer===0,'Multi-node DRSUAPI object lists are not supported in this slice.');
-  check(namePointer!==0 && objectFlags===0 && (isNamingContextPrefix===0 || isNamingContextPrefix===1),
+  check(namePointer!==0 && objectFlags===DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER
+    && (isNamingContextPrefix===0 || isNamingContextPrefix===1),
     'Invalid DRSUAPI REPLENTINFLIST fixed fields.');
   check(attributeCount<=1_048_576
     && ((attributeCount===0)===(attributePointer===0))
     && ((attributeCount===0)===(metadataPointer===0)),
   'Invalid DRSUAPI attribute or metadata pointer.');
   const result:DecodedReplicaObjectInternal={
+    flags:objectFlags,
     isNamingContextPrefix:isNamingContextPrefix===1,
     attributes:[]
   };
@@ -828,6 +836,7 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
     check(!!object.identifier,'DRSUAPI replicated object is missing its DSNAME.');
     return {
       identifier:object.identifier,
+      flags:object.flags,
       isNamingContextPrefix:object.isNamingContextPrefix,
       ...(object.parentGuid?{parentGuid:object.parentGuid}:{}),
       attributes:object.attributes.map(attribute=>({
