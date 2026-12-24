@@ -792,6 +792,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         : left.sourceObject.distinguishedName.localeCompare(right.sourceObject.distinguishedName));
 
       const selected = candidates[0];
+      let selectedObject:DrsuapiReplicaObject|undefined;
       let selectedAttributes:DrsuapiPendingAttribute[] = [];
       let selectedLinkedAttributes:DrsuapiPendingLinkedAttribute[]=[];
       let moreData = false;
@@ -802,41 +803,52 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       };
 
       if (selected) {
-        const otherFirstUsn = candidates.slice(1)
-          .reduce<bigint | null>((current,item) =>
-            current === null || item.firstUsn < current ? item.firstUsn : current, null);
-        if (otherFirstUsn !== null && otherFirstUsn === selected.firstUsn) {
-          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
-        }
-        const boundary = otherFirstUsn === null
+        // A page may contain several linked-value changes from different
+        // source objects when their first local USN is identical. Advancing
+        // the cursor past that USN while sending only one source would lose
+        // the other links on the next request.
+        const nextFirstUsn=candidates.find(item=>item.firstUsn>selected.firstUsn)?.firstUsn ?? null;
+        const boundary=nextFirstUsn===null
           ? BigInt(replica.highestCommittedUsn)
-          : otherFirstUsn - 1n;
-        selectedAttributes = selected.attributes.filter(item => item.localUsn <= boundary);
-        selectedLinkedAttributes=selected.linkedAttributes.filter(item=>item.localUsn<=boundary);
+          : nextFirstUsn-1n;
+        const pageCandidates=candidates.filter(item=>item.firstUsn<=boundary);
+        selectedAttributes=pageCandidates.flatMap(item=>
+          item.attributes.filter(attribute=>attribute.localUsn<=boundary));
+        selectedLinkedAttributes=pageCandidates.flatMap(item=>
+          item.linkedAttributes.filter(link=>link.localUsn<=boundary));
+        const objectCandidates=pageCandidates.filter(item=>
+          item.attributes.some(attribute=>attribute.localUsn<=boundary));
+        if(objectCandidates.length>1) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+        }
         selectedLinkedAttributes.sort(compareDrsuapiLinkedAttributes);
         const pageEventCount=selectedAttributes.length+selectedLinkedAttributes.length;
         if(pageEventCount===0) {
           return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         }
 
-        const pendingCount = candidates.reduce((total,item) =>
+        const pendingCount=candidates.reduce((total,item)=>
           total+item.attributes.length+item.linkedAttributes.length,0);
-        moreData = pendingCount > pageEventCount;
-        const pageHighProp = [
+        moreData=pendingCount>pageEventCount;
+        const pageHighProp=[
           ...selectedAttributes.map(item=>item.localUsn),
           ...selectedLinkedAttributes.map(item=>item.localUsn)
         ].reduce((current,item)=>item>current?item:current,highProp);
-        nextHighWatermark = moreData ? {
-          usnHighObjUpdate: highObj,
-          usnReserved: 0n,
-          usnHighPropUpdate: pageHighProp
-        } : {
-          usnHighObjUpdate: BigInt(replica.highestCommittedUsn),
-          usnReserved: 0n,
-          usnHighPropUpdate: BigInt(replica.highestCommittedUsn)
+        nextHighWatermark=moreData?{
+          usnHighObjUpdate:highObj,
+          usnReserved:0n,
+          usnHighPropUpdate:pageHighProp
+        }:{
+          usnHighObjUpdate:BigInt(replica.highestCommittedUsn),
+          usnReserved:0n,
+          usnHighPropUpdate:BigInt(replica.highestCommittedUsn)
         };
-        if(selected.object && selectedAttributes.length) {
-          selected.object.attributes=selectedAttributes.map(item=>item.attribute);
+        const objectCandidate=objectCandidates[0];
+        if(objectCandidate?.object && selectedAttributes.length) {
+          selectedObject={
+            ...objectCandidate.object,
+            attributes:selectedAttributes.map(item=>item.attribute)
+          };
         }
       }
 
@@ -852,9 +864,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
             sid:root.objectSid || '',
             dn:root.distinguishedName
           },
-          objects:selected?.object && selectedAttributes.length
-            ? [{...selected.object,attributes:selectedAttributes.map(item=>item.attribute)}]
-            : [],
+          objects:selectedObject?[selectedObject]:[],
           linkedAttributes:selectedLinkedAttributes.map(item=>item.attribute),
           moreData
         }

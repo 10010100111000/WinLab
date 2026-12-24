@@ -1034,7 +1034,7 @@ Legacy AD 处理：
 ### Phase 6 — Remaining Protocol Integration
 - RFC 005 LDAP Bind / Search 与 Kerberos Service Adapter。
 - 原生 Windows LogonUI / LSASS Logon Session、SAMR 和其他原生 AD 认证路径。
-- `replica.sync` 仍是 Host-owned 的手动 Naming Context 增量同步，不等同于 MS-DRSR 数据复制，也不实现复制拓扑 / 自动调度。独立 DRSUAPI endpoint 已具备 Kerberos-Privacy RPC、DsBind / DsUnbind、V10 请求 / V6 响应能力协商，以及受限 PAS 下的既有对象属性与 `group.member` Linked Value 增量响应。链接值分别编码源对象 DSNAME 与目标对象 DSNAME3 blob，保留 ATTID、ACTIVE / tombstone、originating-add-time 和属性复制元数据，并与普通属性共用 USN_VECTOR 分页。Linked Attribute 列表按 MS-DRSR CompareLinks 规则排序（源 GUID、ATTID、非活动链接优先、目标 GUID）；由于当前拒绝 DRS_GET_NC_SIZE，V6 响应的 nc_linked_attributes_count 保持为零。仅支持 member；不发送反向 memberOf，也不把内部 gpo-link 伪装成 DRS linked attribute。新建 / 删除对象、结构和 Security Descriptor 修改、完整属性集、机密属性、Up-to-date Vector、PASEx、特殊扩展操作、多主冲突解决及自动复制拓扑仍未实现。NRPC Secure Channel 也不等于 DRS RPC 认证。
+- `replica.sync` 仍是 Host-owned 的手动 Naming Context 增量同步，不等同于 MS-DRSR 数据复制，也不实现复制拓扑 / 自动调度。独立 DRSUAPI endpoint 已具备 Kerberos-Privacy RPC、DsBind / DsUnbind、V10 请求 / V6 响应能力协商，以及受限 PAS 下的既有对象属性与 `group.member` Linked Value 增量响应。链接值分别编码源对象 DSNAME 与目标对象 DSNAME3 blob，保留 ATTID、ACTIVE / tombstone、originating-add-time 和属性复制元数据，并与普通属性共用 USN_VECTOR 分页。Linked Attribute 列表按 MS-DRSR CompareLinks 规则排序（源 GUID、ATTID、非活动链接优先、目标 GUID）；同一 local USN 上来自不同源对象的链接会合并到同一响应，避免推进 USN_VECTOR 时丢失链接。由于当前拒绝 DRS_GET_NC_SIZE，V6 响应的 nc_linked_attributes_count 保持为零。仅支持 member；不发送反向 memberOf，也不把内部 gpo-link 伪装成 DRS linked attribute。新建 / 删除对象、结构和 Security Descriptor 修改、完整属性集、机密属性、Up-to-date Vector、PASEx、特殊扩展操作、多主冲突解决及自动复制拓扑仍未实现。NRPC Secure Channel 也不等于 DRS RPC 认证。
 
 ## 19. 验收边界
 
