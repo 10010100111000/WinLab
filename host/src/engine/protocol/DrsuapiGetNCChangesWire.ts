@@ -112,6 +112,7 @@ function writeObjectIdentifier(writer: NdrWriter, value: DrsuapiReplicaObjectIde
   writeGuid(inner,value.guid);
   writeSid28(inner,value.sid);
   inner.u32(value.dn.length);
+  inner.u32(value.dn.length+1); // conformant array maximum count, including UTF-16 terminator
   for(let i=0;i<value.dn.length;i++) inner.u16(value.dn.charCodeAt(i));
   inner.u16(0);
   inner.align(4);
@@ -129,6 +130,8 @@ function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier
   const sid=readSid28(reader);
   const dnLength=reader.u32();
   check(dnLength<=32768,'DRSUAPI naming context DN exceeds the limit.');
+  const dnArrayCount=reader.u32();
+  check(dnArrayCount===dnLength+1,'DRSUAPI naming context DN array count mismatch.');
   let dn='';
   for(let i=0;i<dnLength;i++) {
     const code=reader.u16();
