@@ -1493,6 +1493,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.locator('#overlays .overlay.lock').click();
   const unlockLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(unlockLogin).toBeVisible();
+  // Wait for the asynchronous Host join-status lookup to settle the initial
+  // NetBIOS qualifier before entering an explicitly local identity.
+  await expect(unlockLogin.getByPlaceholder('User name', { exact: true }))
+    .toHaveValue('INTEGRATION\\Administrator');
   const localUnlockProbe = await clientFrame.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const localAdmin = ws.local?.user('Administrator');
@@ -2026,7 +2030,10 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   await clientFrame.locator('#overlays .overlay.lock').click();
   const localLogin = clientFrame.locator('#overlays .overlay.login');
   await expect(localLogin).toBeVisible();
+  await expect(localLogin.getByPlaceholder('User name', { exact: true }))
+    .toHaveValue('INTEGRATION\\Administrator');
   await localLogin.getByPlaceholder('User name', { exact: true }).fill('.\\Administrator');
+  await expect(localLogin.getByPlaceholder('User name', { exact: true })).toHaveValue('.\\Administrator');
   await localLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Client!2026');
   await localLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
   try {
@@ -2034,11 +2041,13 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   } catch (cause) {
     const diagnostic = await clientFrame.evaluate(() => {
       const ws = (window as typeof window & { WS: any }).WS;
+      const attemptedUserName = document.querySelector<HTMLInputElement>('#overlays .overlay.login input[placeholder="User name"]')?.value || null;
       const verified = ws.local.verify('Administrator', 'Hosted-Test-Client!2026');
       const groups = [ws.local.user('Administrator')?.sid,
         ...ws.local.groupsOf('Administrator').map((name: string) => ws.local.group(name)?.sid)].filter(Boolean);
       return {
         message: document.querySelector('#overlays .overlay.login .msg')?.textContent || '',
+        attemptedUserName,
         systemDomain: ws.state.system.domain,
         domainRole: ws.state.system.domainRole,
         localAccount: { exists: !!ws.local.user('Administrator'), enabled: ws.local.user('Administrator')?.enabled,
