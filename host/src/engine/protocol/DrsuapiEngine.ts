@@ -1,12 +1,16 @@
 import type { LabRepository } from '../../storage/LabRepository';
 import type {
   DirectoryAttributeValue,
+  DirectoryLinkedValue,
   DirectoryObjectRecord,
   DirectoryReplicaState,
   LabRecord
 } from '../../types';
 import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
-import { DIRECTORY_ATTRIBUTE_CATALOG } from '../directory/schema-catalog';
+import {
+  DIRECTORY_ATTRIBUTE_CATALOG,
+  DIRECTORY_LINKED_ATTRIBUTE_SCHEMA
+} from '../directory/schema-catalog';
 import type { KerberosApEngine } from './KerberosApEngine';
 import { createKerberosRpcEndpoint } from './KerberosRpcEngine';
 import type { RpcCallContext, RpcEndpoint, RpcInterface, RpcOperation } from './RpcEngine';
@@ -16,8 +20,10 @@ import {
   DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,
   DRSUAPI_DS_REPLICA_OBJECT_FROM_MASTER,
   type DrsuapiHighWatermark,
+  type DrsuapiLinkedAttribute,
   type DrsuapiReplicaAttribute,
   type DrsuapiReplicaObject,
+  encodeDsReplicaObjectIdentifier3,
   encodeDsGetNCChangesResponse6
 } from './DrsuapiGetNCChangesWire';
 import {
@@ -163,6 +169,13 @@ function encodeDrsuapiAttributeValue(
   throw new Error('Unsupported DRSUAPI value type for ' + definition.name + '.');
 }
 
+function toDrsuapiNttime(unixMilliseconds:number):bigint {
+  if(!Number.isFinite(unixMilliseconds) || unixMilliseconds<0) {
+    throw new Error('Invalid Directory replication timestamp.');
+  }
+  return BigInt(Math.floor(unixMilliseconds/1000))+11644473600n;
+}
+
 function toDrsuapiPropertyMetadata(metadata: {
   version: number;
   originatingChangeTime: number;
@@ -190,9 +203,16 @@ interface DrsuapiPendingAttribute {
   attribute: DrsuapiReplicaAttribute;
 }
 
+interface DrsuapiPendingLinkedAttribute {
+  localUsn:bigint;
+  attribute:DrsuapiLinkedAttribute;
+}
+
 interface DrsuapiPendingObject {
-  object: DrsuapiReplicaObject;
+  sourceObject:DirectoryObjectRecord;
+  object?: DrsuapiReplicaObject;
   attributes: DrsuapiPendingAttribute[];
+  linkedAttributes:DrsuapiPendingLinkedAttribute[];
   firstUsn: bigint;
 }
 
@@ -215,7 +235,8 @@ function buildDrsuapiPendingObject(
       continue;
     }
 
-    if (!Number.isSafeInteger(metadata.localUsn) || metadata.localUsn < 0) {
+    if (!Number.isSafeInteger(metadata.localUsn) || metadata.localUsn < 0
+      || metadata.localUsn > replica.highestCommittedUsn) {
       throw new Error('Invalid local USN for Directory attribute: ' + definition.name);
     }
     const localUsn = BigInt(metadata.localUsn);
@@ -241,6 +262,7 @@ function buildDrsuapiPendingObject(
   }
 
   return {
+    sourceObject:object,
     object: {
       identifier: {
         guid: object.objectGuid,
@@ -253,7 +275,58 @@ function buildDrsuapiPendingObject(
       attributes: pending.map(item => item.attribute)
     },
     attributes: pending,
+    linkedAttributes:[],
     firstUsn: pending[0].localUsn
+  };
+}
+
+function buildDrsuapiPendingLinkedAttribute(
+  replica:DirectoryReplicaState,
+  link:DirectoryLinkedValue,
+  active:boolean
+):DrsuapiPendingLinkedAttribute {
+  if(!Number.isSafeInteger(link.localUsn) || link.localUsn<0
+    || link.localUsn>replica.highestCommittedUsn) {
+    throw new Error('Invalid local USN for Directory linked attribute.');
+  }
+  const source=replica.objects[link.sourceObjectId];
+  const target=replica.objects[link.targetObjectId];
+  if(!source || source.lifecycle!=='live' || !source.objectClasses.includes('group')
+    || !target || target.lifecycle!=='live'
+    || !target.objectClasses.some(name=>['user','group','computer'].includes(name))) {
+    throw new Error('DRSUAPI member link references an unsupported source or target object.');
+  }
+  const changeTime=link.originatingChangeTime;
+  const addTime=link.timeCreated ?? changeTime;
+  if(changeTime===undefined || addTime===undefined
+    || !Number.isFinite(changeTime) || !Number.isFinite(addTime)
+    || !Number.isSafeInteger(link.localUsn)) {
+    throw new Error('DRSUAPI member link is missing replication timestamps.');
+  }
+  const metadata=toDrsuapiPropertyMetadata({
+    version:link.version,
+    originatingChangeTime:changeTime,
+    originatingInvocationId:link.originatingInvocationId,
+    originatingUsn:link.originatingUsn
+  });
+  return {
+    localUsn:BigInt(link.localUsn),
+    attribute:{
+      identifier:{
+        guid:source.objectGuid,
+        sid:source.objectSid||'',
+        dn:source.distinguishedName
+      },
+      oid:DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.member.attributeId,
+      value:encodeDsReplicaObjectIdentifier3({
+        guid:target.objectGuid,
+        sid:target.objectSid||'',
+        dn:target.distinguishedName
+      }),
+      flags:active?1:0,
+      originatingAddTime:toDrsuapiNttime(addTime),
+      metadata
+    }
   };
 }
 
@@ -457,6 +530,8 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         usnvecTo:DrsuapiHighWatermark;
         namingContext:{guid:string;sid:string;dn:string};
         objects:DrsuapiReplicaObject[];
+        linkedAttributes:DrsuapiLinkedAttribute[];
+        ncLinkedAttributesCount:number;
         moreData:boolean;
       }
     ) => encodeDsGetNCChangesResponse6({
@@ -469,6 +544,8 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       ...(success ? {
         namingContext:success.namingContext,
         objects:success.objects,
+        linkedAttributes:success.linkedAttributes,
+        ncLinkedAttributesCount:success.ncLinkedAttributesCount,
         moreData:success.moreData
       } : {})
     });
@@ -572,29 +649,59 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
       }
     } else {
-      if (!request.partialAttributeSet.every(oid => DRSUAPI_ATTRIBUTE_BY_OID.has(oid))) {
+      const supportedOids=new Set([
+        ...DRSUAPI_ATTRIBUTE_BY_OID.keys(),
+        DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.member.attributeId
+      ]);
+      if (!request.partialAttributeSet.every(oid => supportedOids.has(oid))) {
         return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
       }
     }
 
-    // Full attribute replication includes secrets, Security Descriptors and
-    // linked values which this bounded response path does not serialize.
-    // A non-NULL PAS may replicate only existing objects' changed attributes.
+    // Full attribute replication includes secrets and Security Descriptors.
+    // A non-NULL PAS may replicate existing-object attributes and member links.
     if (!request.partialAttributeSet) {
       return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
     try {
-      const definitions = request.partialAttributeSet.map(oid => DRSUAPI_ATTRIBUTE_BY_OID.get(oid)!);
+      const definitions = request.partialAttributeSet
+        .filter(oid=>DRSUAPI_ATTRIBUTE_BY_OID.has(oid))
+        .map(oid=>DRSUAPI_ATTRIBUTE_BY_OID.get(oid)!);
+      const includeMemberLinks=request.partialAttributeSet.includes(
+        DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.member.attributeId
+      );
       const highObj = request.highWatermark.usnHighObjUpdate;
       const highProp = request.highWatermark.usnHighPropUpdate;
 
-      const linkedChanges = [
-        ...Object.values(replica.linkedValues),
-        ...Object.values(replica.deletedLinkedValues)
-      ];
-      if (linkedChanges.some(link => BigInt(link.localUsn) > highProp)) {
-        return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+      const activeLinkIds=new Set(Object.keys(replica.linkedValues));
+      if(Object.keys(replica.deletedLinkedValues).some(id=>activeLinkIds.has(id))) {
+        return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+      }
+
+      const linkedBySource=new Map<string,DrsuapiPendingLinkedAttribute[]>();
+      let totalPendingLinkedAttributes=0;
+      if(includeMemberLinks) {
+        const linkedChanges=[
+          ...Object.values(replica.linkedValues).map(link=>({link,active:true})),
+          ...Object.values(replica.deletedLinkedValues).map(link=>({link,active:false}))
+        ];
+        for(const {link,active} of linkedChanges) {
+          if(link.partitionId!==partition.id) {
+            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+          }
+          if(link.kind!=='member') continue; // gPLink is not a DRS linked attribute.
+          if(!Number.isSafeInteger(link.localUsn) || link.localUsn<0
+            || link.localUsn>replica.highestCommittedUsn) {
+            return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
+          }
+          if(BigInt(link.localUsn)<=highProp) continue;
+          const pending=buildDrsuapiPendingLinkedAttribute(replica,link,active);
+          const list=linkedBySource.get(link.sourceObjectId)||[];
+          list.push(pending);
+          linkedBySource.set(link.sourceObjectId,list);
+          totalPendingLinkedAttributes++;
+        }
       }
 
       const candidates:DrsuapiPendingObject[] = [];
@@ -619,22 +726,35 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
         }
 
-        const candidate = buildDrsuapiPendingObject(
+        const attributeCandidate = buildDrsuapiPendingObject(
           replica,
           partition.rootObjectId,
           object,
           definitions,
           request.highWatermark
         );
-        if (candidate) candidates.push(candidate);
+        const linkedAttributes=linkedBySource.get(object.id)||[];
+        if(attributeCandidate || linkedAttributes.length) {
+          const attributes=attributeCandidate?.attributes||[];
+          const firstUsn=[...attributes.map(item=>item.localUsn),...linkedAttributes.map(item=>item.localUsn)]
+            .reduce((current,item)=>item<current?item:current,BigInt(Number.MAX_SAFE_INTEGER));
+          candidates.push({
+            sourceObject:object,
+            ...(attributeCandidate?{object:attributeCandidate.object}:{}),
+            attributes,
+            linkedAttributes,
+            firstUsn
+          });
+        }
       }
 
       candidates.sort((left,right) => left.firstUsn < right.firstUsn ? -1
         : left.firstUsn > right.firstUsn ? 1
-        : left.object.identifier.dn.localeCompare(right.object.identifier.dn));
+        : left.sourceObject.distinguishedName.localeCompare(right.sourceObject.distinguishedName));
 
       const selected = candidates[0];
       let selectedAttributes:DrsuapiPendingAttribute[] = [];
+      let selectedLinkedAttributes:DrsuapiPendingLinkedAttribute[]=[];
       let moreData = false;
       let nextHighWatermark:DrsuapiHighWatermark = {
         usnHighObjUpdate: BigInt(replica.highestCommittedUsn),
@@ -653,14 +773,19 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           ? BigInt(replica.highestCommittedUsn)
           : otherFirstUsn - 1n;
         selectedAttributes = selected.attributes.filter(item => item.localUsn <= boundary);
-        if (selectedAttributes.length === 0) {
-          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED, dc.ntdsSettingsGuid, dc.invocationId);
+        selectedLinkedAttributes=selected.linkedAttributes.filter(item=>item.localUsn<=boundary);
+        const pageEventCount=selectedAttributes.length+selectedLinkedAttributes.length;
+        if(pageEventCount===0) {
+          return response(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED,dc.ntdsSettingsGuid,dc.invocationId);
         }
 
-        const pendingCount = candidates.reduce((total,item) => total + item.attributes.length, 0);
-        moreData = pendingCount > selectedAttributes.length;
-        const pageHighProp = selectedAttributes.reduce((current,item) =>
-          item.localUsn > current ? item.localUsn : current, highProp);
+        const pendingCount = candidates.reduce((total,item) =>
+          total+item.attributes.length+item.linkedAttributes.length,0);
+        moreData = pendingCount > pageEventCount;
+        const pageHighProp = [
+          ...selectedAttributes.map(item=>item.localUsn),
+          ...selectedLinkedAttributes.map(item=>item.localUsn)
+        ].reduce((current,item)=>item>current?item:current,highProp);
         nextHighWatermark = moreData ? {
           usnHighObjUpdate: highObj,
           usnReserved: 0n,
@@ -670,7 +795,9 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           usnReserved: 0n,
           usnHighPropUpdate: BigInt(replica.highestCommittedUsn)
         };
-        selected.object.attributes = selectedAttributes.map(item => item.attribute);
+        if(selected.object && selectedAttributes.length) {
+          selected.object.attributes=selectedAttributes.map(item=>item.attribute);
+        }
       }
 
       const encoded = response(
@@ -685,7 +812,11 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
             sid:root.objectSid || '',
             dn:root.distinguishedName
           },
-          objects:selected ? [selected.object] : [],
+          objects:selected?.object && selectedAttributes.length
+            ? [{...selected.object,attributes:selectedAttributes.map(item=>item.attribute)}]
+            : [],
+          linkedAttributes:selectedLinkedAttributes.map(item=>item.attribute),
+          ncLinkedAttributesCount:totalPendingLinkedAttributes,
           moreData
         }
       );
