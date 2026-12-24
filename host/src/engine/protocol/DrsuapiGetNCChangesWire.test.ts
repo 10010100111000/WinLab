@@ -89,6 +89,71 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(response.usnvecTo).toEqual(request.highWatermark);
   });
 
+
+  it('round-trips one bounded REPLENTINFLIST object with attributes and replication metadata',()=>{
+    const attributeValue=Uint8Array.from([0x61,0,0x6c,0,0x69,0,0x63,0,0x65,0]);
+    const object={
+      identifier:{
+        guid:'88888888-2222-3333-4444-555555555555',
+        sid:'S-1-5-21-100-200-300-1101',
+        dn:'CN=alice,DC=corp,DC=example,DC=test'
+      },
+      parentGuid:'99999999-2222-3333-4444-555555555555',
+      isNamingContextPrefix:false,
+      attributes:[{
+        oid:'1.2.840.113556.1.4.221',
+        values:[attributeValue],
+        metadata:{
+          version:1,
+          timeChanged:11644473601n,
+          originatingInvocationId:'55555555-2222-3333-4444-555555555555',
+          originatingUsn:7n
+        }
+      }]
+    };
+    const encoded=encodeDsGetNCChangesResponse6({
+      sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+      sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
+      usnvecFrom:request.highWatermark,
+      usnvecTo:{usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n},
+      extendedRet:0,
+      status:0,
+      namingContext:request.namingContext,
+      objects:[object],
+      moreData:true
+    });
+    const response=decodeDsGetNCChangesResponse6(encoded);
+    expect(response.objectCount).toBe(1);
+    expect(response.moreData).toBe(true);
+    expect(response.namingContext).toEqual(request.namingContext);
+    expect(response.objects).toEqual([object]);
+    expect(response.ndrSize).toBeGreaterThan(195);
+  });
+
+  it('encodes a no-SID object DSNAME with a zero SID slot',()=>{
+    const object={
+      identifier:{
+        guid:'88888888-2222-3333-4444-555555555555',
+        sid:'',
+        dn:'OU=People,DC=corp,DC=example,DC=test'
+      },
+      isNamingContextPrefix:false,
+      attributes:[]
+    };
+    const encoded=encodeDsGetNCChangesResponse6({
+      sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+      sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
+      usnvecFrom:request.highWatermark,
+      usnvecTo:request.highWatermark,
+      extendedRet:0,
+      status:0,
+      namingContext:request.namingContext,
+      objects:[object]
+    });
+    const response=decodeDsGetNCChangesResponse6(encoded);
+    expect(response.objects[0].identifier.sid).toBe('');
+  });
+
   it('rejects non-empty optional request vectors until their NDR referents are implemented',()=>{
     const encoded=encodeDsGetNCChangesRequest10(handle,request);
     const bad=encoded.slice();

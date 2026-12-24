@@ -8,8 +8,30 @@ export const DRSUAPI_GET_CHANGES_REPLY_LEVEL = 6;
 
 export interface DrsuapiReplicaObjectIdentifier {
   guid: string;
+  /** Empty for directory objects which do not have an objectSid. */
   sid: string;
   dn: string;
+}
+
+export interface DrsuapiPropertyMetaDataExt {
+  version: number;
+  /** DSTIME: seconds since 1601-01-01 UTC. */
+  timeChanged: bigint;
+  originatingInvocationId: string;
+  originatingUsn: bigint;
+}
+
+export interface DrsuapiReplicaAttribute {
+  oid: string;
+  values: Uint8Array[];
+  metadata: DrsuapiPropertyMetaDataExt;
+}
+
+export interface DrsuapiReplicaObject {
+  identifier: DrsuapiReplicaObjectIdentifier;
+  isNamingContextPrefix: boolean;
+  parentGuid?: string;
+  attributes: DrsuapiReplicaAttribute[];
 }
 
 export interface DrsuapiHighWatermark {
@@ -50,6 +72,8 @@ export interface DrsuapiGetNCChangesResponse6 {
   valueCount: number;
   drsError: number;
   status: number;
+  namingContext?: DrsuapiReplicaObjectIdentifier;
+  objects: DrsuapiReplicaObject[];
 }
 
 function check(condition: unknown, message: string): asserts condition {
@@ -214,35 +238,268 @@ function readPartialAttributeSetReferent(reader: NdrReader): number[] {
   return Array.from({ length: count }, () => reader.u32());
 }
 
+
+
+function writeAttributeValueArrayReferent(
+  writer:NdrWriter,
+  deferred:Array<() => void>,
+  nextReferent:{value:number},
+  values:readonly Uint8Array[]
+):void {
+  check(values.length<=1_000_000,'DRSUAPI attribute has too many values.');
+  writer.u32(values.length); // conformant array maximum count
+  for(const value of values) {
+    check(value.length<=26_214_400,'DRSUAPI attribute value exceeds the protocol limit.');
+    writer.u32(value.length);
+    writeUniquePointer(writer,deferred,nextReferent,value.length
+      ? ()=>{writer.u32(value.length);writer.bytes(value);}
+      : undefined);
+  }
+}
+
+function writeAttributeArrayReferent(
+  writer:NdrWriter,
+  deferred:Array<() => void>,
+  nextReferent:{value:number},
+  attributes:readonly DrsuapiReplicaAttribute[],
+  attributeTypes:ReadonlyMap<string,number>
+):void {
+  check(attributes.length<=1_048_576,'DRSUAPI object has too many attributes.');
+  writer.u32(attributes.length); // conformant array maximum count
+  for(const attribute of attributes) {
+    const attributeType=attributeTypes.get(attribute.oid);
+    check(attributeType!==undefined,'DRSUAPI response attribute is missing from its prefix table.');
+    check(validUint32(attribute.metadata.version) && attribute.metadata.version>0,
+      'Invalid DRSUAPI property metadata version.');
+    writer.u32(attributeType);
+    writer.u32(attribute.values.length);
+    writeUniquePointer(writer,deferred,nextReferent,attribute.values.length
+      ? ()=>writeAttributeValueArrayReferent(writer,deferred,nextReferent,attribute.values)
+      : undefined);
+  }
+}
+
+function writePropertyMetaDataVectorReferent(
+  writer:NdrWriter,
+  attributes:readonly DrsuapiReplicaAttribute[]
+):void {
+  writer.u32(attributes.length); // conformant array maximum count
+  writer.u32(attributes.length); // cNumProps
+  for(const attribute of attributes) {
+    writer.u32(attribute.metadata.version);
+    writer.u64(attribute.metadata.timeChanged);
+    writeGuid(writer,attribute.metadata.originatingInvocationId);
+    writer.u64(attribute.metadata.originatingUsn);
+  }
+}
+
+function writeReplicaObjectReferent(
+  writer:NdrWriter,
+  deferred:Array<() => void>,
+  nextReferent:{value:number},
+  object:DrsuapiReplicaObject,
+  attributeTypes:ReadonlyMap<string,number>
+):void {
+  // The first bounded success slice deliberately returns one REPLENTINFLIST
+  // node. pNextEntInf is therefore NULL; later pages advance by USN_VECTOR.
+  writer.u32(0); // pNextEntInf
+  writeUniquePointer(writer,deferred,nextReferent,()=>writeObjectIdentifier(writer,object.identifier));
+  writer.u32(0); // ENTINF.ulFlags
+  writer.u32(object.attributes.length);
+  writeUniquePointer(writer,deferred,nextReferent,object.attributes.length
+    ? ()=>writeAttributeArrayReferent(writer,deferred,nextReferent,object.attributes,attributeTypes)
+    : undefined);
+  writer.u32(object.isNamingContextPrefix?1:0);
+  writeUniquePointer(writer,deferred,nextReferent,object.parentGuid
+    ? ()=>writeGuid(writer,object.parentGuid!)
+    : undefined);
+  writeUniquePointer(writer,deferred,nextReferent,object.attributes.length
+    ? ()=>writePropertyMetaDataVectorReferent(writer,object.attributes)
+    : undefined);
+}
+
+interface DecodedAttributeHeader {
+  oid:string;
+  valueCount:number;
+  values:Uint8Array[];
+  metadata:DrsuapiPropertyMetaDataExt;
+}
+
+function readPropertyMetaDataVectorReferent(
+  reader:NdrReader,
+  expectedCount:number
+):DrsuapiPropertyMetaDataExt[] {
+  const maximumCount=reader.u32();
+  const count=reader.u32();
+  check(maximumCount===expectedCount && count===expectedCount,
+    'DRSUAPI property metadata count does not match the attribute count.');
+  const metadata:DrsuapiPropertyMetaDataExt[]=[];
+  for(let i=0;i<count;i++) {
+    metadata.push({
+      version:reader.u32(),
+      timeChanged:reader.u64(),
+      originatingInvocationId:readGuid(reader),
+      originatingUsn:reader.u64()
+    });
+  }
+  return metadata;
+}
+
+function readAttributeValueArrayReferent(
+  reader:NdrReader,
+  expectedCount:number,
+  deferred:Array<() => void>
+):Uint8Array[] {
+  const maximumCount=reader.u32();
+  check(maximumCount===expectedCount && maximumCount<=1_000_000,
+    'DRSUAPI attribute value count mismatch.');
+  const values:Array<Uint8Array>=[];
+  const lengths:number[]=[];
+  const pointers:number[]=[];
+  for(let i=0;i<maximumCount;i++) {
+    const length=reader.u32();
+    const pointer=reader.u32();
+    check(length<=26_214_400 && ((length===0)===(pointer===0)),
+      'Invalid DRSUAPI attribute value pointer or length.');
+    values.push(new Uint8Array(0));
+    lengths.push(length);
+    pointers.push(pointer);
+  }
+  for(let i=0;i<maximumCount;i++) {
+    if(pointers[i]===0) continue;
+    deferred.push(()=>{
+      const byteCount=reader.u32();
+      check(byteCount===lengths[i],'DRSUAPI attribute value conformant count mismatch.');
+      values[i]=reader.bytes(byteCount);
+    });
+  }
+  return values;
+}
+
+function readAttributeArrayReferent(
+  reader:NdrReader,
+  expectedCount:number,
+  prefixEntries:readonly DrsuapiPrefixEntry[],
+  deferred:Array<() => void>
+):DecodedAttributeHeader[] {
+  const maximumCount=reader.u32();
+  check(maximumCount===expectedCount && maximumCount<=1_048_576,
+    'DRSUAPI attribute count mismatch.');
+  const attributes:DecodedAttributeHeader[]=[];
+  for(let i=0;i<maximumCount;i++) {
+    const attributeType=reader.u32();
+    const valueCount=reader.u32();
+    const pointer=reader.u32();
+    check(valueCount<=1_000_000 && ((valueCount===0)===(pointer===0)),
+      'Invalid DRSUAPI attribute value-block pointer.');
+    const attribute:DecodedAttributeHeader={
+      oid:oidFromAttributeType(attributeType,prefixEntries),
+      valueCount,
+      values:[],
+      metadata:{version:0,timeChanged:0n,originatingInvocationId:'00000000-0000-0000-0000-000000000000',originatingUsn:0n}
+    };
+    attributes.push(attribute);
+    if(pointer!==0) deferred.push(()=>{
+      attribute.values=readAttributeValueArrayReferent(reader,valueCount,deferred);
+    });
+  }
+  return attributes;
+}
+
+function readReplicaObjectReferent(
+  reader:NdrReader,
+  prefixEntries:readonly DrsuapiPrefixEntry[]
+):DrsuapiReplicaObject {
+  const nextPointer=reader.u32();
+  const namePointer=reader.u32();
+  const objectFlags=reader.u32();
+  const attributeCount=reader.u32();
+  const attributePointer=reader.u32();
+  const isNamingContextPrefix=reader.u32();
+  const parentGuidPointer=reader.u32();
+  const metadataPointer=reader.u32();
+  check(nextPointer===0,'Multi-node DRSUAPI object lists are not supported in this slice.');
+  check(namePointer!==0 && objectFlags===0 && (isNamingContextPrefix===0 || isNamingContextPrefix===1),
+    'Invalid DRSUAPI REPLENTINFLIST fixed fields.');
+  check(attributeCount<=1_048_576
+    && ((attributeCount===0)===(attributePointer===0))
+    && ((attributeCount===0)===(metadataPointer===0)),
+  'Invalid DRSUAPI attribute or metadata pointer.');
+  const deferred:Array<() => void>=[];
+  let identifier:DrsuapiReplicaObjectIdentifier|undefined;
+  let attributes:DecodedAttributeHeader[]=[];
+  let parentGuid:string|undefined;
+  let metadata:DrsuapiPropertyMetaDataExt[]=[];
+  deferred.push(()=>{identifier=readObjectIdentifier(reader);});
+  if(attributePointer!==0) deferred.push(()=>{
+    attributes=readAttributeArrayReferent(reader,attributeCount,prefixEntries,deferred);
+  });
+  if(parentGuidPointer!==0) deferred.push(()=>{parentGuid=readGuid(reader);});
+  if(metadataPointer!==0) deferred.push(()=>{
+    metadata=readPropertyMetaDataVectorReferent(reader,attributeCount);
+  });
+  flushDeferred(deferred);
+  check(!!identifier && attributes.length===attributeCount && metadata.length===attributeCount,
+    'Incomplete DRSUAPI replicated object.');
+  const resultAttributes:DrsuapiReplicaAttribute[]=attributes.map((attribute,index)=>({
+    oid:attribute.oid,
+    values:attribute.values,
+    metadata:metadata[index]
+  }));
+  return {
+    identifier,
+    isNamingContextPrefix:isNamingContextPrefix===1,
+    ...(parentGuid?{parentGuid}:{}),
+    attributes:resultAttributes
+  };
+}
+
+function readPrefixTableReferentDeferred(
+  reader:NdrReader,
+  expectedCount:number,
+  deferred:Array<() => void>
+):DrsuapiPrefixEntry[] {
+  if(expectedCount===0) return [];
+  const maximumCount=reader.u32();
+  check(maximumCount===expectedCount && maximumCount<=65536,
+    'Invalid DRSUAPI schema prefix table count.');
+  const entries:Array<{index:number;length:number;pointer:number;prefix:Uint8Array}>=[];
+  for(let i=0;i<maximumCount;i++) {
+    const index=reader.u32();
+    const length=reader.u32();
+    const pointer=reader.u32();
+    check(length>=1 && length<=10000 && pointer!==0,
+      'Invalid DRSUAPI schema prefix table entry.');
+    entries.push({index,length,pointer,prefix:new Uint8Array(0)});
+  }
+  for(const entry of entries) deferred.push(()=>{
+    const byteCount=reader.u32();
+    check(byteCount===entry.length,'DRSUAPI prefix byte count mismatch.');
+    entry.prefix=reader.bytes(byteCount);
+  });
+  const indexes=new Set<number>();
+  const prefixes=new Set<string>();
+  for(const entry of entries) {
+    check(!indexes.has(entry.index),'Duplicate DRSUAPI prefix index.');
+    indexes.add(entry.index);
+  }
+  // Prefix bytes are deferred; uniqueness is checked after their referents are read.
+  deferred.push(()=>{
+    for(const entry of entries) {
+      const key=[...entry.prefix].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+      check(!prefixes.has(key),'Duplicate DRSUAPI prefix value.');
+      prefixes.add(key);
+    }
+  });
+  return entries.map(({index,prefix})=>({index,prefix}));
+}
+
 function readPrefixTableReferent(reader: NdrReader, expectedCount: number): DrsuapiPrefixEntry[] {
   if (expectedCount === 0) return [];
-  const maximumCount = reader.u32();
-  check(maximumCount === expectedCount && maximumCount <= 65536,
-    'Invalid DRSUAPI schema prefix table count.');
-  const entries: Array<{ index: number; length: number; pointer: number }> = [];
-  for (let i = 0; i < maximumCount; i++) {
-    const index = reader.u32();
-    const length = reader.u32();
-    const pointer = reader.u32();
-    check(length >= 1 && length <= 10000 && pointer !== 0,
-      'Invalid DRSUAPI schema prefix table entry.');
-    entries.push({ index, length, pointer });
-  }
-  const indexes = new Set<number>();
-  const prefixes = new Set<string>();
-  const result: DrsuapiPrefixEntry[] = [];
-  for (const entry of entries) {
-    check(!indexes.has(entry.index), 'Duplicate DRSUAPI prefix index.');
-    indexes.add(entry.index);
-    const byteCount = reader.u32();
-    check(byteCount === entry.length, 'DRSUAPI prefix byte count mismatch.');
-    const prefix = reader.bytes(byteCount);
-    const key = [...prefix].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    check(!prefixes.has(key), 'Duplicate DRSUAPI prefix value.');
-    prefixes.add(key);
-    result.push({ index: entry.index, prefix });
-  }
-  return result;
+  const deferred:Array<() => void>=[];
+  const entries=readPrefixTableReferentDeferred(reader,expectedCount,deferred);
+  flushDeferred(deferred);
+  return entries;
 }
 
 function writeGuid(writer: NdrWriter, value: string): void {
@@ -300,9 +557,10 @@ function writeObjectIdentifier(writer: NdrWriter, value: DrsuapiReplicaObjectIde
   // element count to the beginning of the containing structure.
   inner.u32(value.dn.length+1);
   inner.u32(0); // structLen, patched below
-  inner.u32(28);
+  inner.u32(value.sid ? 28 : 0);
   writeGuid(inner,value.guid);
-  writeSid28(inner,value.sid);
+  if (value.sid) writeSid28(inner,value.sid);
+  else inner.bytes(new Uint8Array(28));
   inner.u32(value.dn.length);
   for(let i=0;i<value.dn.length;i++) inner.u16(value.dn.charCodeAt(i));
   inner.u16(0);
@@ -317,9 +575,17 @@ function readObjectIdentifier(reader: NdrReader): DrsuapiReplicaObjectIdentifier
   const dnArrayCount=reader.u32();
   const ndrSize=reader.u32();
   const sidSize=reader.u32();
-  check(sidSize===28,'Unsupported DRSUAPI SID structure size.');
+  check(sidSize===0 || sidSize===28,'Unsupported DRSUAPI SID structure size.');
   const guid=readGuid(reader);
-  const sid=readSid28(reader);
+  const sidBytes=reader.bytes(28);
+  let sid='';
+  if (sidSize===28) {
+    const sidReader=new NdrReader(sidBytes);
+    sid=readSid28(sidReader);
+    sidReader.finish();
+  } else {
+    check(sidBytes.every(byte=>byte===0),'A DSNAME with no SID must contain a zero SID slot.');
+  }
   const dnLength=reader.u32();
   check(dnLength<=32768,'DRSUAPI naming context DN exceeds the limit.');
   check(dnArrayCount===dnLength+1,'DRSUAPI naming context DN array count mismatch.');
@@ -441,7 +707,7 @@ export function decodeDsGetNCChangesRequest10(data:Uint8Array):DecodedDsGetNCCha
   };
 }
 
-/** Valid empty level-6 error response. No object or linked-value pointers are emitted. */
+/** Encodes an empty error response or one bounded REPLENTINFLIST success object. */
 export function encodeDsGetNCChangesResponse6(value:{
   sourceDsaGuid:string;
   sourceDsaInvocationId:string;
@@ -449,30 +715,45 @@ export function encodeDsGetNCChangesResponse6(value:{
   usnvecTo:DrsuapiHighWatermark;
   extendedRet:number;
   status:number;
+  namingContext?:DrsuapiReplicaObjectIdentifier;
+  objects?:DrsuapiReplicaObject[];
+  moreData?:boolean;
 }):Uint8Array {
+  const objects=value.objects||[];
+  check(objects.length<=1,'This DRSUAPI response slice emits at most one object per call.');
+  const oids=[...new Set(objects.flatMap(object=>object.attributes.map(attribute=>attribute.oid)))];
+  const oidTable=buildOidTable(oids);
+  const attributeTypes=new Map(oids.map((oid,index)=>[oid,oidTable.attributeTypes[index]]));
   const writer=new NdrWriter();
+  const deferred:Array<() => void>=[];
+  const nextReferent={value:0x00020000};
   writer.u32(DRSUAPI_GET_CHANGES_REPLY_LEVEL);
   writer.align(8);
   const ctrStart=writer.offset;
   writeGuid(writer,value.sourceDsaGuid);
   writeGuid(writer,value.sourceDsaInvocationId);
-  writer.u32(0); // pNC
+  writeUniquePointer(writer,deferred,nextReferent,value.namingContext
+    ? ()=>writeObjectIdentifier(writer,value.namingContext!)
+    : undefined);
   writeHighWatermark(writer,value.usnvecFrom);
   writeHighWatermark(writer,value.usnvecTo);
-  writer.u32(0); // uptodateness_vector
-  writer.u32(0); // mapping_ctr.num_mappings
-  writer.u32(0); // mapping_ctr.mappings
+  writer.u32(0); // pUpToDateVecSrc: NULL
+  writer.u32(oidTable.entries.length); // PrefixTableSrc.PrefixCount
+  writePrefixTableReferent(writer,deferred,nextReferent,oidTable.entries);
   writer.u32(value.extendedRet);
-  writer.u32(0); // cNumObjects
+  writer.u32(objects.length); // cNumObjects
   const ndrSizeOffset=writer.offset;
-  writer.u32(0); // cNumBytes / NDR size field, patched after the fixed response
-  writer.u32(0); // pObjects
-  writer.u32(0); // more_data
+  writer.u32(0); // cNumBytes / NDR size field, patched below
+  writeUniquePointer(writer,deferred,nextReferent,objects.length
+    ? ()=>writeReplicaObjectReferent(writer,deferred,nextReferent,objects[0],attributeTypes)
+    : undefined);
+  writer.u32(value.moreData?1:0); // fMoreData
   writer.u32(0); // cNumNcSizeObjects
   writer.u32(0); // cNumNcSizeValues
-  writer.u32(0); // cNumValues
+  writer.u32(0); // cNumValues (linked-value replication is not implemented)
   writer.u32(0); // rgValues
   writer.u32(value.status); // dwDRSError
+  flushDeferred(deferred);
   const ctrEnd=writer.offset;
   const prefix=writer.finish();
   // Samba's DRSUAPI IDL models this wire slot as
@@ -493,12 +774,11 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const sourceDsaGuid=readGuid(reader);
   const sourceDsaInvocationId=readGuid(reader);
   const namingContextPointer=reader.u32();
-  check(namingContextPointer===0,'DRSUAPI error response unexpectedly returned a naming context pointer.');
   const usnvecFrom=readHighWatermark(reader);
   const usnvecTo=readHighWatermark(reader);
   const uptodatenessPointer=reader.u32();
-  const mappingCount=reader.u32();
-  const mappingPointer=reader.u32();
+  const prefixCount=reader.u32();
+  const prefixPointer=reader.u32();
   const extendedRet=reader.u32();
   const objectCount=reader.u32();
   const ndrSize=reader.u32();
@@ -510,13 +790,36 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const linkedAttributesPointer=reader.u32();
   const drsError=reader.u32();
   const status=reader.u32();
-  check(uptodatenessPointer===0 && mappingCount===0 && mappingPointer===0
-    && firstObjectPointer===0 && linkedAttributesPointer===0,
-  'DRSUAPI response contains unsupported optional pointers.');
+  check(uptodatenessPointer===0 && linkedAttributesPointer===0 && valueCount===0,
+    'DRSUAPI response contains unsupported uptodateness or linked-value pointers.');
+  check((namingContextPointer===0) === (objectCount===0 && status!==DRSUAPI_WERROR.OK),
+    'DRSUAPI response naming-context pointer is inconsistent with its status/object count.');
+  check((firstObjectPointer===0)===(objectCount===0),
+    'DRSUAPI response object pointer does not match cNumObjects.');
+  check((prefixPointer===0)===(prefixCount===0),
+    'DRSUAPI response prefix table pointer does not match PrefixCount.');
+  check(objectCount<=1,'Multi-object DRSUAPI response lists are not supported in this slice.');
+
+  const deferred:Array<() => void>=[];
+  let namingContext:DrsuapiReplicaObjectIdentifier|undefined;
+  let prefixEntries:DrsuapiPrefixEntry[]=[];
+  let objects:DrsuapiReplicaObject[]=[];
+  if(namingContextPointer!==0) deferred.push(()=>{namingContext=readObjectIdentifier(reader);});
+  if(prefixPointer!==0) deferred.push(()=>{
+    prefixEntries=readPrefixTableReferentDeferred(reader,prefixCount,deferred);
+  });
+  if(firstObjectPointer!==0) deferred.push(()=>{
+    objects=[readReplicaObjectReferent(reader,prefixEntries)];
+  });
+  flushDeferred(deferred);
   reader.finish();
+  check(objects.length===objectCount,'DRSUAPI object count does not match the object list.');
+  if(objects.length) check(!!namingContext,'A successful DRSUAPI object response must include its naming context.');
   return {
     level:6,sourceDsaGuid,sourceDsaInvocationId,usnvecFrom,usnvecTo,
     extendedRet,objectCount,ndrSize,moreData,ncObjectCount,ncValueCount,
-    valueCount,drsError,status
+    valueCount,drsError,status,
+    ...(namingContext?{namingContext}:{}),
+    objects
   };
 }
