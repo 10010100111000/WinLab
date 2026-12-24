@@ -1,4 +1,5 @@
-import type { KerberosTicketCacheService, KerberosRpcApRequest } from './KerberosTicketCacheService';
+import type { KerberosTicketCacheService } from './KerberosTicketCacheService';
+import { DRSUAPI_RPC_PORT } from './DrsuapiEngine';
 import type { RpcEngine, RpcClientAssociation } from './RpcEngine';
 import {
   decodeDsBindResponse,
@@ -7,7 +8,6 @@ import {
   DRSUAPI_DS_BIND_GUID_W2K3,
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
-  DRSUAPI_RPC_PORT,
   DRSUAPI_WERROR,
   encodeDsBindRequest,
   encodeDsUnbindRequest,
