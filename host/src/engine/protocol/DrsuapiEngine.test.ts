@@ -553,6 +553,64 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       sid:domainSid+'-1101',
       dn:'CN=alice,DC=corp,DC=test'
     });
+
+    // Re-adding a deleted membership reuses its logical link identity,
+    // preserves originating-add-time, increments metadata version and
+    // replaces the tombstone with an ACTIVE linked value.
+    const removedLink=replica.deletedLinkedValues['member-link-deleted'];
+    expect(removedLink).toBeDefined();
+    replica.linkedValues['member-link-deleted']={
+      ...removedLink,
+      version:3,
+      originatingChangeTime:8000,
+      timeCreated:removedLink.timeCreated,
+      timeDeleted:0,
+      originatingUsn:8,
+      localUsn:8
+    };
+    delete replica.deletedLinkedValues['member-link-deleted'];
+    replica.highestCommittedUsn=8;
+    const readdRequest={...request,highWatermark:sameUsnResponse.usnvecTo};
+    const readdResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,readdRequest),context
+    ));
+    expect(readdResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(readdResponse.objectCount).toBe(0);
+    expect(readdResponse.ncLinkedAttributesCount).toBe(0);
+    expect(readdResponse.linkedAttributeCount).toBe(1);
+    expect(readdResponse.moreData).toBe(false);
+    expect(readdResponse.usnvecTo).toEqual({usnHighObjUpdate:8n,usnReserved:0n,usnHighPropUpdate:8n});
+    expect(readdResponse.linkedAttributes[0]).toMatchObject({
+      identifier:{
+        guid:groupGuid,
+        sid:domainSid+'-1200',
+        dn:'CN=Engineering,DC=corp,DC=test'
+      },
+      oid:'2.5.4.31',
+      flags:1,
+      originatingAddTime:11644473602n,
+      metadata:{
+        version:3,
+        timeChanged:11644473608n,
+        originatingInvocationId:sourceInvocationId,
+        originatingUsn:8n
+      }
+    });
+    expect(decodeDsReplicaObjectIdentifier3(readdResponse.linkedAttributes[0].value)).toEqual({
+      guid:bobGuid,
+      sid:domainSid+'-1102',
+      dn:'CN=bob,DC=corp,DC=test'
+    });
+
+    // A corrupt replica must not emit the same logical link as both active
+    // and deleted in one replication cycle.
+    replica.deletedLinkedValues['member-link-deleted']={...replica.linkedValues['member-link-deleted']};
+    const overlappingRequest={...request,highWatermark:readdResponse.usnvecTo};
+    const overlappingResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,overlappingRequest),context
+    ));
+    expect(overlappingResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(overlappingResponse.linkedAttributeCount).toBe(0);
   });
 
   it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{
