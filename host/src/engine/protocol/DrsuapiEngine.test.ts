@@ -114,7 +114,9 @@ function testLab(): LabRecord {
     distinguishedName:'CN=Operations,DC=corp,DC=test'
   };
   const charlie={
-    ...object('user-3',charlieGuid,'charlie'),
+    ...object('user-3',charlieGuid,'charlie',{
+      description:[{type:'string',value:'Charlie record'}]
+    }),
     partitionId:'domain-partition',
     objectClasses:['top','user'],
     objectSid:domainSid+'-1103',
@@ -196,7 +198,8 @@ function testLab(): LabRecord {
             'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
             'user-1:description':{objectId:'user-1',attributeName:'description',version:1,originatingChangeTime:3000,originatingInvocationId:sourceInvocationId,originatingUsn:3,localUsn:3},
             'group-1:description':{objectId:'group-1',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5},
-            'group-2:description':{objectId:'group-2',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5}
+            'group-2:description':{objectId:'group-2',attributeName:'description',version:1,originatingChangeTime:5000,originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5},
+            'user-3:description':{objectId:'user-3',attributeName:'description',version:1,originatingChangeTime:6000,originatingInvocationId:sourceInvocationId,originatingUsn:6,localUsn:6}
           },
           revision:1
         }
@@ -506,7 +509,22 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     ));
     expect(sameUsnResponse.status).toBe(DRSUAPI_WERROR.OK);
     expect(sameUsnResponse.ncLinkedAttributesCount).toBe(0);
-    expect(sameUsnResponse.objectCount).toBe(0);
+    expect(sameUsnResponse.objectCount).toBe(1);
+    expect(sameUsnResponse.objects[0]).toMatchObject({
+      identifier:{
+        guid:charlieGuid,
+        sid:domainSid+'-1103',
+        dn:'CN=charlie,DC=corp,DC=test'
+      },
+      attributes:[{
+        oid:'2.5.4.13',
+        metadata:{
+          version:1,
+          originatingInvocationId:sourceInvocationId,
+          originatingUsn:6n
+        }
+      }]
+    });
     expect(sameUsnResponse.linkedAttributeCount).toBe(3);
     expect(sameUsnResponse.linkedAttributes).toHaveLength(3);
     expect(sameUsnResponse.moreData).toBe(false);
