@@ -406,10 +406,18 @@ function readAttributeArrayReferent(
   return attributes;
 }
 
+interface DecodedReplicaObjectInternal {
+  identifier?:DrsuapiReplicaObjectIdentifier;
+  isNamingContextPrefix:boolean;
+  parentGuid?:string;
+  attributes:DecodedAttributeHeader[];
+}
+
 function readReplicaObjectReferent(
   reader:NdrReader,
-  prefixEntries:readonly DrsuapiPrefixEntry[]
-):DrsuapiReplicaObject {
+  prefixEntries:readonly DrsuapiPrefixEntry[],
+  deferred:Array<() => void>
+):DecodedReplicaObjectInternal {
   const nextPointer=reader.u32();
   const namePointer=reader.u32();
   const objectFlags=reader.u32();
@@ -425,33 +433,22 @@ function readReplicaObjectReferent(
     && ((attributeCount===0)===(attributePointer===0))
     && ((attributeCount===0)===(metadataPointer===0)),
   'Invalid DRSUAPI attribute or metadata pointer.');
-  const deferred:Array<() => void>=[];
-  let identifier:DrsuapiReplicaObjectIdentifier|undefined;
-  let attributes:DecodedAttributeHeader[]=[];
-  let parentGuid:string|undefined;
-  let metadata:DrsuapiPropertyMetaDataExt[]=[];
-  deferred.push(()=>{identifier=readObjectIdentifier(reader);});
-  if(attributePointer!==0) deferred.push(()=>{
-    attributes=readAttributeArrayReferent(reader,attributeCount,prefixEntries,deferred);
-  });
-  if(parentGuidPointer!==0) deferred.push(()=>{parentGuid=readGuid(reader);});
-  if(metadataPointer!==0) deferred.push(()=>{
-    metadata=readPropertyMetaDataVectorReferent(reader,attributeCount);
-  });
-  flushDeferred(deferred);
-  check(!!identifier && attributes.length===attributeCount && metadata.length===attributeCount,
-    'Incomplete DRSUAPI replicated object.');
-  const resultAttributes:DrsuapiReplicaAttribute[]=attributes.map((attribute,index)=>({
-    oid:attribute.oid,
-    values:attribute.values,
-    metadata:metadata[index]
-  }));
-  return {
-    identifier,
+  const result:DecodedReplicaObjectInternal={
     isNamingContextPrefix:isNamingContextPrefix===1,
-    ...(parentGuid?{parentGuid}:{}),
-    attributes:resultAttributes
+    attributes:[]
   };
+  deferred.push(()=>{result.identifier=readObjectIdentifier(reader);});
+  if(attributePointer!==0) deferred.push(()=>{
+    result.attributes=readAttributeArrayReferent(reader,attributeCount,prefixEntries,deferred);
+  });
+  if(parentGuidPointer!==0) deferred.push(()=>{result.parentGuid=readGuid(reader);});
+  if(metadataPointer!==0) deferred.push(()=>{
+    const metadata=readPropertyMetaDataVectorReferent(reader,attributeCount);
+    check(result.attributes.length===attributeCount,
+      'DRSUAPI property metadata arrived before its attribute array.');
+    for(let index=0;index<attributeCount;index++) result.attributes[index].metadata=metadata[index];
+  });
+  return result;
 }
 
 function readPrefixTableReferentDeferred(
@@ -803,18 +800,31 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   const deferred:Array<() => void>=[];
   let namingContext:DrsuapiReplicaObjectIdentifier|undefined;
   let prefixEntries:DrsuapiPrefixEntry[]=[];
-  let objects:DrsuapiReplicaObject[]=[];
+  const rawObjects:DecodedReplicaObjectInternal[]=[];
   if(namingContextPointer!==0) deferred.push(()=>{namingContext=readObjectIdentifier(reader);});
   if(prefixPointer!==0) deferred.push(()=>{
     prefixEntries=readPrefixTableReferentDeferred(reader,prefixCount,deferred);
   });
   if(firstObjectPointer!==0) deferred.push(()=>{
-    objects=[readReplicaObjectReferent(reader,prefixEntries)];
+    rawObjects.push(readReplicaObjectReferent(reader,prefixEntries,deferred));
   });
   flushDeferred(deferred);
   reader.finish();
-  check(objects.length===objectCount,'DRSUAPI object count does not match the object list.');
-  if(objects.length) check(!!namingContext,'A successful DRSUAPI object response must include its naming context.');
+  check(rawObjects.length===objectCount,'DRSUAPI object count does not match the object list.');
+  if(rawObjects.length) check(!!namingContext,'A successful DRSUAPI object response must include its naming context.');
+  const objects:DrsuapiReplicaObject[]=rawObjects.map(object=>{
+    check(!!object.identifier,'DRSUAPI replicated object is missing its DSNAME.');
+    return {
+      identifier:object.identifier,
+      isNamingContextPrefix:object.isNamingContextPrefix,
+      ...(object.parentGuid?{parentGuid:object.parentGuid}:{}),
+      attributes:object.attributes.map(attribute=>({
+        oid:attribute.oid,
+        values:attribute.values,
+        metadata:attribute.metadata
+      }))
+    };
+  });
   return {
     level:6,sourceDsaGuid,sourceDsaInvocationId,usnvecFrom,usnvecTo,
     extendedRet,objectCount,ndrSize,moreData,ncObjectCount,ncValueCount,
