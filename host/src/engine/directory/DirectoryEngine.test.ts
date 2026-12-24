@@ -841,6 +841,78 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ok: true, result: { changed: false, objectsApplied: 0, attributesApplied: 0, linksAdded: 0, linksRemoved: 0 }
     });
 
+    const departmentsOuResult = await engine.execute(labId, dc.machineId, runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Departments',
+      attributes: {},
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-create-departments-ou');
+    if (!departmentsOuResult.ok) throw new Error('Departments OU creation failed: ' + JSON.stringify(departmentsOuResult));
+    const departmentsOu = departmentsOuResult.result as DirectoryObjectRecord;
+    const peopleOuResult = await engine.execute(labId, dc.machineId, runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'People',
+      attributes: {},
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-create-people-ou');
+    if (!peopleOuResult.ok) throw new Error('People OU creation failed: ' + JSON.stringify(peopleOuResult));
+    const peopleOu = peopleOuResult.result as DirectoryObjectRecord;
+    const nestedUserResult = await engine.execute(labId, dc.machineId, runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: peopleOu.id,
+      objectClass: 'user',
+      rdnValue: 'nested-child',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'nested-child' }] },
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-create-nested-child');
+    if (!nestedUserResult.ok) throw new Error('Nested child creation failed: ' + JSON.stringify(nestedUserResult));
+    const nestedUser = nestedUserResult.result as DirectoryObjectRecord;
+    expect(await syncDomain('corr-drs-structural-seed')).toMatchObject({ ok: true });
+    const sourceNestedUserUsn = sourceDomainReplica().objects[nestedUser.id].usnChanged;
+    const sourceNestedUserMetadata = structuredClone(sourceDomainReplica().objectReplicationMetadata[nestedUser.id]);
+    const destinationNestedUserUsn = destinationDomainReplica().objects[nestedUser.id].usnChanged;
+    const destinationNestedUserMetadata = structuredClone(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]);
+
+    const renamedPeopleOu = await engine.execute(labId, dc.machineId, runtimeId, 'object.rename', {
+      objectId: peopleOu.id,
+      rdnValue: 'PeopleRenamed',
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-rename-people-ou');
+    if (!renamedPeopleOu.ok) throw new Error('People OU rename failed: ' + JSON.stringify(renamedPeopleOu));
+    expect(sourceDomainReplica().objects[nestedUser.id].distinguishedName)
+      .toBe('CN=nested-child,OU=PeopleRenamed,DC=corp,DC=example,DC=test');
+    expect(sourceDomainReplica().objects[nestedUser.id].usnChanged).toBe(sourceNestedUserUsn);
+    expect(sourceDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(sourceNestedUserMetadata);
+
+    expect(await syncDomain('corr-drs-rename-people-ou-sync')).toMatchObject({ ok: true });
+    expect(destinationDomainReplica().objects[nestedUser.id].distinguishedName)
+      .toBe('CN=nested-child,OU=PeopleRenamed,DC=corp,DC=example,DC=test');
+    expect(destinationDomainReplica().objects[nestedUser.id].usnChanged).toBe(destinationNestedUserUsn);
+    expect(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(destinationNestedUserMetadata);
+
+    const movedPeopleOu = await engine.execute(labId, dc.machineId, runtimeId, 'object.move', {
+      objectId: peopleOu.id,
+      newParentId: departmentsOu.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-drs-move-people-ou');
+    if (!movedPeopleOu.ok) throw new Error('People OU move failed: ' + JSON.stringify(movedPeopleOu));
+    expect(sourceDomainReplica().objects[nestedUser.id].distinguishedName)
+      .toBe('CN=nested-child,OU=PeopleRenamed,OU=Departments,DC=corp,DC=example,DC=test');
+    expect(sourceDomainReplica().objects[nestedUser.id].usnChanged).toBe(sourceNestedUserUsn);
+    expect(sourceDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(sourceNestedUserMetadata);
+    expect(sourceDomainReplica().attributeReplicationMetadata[peopleOu.id + ':name'].localUsn)
+      .toBe(sourceDomainReplica().objects[peopleOu.id].usnChanged);
+
+    expect(await syncDomain('corr-drs-move-people-ou-sync')).toMatchObject({ ok: true });
+    expect(destinationDomainReplica().objects[nestedUser.id].distinguishedName)
+      .toBe('CN=nested-child,OU=PeopleRenamed,OU=Departments,DC=corp,DC=example,DC=test');
+    expect(destinationDomainReplica().objects[nestedUser.id].usnChanged).toBe(destinationNestedUserUsn);
+    expect(destinationDomainReplica().objectReplicationMetadata[nestedUser.id]).toEqual(destinationNestedUserMetadata);
+
     const concurrentUser = await createDirectoryObject('user', 'drs-concurrent-user');
     const concurrentGroup = await createDirectoryObject('group', 'DRS-Concurrent');
     expect(await syncDomain('corr-drs-concurrent-seed')).toMatchObject({ ok: true });

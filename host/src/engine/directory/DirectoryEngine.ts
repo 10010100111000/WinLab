@@ -2333,29 +2333,57 @@ function updateDirectorySubtreeDns(
     root.attributes[root.rdnAttribute.toLowerCase()] = stringValue(newRdnValue);
   }
   root.parentId = parent?.id;
-  const subtreeIds = new Set(subtree.map(object => object.id));
-  for (const object of subtree) {
-    if (object.id === root.id) {
-      object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue)
-        + (parent ? ',' + parent.distinguishedName : '');
-    } else {
-      const currentParent = object.parentId ? replica.objects[object.parentId] : undefined;
-      if (!currentParent || !subtreeIds.has(currentParent.id)) continue;
-      object.distinguishedName = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue)
-        + ',' + currentParent.distinguishedName;
-    }
-    object.modifiedAt = now;
-    object.usnChanged = ++allocator.value;
-    if (object.id === root.id && newRdnValue != null) {
-      recordDirectoryAttributeReplicationChange(replica, object, 'name', now, object.usnChanged);
-      recordDirectoryAttributeReplicationChange(replica, object, root.rdnAttribute, now, object.usnChanged);
-    }
-    recordObjectReplicationChange(replica, object, now, object.usnChanged);
+  if (!subtree.some(object => object.id === root.id)) {
+    throw new Error('Directory subtree does not contain its structural root.');
   }
+  rebuildDirectoryDistinguishedNames(replica);
+
+  // distinguishedName is a derived projection of parent + RDN. A subtree
+  // rename/move changes descendant DN indexes, not their stored object state
+  // or uSNChanged. Only the root receives the originating update.
+  root.modifiedAt = now;
+  root.usnChanged = ++allocator.value;
+  // The name stamp signals a DN/parent change to DRSR even for a pure Move,
+  // where the name value itself is unchanged. A Rename also changes the RDN
+  // attribute's value and stamp.
+  recordDirectoryAttributeReplicationChange(replica, root, 'name', now, root.usnChanged);
+  if (newRdnValue != null) {
+    recordDirectoryAttributeReplicationChange(replica, root, root.rdnAttribute, now, root.usnChanged);
+  }
+  recordObjectReplicationChange(replica, root, now, root.usnChanged);
   replica.highestCommittedUsn = allocator.value;
   replica.revision += 1;
 }
 
+function rebuildDirectoryDistinguishedNames(replica: DirectoryReplicaState): void {
+  const resolved = new Map<string, string>();
+  const resolving = new Set<string>();
+  const resolve = (object: DirectoryObjectRecord): string => {
+    const cached = resolved.get(object.id);
+    if (cached) return cached;
+    if (object.namingContextRoot || !object.parentId) {
+      resolved.set(object.id, object.distinguishedName);
+      return object.distinguishedName;
+    }
+    if (resolving.has(object.id)) {
+      throw new Error('Directory object parent cycle while rebuilding distinguishedName indexes.');
+    }
+    const parent = replica.objects[object.parentId];
+    if (!parent) {
+      resolved.set(object.id, object.distinguishedName);
+      return object.distinguishedName;
+    }
+    resolving.add(object.id);
+    const dn = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue) + ',' + resolve(parent);
+    resolving.delete(object.id);
+    resolved.set(object.id, dn);
+    return dn;
+  };
+
+  for (const object of Object.values(replica.objects)) {
+    object.distinguishedName = resolve(object);
+  }
+}
 export function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator: { value: number }): void {
   for (const replica of Object.values(lab.runtimeState.directoryReplicas)) {
     if (replica.domainControllerId !== dcId) continue;
@@ -2527,6 +2555,11 @@ function applyDirectoryReplicaChanges(
       objectsApplied += 1;
     }
   }
+
+  // Parent/RDN updates change descendant DNs as derived projections. Rebuild
+  // destination DN indexes after applying all object identities; descendants
+  // do not need independent replicated object updates.
+  rebuildDirectoryDistinguishedNames(destination);
 
   for (const [linkId, sourceLink] of Object.entries(source.linkedValues)) {
     if (!metadataIsNew(sourceLink)) continue;

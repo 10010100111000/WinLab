@@ -1025,6 +1025,144 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     expect(missingMetadata.usnvecTo).toEqual(request.highWatermark);
   });
 
+  it('replicates existing-object moves and renames as object identity updates',async()=>{
+    const lab=testLab();
+    const replica=lab.runtimeState.directoryReplicas['domain-replica'];
+    replica.securityDescriptors['domain-root-sd'].dacl.push({
+      aceType:'allow',trusteeSid:identity.clientSid,accessMask:DirectoryAccessMask.ControlAccess,
+      objectTypeGuid:DRSUAPI_GET_CHANGES_RIGHT_GUID,inheritanceFlags:[],propagationFlags:[],inherited:false
+    });
+    const people={
+      ...replica.objects['group-1'],
+      id:'ou-people',
+      objectGuid:'88888888-2222-3333-4444-555555555555',
+      objectClasses:['top','organizationalUnit'],
+      rdnAttribute:'OU',
+      rdnValue:'People',
+      parentId:'domain-root',
+      distinguishedName:'OU=People,DC=corp,DC=test',
+      attributes:{
+        name:[{type:'string' as const,value:'People'}],
+        ou:[{type:'string' as const,value:'People'}]
+      },
+      usnCreated:7,
+      usnChanged:7,
+      createdAt:7000,
+      modifiedAt:7000
+    };
+    delete people.objectSid;
+    replica.objects[people.id]=people;
+    replica.objectReplicationMetadata[people.id]={
+      objectId:people.id,version:1,originatingChangeTime:7000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:7,localUsn:7
+    };
+    for(const attributeName of ['objectClass','instanceType','name','ou']) {
+      replica.attributeReplicationMetadata[people.id+':'+attributeName.toLowerCase()]={
+        objectId:people.id,attributeName,version:1,originatingChangeTime:7000,
+        originatingInvocationId:sourceInvocationId,originatingUsn:7,localUsn:7
+      };
+    }
+
+    const alice=replica.objects['user-1'];
+    alice.parentId=people.id;
+    alice.distinguishedName='CN=alice,OU=People,DC=corp,DC=test';
+    alice.attributes.name=[{type:'string',value:'alice'}];
+    alice.modifiedAt=8000;
+    alice.usnChanged=8;
+    replica.objectReplicationMetadata[alice.id]={
+      ...replica.objectReplicationMetadata[alice.id],
+      version:2,originatingChangeTime:8000,originatingUsn:8,localUsn:8
+    };
+    replica.attributeReplicationMetadata[alice.id+':name']={
+      objectId:alice.id,attributeName:'name',version:1,originatingChangeTime:8000,
+      originatingInvocationId:sourceInvocationId,originatingUsn:8,localUsn:8
+    };
+    replica.highestCommittedUsn=8;
+
+    const repository={getLab:async()=>lab} as unknown as LabRepository;
+    const endpoint=createDrsuapiEndpoint({
+      endpoint:{labId:'lab-1',machineId:'machine-1',address:'192.0.2.10',port:49163,available:()=>true},
+      repository,apEngine:{} as KerberosApEngine,servicePrincipalName:'LDAP/dc01.corp.test'
+    });
+    const bind=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_BIND)!;
+    const getChanges=endpoint.interfaces[0].operations.get(DRSUAPI_OPNUM.DS_GET_NC_CHANGES)!;
+    const context=rpcContext('replication-structural-updates');
+    const bound=decodeDsBindResponse(await bind(clientBindRequest(),context));
+    const request={
+      destinationDsaGuid,
+      sourceDsaInvocationId:sourceInvocationId,
+      namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
+      highWatermark:{usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n},
+      replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
+      partialAttributeSet:['1.2.840.113556.1.4.1']
+    };
+    const moveResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
+    ));
+    expect(moveResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(moveResponse.objectCount).toBe(1);
+    expect(moveResponse.objects[0]).toMatchObject({
+      identifier:{guid:alice.objectGuid,sid:alice.objectSid,dn:'CN=alice,OU=People,DC=corp,DC=test'},
+      parentGuid:people.objectGuid
+    });
+    expect(moveResponse.objects[0].attributes.map(attribute=>attribute.oid))
+      .toEqual(['1.2.840.113556.1.4.1']);
+    expect(moveResponse.usnvecTo).toEqual({usnHighObjUpdate:8n,usnReserved:0n,usnHighPropUpdate:8n});
+    expect(moveResponse.moreData).toBe(false);
+
+    alice.rdnValue='alice-renamed';
+    alice.distinguishedName='CN=alice-renamed,OU=People,DC=corp,DC=test';
+    alice.attributes.name=[{type:'string',value:'alice-renamed'}];
+    alice.attributes.cn=[{type:'string',value:'alice-renamed'}];
+    alice.modifiedAt=9000;
+    alice.usnChanged=9;
+    replica.objectReplicationMetadata[alice.id]={
+      ...replica.objectReplicationMetadata[alice.id],
+      version:3,originatingChangeTime:9000,originatingUsn:9,localUsn:9
+    };
+    for(const attributeName of ['name','cn']) {
+      replica.attributeReplicationMetadata[alice.id+':'+attributeName.toLowerCase()]={
+        objectId:alice.id,attributeName,version:1,originatingChangeTime:9000,
+        originatingInvocationId:sourceInvocationId,originatingUsn:9,localUsn:9
+      };
+    }
+    replica.highestCommittedUsn=9;
+
+    const incompleteRename=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,{
+        ...request,highWatermark:moveResponse.usnvecTo,partialAttributeSet:['1.2.840.113556.1.4.1']
+      }),context
+    ));
+    expect(incompleteRename.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+
+    const renameResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,{
+        ...request,highWatermark:moveResponse.usnvecTo,
+        partialAttributeSet:['1.2.840.113556.1.4.1','2.5.4.3']
+      }),context
+    ));
+    expect(renameResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(renameResponse.objectCount).toBe(1);
+    expect(renameResponse.objects[0]).toMatchObject({
+      identifier:{guid:alice.objectGuid,sid:alice.objectSid,dn:'CN=alice-renamed,OU=People,DC=corp,DC=test'},
+      parentGuid:people.objectGuid
+    });
+    expect(renameResponse.objects[0].attributes.map(attribute=>attribute.oid).sort())
+      .toEqual(['1.2.840.113556.1.4.1','2.5.4.3'].sort());
+    expect(renameResponse.usnvecTo).toEqual({usnHighObjUpdate:9n,usnReserved:0n,usnHighPropUpdate:9n});
+    expect(renameResponse.moreData).toBe(false);
+
+    const repeated=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,{
+        ...request,highWatermark:renameResponse.usnvecTo,
+        partialAttributeSet:['1.2.840.113556.1.4.1','2.5.4.3']
+      }),context
+    ));
+    expect(repeated.status).toBe(DRSUAPI_WERROR.OK);
+    expect(repeated.objectCount).toBe(0);
+    expect(repeated.moreData).toBe(false);
+  });
+
   it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{
     const lab=testLab();
     const replica=lab.runtimeState.directoryReplicas['domain-replica'];
