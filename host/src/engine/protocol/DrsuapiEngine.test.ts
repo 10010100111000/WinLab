@@ -605,6 +605,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     // A legacy tombstone without its original add time cannot be serialized
     // accurately: the deletion timestamp must not be substituted.
     const readdedLink=replica.linkedValues['member-link-deleted'];
+    if(!readdedLink) throw new Error('The re-added membership link is missing.');
     delete replica.linkedValues['member-link-deleted'];
     replica.deletedLinkedValues['member-link-deleted']={
       ...readdedLink,
