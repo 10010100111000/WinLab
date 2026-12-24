@@ -709,14 +709,20 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       usnChanged:1
     };
     replica.objects['user-4']={
-      ...object('user-4','dddddddd-2222-3333-4444-555555555555','dave',{
-        description:[{type:'string',value:'Dave record'}]
-      }),
+      ...replica.objects['user-1'],
+      id:'user-4',
+      objectGuid:'dddddddd-2222-3333-4444-555555555555',
+      objectSid:domainSid+'-1104',
       partitionId:'domain-partition',
       objectClasses:['top','user'],
-      objectSid:domainSid+'-1104',
-      parentId:'domain-root',
+      rdnAttribute:'cn',
+      rdnValue:'dave',
+      namingContextRoot:false,
       distinguishedName:'CN=dave,DC=corp,DC=test',
+      parentId:'domain-root',
+      attributes:{description:[{type:'string',value:'Dave record'}]},
+      createdAt:11000,
+      modifiedAt:11000,
       usnCreated:11,
       usnChanged:11
     };
