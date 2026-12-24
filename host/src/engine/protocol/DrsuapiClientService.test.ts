@@ -11,6 +11,11 @@ import {
   type DrsuapiPolicyHandle
 } from './DrsuapiWire';
 import { DrsuapiClientService } from './DrsuapiClientService';
+import {
+  decodeDsGetNCChangesRequest10,
+  encodeDsGetNCChangesResponse6,
+  type DrsuapiGetNCChangesRequest10
+} from './DrsuapiGetNCChangesWire';
 import { DRSUAPI_RPC_PORT } from './DrsuapiEngine';
 
 const handle:DrsuapiPolicyHandle={type:0,uuid:'12345678-1234-4abc-8def-0123456789ab'};
@@ -18,6 +23,13 @@ const bindInfo:DrsuapiBindInfo={
   length:52,supportedExtensions:1,siteGuid:'11111111-2222-3333-4444-555555555555',
   pid:0,replEpoch:0,supportedExtensionsExt:0,
   configDnGuid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',supportedCapabilitiesExt:0
+};
+const getChangesRequest:DrsuapiGetNCChangesRequest10={
+  destinationDsaGuid:'6afab99c-6e26-464a-975f-f58f105218bc',
+  sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+  namingContext:{guid:'44444444-2222-3333-4444-555555555555',sid:'S-1-5-21-1-2-3',dn:'DC=corp,DC=test'},
+  highWatermark:{tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
+  replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0
 };
 
 function ticketCache() {
@@ -40,8 +52,18 @@ function ticketCache() {
 
 describe('DRSUAPI client association lifecycle',()=>{
   it('binds over Kerberos GSS Privacy and retains the RPC association for Unbind',async()=>{
-    const call=vi.fn(async(opnum:number)=>{
+    const call=vi.fn(async(opnum:number,stub?:Uint8Array)=>{
       if(opnum===DRSUAPI_OPNUM.DS_BIND) return {ok:true as const,result:encodeDsBindResponse({bindInfo,bindHandle:handle,status:0})};
+      if(opnum===DRSUAPI_OPNUM.DS_GET_NC_CHANGES) {
+        expect(decodeDsGetNCChangesRequest10(stub!).request).toEqual(getChangesRequest);
+        return {ok:true as const,result:encodeDsGetNCChangesResponse6({
+          sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+          sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
+          oldHighWatermark:getChangesRequest.highWatermark,
+          newHighWatermark:getChangesRequest.highWatermark,
+          extendedRet:0x0f,status:DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED
+        })};
+      }
       return {ok:true as const,result:encodeDsUnbindResponse({
         type:0,uuid:'00000000-0000-0000-0000-000000000000'
       },0)};
@@ -66,9 +88,12 @@ describe('DRSUAPI client association lifecycle',()=>{
       expect.any(Uint8Array),expect.any(Uint8Array),expect.objectContaining({sequenceNumber:7}),
       [DRSUAPI_OPNUM.DS_BIND,DRSUAPI_OPNUM.DS_UNBIND,DRSUAPI_OPNUM.DS_GET_NC_CHANGES],expect.any(String)
     );
+    const getChanges=await service.getNCChanges('lab-1','machine-1','runtime-1',bound.result.connectionId,getChangesRequest);
+    expect(getChanges).toMatchObject({ok:true,result:{status:DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED,drsError:DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED}});
     const unbound=await service.unbind('lab-1','machine-1','runtime-1',bound.result.connectionId);
     expect(unbound).toEqual({ok:true,result:{status:DRSUAPI_WERROR.OK}});
-    expect(call).toHaveBeenNthCalledWith(2,DRSUAPI_OPNUM.DS_UNBIND,expect.any(Uint8Array),expect.any(String));
+    expect(call).toHaveBeenNthCalledWith(2,DRSUAPI_OPNUM.DS_GET_NC_CHANGES,expect.any(Uint8Array),expect.any(String));
+    expect(call).toHaveBeenNthCalledWith(3,DRSUAPI_OPNUM.DS_UNBIND,expect.any(Uint8Array),expect.any(String));
     expect(close).toHaveBeenCalledTimes(1);
     expect(service.activeSessionCount).toBe(0);
   });

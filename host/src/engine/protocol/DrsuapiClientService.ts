@@ -1,5 +1,11 @@
 import type { KerberosTicketCacheService } from './KerberosTicketCacheService';
 import { DRSUAPI_RPC_PORT } from './DrsuapiEngine';
+import {
+  decodeDsGetNCChangesResponse6,
+  encodeDsGetNCChangesRequest10,
+  type DrsuapiGetNCChangesRequest10,
+  type DrsuapiGetNCChangesResponse6
+} from './DrsuapiGetNCChangesWire';
 import type { RpcEngine, RpcClientAssociation } from './RpcEngine';
 import {
   decodeDsBindResponse,
@@ -147,6 +153,33 @@ export class DrsuapiClientService {
       apRequest.result.apReqToken.fill(0);
       apRequest.result.ticketSessionKey.fill(0);
       if (!accepted) association?.close();
+    }
+  }
+
+  async getNCChanges(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    connectionId: string,
+    request: DrsuapiGetNCChangesRequest10,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<DrsuapiClientResult<DrsuapiGetNCChangesResponse6>> {
+    const session = this.sessions.get(connectionId);
+    if (!session || session.labId !== labId || session.machineId !== callerMachineId
+      || session.runtimeId !== runtimeId) {
+      return fail('DRSUAPI_CONNECTION_NOT_FOUND', 'The DRSUAPI association does not belong to this Runtime.');
+    }
+    try {
+      const call = await session.association.call(
+        DRSUAPI_OPNUM.DS_GET_NC_CHANGES,
+        encodeDsGetNCChangesRequest10(session.bindHandle, request),
+        correlationId + '-getncchanges'
+      );
+      if (!call.ok) return fail(call.error.code, call.error.message);
+      return { ok: true, result: decodeDsGetNCChangesResponse6(call.result) };
+    } catch (cause) {
+      return fail('DRSUAPI_GET_NC_CHANGES_FAILED',
+        cause instanceof Error ? cause.message : 'Could not complete the DRSUAPI GetNCChanges request.');
     }
   }
 
