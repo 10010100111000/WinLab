@@ -509,6 +509,7 @@ function writeLinkedAttributesReferent(
 
 interface DecodedLinkedAttributeInternal {
   identifier?:DrsuapiReplicaObjectIdentifier;
+  attributeType:number;
   oid:string;
   value:Uint8Array;
   valueLength:number;
@@ -547,7 +548,8 @@ function readLinkedAttributesReferent(
       && metadata.version>0,
     'Invalid DRSUAPI linked-attribute fixed fields.');
     const linked:DecodedLinkedAttributeInternal={
-      oid:oidFromAttributeType(attributeType,prefixEntries),
+      attributeType,
+      oid:'',
       value:new Uint8Array(0),
       valueLength,
       valuePointer,
@@ -563,6 +565,9 @@ function readLinkedAttributesReferent(
         'DRSUAPI linked-attribute DATA_BLOB size mismatch.');
       linked.value=reader.bytes(byteCount);
     });
+    // Prefix-table byte referents are queued before object/link nested
+    // pointers; resolve ATTIDs only after those bytes have been populated.
+    deferred.push(()=>{linked.oid=oidFromAttributeType(linked.attributeType,prefixEntries);});
   }
   return result;
 }
