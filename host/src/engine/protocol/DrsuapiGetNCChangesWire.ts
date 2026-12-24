@@ -469,26 +469,27 @@ function readPrefixTableReferentDeferred(
       'Invalid DRSUAPI schema prefix table entry.');
     entries.push({index,length,pointer,prefix:new Uint8Array(0)});
   }
-  for(const entry of entries) deferred.push(()=>{
-    const byteCount=reader.u32();
-    check(byteCount===entry.length,'DRSUAPI prefix byte count mismatch.');
-    entry.prefix=reader.bytes(byteCount);
-  });
   const indexes=new Set<number>();
-  const prefixes=new Set<string>();
   for(const entry of entries) {
     check(!indexes.has(entry.index),'Duplicate DRSUAPI prefix index.');
     indexes.add(entry.index);
   }
+  const result=entries.map(({index})=>({index,prefix:new Uint8Array(0)}));
+  for(let index=0;index<entries.length;index++) deferred.push(()=>{
+    const byteCount=reader.u32();
+    check(byteCount===entries[index].length,'DRSUAPI prefix byte count mismatch.');
+    result[index].prefix=reader.bytes(byteCount);
+  });
+  const prefixes=new Set<string>();
   // Prefix bytes are deferred; uniqueness is checked after their referents are read.
   deferred.push(()=>{
-    for(const entry of entries) {
+    for(const entry of result) {
       const key=[...entry.prefix].map(byte=>byte.toString(16).padStart(2,'0')).join('');
       check(!prefixes.has(key),'Duplicate DRSUAPI prefix value.');
       prefixes.add(key);
     }
   });
-  return entries.map(({index,prefix})=>({index,prefix}));
+  return result;
 }
 
 function readPrefixTableReferent(reader: NdrReader, expectedCount: number): DrsuapiPrefixEntry[] {
@@ -718,6 +719,10 @@ export function encodeDsGetNCChangesResponse6(value:{
 }):Uint8Array {
   const objects=value.objects||[];
   check(objects.length<=1,'This DRSUAPI response slice emits at most one object per call.');
+  check(value.status===DRSUAPI_WERROR.OK
+    ? !!value.namingContext
+    : objects.length===0 && !value.namingContext,
+  'DRSUAPI response status, naming context and object data are inconsistent.');
   const oids=[...new Set(objects.flatMap(object=>object.attributes.map(attribute=>attribute.oid)))];
   const oidTable=buildOidTable(oids);
   const attributeTypes=new Map(oids.map((oid,index)=>[oid,oidTable.attributeTypes[index]]));
@@ -791,6 +796,10 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
     'DRSUAPI response contains unsupported uptodateness or linked-value pointers.');
   check((namingContextPointer===0) === (objectCount===0 && status!==DRSUAPI_WERROR.OK),
     'DRSUAPI response naming-context pointer is inconsistent with its status/object count.');
+  check(status===DRSUAPI_WERROR.OK || objectCount===0,
+    'A DRSUAPI error response must not contain replicated objects.');
+  check(drsError===status,
+    'The DRSUAPI outer status and dwDRSError fields must agree.');
   check((firstObjectPointer===0)===(objectCount===0),
     'DRSUAPI response object pointer does not match cNumObjects.');
   check((prefixPointer===0)===(prefixCount===0),
