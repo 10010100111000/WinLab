@@ -239,7 +239,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         sourceDsaInvocationId: ZERO_GUID,
         oldHighWatermark: {tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
         newHighWatermark: {tmpHighestUsn:0n,reservedUsn:0n,highestUsn:0n},
-        extendedRet: 0x10,
+        extendedRet: 0,
         status: DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER
       });
     }
@@ -263,7 +263,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     }
     const identity = context.authenticatedIdentity;
     if (!identity || identity.clientSid.toUpperCase() !== bindState.clientSid.toUpperCase()) {
-      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, ZERO_GUID, ZERO_GUID, 0x0f);
+      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED);
     }
 
     const dc = await getDcContext(options.repository, context.labId, options.endpoint.machineId);
@@ -309,7 +309,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       objectTypeGuid: DRSUAPI_GET_CHANGES_RIGHT_GUID
     }) : null;
     if (!access?.granted) {
-      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId, 0x0f);
+      return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
     // The protocol request and extended-right gate are now implemented.
