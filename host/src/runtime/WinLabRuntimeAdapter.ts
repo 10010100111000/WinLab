@@ -988,9 +988,9 @@ export class WinLabRuntimeAdapter {
                 ? args.sourceDsaInvocationId : '00000000-0000-0000-0000-000000000000',
               namingContext: nc,
               highWatermark: {
-                tmpHighestUsn: parseUnsigned64(high.tmpHighestUsn),
-                reservedUsn: parseUnsigned64(high.reservedUsn),
-                highestUsn: parseUnsigned64(high.highestUsn)
+                usnHighObjUpdate: parseUnsigned64(high.tmpHighestUsn),
+                usnReserved: parseUnsigned64(high.reservedUsn),
+                usnHighPropUpdate: parseUnsigned64(high.highestUsn)
               },
               replicaFlags: typeof args.replicaFlags === 'number' ? args.replicaFlags : 0,
               maxObjectCount: typeof args.maxObjectCount === 'number' ? args.maxObjectCount : 100,
@@ -1006,14 +1006,14 @@ export class WinLabRuntimeAdapter {
             result: {
               ...getChanges.result,
               oldHighWatermark: {
-                tmpHighestUsn: getChanges.result.oldHighWatermark.tmpHighestUsn.toString(),
-                reservedUsn: getChanges.result.oldHighWatermark.reservedUsn.toString(),
-                highestUsn: getChanges.result.oldHighWatermark.highestUsn.toString()
+                tmpHighestUsn: getChanges.result.usnvecFrom.usnHighObjUpdate.toString(),
+                reservedUsn: getChanges.result.usnvecFrom.usnReserved.toString(),
+                highestUsn: getChanges.result.usnvecFrom.usnHighPropUpdate.toString()
               },
               newHighWatermark: {
-                tmpHighestUsn: getChanges.result.newHighWatermark.tmpHighestUsn.toString(),
-                reservedUsn: getChanges.result.newHighWatermark.reservedUsn.toString(),
-                highestUsn: getChanges.result.newHighWatermark.highestUsn.toString()
+                tmpHighestUsn: getChanges.result.usnvecTo.usnHighObjUpdate.toString(),
+                reservedUsn: getChanges.result.usnvecTo.usnReserved.toString(),
+                highestUsn: getChanges.result.usnvecTo.usnHighPropUpdate.toString()
               }
             }
           } : getChanges;
