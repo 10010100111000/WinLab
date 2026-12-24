@@ -2617,8 +2617,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     // member Runtime must fetch this GPT file from the DC's SYSVOL replica.
     const filterDcFacts = repository.lab.runtimeState.machineCapabilities[filterDc.machineId];
     if (!filterDcFacts) throw new Error('Selected GPO DC has no Host capability facts.');
-    const machinePolicyText = '[Privilege Rights]\\r\\n'
-      + 'SeRemoteInteractiveLogonRight = *' + domain.domainSid + '-512\\r\\n';
+    const machinePolicyText = '[Privilege Rights]\r\n'
+      + 'SeRemoteInteractiveLogonRight = *' + domain.domainSid + '-512\r\n';
     const machinePolicyUpdate = await engine.execute(
       labId, filterDc.machineId, filterDcFacts.runtimeId, 'gpo.gpt.update', {
         gpoObjectId: filteredGpo.id,
