@@ -2613,6 +2613,23 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       }));
     }
 
+    // Store an actual machine security template on the selected DC. The
+    // member Runtime must fetch this GPT file from the DC's SYSVOL replica.
+    const filterDcFacts = repository.lab.runtimeState.machineCapabilities[filterDc.machineId];
+    if (!filterDcFacts) throw new Error('Selected GPO DC has no Host capability facts.');
+    const machinePolicyText = '[Privilege Rights]\\r\\n'
+      + 'SeRemoteInteractiveLogonRight = *' + domain.domainSid + '-512\\r\\n';
+    const machinePolicyUpdate = await engine.execute(
+      labId, filterDc.machineId, filterDcFacts.runtimeId, 'gpo.gpt.update', {
+        gpoObjectId: filteredGpo.id,
+        category: 'computer',
+        relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+        contentBase64: btoa(machinePolicyText),
+        expectedRevision: repository.lab.runtimeState.directoryRevision
+      }, 'corr-gpo-filter-write-machine-template');
+    expect(machinePolicyUpdate.ok, JSON.stringify(machinePolicyUpdate)).toBe(true);
+    if (!machinePolicyUpdate.ok) throw new Error('Could not write the selected DC machine security template.');
+
     // SERVER01 is a member Runtime. It has no AD DS role; it must obtain GPT
     // data from the DC selected by gpo.effective rather than impersonating a DC.
     repository.lab.runtimeState.machines['server-01'].powerState = 'running';
@@ -2640,6 +2657,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       category: 'computer',
       appliedGpos: expect.arrayContaining([expect.objectContaining({
         gpoObjectId: filteredGpo.id
+      })]),
+      resultantSecurityTemplate: expect.arrayContaining([expect.objectContaining({
+        section: 'Privilege Rights',
+        name: 'SeRemoteInteractiveLogonRight',
+        value: '*' + domain.domainSid + '-512',
+        winningGpoId: filteredGpo.id
       })])
     });
   });
