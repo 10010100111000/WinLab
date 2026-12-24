@@ -147,6 +147,10 @@
           continue;
         }
         const username = F().text(), password = F().text({ password: true });
+        // These are simulated Windows credentials, not browser account fields.
+        // Disable password-manager autofill so it cannot replace the typed identity.
+        username.autocomplete = 'off';
+        password.autocomplete = 'new-password';
         const credentials = await WS.ui.dialog({ title: 'Windows Security', width: 390, className: 'w32-dlg',
           content: h('div.w32', h('p', 'Enter an account authorized to join computers to ' + d + '.'),
             F().row('User name:', username), F().row('Password:', password)),
@@ -201,6 +205,10 @@
           continue;
         }
         const username = F().text(), password = F().text({ password: true });
+        // These are simulated Windows credentials, not browser account fields.
+        // Disable password-manager autofill so it cannot replace the typed identity.
+        username.autocomplete = 'off';
+        password.autocomplete = 'new-password';
         const credentials = await WS.ui.dialog({ title: 'Windows Security', width: 390, className: 'w32-dlg',
           content: h('div.w32', h('p', 'Enter Domain credentials authorized to remove this computer from ' + s.domain + '.'),
             F().row('User name:', username), F().row('Password:', password)),

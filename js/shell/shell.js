@@ -206,7 +206,9 @@
   }
 
   function login() {
-    const pw = h('input', { type: 'password', placeholder: 'Password' });
+    // This is the simulated Windows sign-in UI. Keep browser password managers
+    // from injecting web credentials into local or domain logon prompts.
+    const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
     const msg = h('div.msg');
     const system = WS.state.system;
     const isMember = !!system.domain && !WS.sys.isDC();
@@ -218,7 +220,7 @@
     const hideLast = gpComp('DontDisplayLastUserName') === true;
     // A member computer must allow both DOMAIN\user and .\local-user logons.
     const name = isMember || hideLast ? h('input', {
-      type: 'text', placeholder: 'User name', spellcheck: false,
+      type: 'text', placeholder: 'User name', spellcheck: false, autocomplete: 'off',
       value: isMember ? defaultUser : ''
     }) : null;
     // The Host knows the member's joined domain even if its simulated DC is
