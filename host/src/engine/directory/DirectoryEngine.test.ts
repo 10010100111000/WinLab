@@ -2613,18 +2613,6 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       }));
     }
 
-    const machinePolicyContent = btoa('[Privilege Rights]\r\n'
-      + 'SeRemoteInteractiveLogonRight = *' + domain.domainSid + '-512\r\n');
-    const machinePolicyUpdate = await engine.execute(labId, 'server-02', runtimeId, 'gpo.gpt.update', {
-      gpoObjectId: filteredGpo.id,
-      category: 'computer',
-      relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
-      contentBase64: machinePolicyContent,
-      expectedRevision: repository.lab.runtimeState.directoryRevision
-    }, 'corr-gpo-filter-write-machine-template');
-    expect(machinePolicyUpdate.ok, JSON.stringify(machinePolicyUpdate)).toBe(true);
-    if (!machinePolicyUpdate.ok) throw new Error('Could not write the filtered machine security template.');
-
     // SERVER01 is a member Runtime. It has no AD DS role; it must obtain GPT
     // data from the DC selected by gpo.effective rather than impersonating a DC.
     repository.lab.runtimeState.machines['server-01'].powerState = 'running';
@@ -2640,22 +2628,21 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     };
     const processedFromMember = await engine.execute(
       labId, 'server-01', 'runtime-member-server-01', 'gpo.process', {
-        targetObjectId: computer.id,
-        category: 'computer',
+        targetObjectId: targetUser.id,
+        category: 'user',
         domainControllerId: filterDc.id
       }, 'corr-gpo-process-from-member-runtime');
     expect(processedFromMember.ok, JSON.stringify(processedFromMember)).toBe(true);
     if (!processedFromMember.ok) throw new Error('Member Runtime GPO processing failed.');
     expect(processedFromMember.result).toMatchObject({
-      targetObjectId: computer.id,
+      targetObjectId: targetUser.id,
       targetDomainControllerId: filterDc.id,
-      category: 'computer',
-      resultantSecurityTemplate: expect.arrayContaining([expect.objectContaining({
-        section: 'Privilege Rights',
-        name: 'SeRemoteInteractiveLogonRight',
-        value: '*' + domain.domainSid + '-512',
+      category: 'user',
+      resultantPolicy: [expect.objectContaining({
+        valueName: 'Enabled',
+        data: 1,
         winningGpoId: filteredGpo.id
-      })])
+      })]
     });
   });
 
