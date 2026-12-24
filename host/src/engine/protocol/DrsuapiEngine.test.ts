@@ -20,6 +20,7 @@ import { DirectoryAccessMask } from '../directory/access-check';
 import {
   decodeDsGetNCChangesRequest10,
   decodeDsGetNCChangesResponse6,
+  decodeDsReplicaObjectIdentifier3,
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
   DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID,
   encodeDsGetNCChangesRequest10
@@ -30,6 +31,8 @@ const siteGuid='11111111-2222-3333-4444-555555555555';
 const configGuid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const domainGuid='44444444-2222-3333-4444-555555555555';
 const domainSid='S-1-5-21-1-2-3';
+const groupGuid='aaaaaaaa-2222-3333-4444-555555555555';
+const bobGuid='bbbbbbbb-2222-3333-4444-555555555555';
 const sourceInvocationId='55555555-2222-3333-4444-555555555555';
 const destinationDsaGuid='66666666-2222-3333-4444-555555555555';
 const identity={clientName:'alice',clientSid:'S-1-5-21-1-2-3-1101',realm:'corp.test',groupSids:['S-1-5-21-1-2-3-513'],extraSids:[]};
@@ -81,10 +84,27 @@ function testLab(): LabRecord {
       description:[{type:'string',value:'Alice record'}]
     }),
     partitionId:'domain-partition',
+    objectClasses:['top','user'],
     objectSid:domainSid+'-1101',
     parentId:'domain-root',
     distinguishedName:'CN=alice,DC=corp,DC=test',
     usnChanged:3
+  };
+  const group={
+    ...object('group-1',groupGuid,'Engineering'),
+    partitionId:'domain-partition',
+    objectClasses:['top','group'],
+    objectSid:domainSid+'-1200',
+    parentId:'domain-root',
+    distinguishedName:'CN=Engineering,DC=corp,DC=test'
+  };
+  const bob={
+    ...object('user-2',bobGuid,'bob'),
+    partitionId:'domain-partition',
+    objectClasses:['top','user'],
+    objectSid:domainSid+'-1102',
+    parentId:'domain-root',
+    distinguishedName:'CN=bob,DC=corp,DC=test'
   };
   const domainRootDescriptor={
     id:'domain-root-sd',revision:1,ownerSid:'S-1-5-21-1-2-3-512',
@@ -113,12 +133,29 @@ function testLab(): LabRecord {
         'replica-1':{id:'replica-1',partitionId:'config',domainControllerId:dcId,mode:'writable',objects:{'site-1':site,'server-1':server,'ntds-1':settings,'config-root':root,'server-2':destinationServer,'ntds-2':destinationSettings},securityDescriptors:{},linkedValues:{},deletedLinkedValues:{},invocationId:'55555555-2222-3333-4444-555555555555',highestCommittedUsn:7,upToDatenessVector:{},objectReplicationMetadata:{},attributeReplicationMetadata:{},revision:1},
         'domain-replica':{
           id:'domain-replica',partitionId:'domain-partition',domainControllerId:dcId,mode:'writable',
-          objects:{'domain-root':domainRoot,'user-1':alice},securityDescriptors:{'domain-root-sd':domainRootDescriptor},
-          linkedValues:{},deletedLinkedValues:{},invocationId:sourceInvocationId,highestCommittedUsn:7,
+          objects:{'domain-root':domainRoot,'user-1':alice,'group-1':group,'user-2':bob},
+          securityDescriptors:{'domain-root-sd':domainRootDescriptor},
+          linkedValues:{
+            'member-link-active':{
+              id:'member-link-active',partitionId:'domain-partition',sourceObjectId:'group-1',targetObjectId:'user-1',
+              kind:'member',version:1,originatingChangeTime:4000,timeCreated:3500,timeDeleted:0,
+              originatingInvocationId:sourceInvocationId,originatingUsn:4,localUsn:4
+            }
+          },
+          deletedLinkedValues:{
+            'member-link-deleted':{
+              id:'member-link-deleted',partitionId:'domain-partition',sourceObjectId:'group-1',targetObjectId:'user-2',
+              kind:'member',version:2,originatingChangeTime:5000,timeCreated:2500,timeDeleted:5000,
+              originatingInvocationId:sourceInvocationId,originatingUsn:5,localUsn:5
+            }
+          },
+          invocationId:sourceInvocationId,highestCommittedUsn:7,
           upToDatenessVector:{},
           objectReplicationMetadata:{
             'domain-root':{objectId:'domain-root',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
-            'user-1':{objectId:'user-1',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1}
+            'user-1':{objectId:'user-1',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
+            'group-1':{objectId:'group-1',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1},
+            'user-2':{objectId:'user-2',version:1,originatingChangeTime:1000,originatingInvocationId:sourceInvocationId,originatingUsn:1,localUsn:1}
           },
           attributeReplicationMetadata:{
             'domain-root:description':{objectId:'domain-root',attributeName:'description',version:1,originatingChangeTime:2000,originatingInvocationId:sourceInvocationId,originatingUsn:2,localUsn:2},
@@ -315,7 +352,7 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       namingContext:{guid:domainGuid,sid:domainSid,dn:'DC=corp,DC=test'},
       highWatermark:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:1n},
       replicaFlags:0,maxObjectCount:100,maxNdrSize:1024*1024,extendedOp:0,fsmoInfo:0n,moreFlags:0,
-      partialAttributeSet:['2.5.4.13']
+      partialAttributeSet:['2.5.4.13','2.5.4.31']
     };
     const response=decodeDsGetNCChangesResponse6(await getChanges(
       encodeDsGetNCChangesRequest10(bound.bindHandle,request),context
@@ -345,8 +382,8 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
     ));
     expect(nextResponse.status).toBe(DRSUAPI_WERROR.OK);
     expect(nextResponse.objectCount).toBe(1);
-    expect(nextResponse.moreData).toBe(false);
-    expect(nextResponse.usnvecTo).toEqual({usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n});
+    expect(nextResponse.moreData).toBe(true);
+    expect(nextResponse.usnvecTo).toEqual({usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:3n});
     expect(nextResponse.objects[0]).toMatchObject({
       identifier:{guid:'88888888-2222-3333-4444-555555555555',sid:domainSid+'-1101',dn:'CN=alice,DC=corp,DC=test'},
       flags:1,
@@ -354,6 +391,55 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       isNamingContextPrefix:false
     });
     expect(nextResponse.objects[0].attributes[0].metadata.originatingUsn).toBe(3n);
+
+    const linkedRequest={...request,highWatermark:nextResponse.usnvecTo};
+    const linkedResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,linkedRequest),context
+    ));
+    expect(linkedResponse.status).toBe(DRSUAPI_WERROR.OK);
+    expect(linkedResponse.objectCount).toBe(0);
+    expect(linkedResponse.ncLinkedAttributesCount).toBe(2);
+    expect(linkedResponse.linkedAttributeCount).toBe(2);
+    expect(linkedResponse.linkedAttributes).toHaveLength(2);
+    expect(linkedResponse.moreData).toBe(false);
+    expect(linkedResponse.usnvecTo).toEqual({usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n});
+    expect(linkedResponse.linkedAttributes[0]).toMatchObject({
+      identifier:{
+        guid:groupGuid,
+        sid:domainSid+'-1200',
+        dn:'CN=Engineering,DC=corp,DC=test'
+      },
+      oid:'2.5.4.31',
+      flags:1,
+      originatingAddTime:11644473603n,
+      metadata:{
+        version:1,
+        timeChanged:11644473604n,
+        originatingInvocationId:sourceInvocationId,
+        originatingUsn:4n
+      }
+    });
+    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[0].value)).toEqual({
+      guid:'88888888-2222-3333-4444-555555555555',
+      sid:domainSid+'-1101',
+      dn:'CN=alice,DC=corp,DC=test'
+    });
+    expect(linkedResponse.linkedAttributes[1]).toMatchObject({
+      oid:'2.5.4.31',
+      flags:0,
+      originatingAddTime:11644473602n,
+      metadata:{
+        version:2,
+        timeChanged:11644473605n,
+        originatingInvocationId:sourceInvocationId,
+        originatingUsn:5n
+      }
+    });
+    expect(decodeDsReplicaObjectIdentifier3(linkedResponse.linkedAttributes[1].value)).toEqual({
+      guid:bobGuid,
+      sid:domainSid+'-1102',
+      dn:'CN=bob,DC=corp,DC=test'
+    });
   });
 
   it('rejects a partial attribute set containing an OID outside the implemented schema subset',async()=>{

@@ -891,7 +891,7 @@ export function encodeDsGetNCChangesResponse6(value:{
   'Invalid DRSUAPI linked-attribute response counts.');
   check(value.status===DRSUAPI_WERROR.OK
     ? !!value.namingContext
-    : objects.length===0 && !value.namingContext,
+    : objects.length===0 && linkedAttributes.length===0 && !value.namingContext,
   'DRSUAPI response status, naming context and object data are inconsistent.');
   const oids=[...new Set([
     ...objects.flatMap(object=>object.attributes.map(attribute=>attribute.oid)),
@@ -999,8 +999,8 @@ export function decodeDsGetNCChangesResponse6(data:Uint8Array):DrsuapiGetNCChang
   reader.finish();
   check((namingContextPointer===0) === (objectCount===0 && status!==DRSUAPI_WERROR.OK),
     'DRSUAPI response naming-context pointer is inconsistent with its status/object count.');
-  check(status===DRSUAPI_WERROR.OK || objectCount===0,
-    'A DRSUAPI error response must not contain replicated objects.');
+  check(status===DRSUAPI_WERROR.OK || (objectCount===0 && linkedAttributeCount===0),
+    'A DRSUAPI error response must not contain replicated objects or linked values.');
   check(drsError===status,
     'The DRSUAPI outer status and dwDRSError fields must agree.');
   check(rawObjects.length===objectCount,'DRSUAPI object count does not match the object list.');

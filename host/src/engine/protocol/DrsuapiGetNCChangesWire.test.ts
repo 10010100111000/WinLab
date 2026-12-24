@@ -5,6 +5,8 @@ import {
   DRSUAPI_GET_CHANGES_RIGHT_GUID,
   encodeDsGetNCChangesRequest10,
   encodeDsGetNCChangesResponse6,
+  encodeDsReplicaObjectIdentifier3,
+  decodeDsReplicaObjectIdentifier3,
   type DrsuapiGetNCChangesRequest10
 } from './DrsuapiGetNCChangesWire';
 
@@ -128,6 +130,73 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
     expect(response.moreData).toBe(true);
     expect(response.namingContext).toEqual(request.namingContext);
     expect(response.objects).toEqual([object]);
+    expect(response.ndrSize).toBeGreaterThan(195);
+  });
+
+
+  it('round-trips active and deleted member links with DSNAME3 values and metadata',()=>{
+    const source={
+      guid:'aaaaaaaa-2222-3333-4444-555555555555',
+      sid:'S-1-5-21-100-200-300-513',
+      dn:'CN=Engineering,DC=corp,DC=example,DC=test'
+    };
+    const target={
+      guid:'bbbbbbbb-2222-3333-4444-555555555555',
+      sid:'S-1-5-21-100-200-300-1101',
+      dn:'CN=alice,DC=corp,DC=example,DC=test'
+    };
+    const deletedTarget={
+      guid:'cccccccc-2222-3333-4444-555555555555',
+      sid:'S-1-5-21-100-200-300-1102',
+      dn:'CN=bob,DC=corp,DC=example,DC=test'
+    };
+    const linkedAttributes=[
+      {
+        identifier:source,
+        oid:'2.5.4.31',
+        value:encodeDsReplicaObjectIdentifier3(target),
+        flags:1,
+        originatingAddTime:11644473603n,
+        metadata:{
+          version:1,
+          timeChanged:11644473604n,
+          originatingInvocationId:'55555555-2222-3333-4444-555555555555',
+          originatingUsn:4n
+        }
+      },
+      {
+        identifier:source,
+        oid:'2.5.4.31',
+        value:encodeDsReplicaObjectIdentifier3(deletedTarget),
+        flags:0,
+        originatingAddTime:11644473602n,
+        metadata:{
+          version:2,
+          timeChanged:11644473605n,
+          originatingInvocationId:'55555555-2222-3333-4444-555555555555',
+          originatingUsn:5n
+        }
+      }
+    ];
+    expect(decodeDsReplicaObjectIdentifier3(linkedAttributes[0].value)).toEqual(target);
+    const encoded=encodeDsGetNCChangesResponse6({
+      sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+      sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
+      usnvecFrom:{usnHighObjUpdate:1n,usnReserved:0n,usnHighPropUpdate:3n},
+      usnvecTo:{usnHighObjUpdate:7n,usnReserved:0n,usnHighPropUpdate:7n},
+      extendedRet:0,
+      status:0,
+      namingContext:request.namingContext,
+      linkedAttributes,
+      ncLinkedAttributesCount:2,
+      moreData:false
+    });
+    const response=decodeDsGetNCChangesResponse6(encoded);
+    expect(response.objectCount).toBe(0);
+    expect(response.ncLinkedAttributesCount).toBe(2);
+    expect(response.linkedAttributeCount).toBe(2);
+    expect(response.linkedAttributes).toEqual(linkedAttributes);
+    expect(decodeDsReplicaObjectIdentifier3(response.linkedAttributes[1].value)).toEqual(deletedTarget);
     expect(response.ndrSize).toBeGreaterThan(195);
   });
 
