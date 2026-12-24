@@ -61,7 +61,7 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
   it('rejects non-empty optional request vectors until their NDR referents are implemented',()=>{
     const encoded=encodeDsGetNCChangesRequest10(handle,request);
     const bad=encoded.slice();
-    bad[encoded.length-48]=1; // non-NULL uptodateness_vector pointer
+    bad[encoded.length-52]=1; // non-NULL uptodateness_vector pointer
     expect(()=>decodeDsGetNCChangesRequest10(bad)).toThrow();
   });
 });
