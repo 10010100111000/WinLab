@@ -602,9 +602,36 @@ describe('DRSUAPI DsBind and DsUnbind service state',()=>{
       dn:'CN=bob,DC=corp,DC=test'
     });
 
+    // A legacy tombstone without its original add time cannot be serialized
+    // accurately: the deletion timestamp must not be substituted.
+    const readdedLink=replica.linkedValues['member-link-deleted'];
+    delete replica.linkedValues['member-link-deleted'];
+    replica.deletedLinkedValues['member-link-deleted']={
+      ...readdedLink,
+      version:4,
+      originatingChangeTime:9000,
+      timeCreated:undefined,
+      timeDeleted:9000,
+      originatingUsn:9,
+      localUsn:9
+    };
+    replica.highestCommittedUsn=9;
+    const missingAddTimeRequest={...request,highWatermark:readdResponse.usnvecTo};
+    const missingAddTimeResponse=decodeDsGetNCChangesResponse6(await getChanges(
+      encodeDsGetNCChangesRequest10(bound.bindHandle,missingAddTimeRequest),context
+    ));
+    expect(missingAddTimeResponse.status).toBe(DRSUAPI_WERROR.DS_DRA_NOT_SUPPORTED);
+    expect(missingAddTimeResponse.linkedAttributeCount).toBe(0);
+
     // A corrupt replica must not emit the same logical link as both active
     // and deleted in one replication cycle.
-    replica.deletedLinkedValues['member-link-deleted']={...replica.linkedValues['member-link-deleted']};
+    replica.linkedValues['member-link-deleted']={
+      ...readdedLink,
+      version:4,
+      originatingChangeTime:9000,
+      originatingUsn:9,
+      localUsn:9
+    };
     const overlappingRequest={...request,highWatermark:readdResponse.usnvecTo};
     const overlappingResponse=decodeDsGetNCChangesResponse6(await getChanges(
       encodeDsGetNCChangesRequest10(bound.bindHandle,overlappingRequest),context

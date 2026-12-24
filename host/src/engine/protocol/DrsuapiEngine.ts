@@ -339,7 +339,9 @@ function buildDrsuapiPendingLinkedAttribute(
     throw new Error('DRSUAPI member link references an unsupported source or target object.');
   }
   const changeTime=link.originatingChangeTime;
-  const addTime=link.timeCreated ?? changeTime;
+  // A tombstone must retain the original add time; its originating change
+  // time is the deletion time and is not a valid substitute.
+  const addTime=link.timeCreated ?? (active?changeTime:undefined);
   if(changeTime===undefined || addTime===undefined
     || !Number.isFinite(changeTime) || !Number.isFinite(addTime)
     || !Number.isSafeInteger(link.localUsn)) {
