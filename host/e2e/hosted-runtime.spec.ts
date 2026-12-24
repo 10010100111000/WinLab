@@ -1525,8 +1525,18 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { gpoObjectId: gpoObject.id, domainSid: domain.result.domainSid };
   });
 
+  const signInMemberDirectory = async () => {
+    const session = await clientFrame.evaluate(async () => {
+      const ws = (window as typeof window & { WS: any }).WS;
+      await ws.directory.signIn('Administrator', 'Hosted-Test-Local!2026');
+      return ws.directory.session();
+    });
+    expect(session).toMatchObject({ authenticated: true, authenticationType: 'kerberos' });
+  };
+
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
+  await signInMemberDirectory();
   const firstHostedRightsRefresh = await clientFrame.evaluate(async (identity: any) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
@@ -1575,6 +1585,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
 
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
+  await signInMemberDirectory();
   const deniedHostedRightsRefresh = await clientFrame.evaluate(async (identity: any) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
@@ -1607,6 +1618,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
 
   await page.locator('.machine-tab').nth(1).click();
   clientFrame = await getRuntimeFrame(page, 'server-02');
+  await signInMemberDirectory();
   const revokedHostedRightsRefresh = await clientFrame.evaluate(async (identity: any) => {
     const ws = (window as typeof window & { WS: any }).WS;
     const refresh = await ws.directory.refreshPolicies({ target: 'computer' });
