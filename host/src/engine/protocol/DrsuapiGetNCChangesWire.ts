@@ -114,6 +114,7 @@ function berToOid(bytes: readonly number[]): string {
 }
 
 function buildOidTable(oids: readonly string[]): DrsuapiOidTable {
+  check(new Set(oids).size === oids.length, 'Duplicate OID in DRSUAPI partial attribute set.');
   const entries: DrsuapiPrefixEntry[] = [];
   const prefixIndexes = new Map<string, number>();
   const attributeTypes = oids.map(oid => {
@@ -174,8 +175,6 @@ function flushDeferred(deferred: Array<() => void>): void {
 
 function writePartialAttributeSetReferent(
   writer: NdrWriter,
-  deferred: Array<() => void>,
-  nextReferent: { value: number },
   attributeTypes: readonly number[]
 ): void {
   // The conformant array maximum count precedes the containing structure.
@@ -385,7 +384,7 @@ export function encodeDsGetNCChangesRequest10(
   writer.u32(value.extendedOp);
   writer.u64(value.fsmoInfo);
   writeUniquePointer(writer,deferred,nextReferent,oidTable
-    ? () => writePartialAttributeSetReferent(writer,deferred,nextReferent,oidTable.attributeTypes)
+    ? () => writePartialAttributeSetReferent(writer,oidTable.attributeTypes)
     : undefined);
   writer.u32(0); // pPartialAttrSetEx1: unsupported, NULL
   writer.u32(oidTable?.entries.length || 0); // PrefixTableDest.PrefixCount

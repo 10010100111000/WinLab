@@ -62,6 +62,8 @@ describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
   it('rejects empty or invalid partial attribute sets before encoding',()=>{
     expect(()=>encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSet:[]})).toThrow();
     expect(()=>encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSet:['not-an-oid']})).toThrow();
+    expect(()=>encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSetEx:['1.2.840.113556.1.4.221']})).toThrow();
+    expect(()=>encodeDsGetNCChangesRequest10(handle,{...request,partialAttributeSet:['1.2.840.113556.1.4.221','1.2.840.113556.1.4.221']})).toThrow();
   });
 
   it('encodes a valid empty level-6 error response with both DRS and RPC status',()=>{
