@@ -34,6 +34,15 @@ describe('DCE/RPC bounded CO PDU codec',()=>{
       {type:'fault',callId:2,contextId:0,status:0x1c010002}
     ];for(const p of cases)expect(decodeRpc(encodeRpc(p))).toEqual(p);
   });
+  it('encodes aligned NDR hyper values as unsigned little-endian 64-bit scalars',()=>{
+    const w=new NdrWriter();w.u32(0x12345678);w.u64(0x0102030405060708n);
+    expect(hex(w.finish())).toBe('78563412000000000807060504030201');
+    const r=new NdrReader(w.finish());
+    expect(r.u32()).toBe(0x12345678);
+    expect(r.u64()).toBe(0x0102030405060708n);
+    r.finish();
+    expect(()=>new NdrWriter().u64(-1n)).toThrow();
+  });
   it('rejects invalid lengths, partial fragments, auth trailers and unsupported data representation',()=>{
     const p=encodeRpc({type:'request',callId:2,contextId:0,opnum:4,stub:Uint8Array.of(1)});
     for(const [i,v] of [[3,1],[4,0],[8,1],[10,1],[16,2]]){const bad=p.slice();bad[i]=v;expect(()=>decodeRpc(bad)).toThrow();}

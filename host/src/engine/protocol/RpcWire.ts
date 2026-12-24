@@ -17,6 +17,11 @@ export class NdrWriter {
   u8(v: number): void { uint(v, 255); assert(this.offset < RPC_MAX_FRAGMENT, 'RPC buffer limit.'); this.data.push(v); }
   u16(v: number): void { uint(v, 0xffff); this.align(2); this.u8(v & 255); this.u8(v >>> 8); }
   u32(v: number): void { uint(v, 0xffffffff); this.align(4); for (let i = 0; i < 4; i++) this.u8((v >>> (8 * i)) & 255); }
+  u64(v: bigint): void {
+    assert(typeof v === 'bigint' && v >= 0n && v <= 0xffffffffffffffffn, 'Invalid NDR hyper.');
+    this.align(8);
+    for (let i = 0; i < 8; i++) this.u8(Number((v >> BigInt(i * 8)) & 0xffn));
+  }
   bytes(v: Uint8Array): void { assert(v.length <= RPC_MAX_FRAGMENT - this.offset, 'RPC buffer limit.'); for (const b of v) this.u8(b); }
   syntax(s: RpcSyntax): void {
     assert(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.uuid), 'Invalid RPC UUID.');
@@ -51,6 +56,7 @@ export class NdrReader {
   u8(): number { assert(this.remaining >= 1,'Truncated RPC byte.'); return this.view.getUint8(this.cursor++); }
   u16(): number { this.align(2); assert(this.remaining>=2,'Truncated RPC uint16.'); const v=this.view.getUint16(this.cursor,true); this.cursor+=2; return v; }
   u32(): number { this.align(4); assert(this.remaining>=4,'Truncated RPC uint32.'); const v=this.view.getUint32(this.cursor,true); this.cursor+=4; return v; }
+  u64(): bigint { this.align(8); assert(this.remaining>=8,'Truncated RPC hyper.'); const v=this.view.getBigUint64(this.cursor,true); this.cursor+=8; return v; }
   syntax(): RpcSyntax {
     const a=this.u32().toString(16).padStart(8,'0'), b=this.u16().toString(16).padStart(4,'0'), c=this.u16().toString(16).padStart(4,'0');
     const tail=[...this.bytes(8)].map(v=>v.toString(16).padStart(2,'0')).join('');

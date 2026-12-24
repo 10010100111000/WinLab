@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import {
+  decodeDsGetNCChangesRequest10,
+  decodeDsGetNCChangesResponse6,
+  DRSUAPI_GET_CHANGES_RIGHT_GUID,
+  encodeDsGetNCChangesRequest10,
+  encodeDsGetNCChangesResponse6,
+  type DrsuapiGetNCChangesRequest10
+} from './DrsuapiGetNCChangesWire';
+
+const handle={type:0,uuid:'12345678-1234-4abc-8def-0123456789ab'};
+const request:DrsuapiGetNCChangesRequest10={
+  destinationDsaGuid:'6afab99c-6e26-464a-975f-f58f105218bc',
+  sourceDsaInvocationId:'00000000-0000-0000-0000-000000000000',
+  namingContext:{
+    guid:'44444444-2222-3333-4444-555555555555',
+    sid:'S-1-5-21-100-200-300',
+    dn:'DC=corp,DC=example,DC=test'
+  },
+  highWatermark:{
+    tmpHighestUsn:0x0102030405060708n,
+    reservedUsn:0n,
+    highestUsn:0x0102030405060708n
+  },
+  replicaFlags:0,
+  maxObjectCount:100,
+  maxNdrSize:1024*1024,
+  extendedOp:0,
+  fsmoInfo:0n,
+  moreFlags:0
+};
+
+describe('MS-DRSR DsGetNCChanges level-10 NDR32 wire',()=>{
+  it('round-trips the request, 64-bit high-watermark and domain NC identifier',()=>{
+    const decoded=decodeDsGetNCChangesRequest10(encodeDsGetNCChangesRequest10(handle,request));
+    expect(decoded).toEqual({bindHandle:handle,request});
+    expect(DRSUAPI_GET_CHANGES_RIGHT_GUID).toBe('1131f6aa-9c07-11d1-f79f-00c04fc2dcd2');
+  });
+
+  it('encodes a valid empty level-6 error response with both DRS and RPC status',()=>{
+    const response=decodeDsGetNCChangesResponse6(encodeDsGetNCChangesResponse6({
+      sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+      sourceDsaInvocationId:'55555555-2222-3333-4444-555555555555',
+      oldHighWatermark:request.highWatermark,
+      newHighWatermark:request.highWatermark,
+      extendedRet:0x0f,
+      status:0x2105
+    }));
+    expect(response).toMatchObject({
+      level:6,
+      sourceDsaGuid:'33333333-2222-3333-4444-555555555555',
+      extendedRet:0x0f,
+      objectCount:0,
+      moreData:false,
+      drsError:0x2105,
+      status:0x2105
+    });
+    expect(response.ndrSize).toBeGreaterThan(55);
+  });
+
+  it('rejects non-empty optional request vectors until their NDR referents are implemented',()=>{
+    const encoded=encodeDsGetNCChangesRequest10(handle,request);
+    const bad=encoded.slice();
+    bad[84]=1;
+    expect(()=>decodeDsGetNCChangesRequest10(bad)).toThrow();
+  });
+});
