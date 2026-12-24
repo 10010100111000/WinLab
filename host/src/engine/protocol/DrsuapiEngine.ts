@@ -16,6 +16,7 @@ import {
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
+  DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
   encodeDsBindResponse,
   encodeDsUnbindResponse,
   type DrsuapiBindInfo,
@@ -25,7 +26,6 @@ import {
 export const DRSUAPI_RPC_PORT = 49161;
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
-const DRSUAPI_SUPPORTED_EXTENSION_BASE = 0x00000001;
 
 type Repository = Pick<LabRepository, 'getLab'>;
 
@@ -46,7 +46,7 @@ interface DrsuapiBindState {
   domainControllerId: string;
   domainId: string;
   invocationId: string;
-  clientBindGuid: string | null;
+  clientBindGuid: string;
   requestedExtensions: number;
   clientSid: string;
   clientGroupSids: readonly string[];
@@ -133,9 +133,9 @@ function createLocalBindInfo(dc: DrsuapiDcContext, request: DrsuapiBindInfo | nu
   const length = negotiatedInfoLength(request);
   return {
     length,
-    // Do not advertise GetNCChanges versions or compression until those
-    // operations are implemented and verified by this Host.
-    supportedExtensions: DRSUAPI_SUPPORTED_EXTENSION_BASE,
+    // Advertise only compatibility/reserved bits. GetNCChanges V10/V6
+    // remains unavailable until the response data path is implemented.
+    supportedExtensions: DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
     siteGuid: dc.siteGuid,
     pid: 0,
     replEpoch: dc.replEpoch,
@@ -176,6 +176,13 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
           bindInfo: null,
           bindHandle: zeroHandle(),
           status: DRSUAPI_WERROR.INVALID_PARAMETER
+        });
+      }
+      if (!request.bindGuid || request.bindGuid.toLowerCase() === ZERO_GUID) {
+        return encodeDsBindResponse({
+          bindInfo: null,
+          bindHandle: zeroHandle(),
+          status: DRSUAPI_WERROR.DS_DRA_INVALID_PARAMETER
         });
       }
       const identity = context.authenticatedIdentity;

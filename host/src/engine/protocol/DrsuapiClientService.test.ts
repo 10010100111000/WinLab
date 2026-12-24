@@ -5,9 +5,11 @@ import {
   DRSUAPI_INTERFACE,
   DRSUAPI_OPNUM,
   DRSUAPI_WERROR,
-  DRSUAPI_SUPPORTED_EXTENSION_BASE,
+  DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS,
+  DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,
   DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6,
   DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10,
+  DRSUAPI_SUPPORTED_EXTENSION_RESTORE_USN_OPTIMIZATION,
   decodeDsBindRequest,
   encodeDsBindResponse,
   encodeDsUnbindResponse,
@@ -24,9 +26,7 @@ import { DRSUAPI_RPC_PORT } from './DrsuapiEngine';
 
 const handle:DrsuapiPolicyHandle={type:0,uuid:'12345678-1234-4abc-8def-0123456789ab'};
 const bindInfo:DrsuapiBindInfo={
-  length:52,supportedExtensions:DRSUAPI_SUPPORTED_EXTENSION_BASE
-    | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6
-    | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10,siteGuid:'11111111-2222-3333-4444-555555555555',
+  length:52,supportedExtensions:DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS,siteGuid:'11111111-2222-3333-4444-555555555555',
   pid:0,replEpoch:0,supportedExtensionsExt:0,
   configDnGuid:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',supportedCapabilitiesExt:0
 };
@@ -86,11 +86,7 @@ describe('DRSUAPI client association lifecycle',()=>{
     if(!bound.ok) return;
     expect(bound.result.bindInfo).toEqual(bindInfo);
     const bindRequest=decodeDsBindRequest(call.mock.calls[0][1]!);
-    expect(bindRequest.bindInfo?.supportedExtensions).toBe(
-      DRSUAPI_SUPPORTED_EXTENSION_BASE
-      | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6
-      | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10
-    );
+    expect(bindRequest.bindInfo?.supportedExtensions).toBe(DRSUAPI_CLIENT_GET_NC_CHANGES_EXTENSIONS);
     expect(service.activeSessionCount).toBe(1);
     expect(cache.getServiceTicket).toHaveBeenCalledWith('lab-1','machine-1','runtime-1',{
       servicePrincipalName:'LDAP/dc01.corp.test'
@@ -111,39 +107,42 @@ describe('DRSUAPI client association lifecycle',()=>{
   });
 
 
-  it('does not send GetNCChanges when the server did not advertise both required versions',async()=>{
-    const call=vi.fn(async(opnum:number)=>{
-      if(opnum===DRSUAPI_OPNUM.DS_BIND) return {ok:true as const,result:encodeDsBindResponse({
-        bindInfo:{...bindInfo,supportedExtensions:DRSUAPI_SUPPORTED_EXTENSION_BASE},
-        bindHandle:handle,status:DRSUAPI_WERROR.OK
-      })};
-      return {ok:true as const,result:encodeDsUnbindResponse({
-        type:0,uuid:'00000000-0000-0000-0000-000000000000'
-      },DRSUAPI_WERROR.OK)};
+  for(const [label,serverExtensions] of [
+    ['GetNCChanges V10 request',DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6],
+    ['Restore USN optimization',DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREPLY_V6 | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10],
+    ['GetNCChanges V6 reply',DRSUAPI_BASE_COMPATIBILITY_EXTENSIONS | DRSUAPI_SUPPORTED_EXTENSION_GETCHGREQ_V10 | DRSUAPI_SUPPORTED_EXTENSION_RESTORE_USN_OPTIMIZATION]
+  ] as const) {
+    it(`does not send GetNCChanges when the server omits ${label}`,async()=>{
+      const call=vi.fn(async(opnum:number)=>{
+        if(opnum===DRSUAPI_OPNUM.DS_BIND) return {ok:true as const,result:encodeDsBindResponse({
+          bindInfo:{...bindInfo,supportedExtensions:serverExtensions},
+          bindHandle:handle,status:DRSUAPI_WERROR.OK
+        })};
+        return {ok:true as const,result:encodeDsUnbindResponse({
+          type:0,uuid:'00000000-0000-0000-0000-000000000000'
+        },DRSUAPI_WERROR.OK)};
+      });
+      const close=vi.fn();
+      const association={call,close} as unknown as RpcClientAssociation;
+      const service=new DrsuapiClientService({
+        connectKerberosProtected:async()=>({ok:true as const,result:association})
+      } as unknown as RpcEngine,ticketCache());
+      const bound=await service.bind('lab-1','machine-1','runtime-1',{
+        serverAddress:'192.0.2.10',servicePrincipalName:'LDAP/dc01.corp.test'
+      });
+      if(!bound.ok) throw new Error('Bind failed.');
+      const result=await service.getNCChanges('lab-1','machine-1','runtime-1',bound.result.connectionId,getChangesRequest);
+      expect(result).toMatchObject({
+        ok:false,
+        error:{code:'DRSUAPI_VERSION_NOT_SUPPORTED'}
+      });
+      expect(call).toHaveBeenCalledTimes(1);
+      const unbound=await service.unbind('lab-1','machine-1','runtime-1',bound.result.connectionId);
+      expect(unbound).toEqual({ok:true,result:{status:DRSUAPI_WERROR.OK}});
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledTimes(1);
     });
-    const close=vi.fn();
-    const association={call,close} as unknown as RpcClientAssociation;
-    const service=new DrsuapiClientService({
-      connectKerberosProtected:async()=>({ok:true as const,result:association})
-    } as unknown as RpcEngine,ticketCache());
-    const bound=await service.bind('lab-1','machine-1','runtime-1',{
-      serverAddress:'192.0.2.10',servicePrincipalName:'LDAP/dc01.corp.test'
-    });
-    if(!bound.ok) throw new Error('Bind failed.');
-    const result=await service.getNCChanges('lab-1','machine-1','runtime-1',bound.result.connectionId,getChangesRequest);
-    expect(result).toEqual({
-      ok:false,
-      error:{
-        code:'DRSUAPI_VERSION_NOT_SUPPORTED',
-        message:'The Domain Controller did not advertise both GetNCChanges V10 request and V6 reply support.'
-      }
-    });
-    expect(call).toHaveBeenCalledTimes(1);
-    const unbound=await service.unbind('lab-1','machine-1','runtime-1',bound.result.connectionId);
-    expect(unbound).toEqual({ok:true,result:{status:DRSUAPI_WERROR.OK}});
-    expect(call).toHaveBeenCalledTimes(2);
-    expect(close).toHaveBeenCalledTimes(1);
-  });
+  }
 
   it('prevents a different Runtime from reusing the DRSUAPI association',async()=>{
     const association={
