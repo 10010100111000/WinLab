@@ -2,7 +2,7 @@ import type { LabRepository } from '../../storage/LabRepository';
 import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import type { KerberosApEngine } from './KerberosApEngine';
 import { createKerberosRpcEndpoint } from './KerberosRpcEngine';
-import type { RpcCallContext, RpcEndpoint, RpcInterface } from './RpcEngine';
+import type { RpcCallContext, RpcEndpoint, RpcInterface, RpcOperation } from './RpcEngine';
 import {
   decodeDsBindRequest,
   decodeDsUnbindRequest,
@@ -49,13 +49,6 @@ export interface DrsuapiEndpointOptions {
   /** Normally LDAP/<dc-fqdn>, matching the DC computer account SPN. */
   servicePrincipalName: string;
   now?: () => number;
-}
-
-function stringAttribute(object: DirectoryObjectRecord, name: string): string | null {
-  const key = Object.keys(object.attributes || {}).find(value => value.toLowerCase() === name.toLowerCase());
-  if (!key) return null;
-  const value = object.attributes[key].find(item => item.type === 'string');
-  return value ? String(value.value) : null;
 }
 
 function integerAttribute(object: DirectoryObjectRecord, name: string): number | null {
@@ -161,7 +154,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
   const now = options.now ?? (() => Date.now());
   const handles = new Map<string, DrsuapiBindState>();
 
-  const bind: RpcInterface['operations'] extends ReadonlyMap<number, infer T> ? T : never =
+  const bind: RpcOperation =
     async (stub, context: RpcCallContext) => {
       let request;
       try { request = decodeDsBindRequest(stub); }
@@ -201,7 +194,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       });
     };
 
-  const unbind: RpcInterface['operations'] extends ReadonlyMap<number, infer T> ? T : never =
+  const unbind: RpcOperation =
     async (stub, context: RpcCallContext) => {
       let handle: DrsuapiPolicyHandle;
       try { handle = decodeDsUnbindRequest(stub); }

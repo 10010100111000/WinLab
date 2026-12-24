@@ -97,10 +97,10 @@ function validateBindInfo(value: DrsuapiBindInfo): void {
   check(validUint32(value.supportedExtensions) && validUint32(value.pid),
     'Invalid DRSUAPI bind extension fields.');
   writeGuid(new NdrWriter(), value.siteGuid);
-  if (value.length >= 28) check(validUint32(value.replEpoch), 'Invalid DRS replication epoch.');
-  if (value.length >= 32) check(validUint32(value.supportedExtensionsExt), 'Invalid DRS extension capabilities.');
+  if (value.length >= 28) check(value.replEpoch !== undefined && validUint32(value.replEpoch), 'Invalid DRS replication epoch.');
+  if (value.length >= 32) check(value.supportedExtensionsExt !== undefined && validUint32(value.supportedExtensionsExt), 'Invalid DRS extension capabilities.');
   if (value.length >= 48) writeGuid(new NdrWriter(), value.configDnGuid || '');
-  if (value.length >= 52) check(validUint32(value.supportedCapabilitiesExt), 'Invalid DRS supported capabilities.');
+  if (value.length >= 52) check(value.supportedCapabilitiesExt !== undefined && validUint32(value.supportedCapabilitiesExt), 'Invalid DRS supported capabilities.');
 }
 
 function writeBindInfoCtr(writer: NdrWriter, value: DrsuapiBindInfo): void {
