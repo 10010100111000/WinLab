@@ -183,15 +183,31 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!authContext) throw new Error('Administrator authentication did not issue a Host Auth Context.');
     expect(authContext.tokenSids).toContain(domain.domainSid + '-519');
 
+    const featureReader = await createDirectoryObject('user', 'Feature-Reader', {
+      userAccountControl: [{ type: 'integer', value: 512 }]
+    });
+    const readerPassword = await authentication.resetPassword(
+      labId, 'server-02', runtimeId, authenticated.session.sessionId,
+      featureReader.id, 'Feature-Reader!2026', state().directoryRevision,
+      'corr-recycle-bin-reader-password'
+    );
+    expect(readerPassword.ok).toBe(true);
+    const readerAuthenticated = await authentication.authenticate(
+      labId, 'server-02', runtimeId, 'Feature-Reader', 'Feature-Reader!2026'
+    );
+    expect(readerAuthenticated.ok).toBe(true);
+    if (!readerAuthenticated.ok) return;
+    const readerContext = authentication.getContext(
+      readerAuthenticated.session.sessionId, labId, 'server-02', runtimeId
+    );
+    if (!readerContext) throw new Error('Feature Reader authentication did not issue a Host Auth Context.');
+    expect(readerContext.tokenSids).not.toContain(domain.domainSid + '-519');
+
     const beforeDenied = structuredClone(repository.lab);
-    const withoutEnterpriseAdmins = {
-      ...authContext,
-      tokenSids: authContext.tokenSids.filter(sid => sid !== domain.domainSid + '-519')
-    };
     const denied = await engine.execute(labId, 'server-02', runtimeId, 'forest.optional-feature.enable', {
       featureGuid: '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a',
       expectedRevision: state().directoryRevision
-    }, 'corr-recycle-bin-enable-denied', withoutEnterpriseAdmins);
+    }, 'corr-recycle-bin-enable-denied', readerContext);
     expect(denied).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
     expect(repository.lab).toEqual(beforeDenied);
 
