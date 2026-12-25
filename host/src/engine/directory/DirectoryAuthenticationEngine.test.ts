@@ -600,9 +600,14 @@ describe('Directory Authentication Engine', () => {
     expect(repository.lab).toEqual(beforeDenied);
     expect(secretStorage.records.size).toBe(beforeSecretCount);
 
+    const effectivePasswordPolicy = await auth.getDomainPasswordPolicy(
+      aliceSession, labId, machineId, runtimeId
+    );
+    if (!effectivePasswordPolicy.ok) throw new Error(JSON.stringify(effectivePasswordPolicy));
+    expect(effectivePasswordPolicy.result.minimumPasswordAgeDays).toBe(0);
     const change = await auth.changePassword(labId, machineId, runtimeId, aliceSession, firstPassword, nextPassword, revision());
+    if (!change.ok) throw new Error(JSON.stringify({ change, effectivePasswordPolicy }));
     expect(change.ok).toBe(true);
-    if (!change.ok) throw new Error(JSON.stringify(change));
     const nextKeyReference = await kerberosKeyVault.referenceById(aliceKeyScope, change.result.credentialRef.id);
     expect(nextKeyReference?.kvno).toBe(firstKeyReference!.kvno + 1);
     expect(await kerberosKeyVault.withKeySet(aliceKeyScope, firstKeyReference!, keys => keys.aes256.length)).toBe(32);
