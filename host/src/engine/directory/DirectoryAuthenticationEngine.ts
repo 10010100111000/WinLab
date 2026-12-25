@@ -463,6 +463,10 @@ export class DirectoryAuthenticationEngine {
       if (!validated.ok) return validated;
       initial = validated;
       previousRef = initial.user.credentialRef;
+      if (operation === 'change' && (!previousRef || typeof oldPassword !== 'string'
+        || oldPassword.length > 1024 || !await this.secretVault.verify(labId, previousRef, oldPassword))) {
+        return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The current password is incorrect.' };
+      }
       passwordPolicy = resolveDomainPasswordPolicy(initialLab, initial.domain, initial.dc.id);
       const policyFailure = validateDomainPassword(password, initial.user, passwordPolicy);
       if (policyFailure) return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: policyFailure };

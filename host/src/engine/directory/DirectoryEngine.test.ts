@@ -188,12 +188,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     const readerPassword = await authentication.resetPassword(
       labId, 'server-02', runtimeId, authenticated.session.sessionId,
-      featureReader.id, 'Feature-Reader!2026', state().directoryRevision,
+      featureReader.id, 'Access-Lab!2026', state().directoryRevision,
       'corr-recycle-bin-reader-password'
     );
     expect(readerPassword.ok).toBe(true);
     const readerAuthenticated = await authentication.authenticate(
-      labId, 'server-02', runtimeId, 'Feature-Reader', 'Feature-Reader!2026'
+      labId, 'server-02', runtimeId, 'Feature-Reader', 'Access-Lab!2026'
     );
     expect(readerAuthenticated.ok).toBe(true);
     if (!readerAuthenticated.ok) return;
@@ -397,7 +397,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     gcNow = now + 60 * 24 * 60 * 60 * 1000;
     gcAdminContext = await authenticateGcUser('Administrator', 'Hosted-Test-Local!2026');
-    const gcReaderContext = await authenticateGcUser('Feature-Reader', 'Feature-Reader!2026');
+    const gcReaderContext = await authenticateGcUser('Feature-Reader', 'Access-Lab!2026');
     const beforeDeniedGc = structuredClone(repository.lab);
     const deniedGc = await runGc(gcReaderContext);
     expect(deniedGc).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
@@ -1673,10 +1673,18 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(item.links).toHaveLength(1);
       expect(item.links[0]).toMatchObject({ order: 1, options: 0 });
       expect(item.links[0].sourceObject.objectClasses.some(name => ['domainDNS', 'organizationalUnit'].includes(name))).toBe(true);
-      expect(item.sysvolFiles).toHaveLength(1);
-      expect(item.sysvolFiles[0]).toMatchObject({ version: 0 });
+      const isDefaultDomainPolicy = item.object.attributes.displayName?.some(value =>
+        value.type === 'string' && value.value === 'Default Domain Policy');
+      expect(item.sysvolFiles).toHaveLength(isDefaultDomainPolicy ? 2 : 1);
+      expect(item.sysvolFiles.some(file => file.path.endsWith('/GPT.INI'))).toBe(true);
+      if (isDefaultDomainPolicy) {
+        expect(item.sysvolFiles.some(file => file.path.endsWith('/GptTmpl.inf'))).toBe(true);
+      }
+      for (const file of item.sysvolFiles) {
+        expect(file).toMatchObject({ version: 0 });
+        expect(Object.keys(file)).not.toContain('contentBase64');
+      }
       expect(item.sysvolReplicaVersion).toBe(0);
-      expect(Object.keys(item.sysvolFiles[0])).not.toContain('contentBase64');
     }
     expect(JSON.stringify(inventory)).not.toContain('[General]');
     const filtered = await engine.execute(labId, 'server-02', runtimeId, 'gpo.list', {
@@ -2105,7 +2113,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .map(object => 'Policies/{' + object.objectGuid.toUpperCase() + '}/GPT.INI');
     const ordinaryUser = await createDirectoryObject('user', 'gpo-reader');
     context = await loginAdmin();
-    const ordinaryPassword = 'Gpo-Reader-Test!2026';
+    const ordinaryPassword = 'Policy-Access!2026';
     expect(await auth.resetPassword(labId, 'server-02', runtimeId, context.sessionId,
       ordinaryUser.id, ordinaryPassword, repository.lab.runtimeState.directoryRevision)).toMatchObject({ ok: true });
     const ordinaryLogin = await auth.authenticate(labId, 'server-02', runtimeId, 'gpo-reader', ordinaryPassword);

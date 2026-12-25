@@ -1014,15 +1014,15 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(serviceProvisioned.ok).toBe(true);
 
-    const alice = await createUserWithPassword('alice', 'Alice-Kerberos-Password!2026');
-    const bob = await createUserWithPassword('bob', 'Bob-Kerberos-Password!2026');
+    const alice = await createUserWithPassword('alice', 'Ticket-Alpha-Password!2026');
+    const bob = await createUserWithPassword('bob', 'Ticket-Beta-Password!2026');
     const aliceTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
-      serverAddress: '192.168.10.10', realm, principal: 'alice', password: 'Alice-Kerberos-Password!2026'
+      serverAddress: '192.168.10.10', realm, principal: 'alice', password: 'Ticket-Alpha-Password!2026'
     });
     const bobTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
-      serverAddress: '192.168.10.10', realm, principal: 'bob', password: 'Bob-Kerberos-Password!2026'
+      serverAddress: '192.168.10.10', realm, principal: 'bob', password: 'Ticket-Beta-Password!2026'
     });
     expect(aliceTgt.ok).toBe(true);
     expect(bobTgt.ok).toBe(true);
@@ -1054,10 +1054,10 @@ describe('Kerberos KDC AS Exchange', () => {
   });
 
   it('rejects an old TGT when its account name is reassigned to a different SID', async () => {
-    const oldAccount = await createUserWithPassword('alice', 'Alice-Old-Password!2026');
+    const oldAccount = await createUserWithPassword('alice', 'Ticket-Old-Password!2026');
     const oldTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
-      serverAddress: '192.168.10.10', realm, principal: 'alice', password: 'Alice-Old-Password!2026'
+      serverAddress: '192.168.10.10', realm, principal: 'alice', password: 'Ticket-Old-Password!2026'
     });
     expect(oldTgt.ok).toBe(true);
     if (!oldTgt.ok) throw new Error(oldTgt.error.code + ': ' + oldTgt.error.message);
