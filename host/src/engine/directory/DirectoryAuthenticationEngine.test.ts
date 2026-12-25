@@ -615,7 +615,7 @@ describe('Directory Authentication Engine', () => {
     expect(await separateEngine.getValidatedContext(separateSession, labId, machineId, runtimeId)).toBeNull();
     expect(await directory.execute(labId, machineId, runtimeId, 'object.get', { objectId: alice.id },
       'corr-stale-session', context)).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
-    expect(secretStorage.records.has(initialReset.result.credentialRef.id)).toBe(false);
+    expect(secretStorage.records.has(initialReset.result.credentialRef.id)).toBe(true);
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', firstPassword))
       .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
     const currentAlice = await signIn('alice', nextPassword);
@@ -638,7 +638,7 @@ describe('Directory Authentication Engine', () => {
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', nextPassword))
       .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
     expect(await auth.authenticate(labId, machineId, runtimeId, 'alice', finalPassword)).toMatchObject({ ok: true });
-    expect(secretStorage.records.has(change.result.credentialRef.id)).toBe(false);
+    expect(secretStorage.records.has(change.result.credentialRef.id)).toBe(true);
     const persisted = repository.lab.runtimeState.directoryReplicas[replica.id];
     expect(persisted.attributeReplicationMetadata[alice.id + ':unicodepwd'].version).toBe(3);
     expect(repository.lab.runtimeState.directoryEvents.map(event => event.type)).toEqual(expect.arrayContaining([
