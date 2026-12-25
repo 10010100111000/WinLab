@@ -153,11 +153,13 @@
       return { ok: false, code: 1385, error: 'The account has not been granted the Log on as a service user right.',
         detail: decision.reason, userRight: decision.userRight };
     }
+    const tokenSids = decision.tokenSids.slice();
     return { ok: true, session: {
-      ...resolved.identity, tokenSids: decision.tokenSids.slice(),
+      ...resolved.identity, tokenSids,
       authenticationType: 'service', logonType: decision.logonType,
       logonTypeName: decision.logonTypeName,
-      authenticationId: WS.sec.createLogonSessionId()
+      authenticationId: WS.sec.createLogonSessionId(),
+      privileges: WS.sec.tokenPrivileges(tokenSids)
     } };
   }
   function configureLogonAccount(name, account) {
@@ -366,7 +368,28 @@
     list, find, pathOf, crash, define, configureLogonAccount,
     logonToken: name => {
       const token = serviceLogonSessions.get((cat(name) || {}).name || String(name));
-      return token ? { ...token, tokenSids: token.tokenSids.slice(), authenticationId: { ...token.authenticationId } } : null;
+      return token ? { ...token, tokenSids: token.tokenSids.slice(),
+        authenticationId: { ...token.authenticationId },
+        privileges: token.privileges.map(item => ({ ...item })) } : null;
+    },
+    /**
+     * Model permission to launch a service-owned child using the primary token
+     * of another running service. Both tokens come from SCM sessions, rather
+     * than a caller-supplied SID or credentials.
+     */
+    authorizeProcessAsUser(sourceName, targetName) {
+      const source = find(sourceName), target = find(targetName);
+      if (!source || !target) return { ok: false, code: 'ServiceNotFound' };
+      const caller = serviceLogonSessions.get(source.name);
+      const targetToken = serviceLogonSessions.get(target.name);
+      if (!caller || !targetToken || !WS.svc.isRunning(source.name) || !WS.svc.isRunning(target.name)) {
+        return { ok: false, code: 'ServiceNotRunning', error: 'Both service logon sessions must be active.' };
+      }
+      if (caller.principalSid === targetToken.principalSid) {
+        return { ok: true, sourceToken: caller, targetToken, privilegesUsed: [] };
+      }
+      const check = WS.sec.authorizeServicePrimaryToken(caller, targetToken);
+      return check.ok ? { ...check, sourceToken: caller, targetToken } : check;
     },
     timeScale: 1,
     /** How many times a service terminated unexpectedly since the last boot. */

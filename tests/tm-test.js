@@ -133,6 +133,55 @@
     P.setStartupEnabled('securityhealth', true);
     t('unknown startup apps are NotFound', P.setStartupEnabled('nope', true).code === 'NotFound');
 
+    /* ---------------- Service logon tokens and primary-token process creation ---------------- */
+    const savedServiceRights = WS.state.security.userRights;
+    try {
+      const existingRights = WS.state.security.userRights;
+      const explicitRights = { ...existingRights,
+        SeAssignPrimaryTokenPrivilege: ['*S-1-5-19'],
+        SeIncreaseQuotaPrivilege: ['*S-1-5-19']
+      };
+      WS.state.security.userRights = explicitRights;
+      WS.svc.define({ name: 'LabSourceSvc', display: 'Lab Source', startup: 'Manual', status: 'Stopped', logon: 'Local Service' });
+      WS.svc.define({ name: 'LabTargetSvc', display: 'Lab Target', startup: 'Manual', status: 'Stopped', logon: 'Network Service' });
+      t('start two services with issued service logon identities',
+        WS.svc.start('LabSourceSvc').ok && WS.svc.start('LabTargetSvc').ok
+          && WS.svc.logonToken('LabSourceSvc')?.logonTypeName === 'Service');
+      const sourceAtLogon = WS.svc.logonToken('LabSourceSvc');
+      t('Local Service token receives assigned creation privileges, initially disabled',
+        sourceAtLogon?.privileges.some(p => p.name === 'SeAssignPrimaryTokenPrivilege' && !p.enabled)
+          && sourceAtLogon?.privileges.some(p => p.name === 'SeIncreaseQuotaPrivilege' && !p.enabled));
+      const sameToken = P.createServiceChild('LabSourceSvc', 'LabChildOwn.exe');
+      t('service creates a child using its own token without extra privileges',
+        sameToken.ok && sameToken.process.principalSid === 'S-1-5-19'
+          && sameToken.privilegesUsed.length === 0);
+      const delegated = P.createServiceChild('LabSourceSvc', 'LabChildOther.exe', 'LabTargetSvc');
+      t('service can create a child with an issued alternate service token after privilege checks',
+        delegated.ok && delegated.process.principalSid === 'S-1-5-20'
+          && delegated.process.logonTypeName === 'Service'
+          && delegated.privilegesUsed.includes('SeAssignPrimaryTokenPrivilege'));
+      t('SCM keeps issued service logon token isolated from returned copies',
+        WS.svc.logonToken('LabSourceSvc').privileges.some(p => p.name === 'SeAssignPrimaryTokenPrivilege' && p.enabled));
+      WS.svc.stop('LabSourceSvc');
+      t('stopping the source service removes the child processes and its session',
+        !WS.svc.logonToken('LabSourceSvc')
+          && !P.byKey('custom:' + sameToken.process.customId)
+          && !P.byKey('custom:' + delegated.process.customId));
+      WS.state.security.userRights = { ...existingRights,
+        SeAssignPrimaryTokenPrivilege: [],
+        SeIncreaseQuotaPrivilege: ['*S-1-5-19']
+      };
+      WS.svc.start('LabSourceSvc');
+      t('a fresh service token after policy revocation cannot launch with another account',
+        P.createServiceChild('LabSourceSvc', 'LabDenied.exe', 'LabTargetSvc').code === 'PrivilegeNotHeld');
+      t('same-token creation remains possible after revocation',
+        P.createServiceChild('LabSourceSvc', 'LabStillOwn.exe').ok);
+      WS.svc.stop('LabSourceSvc'); WS.svc.stop('LabTargetSvc');
+      WS.state.processes.custom = WS.state.processes.custom.filter(item => !item.id.startsWith('service-child-'));
+    } finally {
+      WS.state.security.userRights = savedServiceRights;
+    }
+
     /* ---------------- tasklist / taskkill / sc ---------------- */
     let o = await crun('tasklist');
     t('tasklist: the real header, System Idle Process first, PIDs and memory', /Image Name\s+PID Session Name\s+Session#\s+Mem Usage\n=+ =+ =+ =+ =+/.test(o) && /\nSystem Idle Process\s+0 Services\s+0\s+8 K\n/.test(o) && /\nSystem\s+4 Services/.test(o) && /explorer\.exe\s+\d+ Console\s+1\s+[\d,]+ K/.test(o), o.slice(0, 400));

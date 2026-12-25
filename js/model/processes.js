@@ -246,7 +246,7 @@
       const w = c.startWith || 'boot';
       let key = 'custom:' + c.id;
       const serviceToken = w.startsWith('service:') && WS.svc.logonToken
-        ? WS.svc.logonToken(w.slice(8)) : null;
+        ? WS.svc.logonToken(c.processTokenService || w.slice(8)) : null;
       if (w.startsWith('service:')) { if (!WS.svc.isRunning(w.slice(8))) continue; }
       else if (w === 'logon' || w.startsWith('startup:')) {
         if (!rt.active) continue;
@@ -590,6 +590,34 @@
     return { ok: true };
   }
 
+  /**
+   * Create a simulated child process tied to a running service. To create
+   * it with another service's primary token, SCM must have issued both
+   * service logon tokens and the caller must pass privilege checks.
+   */
+  function createServiceChild(serviceName, image, targetServiceName = serviceName) {
+    const source = WS.svc.find(serviceName);
+    const target = WS.svc.find(targetServiceName);
+    if (!source || !target) return { ok: false, code: 'ServiceNotFound' };
+    const executable = String(image || '').trim();
+    if (!/^[\w.-]+\.exe$/i.test(executable)) {
+      return { ok: false, code: 'InvalidImage', error: 'A simple executable image name is required.' };
+    }
+    const permission = WS.svc.authorizeProcessAsUser(source.name, target.name);
+    if (!permission.ok) return permission;
+    const sequence = (rt.nextChildId = (rt.nextChildId || 0) + 1);
+    const id = 'service-child-' + sequence;
+    const child = {
+      id, image: executable, kind: 'background',
+      description: 'Service-created process', startWith: 'service:' + source.name,
+      processTokenService: target.name
+    };
+    WS.state.processes.custom.push(child);
+    WS.store.changed('processes');
+    const created = byKey('custom:' + id);
+    return { ok: !!created, process: created, privilegesUsed: permission.privilegesUsed };
+  }
+
   /* ---------------- sessions ---------------- */
   /** Sign-in: session processes and enabled startup apps start (locking and unlocking keeps the session). */
   function onLogon() {
@@ -607,7 +635,7 @@
 
   WS.proc = {
     list, get, find, byKey, kill, live, sample, totals, setPriority, setAffinity, setEfficiency, canEfficiency, dump, pidFor,
-    startupApps, setStartupEnabled, addStartup, addCustom, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
+    startupApps, setStartupEnabled, addStartup, addCustom, createServiceChild, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
     sessionActive: () => rt.active, accountDomain, PRIORITIES, NCPU, TOTAL_KB,
     /** addSource(fn): fn(add) adds derived processes on every list(); add(key, props) as in list(). isDead(key): ended and not re-created. */
     addSource: fn => sources.push(fn), isDead: key => rt.dead.has(key),

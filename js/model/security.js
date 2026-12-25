@@ -365,6 +365,31 @@
     return { ok: true, name: privilege.name, enabled: privilege.enabled };
   }
 
+  /**
+   * CreateProcessAsUser-style boundary for two already authenticated service
+   * logon sessions. Ordinary same-token process creation is separate.
+   * This checks privilege possession, enabling the assigned privileges
+   * explicitly; neither token identity nor rights are invented here.
+   */
+  function authorizeServicePrimaryToken(caller, target) {
+    const valid = token => token && token.logonTypeName === 'Service'
+      && typeof token.principalSid === 'string' && token.principalSid
+      && token.authenticationId && Number.isSafeInteger(token.authenticationId.lowPart)
+      && Array.isArray(token.privileges);
+    if (!valid(caller) || !valid(target)) {
+      return { ok: false, code: 'InvalidServiceToken', error: 'Two issued service logon tokens are required.' };
+    }
+    const required = ['SeAssignPrimaryTokenPrivilege', 'SeIncreaseQuotaPrivilege'];
+    if (!required.every(name => caller.privileges.some(item => item.name === name))) {
+      return { ok: false, code: 'PrivilegeNotHeld', error: 'The service token lacks a required process creation privilege.' };
+    }
+    for (const name of required) {
+      const change = adjustTokenPrivilege(caller, name, true);
+      if (!change.ok) return change;
+    }
+    return { ok: true, privilegesUsed: required.slice() };
+  }
+
   // A Windows access token carries an AuthenticationId (LUID) that points
   // to the logon session created by LSA. It is local to this Runtime boot,
   // monotonically allocated within the boot, and never persisted as a credential.
@@ -673,7 +698,7 @@
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
-    adjustTokenPrivilege,
+    adjustTokenPrivilege, authorizeServicePrimaryToken,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
