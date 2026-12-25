@@ -377,6 +377,21 @@
      * of another running service. Both tokens come from SCM sessions, rather
      * than a caller-supplied SID or credentials.
      */
+    /**
+     * Local authenticated service-to-service call. Identity comes only from
+     * SCM-issued logon sessions. No arbitrary caller-provided SID is accepted.
+     */
+    impersonateServiceClient(serverName, clientName, level = 'Impersonation') {
+      const server = find(serverName), client = find(clientName);
+      if (!server || !client) return { ok: false, code: 'ServiceNotFound' };
+      if (!WS.svc.isRunning(server.name) || !WS.svc.isRunning(client.name)) {
+        return { ok: false, code: 'ServiceNotRunning' };
+      }
+      const serverToken = serviceLogonSessions.get(server.name);
+      const clientToken = serviceLogonSessions.get(client.name);
+      if (!serverToken || !clientToken) return { ok: false, code: 'ServiceNotRunning' };
+      return WS.sec.createServiceImpersonationToken(serverToken, clientToken, level);
+    },
     authorizeProcessAsUser(sourceName, targetName) {
       const source = find(sourceName), target = find(targetName);
       if (!source || !target) return { ok: false, code: 'ServiceNotFound' };

@@ -162,6 +162,30 @@
           && delegated.privilegesUsed.includes('SeAssignPrimaryTokenPrivilege'));
       t('SCM keeps issued service logon token isolated from returned copies',
         WS.svc.logonToken('LabSourceSvc').privileges.some(p => p.name === 'SeAssignPrimaryTokenPrivilege' && p.enabled));
+      /* -------- authenticated service client impersonation -------- */
+      const clientImpersonation = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc');
+      t('a service can impersonate an authenticated local service client',
+        clientImpersonation.ok && clientImpersonation.token.tokenType === 'Impersonation'
+          && clientImpersonation.token.principalSid === 'S-1-5-20');
+      t('impersonated client identity is used for local access checks',
+        WS.sec.authorizeImpersonatedLocalAccess(clientImpersonation.token, ['S-1-5-20']).ok
+          && WS.sec.authorizeImpersonatedLocalAccess(clientImpersonation.token, ['S-1-5-19']).code === 'AccessDenied');
+      const identification = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc', 'Identification');
+      t('Identification-level tokens cannot authorize impersonated local access',
+        identification.ok && WS.sec.authorizeImpersonatedLocalAccess(identification.token, ['S-1-5-20']).code === 'BadImpersonationLevel');
+      t('Delegation is not silently treated as local impersonation',
+        WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc', 'Delegation').code === 'DelegationNotSupported');
+      t('an impersonation token is not a primary process creation token',
+        WS.sec.authorizeServicePrimaryToken(clientImpersonation.token, sourceAtLogon).code === 'InvalidServiceToken');
+      const savedImpersonate = WS.state.security.userRights;
+      WS.svc.stop('LabSourceSvc');
+      WS.state.security.userRights = { ...savedImpersonate, SeImpersonatePrivilege: [] };
+      WS.svc.start('LabSourceSvc');
+      t('a new service logon without SeImpersonatePrivilege cannot impersonate another account',
+        WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc').code === 'PrivilegeNotEnabled');
+      WS.svc.stop('LabSourceSvc');
+      WS.state.security.userRights = savedImpersonate;
+      WS.svc.start('LabSourceSvc');
       WS.svc.stop('LabSourceSvc');
       t('stopping the source service removes the child processes and its session',
         !WS.svc.logonToken('LabSourceSvc')

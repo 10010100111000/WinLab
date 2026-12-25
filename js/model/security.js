@@ -390,6 +390,48 @@
     return { ok: true, privilegesUsed: required.slice() };
   }
 
+  const IMPERSONATION_LEVELS = Object.freeze({
+    Anonymous: 0, Identification: 1, Impersonation: 2, Delegation: 3
+  });
+  /**
+   * An authenticated local service client can present its already-issued
+   * primary token. The server never accepts an arbitrary SID as identity.
+   * The resulting impersonation token cannot be used as a primary token.
+   */
+  function createServiceImpersonationToken(server, client, level = 'Impersonation') {
+    if (!Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, level)) {
+      return { ok: false, code: 'InvalidImpersonationLevel' };
+    }
+    const valid = token => token && token.logonTypeName === 'Service'
+      && token.authenticationId && Number.isSafeInteger(token.authenticationId.lowPart)
+      && typeof token.principalSid === 'string' && Array.isArray(token.tokenSids)
+      && Array.isArray(token.privileges);
+    if (!valid(server) || !valid(client)) return { ok: false, code: 'InvalidServiceToken' };
+    if (level === 'Anonymous') return { ok: false, code: 'AnonymousIdentityUnavailable' };
+    if (level === 'Delegation') return { ok: false, code: 'DelegationNotSupported' };
+    if (level === 'Impersonation' && server.principalSid !== client.principalSid) {
+      const privilege = server.privileges.find(p => p.name === 'SeImpersonatePrivilege');
+      if (!privilege || !privilege.enabled) return { ok: false, code: 'PrivilegeNotEnabled' };
+    }
+    return { ok: true, token: {
+      tokenType: 'Impersonation', impersonationLevel: level,
+      principalSid: client.principalSid,
+      tokenSids: client.tokenSids.slice(),
+      authenticationId: { ...client.authenticationId },
+      privileges: client.privileges.map(p => ({ ...p }))
+    } };
+  }
+  function authorizeImpersonatedLocalAccess(token, allowedSids) {
+    if (!token || token.tokenType !== 'Impersonation') return { ok: false, code: 'InvalidImpersonationToken' };
+    if ((IMPERSONATION_LEVELS[token.impersonationLevel] || 0) < IMPERSONATION_LEVELS.Impersonation) {
+      return { ok: false, code: 'BadImpersonationLevel' };
+    }
+    const allowed = Array.isArray(allowedSids) ? allowedSids : [];
+    const present = new Set(token.tokenSids.map(normalizePrivilegeSid));
+    return allowed.some(sid => present.has(normalizePrivilegeSid(sid)))
+      ? { ok: true } : { ok: false, code: 'AccessDenied' };
+  }
+
   // A Windows access token carries an AuthenticationId (LUID) that points
   // to the logon session created by LSA. It is local to this Runtime boot,
   // monotonically allocated within the boot, and never persisted as a credential.
@@ -699,6 +741,7 @@
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
     adjustTokenPrivilege, authorizeServicePrimaryToken,
+    createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
