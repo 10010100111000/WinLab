@@ -159,6 +159,61 @@
     const policySystemService = WS.sec.authorizeLogonType(policySystemIdentity, 'Service');
     t('Log on as a service is evaluated independently from interactive logon',
       !policySystemService.ok && policySystemService.userRight === 'SeServiceLogonRight');
+
+    /* ---------------- Token privileges: User Rights Assignment -> logon token -> UAC ---------------- */
+    const savedDebugPrivilege = Array.isArray(ddcp.computer.SeDebugPrivilege)
+      ? ddcp.computer.SeDebugPrivilege.slice() : null;
+    G.setSetting(ddcp, 'computer', 'SeDebugPrivilege', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const staffPrivilegeToken = WS.sec.createUacTokenPair(policyStaffIdentity).currentToken;
+    const adminPrivilegeIdentity = {
+      principalSid: policyAdminUser.sid,
+      tokenSids: [policyAdminUser.sid, 'S-1-5-32-544'],
+      accountAuthority: 'domain'
+    };
+    const adminPrivilegeToken = WS.sec.createUacTokenPair(adminPrivilegeIdentity).currentToken;
+    const staffDebugPrivilege = staffPrivilegeToken.privileges.find(item => item.name === 'SeDebugPrivilege');
+    t('User Rights Assignment grants SeDebugPrivilege to the configured nested group',
+      !!staffDebugPrivilege && staffDebugPrivilege.enabled === false);
+    t('replacing the assignment removes SeDebugPrivilege from the previous Administrators group',
+      !adminPrivilegeToken.privileges.some(item => item.name === 'SeDebugPrivilege'));
+    G.setSetting(ddcp, 'computer', 'SeDebugPrivilege', savedDebugPrivilege);
+    G.refresh({ reason: 'manual' });
+
+    const localServiceToken = WS.sec.createUacTokenPair({
+      principalSid: 'S-1-5-19', tokenSids: ['S-1-5-19'], accountAuthority: 'builtin'
+    }).currentToken;
+    const localServicePrivileges = new Map(localServiceToken.privileges.map(item => [item.name, item]));
+    t('Local Service receives SeImpersonatePrivilege and SeAssignPrimaryTokenPrivilege',
+      localServicePrivileges.has('SeImpersonatePrivilege') && localServicePrivileges.has('SeAssignPrimaryTokenPrivilege'));
+    t('SeImpersonatePrivilege is enabled by default while SeAssignPrimaryTokenPrivilege is disabled',
+      localServicePrivileges.get('SeImpersonatePrivilege')?.enabled === true
+        && localServicePrivileges.get('SeAssignPrimaryTokenPrivilege')?.enabled === false);
+
+    const backupOperatorToken = WS.sec.createUacTokenPair({
+      principalSid: 'S-1-5-32-551', tokenSids: ['S-1-5-32-551'], accountAuthority: 'builtin'
+    }).currentToken;
+    const backupOperatorPrivileges = new Map(backupOperatorToken.privileges.map(item => [item.name, item]));
+    t('Backup Operators receive SeBackupPrivilege and SeRestorePrivilege',
+      backupOperatorPrivileges.has('SeBackupPrivilege') && backupOperatorPrivileges.has('SeRestorePrivilege'));
+    t('SeBackupPrivilege and SeRestorePrivilege start disabled',
+      backupOperatorPrivileges.get('SeBackupPrivilege')?.enabled === false
+        && backupOperatorPrivileges.get('SeRestorePrivilege')?.enabled === false);
+
+    const uacAdminIdentity = {
+      principalSid: policyStaffUser.sid,
+      tokenSids: [...policyStaffIdentity.tokenSids, 'S-1-5-32-544'],
+      accountAuthority: 'domain'
+    };
+    const uacPair = WS.sec.createUacTokenPair(uacAdminIdentity);
+    const fullPrivilegeNames = new Set((uacPair.linkedToken?.privileges || []).map(item => item.name));
+    const filteredPrivilegeNames = new Set(uacPair.currentToken.privileges.map(item => item.name));
+    t('UAC creates a filtered current token and a linked full token',
+      uacPair.adminApprovalMode && uacPair.currentToken.denyOnlySids.includes('S-1-5-32-544')
+        && fullPrivilegeNames.has('SeDebugPrivilege') && !filteredPrivilegeNames.has('SeDebugPrivilege'));
+    t('UAC preserves non-administrative privileges in the filtered token',
+      uacPair.currentToken.privileges.some(item => item.name === 'SeChangeNotifyPrivilege' && item.enabled === true));
+
     for (const key of policyRightKeys) G.setSetting(ddcp, 'computer', key, policySavedRights[key]);
     G.refresh({ reason: 'manual' });
 

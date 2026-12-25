@@ -24,7 +24,16 @@
   const STATUS_LABEL = { AllSettingsEnabled: 'Enabled', UserSettingsDisabled: 'User configuration settings disabled', ComputerSettingsDisabled: 'Computer configuration settings disabled', AllSettingsDisabled: 'All settings disabled' };
   const LEVELS = ['GpoRead', 'GpoApply', 'GpoEdit', 'GpoEditDeleteModifySecurity', 'GpoCustom'];
   const LEVEL_LABEL = { GpoRead: 'Read', GpoApply: 'Read (from Security Filtering)', GpoEdit: 'Edit settings', GpoEditDeleteModifySecurity: 'Edit settings, delete, modify security', GpoCustom: 'Custom' };
-  const WK = { 'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users', 'S-1-5-9': 'NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS', 'S-1-5-18': 'NT AUTHORITY\\SYSTEM', 'S-1-3-0': 'CREATOR OWNER' };
+  const WK = {
+    'S-1-1-0': 'Everyone',
+    'S-1-5-6': 'NT AUTHORITY\\SERVICE',
+    'S-1-5-9': 'NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS',
+    'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+    'S-1-5-18': 'NT AUTHORITY\\SYSTEM',
+    'S-1-5-19': 'NT AUTHORITY\\LOCAL SERVICE',
+    'S-1-5-20': 'NT AUTHORITY\\NETWORK SERVICE',
+    'S-1-3-0': 'CREATOR OWNER'
+  };
   const ACCOUNT_MAP = { PasswordHistorySize: 'history', MaximumPasswordAge: 'maxAgeDays', MinimumPasswordAge: 'minAgeDays', MinimumPasswordLength: 'minLength', PasswordComplexity: 'complexity', ClearTextPassword: 'reversible', LockoutBadCount: 'lockoutThreshold', LockoutDuration: 'lockoutMinutes', ResetLockoutCount: 'lockoutWindowMinutes' };
 
   const A = () => WS.runtime?.hosted ? null : WS.state.ad;
@@ -55,7 +64,9 @@
     SeIncreaseBasePriorityPrivilege: ['BUILTIN\\Administrators'], SeLoadDriverPrivilege: ['BUILTIN\\Administrators', 'BUILTIN\\Print Operators'],
     SeBatchLogonRight: ['BUILTIN\\Administrators', 'BUILTIN\\Backup Operators', 'BUILTIN\\Performance Log Users'], SeSecurityPrivilege: ['BUILTIN\\Administrators'],
     SeSystemEnvironmentPrivilege: ['BUILTIN\\Administrators'], SeProfileSingleProcessPrivilege: ['BUILTIN\\Administrators'], SeSystemProfilePrivilege: ['BUILTIN\\Administrators', 'NT SERVICE\\WdiServiceHost'],
-    SeUndockPrivilege: ['BUILTIN\\Administrators'], SeAssignPrimaryTokenPrivilege: ['NT AUTHORITY\\LOCAL SERVICE', 'NT AUTHORITY\\NETWORK SERVICE'],
+    SeUndockPrivilege: ['BUILTIN\\Administrators'],
+    SeImpersonatePrivilege: ['BUILTIN\\Administrators', 'NT AUTHORITY\\SERVICE', 'NT AUTHORITY\\LOCAL SERVICE', 'NT AUTHORITY\\NETWORK SERVICE'],
+    SeAssignPrimaryTokenPrivilege: ['NT AUTHORITY\\LOCAL SERVICE', 'NT AUTHORITY\\NETWORK SERVICE'],
     SeRestorePrivilege: ['BUILTIN\\Administrators', 'BUILTIN\\Backup Operators', 'BUILTIN\\Server Operators'], SeShutdownPrivilege: ['BUILTIN\\Administrators', 'BUILTIN\\Backup Operators', 'BUILTIN\\Server Operators', 'BUILTIN\\Print Operators'],
     SeTakeOwnershipPrivilege: ['BUILTIN\\Administrators'],
     RequireSignOrSeal: true, RequireSecuritySignature: true, EnableSecuritySignature: true, LDAPServerIntegrity: 1

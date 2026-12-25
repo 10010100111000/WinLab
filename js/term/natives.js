@@ -1116,6 +1116,26 @@
   defineNative('whoami', async (argv, io) => {
     const a = argv.map(lc);
     const identity = WS.session;
+    const writePrivilegeBlock = token => {
+      if (!token || !Array.isArray(token.privileges)) {
+        io.writeLine('ERROR: The current logon token privilege list is unavailable.');
+        return 1;
+      }
+      const rows = token.privileges.map(privilege => [
+        String(privilege.name || ''),
+        String(privilege.description || privilege.name || ''),
+        privilege.enabled === true ? 'Enabled' : 'Disabled'
+      ]);
+      const nameWidth = Math.max('Privilege Name'.length, ...rows.map(row => row[0].length));
+      const descriptionWidth = Math.max('Description'.length, ...rows.map(row => row[1].length));
+      io.writeLine('\nPRIVILEGES INFORMATION\n----------------------\n');
+      io.writeLine('Privilege Name'.padEnd(nameWidth) + ' ' + 'Description'.padEnd(descriptionWidth) + ' State');
+      io.writeLine('='.repeat(nameWidth) + ' ' + '='.repeat(descriptionWidth) + ' ========');
+      for (const [name, description, state] of rows) {
+        io.writeLine(name.padEnd(nameWidth) + ' ' + description.padEnd(descriptionWidth) + ' ' + state);
+      }
+      return 0;
+    };
     if (a.length === 1 && a[0] === '/logonid') {
       const id = identity && identity.authenticationId;
       if (!identity?.loggedIn || !id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) {
@@ -1126,6 +1146,14 @@
       const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
       io.writeLine('0x' + high + ':0x' + low);
       return 0;
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/priv') {
+      const token = identity && identity.uac && identity.uac.currentToken;
+      if (!identity?.loggedIn || !token || !Array.isArray(token.privileges)) {
+        io.writeLine('ERROR: The current Hosted logon token privilege list is unavailable.');
+        return 1;
+      }
+      return writePrivilegeBlock(token);
     }
     if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
       if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
@@ -1229,9 +1257,14 @@
     if (a.includes('/groups')) { groupBlock(); return 0; }
     if (a.includes('/priv') || a.includes('/all')) {
       if (a.includes('/all')) { userBlock(); groupBlock(); }
-      io.writeLine('\n\nPRIVILEGES INFORMATION\n----------------------\n\nPrivilege Name                            Description                                                        State\n========================================= ================================================================== ========');
-      for (const [p, d] of [['SeShutdownPrivilege', 'Shut down the system'], ['SeChangeNotifyPrivilege', 'Bypass traverse checking'], ['SeIncreaseWorkingSetPrivilege', 'Increase a process working set'], ['SeBackupPrivilege', 'Back up files and directories'], ['SeRestorePrivilege', 'Restore files and directories'], ['SeTakeOwnershipPrivilege', 'Take ownership of files or other objects']]) io.writeLine(`${p.padEnd(41)} ${d.padEnd(66)} ${p === 'SeChangeNotifyPrivilege' ? 'Enabled' : 'Disabled'}`);
-      return 0;
+      const token = currentToken && Array.isArray(currentToken.privileges) ? currentToken
+        : WS.sec && typeof WS.sec.createUacTokenPair === 'function'
+          ? WS.sec.createUacTokenPair({
+            principalSid: sid,
+            tokenSids: [...new Set([sid, ...groups.map(group => group[2])].filter(Boolean))]
+          }).currentToken
+          : null;
+      return writePrivilegeBlock(token);
     }
     io.writeLine(`${dom.toLowerCase()}\\${user.toLowerCase()}`);
     return 0;

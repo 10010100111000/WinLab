@@ -99,6 +99,122 @@
   }
 
   const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544';
+  const PRIVILEGE_DESCRIPTIONS = Object.freeze({
+    SeAssignPrimaryTokenPrivilege: 'Replace a process level token',
+    SeAuditPrivilege: 'Generate security audits',
+    SeBackupPrivilege: 'Back up files and directories',
+    SeChangeNotifyPrivilege: 'Bypass traverse checking',
+    SeCreateGlobalPrivilege: 'Create global objects',
+    SeCreatePagefilePrivilege: 'Create a pagefile',
+    SeCreatePermanentPrivilege: 'Create permanent shared objects',
+    SeCreateSymbolicLinkPrivilege: 'Create symbolic links',
+    SeCreateTokenPrivilege: 'Create a token object',
+    SeDebugPrivilege: 'Debug programs',
+    SeDelegateSessionUserImpersonatePrivilege: 'Obtain an impersonation token for another user in the same session',
+    SeEnableDelegationPrivilege: 'Enable computer and user accounts to be trusted for delegation',
+    SeImpersonatePrivilege: 'Impersonate a client after authentication',
+    SeIncreaseBasePriorityPrivilege: 'Increase scheduling priority',
+    SeIncreaseQuotaPrivilege: 'Adjust memory quotas for a process',
+    SeIncreaseWorkingSetPrivilege: 'Increase a process working set',
+    SeLoadDriverPrivilege: 'Load and unload device drivers',
+    SeLockMemoryPrivilege: 'Lock pages in memory',
+    SeMachineAccountPrivilege: 'Add workstations to domain',
+    SeManageVolumePrivilege: 'Perform volume maintenance tasks',
+    SeProfileSingleProcessPrivilege: 'Profile single process',
+    SeRelabelPrivilege: 'Modify an object label',
+    SeRemoteShutdownPrivilege: 'Force shutdown from a remote system',
+    SeRestorePrivilege: 'Restore files and directories',
+    SeSecurityPrivilege: 'Manage auditing and security log',
+    SeShutdownPrivilege: 'Shut down the system',
+    SeSyncAgentPrivilege: 'Synchronize directory service data',
+    SeSystemEnvironmentPrivilege: 'Modify firmware environment values',
+    SeSystemProfilePrivilege: 'Profile system performance',
+    SeSystemtimePrivilege: 'Change the system time',
+    SeTakeOwnershipPrivilege: 'Take ownership of files or other objects',
+    SeTcbPrivilege: 'Act as part of the operating system',
+    SeTimeZonePrivilege: 'Change the time zone',
+    SeTrustedCredManAccessPrivilege: 'Access Credential Manager as a trusted caller',
+    SeUndockPrivilege: 'Remove computer from docking station'
+  });
+  const DEFAULT_PRIVILEGE_ASSIGNMENTS = Object.freeze({
+    SeAssignPrimaryTokenPrivilege: ['S-1-5-19', 'S-1-5-20'],
+    SeAuditPrivilege: ['S-1-5-19', 'S-1-5-20'],
+    SeBackupPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-549'],
+    SeChangeNotifyPrivilege: ['S-1-1-0', 'S-1-5-19', 'S-1-5-20', BUILTIN_ADMINISTRATORS_SID, 'S-1-5-11', 'S-1-5-32-554'],
+    SeCreateGlobalPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-6', 'S-1-5-19', 'S-1-5-20'],
+    SeCreatePagefilePrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeDebugPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeEnableDelegationPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeImpersonatePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-6', 'S-1-5-19', 'S-1-5-20'],
+    SeIncreaseBasePriorityPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeIncreaseQuotaPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-19', 'S-1-5-20'],
+    SeIncreaseWorkingSetPrivilege: ['S-1-5-32-545'],
+    SeLoadDriverPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-550'],
+    SeMachineAccountPrivilege: ['S-1-5-11'],
+    SeProfileSingleProcessPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeRemoteShutdownPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-549'],
+    SeRestorePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-549'],
+    SeSecurityPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeShutdownPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-549', 'S-1-5-32-550'],
+    SeSystemEnvironmentPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeSystemProfilePrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeSystemtimePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-19', 'S-1-5-32-549'],
+    SeTakeOwnershipPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeUndockPrivilege: [BUILTIN_ADMINISTRATORS_SID]
+  });
+  const DEFAULT_ENABLED_PRIVILEGES = new Set([
+    'SeChangeNotifyPrivilege', 'SeCreateGlobalPrivilege', 'SeImpersonatePrivilege'
+  ]);
+  const WELL_KNOWN_PRIVILEGE_SIDS = Object.freeze({
+    everyone: 'S-1-1-0',
+    'nt authority\\authenticated users': 'S-1-5-11',
+    'nt authority\\service': 'S-1-5-6',
+    'nt authority\\local service': 'S-1-5-19',
+    'nt authority\\network service': 'S-1-5-20',
+    'nt authority\\system': 'S-1-5-18',
+    'builtin\\administrators': 'S-1-5-32-544',
+    'builtin\\users': 'S-1-5-32-545',
+    'builtin\\print operators': 'S-1-5-32-550',
+    'builtin\\backup operators': 'S-1-5-32-551',
+    'builtin\\server operators': 'S-1-5-32-549',
+    'builtin\\pre-windows 2000 compatible access': 'S-1-5-32-554'
+  });
+  function normalizePrivilegeSid(value) {
+    const raw = String(value || '').replace(/^\*/, '').trim();
+    if (/^S-1-(?:\d+-)*\d+$/i.test(raw)) return raw.toUpperCase();
+    return WELL_KNOWN_PRIVILEGE_SIDS[raw.toLowerCase()] || '';
+  }
+  /**
+   * Resolve LSA-assigned privileges from the captured logon token and the
+   * computer's effective User Rights Assignment policy. A deny-only group
+   * cannot grant a privilege in a UAC-filtered token.
+   */
+  function resolveTokenPrivileges(tokenSids = [], denyOnlySids = []) {
+    const token = new Set((Array.isArray(tokenSids) ? tokenSids : [])
+      .map(normalizePrivilegeSid).filter(Boolean));
+    for (const sid of Array.isArray(denyOnlySids) ? denyOnlySids : []) {
+      const normalized = normalizePrivilegeSid(sid);
+      if (normalized) token.delete(normalized);
+    }
+    const policy = WS.state.security.userRights || {};
+    const policyNames = Object.keys(policy).filter(name => /^Se[A-Za-z0-9]+Privilege$/i.test(name));
+    const names = [...new Set([...Object.keys(DEFAULT_PRIVILEGE_ASSIGNMENTS), ...policyNames])];
+    return names.sort((a, b) => a.localeCompare(b)).flatMap(name => {
+      const policyKey = policyNames.find(key => key.toLowerCase() === name.toLowerCase());
+      const assigned = policyKey === undefined ? (DEFAULT_PRIVILEGE_ASSIGNMENTS[name] || [])
+        : Array.isArray(policy[policyKey]) ? policy[policyKey] : [];
+      const assignedSids = assigned.map(normalizePrivilegeSid).filter(Boolean);
+      if (!assignedSids.some(sid => token.has(sid))) return [];
+      const enabledByDefault = DEFAULT_ENABLED_PRIVILEGES.has(name);
+      return [{
+        name,
+        description: PRIVILEGE_DESCRIPTIONS[name] || name,
+        enabled: enabledByDefault,
+        enabledByDefault
+      }];
+    });
+  }
+
   // SECURITY_LOGON_TYPE values from the Windows LSA contract. Account
   // authority (local SAM vs Domain) is represented separately by accountAuthority.
   const LOGON_TYPES = Object.freeze({
@@ -206,7 +322,8 @@
       ...tokenAuthentication,
       denyOnlySids: [],
       integrityLevel: isAdministrator ? 'High' : 'Medium',
-      isElevated: isAdministrator
+      isElevated: isAdministrator,
+      privileges: resolveTokenPrivileges(tokenSids)
     };
     const currentToken = adminApprovalMode ? {
       tokenType: 'Limited',
@@ -215,7 +332,8 @@
       ...tokenAuthentication,
       denyOnlySids: [BUILTIN_ADMINISTRATORS_SID],
       integrityLevel: 'Medium',
-      isElevated: false
+      isElevated: false,
+      privileges: resolveTokenPrivileges(tokenSids, [BUILTIN_ADMINISTRATORS_SID])
     } : fullToken;
     return {
       enabled: enableLUA,
@@ -536,7 +654,7 @@
   };
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
-    createLogonSessionId, createUacTokenPair,
+    createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
