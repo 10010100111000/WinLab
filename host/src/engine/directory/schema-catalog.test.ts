@@ -111,8 +111,17 @@ describe('AD Schema reference catalog', () => {
     expect(DIRECTORY_ATTRIBUTE_CATALOG.memberOf).toBeUndefined();
     expect(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.member).toMatchObject({ linkId: 2, isSingleValued: false, systemOnly: false });
     expect(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.memberof).toMatchObject({ linkId: 3, isSingleValued: false, systemOnly: true });
-    for (const [name, attribute] of Object.entries(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA)) {
+    for (const name of ['member', 'memberof']) {
+      const attribute = DIRECTORY_LINKED_ATTRIBUTE_SCHEMA[name];
       expect(DIRECTORY_MEMBERSHIP_READ_GUIDS[name]).toEqual([attribute.attributeSecurityGuid, attribute.schemaIdGuid]);
     }
+    expect(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA['msds-enabledfeature']).toMatchObject({
+      linkId: 2168, isSingleValued: false, systemOnly: true,
+      schemaIdGuid: '5706aeaf-b940-4fb2-bcfc-5268683ad9fe'
+    });
+    expect(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA['msds-enabledfeaturebl']).toMatchObject({
+      linkId: 2169, isSingleValued: false, systemOnly: true,
+      schemaIdGuid: 'ce5b01bc-17c6-44b8-9dc1-a9668b00901b'
+    });
   });
 });

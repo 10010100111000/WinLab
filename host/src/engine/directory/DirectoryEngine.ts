@@ -3479,30 +3479,6 @@ export class DirectoryEngine {
       return checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty, undefined, path).granted;
     };
 
-    const addOptionalFeatureLinkAttributes = (attributes: DirectoryObjectRecord['attributes']) => {
-      const classes = new Set(object.objectClasses.map(name => name.toLowerCase()));
-      if (classes.has('crossrefcontainer') || classes.has('ntdsdsa')) {
-        const enabled = Object.values(replica.linkedValues)
-          .filter(link => link.kind === 'optional-feature' && link.sourceObjectId === object.id)
-          .map(link => replica.objects[link.targetObjectId])
-          .filter((target): target is DirectoryObjectRecord => !!target && target.lifecycle === 'live')
-          .map(target => ({ type: 'dn' as const, value: target.distinguishedName }));
-        if (enabled.length && canReadAttribute(lab, replica, object, 'msDS-EnabledFeature')) {
-          attributes.msDS-EnabledFeature = enabled;
-        }
-      }
-      if (classes.has('msds-optionalfeature')) {
-        const enabledIn = Object.values(replica.linkedValues)
-          .filter(link => link.kind === 'optional-feature' && link.targetObjectId === object.id)
-          .map(link => replica.objects[link.sourceObjectId])
-          .filter((scope): scope is DirectoryObjectRecord => !!scope && scope.lifecycle === 'live')
-          .map(scope => ({ type: 'dn' as const, value: scope.distinguishedName }));
-        if (enabledIn.length && canReadAttribute(lab, replica, object, 'msDS-EnabledFeatureBL')) {
-          attributes.msDS-EnabledFeatureBL = enabledIn;
-        }
-      }
-    };
-
     if (parsed.data.operation === 'forest.optional-feature.enable') {
       const enableArguments = parsed.data.arguments;
       if (!authContext) {
@@ -3617,6 +3593,30 @@ export class DirectoryEngine {
 
     const projectReadableObject = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): DirectoryObjectRecord | null => {
       if (object.lifecycle !== 'live' || object.isDeletedObjectsContainer) return null;
+      const addOptionalFeatureLinkAttributes = (attributes: DirectoryObjectRecord['attributes']) => {
+        const classes = new Set(object.objectClasses.map(name => name.toLowerCase()));
+        if (classes.has('crossrefcontainer') || classes.has('ntdsdsa')) {
+          const enabled = Object.values(replica.linkedValues)
+            .filter(link => link.kind === 'optional-feature' && link.sourceObjectId === object.id)
+            .map(link => replica.objects[link.targetObjectId])
+            .filter((target): target is DirectoryObjectRecord => !!target && target.lifecycle === 'live')
+            .map(target => ({ type: 'dn' as const, value: target.distinguishedName }));
+          if (enabled.length && canReadAttribute(lab, replica, object, 'msDS-EnabledFeature')) {
+            attributes['msDS-EnabledFeature'] = enabled;
+          }
+        }
+        if (classes.has('msds-optionalfeature')) {
+          const enabledIn = Object.values(replica.linkedValues)
+            .filter(link => link.kind === 'optional-feature' && link.targetObjectId === object.id)
+            .map(link => replica.objects[link.sourceObjectId])
+            .filter((scope): scope is DirectoryObjectRecord => !!scope && scope.lifecycle === 'live')
+            .map(scope => ({ type: 'dn' as const, value: scope.distinguishedName }));
+          if (enabledIn.length && canReadAttribute(lab, replica, object, 'msDS-EnabledFeatureBL')) {
+            attributes['msDS-EnabledFeatureBL'] = enabledIn;
+          }
+        }
+      };
+
       if (!authContext) {
         const attributes = { ...object.attributes };
         addOptionalFeatureLinkAttributes(attributes);
