@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 const id = z.string().min(1).max(128);
+// Windows GUIDs are 128-bit identifiers; their version and variant bits are not restricted by RFC 4122.
+const guidString = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 const domainDnsName = z.string().min(1).max(253);
 const netbiosName = z.string().min(1).max(15).regex(/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i);
 const functionalLevel = z.enum(['WindowsServer2016', 'WindowsServer2025']);
@@ -9,8 +11,8 @@ const SecurityDescriptorAceInputSchema = z.object({
   aceType: z.enum(['allow', 'deny', 'audit']),
   trusteeSid: z.string().regex(/^S-1-(?:\d+-)*\d+$/i),
   accessMask: z.number().int().min(0).max(0xffffffff),
-  objectTypeGuid: z.string().uuid().optional(),
-  inheritedObjectTypeGuid: z.string().uuid().optional(),
+  objectTypeGuid: guidString.optional(),
+  inheritedObjectTypeGuid: guidString.optional(),
   auditFlags: z.array(z.enum(['success', 'failure'])).max(2).optional(),
   inheritanceFlags: z.array(z.enum(['container-inherit', 'object-inherit'])).max(2),
   propagationFlags: z.array(z.enum(['no-propagate', 'inherit-only'])).max(2),
@@ -42,7 +44,7 @@ const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('string'), value: z.string().max(1_000_000) }),
   z.object({ type: z.literal('integer'), value: z.number().int() }),
   z.object({ type: z.literal('boolean'), value: z.boolean() }),
-  z.object({ type: z.literal('guid'), value: z.string().uuid() }),
+  z.object({ type: z.literal('guid'), value: guidString }),
   z.object({ type: z.literal('sid'), value: z.string().regex(/^S-1-(?:\d+-)*\d+$/i) }),
   z.object({ type: z.literal('dn'), value: z.string().min(1).max(2048) }),
   z.object({ type: z.literal('binary-base64'), value: z.string().max(1_000_000) })
@@ -83,7 +85,7 @@ const DirectoryAttributeBagSchema = z.record(z.string().min(1).max(128), z.array
 const ObjectLookupArgumentsSchema = z.object({
   partitionId: id.optional(),
   objectId: id.optional(),
-  objectGuid: z.string().uuid().optional(),
+  objectGuid: guidString.optional(),
   objectSid: z.string().regex(/^S-1-(?:\d+-)*\d+$/i).optional(),
   distinguishedName: z.string().min(1).max(2048).optional()
 }).strict().superRefine((value, context) => {
@@ -127,7 +129,7 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     operation: z.literal('forest.optional-feature.enable'),
     arguments: z.object({
-      featureGuid: z.string().uuid(),
+      featureGuid: guidString,
       expectedRevision: z.number().int().nonnegative()
     }).strict()
   }).strict(),
@@ -367,7 +369,7 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({
       objectId: id,
       requestedAccessMask: z.number().int().min(1).max(0xffffffff),
-      objectTypeGuid: z.string().uuid().optional()
+      objectTypeGuid: guidString.optional()
     }).strict()
   }).strict(),
   z.object({
