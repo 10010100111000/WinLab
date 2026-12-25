@@ -177,6 +177,38 @@
         WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc', 'Delegation').code === 'DelegationNotSupported');
       t('an impersonation token is not a primary process creation token',
         WS.sec.authorizeServicePrimaryToken(clientImpersonation.token, sourceAtLogon).code === 'InvalidServiceToken');
+      const threadResult = await WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async () => {
+          const accepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']);
+          const denied = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-19']);
+          const nested = await WS.svc.withClientImpersonation(
+            'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async () => true);
+          return accepted.ok && denied.code === 'AccessDenied' && nested.code === 'AlreadyImpersonating';
+        });
+      t('thread impersonation applies client identity, denies wrong SID and blocks nested scopes',
+        threadResult.ok && threadResult.result === true);
+      t('thread identity is restored after successful request',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']).code === 'NotImpersonating');
+      let caught = false;
+      try {
+        await WS.svc.withClientImpersonation('LabSourceSvc', 'LabTargetSvc', 'Impersonation',
+          async () => { throw new Error('simulated service failure'); });
+      } catch (error) { caught = error.message === 'simulated service failure'; }
+      t('thread impersonation is reverted after a thrown exception',
+        caught && WS.sec.currentServiceThreadToken('LabSourceSvc') === null);
+      const identified = await WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Identification',
+        async () => WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']));
+      t('Identification level cannot authorize a local resource access',
+        identified.ok && identified.result.code === 'BadImpersonationLevel');
+      const active = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc');
+      const begun = WS.sec.beginServiceThreadImpersonation('LabSourceSvc', active.token);
+      WS.svc.stop('LabSourceSvc');
+      t('stopping a service clears the impersonation thread context',
+        begun.ok && !begun.context.active
+          && WS.sec.currentServiceThreadToken('LabSourceSvc') === null
+          && WS.sec.endServiceThreadImpersonation(begun.context).code === 'InvalidImpersonationContext');
+      WS.svc.start('LabSourceSvc');
       const savedImpersonate = WS.state.security.userRights;
       WS.svc.stop('LabSourceSvc');
       WS.state.security.userRights = { ...savedImpersonate, SeImpersonatePrivilege: [] };

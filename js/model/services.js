@@ -202,7 +202,10 @@
     const s = st(c.name);
     if (s.status === status) return;
     s.status = status;
-    if (status === 'Stopped') serviceLogonSessions.delete(c.name);
+    if (status === 'Stopped') {
+      serviceLogonSessions.delete(c.name);
+      WS.sec.clearServiceThreadImpersonation(c.name);
+    }
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: `The ${c.display} service entered the ${status === 'Running' ? 'running' : 'stopped'} state.` });
     for (const fn of statusHooks) { try { fn(c.name, status); } catch (e) { console.error(e); } }
     WS.store.changed('services');
@@ -391,6 +394,24 @@
       const clientToken = serviceLogonSessions.get(client.name);
       if (!serverToken || !clientToken) return { ok: false, code: 'ServiceNotRunning' };
       return WS.sec.createServiceImpersonationToken(serverToken, clientToken, level);
+    },
+    /**
+     * Run a local service request under an authenticated client's thread token.
+     * The impersonation scope is restored on success, failure, or rejection.
+     */
+    async withClientImpersonation(serverName, clientName, level, action) {
+      if (typeof action !== 'function') return { ok: false, code: 'InvalidAction' };
+      const issued = this.impersonateServiceClient(serverName, clientName, level);
+      if (!issued.ok) return issued;
+      const server = find(serverName);
+      return WS.sec.withServiceThreadImpersonation(server.name, issued.token, action);
+    },
+    checkClientLocalAccess(serverName, allowedSids) {
+      const server = find(serverName);
+      if (!server || !this.isRunning(server.name)) return { ok: false, code: 'ServiceNotRunning' };
+      const token = WS.sec.currentServiceThreadToken(server.name);
+      if (!token) return { ok: false, code: 'NotImpersonating' };
+      return WS.sec.authorizeImpersonatedLocalAccess(token, allowedSids);
     },
     authorizeProcessAsUser(sourceName, targetName) {
       const source = find(sourceName), target = find(targetName);

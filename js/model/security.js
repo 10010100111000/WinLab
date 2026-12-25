@@ -432,6 +432,44 @@
       ? { ok: true } : { ok: false, code: 'AccessDenied' };
   }
 
+  // A logical service worker has one active client impersonation token.
+  // The caller must supply the authenticated SCM session via WS.svc.
+  const serviceThreadContexts = new Map();
+  function beginServiceThreadImpersonation(serviceName, token) {
+    if (!serviceName || !token || token.tokenType !== 'Impersonation'
+        || !Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, token.impersonationLevel)) {
+      return { ok: false, code: 'InvalidImpersonationToken' };
+    }
+    if (serviceThreadContexts.has(serviceName)) return { ok: false, code: 'AlreadyImpersonating' };
+    const context = { token, serviceName, active: true };
+    serviceThreadContexts.set(serviceName, context);
+    return { ok: true, context };
+  }
+  function endServiceThreadImpersonation(context) {
+    if (!context || !context.active || serviceThreadContexts.get(context.serviceName) !== context) {
+      return { ok: false, code: 'InvalidImpersonationContext' };
+    }
+    serviceThreadContexts.delete(context.serviceName);
+    context.active = false;
+    return { ok: true };
+  }
+  function currentServiceThreadToken(serviceName) {
+    return serviceThreadContexts.get(serviceName)?.token || null;
+  }
+  function clearServiceThreadImpersonation(serviceName) {
+    const context = serviceThreadContexts.get(serviceName);
+    if (context) { context.active = false; serviceThreadContexts.delete(serviceName); }
+  }
+  async function withServiceThreadImpersonation(serviceName, token, action) {
+    const entered = beginServiceThreadImpersonation(serviceName, token);
+    if (!entered.ok) return entered;
+    try {
+      return { ok: true, result: await action() };
+    } finally {
+      endServiceThreadImpersonation(entered.context);
+    }
+  }
+
   // A Windows access token carries an AuthenticationId (LUID) that points
   // to the logon session created by LSA. It is local to this Runtime boot,
   // monotonically allocated within the boot, and never persisted as a credential.
@@ -742,6 +780,8 @@
     createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
     adjustTokenPrivilege, authorizeServicePrimaryToken,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
+    beginServiceThreadImpersonation, endServiceThreadImpersonation,
+    currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
