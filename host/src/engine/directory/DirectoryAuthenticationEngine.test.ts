@@ -516,6 +516,18 @@ describe('Directory Authentication Engine', () => {
     const { domain, user: alice } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)
+      .find(item => item.domainId === domain.id)!;
+    const defaultDomainPolicy = Object.values(replica.objects).find(item =>
+      item.objectClasses.includes('groupPolicyContainer')
+        && item.attributes.displayName?.some(value => value.type === 'string'
+          && value.value === 'Default Domain Policy'))!;
+    const policyPath = 'Policies/{' + defaultDomainPolicy.objectGuid.toUpperCase()
+      + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
+    const policyContent = '[System Access]\\r\\nMinimumPasswordAge = 0\\r\\n';
+    repository.lab.runtimeState.sysvolReplicas[dc.id].files[policyPath] = {
+      path: policyPath, contentBase64: btoa(policyContent), version: 0, modifiedAt: fixedNow
+    };
     const admin = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
     const revision = () => repository.lab.runtimeState.directoryRevision;
     const adminPassword = 'Admin-Credential-Test!2026';
