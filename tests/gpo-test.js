@@ -106,7 +106,12 @@
     const policyAdminUser = A.get('Administrator', 'user');
     const policyStaffGroup = A.get('Sales Staff', 'group');
     const policyIdentity = user => ({
-      principalSid: user.sid, tokenSids: Array.from(G.tokenSids(user)), accountAuthority: 'domain'
+      principalSid: user.sid,
+      tokenSids: [...new Set([
+        user.sid, 'S-1-1-0', 'S-1-5-11',
+        ...A.memberOf(user, true).map(group => group.sid)
+      ])],
+      accountAuthority: 'domain'
     });
     const policyStaffIdentity = policyIdentity(policyStaffUser);
     const policyAdminIdentity = policyIdentity(policyAdminUser);
