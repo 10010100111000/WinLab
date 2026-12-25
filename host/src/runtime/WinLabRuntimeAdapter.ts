@@ -691,6 +691,21 @@ export class WinLabRuntimeAdapter {
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
         return;
       }
+      if (parsed.data.operation === 'account.password-policy.get') {
+        if (!this.authSessionId) {
+          this.send('runtime.engine.response', {
+            ok: false, error: { code: 'AuthenticationRequired', message: 'Sign in before reading Domain password policy.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const result = await this.authenticationEngine.getDomainPasswordPolicy(
+          this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
+        );
+        this.send('runtime.engine.response', result.ok
+          ? { ok: true, result: result.result }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } }, requestId);
+        return;
+      }
       if (parsed.data.operation === 'kerberos.authenticate') {
         const args = parsed.data.arguments;
         if (parsed.data.target?.serviceInstanceId || parsed.data.target?.domainId

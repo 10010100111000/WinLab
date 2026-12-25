@@ -171,23 +171,43 @@ export function resolveJoinPrincipal(lab: LabRecord, domainId: string, dcId: str
   } };
 }
 
-export function resolveDomainAccountLockoutPolicy(
+export interface DomainPasswordPolicy {
+  minimumPasswordLength: number;
+  passwordComplexityEnabled: boolean;
+  maximumPasswordAgeDays: number;
+  minimumPasswordAgeDays: number;
+  passwordHistoryCount: number;
+  reversibleEncryptionEnabled: boolean;
+  lockoutThreshold: number;
+  lockoutDurationMinutes: number;
+  lockoutObservationWindowMinutes: number;
+}
+
+export const DEFAULT_DOMAIN_PASSWORD_POLICY: Readonly<DomainPasswordPolicy> = Object.freeze({
+  minimumPasswordLength: 7,
+  passwordComplexityEnabled: true,
+  maximumPasswordAgeDays: 42,
+  minimumPasswordAgeDays: 1,
+  passwordHistoryCount: 24,
+  reversibleEncryptionEnabled: false,
+  lockoutThreshold: DEFAULT_ACCOUNT_LOCKOUT_POLICY.threshold,
+  lockoutDurationMinutes: DEFAULT_ACCOUNT_LOCKOUT_POLICY.durationMs / 60000,
+  lockoutObservationWindowMinutes: DEFAULT_ACCOUNT_LOCKOUT_POLICY.observationWindowMs / 60000
+});
+
+function readDomainSystemAccessSettings(
   lab: LabRecord, domain: DomainState, domainControllerId: string
-): AccountLockoutPolicy {
+): Map<string, string> {
   const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
     item.domainControllerId === domainControllerId
       && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
   const sysvol = lab.runtimeState.sysvolReplicas[domainControllerId];
-  if (!replica || !sysvol) return { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY };
-
-  // Account lockout is a domain account policy. Read computer-side security
-  // templates linked directly to the domain root; OU and local policies do
-  // not redefine the domain account lockout policy.
+  const effective = new Map<string, string>();
+  if (!replica || !sysvol) return effective;
   const links = Object.values(replica.linkedValues)
     .filter(link => link.kind === 'gpo-link' && link.sourceObjectId === domain.rootObjectId
       && ((link.options || 0) & 1) === 0)
     .sort((a, b) => (b.order || 0) - (a.order || 0));
-  const effective = new Map<string, string>();
   for (const link of links) {
     const gpo = replica.objects[link.targetObjectId];
     if (!gpo || gpo.lifecycle !== 'live') continue;
@@ -195,36 +215,89 @@ export function resolveDomainAccountLockoutPolicy(
     if ((flags & 2) !== 0 || !gpo.objectGuid) continue;
     const guid = '{' + gpo.objectGuid.toUpperCase() + '}';
     const expectedPath = ('Policies/' + guid + '/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf').toLowerCase();
-    const file = Object.values(sysvol.files).find(item => item.path.toLowerCase() === expectedPath);
-    if (!file?.contentBase64) continue;
+    const files = Object.values(sysvol.files).filter(item => item.path.toLowerCase() === expectedPath);
+    if (files.length !== 1 || !files[0].contentBase64) continue;
     let entries;
-    try { entries = decodeSecurityTemplateBase64(file.contentBase64); }
+    try { entries = decodeSecurityTemplateBase64(files[0].contentBase64); }
     catch { continue; }
     for (const entry of entries) {
-      if (entry.section.toLowerCase() !== 'system access') continue;
-      const name = entry.name.toLowerCase();
-      if (name === 'lockoutbadcount' || name === 'lockoutduration' || name === 'resetlockoutcount') {
-        // Link order 1 is highest precedence. Sorting in reverse order and
-        // overwriting reproduces the GPO link precedence for this setting.
-        effective.set(name, entry.value);
-      }
+      if (entry.section.toLowerCase() === 'system access') effective.set(entry.name.toLowerCase(), entry.value);
     }
   }
+  return effective;
+}
 
+export function resolveDomainPasswordPolicy(
+  lab: LabRecord, domain: DomainState, domainControllerId: string
+): DomainPasswordPolicy {
+  const effective = readDomainSystemAccessSettings(lab, domain, domainControllerId);
   const read = (name: string, fallback: number, min: number, max: number): number => {
     const raw = effective.get(name.toLowerCase());
     if (raw === undefined || !/^\d+$/.test(raw)) return fallback;
     const value = Number(raw);
     return Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback;
   };
-  const threshold = read('LockoutBadCount', DEFAULT_ACCOUNT_LOCKOUT_POLICY.threshold, 0, 999);
-  const durationMinutes = read('LockoutDuration', DEFAULT_ACCOUNT_LOCKOUT_POLICY.durationMs / 60000, 0, 99999);
-  const observationMinutes = read('ResetLockoutCount', DEFAULT_ACCOUNT_LOCKOUT_POLICY.observationWindowMs / 60000, 1, 99999);
+  const maxAge = read('MaximumPasswordAge', DEFAULT_DOMAIN_PASSWORD_POLICY.maximumPasswordAgeDays, 0, 999);
+  let minAge = read('MinimumPasswordAge', DEFAULT_DOMAIN_PASSWORD_POLICY.minimumPasswordAgeDays, 0, 998);
+  if (maxAge > 0 && minAge >= maxAge) minAge = DEFAULT_DOMAIN_PASSWORD_POLICY.minimumPasswordAgeDays;
   return {
-    threshold,
-    durationMs: durationMinutes * 60 * 1000,
-    observationWindowMs: observationMinutes * 60 * 1000
+    minimumPasswordLength: read('MinimumPasswordLength', DEFAULT_DOMAIN_PASSWORD_POLICY.minimumPasswordLength, 0, 128),
+    passwordComplexityEnabled: read('PasswordComplexity', 1, 0, 1) === 1,
+    maximumPasswordAgeDays: maxAge,
+    minimumPasswordAgeDays: minAge,
+    passwordHistoryCount: read('PasswordHistorySize', DEFAULT_DOMAIN_PASSWORD_POLICY.passwordHistoryCount, 0, 24),
+    reversibleEncryptionEnabled: read('ClearTextPassword', 0, 0, 1) === 1,
+    lockoutThreshold: read('LockoutBadCount', DEFAULT_DOMAIN_PASSWORD_POLICY.lockoutThreshold, 0, 999),
+    lockoutDurationMinutes: read('LockoutDuration', DEFAULT_DOMAIN_PASSWORD_POLICY.lockoutDurationMinutes, 0, 99999),
+    lockoutObservationWindowMinutes: read('ResetLockoutCount', DEFAULT_DOMAIN_PASSWORD_POLICY.lockoutObservationWindowMinutes, 1, 99999)
   };
+}
+
+export function resolveDomainAccountLockoutPolicy(
+  lab: LabRecord, domain: DomainState, domainControllerId: string
+): AccountLockoutPolicy {
+  const policy = resolveDomainPasswordPolicy(lab, domain, domainControllerId);
+  return {
+    threshold: policy.lockoutThreshold,
+    durationMs: policy.lockoutDurationMinutes * 60 * 1000,
+    observationWindowMs: policy.lockoutObservationWindowMinutes * 60 * 1000
+  };
+}
+
+export function validateDomainPassword(
+  password: string, user: DirectoryObjectRecord, policy: DomainPasswordPolicy
+): string | null {
+  if (Array.from(password).length < Math.max(1, policy.minimumPasswordLength)) {
+    return 'The password does not meet the effective domain minimum password length.';
+  }
+  if (policy.reversibleEncryptionEnabled) {
+    return 'The effective domain policy enables reversible password storage, which this simulator does not implement.';
+  }
+  if (!policy.passwordComplexityEnabled) return null;
+  const sam = stringAttribute(user, 'sAMAccountName') || user.rdnValue;
+  if (sam.length >= 3 && password.toLowerCase().includes(sam.toLowerCase())) {
+    return 'The password cannot contain the account name when domain password complexity is enabled.';
+  }
+  const displayName = stringAttribute(user, 'displayName') || '';
+  const nameParts = displayName.split(/[^A-Za-z0-9]+/).filter(part => part.length >= 3);
+  if (nameParts.some(part => password.toLowerCase().includes(part.toLowerCase()))) {
+    return 'The password cannot contain a part of the display name when domain password complexity is enabled.';
+  }
+  const categories = [
+    /[A-Z]/.test(password), /[a-z]/.test(password),
+    /[0-9]/.test(password), /[^A-Za-z0-9]/.test(password)
+  ].filter(Boolean).length;
+  return categories >= 3 ? null
+    : 'The password must use characters from at least three of four character categories.';
+}
+
+export function isDomainPasswordExpired(
+  user: DirectoryObjectRecord, policy: DomainPasswordPolicy, now: number
+): boolean {
+  if (policy.maximumPasswordAgeDays <= 0
+    || ((integerAttribute(user, 'userAccountControl') ?? 0) & 0x10000) !== 0) return false;
+  const lastSet = user.passwordLastSetAt ?? 0;
+  return lastSet <= 0 || now - lastSet >= policy.maximumPasswordAgeDays * 24 * 60 * 60 * 1000;
 }
 
 export class DirectoryAuthenticationEngine {
@@ -323,8 +396,8 @@ export class DirectoryAuthenticationEngine {
     userObjectId: string | undefined, password: string, expectedRevision: number, correlationId: string,
     sessionId?: string, oldPassword?: string
   ): Promise<DirectoryPasswordProvisionResult> {
-    if (typeof password !== 'string' || password.length < 8 || password.length > 1024) {
-      return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: 'The password must contain between 8 and 1024 characters.' };
+    if (typeof password !== 'string' || password.length < 1 || password.length > 1024) {
+      return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: 'The password must contain between 1 and 1024 characters.' };
     }
     const validate = (lab: LabRecord): PasswordTarget | DirectoryAuthenticationFailure => {
       if (lab.runtimeState.directoryRevision !== expectedRevision) {
@@ -383,12 +456,31 @@ export class DirectoryAuthenticationEngine {
     let kerberosKeyReference: KerberosKeyReference | undefined;
     let kerberosKeyScope: KerberosKeyScope | undefined;
     try {
-      const initial = validate(await this.repository.getLab(labId));
+      const initialLab = await this.repository.getLab(labId);
+      const initial = validate(initialLab);
       if (!initial.ok) return initial;
       previousRef = initial.user.credentialRef;
-      if (operation === 'change' && (!previousRef || typeof oldPassword !== 'string'
-        || oldPassword.length > 1024 || !await this.secretVault.verify(labId, previousRef, oldPassword))) {
-        return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The current password is incorrect.' };
+      const passwordPolicy = resolveDomainPasswordPolicy(initialLab, initial.domain, initial.dc.id);
+      const policyFailure = validateDomainPassword(password, initial.user, passwordPolicy);
+      if (policyFailure) return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: policyFailure };
+      const lastSetAt = initial.user.passwordLastSetAt
+        ?? initial.replica.attributeReplicationMetadata[initial.user.id + ':unicodepwd']?.originatingChangeTime
+        ?? 0;
+      if (operation === 'change' && passwordPolicy.minimumPasswordAgeDays > 0 && lastSetAt > 0
+        && this.now() - lastSetAt < passwordPolicy.minimumPasswordAgeDays * 24 * 60 * 60 * 1000) {
+        return { ok: false, code: 'PASSWORD_POLICY_VIOLATION',
+          message: 'The domain minimum password age has not elapsed; an administrator reset is required.' };
+      }
+      if (operation !== 'bootstrap' && passwordPolicy.passwordHistoryCount > 0) {
+        const history = [previousRef, ...(initial.user.passwordHistoryRefs || [])]
+          .filter((reference): reference is SecretRef => !!reference)
+          .slice(0, passwordPolicy.passwordHistoryCount);
+        for (const reference of history) {
+          if (await this.secretVault.verify(labId, reference, password)) {
+            return { ok: false, code: 'PASSWORD_POLICY_VIOLATION',
+              message: 'The new password matches one of the passwords retained by the domain password history policy.' };
+          }
+        }
       }
       secretRef = await this.secretVault.create(labId, 'directory-user-password', password);
       const principalName = stringAttribute(initial.user, 'sAMAccountName') || initial.user.rdnValue;
@@ -414,6 +506,13 @@ export class DirectoryAuthenticationEngine {
       return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier and Kerberos key material are incomplete.' };
     }
 
+    const nextHistoryRefs = previousRef && operation !== 'bootstrap' && passwordPolicy.passwordHistoryCount > 1
+      ? [previousRef, ...(initial.user.passwordHistoryRefs || [])].slice(0, passwordPolicy.passwordHistoryCount - 1)
+      : [];
+    const retainedHistoryIds = new Set(nextHistoryRefs.map(reference => reference.id));
+    const obsoleteHistoryRefs = [...(initial.user.passwordHistoryRefs || []), ...(previousRef ? [previousRef] : [])]
+      .filter(reference => !retainedHistoryIds.has(reference.id));
+
     let result: DirectoryPasswordProvisionResult;
     try {
       result = await this.repository.mutateLab<DirectoryPasswordProvisionResult>(labId, lab => {
@@ -424,6 +523,8 @@ export class DirectoryAuthenticationEngine {
           return { value: { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The credential changed before commit.' }, changed: false };
         }
         user.credentialRef = secretRef;
+        user.passwordHistoryRefs = nextHistoryRefs.length ? nextHistoryRefs : undefined;
+        user.passwordLastSetAt = this.now();
         user.modifiedAt = this.now();
         const nextUsn = Math.max(0, ...Object.values(lab.runtimeState.directoryReplicas)
           .filter(item => item.domainControllerId === dc.id).map(item => item.highestCommittedUsn)) + 1;
@@ -464,7 +565,9 @@ export class DirectoryAuthenticationEngine {
     for (const [id, context] of this.sessions) {
       if (context.labId === labId && context.principalObjectId === result.result.userObjectId) this.sessions.delete(id);
     }
-    if (previousRef) await this.secretVault.delete(labId, previousRef).catch(() => {});
+    for (const obsolete of obsoleteHistoryRefs) {
+      await this.secretVault.delete(labId, obsolete).catch(() => {});
+    }
     return result;
   }
 
@@ -668,6 +771,17 @@ export class DirectoryAuthenticationEngine {
     }));
     if (!state) return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target Domain account is unavailable.' };
     return { ok: true, result: { userObjectId } };
+  }
+
+  async getDomainPasswordPolicy(
+    sessionId: string, labId: string, machineId: string, runtimeId: string
+  ): Promise<{ ok: true; result: DomainPasswordPolicy } | DirectoryAuthenticationFailure> {
+    const context = await this.getValidatedContext(sessionId, labId, machineId, runtimeId);
+    if (!context) return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'A current authenticated Domain session is required.' };
+    const lab = await this.repository.getLab(labId);
+    const domain = lab.runtimeState.domains[context.domainId];
+    if (!domain) return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The authenticated Domain is unavailable.' };
+    return { ok: true, result: resolveDomainPasswordPolicy(lab, domain, context.domainControllerId) };
   }
 
   async getAccountLockoutPolicy(

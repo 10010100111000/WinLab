@@ -2024,6 +2024,12 @@ function createForest(
         contentBase64: encodeBase64('[General]\r\nVersion=0\r\n'),
         version: 0,
         modifiedAt: now
+      },
+      ['Policies/{' + defaultDomainPolicyGuid.toUpperCase() + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf']: {
+        path: 'Policies/{' + defaultDomainPolicyGuid.toUpperCase() + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+        contentBase64: encodeBase64('[System Access]\r\nMinimumPasswordAge = 1\r\nMaximumPasswordAge = 42\r\nMinimumPasswordLength = 7\r\nPasswordComplexity = 1\r\nPasswordHistorySize = 24\r\nClearTextPassword = 0\r\nLockoutBadCount = 0\r\nLockoutDuration = 10\r\nResetLockoutCount = 10\r\n'),
+        version: 0,
+        modifiedAt: now
       }
     },
     version: 0
@@ -3805,13 +3811,16 @@ export class DirectoryEngine {
       };
 
       if (!authContext) {
+        const { credentialRef: _credentialRef, machineTrustRef: _machineTrustRef,
+          passwordHistoryRefs: _passwordHistoryRefs, ...record } = object;
         const attributes = { ...object.attributes };
         addOptionalFeatureLinkAttributes(attributes);
-        return { ...object, attributes };
+        return { ...record, attributes };
       }
       if (!isReadableIdentity(lab, replica, object)
         || !checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty).granted) return null;
-      const { credentialRef: _credentialRef, machineTrustRef: _machineTrustRef, ...record } = object;
+      const { credentialRef: _credentialRef, machineTrustRef: _machineTrustRef,
+        passwordHistoryRefs: _passwordHistoryRefs, ...record } = object;
       const attributes: DirectoryObjectRecord['attributes'] = {};
       for (const [name, values] of Object.entries(object.attributes)) {
         if (DIRECTORY_IDENTITY_READ_FIELDS.has(name.toLowerCase())) continue;

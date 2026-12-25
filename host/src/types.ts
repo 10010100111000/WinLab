@@ -480,6 +480,10 @@ export interface DirectoryObjectRecord {
   parentId?: DirectoryObjectId;
   attributes: Record<string, DirectoryAttributeValue[]>;
   credentialRef?: SecretRef;
+  /** Host-private PBKDF2 verifiers for the previous domain passwords. */
+  passwordHistoryRefs?: SecretRef[];
+  /** Simulated Unix-millisecond equivalent of the AD PasswordLastSet value. */
+  passwordLastSetAt?: number;
   machineTrustRef?: MachineTrustReference;
   securityDescriptorId?: SecurityDescriptorId;
   /** Marks the per-NC Deleted Objects special container. */

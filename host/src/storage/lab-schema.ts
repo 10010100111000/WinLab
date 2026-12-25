@@ -246,6 +246,10 @@ const DirectoryObjectRecordSchema = z.object({
   parentId: id.optional(),
   attributes: z.record(z.string().min(1).max(128), z.array(DirectoryAttributeValueSchema).max(1000)),
   credentialRef: SecretRefSchema.optional(),
+  passwordHistoryRefs: z.array(SecretRefSchema.extend({
+    purpose: z.literal('directory-user-password')
+  })).max(24).optional(),
+  passwordLastSetAt: z.number().finite().nonnegative().optional(),
   machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('dc') }).optional(),
   securityDescriptorId: id.optional(),
   isDeletedObjectsContainer: z.boolean().optional(),

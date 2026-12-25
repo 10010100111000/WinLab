@@ -91,6 +91,128 @@ describe('Directory Authentication Engine', () => {
     return { domain, user: created.result as DirectoryObjectRecord };
   }
 
+  it('reads and enforces Default Domain Policy password settings', async () => {
+    const { domain, user } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const sysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    const policyGpo = Object.values(replica.objects).find(item =>
+      item.objectClasses.includes('groupPolicyContainer')
+        && item.attributes.displayName?.some(value => value.type === 'string' && value.value === 'Default Domain Policy'))!;
+    const path = 'Policies/{' + policyGpo.objectGuid.toUpperCase() + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
+    const content = '[System Access]\r\nMinimumPasswordAge = 0\r\nMaximumPasswordAge = 42\r\nMinimumPasswordLength = 12\r\nPasswordComplexity = 1\r\nPasswordHistorySize = 2\r\nClearTextPassword = 0\r\n';
+    sysvol.files[path] = { path, contentBase64: btoa(content), version: 0, modifiedAt: fixedNow };
+
+    expect(await auth.setPassword(labId, machineId, runtimeId, administrator.id, 'A1!bcde', repository.lab.runtimeState.directoryRevision))
+      .toMatchObject({ ok: false, code: 'PASSWORD_POLICY_VIOLATION' });
+    expect(await auth.setPassword(labId, machineId, runtimeId, administrator.id, 'lowercase-only-password', repository.lab.runtimeState.directoryRevision))
+      .toMatchObject({ ok: false, code: 'PASSWORD_POLICY_VIOLATION' });
+
+    const administratorPassword = 'N0t-Related!2026';
+    const initialized = await auth.setPassword(
+      labId, machineId, runtimeId, administrator.id, administratorPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(initialized.ok).toBe(true);
+    const administratorLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', administratorPassword);
+    expect(administratorLogin.ok).toBe(true);
+    if (!administratorLogin.ok) return;
+
+    const policy = await auth.getDomainPasswordPolicy(
+      administratorLogin.session.sessionId, labId, machineId, runtimeId
+    );
+    expect(policy).toMatchObject({
+      ok: true,
+      result: {
+        minimumPasswordLength: 12,
+        passwordComplexityEnabled: true,
+        maximumPasswordAgeDays: 42,
+        minimumPasswordAgeDays: 0,
+        passwordHistoryCount: 2,
+        reversibleEncryptionEnabled: false
+      }
+    });
+
+    const firstPassword = 'M8!ember-Alpha!2026';
+    const nextPassword = 'M9!ember-Beta!2026';
+    const reset = await auth.resetPassword(
+      labId, machineId, runtimeId, administratorLogin.session.sessionId, user.id,
+      firstPassword, repository.lab.runtimeState.directoryRevision
+    );
+    expect(reset.ok).toBe(true);
+    const firstLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', firstPassword);
+    expect(firstLogin.ok).toBe(true);
+    if (!firstLogin.ok) return;
+
+    const changed = await auth.changePassword(
+      labId, machineId, runtimeId, firstLogin.session.sessionId, firstPassword, nextPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(changed.ok).toBe(true);
+    const nextLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', nextPassword);
+    expect(nextLogin.ok).toBe(true);
+    if (!nextLogin.ok) return;
+    expect(await auth.changePassword(
+      labId, machineId, runtimeId, nextLogin.session.sessionId, nextPassword, firstPassword,
+      repository.lab.runtimeState.directoryRevision
+    )).toMatchObject({ ok: false, code: 'PASSWORD_POLICY_VIOLATION' });
+
+    const persisted = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!.objects[user.id];
+    expect(persisted.passwordLastSetAt).toBe(fixedNow);
+    expect(persisted.passwordHistoryRefs).toHaveLength(1);
+    expect(JSON.stringify(persisted.passwordHistoryRefs)).not.toContain(firstPassword);
+    expect(JSON.stringify(repository.lab)).not.toContain(firstPassword);
+    const readable = await directory.execute(
+      labId, machineId, runtimeId, 'object.get', { objectId: user.id },
+      'corr-password-history-not-readable', auth.getContext(nextLogin.session.sessionId, labId, machineId, runtimeId)!
+    );
+    expect(readable.ok).toBe(true);
+    if (readable.ok) expect(readable.result).not.toHaveProperty('passwordHistoryRefs');
+  });
+
+  it('enforces minimum password age for user changes while allowing an authorized administrator reset', async () => {
+    const { domain, user } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    const sysvol = repository.lab.runtimeState.sysvolReplicas[dc.id];
+    const policyGpo = Object.values(replica.objects).find(item =>
+      item.objectClasses.includes('groupPolicyContainer')
+        && item.attributes.displayName?.some(value => value.type === 'string' && value.value === 'Default Domain Policy'))!;
+    const path = 'Policies/{' + policyGpo.objectGuid.toUpperCase() + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
+    const content = '[System Access]\r\nMinimumPasswordAge = 1\r\nMaximumPasswordAge = 42\r\nMinimumPasswordLength = 7\r\nPasswordComplexity = 1\r\nPasswordHistorySize = 2\r\nClearTextPassword = 0\r\n';
+    sysvol.files[path] = { path, contentBase64: btoa(content), version: 0, modifiedAt: fixedNow };
+
+    const administratorPassword = 'N0t-Related!2026';
+    expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id, administratorPassword,
+      repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
+    const administratorLogin = await auth.authenticate(labId, machineId, runtimeId, 'Administrator', administratorPassword);
+    expect(administratorLogin.ok).toBe(true);
+    if (!administratorLogin.ok) return;
+    const firstPassword = 'M8!ember-Alpha!2026';
+    const reset = await auth.resetPassword(
+      labId, machineId, runtimeId, administratorLogin.session.sessionId, user.id,
+      firstPassword, repository.lab.runtimeState.directoryRevision
+    );
+    expect(reset.ok).toBe(true);
+    const userLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', firstPassword);
+    expect(userLogin.ok).toBe(true);
+    if (!userLogin.ok) return;
+    expect(await auth.changePassword(
+      labId, machineId, runtimeId, userLogin.session.sessionId, firstPassword, 'M9!ember-Beta!2026',
+      repository.lab.runtimeState.directoryRevision
+    )).toMatchObject({ ok: false, code: 'PASSWORD_POLICY_VIOLATION' });
+    const administratorReset = await auth.resetPassword(
+      labId, machineId, runtimeId, administratorLogin.session.sessionId, user.id,
+      'M9!ember-Beta!2026', repository.lab.runtimeState.directoryRevision
+    );
+    expect(administratorReset.ok).toBe(true);
+  });
+
   it('stores a SecretRef instead of plaintext and derives a Host-owned token', async () => {
     const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
@@ -218,7 +340,7 @@ describe('Directory Authentication Engine', () => {
     const adminContext = auth.getContext(adminLogin.session.sessionId, labId, machineId, runtimeId);
     if (!adminContext) throw new Error('Administrator session missing');
 
-    const alicePassword = 'Alice-Read-Test!2026';
+    const alicePassword = 'Member-Read-Test!2026';
     const credentialRef = await vault.create(labId, 'directory-user-password', alicePassword);
     await repository.mutateLab(labId, lab => {
       const draftReplica = lab.runtimeState.directoryReplicas[replica.id];
@@ -392,9 +514,9 @@ describe('Directory Authentication Engine', () => {
     const admin = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
     const revision = () => repository.lab.runtimeState.directoryRevision;
     const adminPassword = 'Admin-Credential-Test!2026';
-    const firstPassword = 'Alice-Credential-First!2026';
-    const nextPassword = 'Alice-Credential-Next!2026';
-    const finalPassword = 'Alice-Credential-Final!2026';
+    const firstPassword = 'Member-Credential-First!2026';
+    const nextPassword = 'Member-Credential-Next!2026';
+    const finalPassword = 'Member-Credential-Final!2026';
     const initial = await auth.setPassword(labId, machineId, runtimeId, admin.id, adminPassword, revision());
     expect(initial.ok).toBe(true);
     const signIn = async (identity: string, password: string, engine = auth) => {
@@ -619,7 +741,7 @@ describe('Directory Authentication Engine', () => {
       { ...DEFAULT_ACCOUNT_LOCKOUT_POLICY, threshold: 5, durationMs: 15 * 60 * 1000, observationWindowMs: 15 * 60 * 1000 }
     );
     const adminPassword = 'Domain-Admin!2026';
-    const userPassword = 'Alice-User!2026';
+    const userPassword = 'Member-User!2026';
     expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id, adminPassword,
       repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
     const adminLogin = await lockoutAuth.authenticate(labId, machineId, runtimeId, 'Administrator', adminPassword);
@@ -826,10 +948,10 @@ describe('Directory Authentication Engine', () => {
         return { value: true, changed: true };
       });
     };
-    await seedUserPassword(alice.id, 'Alice-Password!2026');
+    await seedUserPassword(alice.id, 'User-Password!2026');
     await seedUserPassword(bob.id, 'Bob-Password!2026');
 
-    const aliceLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Alice-Password!2026');
+    const aliceLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'User-Password!2026');
     const bobLogin = await auth.authenticate(labId, machineId, runtimeId, 'bob', 'Bob-Password!2026');
     expect(aliceLogin.ok).toBe(true);
     expect(bobLogin.ok).toBe(true);
@@ -1025,9 +1147,9 @@ describe('Directory Authentication Engine', () => {
       return context;
     };
     const admin = await login('Administrator', 'Owner-Admin-Test!2026');
-    const reset = await auth.resetPassword(labId, machineId, runtimeId, admin.sessionId, alice.id, 'Owner-Alice-Test!2026', revision());
+    const reset = await auth.resetPassword(labId, machineId, runtimeId, admin.sessionId, alice.id, 'Owner-Member-Test!2026', revision());
     expect(reset.ok).toBe(true);
-    const delegate = await login('alice', 'Owner-Alice-Test!2026');
+    const delegate = await login('alice', 'Owner-Member-Test!2026');
     const invoke = (operation: string, args: unknown, context = admin) =>
       directory.execute(labId, machineId, runtimeId, operation, args, 'corr-owner-' + operation, context);
     const create = async (name: string) => {
@@ -1193,10 +1315,10 @@ describe('Directory Authentication Engine', () => {
         return { value: true, changed: true };
       });
     };
-    await seedUserPassword(alice.id, 'Alice-Password!2026');
+    await seedUserPassword(alice.id, 'User-Password!2026');
     await seedUserPassword(bob.id, 'Bob-Password!2026');
 
-    const aliceLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'Alice-Password!2026');
+    const aliceLogin = await auth.authenticate(labId, machineId, runtimeId, 'alice', 'User-Password!2026');
     const bobLogin = await auth.authenticate(labId, machineId, runtimeId, 'bob-special', 'Bob-Password!2026');
     expect(aliceLogin.ok).toBe(true);
     expect(bobLogin.ok).toBe(true);

@@ -46,6 +46,15 @@ test('revision changes and duplicate objects abort a paged query', async () => {
   }
 });
 
+test('domainPasswordPolicy uses the authenticated runtime policy operation', async () => {
+  const { client, requests } = createClient(() => ({
+    ok: true, result: { minimumPasswordLength: 12, passwordComplexityEnabled: true }
+  }));
+  const result = await client.domainPasswordPolicy();
+  assert.equal(result.result.minimumPasswordLength, 12);
+  assert.equal(requests[0].request.operation, 'account.password-policy.get');
+});
+
 test('joined member sign-in obtains a Kerberos TGT and creates a Host logon session', async () => {
   const { client, requests } = createClient(({ engine, operation }) => {
     if (engine === 'protocol' && operation === 'domain.join.status') {

@@ -49,6 +49,14 @@ describe('SecretVault', () => {
     expect(await vault.verify('lab-secret-test', reference, 'Wrong-Password!', 'server-02')).toBe(false);
   });
 
+  it('allows domain passwords shorter than the DSRM safety minimum when AD policy permits them', async () => {
+    const storage = new MemorySecretVaultStorage();
+    const vault = new SecretVault(storage, globalThis.crypto);
+    const reference = await vault.create('lab-one', 'directory-user-password', 'A1!bcde');
+    expect(reference.purpose).toBe('directory-user-password');
+    expect(await vault.verify('lab-one', reference, 'A1!bcde')).toBe(true);
+  });
+
   it('binds SecretRefs to their Lab and purpose', async () => {
     const storage = new MemorySecretVaultStorage();
     const vault = new SecretVault(storage, globalThis.crypto);

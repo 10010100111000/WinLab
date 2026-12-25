@@ -327,6 +327,9 @@
       DistinguishedName: o.distinguishedName, Name: o.rdnValue,
       ObjectClass: objectClass, ObjectGUID: o.objectGuid
     };
+    if (typeof o.passwordLastSetAt === 'number') {
+      fields.PasswordLastSet = o.passwordLastSetAt > 0 ? new Date(o.passwordLastSetAt) : null;
+    }
     if (o.objectSid) fields.SID = o.objectSid;
     const aliases = {
       samaccountname: 'SamAccountName', userprincipalname: 'UserPrincipalName',
@@ -377,6 +380,7 @@
   const HOSTED_WRITE_NAMES = new Set([
     ...Object.keys(HOSTED_NEW_TYPES), ...Object.keys(HOSTED_SET_TYPES), ...Object.keys(HOSTED_REMOVE_TYPES),
     'Enable-ADAccount', 'Disable-ADAccount', 'Unlock-ADAccount', 'Set-ADAccountPassword',
+    'Set-ADDefaultDomainPasswordPolicy',
     'Rename-ADObject', 'Move-ADObject', 'Add-ADGroupMember', 'Remove-ADGroupMember', 'Add-ADPrincipalGroupMembership'
   ]);
   const HOSTED_WRITE_FIELDS = new Map([
@@ -468,6 +472,96 @@
       return integer((enabled ? (values[0] & ~2) : (values[0] | 2)) >>> 0);
     };
 
+    if (name === 'Set-ADDefaultDomainPasswordPolicy') {
+      requireHostedParams(p, ['Identity', 'MinPasswordLength', 'ComplexityEnabled', 'MaxPasswordAge',
+        'MinPasswordAge', 'PasswordHistoryCount', 'LockoutThreshold', 'LockoutDuration',
+        'LockoutObservationWindow', 'ReversibleEncryptionEnabled', 'PassThru']);
+      const inventory = await D.gpos({});
+      assertRevision(inventory.directoryRevision);
+      const defaultPolicy = inventory.result.find(entry => entry.partitionId === partitionId
+        && entry.object?.attributes?.displayName?.some(value => value.type === 'string'
+          && value.value === 'Default Domain Policy'));
+      if (!defaultPolicy) throw hostedError('The Default Domain Policy GPO was not found.', 'DIRECTORY_NOT_FOUND');
+      const currentGpt = await D.readGpoPolicy(defaultPolicy.object.id, 'computer');
+      assertRevision(currentGpt.directoryRevision);
+      const updates = {};
+      const setInteger = (parameter, key, min, max, convert = value => Number(value)) => {
+        if (p[parameter] == null) return;
+        const value = convert(p[parameter]);
+        if (!Number.isSafeInteger(value) || value < min || value > max) {
+          throw hostedError(parameter + ' is outside the supported domain policy range.', 'DIRECTORY_SCHEMA_VIOLATION');
+        }
+        updates[key] = String(value);
+      };
+      setInteger('MinPasswordLength', 'MinimumPasswordLength', 0, 128);
+      setInteger('PasswordHistoryCount', 'PasswordHistorySize', 0, 24);
+      setInteger('LockoutThreshold', 'LockoutBadCount', 0, 999);
+      setInteger('MaxPasswordAge', 'MaximumPasswordAge', 0, 999, spanDays);
+      setInteger('MinPasswordAge', 'MinimumPasswordAge', 0, 998, spanDays);
+      setInteger('LockoutDuration', 'LockoutDuration', 0, 99999, spanMinutes);
+      setInteger('LockoutObservationWindow', 'ResetLockoutCount', 1, 99999, spanMinutes);
+      if (p.ComplexityEnabled != null) {
+        if (typeof p.ComplexityEnabled !== 'boolean') throw hostedError('ComplexityEnabled must be Boolean.');
+        updates.PasswordComplexity = p.ComplexityEnabled ? '1' : '0';
+      }
+      if (p.ReversibleEncryptionEnabled != null) {
+        if (typeof p.ReversibleEncryptionEnabled !== 'boolean') throw hostedError('ReversibleEncryptionEnabled must be Boolean.');
+        updates.ClearTextPassword = p.ReversibleEncryptionEnabled ? '1' : '0';
+      }
+      if (!Object.keys(updates).length) throw hostedError('Specify at least one domain password or lockout policy setting.');
+      const readExisting = key => Number(currentGpt.result.securityTemplateEntries?.find(entry =>
+        entry.section.toLowerCase() === 'system access' && entry.name.toLowerCase() === key.toLowerCase())?.value ?? 0);
+      const maxAge = updates.MaximumPasswordAge != null ? Number(updates.MaximumPasswordAge) : readExisting('MaximumPasswordAge');
+      const minAge = updates.MinimumPasswordAge != null ? Number(updates.MinimumPasswordAge) : readExisting('MinimumPasswordAge');
+      if (maxAge > 0 && minAge >= maxAge) {
+        throw hostedError('MinimumPasswordAge must be less than MaximumPasswordAge unless MaximumPasswordAge is zero.');
+      }
+      if (!await confirm('Set Default Domain Policy', defaultPolicy.object.distinguishedName)) return;
+      const sections = new Map();
+      for (const entry of currentGpt.result.securityTemplateEntries || []) {
+        const section = String(entry.section || '').trim();
+        const key = String(entry.name || '').trim();
+        if (!section || !key) continue;
+        if (section.toLowerCase() === 'system access' && Object.prototype.hasOwnProperty.call(updates, key)) continue;
+        if (!sections.has(section)) sections.set(section, new Map());
+        sections.get(section).set(key, String(entry.value));
+      }
+      const systemAccess = sections.get('System Access') || new Map();
+      for (const [key, value] of Object.entries(updates)) systemAccess.set(key, value);
+      sections.set('System Access', systemAccess);
+      const content = Array.from(sections.entries()).map(([section, values]) =>
+        '[' + section + ']\\r\\n' + Array.from(values.entries()).map(([key, value]) => key + ' = ' + value).join('\\r\\n')
+      ).join('\\r\\n') + '\\r\\n';
+      const bytes = new TextEncoder().encode(content);
+      let binary = '';
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      const contentBase64 = btoa(binary);
+      await D.updateGpoPolicy({
+        gpoObjectId: defaultPolicy.object.id,
+        category: 'computer',
+        relativePath: 'Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf',
+        contentBase64
+      }, revision);
+      guard();
+      if (p.PassThru) {
+        const updated = await D.domainPasswordPolicy();
+        guard();
+        ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDefaultDomainPasswordPolicy', {
+          DistinguishedName: defaultPolicy.object.distinguishedName,
+          ComplexityEnabled: updated.result.passwordComplexityEnabled,
+          LockoutDuration: span(updated.result.lockoutDurationMinutes),
+          LockoutObservationWindow: span(updated.result.lockoutObservationWindowMinutes),
+          LockoutThreshold: updated.result.lockoutThreshold,
+          MaxPasswordAge: span(updated.result.maximumPasswordAgeDays * 1440),
+          MinPasswordAge: span(updated.result.minimumPasswordAgeDays * 1440),
+          MinPasswordLength: updated.result.minimumPasswordLength,
+          PasswordHistoryCount: updated.result.passwordHistoryCount,
+          ReversibleEncryptionEnabled: updated.result.reversibleEncryptionEnabled,
+          objectClass: ['domainDNS'], objectGuid: domain.domainGuid
+        }));
+      }
+      return;
+    }
     if (HOSTED_NEW_TYPES[name]) {
       const direct = type === 'user'
         ? ['GivenName', 'Surname', 'DisplayName', 'SamAccountName', 'UserPrincipalName', 'Description']
@@ -602,20 +696,50 @@
       guard();
       if (!session.authenticated) throw hostedError('Sign in to Host Directory in Active Directory Users and Computers first.', 'AuthenticationRequired');
       if (HOSTED_WRITE_NAMES.has(name)) return await hostedWriteProcess(name, ctx, p, session, guard);
+      if (name === 'Get-ADDefaultDomainPasswordPolicy') {
+        requireHostedParams(p, ['Identity', 'Current']);
+        const domainResponse = await D.domain();
+        const domain = domainResponse.result;
+        const root = await D.get({ partitionId: domain.namingContextPartitionId, objectId: domain.rootObjectId });
+        const policy = await D.domainPasswordPolicy();
+        guard();
+        ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDefaultDomainPasswordPolicy', {
+          ComplexityEnabled: policy.result.passwordComplexityEnabled,
+          DistinguishedName: root.result.distinguishedName,
+          LockoutDuration: span(policy.result.lockoutDurationMinutes),
+          LockoutObservationWindow: span(policy.result.lockoutObservationWindowMinutes),
+          LockoutThreshold: policy.result.lockoutThreshold,
+          MaxPasswordAge: span(policy.result.maximumPasswordAgeDays * 1440),
+          MinPasswordAge: span(policy.result.minimumPasswordAgeDays * 1440),
+          MinPasswordLength: policy.result.minimumPasswordLength,
+          objectClass: ['domainDNS'], objectGuid: domain.domainGuid,
+          PasswordHistoryCount: policy.result.passwordHistoryCount,
+          ReversibleEncryptionEnabled: policy.result.reversibleEncryptionEnabled
+        }));
+        return;
+      }
       if (name === 'Search-ADAccount') {
         requireHostedParams(p, ['LockedOut', 'AccountDisabled', 'PasswordNeverExpires',
           'AccountInactive', 'PasswordExpired', 'UsersOnly', 'ComputersOnly', 'SearchBase']);
-        if (p.AccountInactive || p.PasswordExpired) {
-          throw hostedError('Hosted Search-ADAccount currently supports LockedOut, AccountDisabled and PasswordNeverExpires; inactivity and password-expiry evaluation are not yet modeled.');
+        if (p.AccountInactive) {
+          throw hostedError('Hosted Search-ADAccount does not yet model inactivity evaluation.');
         }
         if (p.UsersOnly && p.ComputersOnly) throw hostedError('UsersOnly and ComputersOnly cannot be used together.');
         const domain = (await D.domain()).result;
         const lockoutPolicy = await D.accountLockoutPolicy();
+        const passwordPolicy = p.PasswordExpired ? await D.domainPasswordPolicy() : null;
         const query = await D.searchAll({ partitionId: domain.namingContextPartitionId,
           ...(p.SearchBase ? { baseDn: toStr(p.SearchBase) } : {}), scope: 'subtree' });
         guard();
         const isLocked = lockoutTime => lockoutTime > 0 && Date.now() >= lockoutTime
           && (lockoutPolicy.durationMs === 0 || Date.now() - lockoutTime < lockoutPolicy.durationMs);
+        const isPasswordExpired = (object, uac) => {
+          if (!passwordPolicy || D.structuralClass(object) !== 'user'
+            || (uac & 0x10000) !== 0 || passwordPolicy.result.maximumPasswordAgeDays <= 0) return false;
+          const lastSet = Number(object.passwordLastSetAt || 0);
+          return lastSet <= 0 || Date.now() - lastSet
+            >= passwordPolicy.result.maximumPasswordAgeDays * 24 * 60 * 60 * 1000;
+        };
         const objects = query.objects.filter(o => {
           const objectType = D.structuralClass(o);
           if (!['user', 'computer'].includes(objectType)) return false;
@@ -629,6 +753,7 @@
           if (p.LockedOut && !locked) return false;
           if (p.AccountDisabled && !(uac & 2)) return false;
           if (p.PasswordNeverExpires && !(uac & 0x10000)) return false;
+          if (p.PasswordExpired && !isPasswordExpired(o, uac)) return false;
           return true;
         });
         for (const o of objects) {
@@ -639,6 +764,8 @@
           ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADAccount', {
             DistinguishedName: o.distinguishedName, Enabled: !(uac & 2), LockedOut: locked,
             AccountLockoutTime: lockoutTime ? new Date(lockoutTime) : null,
+            PasswordLastSet: o.passwordLastSetAt ? new Date(o.passwordLastSetAt) : null,
+            PasswordExpired: isPasswordExpired(o, uac),
             BadLogonCount: (() => {
               const count = Number(D.attribute(o, 'badPwdCount')[0] || 0);
               const lastFailure = Number(D.attribute(o, 'badPasswordTime')[0] || 0);
