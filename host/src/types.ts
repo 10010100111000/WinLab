@@ -484,9 +484,11 @@ export interface DirectoryObjectRecord {
   securityDescriptorId?: SecurityDescriptorId;
   /** Marks the per-NC Deleted Objects special container. */
   isDeletedObjectsContainer?: boolean;
-  /** Original parent identity retained after a tombstone transformation. */
+  /** Original parent identity retained after a deleted-object transformation. */
   lastKnownParentId?: DirectoryObjectId;
   lastKnownParentDn?: string;
+  /** Distinguishes classic tombstones from Recycle Bin deleted-objects and recycled-objects. */
+  deletionKind?: 'tombstone' | 'deleted-object' | 'recycled-object';
   deletedAt?: number;
   lifecycle: 'live' | 'deleted';
   createdAt: number;
@@ -509,6 +511,8 @@ export interface DirectoryLinkedValue {
   originatingChangeTime?: number;
   timeCreated?: number;
   timeDeleted?: number;
+  /** Deleted-object identities that currently deactivate this otherwise retained link. */
+  deactivatedByDeletionOf?: DirectoryObjectId[];
   originatingInvocationId: string;
   originatingUsn: number;
   localUsn: number;

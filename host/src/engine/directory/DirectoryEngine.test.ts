@@ -263,6 +263,101 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expectedRevision: state().directoryRevision
     }, 'corr-recycle-bin-enable-duplicate', authContext);
     expect(duplicate).toMatchObject({ ok: false, error: { code: 'DIRECTORY_OBJECT_EXISTS' } });
+
+    const recycleUser = await createDirectoryObject('user', 'Recycle-User', {
+      displayName: [{ type: 'string', value: 'Recycle User' }],
+      description: [{ type: 'string', value: 'Must survive Recycle Bin deletion.' }]
+    });
+    const recycleGroup = await createDirectoryObject('group', 'Recycle-Group');
+    const membership = await engine.execute(labId, 'server-02', runtimeId, 'group.member.add', {
+      groupId: recycleGroup.id,
+      memberId: recycleUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-member-add', authContext);
+    expect(membership).toMatchObject({ ok: true });
+
+    const restoreTargetResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Restore-Target',
+      attributes: {},
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-restore-target', authContext);
+    expect(restoreTargetResult.ok, JSON.stringify(restoreTargetResult)).toBe(true);
+    if (!restoreTargetResult.ok) return;
+    const restoreTarget = restoreTargetResult.result as DirectoryObjectRecord;
+
+    const deleted = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
+      objectId: recycleUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-delete-user', authContext);
+    expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
+    const domainReplica = () => Object.values(state().directoryReplicas).find(replica =>
+      replica.domainControllerId === dc.id && replica.partitionId === domain.namingContextPartitionId)!;
+    const domainPartition = state().directoryPartitions[domain.namingContextPartitionId];
+    const deletedObjects = domainReplica().objects[domainPartition.deletedObjectsContainerId!];
+    const deletedUser = domainReplica().objects[recycleUser.id];
+    expect(deletedUser).toMatchObject({
+      lifecycle: 'deleted',
+      deletionKind: 'deleted-object',
+      parentId: deletedObjects.id,
+      attributes: {
+        isDeleted: [{ type: 'boolean', value: true }],
+        displayName: [{ type: 'string', value: 'Recycle User' }],
+        description: [{ type: 'string', value: 'Must survive Recycle Bin deletion.' }],
+        'msDS-LastKnownRDN': [{ type: 'string', value: 'Recycle-User' }]
+      }
+    });
+    expect(deletedUser.attributes.objectCategory).toBeUndefined();
+    expect(deletedUser.attributes.sAMAccountType).toBeUndefined();
+    const deactivatedMembership = Object.values(domainReplica().deletedLinkedValues).find(link =>
+      link.kind === 'member' && link.sourceObjectId === recycleGroup.id && link.targetObjectId === recycleUser.id);
+    expect(deactivatedMembership?.deactivatedByDeletionOf).toContain(recycleUser.id);
+    expect(Object.values(domainReplica().linkedValues).some(link =>
+      link.kind === 'member' && link.sourceObjectId === recycleGroup.id && link.targetObjectId === recycleUser.id)).toBe(false);
+
+    const beforeDeniedRestore = structuredClone(repository.lab);
+    const deniedRestore = await engine.execute(labId, 'server-02', runtimeId, 'object.restore', {
+      objectId: recycleUser.id,
+      targetParentId: restoreTarget.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-restore-denied', readerContext);
+    expect(deniedRestore).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeDeniedRestore);
+
+    const restored = await engine.execute(labId, 'server-02', runtimeId, 'object.restore', {
+      objectId: recycleUser.id,
+      targetParentId: restoreTarget.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-restore-user', authContext);
+    expect(restored.ok, JSON.stringify(restored)).toBe(true);
+    const restoredUser = domainReplica().objects[recycleUser.id];
+    expect(restoredUser).toMatchObject({
+      lifecycle: 'live',
+      parentId: restoreTarget.id,
+      rdnValue: 'Recycle-User',
+      distinguishedName: 'CN=Recycle-User,OU=Restore-Target,DC=corp,DC=example,DC=test',
+      objectGuid: recycleUser.objectGuid,
+      objectSid: recycleUser.objectSid,
+      attributes: {
+        displayName: [{ type: 'string', value: 'Recycle User' }],
+        description: [{ type: 'string', value: 'Must survive Recycle Bin deletion.' }]
+      }
+    });
+    expect(restoredUser.deletionKind).toBeUndefined();
+    expect(restoredUser.attributes.isDeleted).toBeUndefined();
+    expect(restoredUser.attributes.lastKnownParent).toBeUndefined();
+    expect(restoredUser.attributes['msDS-LastKnownRDN']).toBeUndefined();
+    expect(Object.values(domainReplica().linkedValues).some(link =>
+      link.kind === 'member' && link.sourceObjectId === recycleGroup.id && link.targetObjectId === recycleUser.id)).toBe(true);
+    const restoredMembers = await engine.execute(labId, 'server-02', runtimeId, 'group.members.list', {
+      groupId: recycleGroup.id
+    }, 'corr-recycle-bin-restored-members', authContext);
+    expect(restoredMembers).toMatchObject({
+      ok: true,
+      result: { members: [expect.objectContaining({ object: expect.objectContaining({ id: recycleUser.id }) })] }
+    });
   });
 
   it('registers first-DC DNS zones in application NC replicas and serves them via real Host UDP DNS', async () => {

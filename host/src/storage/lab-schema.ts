@@ -251,6 +251,7 @@ const DirectoryObjectRecordSchema = z.object({
   isDeletedObjectsContainer: z.boolean().optional(),
   lastKnownParentId: id.optional(),
   lastKnownParentDn: z.string().min(1).max(2048).optional(),
+  deletionKind: z.enum(['tombstone', 'deleted-object', 'recycled-object']).optional(),
   deletedAt: z.number().finite().optional(),
   lifecycle: z.enum(['live', 'deleted']),
   createdAt: z.number().finite(),
@@ -294,6 +295,7 @@ const DirectoryLinkedValueSchema = z.object({
   originatingChangeTime: z.number().finite().optional(),
   timeCreated: z.number().finite().nonnegative().optional(),
   timeDeleted: z.number().finite().nonnegative().optional(),
+  deactivatedByDeletionOf: z.array(id).max(32).optional(),
   originatingInvocationId: directoryGuid,
   originatingUsn: z.number().int().nonnegative(),
   localUsn: z.number().int().nonnegative().default(0)

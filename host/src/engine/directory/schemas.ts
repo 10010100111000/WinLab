@@ -318,7 +318,11 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
   }).strict(),
   z.object({
     operation: z.literal('object.restore'),
-    arguments: z.object({ objectId: id, expectedRevision: z.number().int().nonnegative() }).strict()
+    arguments: z.object({
+      objectId: id,
+      targetParentId: id.optional(),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
   }).strict(),
   z.object({
     operation: z.literal('group.member.add'),
