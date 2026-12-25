@@ -516,10 +516,44 @@
   const canEfficiency = p => p.kind !== 'windows' && !p.protected && !p.critical && p.status !== 'Suspended' && p.key !== 'idle' && p.appId !== 'taskmgr';
 
   /* ---------------- memory dumps (Create memory dump file) ---------------- */
+  /**
+   * This slice models the access boundary for a full user-mode memory dump:
+   * same-account access is allowed; a different account requires an enabled
+   * SeDebugPrivilege in the caller's captured process token. Protected processes
+   * remain denied independently of SeDebugPrivilege.
+   *
+   * The dump tool enables an assigned-but-disabled privilege before use,
+   * as Windows tools can do with AdjustTokenPrivileges. This never grants
+   * privileges absent from the captured logon token.
+   */
+  function authorizeDumpAccess(p) {
+    const session = WS.session;
+    if (!session || !session.loggedIn || !session.uac || !session.uac.currentToken) {
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    }
+    const owner = String(p.user || '').replace(/^.*\\/, '').toLowerCase();
+    const principal = String(session.principalName || session.user || '').replace(/^.*\\/, '').toLowerCase();
+    const sameAccount = !!principal && owner === principal && p.session !== 0;
+    if (sameAccount) return { ok: true, privilegeUsed: null };
+    const decision = WS.sec && typeof WS.sec.adjustTokenPrivilege === 'function'
+      ? WS.sec.adjustTokenPrivilege(session.uac.currentToken, 'SeDebugPrivilege', true)
+      : { ok: false, code: 'PrivilegeNotHeld' };
+    if (!decision.ok) {
+      if (WS.evt && WS.evt.auditPrivilegeUse) WS.evt.auditPrivilegeUse('object', 'failure',
+        'SeDebugPrivilege', 'CreateProcessDump', [['Target Process', [['PID', String(p.pid)], ['Image', p.image]]]]);
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    }
+    if (WS.evt && WS.evt.auditPrivilegeUse) WS.evt.auditPrivilegeUse('object', 'success',
+      'SeDebugPrivilege', 'CreateProcessDump', [['Target Process', [['PID', String(p.pid)], ['Image', p.image]]]]);
+    return { ok: true, privilegeUsed: 'SeDebugPrivilege' };
+  }
+
   function dump(pid) {
     const p = get(pid);
     if (!p) return { ok: false, code: 'NotFound', error: `Cannot find a process with the process identifier ${pid}.` };
     if (p.protected || p.key === 'system') return denied(p);
+    const access = authorizeDumpAccess(p);
+    if (!access.ok) return { ...access, process: p };
     const dir = `C:\\Users\\${sessionUser()}\\AppData\\Local\\Temp`;
     WS.fs.ensureDir(dir);
     let path = `${dir}\\${p.name}.DMP`;

@@ -76,6 +76,51 @@
     const d1 = P.dump(sm.pid), d2 = P.dump(sm.pid);
     t('memory dumps go to %TEMP% as <name>.DMP, then <name> (2).DMP', d1.ok && d1.path === 'C:\\Users\\Administrator\\AppData\\Local\\Temp\\ServerManager.DMP' && d2.path.endsWith('ServerManager (2).DMP') && WS.fs.stat(d1.path).size > 100e6 && d1.shortPath.includes('ADMINI~1'));
     t('a protected process cannot be dumped', P.dump(one('csrss.exe').pid).code === 'AccessDenied');
+    /* ---------------- process dump access: token privileges and UAC ---------------- */
+    const originalSession = WS.session;
+    const originalRights = WS.state.security.userRights;
+    try {
+      const operatorSid = 'S-1-5-21-111111111-222222222-333333333-1100';
+      const operatorIdentity = {
+        loggedIn: true, user: 'operator', principalName: 'operator',
+        principalSid: operatorSid,
+        tokenSids: [operatorSid], accountAuthority: 'local'
+      };
+      WS.state.security.userRights = { ...originalRights, SeDebugPrivilege: ['*S-1-5-32-544'] };
+      WS.session = { ...operatorIdentity, uac: WS.sec.createUacTokenPair(operatorIdentity) };
+      const servicePid = one('spoolsv.exe').pid;
+      t('cross-account dump is denied without SeDebugPrivilege',
+        P.dump(servicePid).code === 'AccessDenied');
+      t('a token cannot enable a privilege it does not hold',
+        WS.sec.adjustTokenPrivilege(WS.session.uac.currentToken, 'SeDebugPrivilege').code === 'PrivilegeNotHeld');
+
+      const adminIdentity = { ...operatorIdentity, tokenSids: [operatorSid, 'S-1-5-32-544'] };
+      const adminPair = WS.sec.createUacTokenPair(adminIdentity);
+      t('UAC limited token cannot grant itself SeDebugPrivilege',
+        adminPair.adminApprovalMode
+          && WS.sec.adjustTokenPrivilege(adminPair.currentToken, 'SeDebugPrivilege').code === 'PrivilegeNotHeld');
+      WS.session = { ...adminIdentity, uac: adminPair };
+      t('UAC limited desktop process cannot dump another account',
+        P.dump(servicePid).code === 'AccessDenied');
+      WS.session.uac.currentToken = adminPair.linkedToken;
+      const beforePrivilege = adminPair.linkedToken.privileges.find(item => item.name === 'SeDebugPrivilege');
+      t('linked full token initially has SeDebugPrivilege disabled',
+        beforePrivilege?.enabled === false);
+      const privilegedDump = P.dump(servicePid);
+      t('the dump tool enables held SeDebugPrivilege and permits a cross-account dump',
+        privilegedDump.ok && beforePrivilege.enabled === true && !!WS.fs.stat(privilegedDump.path));
+
+      WS.state.security.userRights = { ...originalRights, SeDebugPrivilege: [] };
+      const revokedPair = WS.sec.createUacTokenPair(adminIdentity);
+      WS.session = { ...adminIdentity, uac: { ...revokedPair, currentToken: revokedPair.linkedToken } };
+      t('a new token after revoking SeDebugPrivilege cannot cross account boundaries',
+        P.dump(servicePid).code === 'AccessDenied');
+      t('SeDebugPrivilege does not override protected process restrictions',
+        P.dump(one('csrss.exe').pid).code === 'AccessDenied');
+    } finally {
+      WS.session = originalSession;
+      WS.state.security.userRights = originalRights;
+    }
     // live numbers
     const tot = P.sample();
     t('totals: CPU %, 4 GB memory, threads and handles', tot.cpu >= 0 && tot.cpu < 30 && tot.memory.totalKB === 4193780 && tot.memory.usedKB > 900000 && tot.memory.usedKB < tot.memory.totalKB && tot.threads > 300 && tot.processes === P.list().length - 1);

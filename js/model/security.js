@@ -347,6 +347,24 @@
     };
   }
 
+  /**
+   * AdjustTokenPrivileges can enable a privilege already present in a token;
+   * it cannot add a privilege that LSA did not assign at logon.
+   * The caller receives a decision and the token keeps its enabled state.
+   */
+  function adjustTokenPrivilege(token, privilegeName, enable = true) {
+    if (!token || !Array.isArray(token.privileges) || typeof privilegeName !== 'string') {
+      return { ok: false, code: 'InvalidToken', error: 'A captured access token is required.' };
+    }
+    const privilege = token.privileges.find(item => item.name.toLowerCase() === privilegeName.toLowerCase());
+    if (!privilege) return {
+      ok: false, code: 'PrivilegeNotHeld',
+      error: 'The token does not hold the requested privilege.'
+    };
+    privilege.enabled = !!enable;
+    return { ok: true, name: privilege.name, enabled: privilege.enabled };
+  }
+
   // A Windows access token carries an AuthenticationId (LUID) that points
   // to the logon session created by LSA. It is local to this Runtime boot,
   // monotonically allocated within the boot, and never persisted as a credential.
@@ -655,6 +673,7 @@
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
+    adjustTokenPrivilege,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
