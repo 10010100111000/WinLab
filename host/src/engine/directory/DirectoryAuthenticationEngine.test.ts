@@ -102,7 +102,7 @@ describe('Directory Authentication Engine', () => {
       item.objectClasses.includes('groupPolicyContainer')
         && item.attributes.displayName?.some(value => value.type === 'string' && value.value === 'Default Domain Policy'))!;
     const path = 'Policies/{' + policyGpo.objectGuid.toUpperCase() + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
-    const content = '[System Access]\r\nMinimumPasswordAge = 0\r\nMaximumPasswordAge = 42\r\nMinimumPasswordLength = 12\r\nPasswordComplexity = 1\r\nPasswordHistorySize = 2\r\nClearTextPassword = 0\r\n';
+    const content = ['[System Access]', 'MinimumPasswordAge = 0', 'MaximumPasswordAge = 42', 'MinimumPasswordLength = 12', 'PasswordComplexity = 1', 'PasswordHistorySize = 2', 'ClearTextPassword = 0', ''].join(String.fromCharCode(13, 10));
     sysvol.files[path] = { path, contentBase64: btoa(content), version: 0, modifiedAt: fixedNow };
 
     expect(await auth.setPassword(labId, machineId, runtimeId, administrator.id, 'A1!bcde', repository.lab.runtimeState.directoryRevision))
@@ -189,7 +189,7 @@ describe('Directory Authentication Engine', () => {
       item.objectClasses.includes('groupPolicyContainer')
         && item.attributes.displayName?.some(value => value.type === 'string' && value.value === 'Default Domain Policy'))!;
     const path = 'Policies/{' + policyGpo.objectGuid.toUpperCase() + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
-    const content = '[System Access]\r\nMinimumPasswordAge = 1\r\nMaximumPasswordAge = 42\r\nMinimumPasswordLength = 7\r\nPasswordComplexity = 1\r\nPasswordHistorySize = 2\r\nClearTextPassword = 0\r\n';
+    const content = ['[System Access]', 'MinimumPasswordAge = 1', 'MaximumPasswordAge = 42', 'MinimumPasswordLength = 7', 'PasswordComplexity = 1', 'PasswordHistorySize = 2', 'ClearTextPassword = 0', ''].join(String.fromCharCode(13, 10));
     sysvol.files[path] = { path, contentBase64: btoa(content), version: 0, modifiedAt: fixedNow };
 
     const administratorPassword = 'N0t-Related!2026';
@@ -524,7 +524,7 @@ describe('Directory Authentication Engine', () => {
           && value.value === 'Default Domain Policy'))!;
     const policyPath = 'Policies/{' + defaultDomainPolicy.objectGuid.toUpperCase()
       + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
-    const policyContent = '[System Access]\\r\\nMinimumPasswordAge = 0\\r\\n';
+    const policyContent = ['[System Access]', 'MinimumPasswordAge = 0', ''].join(String.fromCharCode(13, 10));
     repository.lab.runtimeState.sysvolReplicas[dc.id].files[policyPath] = {
       path: policyPath, contentBase64: btoa(policyContent), version: 0, modifiedAt: fixedNow
     };
@@ -834,7 +834,7 @@ describe('Directory Authentication Engine', () => {
     expect(policyGpo).toBeTruthy();
     const guid = '{' + policyGpo!.objectGuid.toUpperCase() + '}';
     const path = 'Policies/' + guid + '/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
-    const content = '[System Access]\r\nLockoutBadCount = 3\r\nLockoutDuration = 2\r\nResetLockoutCount = 1\r\n';
+    const content = ['[System Access]', 'LockoutBadCount = 3', 'LockoutDuration = 2', 'ResetLockoutCount = 1', ''].join(String.fromCharCode(13, 10));
     sysvol.files[path] = { path, contentBase64: btoa(content), version: 1, modifiedAt: fixedNow };
 
     const password = 'Gpo-Lockout-Test!2026';
