@@ -151,7 +151,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const feature = Object.values(configReplica.objects).find(object =>
       object.objectClasses.includes('msDS-OptionalFeature')
       && object.attributes['msDS-OptionalFeatureGUID']?.some(value =>
-        value.type === 'guid' && value.value === '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a'))!;
+        value.type === 'string' && value.value === '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a'))!;
     expect(partitions).toMatchObject({
       attributes: {
         fSMORoleOwner: [{ type: 'dn', value: ntdsSettings.distinguishedName }],

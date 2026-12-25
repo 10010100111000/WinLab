@@ -111,7 +111,7 @@ describe('AD Schema reference catalog', () => {
     expect(DIRECTORY_ATTRIBUTE_CATALOG.memberOf).toBeUndefined();
     expect(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.member).toMatchObject({ linkId: 2, isSingleValued: false, systemOnly: false });
     expect(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA.memberof).toMatchObject({ linkId: 3, isSingleValued: false, systemOnly: true });
-    for (const name of ['member', 'memberof']) {
+    for (const name of ['member', 'memberof'] as const) {
       const attribute = DIRECTORY_LINKED_ATTRIBUTE_SCHEMA[name];
       expect(DIRECTORY_MEMBERSHIP_READ_GUIDS[name]).toEqual([attribute.attributeSecurityGuid, attribute.schemaIdGuid]);
     }

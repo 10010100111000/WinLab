@@ -1699,7 +1699,7 @@ function createForest(
   addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
     ['top', 'msDS-OptionalFeature'], 'CN', 'Recycle Bin Feature', optionalFeatures, {
       name: stringValue('Recycle Bin Feature'),
-      'msDS-OptionalFeatureGUID': [{ type: 'guid', value: RECYCLE_BIN_OPTIONAL_FEATURE_GUID }],
+      'msDS-OptionalFeatureGUID': stringValue(RECYCLE_BIN_OPTIONAL_FEATURE_GUID),
       'msDS-OptionalFeatureFlags': integerValue(FOREST_OPTIONAL_FEATURE),
       'msDS-RequiredForestBehaviorVersion': integerValue(DS_BEHAVIOR_WIN2008R2),
       systemFlags: integerValue(-1946157056),
@@ -2041,7 +2041,9 @@ function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attr
   const classGuid = object.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')
     ? 'f30e3bc2-9ff0-11d1-b603-0000f80367c1'
     : structuralClass ? DIRECTORY_CLASS_CATALOG[structuralClass].schemaIdGuid : undefined;
-  return [classGuid, catalogEntry?.attributeSecurityGuid || linkedEntry?.attributeSecurityGuid,
+  const linkedAttributeSecurityGuid = linkedEntry && 'attributeSecurityGuid' in linkedEntry
+    ? linkedEntry.attributeSecurityGuid : undefined;
+  return [classGuid, catalogEntry?.attributeSecurityGuid || linkedAttributeSecurityGuid,
     catalogEntry?.schemaIdGuid || linkedEntry?.schemaIdGuid]
     .filter((guid): guid is string => !!guid);
 }
@@ -3521,8 +3523,8 @@ export class DirectoryEngine {
               || !object.objectClasses.some(name => name.toLowerCase() === 'msds-optionalfeature')) return false;
             const value = Object.entries(object.attributes)
               .find(([name]) => name.toLowerCase() === 'msds-optionalfeatureguid')?.[1]
-              ?.find(item => item.type === 'guid');
-            return value?.type === 'guid' && value.value.toLowerCase() === enableArguments.featureGuid.toLowerCase();
+              ?.find(item => item.type === 'string');
+            return value?.type === 'string' && value.value.toLowerCase() === enableArguments.featureGuid.toLowerCase();
           });
           if (!feature) {
             return { value: failure('DIRECTORY_NOT_FOUND', 'The requested optional feature GUID is not present in the Configuration NC.'), changed: false };

@@ -4,7 +4,7 @@
 // Source: MS-ADA1/2/3 and MS-ADSC; sn is cross-checked against the Win32 AD Schema and MS-ADLS.
 
 export type DirectoryObjectClassName = 'user' | 'group' | 'computer' | 'organizationalUnit' | 'container';
-type DirectoryAttributeSyntax = 'string' | 'integer' | 'boolean' | 'dn' | 'guid';
+type DirectoryAttributeSyntax = 'string' | 'integer' | 'boolean' | 'dn';
 
 export interface AdAttributeMetadata {
   attributeId: string;
@@ -84,7 +84,7 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       attributeId: '1.2.840.113556.1.4.2062', attributeSyntaxOid: '2.5.5.10', omSyntax: 127,
       isSingleValued: true, systemOnly: true, rangeLower: 16, rangeUpper: 16,
       source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-optionalfeatureguid'
-    }, ldapDisplayName: 'msDS-OptionalFeatureGUID', attributeSyntax: 'guid', singleValued: true, systemOnly: true,
+    }, ldapDisplayName: 'msDS-OptionalFeatureGUID', attributeSyntax: 'string', singleValued: true, systemOnly: true,
     schemaIdGuid: '9b88bda8-dd82-4998-a91d-5f2d2baf1927', writePolicy: 'dedicated-operation' },
   'msDS-OptionalFeatureFlags': { adSchema: {
       attributeId: '1.2.840.113556.1.4.2063', attributeSyntaxOid: '2.5.5.9', omSyntax: 2,
