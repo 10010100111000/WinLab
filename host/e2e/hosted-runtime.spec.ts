@@ -1652,11 +1652,24 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // Switching the selected Machine destroys its old Runtime iframe. A
   // Directory Session is not an interactive Windows logon session, so restore
   // the member's shell identity before testing same-session Unlock semantics.
-  const memberShellLoggedIn = await clientFrame.evaluate(() =>
-    (window as typeof window & { WS: any }).WS.session?.loggedIn === true);
-  if (!memberShellLoggedIn) {
+  const memberShellIdentity = await clientFrame.evaluate(() => {
+    const session = (window as typeof window & { WS: any }).WS.session || {};
+    return {
+      loggedIn: session.loggedIn === true,
+      accountAuthority: session.accountAuthority || null,
+      authenticationType: session.authenticationType || null
+    };
+  });
+  if (memberShellIdentity.loggedIn
+    && (memberShellIdentity.accountAuthority !== 'domain' || memberShellIdentity.authenticationType !== 'kerberos')) {
+    await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.shell.signOut());
+  }
+  if (!memberShellIdentity.loggedIn
+    || memberShellIdentity.accountAuthority !== 'domain'
+    || memberShellIdentity.authenticationType !== 'kerberos') {
     const lockOverlay = clientFrame.locator('#overlays .overlay.lock');
-    if (await lockOverlay.isVisible()) await lockOverlay.click();
+    await expect(lockOverlay).toBeVisible();
+    await lockOverlay.click();
     const shellLogin = clientFrame.locator('#overlays .overlay.login');
     await expect(shellLogin).toBeVisible();
     await shellLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
