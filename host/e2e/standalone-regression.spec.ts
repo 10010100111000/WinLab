@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-const suites = ['term', 'model', 'dns', 'net'] as const;
+const suites = ['term', 'model', 'dns', 'net', 'gpo'] as const;
 
 for (const suite of suites) {
   test(`Standalone ${suite} regression suite`, async ({ page }) => {
