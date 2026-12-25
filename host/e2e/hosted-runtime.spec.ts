@@ -1652,31 +1652,22 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // Switching the selected Machine destroys its old Runtime iframe. A
   // Directory Session is not an interactive Windows logon session, so restore
   // the member's shell identity before testing same-session Unlock semantics.
-  const memberShellIdentity = await clientFrame.evaluate(() => {
-    const session = (window as typeof window & { WS: any }).WS.session || {};
-    return {
-      loggedIn: session.loggedIn === true,
-      accountAuthority: session.accountAuthority || null,
-      authenticationType: session.authenticationType || null
-    };
+  // This test requires a fresh interactive logon, not a resume of any
+  // stale shell session left by the prior iframe lifecycle.
+  await clientFrame.evaluate(() => {
+    const ws = (window as typeof window & { WS: any }).WS;
+    ws.shell.signOut();
+    ws.session = { loggedIn: false, user: null, domain: null, logonTime: null, resume: false };
   });
-  if (memberShellIdentity.loggedIn
-    && (memberShellIdentity.accountAuthority !== 'domain' || memberShellIdentity.authenticationType !== 'kerberos')) {
-    await clientFrame.evaluate(() => (window as typeof window & { WS: any }).WS.shell.signOut());
-  }
-  if (!memberShellIdentity.loggedIn
-    || memberShellIdentity.accountAuthority !== 'domain'
-    || memberShellIdentity.authenticationType !== 'kerberos') {
-    const lockOverlay = clientFrame.locator('#overlays .overlay.lock');
-    await expect(lockOverlay).toBeVisible();
-    await lockOverlay.click();
-    const shellLogin = clientFrame.locator('#overlays .overlay.login');
-    await expect(shellLogin).toBeVisible();
-    await shellLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
-    await shellLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
-    await shellLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
-    await expect(shellLogin).toHaveCount(0, { timeout: 20_000 });
-  }
+  const lockOverlay = clientFrame.locator('#overlays .overlay.lock');
+  await expect(lockOverlay).toBeVisible();
+  await lockOverlay.click();
+  const shellLogin = clientFrame.locator('#overlays .overlay.login');
+  await expect(shellLogin).toBeVisible();
+  await shellLogin.getByPlaceholder('User name', { exact: true }).fill('INTEGRATION\\Administrator');
+  await shellLogin.getByPlaceholder('Password', { exact: true }).fill('Hosted-Test-Local!2026');
+  await shellLogin.getByPlaceholder('Password', { exact: true }).press('Enter');
+  await expect(shellLogin).toHaveCount(0, { timeout: 20_000 });
   const domainUnlockSession = await clientFrame.evaluate(() => ({
     ...((window as typeof window & { WS: any }).WS.session)
   }));
