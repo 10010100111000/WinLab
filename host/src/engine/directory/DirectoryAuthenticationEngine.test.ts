@@ -165,9 +165,14 @@ describe('Directory Authentication Engine', () => {
     expect(persisted.passwordHistoryRefs).toHaveLength(1);
     expect(JSON.stringify(persisted.passwordHistoryRefs)).not.toContain(firstPassword);
     expect(JSON.stringify(repository.lab)).not.toContain(firstPassword);
+    const userContext = await auth.getValidatedContext(
+      nextLogin.session.sessionId, labId, machineId, runtimeId
+    );
+    expect(userContext).not.toBeNull();
+    if (!userContext) return;
     const readable = await directory.execute(
       labId, machineId, runtimeId, 'object.get', { objectId: user.id },
-      'corr-password-history-not-readable', auth.getContext(nextLogin.session.sessionId, labId, machineId, runtimeId)!
+      'corr-password-history-not-readable', userContext
     );
     expect(readable.ok).toBe(true);
     if (readable.ok) expect(readable.result).not.toHaveProperty('passwordHistoryRefs');

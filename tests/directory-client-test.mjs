@@ -51,7 +51,7 @@ test('domainPasswordPolicy uses the authenticated runtime policy operation', asy
     ok: true, result: { minimumPasswordLength: 12, passwordComplexityEnabled: true }
   }));
   const result = await client.domainPasswordPolicy();
-  assert.equal(result.result.minimumPasswordLength, 12);
+  assert.equal(result.minimumPasswordLength, 12);
   assert.equal(requests[0].request.operation, 'account.password-policy.get');
 });
 

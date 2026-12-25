@@ -522,7 +522,8 @@
         const section = String(entry.section || '').trim();
         const key = String(entry.name || '').trim();
         if (!section || !key) continue;
-        if (section.toLowerCase() === 'system access' && Object.prototype.hasOwnProperty.call(updates, key)) continue;
+        if (section.toLowerCase() === 'system access'
+          && Object.keys(updates).some(updateKey => updateKey.toLowerCase() === key.toLowerCase())) continue;
         if (!sections.has(section)) sections.set(section, new Map());
         sections.get(section).set(key, String(entry.value));
       }
@@ -530,8 +531,8 @@
       for (const [key, value] of Object.entries(updates)) systemAccess.set(key, value);
       sections.set('System Access', systemAccess);
       const content = Array.from(sections.entries()).map(([section, values]) =>
-        '[' + section + ']\\r\\n' + Array.from(values.entries()).map(([key, value]) => key + ' = ' + value).join('\\r\\n')
-      ).join('\\r\\n') + '\\r\\n';
+        '[' + section + ']\r\n' + Array.from(values.entries()).map(([key, value]) => key + ' = ' + value).join('\r\n')
+      ).join('\r\n') + '\r\n';
       const bytes = new TextEncoder().encode(content);
       let binary = '';
       for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -548,15 +549,15 @@
         guard();
         ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDefaultDomainPasswordPolicy', {
           DistinguishedName: defaultPolicy.object.distinguishedName,
-          ComplexityEnabled: updated.result.passwordComplexityEnabled,
-          LockoutDuration: span(updated.result.lockoutDurationMinutes),
-          LockoutObservationWindow: span(updated.result.lockoutObservationWindowMinutes),
-          LockoutThreshold: updated.result.lockoutThreshold,
-          MaxPasswordAge: span(updated.result.maximumPasswordAgeDays * 1440),
-          MinPasswordAge: span(updated.result.minimumPasswordAgeDays * 1440),
-          MinPasswordLength: updated.result.minimumPasswordLength,
-          PasswordHistoryCount: updated.result.passwordHistoryCount,
-          ReversibleEncryptionEnabled: updated.result.reversibleEncryptionEnabled,
+          ComplexityEnabled: updated.passwordComplexityEnabled,
+          LockoutDuration: span(updated.lockoutDurationMinutes),
+          LockoutObservationWindow: span(updated.lockoutObservationWindowMinutes),
+          LockoutThreshold: updated.lockoutThreshold,
+          MaxPasswordAge: span(updated.maximumPasswordAgeDays * 1440),
+          MinPasswordAge: span(updated.minimumPasswordAgeDays * 1440),
+          MinPasswordLength: updated.minimumPasswordLength,
+          PasswordHistoryCount: updated.passwordHistoryCount,
+          ReversibleEncryptionEnabled: updated.reversibleEncryptionEnabled,
           objectClass: ['domainDNS'], objectGuid: domain.domainGuid
         }));
       }
@@ -704,17 +705,17 @@
         const policy = await D.domainPasswordPolicy();
         guard();
         ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDefaultDomainPasswordPolicy', {
-          ComplexityEnabled: policy.result.passwordComplexityEnabled,
+          ComplexityEnabled: policy.passwordComplexityEnabled,
           DistinguishedName: root.result.distinguishedName,
-          LockoutDuration: span(policy.result.lockoutDurationMinutes),
-          LockoutObservationWindow: span(policy.result.lockoutObservationWindowMinutes),
-          LockoutThreshold: policy.result.lockoutThreshold,
-          MaxPasswordAge: span(policy.result.maximumPasswordAgeDays * 1440),
-          MinPasswordAge: span(policy.result.minimumPasswordAgeDays * 1440),
-          MinPasswordLength: policy.result.minimumPasswordLength,
+          LockoutDuration: span(policy.lockoutDurationMinutes),
+          LockoutObservationWindow: span(policy.lockoutObservationWindowMinutes),
+          LockoutThreshold: policy.lockoutThreshold,
+          MaxPasswordAge: span(policy.maximumPasswordAgeDays * 1440),
+          MinPasswordAge: span(policy.minimumPasswordAgeDays * 1440),
+          MinPasswordLength: policy.minimumPasswordLength,
           objectClass: ['domainDNS'], objectGuid: domain.domainGuid,
-          PasswordHistoryCount: policy.result.passwordHistoryCount,
-          ReversibleEncryptionEnabled: policy.result.reversibleEncryptionEnabled
+          PasswordHistoryCount: policy.passwordHistoryCount,
+          ReversibleEncryptionEnabled: policy.reversibleEncryptionEnabled
         }));
         return;
       }
@@ -735,10 +736,10 @@
           && (lockoutPolicy.durationMs === 0 || Date.now() - lockoutTime < lockoutPolicy.durationMs);
         const isPasswordExpired = (object, uac) => {
           if (!passwordPolicy || D.structuralClass(object) !== 'user'
-            || (uac & 0x10000) !== 0 || passwordPolicy.result.maximumPasswordAgeDays <= 0) return false;
+            || (uac & 0x10000) !== 0 || passwordPolicy.maximumPasswordAgeDays <= 0) return false;
           const lastSet = Number(object.passwordLastSetAt || 0);
           return lastSet <= 0 || Date.now() - lastSet
-            >= passwordPolicy.result.maximumPasswordAgeDays * 24 * 60 * 60 * 1000;
+            >= passwordPolicy.maximumPasswordAgeDays * 24 * 60 * 60 * 1000;
         };
         const objects = query.objects.filter(o => {
           const objectType = D.structuralClass(o);

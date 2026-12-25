@@ -49,7 +49,7 @@
   }
   const read = (operation, args) => request('directory', operation, args);
   async function auth(operation, args) {
-    if (['session.get', 'account.policy.get'].includes(operation)) return (await request('auth', operation, args)).result;
+    if (['session.get', 'account.policy.get', 'account.password-policy.get'].includes(operation)) return (await request('auth', operation, args)).result;
     if (authPending) throw error('AuthenticationInProgress', 'A credential or session operation is already in progress.');
     authPending = true;
     ++authEpoch;

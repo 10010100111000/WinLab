@@ -455,12 +455,15 @@ export class DirectoryAuthenticationEngine {
     let secretRef: SecretRef | undefined;
     let kerberosKeyReference: KerberosKeyReference | undefined;
     let kerberosKeyScope: KerberosKeyScope | undefined;
+    let initial: PasswordTarget | undefined;
+    let passwordPolicy: DomainPasswordPolicy | undefined;
     try {
       const initialLab = await this.repository.getLab(labId);
-      const initial = validate(initialLab);
-      if (!initial.ok) return initial;
+      const validated = validate(initialLab);
+      if (!validated.ok) return validated;
+      initial = validated;
       previousRef = initial.user.credentialRef;
-      const passwordPolicy = resolveDomainPasswordPolicy(initialLab, initial.domain, initial.dc.id);
+      passwordPolicy = resolveDomainPasswordPolicy(initialLab, initial.domain, initial.dc.id);
       const policyFailure = validateDomainPassword(password, initial.user, passwordPolicy);
       if (policyFailure) return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: policyFailure };
       const lastSetAt = initial.user.passwordLastSetAt
@@ -502,7 +505,7 @@ export class DirectoryAuthenticationEngine {
       }
       return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier and Kerberos key material could not be prepared.' };
     }
-    if (!secretRef || !kerberosKeyReference || !kerberosKeyScope) {
+    if (!secretRef || !kerberosKeyReference || !kerberosKeyScope || !initial || !passwordPolicy) {
       return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier and Kerberos key material are incomplete.' };
     }
 
