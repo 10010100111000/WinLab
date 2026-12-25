@@ -453,8 +453,14 @@
     context.active = false;
     return { ok: true };
   }
-  function currentServiceThreadToken(serviceName) {
-    return serviceThreadContexts.get(serviceName)?.token || null;
+  function currentServiceThreadToken(serviceName, context) {
+    const active = serviceThreadContexts.get(serviceName);
+    // A service name alone is not a request identity: unrelated concurrent
+    // requests must never inherit another request's client access token.
+    return context && context.active && active === context ? active.token : null;
+  }
+  function currentServiceThreadContext(serviceName) {
+    return serviceThreadContexts.get(serviceName) || null;
   }
   function clearServiceThreadImpersonation(serviceName) {
     const context = serviceThreadContexts.get(serviceName);
@@ -781,7 +787,8 @@
     adjustTokenPrivilege, authorizeServicePrimaryToken,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
-    currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,
+    currentServiceThreadToken, currentServiceThreadContext,
+    clearServiceThreadImpersonation, withServiceThreadImpersonation,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();

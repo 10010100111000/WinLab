@@ -404,12 +404,13 @@
       const issued = this.impersonateServiceClient(serverName, clientName, level);
       if (!issued.ok) return issued;
       const server = find(serverName);
-      return WS.sec.withServiceThreadImpersonation(server.name, issued.token, action);
+      return WS.sec.withServiceThreadImpersonation(server.name, issued.token,
+        () => action(WS.sec.currentServiceThreadContext(server.name)));
     },
-    checkClientLocalAccess(serverName, allowedSids) {
+    checkClientLocalAccess(serverName, allowedSids, requestContext) {
       const server = find(serverName);
       if (!server || !this.isRunning(server.name)) return { ok: false, code: 'ServiceNotRunning' };
-      const token = WS.sec.currentServiceThreadToken(server.name);
+      const token = WS.sec.currentServiceThreadToken(server.name, requestContext);
       if (!token) return { ok: false, code: 'NotImpersonating' };
       return WS.sec.authorizeImpersonatedLocalAccess(token, allowedSids);
     },

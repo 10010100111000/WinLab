@@ -178,15 +178,17 @@
       t('an impersonation token is not a primary process creation token',
         WS.sec.authorizeServicePrimaryToken(clientImpersonation.token, sourceAtLogon).code === 'InvalidServiceToken');
       const threadResult = await WS.svc.withClientImpersonation(
-        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async () => {
-          const accepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']);
-          const denied = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-19']);
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          const accepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+          const denied = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-19'], request);
           const nested = await WS.svc.withClientImpersonation(
             'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async () => true);
           return accepted.ok && denied.code === 'AccessDenied' && nested.code === 'AlreadyImpersonating';
         });
       t('thread impersonation applies client identity, denies wrong SID and blocks nested scopes',
         threadResult.ok && threadResult.result === true);
+      t('a service-name-only access check cannot borrow another request identity',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']).code === 'NotImpersonating');
       t('thread identity is restored after successful request',
         WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']).code === 'NotImpersonating');
       let caught = false;
@@ -198,9 +200,32 @@
         caught && WS.sec.currentServiceThreadToken('LabSourceSvc') === null);
       const identified = await WS.svc.withClientImpersonation(
         'LabSourceSvc', 'LabTargetSvc', 'Identification',
-        async () => WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']));
+        async request => WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request));
       t('Identification level cannot authorize a local resource access',
         identified.ok && identified.result.code === 'BadImpersonationLevel');
+      let resumeRequest;
+      let requestEntered;
+      const requestReady = new Promise(resolve => { requestEntered = resolve; });
+      const pendingRequest = WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          requestEntered(request);
+          await new Promise(resolve => { resumeRequest = resolve; });
+          return WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+        });
+      const heldContext = await requestReady;
+      const parallelDenied = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']);
+      const secondRequest = await WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async () => true);
+      t('concurrent requests cannot borrow an active client token',
+        parallelDenied.code === 'NotImpersonating' && secondRequest.code === 'AlreadyImpersonating');
+      WS.svc.stop('LabSourceSvc');
+      const revokedContext = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], heldContext);
+      resumeRequest();
+      const finishedRequest = await pendingRequest;
+      t('stopping the service invalidates an in-flight request identity',
+        revokedContext.code === 'ServiceNotRunning'
+          && finishedRequest.result.code === 'ServiceNotRunning');
+      WS.svc.start('LabSourceSvc');
       const active = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc');
       const begun = WS.sec.beginServiceThreadImpersonation('LabSourceSvc', active.token);
       WS.svc.stop('LabSourceSvc');
