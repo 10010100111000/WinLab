@@ -179,6 +179,10 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({ domainControllerId: id }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('dc.garbage-collect'),
+    arguments: z.object({ expectedRevision: z.number().int().nonnegative() }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('dc.dns.register'),
     arguments: z.object({ domainControllerId: id, expectedRevision: z.number().int().nonnegative() }).strict()
   }).strict(),

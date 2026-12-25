@@ -490,6 +490,8 @@ export interface DirectoryObjectRecord {
   /** Distinguishes classic tombstones from Recycle Bin deleted-objects and recycled-objects. */
   deletionKind?: 'tombstone' | 'deleted-object' | 'recycled-object';
   deletedAt?: number;
+  /** Per-DC start time for the current deleted-object or recycled-object lifetime. */
+  localEffectiveDeletionTime?: number;
   lifecycle: 'live' | 'deleted';
   createdAt: number;
   modifiedAt: number;
@@ -570,6 +572,8 @@ export interface DirectoryReplicaState {
   securityDescriptors: Record<SecurityDescriptorId, SecurityDescriptor>;
   linkedValues: Record<DirectoryLinkedValueId, DirectoryLinkedValue>;
   deletedLinkedValues: Record<DirectoryLinkedValueId, DirectoryLinkedValue>;
+  /** Local GC tombstones that must not be reintroduced by a lagging replica. */
+  purgedObjectIds?: DirectoryObjectId[];
   invocationId: string;
   highestCommittedUsn: number;
   upToDatenessVector: Record<string, number>;

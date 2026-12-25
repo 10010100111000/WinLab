@@ -358,6 +358,79 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ok: true,
       result: { members: [expect.objectContaining({ object: expect.objectContaining({ id: recycleUser.id }) })] }
     });
+
+    const gcUser = await createDirectoryObject('user', 'Garbage-User', {
+      displayName: [{ type: 'string', value: 'Garbage User' }],
+      description: [{ type: 'string', value: 'Removed by the simulated AD DS garbage collector.' }]
+    });
+    const gcDelete = await engine.execute(labId, 'server-02', runtimeId, 'object.delete', {
+      objectId: gcUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-gc-delete', authContext);
+    expect(gcDelete.ok, JSON.stringify(gcDelete)).toBe(true);
+
+    let gcNow = now;
+    const gcEngine = new DirectoryEngine(repository as any, secretVault, () => gcNow);
+    const gcAuthentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => gcNow);
+    const authenticateGcUser = async (username: string, password: string) => {
+      const result = await gcAuthentication.authenticate(labId, 'server-02', runtimeId, username, password);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) throw new Error('Garbage collection test authentication failed.');
+      const context = gcAuthentication.getContext(result.session.sessionId, labId, 'server-02', runtimeId);
+      if (!context) throw new Error('Garbage collection test did not issue a Host Auth Context.');
+      return context;
+    };
+    const runGc = (context: ReturnType<typeof gcAuthentication.getContext>) => gcEngine.execute(
+      labId, 'server-02', runtimeId, 'dc.garbage-collect',
+      { expectedRevision: state().directoryRevision },
+      'corr-recycle-bin-garbage-collection', context || undefined
+    );
+
+    gcNow = now + 59 * 24 * 60 * 60 * 1000;
+    let gcAdminContext = await authenticateGcUser('Administrator', 'Hosted-Test-Local!2026');
+    const beforeLifetime = await runGc(gcAdminContext);
+    expect(beforeLifetime).toMatchObject({
+      ok: true,
+      result: { recycledObjectCount: 0, purgedObjectCount: 0, deletedObjectLifetimeDays: 60 }
+    });
+    expect(domainReplica().objects[gcUser.id].deletionKind).toBe('deleted-object');
+
+    gcNow = now + 60 * 24 * 60 * 60 * 1000;
+    gcAdminContext = await authenticateGcUser('Administrator', 'Hosted-Test-Local!2026');
+    const gcReaderContext = await authenticateGcUser('Feature-Reader', 'Feature-Reader!2026');
+    const beforeDeniedGc = structuredClone(repository.lab);
+    const deniedGc = await runGc(gcReaderContext);
+    expect(deniedGc).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeDeniedGc);
+
+    const recycled = await runGc(gcAdminContext);
+    expect(recycled).toMatchObject({
+      ok: true,
+      result: { recycledObjectCount: 1, purgedObjectCount: 0 }
+    });
+    const recycledUser = domainReplica().objects[gcUser.id];
+    expect(recycledUser).toMatchObject({
+      lifecycle: 'deleted',
+      deletionKind: 'recycled-object',
+      attributes: { isDeleted: [{ type: 'boolean', value: true }], isRecycled: [{ type: 'boolean', value: true }] }
+    });
+    expect(recycledUser.attributes.displayName).toBeUndefined();
+    expect(recycledUser.attributes.description).toBeUndefined();
+    const restoreRecycled = await gcEngine.execute(labId, 'server-02', runtimeId, 'object.restore', {
+      objectId: gcUser.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-gc-restore-recycled', gcAdminContext);
+    expect(restoreRecycled).toMatchObject({ ok: false, error: { code: 'DIRECTORY_RECYCLE_BIN_DISABLED' } });
+
+    gcNow = now + 120 * 24 * 60 * 60 * 1000;
+    gcAdminContext = await authenticateGcUser('Administrator', 'Hosted-Test-Local!2026');
+    const purged = await runGc(gcAdminContext);
+    expect(purged).toMatchObject({
+      ok: true,
+      result: { recycledObjectCount: 0, purgedObjectCount: 1 }
+    });
+    expect(domainReplica().objects[gcUser.id]).toBeUndefined();
+    expect(domainReplica().purgedObjectIds).toContain(gcUser.id);
   });
 
   it('registers first-DC DNS zones in application NC replicas and serves them via real Host UDP DNS', async () => {
