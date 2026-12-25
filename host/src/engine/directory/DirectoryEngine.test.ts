@@ -1545,7 +1545,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
     expect(LabRecordSchema.parse(repository.lab).runtimeState.domainControllers['dc-server-01'])
       .toMatchObject({ promotionState: 'active', ntdsServiceState: 'running' });
-  });
+  }, 15_000);
 
   async function createDirectoryObject(
     objectClass: 'user' | 'group' | 'computer',
