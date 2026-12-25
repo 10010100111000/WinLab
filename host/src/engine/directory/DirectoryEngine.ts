@@ -33,6 +33,11 @@ import {
 } from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
 import { decodeRegistryPolicyBase64, mergeRegistryPolicyEntries } from './RegistryPolicyFile';
+const RECYCLE_BIN_OPTIONAL_FEATURE_GUID = '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a';
+const MANAGE_OPTIONAL_FEATURES_RIGHT_GUID = '7c0e2a7c-a419-48e4-a995-10180aad54dd';
+const CROSS_REF_CONTAINER_CLASS_GUID = 'ef9e60e0-56f7-11d1-a9c6-0000f80367c1';
+const FOREST_OPTIONAL_FEATURE = 0x00000001;
+const DS_BEHAVIOR_WIN2008R2 = 4;
 import { decodeSecurityTemplateBase64, mergeSecurityTemplateEntries } from './SecurityTemplateFile';
 import { canonicalizeDnsName } from '../protocol/DnsWire';
 
@@ -659,7 +664,7 @@ function addLinkedValue(
   usnAllocator: { value: number },
   sourceObjectId: string,
   targetObjectId: string,
-  kind: 'member' | 'gpo-link',
+  kind: 'member' | 'gpo-link' | 'optional-feature',
   options: { order?: number; flags?: number } = {},
   now = 0
 ): void {
@@ -1593,6 +1598,8 @@ function createForest(
   const domainSid = createDomainSid();
   const usnAllocator = { value: 0 };
   const functionalLevel = (request.functionalLevel || 'WindowsServer2025') as ForestState['functionalLevel'];
+  const behaviorVersion = functionalLevel === 'WindowsServer2025' ? 10
+    : functionalLevel === 'WindowsServer2016' ? 7 : 0;
 
   const schemaReplica = createReplica(makeId('directory-replica'), schemaPartitionId, domainControllerId, invocationId);
   const configurationReplica = createReplica(makeId('directory-replica'), configurationPartitionId, domainControllerId, invocationId);
@@ -1607,7 +1614,8 @@ function createForest(
   const domainRoot = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'domainDNS'], 'DC', labels[0], null, {
     dc: labels.map(label => ({ type: 'string' as const, value: label })),
     nETBIOSName: stringValue(netbiosName),
-    name: stringValue(domainDnsName)
+    name: stringValue(domainDnsName),
+    'msDS-Behavior-Version': integerValue(behaviorVersion)
   }, { rootDn: domainDn, objectSid: domainSid });
 
   const schemaPartition: DirectoryPartitionState = {
@@ -1639,8 +1647,64 @@ function createForest(
     name: stringValue(machineName)
   });
   const ntdsSettings = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator, ['top', 'nTDSDSA'], 'CN', 'NTDS Settings', server, {
-    options: integerValue(0)
+    options: integerValue(0),
+    'msDS-Behavior-Version': integerValue(behaviorVersion)
   });
+  const partitions = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'crossRefContainer'], 'CN', 'Partitions', configurationRoot, {
+      name: stringValue('Partitions'),
+      'msDS-Behavior-Version': integerValue(behaviorVersion),
+      fSMORoleOwner: [{ type: 'dn', value: ntdsSettings.distinguishedName }],
+      systemFlags: integerValue(-2147483648),
+      objectCategory: stringValue('CN=Cross-Ref-Container,CN=Schema,CN=Configuration,' + domainDn)
+    });
+  const partitionsDescriptor = configurationReplica.securityDescriptors[partitions.securityDescriptorId!];
+  partitionsDescriptor.dacl = [
+    { aceType: 'allow', trusteeSid: 'S-1-5-18', accessMask: 0x000f01ff,
+      inheritanceFlags: ['container-inherit', 'object-inherit'], propagationFlags: [], inherited: false },
+    { aceType: 'allow', trusteeSid: 'S-1-5-11', accessMask: 0x00020094,
+      inheritanceFlags: ['container-inherit', 'object-inherit'], propagationFlags: [], inherited: false },
+    { aceType: 'allow', trusteeSid: domainSid + '-519', accessMask: DirectoryAccessMask.ControlAccess,
+      objectTypeGuid: MANAGE_OPTIONAL_FEATURES_RIGHT_GUID,
+      inheritanceFlags: [], propagationFlags: [], inherited: false }
+  ];
+  partitionsDescriptor.controlFlags.push('DACL_PROTECTED');
+  partitionsDescriptor.revision += 1;
+
+  const services = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'container'], 'CN', 'Services', configurationRoot, { name: stringValue('Services') });
+  const windowsNt = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'container'], 'CN', 'Windows NT', services, { name: stringValue('Windows NT') });
+  const directoryService = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'nTDSService'], 'CN', 'Directory Service', windowsNt, {
+      name: stringValue('Directory Service'),
+      tombstoneLifetime: integerValue(60),
+      systemFlags: integerValue(-2147483648),
+      objectCategory: stringValue('CN=NTDS-Service,CN=Schema,CN=Configuration,' + domainDn)
+    });
+  const optionalFeatures = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'container'], 'CN', 'Optional Features', directoryService, { name: stringValue('Optional Features') });
+  const extendedRights = addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'container'], 'CN', 'Extended-Rights', configurationRoot, { name: stringValue('Extended-Rights') });
+  addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'controlAccessRight'], 'CN', 'Manage-Optional-Features', extendedRights, {
+      name: stringValue('Manage-Optional-Features'),
+      displayName: stringValue('Manage Optional Features for Active Directory'),
+      rightsGuid: stringValue(MANAGE_OPTIONAL_FEATURES_RIGHT_GUID),
+      appliesTo: stringValue(CROSS_REF_CONTAINER_CLASS_GUID),
+      validAccesses: integerValue(DirectoryAccessMask.ControlAccess),
+      localizationDisplayId: integerValue(79),
+      systemFlags: integerValue(-2147483648)
+    });
+  addObject(configurationReplica, configurationPartitionId, domainSid, now, usnAllocator,
+    ['top', 'msDS-OptionalFeature'], 'CN', 'Recycle Bin Feature', optionalFeatures, {
+      name: stringValue('Recycle Bin Feature'),
+      'msDS-OptionalFeatureGUID': [{ type: 'guid', value: RECYCLE_BIN_OPTIONAL_FEATURE_GUID }],
+      'msDS-OptionalFeatureFlags': integerValue(FOREST_OPTIONAL_FEATURE),
+      'msDS-RequiredForestBehaviorVersion': integerValue(DS_BEHAVIOR_WIN2008R2),
+      systemFlags: integerValue(-1946157056),
+      objectCategory: stringValue('CN=ms-DS-Optional-Feature,CN=Schema,CN=Configuration,' + domainDn)
+    }, { ownerSid: domainSid + '-519', groupSid: domainSid + '-519' });
 
   const users = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Users', domainRoot, {});
   addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'container'], 'CN', 'Computers', domainRoot, {});
@@ -1839,7 +1903,7 @@ function createForest(
 const DIRECTORY_FILTER_ATTRIBUTES = new Set([
   'cn', 'ou', 'name', 'distinguishedname', 'objectclass', 'objectcategory', 'objectguid', 'objectsid',
   'samaccountname', 'userprincipalname', 'displayname', 'description', 'givenname', 'sn',
-  'useraccountcontrol', 'primarygroupid', 'member', 'memberof', 'manager', 'dnshostname',
+  'useraccountcontrol', 'primarygroupid', 'member', 'memberof', 'msds-enabledfeature', 'msds-enabledfeaturebl', 'manager', 'dnshostname',
   'serviceprincipalname', 'gplink', 'gpoptions', 'fsmoroleowner', 'gpcfilesyspath',
   'versionnumber', 'flags', 'grouptype', 'dc', 'netbiosname', 'ntsecuritydescriptor'
 ]);
@@ -1857,7 +1921,7 @@ function directoryObjectAttributeValues(object: DirectoryObjectRecord, attribute
       : structural === 'organizationalUnit' ? 'Organizational-Unit'
       : structural === 'container' ? 'Container'
       : object.objectClasses.includes('domainDNS') ? 'Domain-DNS' : null;
-    if (!category) return [];
+    if (!category) return object.attributes.objectCategory || [];
     const marker = object.distinguishedName.search(/,DC=/i);
     const domainDn = marker >= 0 ? object.distinguishedName.slice(marker + 1)
       : /^DC=/i.test(object.distinguishedName) ? object.distinguishedName : '';
@@ -1967,14 +2031,18 @@ function getDirectoryObjectClassGuids(object: DirectoryObjectRecord): Set<string
 }
 
 function getDirectoryAttributeObjectTypePath(object: DirectoryObjectRecord, attributeName: string): string[] {
+  const normalizedName = attributeName.toLowerCase();
   const catalogEntry = Object.values(DIRECTORY_ATTRIBUTE_CATALOG)
-    .find(attribute => attribute.ldapDisplayName.toLowerCase() === attributeName.toLowerCase());
-  if (!catalogEntry) return [];
+    .find(attribute => attribute.ldapDisplayName.toLowerCase() === normalizedName);
+  const linkedEntry = Object.values(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA)
+    .find(attribute => attribute.ldapDisplayName.toLowerCase() === normalizedName);
+  if (!catalogEntry && !linkedEntry) return [];
   const structuralClass = getStructuralDirectoryClass(object);
   const classGuid = object.objectClasses.some(name => name.toLowerCase() === 'grouppolicycontainer')
     ? 'f30e3bc2-9ff0-11d1-b603-0000f80367c1'
     : structuralClass ? DIRECTORY_CLASS_CATALOG[structuralClass].schemaIdGuid : undefined;
-  return [classGuid, catalogEntry.attributeSecurityGuid, catalogEntry.schemaIdGuid]
+  return [classGuid, catalogEntry?.attributeSecurityGuid || linkedEntry?.attributeSecurityGuid,
+    catalogEntry?.schemaIdGuid || linkedEntry?.schemaIdGuid]
     .filter((guid): guid is string => !!guid);
 }
 
@@ -3411,21 +3479,160 @@ export class DirectoryEngine {
       return checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty, undefined, path).granted;
     };
 
+    const addOptionalFeatureLinkAttributes = (attributes: DirectoryObjectRecord['attributes']) => {
+      const classes = new Set(object.objectClasses.map(name => name.toLowerCase()));
+      if (classes.has('crossrefcontainer') || classes.has('ntdsdsa')) {
+        const enabled = Object.values(replica.linkedValues)
+          .filter(link => link.kind === 'optional-feature' && link.sourceObjectId === object.id)
+          .map(link => replica.objects[link.targetObjectId])
+          .filter((target): target is DirectoryObjectRecord => !!target && target.lifecycle === 'live')
+          .map(target => ({ type: 'dn' as const, value: target.distinguishedName }));
+        if (enabled.length && canReadAttribute(lab, replica, object, 'msDS-EnabledFeature')) {
+          attributes.msDS-EnabledFeature = enabled;
+        }
+      }
+      if (classes.has('msds-optionalfeature')) {
+        const enabledIn = Object.values(replica.linkedValues)
+          .filter(link => link.kind === 'optional-feature' && link.targetObjectId === object.id)
+          .map(link => replica.objects[link.sourceObjectId])
+          .filter((scope): scope is DirectoryObjectRecord => !!scope && scope.lifecycle === 'live')
+          .map(scope => ({ type: 'dn' as const, value: scope.distinguishedName }));
+        if (enabledIn.length && canReadAttribute(lab, replica, object, 'msDS-EnabledFeatureBL')) {
+          attributes.msDS-EnabledFeatureBL = enabledIn;
+        }
+      }
+    };
+
+    if (parsed.data.operation === 'forest.optional-feature.enable') {
+      const enableArguments = parsed.data.arguments;
+      if (!authContext) {
+        return failure('DIRECTORY_NOT_AUTHORIZED', 'Enabling a forest optional feature requires an authenticated Directory session.');
+      }
+      try {
+        return await this.repository.mutateLab<DirectoryEngineResult<unknown>>(labId, current => {
+          if (current.runtimeState.directoryRevision !== enableArguments.expectedRevision) {
+            return { value: failure('DIRECTORY_REVISION_CONFLICT', 'The Directory changed since the caller loaded it.', {
+              expectedRevision: enableArguments.expectedRevision,
+              actualRevision: current.runtimeState.directoryRevision
+            }), changed: false };
+          }
+          if (!isDirectoryAuthContextCurrent(current, authContext, callerMachineId, runtimeId, this.now())) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'A current authenticated Host session is required.'), changed: false };
+          }
+          const dc = current.runtimeState.domainControllers[authContext.domainControllerId];
+          const domain = dc ? current.runtimeState.domains[dc.domainId] : undefined;
+          const forest = domain ? current.runtimeState.forests[domain.forestId] : undefined;
+          if (!dc || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running' || !domain || !forest) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Forest optional feature changes require an active Domain Controller endpoint.'), changed: false };
+          }
+          const configPartition = current.runtimeState.directoryPartitions[forest.configurationPartitionId];
+          const configReplica = configPartition
+            ? Object.values(current.runtimeState.directoryReplicas).find(replica =>
+              replica.domainControllerId === dc.id && replica.partitionId === configPartition.id && replica.mode === 'writable')
+            : undefined;
+          const partitions = configReplica && Object.values(configReplica.objects).find(object =>
+            object.lifecycle === 'live' && object.objectClasses.some(name => name.toLowerCase() === 'crossrefcontainer'));
+          const ntdsSettings = configReplica?.objects[dc.ntdsSettingsObjectId];
+          if (!configPartition || !configReplica || !partitions || !ntdsSettings) {
+            return { value: failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The Configuration NC optional-feature scope is unavailable on this DC.'), changed: false };
+          }
+          const roleOwner = partitions.attributes.fSMORoleOwner?.find(value => value.type === 'dn');
+          if (roleOwner?.type !== 'dn' || roleOwner.value.toLowerCase() !== ntdsSettings.distinguishedName.toLowerCase()) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Forest-wide optional features must be enabled on the Domain Naming Master.'), changed: false };
+          }
+          const feature = Object.values(configReplica.objects).find(object => {
+            if (object.lifecycle !== 'live'
+              || !object.objectClasses.some(name => name.toLowerCase() === 'msds-optionalfeature')) return false;
+            const value = Object.entries(object.attributes)
+              .find(([name]) => name.toLowerCase() === 'msds-optionalfeatureguid')?.[1]
+              ?.find(item => item.type === 'guid');
+            return value?.type === 'guid' && value.value.toLowerCase() === enableArguments.featureGuid.toLowerCase();
+          });
+          if (!feature) {
+            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested optional feature GUID is not present in the Configuration NC.'), changed: false };
+          }
+          const featureFlags = Object.entries(feature.attributes)
+            .find(([name]) => name.toLowerCase() === 'msds-optionalfeatureflags')?.[1]
+            ?.find(value => value.type === 'integer');
+          const requiredForestVersion = Object.entries(feature.attributes)
+            .find(([name]) => name.toLowerCase() === 'msds-requiredforestbehaviorversion')?.[1]
+            ?.find(value => value.type === 'integer');
+          const currentForestVersion = Object.entries(partitions.attributes)
+            .find(([name]) => name.toLowerCase() === 'msds-behavior-version')?.[1]
+            ?.find(value => value.type === 'integer');
+          if (featureFlags?.type !== 'integer' || (featureFlags.value & FOREST_OPTIONAL_FEATURE) === 0) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'The optional feature is not valid for a forest-wide scope.'), changed: false };
+          }
+          if (requiredForestVersion?.type === 'integer'
+            && (currentForestVersion?.type !== 'integer' || currentForestVersion.value < requiredForestVersion.value)) {
+            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'The forest functional level is below the optional feature requirement.'), changed: false };
+          }
+          const permission = checkAccess(current, configReplica, partitions,
+            DirectoryAccessMask.ControlAccess, MANAGE_OPTIONAL_FEATURES_RIGHT_GUID);
+          if (!permission.granted) {
+            return { value: failure('DIRECTORY_NOT_AUTHORIZED',
+              'The authenticated principal lacks the Manage-Optional-Features control access right on CN=Partitions.',
+              permission.result as unknown as Record<string, unknown>), changed: false };
+          }
+          const alreadyEnabled = Object.values(configReplica.linkedValues).some(link =>
+            link.kind === 'optional-feature' && link.sourceObjectId === partitions.id && link.targetObjectId === feature.id);
+          if (alreadyEnabled) {
+            return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The optional feature is already enabled in the forest.'), changed: false };
+          }
+          const allocator = { value: configReplica.highestCommittedUsn };
+          const now = this.now();
+          addLinkedValue(configReplica, configPartition.id, configReplica.invocationId, allocator,
+            partitions.id, feature.id, 'optional-feature', {}, now);
+          addLinkedValue(configReplica, configPartition.id, configReplica.invocationId, allocator,
+            ntdsSettings.id, feature.id, 'optional-feature', {}, now);
+          synchronizeDirectoryUsn(current, dc.id, allocator);
+          current.runtimeState.directoryRevision += 1;
+          current.metadata.runtimeRevision += 1;
+          appendDirectoryEvent(current, callerMachineId, correlationId, now, 'directory.optional-feature.enabled', {
+            featureGuid: enableArguments.featureGuid,
+            featureObjectId: feature.id,
+            forestScopeObjectId: partitions.id,
+            serverScopeObjectId: ntdsSettings.id
+          }, dc.id);
+          return {
+            value: {
+              ok: true,
+              result: {
+                featureGuid: enableArguments.featureGuid,
+                featureObjectId: feature.id,
+                forestScopeObjectId: partitions.id,
+                serverScopeObjectId: ntdsSettings.id,
+                forestFunctionalLevel: currentForestVersion?.type === 'integer' ? currentForestVersion.value : 0
+              },
+              directoryRevision: current.runtimeState.directoryRevision
+            },
+            changed: true
+          };
+        });
+      } catch (cause) {
+        return failure('DIRECTORY_PERSISTENCE_FAILED',
+          cause instanceof Error ? cause.message : 'The optional feature could not be enabled.');
+      }
+    }
+
     const projectReadableObject = (lab: LabRecord, replica: DirectoryReplicaState, object: DirectoryObjectRecord): DirectoryObjectRecord | null => {
       if (object.lifecycle !== 'live' || object.isDeletedObjectsContainer) return null;
-      if (!authContext) return object;
+      if (!authContext) {
+        const attributes = { ...object.attributes };
+        addOptionalFeatureLinkAttributes(attributes);
+        return { ...object, attributes };
+      }
       if (!isReadableIdentity(lab, replica, object)
         || !checkAccess(lab, replica, object, DirectoryAccessMask.ReadProperty).granted) return null;
       const { credentialRef: _credentialRef, machineTrustRef: _machineTrustRef, ...record } = object;
       const attributes: DirectoryObjectRecord['attributes'] = {};
       for (const [name, values] of Object.entries(object.attributes)) {
-        // Identity fields are derived below, never copied from arbitrary
-        // stored attributes. Unknown attribute GUIDs are withheld in v1.
         if (DIRECTORY_IDENTITY_READ_FIELDS.has(name.toLowerCase())) continue;
         if (canReadAttribute(lab, replica, object, name)) attributes[name] = values;
       }
       attributes.name = stringValue(object.rdnValue);
       attributes[object.rdnAttribute.toLowerCase()] = stringValue(object.rdnValue);
+      addOptionalFeatureLinkAttributes(attributes);
       return { ...record, attributes };
     };
 

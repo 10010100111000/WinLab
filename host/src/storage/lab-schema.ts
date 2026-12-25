@@ -287,7 +287,7 @@ const DirectoryLinkedValueSchema = z.object({
   partitionId: id,
   sourceObjectId: id,
   targetObjectId: id,
-  kind: z.enum(['member', 'gpo-link']),
+  kind: z.enum(['member', 'gpo-link', 'optional-feature']),
   order: z.number().int().positive().optional(),
   options: z.number().int().min(0).max(3).optional(),
   version: z.number().int().positive(),
@@ -303,6 +303,9 @@ const DirectoryLinkedValueSchema = z.object({
   }
   if (value.kind === 'gpo-link' && value.order == null) {
     context.addIssue({ code: 'custom', path: ['order'], message: 'GPO links require an explicit one-based link order.' });
+  }
+  if (value.kind === 'optional-feature' && (value.order != null || value.options != null)) {
+    context.addIssue({ code: 'custom', path: ['options'], message: 'Optional feature links cannot carry membership or GPO ordering flags.' });
   }
 });
 const AttributeReplicationMetadataSchema = z.object({

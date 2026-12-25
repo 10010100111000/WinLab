@@ -4,7 +4,7 @@
 // Source: MS-ADA1/2/3 and MS-ADSC; sn is cross-checked against the Win32 AD Schema and MS-ADLS.
 
 export type DirectoryObjectClassName = 'user' | 'group' | 'computer' | 'organizationalUnit' | 'container';
-type DirectoryAttributeSyntax = 'string' | 'integer' | 'boolean' | 'dn';
+type DirectoryAttributeSyntax = 'string' | 'integer' | 'boolean' | 'dn' | 'guid';
 
 export interface AdAttributeMetadata {
   attributeId: string;
@@ -80,6 +80,24 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada1/1f4d6c57-cb7f-4fd4-9f37-d21789f9aa0d'
     }, ldapDisplayName: 'lastKnownParent', attributeSyntax: 'dn', singleValued: true, systemOnly: false,
     schemaIdGuid: '52ab8670-5709-11d1-a9c6-0000f80367c1', writePolicy: 'dedicated-operation' },
+  'msDS-OptionalFeatureGUID': { adSchema: {
+      attributeId: '1.2.840.113556.1.4.2062', attributeSyntaxOid: '2.5.5.10', omSyntax: 127,
+      isSingleValued: true, systemOnly: true, rangeLower: 16, rangeUpper: 16,
+      source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-optionalfeatureguid'
+    }, ldapDisplayName: 'msDS-OptionalFeatureGUID', attributeSyntax: 'guid', singleValued: true, systemOnly: true,
+    schemaIdGuid: '9b88bda8-dd82-4998-a91d-5f2d2baf1927', writePolicy: 'dedicated-operation' },
+  'msDS-OptionalFeatureFlags': { adSchema: {
+      attributeId: '1.2.840.113556.1.4.2063', attributeSyntaxOid: '2.5.5.9', omSyntax: 2,
+      isSingleValued: true, systemOnly: true, searchFlags: 0,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/48d03540-ead6-4746-bfde-17a1de88037a'
+    }, ldapDisplayName: 'msDS-OptionalFeatureFlags', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
+    schemaIdGuid: '8a0560c1-97b9-4811-9db7-dc061598965b', writePolicy: 'dedicated-operation' },
+  'msDS-RequiredForestBehaviorVersion': { adSchema: {
+      attributeId: '1.2.840.113556.1.4.2079', attributeSyntaxOid: '2.5.5.9', omSyntax: 2,
+      isSingleValued: true, systemOnly: true, searchFlags: 0,
+      source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-requiredforestbehaviorversion'
+    }, ldapDisplayName: 'msDS-RequiredForestBehaviorVersion', attributeSyntax: 'integer', singleValued: true, systemOnly: true,
+    schemaIdGuid: '4beca2e8-a653-41b2-8fee-721575474bec', writePolicy: 'dedicated-operation' },
   'msDS-LastKnownRDN': { adSchema: {
       attributeId: '1.2.840.113556.1.4.2067',
       attributeSyntaxOid: '2.5.5.12',
@@ -417,10 +435,26 @@ export const DIRECTORY_LINKED_ATTRIBUTE_SCHEMA = {
     systemOnly: true,
     linkId: 3,
     source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/cc24555b-61c7-49a2-9748-167b8ce5a512'
+  },
+  'msds-enabledfeature': {
+    ldapDisplayName: 'msDS-EnabledFeature', attributeId: '1.2.840.113556.1.4.2061',
+    attributeSyntaxOid: '2.5.5.1', omSyntax: 127,
+    schemaIdGuid: '5706aeaf-b940-4fb2-bcfc-5268683ad9fe', isSingleValued: false,
+    systemOnly: true, linkId: 2168,
+    source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-enabledfeature'
+  },
+  'msds-enabledfeaturebl': {
+    ldapDisplayName: 'msDS-EnabledFeatureBL', attributeId: '1.2.840.113556.1.4.2069',
+    attributeSyntaxOid: '2.5.5.1', omSyntax: 127,
+    schemaIdGuid: 'ce5b01bc-17c6-44b8-9dc1-a9668b00901b', isSingleValued: false,
+    systemOnly: true, linkId: 2169,
+    source: 'https://learn.microsoft.com/en-us/windows/win32/adschema/a-msds-enabledfeaturebl'
   }
 } as const;
 
 export const DIRECTORY_MEMBERSHIP_READ_GUIDS: Record<string, string[]> = Object.fromEntries(
-  Object.entries(DIRECTORY_LINKED_ATTRIBUTE_SCHEMA).map(([name, definition]) =>
-    [name, [definition.attributeSecurityGuid, definition.schemaIdGuid]])
+  (['member', 'memberof'] as const).map(name => {
+    const definition = DIRECTORY_LINKED_ATTRIBUTE_SCHEMA[name];
+    return [name, [definition.attributeSecurityGuid, definition.schemaIdGuid]];
+  })
 );

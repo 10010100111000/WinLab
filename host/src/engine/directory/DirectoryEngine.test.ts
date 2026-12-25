@@ -137,6 +137,115 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     return { domainSid: Object.values(repository.lab.runtimeState.domains)[0].domainSid };
   }
 
+  it('creates and enables the Recycle Bin forest optional feature through the Configuration NC scope', async () => {
+    await activateDirectoryWriter();
+    const state = () => repository.lab.runtimeState;
+    const dc = Object.values(state().domainControllers)[0];
+    const domain = state().domains[dc.domainId];
+    const configPartition = state().directoryPartitions[state().forests[domain.forestId].configurationPartitionId];
+    const configReplica = Object.values(state().directoryReplicas).find(replica =>
+      replica.domainControllerId === dc.id && replica.partitionId === configPartition.id)!;
+    const partitions = Object.values(configReplica.objects).find(object =>
+      object.objectClasses.includes('crossRefContainer'))!;
+    const ntdsSettings = configReplica.objects[dc.ntdsSettingsObjectId];
+    const feature = Object.values(configReplica.objects).find(object =>
+      object.objectClasses.includes('msDS-OptionalFeature')
+      && object.attributes['msDS-OptionalFeatureGUID']?.some(value =>
+        value.type === 'guid' && value.value === '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a'))!;
+    expect(partitions).toMatchObject({
+      attributes: {
+        fSMORoleOwner: [{ type: 'dn', value: ntdsSettings.distinguishedName }],
+        'msDS-Behavior-Version': [{ type: 'integer', value: 10 }]
+      }
+    });
+    expect(feature).toMatchObject({
+      rdnValue: 'Recycle Bin Feature',
+      attributes: {
+        'msDS-OptionalFeatureFlags': [{ type: 'integer', value: 1 }],
+        'msDS-RequiredForestBehaviorVersion': [{ type: 'integer', value: 4 }]
+      }
+    });
+
+    const authentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => now);
+    const provisioned = await authentication.setPassword(
+      labId, 'server-02', runtimeId, undefined, 'Hosted-Test-Local!2026',
+      state().directoryRevision, 'corr-recycle-bin-admin-password'
+    );
+    expect(provisioned.ok).toBe(true);
+    const authenticated = await authentication.authenticate(
+      labId, 'server-02', runtimeId, 'Administrator', 'Hosted-Test-Local!2026'
+    );
+    expect(authenticated.ok).toBe(true);
+    if (!authenticated.ok) return;
+    const authContext = authentication.getContext(
+      authenticated.session.sessionId, labId, 'server-02', runtimeId
+    );
+    if (!authContext) throw new Error('Administrator authentication did not issue a Host Auth Context.');
+    expect(authContext.tokenSids).toContain(domain.domainSid + '-519');
+
+    const beforeDenied = structuredClone(repository.lab);
+    const withoutEnterpriseAdmins = {
+      ...authContext,
+      tokenSids: authContext.tokenSids.filter(sid => sid !== domain.domainSid + '-519')
+    };
+    const denied = await engine.execute(labId, 'server-02', runtimeId, 'forest.optional-feature.enable', {
+      featureGuid: '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a',
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-enable-denied', withoutEnterpriseAdmins);
+    expect(denied).toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(repository.lab).toEqual(beforeDenied);
+
+    const enabled = await engine.execute(labId, 'server-02', runtimeId, 'forest.optional-feature.enable', {
+      featureGuid: '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a',
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-enable', authContext);
+    expect(enabled).toMatchObject({
+      ok: true,
+      result: {
+        featureGuid: '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a',
+        featureObjectId: feature.id,
+        forestScopeObjectId: partitions.id,
+        serverScopeObjectId: ntdsSettings.id,
+        forestFunctionalLevel: 10
+      }
+    });
+    const enabledLinks = Object.values(configReplica.linkedValues).filter(link =>
+      link.kind === 'optional-feature' && link.targetObjectId === feature.id);
+    expect(enabledLinks.map(link => link.sourceObjectId).sort()).toEqual([partitions.id, ntdsSettings.id].sort());
+
+    const scopeRead = await engine.execute(labId, 'server-02', runtimeId, 'object.get', {
+      objectId: partitions.id
+    }, 'corr-recycle-bin-scope-read', authContext);
+    expect(scopeRead).toMatchObject({
+      ok: true,
+      result: {
+        attributes: {
+          'msDS-EnabledFeature': [{ type: 'dn', value: feature.distinguishedName }]
+        }
+      }
+    });
+    const featureRead = await engine.execute(labId, 'server-02', runtimeId, 'object.get', {
+      objectId: feature.id
+    }, 'corr-recycle-bin-feature-read', authContext);
+    expect(featureRead).toMatchObject({
+      ok: true,
+      result: {
+        attributes: {
+          'msDS-EnabledFeatureBL': expect.arrayContaining([
+            { type: 'dn', value: partitions.distinguishedName },
+            { type: 'dn', value: ntdsSettings.distinguishedName }
+          ])
+        }
+      }
+    });
+
+    const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'forest.optional-feature.enable', {
+      featureGuid: '766ddcd8-acd0-445e-f3b9-a7f9b6744f2a',
+      expectedRevision: state().directoryRevision
+    }, 'corr-recycle-bin-enable-duplicate', authContext);
+    expect(duplicate).toMatchObject({ ok: false, error: { code: 'DIRECTORY_OBJECT_EXISTS' } });
+  });
+
   it('registers first-DC DNS zones in application NC replicas and serves them via real Host UDP DNS', async () => {
     await activateDirectoryWriter();
     const state = () => repository.lab.runtimeState;

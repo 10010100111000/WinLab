@@ -125,6 +125,13 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     }).strict()
   }).strict(),
   z.object({
+    operation: z.literal('forest.optional-feature.enable'),
+    arguments: z.object({
+      featureGuid: z.string().uuid(),
+      expectedRevision: z.number().int().nonnegative()
+    }).strict()
+  }).strict(),
+  z.object({
     operation: z.literal('forest.get'),
     arguments: z.object({ forestId: id.optional() }).strict()
   }).strict(),

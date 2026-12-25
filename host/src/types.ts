@@ -495,7 +495,7 @@ export interface DirectoryObjectRecord {
   usnChanged: number;
 }
 
-export type DirectoryLinkedValueKind = 'member' | 'gpo-link';
+export type DirectoryLinkedValueKind = 'member' | 'gpo-link' | 'optional-feature';
 
 export interface DirectoryLinkedValue {
   id: DirectoryLinkedValueId;
