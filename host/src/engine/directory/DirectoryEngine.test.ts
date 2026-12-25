@@ -225,7 +225,10 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         forestFunctionalLevel: 10
       }
     });
-    const enabledLinks = Object.values(configReplica.linkedValues).filter(link =>
+    // mutateLab commits a cloned Lab Package; refresh the replica instead of reading the pre-mutation snapshot.
+    const enabledReplica = Object.values(state().directoryReplicas).find(replica =>
+      replica.domainControllerId === dc.id && replica.partitionId === configPartition.id)!;
+    const enabledLinks = Object.values(enabledReplica.linkedValues).filter(link =>
       link.kind === 'optional-feature' && link.targetObjectId === feature.id);
     expect(enabledLinks.map(link => link.sourceObjectId).sort()).toEqual([partitions.id, ntdsSettings.id].sort());
 
