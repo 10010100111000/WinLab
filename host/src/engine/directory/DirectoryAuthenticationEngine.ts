@@ -481,7 +481,7 @@ export class DirectoryAuthenticationEngine {
       if (operation !== 'bootstrap' && passwordPolicy.passwordHistoryCount > 0) {
         const history = [previousRef, ...(initial.user.passwordHistoryRefs || [])]
           .filter((reference): reference is SecretRef => !!reference)
-          .slice(0, passwordPolicy.passwordHistoryCount);
+          .slice(0, passwordPolicy.passwordHistoryCount + 1);
         for (const reference of history) {
           if (await this.secretVault.verify(labId, reference, password)) {
             return { ok: false, code: 'PASSWORD_POLICY_VIOLATION',
@@ -513,8 +513,8 @@ export class DirectoryAuthenticationEngine {
       return { ok: false, code: 'SECRET_STORE_FAILED', message: 'The password verifier and Kerberos key material are incomplete.' };
     }
 
-    const nextHistoryRefs = previousRef && operation !== 'bootstrap' && passwordPolicy.passwordHistoryCount > 1
-      ? [previousRef, ...(initial.user.passwordHistoryRefs || [])].slice(0, passwordPolicy.passwordHistoryCount - 1)
+    const nextHistoryRefs = previousRef && operation !== 'bootstrap' && passwordPolicy.passwordHistoryCount > 0
+      ? [previousRef, ...(initial.user.passwordHistoryRefs || [])].slice(0, passwordPolicy.passwordHistoryCount)
       : [];
     const retainedHistoryIds = new Set(nextHistoryRefs.map(reference => reference.id));
     const obsoleteHistoryRefs = [...(initial.user.passwordHistoryRefs || []), ...(previousRef ? [previousRef] : [])]

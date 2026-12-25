@@ -101,6 +101,63 @@
     A.createUser({ name: 'Jo Smith', sam: 'jsmith', parent: 'Sales/East', password: 'Pa$$w0rd123' });
     A.addMember('Sales Staff', 'jsmith');
 
+    /* ---------------- User Rights Assignment: GPO -> token -> logon decision ---------------- */
+    const policyStaffUser = A.get('jsmith', 'user');
+    const policyAdminUser = A.get('Administrator', 'user');
+    const policyStaffGroup = A.get('Sales Staff', 'group');
+    const policyIdentity = user => ({
+      principalSid: user.sid, tokenSids: Array.from(G.tokenSids(user)), accountAuthority: 'domain'
+    });
+    const policyStaffIdentity = policyIdentity(policyStaffUser);
+    const policyAdminIdentity = policyIdentity(policyAdminUser);
+    const policySystemIdentity = {
+      principalSid: 'S-1-5-18', tokenSids: ['S-1-5-18'], accountAuthority: 'builtin'
+    };
+    const policyRightKeys = [
+      'SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight',
+      'SeRemoteInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight',
+      'SeServiceLogonRight'
+    ];
+    const policySavedRights = Object.fromEntries(policyRightKeys.map(key => [
+      key, Array.isArray(ddcp.computer[key]) ? ddcp.computer[key].slice() : null
+    ]));
+    const effectiveInteractiveBefore = JSON.stringify(WS.state.security.userRights.SeInteractiveLogonRight || []);
+    G.setSetting(ddcp, 'computer', 'SeInteractiveLogonRight', ['Sales Staff']);
+    t('editing a User Rights Assignment GPO waits for policy processing',
+      JSON.stringify(WS.state.security.userRights.SeInteractiveLogonRight || []) === effectiveInteractiveBefore);
+    G.refresh({ reason: 'manual' });
+    const policyStaffInteractive = WS.sec.authorizeLogonType(policyStaffIdentity, 'Interactive');
+    const policyAdminInteractive = WS.sec.authorizeLogonType(policyAdminIdentity, 'Interactive');
+    t('Allow log on locally matches nested group membership in the logon token',
+      policyStaffInteractive.ok && policyStaffInteractive.tokenSids.includes(policyStaffGroup.sid));
+    t('a configured allow list replaces the previous local-logon allow set',
+      !policyAdminInteractive.ok && policyAdminInteractive.reason === 'not-allowed');
+    G.setSetting(ddcp, 'computer', 'SeDenyInteractiveLogonRight', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const policyStaffDenied = WS.sec.authorizeLogonType(policyStaffIdentity, 'Interactive');
+    t('Deny log on locally overrides an allow granted through group membership',
+      !policyStaffDenied.ok && policyStaffDenied.reason === 'denied'
+        && policyStaffDenied.userRight === 'SeDenyInteractiveLogonRight');
+    G.setSetting(ddcp, 'computer', 'SeDenyInteractiveLogonRight', null);
+    G.setSetting(ddcp, 'computer', 'SeRemoteInteractiveLogonRight', ['Sales Staff']);
+    G.setSetting(ddcp, 'computer', 'SeDenyRemoteInteractiveLogonRight', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const policyStaffRemoteDenied = WS.sec.authorizeLogonType(policyStaffIdentity, 'RemoteInteractive');
+    t('RemoteInteractive logon evaluates its own deny right',
+      !policyStaffRemoteDenied.ok && policyStaffRemoteDenied.userRight === 'SeDenyRemoteInteractiveLogonRight');
+    G.setSetting(ddcp, 'computer', 'SeDenyRemoteInteractiveLogonRight', null);
+    G.refresh({ reason: 'manual' });
+    t('RemoteInteractive logon is granted by its configured allow right',
+      WS.sec.authorizeLogonType(policyStaffIdentity, 'RemoteInteractive').ok);
+    G.setSetting(ddcp, 'computer', 'SeServiceLogonRight', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const policySystemService = WS.sec.authorizeLogonType(policySystemIdentity, 'Service');
+    t('Log on as a service is evaluated independently from interactive logon',
+      !policySystemService.ok && policySystemService.userRight === 'SeServiceLogonRight');
+    for (const key of policyRightKeys) G.setSetting(ddcp, 'computer', key, policySavedRights[key]);
+    G.refresh({ reason: 'manual' });
+
+
     /* ---------------- GPOs and links ---------------- */
     r = G.create('Sales Desktop');
     const sd = r.gpo;

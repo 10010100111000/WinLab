@@ -1073,7 +1073,16 @@
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
-        && Array.isArray(setting.value)) userRights[key] = setting.value.slice();
+        && Array.isArray(setting.value)) {
+        // Privilege Rights stores account names in the editor model but the
+        // applied LSA policy is SID-based. Resolve names at processing time so
+        // nested group membership is evaluated against the token's actual SIDs.
+        userRights[key] = setting.value.map(value => {
+          const raw = String(value || '').replace(/^\*/, '');
+          const resolved = resolvePrincipal(raw);
+          return resolved ? '*' + resolved.sid : String(value);
+        });
+      }
     }
     WS.state.security.userRights = userRights;
     WS.store.changed('security');

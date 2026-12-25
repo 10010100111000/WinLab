@@ -218,6 +218,87 @@ describe('Directory Authentication Engine', () => {
     expect(administratorReset.ok).toBe(true);
   });
 
+  it('retains the configured number of previous passwords and evicts older verifiers', async () => {
+    const { domain, user } = await setupUser();
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const administrator = Object.values(replica.objects).find(item => item.objectSid === domain.domainSid + '-500')!;
+    const dc = Object.values(repository.lab.runtimeState.domainControllers).find(item => item.domainId === domain.id)!;
+    const policyGpo = Object.values(replica.objects).find(item =>
+      item.objectClasses.includes('groupPolicyContainer')
+        && item.attributes.displayName?.some(value => value.type === 'string'
+          && value.value === 'Default Domain Policy'))!;
+    const path = 'Policies/{' + policyGpo.objectGuid.toUpperCase()
+      + '}/Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf';
+    const content = ['[System Access]', 'MinimumPasswordAge = 0', 'MaximumPasswordAge = 42',
+      'MinimumPasswordLength = 7', 'PasswordComplexity = 1', 'PasswordHistorySize = 1',
+      'ClearTextPassword = 0', ''].join(String.fromCharCode(13, 10));
+    repository.lab.runtimeState.sysvolReplicas[dc.id].files[path] = {
+      path, contentBase64: btoa(content), version: 0, modifiedAt: fixedNow
+    };
+
+    const administratorPassword = 'N0t-Related!2026';
+    expect((await auth.setPassword(labId, machineId, runtimeId, administrator.id,
+      administratorPassword, repository.lab.runtimeState.directoryRevision)).ok).toBe(true);
+    const administratorLogin = await auth.authenticate(
+      labId, machineId, runtimeId, 'Administrator', administratorPassword
+    );
+    expect(administratorLogin.ok).toBe(true);
+    if (!administratorLogin.ok) return;
+
+    const firstPassword = 'P1!First-Password2026';
+    const secondPassword = 'P2!Second-Password2026';
+    const thirdPassword = 'P3!Third-Password2026';
+    const reset = await auth.resetPassword(
+      labId, machineId, runtimeId, administratorLogin.session.sessionId, user.id,
+      firstPassword, repository.lab.runtimeState.directoryRevision
+    );
+    expect(reset.ok).toBe(true);
+    if (!reset.ok) return;
+    const firstReference = reset.result.credentialRef;
+    const signIn = async (password: string) => {
+      const result = await auth.authenticate(labId, machineId, runtimeId, 'alice', password);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      return result.session.sessionId;
+    };
+
+    const firstSession = await signIn(firstPassword);
+    const firstChange = await auth.changePassword(
+      labId, machineId, runtimeId, firstSession, firstPassword, secondPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(firstChange.ok).toBe(true);
+    if (!firstChange.ok) return;
+    const secondReference = firstChange.result.credentialRef;
+    expect(secretStorage.records.has(firstReference.id)).toBe(true);
+
+    const secondSession = await signIn(secondPassword);
+    expect(await auth.changePassword(
+      labId, machineId, runtimeId, secondSession, secondPassword, firstPassword,
+      repository.lab.runtimeState.directoryRevision
+    )).toMatchObject({ ok: false, code: 'PASSWORD_POLICY_VIOLATION' });
+
+    const secondChange = await auth.changePassword(
+      labId, machineId, runtimeId, secondSession, secondPassword, thirdPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(secondChange.ok).toBe(true);
+    if (!secondChange.ok) return;
+    expect(secretStorage.records.has(firstReference.id)).toBe(false);
+    expect(secretStorage.records.has(secondReference.id)).toBe(true);
+
+    const thirdSession = await signIn(thirdPassword);
+    const reuseAfterEviction = await auth.changePassword(
+      labId, machineId, runtimeId, thirdSession, thirdPassword, firstPassword,
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(reuseAfterEviction.ok).toBe(true);
+    if (!reuseAfterEviction.ok) return;
+    expect(secretStorage.records.has(secondReference.id)).toBe(false);
+    expect(repository.lab.runtimeState.directoryReplicas[replica.id].objects[user.id].passwordHistoryRefs)
+      .toHaveLength(1);
+  });
+
   it('stores a SecretRef instead of plaintext and derives a Host-owned token', async () => {
     const { domain } = await setupUser();
     const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
