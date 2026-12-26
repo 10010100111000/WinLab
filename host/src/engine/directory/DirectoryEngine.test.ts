@@ -99,7 +99,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
 
   it('preflights the exact Forest without mutating Directory state or storing a password', async () => {
     const before = structuredClone(repository.lab);
-    const args = { domainDnsName: 'corp.example.test', netbiosName: 'CORP', functionalLevel: 'WindowsServer2025' };
+    const args = { domainDnsName: 'corp.example.test', netbiosName: 'CORP', functionalLevel: 'WindowsServer2016' };
     const check = () => engine.execute(labId, 'server-02', runtimeId, 'forest.preflight', args);
     expect(await check()).toMatchObject({ ok: true, result: { mode: 'create' } });
     expect(repository.lab).toEqual(before);
@@ -155,7 +155,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(partitions).toMatchObject({
       attributes: {
         fSMORoleOwner: [{ type: 'dn', value: ntdsSettings.distinguishedName }],
-        'msDS-Behavior-Version': [{ type: 'integer', value: 10 }]
+        'msDS-Behavior-Version': [{ type: 'integer', value: 7 }]
       }
     });
     expect(feature).toMatchObject({
