@@ -185,8 +185,9 @@
             'LabSourceSvc', 'LabTargetSvc', 'Impersonation',
             async nestedRequest => WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], nestedRequest));
           const outerRestored = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+          const opaque = Object.isFrozen(request) && !Object.prototype.hasOwnProperty.call(request, 'token');
           return accepted.ok && denied.code === 'AccessDenied'
-            && nested.ok && nested.result.ok && outerRestored.ok;
+            && nested.ok && nested.result.ok && outerRestored.ok && opaque;
         });
       t('nested request scopes have independent identities and restore the outer request',
         threadResult.ok && threadResult.result === true);
@@ -200,8 +201,9 @@
         await WS.svc.withClientImpersonation('LabSourceSvc', 'LabTargetSvc', 'Impersonation',
           async request => { thrownContext = request; throw new Error('simulated service failure'); });
       } catch (error) { caught = error.message === 'simulated service failure'; }
-      t('request impersonation is revoked after a thrown exception',
-        caught && thrownContext && !thrownContext.active
+      t('request impersonation is opaque and revoked after a thrown exception',
+        caught && thrownContext && Object.isFrozen(thrownContext)
+          && !Object.prototype.hasOwnProperty.call(thrownContext, 'token')
           && WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], thrownContext).code === 'NotImpersonating');
       const identified = await WS.svc.withClientImpersonation(
         'LabSourceSvc', 'LabTargetSvc', 'Identification',
@@ -232,8 +234,11 @@
       const secondAccepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], secondContext);
       const noAmbientIdentity = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']);
       const wrongService = WS.svc.checkClientLocalAccess('LabTargetSvc', ['S-1-5-20'], firstContext);
-      t('two concurrent requests retain distinct, independently valid impersonation contexts',
-        firstContext !== secondContext && firstAccepted.ok && secondAccepted.ok
+      t('two concurrent requests retain distinct, opaque and independently valid contexts',
+        firstContext !== secondContext && Object.isFrozen(firstContext) && Object.isFrozen(secondContext)
+          && !Object.prototype.hasOwnProperty.call(firstContext, 'token')
+          && !Object.prototype.hasOwnProperty.call(secondContext, 'token')
+          && firstAccepted.ok && secondAccepted.ok
           && noAmbientIdentity.code === 'NotImpersonating'
           && wrongService.code === 'NotImpersonating');
       WS.svc.stop('LabSourceSvc');
@@ -248,14 +253,35 @@
           && finishedFirst.result.code === 'ServiceNotRunning'
           && finishedSecond.result.code === 'ServiceNotRunning');
       WS.svc.start('LabSourceSvc');
+      t('a stopped service does not reactivate old request contexts after restart',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], firstContext).code === 'NotImpersonating');
       const active = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc');
       const begun = WS.sec.beginServiceThreadImpersonation('LabSourceSvc', active.token);
       WS.svc.stop('LabSourceSvc');
-      t('stopping a service clears its impersonation contexts',
-        begun.ok && !begun.context.active
+      t('stopping a service revokes opaque impersonation contexts',
+        begun.ok && Object.isFrozen(begun.context)
+          && !Object.prototype.hasOwnProperty.call(begun.context, 'token')
           && WS.sec.currentServiceThreadToken('LabSourceSvc', begun.context) === null
           && WS.sec.endServiceThreadImpersonation(begun.context).code === 'InvalidImpersonationContext');
       WS.svc.start('LabSourceSvc');
+      let crashContext;
+      const crashRequestReady = new Promise(resolve => {
+        WS.svc.withClientImpersonation('LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          crashContext = request;
+          resolve(request);
+          await new Promise(done => { crashRequestReady.resume = done; });
+          return WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+        });
+      });
+      await crashRequestReady;
+      WS.svc.crash('LabSourceSvc');
+      const crashRevoked = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], crashContext);
+      crashRequestReady.resume();
+      t('service crash revokes in-flight request identity',
+        crashRevoked.code === 'ServiceNotRunning');
+      WS.svc.start('LabSourceSvc');
+      t('service restart cannot revive a context revoked by a crash',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], crashContext).code === 'NotImpersonating');
       const savedImpersonate = WS.state.security.userRights;
       WS.svc.stop('LabSourceSvc');
       WS.state.security.userRights = { ...savedImpersonate, SeImpersonatePrivilege: [] };

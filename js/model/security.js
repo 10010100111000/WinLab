@@ -432,13 +432,16 @@
       ? { ok: true } : { ok: false, code: 'AccessDenied' };
   }
 
-  // Each logical request owns an independent impersonation context. The
-  // service map is only an ownership index used for lifecycle-wide revocation;
-  // it is never used to infer the identity of the currently executing request.
+  // Each request receives an opaque context handle. The token and active state
+  // stay in a private WeakMap so callback code cannot replace the identity,
+  // reactivate a revoked request, or mutate the token used by access checks.
   const serviceThreadContexts = new Map();
+  const serviceThreadContextRecords = new WeakMap();
   function beginServiceThreadImpersonation(serviceName, token) {
     if (!serviceName || !token || token.tokenType !== 'Impersonation'
-        || !Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, token.impersonationLevel)) {
+        || !Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, token.impersonationLevel)
+        || typeof token.principalSid !== 'string' || !token.principalSid
+        || !Array.isArray(token.tokenSids) || !Array.isArray(token.privileges)) {
       return { ok: false, code: 'InvalidImpersonationToken' };
     }
     let contexts = serviceThreadContexts.get(serviceName);
@@ -446,33 +449,49 @@
       contexts = new Set();
       serviceThreadContexts.set(serviceName, contexts);
     }
-    const context = { token, serviceName, active: true };
+    const tokenSnapshot = Object.freeze({
+      tokenType: 'Impersonation',
+      impersonationLevel: token.impersonationLevel,
+      principalSid: token.principalSid,
+      tokenSids: Object.freeze(token.tokenSids.slice()),
+      authenticationId: token.authenticationId ? Object.freeze({ ...token.authenticationId }) : undefined,
+      privileges: Object.freeze(token.privileges.map(privilege => Object.freeze({ ...privilege })))
+    });
+    const context = Object.freeze({ serviceName });
+    serviceThreadContextRecords.set(context, {
+      serviceName, token: tokenSnapshot, active: true
+    });
     contexts.add(context);
     return { ok: true, context };
   }
   function endServiceThreadImpersonation(context) {
-    if (!context || !context.active) {
+    const record = context && serviceThreadContextRecords.get(context);
+    if (!record || !record.active) {
       return { ok: false, code: 'InvalidImpersonationContext' };
     }
-    const contexts = serviceThreadContexts.get(context.serviceName);
+    const contexts = serviceThreadContexts.get(record.serviceName);
     if (!contexts || !contexts.has(context)) {
-      context.active = false;
+      record.active = false;
       return { ok: false, code: 'InvalidImpersonationContext' };
     }
     contexts.delete(context);
-    if (contexts.size === 0) serviceThreadContexts.delete(context.serviceName);
-    context.active = false;
+    if (contexts.size === 0) serviceThreadContexts.delete(record.serviceName);
+    record.active = false;
     return { ok: true };
   }
   function currentServiceThreadToken(serviceName, context) {
+    const record = context && serviceThreadContextRecords.get(context);
     const contexts = serviceThreadContexts.get(serviceName);
-    return context && context.serviceName === serviceName && context.active
-      && contexts && contexts.has(context) ? context.token : null;
+    return record && record.active && record.serviceName === serviceName
+      && contexts && contexts.has(context) ? record.token : null;
   }
   function clearServiceThreadImpersonation(serviceName) {
     const contexts = serviceThreadContexts.get(serviceName);
     if (!contexts) return;
-    for (const context of contexts) context.active = false;
+    for (const context of contexts) {
+      const record = serviceThreadContextRecords.get(context);
+      if (record) record.active = false;
+    }
     serviceThreadContexts.delete(serviceName);
   }
   async function withServiceThreadImpersonation(serviceName, token, action) {
