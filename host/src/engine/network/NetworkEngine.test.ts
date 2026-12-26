@@ -60,7 +60,7 @@ function makeLab(): LabRecord {
   const now = 1_800_000_000_000;
   return {
     format: 'ad-lab',
-    schemaVersion: 4,
+    schemaVersion: 5,
     metadata: {
       id: 'lab-test',
       name: 'Network Engine Test',
