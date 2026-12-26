@@ -275,6 +275,7 @@
 
   /* At boot, services return to what their startup type says. */
   WS.sys.on('boot', () => {
+    for (const c of all()) WS.sec.clearServiceThreadImpersonation(c.name);
     serviceLogonSessions.clear();
     for (const k of Object.keys(failures)) delete failures[k];
     for (const c of all()) {
@@ -303,6 +304,7 @@
   });
   WS.features.on('uninstall', id => {
     for (const c of BUILTIN) if (c.feature === id) {
+      WS.sec.clearServiceThreadImpersonation(c.name);
       serviceLogonSessions.delete(c.name);
       st(c.name).status = 'Stopped';
     }
@@ -326,6 +328,7 @@
     const rec = recoveryOf(c);
     const restart = rec.restart && n <= 2;
     s.status = 'Stopped';
+    WS.sec.clearServiceThreadImpersonation(c.name);
     serviceLogonSessions.delete(c.name);
     WS.evt.write('System', restart
       ? { id: 7031, level: 'Error', source: 'Service Control Manager', message: `The ${c.display} service terminated unexpectedly.  It has done this ${n} time(s).  The following corrective action will be taken in ${rec.ms} milliseconds: Restart the service.` }
@@ -350,6 +353,7 @@
     const c = Object.assign({ startup: 'Automatic', status: 'Running', logon: 'Local System', desc: '', feature: null }, def);
     const i = list.findIndex(x => x.name.toLowerCase() === c.name.toLowerCase());
     if (i >= 0) list[i] = c; else list.push(c);
+    WS.sec.clearServiceThreadImpersonation(c.name);
     serviceLogonSessions.delete(c.name);
     const state = WS.state.services.state[c.name] = {
       startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: c.logonIdentity || null
@@ -404,8 +408,7 @@
       const issued = this.impersonateServiceClient(serverName, clientName, level);
       if (!issued.ok) return issued;
       const server = find(serverName);
-      return WS.sec.withServiceThreadImpersonation(server.name, issued.token,
-        () => action(WS.sec.currentServiceThreadContext(server.name)));
+      return WS.sec.withServiceThreadImpersonation(server.name, issued.token, action);
     },
     checkClientLocalAccess(serverName, allowedSids, requestContext) {
       const server = find(serverName);
@@ -440,6 +443,7 @@
     reset(name) {
       const c = cat(name);
       if (!c) return notFound(name);
+      WS.sec.clearServiceThreadImpersonation(c.name);
       serviceLogonSessions.delete(c.name);
       WS.state.services.state[c.name] = {
         startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: null

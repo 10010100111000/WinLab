@@ -432,45 +432,54 @@
       ? { ok: true } : { ok: false, code: 'AccessDenied' };
   }
 
-  // A logical service worker has one active client impersonation token.
-  // The caller must supply the authenticated SCM session via WS.svc.
+  // Each logical request owns an independent impersonation context. The
+  // service map is only an ownership index used for lifecycle-wide revocation;
+  // it is never used to infer the identity of the currently executing request.
   const serviceThreadContexts = new Map();
   function beginServiceThreadImpersonation(serviceName, token) {
     if (!serviceName || !token || token.tokenType !== 'Impersonation'
         || !Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, token.impersonationLevel)) {
       return { ok: false, code: 'InvalidImpersonationToken' };
     }
-    if (serviceThreadContexts.has(serviceName)) return { ok: false, code: 'AlreadyImpersonating' };
+    let contexts = serviceThreadContexts.get(serviceName);
+    if (!contexts) {
+      contexts = new Set();
+      serviceThreadContexts.set(serviceName, contexts);
+    }
     const context = { token, serviceName, active: true };
-    serviceThreadContexts.set(serviceName, context);
+    contexts.add(context);
     return { ok: true, context };
   }
   function endServiceThreadImpersonation(context) {
-    if (!context || !context.active || serviceThreadContexts.get(context.serviceName) !== context) {
+    if (!context || !context.active) {
       return { ok: false, code: 'InvalidImpersonationContext' };
     }
-    serviceThreadContexts.delete(context.serviceName);
+    const contexts = serviceThreadContexts.get(context.serviceName);
+    if (!contexts || !contexts.has(context)) {
+      context.active = false;
+      return { ok: false, code: 'InvalidImpersonationContext' };
+    }
+    contexts.delete(context);
+    if (contexts.size === 0) serviceThreadContexts.delete(context.serviceName);
     context.active = false;
     return { ok: true };
   }
   function currentServiceThreadToken(serviceName, context) {
-    const active = serviceThreadContexts.get(serviceName);
-    // A service name alone is not a request identity: unrelated concurrent
-    // requests must never inherit another request's client access token.
-    return context && context.active && active === context ? active.token : null;
-  }
-  function currentServiceThreadContext(serviceName) {
-    return serviceThreadContexts.get(serviceName) || null;
+    const contexts = serviceThreadContexts.get(serviceName);
+    return context && context.serviceName === serviceName && context.active
+      && contexts && contexts.has(context) ? context.token : null;
   }
   function clearServiceThreadImpersonation(serviceName) {
-    const context = serviceThreadContexts.get(serviceName);
-    if (context) { context.active = false; serviceThreadContexts.delete(serviceName); }
+    const contexts = serviceThreadContexts.get(serviceName);
+    if (!contexts) return;
+    for (const context of contexts) context.active = false;
+    serviceThreadContexts.delete(serviceName);
   }
   async function withServiceThreadImpersonation(serviceName, token, action) {
     const entered = beginServiceThreadImpersonation(serviceName, token);
     if (!entered.ok) return entered;
     try {
-      return { ok: true, result: await action() };
+      return { ok: true, result: await action(entered.context) };
     } finally {
       endServiceThreadImpersonation(entered.context);
     }
@@ -787,8 +796,7 @@
     adjustTokenPrivilege, authorizeServicePrimaryToken,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
-    currentServiceThreadToken, currentServiceThreadContext,
-    clearServiceThreadImpersonation, withServiceThreadImpersonation,
+    currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
       const rights = WS.state.security.userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
