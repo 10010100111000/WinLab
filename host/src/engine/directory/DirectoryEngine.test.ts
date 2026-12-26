@@ -222,7 +222,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         featureObjectId: feature.id,
         forestScopeObjectId: partitions.id,
         serverScopeObjectId: ntdsSettings.id,
-        forestFunctionalLevel: 10
+        forestFunctionalLevel: 7
       }
     });
     // mutateLab commits a cloned Lab Package; refresh the replica instead of reading the pre-mutation snapshot.

@@ -92,11 +92,20 @@ function inspectTarget(lab: LabRecord, machineId: string, runtimeId: string, sel
   const domains = Object.values(state.domains).filter(d =>
     d.domainGuid.toLowerCase() === selected.domainGuid.toLowerCase() && d.dnsName.toLowerCase() === selected.dnsDomainName.toLowerCase());
   const domain = domains[0];
-  const controllers = Object.values(state.domainControllers).filter(d => d.domainId === domain?.id &&
-    d.promotionState === 'active' && d.ntdsServiceState === 'running');
+  // CLDAP returned one concrete DC. Match that DC's machine identity and
+  // advertised endpoint rather than requiring a single DC in the entire Lab.
+  const controllers = Object.values(state.domainControllers).filter(d => {
+    if (d.domainId !== domain?.id || d.promotionState !== 'active' || d.ntdsServiceState !== 'running') return false;
+    const definition = lab.blueprint.machines[d.machineId];
+    const advertisedHost = definition && (definition.displayName + '.' + domain.dnsName).toLowerCase();
+    const advertisedAddress = Object.values(state.machineNetworks[d.machineId]?.interfaces || {}).some(nic =>
+      nic.adminState === 'up' && nic.addresses.some(address => address.address === selected.address));
+    return advertisedHost === selected.dnsHostName.toLowerCase() && advertisedAddress;
+  });
   const dc = controllers[0];
-  if (domains.length !== 1 || controllers.length !== 1 || Object.keys(state.domainControllers).length !== 1
-    || !domain || !dc || dc.machineId === machineId) return fail('DOMAIN_JOIN_DC_UNAVAILABLE', 'Selected Domain and DC no longer match the initial writable Domain.');
+  if (domains.length !== 1 || controllers.length !== 1 || !domain || !dc || dc.machineId === machineId) {
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE', 'Selected Domain and DC no longer match an active writable Domain Controller.');
+  }
   const facts = state.machineCapabilities[dc.machineId];
   const dcMachine = state.machines[dc.machineId];
   const endpoint = Object.values(state.machineNetworks[dc.machineId]?.interfaces || {}).some(nic =>
