@@ -19,8 +19,6 @@ export interface DirectoryAuthContext {
   principalObjectId: string;
   principalSid: string;
   tokenSids: string[];
-  /** Optional host-derived token groups carrying SE_GROUP_USE_FOR_DENY_ONLY. */
-  denyOnlySids?: string[];
   authenticationType: 'password' | 'kerberos';
   // Host-private, never serialized to the Runtime.
   credentialRefId: string;

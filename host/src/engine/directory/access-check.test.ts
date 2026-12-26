@@ -46,52 +46,6 @@ describe('Directory AccessCheck', () => {
     expect(allowedByEarlierAce.granted).toBe(true);
   });
 
-  it('uses deny-only groups for deny ACEs but never for allow ACEs', () => {
-    const denied = evaluateDirectoryAccess({
-      descriptor: descriptor([
-        ace('deny', groupSid, DirectoryAccessMask.WriteProperty),
-        ace('allow', 'S-1-5-11', DirectoryAccessMask.WriteProperty)
-      ]),
-      object, principalSid, tokenSids,
-      denyOnlySids: [groupSid],
-      requestedAccessMask: DirectoryAccessMask.WriteProperty
-    });
-    expect(denied.granted).toBe(false);
-    expect(denied.deniedByAceIndex).toBe(0);
-    expect(denied.matchedAceIndexes).toEqual([0]);
-
-    const notGranted = evaluateDirectoryAccess({
-      descriptor: descriptor([
-        ace('allow', groupSid, DirectoryAccessMask.WriteProperty)
-      ]),
-      object, principalSid, tokenSids,
-      denyOnlySids: [groupSid],
-      requestedAccessMask: DirectoryAccessMask.WriteProperty
-    });
-    expect(notGranted.granted).toBe(false);
-    expect(notGranted.matchedAceIndexes).toEqual([]);
-
-    const enabledGroupStillGrants = evaluateDirectoryAccess({
-      descriptor: descriptor([
-        ace('allow', groupSid, DirectoryAccessMask.WriteProperty)
-      ]),
-      object, principalSid, tokenSids,
-      requestedAccessMask: DirectoryAccessMask.WriteProperty
-    });
-    expect(enabledGroupStillGrants.granted).toBe(true);
-  });
-
-  it('does not treat a deny-only owner group as an enabled object owner', () => {
-    const result = evaluateDirectoryAccess({
-      descriptor: descriptor([], groupSid),
-      object, principalSid, tokenSids,
-      denyOnlySids: [groupSid],
-      requestedAccessMask: DirectoryAccessMask.WriteDacl
-    });
-    expect(result.granted).toBe(false);
-    expect(result.reason).toBe('denied');
-  });
-
   it('continues after a partial deny and reports the remaining access mask', () => {
     const result = evaluateDirectoryAccess({
       descriptor: descriptor([

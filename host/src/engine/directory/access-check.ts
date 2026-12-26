@@ -36,8 +36,6 @@ export interface AccessCheckInput {
   object: DirectoryObjectRecord;
   principalSid: string;
   tokenSids: string[];
-  /** Token groups marked SE_GROUP_USE_FOR_DENY_ONLY: match deny ACEs, never allow ACEs. */
-  denyOnlySids?: string[];
   requestedAccessMask: number;
   objectTypeGuid?: string;
   objectTypePath?: string[];
@@ -84,19 +82,16 @@ function normalizeGuid(value: string): string {
 function aceMatches(
   ace: AccessControlEntry,
   token: Set<string>,
-  denyOnly: Set<string>,
   object: DirectoryObjectRecord,
   isOwner: boolean,
   objectTypeGuids: Set<string>
 ): boolean {
   const trusteeSid = normalizeSid(ace.trusteeSid);
-  const denyAce = ace.aceType === 'deny';
   const trusteeMatches = trusteeSid === OWNER_RIGHTS_SID
     ? isOwner
     : trusteeSid === PRINCIPAL_SELF_SID
-      ? !!object.objectSid && (token.has(normalizeSid(object.objectSid))
-        || (denyAce && denyOnly.has(normalizeSid(object.objectSid))))
-      : token.has(trusteeSid) || (denyAce && denyOnly.has(trusteeSid));
+      ? !!object.objectSid && token.has(normalizeSid(object.objectSid))
+      : token.has(trusteeSid);
   if (!trusteeMatches) return false;
   if (!ace.objectTypeGuid) return true;
   return objectTypeGuids.has(normalizeGuid(ace.objectTypeGuid));
@@ -126,9 +121,6 @@ export function evaluateDirectoryAccess(input: AccessCheckInput): AccessCheckRes
   }
 
   const token = new Set(input.tokenSids.map(normalizeSid));
-  const denyOnly = new Set((input.denyOnlySids || []).map(normalizeSid));
-  // A SID cannot simultaneously be enabled and deny-only in one token group list.
-  for (const sid of denyOnly) token.delete(sid);
   token.add(normalizeSid(input.principalSid));
   const ownerSid = input.descriptor.ownerSid ? normalizeSid(input.descriptor.ownerSid) : undefined;
   const isOwner = !!ownerSid && token.has(ownerSid);
@@ -160,7 +152,7 @@ export function evaluateDirectoryAccess(input: AccessCheckInput): AccessCheckRes
   for (let index = 0; index < aces.length; index += 1) {
     const ace = aces[index];
     if (ace.aceType === 'audit' || ace.propagationFlags.includes('inherit-only')) continue;
-    if (!aceMatches(ace, token, denyOnly, input.object, isOwner, objectTypeGuids)) continue;
+    if (!aceMatches(ace, token, input.object, isOwner, objectTypeGuids)) continue;
 
     const aceMask = mapGenericRights(ace.accessMask);
     const relevant = requested & aceMask;
