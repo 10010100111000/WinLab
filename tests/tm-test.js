@@ -265,20 +265,24 @@
           && WS.sec.endServiceThreadImpersonation(begun.context).code === 'InvalidImpersonationContext');
       WS.svc.start('LabSourceSvc');
       let crashContext;
-      const crashRequestReady = new Promise(resolve => {
-        WS.svc.withClientImpersonation('LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+      let resumeCrashRequest;
+      let enterCrashRequest;
+      const crashRequestReady = new Promise(resolve => { enterCrashRequest = resolve; });
+      const pendingCrashRequest = WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
           crashContext = request;
-          resolve(request);
-          await new Promise(done => { crashRequestReady.resume = done; });
+          enterCrashRequest();
+          await new Promise(resolve => { resumeCrashRequest = resolve; });
           return WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
         });
-      });
       await crashRequestReady;
       WS.svc.crash('LabSourceSvc');
       const crashRevoked = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], crashContext);
-      crashRequestReady.resume();
+      resumeCrashRequest();
+      const finishedCrashRequest = await pendingCrashRequest;
       t('service crash revokes in-flight request identity',
-        crashRevoked.code === 'ServiceNotRunning');
+        crashRevoked.code === 'ServiceNotRunning'
+          && finishedCrashRequest.result.code === 'ServiceNotRunning');
       WS.svc.start('LabSourceSvc');
       t('service restart cannot revive a context revoked by a crash',
         WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], crashContext).code === 'NotImpersonating');
