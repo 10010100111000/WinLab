@@ -423,9 +423,13 @@ export interface RidAllocationState {
   ridMasterDcId?: DomainControllerId;
 }
 
+export type DomainKind = 'forest-root' | 'child' | 'tree-root';
+
 export interface DomainState {
   id: DomainId;
   forestId: ForestId;
+  kind: DomainKind;
+  parentDomainId?: DomainId;
   namingContextPartitionId: DirectoryPartitionId;
   rootObjectId: DirectoryObjectId;
   netbiosName: string;
@@ -663,7 +667,7 @@ export interface TopologyLayout {
 
 export interface LabRecord {
   format: 'ad-lab';
-  schemaVersion: 4;
+  schemaVersion: 5;
   metadata: LabMetadata;
   blueprint: LabBlueprint;
   runtimeState: LabRuntimeState;

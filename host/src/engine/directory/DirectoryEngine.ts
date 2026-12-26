@@ -1746,7 +1746,7 @@ function createForest(
   const invocationId = crypto.randomUUID();
   const domainSid = createDomainSid();
   const usnAllocator = { value: 0 };
-  const functionalLevel = (request.functionalLevel || 'WindowsServer2025') as ForestState['functionalLevel'];
+  const functionalLevel = (request.functionalLevel || 'WindowsServer2016') as ForestState['functionalLevel'];
   const behaviorVersion = functionalLevel === 'WindowsServer2025' ? 10
     : functionalLevel === 'WindowsServer2016' ? 7 : 0;
 
@@ -1984,6 +1984,7 @@ function createForest(
   const domain: DomainState = {
     id: domainId,
     forestId,
+    kind: 'forest-root',
     namingContextPartitionId: domainPartitionId,
     rootObjectId: domainRoot.id,
     domainSid,

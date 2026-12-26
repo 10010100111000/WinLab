@@ -1576,8 +1576,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!result.ok) return;
 
     expect(result.result).toMatchObject({
-      forest: { functionalLevel: 'WindowsServer2025' },
-      domain: { functionalLevel: 'WindowsServer2025', ridAllocation: { nextRid: 1001 } },
+      forest: { functionalLevel: 'WindowsServer2016' },
+      domain: { kind: 'forest-root', functionalLevel: 'WindowsServer2016', ridAllocation: { nextRid: 1001 } },
       domainController: {
         machineId: 'server-02',
         promotionState: 'provisioning',

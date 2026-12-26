@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LabRecordSchema } from './lab-schema.js';
 import { RuntimeProviderSnapshotSchema } from '../runtime/protocol.js';
-import { createDefaultLab, migrateSchema2Lab, migrateSchema3Lab } from './LabRepository.js';
+import { createDefaultLab, migrateLabRecord } from './LabRepository.js';
 
 type TestDnsZone = {
   records: Array<{
@@ -82,7 +82,7 @@ function withDnsService() {
 describe('Protocol Service Lab schema', () => {
   it('creates a Lab with empty authoritative Service and Directory registries', () => {
     const lab = LabRecordSchema.parse(createDefaultLab());
-    expect(lab.schemaVersion).toBe(4);
+    expect(lab.schemaVersion).toBe(5);
     expect(lab.runtimeState.services).toEqual({});
     expect(lab.runtimeState.serviceRevision).toBe(0);
     expect(lab.runtimeState.serviceEvents).toEqual([]);
@@ -193,15 +193,36 @@ describe('Protocol Service Lab schema', () => {
     delete runtimeState.serviceRevision;
     delete runtimeState.serviceEvents;
 
-    const migrated = migrateSchema2Lab(lab);
+    const migrated = migrateLabRecord(lab);
     expect(migrated.changed).toBe(true);
     const parsed = LabRecordSchema.parse(migrated.value);
-    expect(parsed.schemaVersion).toBe(4);
+    expect(parsed.schemaVersion).toBe(5);
     expect(parsed.runtimeState.services).toEqual({});
     expect(parsed.runtimeState.serviceRevision).toBe(0);
     expect(parsed.runtimeState.forests).toEqual({});
     expect(parsed.runtimeState.directoryReplicas).toEqual({});
     expect(parsed.runtimeState.directoryRevision).toBe(0);
+  });
+
+  it('migrates schema v4 Domain records into explicit Forest Root / Child / Tree Root kinds', () => {
+    const raw = structuredClone(createDefaultLab()) as unknown as Record<string, unknown>;
+    raw.schemaVersion = 4;
+    const runtimeState = raw.runtimeState as Record<string, unknown>;
+    runtimeState.forests = {
+      forest: { id: 'forest', rootDomainId: 'root', schemaPartitionId: 'schema', configurationPartitionId: 'configuration' }
+    };
+    runtimeState.domains = {
+      root: { id: 'root', forestId: 'forest', dnsName: 'example.com', netbiosName: 'EXAMPLE' },
+      child: { id: 'child', forestId: 'forest', dnsName: 'cn.example.com', netbiosName: 'CN' },
+      tree: { id: 'tree', forestId: 'forest', dnsName: 'example.net', netbiosName: 'EXAMPLENET' }
+    };
+    const migrated = migrateLabRecord(raw);
+    expect(migrated.changed).toBe(true);
+    const value = migrated.value as { schemaVersion: number; runtimeState: { domains: Record<string, Record<string, unknown>> } };
+    expect(value.schemaVersion).toBe(5);
+    expect(value.runtimeState.domains.root).toMatchObject({ kind: 'forest-root' });
+    expect(value.runtimeState.domains.child).toMatchObject({ kind: 'child', parentDomainId: 'root' });
+    expect(value.runtimeState.domains.tree).toMatchObject({ kind: 'tree-root' });
   });
 
   it('migrates a schema v3 Lab without modifying existing Network and Protocol state', () => {
@@ -218,10 +239,10 @@ describe('Protocol Service Lab schema', () => {
     delete runtimeState.directoryEvents;
     delete runtimeState.directoryEventSequence;
 
-    const migrated = migrateSchema3Lab(lab);
+    const migrated = migrateLabRecord(lab);
     expect(migrated.changed).toBe(true);
     const parsed = LabRecordSchema.parse(migrated.value);
-    expect(parsed.schemaVersion).toBe(4);
+    expect(parsed.schemaVersion).toBe(5);
     expect(parsed.runtimeState.networkRevision).toBe(0);
     expect(parsed.runtimeState.services).toEqual({});
     expect(parsed.runtimeState.forests).toEqual({});

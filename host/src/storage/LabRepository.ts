@@ -176,7 +176,7 @@ function buildLab(
 
   return {
     format: 'ad-lab',
-    schemaVersion: 4,
+    schemaVersion: 5,
     metadata: {
       id: labId,
       name,
@@ -320,10 +320,60 @@ export function migrateSchema3Lab(raw: unknown): { value: unknown; changed: bool
   };
 }
 
+export function migrateSchema4Lab(raw: unknown): { value: unknown; changed: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { value: raw, changed: false };
+  const record = raw as Record<string, unknown>;
+  if (record.schemaVersion !== 4) return { value: raw, changed: false };
+  const runtimeState = record.runtimeState && typeof record.runtimeState === 'object'
+    ? record.runtimeState as Record<string, unknown>
+    : {};
+  const forests = runtimeState.forests && typeof runtimeState.forests === 'object'
+    ? runtimeState.forests as Record<string, Record<string, unknown>>
+    : {};
+  const domains = runtimeState.domains && typeof runtimeState.domains === 'object'
+    ? runtimeState.domains as Record<string, Record<string, unknown>>
+    : {};
+  const migratedDomains: Record<string, Record<string, unknown>> = {};
+  for (const [domainId, domain] of Object.entries(domains)) {
+    const forest = forests[String(domain.forestId)];
+    if (forest && forest.rootDomainId === domainId) {
+      migratedDomains[domainId] = { ...domain, kind: 'forest-root' };
+      delete migratedDomains[domainId].parentDomainId;
+      continue;
+    }
+    const domainName = typeof domain.dnsName === 'string' ? domain.dnsName.toLowerCase() : '';
+    const parent = Object.entries(domains)
+      .filter(([candidateId, candidate]) => candidateId !== domainId
+        && candidate.forestId === domain.forestId
+        && typeof candidate.dnsName === 'string'
+        && domainName.endsWith('.' + candidate.dnsName.toLowerCase()))
+      .sort((a, b) => String(b[1].dnsName).length - String(a[1].dnsName).length)[0];
+    migratedDomains[domainId] = parent
+      ? { ...domain, kind: 'child', parentDomainId: parent[0] }
+      : { ...domain, kind: 'tree-root' };
+    if (!parent) delete migratedDomains[domainId].parentDomainId;
+  }
+  return {
+    value: {
+      ...record,
+      schemaVersion: 5,
+      runtimeState: { ...runtimeState, domains: migratedDomains }
+    },
+    changed: true
+  };
+}
+
 export function migrateLabRecord(raw: unknown): { value: unknown; changed: boolean } {
-  const v2 = migrateSchema2Lab(raw);
-  if (v2.changed) return v2;
-  return migrateSchema3Lab(raw);
+  let value = raw;
+  let changed = false;
+  for (const migrate of [migrateSchema2Lab, migrateSchema3Lab, migrateSchema4Lab]) {
+    const result = migrate(value);
+    if (result.changed) {
+      value = result.value;
+      changed = true;
+    }
+  }
+  return { value, changed };
 }
 
 export class LabRepository {

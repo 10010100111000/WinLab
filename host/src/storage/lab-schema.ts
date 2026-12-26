@@ -376,6 +376,8 @@ const RidAllocationStateSchema = z.object({
 const DomainStateSchema = z.object({
   id,
   forestId: id,
+  kind: z.enum(['forest-root', 'child', 'tree-root']),
+  parentDomainId: id.optional(),
   namingContextPartitionId: id,
   rootObjectId: id,
   netbiosName: z.string().min(1).max(15),
@@ -436,7 +438,7 @@ const DirectoryEventSchema = z.object({
 
 const LabRecordBaseSchema = z.object({
   format: z.literal('ad-lab'),
-  schemaVersion: z.literal(4),
+  schemaVersion: z.literal(5),
   metadata: z.object({
     id,
     name: z.string().min(1).max(128),
@@ -714,11 +716,16 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
 
   for (const [forestId, forest] of Object.entries(runtimeState.forests)) {
     if (forest.id !== forestId) issue(['runtimeState', 'forests', forestId, 'id'], 'Forest record key must equal Forest.id.');
-    if (!runtimeState.domains[forest.rootDomainId]) issue(['runtimeState', 'forests', forestId, 'rootDomainId'], 'Forest references a missing Root Domain.');
+    const rootDomain = runtimeState.domains[forest.rootDomainId];
+    if (!rootDomain) issue(['runtimeState', 'forests', forestId, 'rootDomainId'], 'Forest references a missing Root Domain.');
+    else if (rootDomain.forestId !== forestId || rootDomain.kind !== 'forest-root' || rootDomain.parentDomainId) {
+      issue(['runtimeState', 'forests', forestId, 'rootDomainId'], 'Forest Root Domain must be a parentless forest-root Domain belonging to this Forest.');
+    }
     if (!runtimeState.directoryPartitions[forest.schemaPartitionId]) issue(['runtimeState', 'forests', forestId, 'schemaPartitionId'], 'Forest references a missing Schema Partition.');
     if (!runtimeState.directoryPartitions[forest.configurationPartitionId]) issue(['runtimeState', 'forests', forestId, 'configurationPartitionId'], 'Forest references a missing Configuration Partition.');
   }
 
+  const domainNamesByForest = new Set<string>();
   for (const [domainId, domain] of Object.entries(runtimeState.domains)) {
     const domainRoot = Object.values(runtimeState.directoryReplicas)
       .flatMap(replica => Object.values(replica.objects))
@@ -727,7 +734,41 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       issue(['runtimeState', 'domains', domainId], 'Domain SID and GUID must match the root naming-context object.');
     }
     if (domain.id !== domainId) issue(['runtimeState', 'domains', domainId, 'id'], 'Domain record key must equal Domain.id.');
-    if (!runtimeState.forests[domain.forestId]) issue(['runtimeState', 'domains', domainId, 'forestId'], 'Domain references a missing Forest.');
+    const forest = runtimeState.forests[domain.forestId];
+    if (!forest) issue(['runtimeState', 'domains', domainId, 'forestId'], 'Domain references a missing Forest.');
+    if (forest && domain.kind === 'forest-root'
+      && (forest.rootDomainId !== domainId || domain.parentDomainId)) {
+      issue(['runtimeState', 'domains', domainId, 'kind'], 'Only the Forest rootDomainId may be a parentless forest-root Domain.');
+    }
+    if (forest && domain.kind === 'tree-root'
+      && (forest.rootDomainId === domainId || domain.parentDomainId)) {
+      issue(['runtimeState', 'domains', domainId, 'kind'], 'A tree-root Domain must be parentless and cannot be the Forest Root Domain.');
+    }
+    if (forest && domain.kind === 'child') {
+      const parent = domain.parentDomainId ? runtimeState.domains[domain.parentDomainId] : undefined;
+      if (!parent || parent.forestId !== domain.forestId
+        || !domain.dnsName.toLowerCase().endsWith('.' + parent.dnsName.toLowerCase())) {
+        issue(['runtimeState', 'domains', domainId, 'parentDomainId'], 'A Child Domain must reference a parent in the same Forest and use its DNS child namespace.');
+      }
+    }
+    if (forest) {
+      const dnsKey = domain.forestId + ':dns:' + domain.dnsName.toLowerCase();
+      const netbiosKey = domain.forestId + ':netbios:' + domain.netbiosName.toLowerCase();
+      if (domainNamesByForest.has(dnsKey)) issue(['runtimeState', 'domains', domainId, 'dnsName'], 'Domain DNS names must be unique within a Forest.');
+      if (domainNamesByForest.has(netbiosKey)) issue(['runtimeState', 'domains', domainId, 'netbiosName'], 'Domain NetBIOS names must be unique within a Forest.');
+      domainNamesByForest.add(dnsKey);
+      domainNamesByForest.add(netbiosKey);
+    }
+    const visitedParents = new Set<string>([domainId]);
+    let parentId = domain.parentDomainId;
+    while (parentId) {
+      if (visitedParents.has(parentId)) {
+        issue(['runtimeState', 'domains', domainId, 'parentDomainId'], 'Domain parent relationships cannot contain a cycle.');
+        break;
+      }
+      visitedParents.add(parentId);
+      parentId = runtimeState.domains[parentId]?.parentDomainId;
+    }
     const partition = runtimeState.directoryPartitions[domain.namingContextPartitionId];
     if (!partition || partition.kind !== 'domain' || partition.domainId !== domainId) {
       issue(['runtimeState', 'domains', domainId, 'namingContextPartitionId'], 'Domain must reference its own Domain Naming Context Partition.');
