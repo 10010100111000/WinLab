@@ -2553,7 +2553,8 @@ function computeInheritedAces(
 
 // Use the same effective DACL for directory and credential operations.
 export function checkDirectoryObjectAccess(
-  replica: DirectoryReplicaState, object: DirectoryObjectRecord, context: Pick<DirectoryAuthContext, 'principalSid' | 'tokenSids'>,
+  replica: DirectoryReplicaState, object: DirectoryObjectRecord,
+  context: Pick<DirectoryAuthContext, 'principalSid' | 'tokenSids' | 'denyOnlySids'>,
   requestedAccessMask: number, objectTypeGuid?: string, objectTypePath?: string[]
 ): { granted: boolean; result?: ReturnType<typeof evaluateDirectoryAccess> } {
   const descriptor = object.securityDescriptorId ? replica.securityDescriptors[object.securityDescriptorId] : undefined;
@@ -2562,6 +2563,7 @@ export function checkDirectoryObjectAccess(
   if (!inherited.ok) return { granted: false };
   const result = evaluateDirectoryAccess({
     descriptor, object, principalSid: context.principalSid, tokenSids: context.tokenSids,
+    denyOnlySids: context.denyOnlySids,
     requestedAccessMask, objectTypeGuid, objectTypePath, inheritedAces: inherited.aces
   });
   return { granted: result.granted, result };
@@ -4028,6 +4030,7 @@ export class DirectoryEngine {
           descriptor, object: located.object,
           principalSid: authContext.principalSid,
           tokenSids: authContext.tokenSids,
+          denyOnlySids: authContext.denyOnlySids,
           requestedAccessMask: accessArguments.requestedAccessMask,
           objectTypeGuid: accessArguments.objectTypeGuid,
           ...(propertyOnly && attributeDefinition
