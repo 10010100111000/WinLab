@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AccessControlEntry, DirectoryObjectRecord, LabRecord, SecurityDescriptor } from '../../types';
-import { createDefaultLab, type LabRepository } from '../../storage/LabRepository';
+import { createDefaultLab, migrateLabRecord, type LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
@@ -1569,6 +1569,58 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if (!result.ok) throw new Error(JSON.stringify(result));
     return result.result as DirectoryObjectRecord;
   }
+
+  it('migrates a real v4 single-domain directory without losing its replicas or membership links', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const old = structuredClone(repository.lab) as LabRecord;
+    (old as unknown as { schemaVersion: number }).schemaVersion = 4;
+    const originalDomain = Object.values(old.runtimeState.domains)[0];
+    delete (originalDomain as Partial<typeof originalDomain>).kind;
+    const migrated = migrateLabRecord(old);
+    expect(migrated.changed).toBe(true);
+    const result = LabRecordSchema.parse(migrated.value);
+    expect(result.schemaVersion).toBe(5);
+    const domain = Object.values(result.runtimeState.domains)[0];
+    expect(domain).toMatchObject({
+      id: originalDomain.id,
+      domainGuid: originalDomain.domainGuid,
+      domainSid: originalDomain.domainSid,
+      kind: 'forest-root'
+    });
+    expect(domain.parentDomainId).toBeUndefined();
+    expect(result.runtimeState.directoryReplicas).toEqual(old.runtimeState.directoryReplicas);
+    expect(result.runtimeState.directoryPartitions).toEqual(old.runtimeState.directoryPartitions);
+    expect(result.runtimeState.directoryRevision).toBe(old.runtimeState.directoryRevision);
+    expect(result.runtimeState.directoryEvents).toEqual(old.runtimeState.directoryEvents);
+    expect(result.runtimeState.sysvolReplicas).toEqual(old.runtimeState.sysvolReplicas);
+  });
+
+  it('rejects invalid root, missing child parent and malformed child DNS hierarchy', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const original = structuredClone(repository.lab);
+    const root = Object.values(original.runtimeState.domains)[0];
+
+    const invalidRoot = structuredClone(original);
+    invalidRoot.runtimeState.domains[root.id].kind = 'tree-root';
+    expect(LabRecordSchema.safeParse(invalidRoot).success).toBe(false);
+
+    const missingParent = structuredClone(original);
+    missingParent.runtimeState.domains[root.id].kind = 'child';
+    const missing = LabRecordSchema.safeParse(missingParent);
+    expect(missing.success).toBe(false);
+    if (!missing.success) expect(missing.error.issues.some(issue =>
+      issue.path.join('.').endsWith('parentDomainId'))).toBe(true);
+
+    const invalidDns = structuredClone(original);
+    invalidDns.runtimeState.domains[root.id].kind = 'child';
+    invalidDns.runtimeState.domains[root.id].parentDomainId = root.id;
+    const rejected = LabRecordSchema.safeParse(invalidDns);
+    expect(rejected.success).toBe(false);
+    if (!rejected.success) expect(rejected.error.issues.some(issue =>
+      issue.message.includes('DNS child namespace'))).toBe(true);
+
+    expect(LabRecordSchema.parse(original)).toEqual(original);
+  });
 
   it('creates a persisted single-domain Forest, three Naming Context replicas and default AD objects', async () => {
     const result = await bootstrap();
