@@ -1723,7 +1723,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const rejected = LabRecordSchema.safeParse(invalidDns);
     expect(rejected.success).toBe(false);
     if (!rejected.success) expect(rejected.error.issues.some(issue =>
-      issue.message.includes('DNS child namespace'))).toBe(true);
+      issue.message.includes('immediate parent'))).toBe(true);
 
     expect(LabRecordSchema.parse(original)).toEqual(original);
   });
