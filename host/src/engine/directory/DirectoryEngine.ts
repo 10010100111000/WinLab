@@ -3505,7 +3505,7 @@ export class DirectoryEngine {
         const netbiosName = normalizeNetbiosName(request.netbiosName);
         if (!dnsName) return failure('DIRECTORY_INVALID_DOMAIN_NAME', 'The DNS Domain Name must contain at least two valid ASCII labels.');
         if (!netbiosName) return failure('DIRECTORY_INVALID_NETBIOS_NAME', 'The NetBIOS name must contain 1 to 15 letters, digits or internal hyphens.');
-        const functionalLevel = request.functionalLevel || 'WindowsServer2025';
+        const functionalLevel = request.functionalLevel || 'WindowsServer2016';
         const forests = Object.values(lab.runtimeState.forests);
         const domains = Object.values(lab.runtimeState.domains);
         const controllers = Object.values(lab.runtimeState.domainControllers);

@@ -168,10 +168,14 @@ function inspectPendingTarget(lab:LabRecord,machineId:string,runtimeId:string,
   if(!domain||!dc||dc.domainId!==domain.id||domain.domainGuid.toLowerCase()!==selected.domainGuid.toLowerCase()||
     domain.dnsName.toLowerCase()!==selected.dnsDomainName.toLowerCase())
     return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The selected DC does not match the prepared Domain membership.');
-  const controllers=Object.values(state.domainControllers).filter(value=>value.domainId===domain.id&&
-    value.promotionState==='active'&&value.ntdsServiceState==='running');
-  if(controllers.length!==1||controllers[0].id!==dc.id||Object.keys(state.domainControllers).length!==1)
-    return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The prepared Domain Controller is no longer the unique writable DC.');
+  // A prepared join is pinned to the authenticated DC that owns the Computer
+  // account. Other active DCs must not make this transaction invalid.
+  // CLDAP must still resolve the same concrete DC, not merely the same Domain.
+  if(dc.promotionState!=='active'||dc.ntdsServiceState!=='running')
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The prepared Domain Controller is no longer active.');
+  const selectedHost=(lab.blueprint.machines[dc.machineId]?.displayName+'.'+domain.dnsName).toLowerCase();
+  if(selectedHost!==selected.dnsHostName.toLowerCase())
+    return fail('DOMAIN_JOIN_DC_UNAVAILABLE','CLDAP selected a different DC from the prepared Computer account.');
   const facts=state.machineCapabilities[dc.machineId],dcMachine=state.machines[dc.machineId];
   const endpoint=Object.values(state.machineNetworks[dc.machineId]?.interfaces||{}).some(nic=>
     nic.adminState==='up'&&nic.addresses.some(address=>address.address===selected.address));
