@@ -3521,11 +3521,17 @@ export class DirectoryEngine {
         const dc = controllers.find(item => item.machineId === callerMachineId);
         const domain = dc && lab.runtimeState.domains[dc.domainId];
         const forest = domain && lab.runtimeState.forests[domain.forestId];
-        if (forests.length !== 1 || domains.length !== 1 || controllers.length !== 1
-          || !dc || !domain || !forest || dc.promotionState === 'failed'
+        // Resuming the root DC's original bootstrap is valid after additional
+        // DCs or Child Domains are created. Never reinterpret another Domain's
+        // DC as the owner of the Forest Root bootstrap.
+        const sameForestControllers = forest && controllers.filter(item =>
+          lab.runtimeState.domains[item.domainId]?.forestId === forest.id);
+        if (forests.length !== 1 || !dc || !domain || !forest || dc.promotionState === 'failed'
+          || domain.kind !== 'forest-root' || forest.rootDomainId !== domain.id
+          || !sameForestControllers?.some(item => item.id === dc.id)
           || domain.dnsName !== dnsName || domain.netbiosName !== netbiosName
           || forest.functionalLevel !== functionalLevel || domain.functionalLevel !== functionalLevel) {
-          return failure('DIRECTORY_FOREST_EXISTS', 'A different Forest or Domain Controller already exists in this Lab.');
+          return failure('DIRECTORY_FOREST_EXISTS', 'The requested Forest Root bootstrap does not belong to this Domain Controller.');
         }
         return {
           ok: true, result: { mode: 'resume', domain, domainController: dc },
@@ -3558,10 +3564,18 @@ export class DirectoryEngine {
         }
         const sourceMachine = state.machines[sourceDc.machineId];
         const sourceFacts = state.machineCapabilities[sourceDc.machineId];
+        const sourceDomainReplica = Object.values(state.directoryReplicas).find(replica =>
+          replica.domainControllerId === sourceDc.id
+          && replica.partitionId === parent.namingContextPartitionId && replica.mode === 'writable'
+          && replica.objects[parent.rootObjectId]?.lifecycle === 'live');
+        const sourceConfigurationReplica = Object.values(state.directoryReplicas).find(replica =>
+          replica.domainControllerId === sourceDc.id && replica.partitionId === forest.configurationPartitionId
+          && replica.objects[sourceDc.serverObjectId]?.lifecycle === 'live');
         if (sourceMachine?.powerState !== 'running' || sourceMachine.bootState !== 'ready'
           || sourceFacts?.windowsServices.NTDS !== 'running'
           || sourceFacts?.windowsServices.Netlogon !== 'running'
-          || sourceFacts?.windowsServices.Kdc !== 'running') {
+          || sourceFacts?.windowsServices.Kdc !== 'running'
+          || !sourceDomainReplica || !sourceConfigurationReplica) {
           return failure('DIRECTORY_CHILD_PARENT_UNAVAILABLE',
             'The parent Domain Controller must have running Directory and Kerberos services.');
         }
@@ -3595,7 +3609,9 @@ export class DirectoryEngine {
             netbiosName,
             domainNamingContextDn: dnsName.split('.').map(label => 'DC=' + label).join(','),
             trustPlan: { type: 'parent-child', direction: 'bidirectional', transitive: true },
-            sharedPartitions: [forest.schemaPartitionId, forest.configurationPartitionId]
+            sharedPartitions: [forest.schemaPartitionId, forest.configurationPartitionId],
+            parentWritableReplicaId: sourceDomainReplica.id,
+            parentConfigurationReplicaId: sourceConfigurationReplica.id
           },
           directoryRevision: state.directoryRevision
         };

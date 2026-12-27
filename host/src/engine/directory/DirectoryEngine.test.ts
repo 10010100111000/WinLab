@@ -168,6 +168,15 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       }
     });
     expect(repository.lab).toEqual(before);
+    const unavailableSource = structuredClone(repository.lab);
+    const sourceReplica = Object.values(unavailableSource.runtimeState.directoryReplicas).find(
+      replica => replica.domainControllerId === source.id && replica.partitionId === parent.namingContextPartitionId)!;
+    sourceReplica.mode = 'read-only';
+    repository.lab = unavailableSource;
+    expect(await check()).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_CHILD_PARENT_UNAVAILABLE' }
+    });
+    repository.lab = before;
     expect(await check({ ...params, domainDnsName: 'other.example.test' })).toMatchObject({
       ok: false, error: { code: 'DIRECTORY_INVALID_CHILD_DOMAIN_NAME' }
     });
@@ -1003,6 +1012,12 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       ntdsServiceState: 'stopped', isGlobalCatalog: true
     });
     expect(Object.keys(state().domainControllers)).toHaveLength(2);
+    const resumedForest = await engine.execute(labId, 'server-02', runtimeId, 'forest.preflight', {
+      domainDnsName: 'corp.example.test', netbiosName: 'CORP', functionalLevel: 'WindowsServer2016'
+    });
+    expect(resumedForest).toMatchObject({
+      ok: true, result: { mode: 'resume', domainController: { id: dc.id } }
+    });
 
     const sourceDomainReplicaSnapshot = Object.values(state().directoryReplicas).find(item =>
       item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId)!;
