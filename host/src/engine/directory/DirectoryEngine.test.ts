@@ -880,6 +880,27 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .replicationPlan.map(item => item.partitionId)).not.toContain(foreignPartitionId);
     delete state().directoryPartitions[foreignPartitionId];
 
+    // A sibling DomainDnsZones NC is not a replication source for this
+    // Domain's DC, while this Domain's and forest-wide DNS NCs are.
+    const foreignDnsPartitionId = 'partition-other-domain-dns-test';
+    state().directoryPartitions[foreignDnsPartitionId] = {
+      id: foreignDnsPartitionId, forestId: domain.forestId,
+      domainId: 'domain-other-test', kind: 'application',
+      namingContextDn: 'DC=DomainDnsZones,DC=eu,DC=corp,DC=example,DC=test',
+      rootObjectId: 'object-other-domain-dns-test'
+    };
+    const domainDnsPlan = await promotionPreflight();
+    expect(domainDnsPlan).toMatchObject({ ok: true, result: {
+      replicationPlan: expect.arrayContaining([
+        expect.objectContaining({ kind: 'application' }),
+        expect.objectContaining({ kind: 'domain', partitionId: domain.namingContextPartitionId })
+      ])
+    } });
+    if (!domainDnsPlan.ok) throw new Error('Expected current-domain DNS application NC replication.');
+    expect((domainDnsPlan.result as { replicationPlan: Array<{ partitionId: string }> })
+      .replicationPlan.map(item => item.partitionId)).not.toContain(foreignDnsPartitionId);
+    delete state().directoryPartitions[foreignDnsPartitionId];
+
     const targetNetworkNics = Object.values(state().machineNetworks['server-01'].interfaces)
       .filter(item => item.adminState === 'up');
     const targetDns = targetNetworkNics.map(item => ({ item, dnsServers: [...item.dnsServers] }));
