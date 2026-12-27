@@ -27,6 +27,21 @@ const page = (offset, total, ids, nextOffset, revision = 7) => ({
   result: { offset, total, nextOffset, objects: ids.map(id => ({ id })) }
 });
 
+test('domain topology and child-domain preflight use read-only Host directory operations', async () => {
+  const { client, requests } = createClient(({ operation }) => ({
+    ok: true, directoryRevision: 4,
+    result: operation === 'domain.list' ? [] : { mode: 'preflight-only', provisioningSupported: false }
+  }));
+  await client.domains({ forestId: 'forest-1' });
+  await client.childDomainPreflight({
+    parentDomainId: 'domain-1', sourceDcId: 'dc-1',
+    domainDnsName: 'cn.example.test', netbiosName: 'CN'
+  });
+  assert.deepEqual(requests.map(item => item.request.operation), ['domain.list', 'domain.child.preflight']);
+  assert.equal(requests[0].request.arguments.forestId, 'forest-1');
+  assert.equal(requests[1].request.arguments.parentDomainId, 'domain-1');
+});
+
 test('read pagination binds every page to the original directory revision', async () => {
   const { client, requests } = createClient(({ arguments: args }) =>
     args.offset === 0 ? page(0, 3, ['a', 'b'], 2) : page(2, 3, ['c'], null));

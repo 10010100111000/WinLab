@@ -1446,7 +1446,8 @@ export class WinLabRuntimeAdapter {
       // Only the bootstrap and topology metadata operations are available
       // without a domain session. Directory records and ACLs require a token.
       const publicBootstrapOperations = new Set([
-        'forest.preflight', 'forest.bootstrap', 'forest.get', 'domain.get', 'partition.list', 'dc.list',
+        'forest.preflight', 'forest.bootstrap', 'forest.get', 'domain.get', 'domain.list',
+        'domain.child.preflight', 'partition.list', 'dc.list',
         'replica.list', 'dc.activate', 'dc.dns.register', 'schema.class.list', 'schema.class.get',
         'schema.attribute.list', 'schema.attribute.get'
       ]);

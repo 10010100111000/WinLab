@@ -344,6 +344,8 @@
     hosted, available, read, mutate, searchAll, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     domain: args => read('domain.get', args || {}),
+    domains: args => read('domain.list', args || {}),
+    childDomainPreflight: args => read('domain.child.preflight', args),
     forest: () => read('forest.get'),
     controllers: args => read('dc.list', args),
     discoverControllers: async args => (await request('protocol', 'dc.locate', args)).result,
