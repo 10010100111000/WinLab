@@ -30,9 +30,10 @@ on:
 permissions:
   contents: read
 
+# Keep only the newest push's run per branch. PRs still have their own ref.
 concurrency:
   group: ad-lab-host-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -46,9 +47,10 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: host/package.json
+      # npm's download cache is restored by setup-node above.
       - name: Install dependencies
         working-directory: host
-        run: npm install
+        run: npm install --no-audit --no-fund
       - name: Syntax check WinLab Runtime modules
         run: |
           node --check js/model/network.js
@@ -74,6 +76,15 @@ jobs:
       - name: Smoke-check optional Windows KDC comparison harness (no external DC)
         working-directory: host
         run: npm run interop:windows-kdc:check
+      # Cache browser binaries (not node_modules) across workflow runs.
+      # Playwright install checks its required browser revision on cache hits.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-pw-chromium-${{ hashFiles('host/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pw-chromium-
       - name: Install Playwright Chromium
         working-directory: host
         run: npx playwright install --with-deps chromium
