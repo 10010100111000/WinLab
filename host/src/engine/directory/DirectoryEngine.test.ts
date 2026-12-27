@@ -1127,12 +1127,18 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .filter(item => item.domainControllerId === dc.id);
     const secondForestReplicas = Object.values(state().directoryReplicas)
       .filter(item => item.domainControllerId === secondDc.id);
-    // The source DC can host additional NC replicas. The new writable DC
-    // receives exactly Schema, Configuration and its own Domain NC.
-    expect(secondForestReplicas).toHaveLength(3);
-    expect(new Set(secondForestReplicas.map(replica => replica.partitionId))).toEqual(new Set([
-      forest.schemaPartitionId, forest.configurationPartitionId, domain.namingContextPartitionId
-    ]));
+    // Copy all eligible NCs, including ForestDnsZones / DomainDnsZones.
+    // The other Domain's writable Domain NC must never be copied.
+    const eligiblePartitionIds = Object.values(state().directoryPartitions)
+      .filter(partition => partition.forestId === forest.id
+        && (partition.id === forest.schemaPartitionId
+          || partition.id === forest.configurationPartitionId
+          || (partition.kind === 'domain' && partition.domainId === domain.id)
+          || (partition.kind === 'application' && (!partition.domainId || partition.domainId === domain.id))))
+      .map(partition => partition.id);
+    expect(new Set(secondForestReplicas.map(replica => replica.partitionId)))
+      .toEqual(new Set(eligiblePartitionIds));
+    expect(secondForestReplicas).toHaveLength(sourceForestReplicas.length);
     for (const replica of secondForestReplicas) {
       const sourceReplica = sourceForestReplicas.find(item => item.partitionId === replica.partitionId)!;
       expect(replica).toMatchObject({

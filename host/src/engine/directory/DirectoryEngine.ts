@@ -1293,15 +1293,22 @@ function isIpv4Address(value: string): boolean {
  * The target must already be a joined member with a live machine trust channel;
  * this operation does not create a DC object or mutate any replica.
  */
-// A DC hosts writable Schema + Configuration NCs for its Forest and
-// exactly one writable Domain NC: the NC of the Domain it belongs to.
-// Other Domains' NCs may be GC partial replicas, never writable here.
+// Writable core NCs are the forest's Schema + Configuration and this DC's
+// own Domain NC. DNS application NCs can also be writable on this DC:
+// forest-wide ForestDnsZones and this Domain's DomainDnsZones. Never clone
+// another Domain's writable Domain NC or domain-scoped application NCs.
 function writablePartitionsForDomain(
   lab: LabRecord, forest: ForestState, domain: DomainState
 ): DirectoryPartitionState[] {
-  return [forest.schemaPartitionId, forest.configurationPartitionId, domain.namingContextPartitionId]
+  const core = [forest.schemaPartitionId, forest.configurationPartitionId, domain.namingContextPartitionId]
     .map(id => lab.runtimeState.directoryPartitions[id])
     .filter((partition): partition is DirectoryPartitionState => !!partition);
+  const application = Object.values(lab.runtimeState.directoryPartitions)
+    .filter(partition => partition.forestId === forest.id
+      && partition.kind === 'application'
+      && (!partition.domainId || partition.domainId === domain.id))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return [...core, ...application];
 }
 
 function preflightAdditionalDcJoin(
@@ -1440,7 +1447,7 @@ function preflightAdditionalDcJoin(
       sourceUsn: replica.highestCommittedUsn
     } : null;
   });
-  if (forestPartitions.length !== 3 || replicationPlan.some(item => item === null)) {
+  if (forestPartitions.length < 3 || replicationPlan.some(item => item === null)) {
     return failure('DIRECTORY_REPLICA_UNAVAILABLE',
       'The source Domain Controller must have writable Schema, Configuration and its own Domain Naming Context.');
   }
@@ -1547,10 +1554,10 @@ function promoteAdditionalDc(
   const sourceReplicas = Object.values(lab.runtimeState.directoryReplicas)
     .filter(replica => replica.domainControllerId === sourceDc.id);
   const forestPartitions = writablePartitionsForDomain(lab, forest, domain);
-  if (forestPartitions.length !== 3 || forestPartitions.some(partition =>
+  if (forestPartitions.length < 3 || forestPartitions.some(partition =>
     sourceReplicas.filter(replica => replica.partitionId === partition.id && replica.mode === 'writable').length !== 1)) {
     return failure('DIRECTORY_REPLICA_UNAVAILABLE',
-      'The source DC must host exactly one writable Schema, Configuration and its own Domain NC replica.');
+      'The source DC must host writable Schema, Configuration, its own Domain NC and eligible application NC replicas.');
   }
 
   const sourceConfigurationReplica = sourceReplicas.find(replica =>
