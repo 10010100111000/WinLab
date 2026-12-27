@@ -137,6 +137,23 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     return { domainSid: Object.values(repository.lab.runtimeState.domains)[0].domainSid };
   }
 
+  it('lists Forest Root Domain topology without confusing it with all Forest partitions', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const listed = await engine.execute(labId, 'server-02', runtimeId, 'domain.list', {});
+    expect(listed).toMatchObject({
+      ok: true,
+      result: [{
+        id: domain.id, forestId: domain.forestId,
+        kind: 'forest-root', dnsName: domain.dnsName,
+        namingContextPartitionId: domain.namingContextPartitionId,
+        controllers: [{ id: 'dc-server-02', machineId: 'server-02', promotionState: 'provisioning' }]
+      }]
+    });
+    expect(await engine.execute(labId, 'server-02', runtimeId, 'domain.list', { forestId: 'not-a-forest' }))
+      .toMatchObject({ ok: true, result: [] });
+  });
+
   it('preflights a direct Child Domain without writing a Domain or Trust', async () => {
     await activateDirectoryWriter();
     const state = repository.lab.runtimeState;

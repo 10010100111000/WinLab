@@ -141,6 +141,10 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     operation: z.literal('domain.get'),
     arguments: z.object({ domainId: id.optional() }).strict()
   }).strict(),
+  z.object({
+    operation: z.literal('domain.list'),
+    arguments: z.object({ forestId: id.optional() }).strict()
+  }).strict(),
   // Read-only child-domain feasibility check. Domain provisioning is not yet exposed.
   z.object({
     operation: z.literal('domain.child.preflight'),

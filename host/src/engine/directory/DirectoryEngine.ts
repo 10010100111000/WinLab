@@ -6224,6 +6224,25 @@ export class DirectoryEngine {
             ? { ok: true, result: domain, directoryRevision: lab.runtimeState.directoryRevision }
             : failure('DIRECTORY_NOT_FOUND', 'No Domain was found in this Lab.');
         }
+        case 'domain.list': {
+          const domains = Object.values(lab.runtimeState.domains)
+            .filter(domain => !request.arguments.forestId || domain.forestId === request.arguments.forestId)
+            .sort((a, b) => a.dnsName.localeCompare(b.dnsName) || a.id.localeCompare(b.id))
+            .map(domain => ({
+              id: domain.id,
+              forestId: domain.forestId,
+              kind: domain.kind,
+              parentDomainId: domain.parentDomainId,
+              dnsName: domain.dnsName,
+              netbiosName: domain.netbiosName,
+              domainSid: domain.domainSid,
+              namingContextPartitionId: domain.namingContextPartitionId,
+              controllers: Object.values(lab.runtimeState.domainControllers)
+                .filter(dc => dc.domainId === domain.id)
+                .map(dc => ({ id: dc.id, machineId: dc.machineId, promotionState: dc.promotionState }))
+            }));
+          return { ok: true, result: domains, directoryRevision: lab.runtimeState.directoryRevision };
+        }
         case 'partition.list': {
           const partitions = Object.values(lab.runtimeState.directoryPartitions)
             .filter(partition => !request.arguments.forestId || partition.forestId === request.arguments.forestId);
