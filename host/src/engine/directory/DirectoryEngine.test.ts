@@ -137,6 +137,52 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     return { domainSid: Object.values(repository.lab.runtimeState.domains)[0].domainSid };
   }
 
+  it('preflights a direct Child Domain without writing a Domain or Trust', async () => {
+    await activateDirectoryWriter();
+    const state = repository.lab.runtimeState;
+    const parent = Object.values(state.domains)[0];
+    const source = Object.values(state.domainControllers)[0];
+    state.machineCapabilities['server-01'] = {
+      machineId: 'server-01', runtimeId: 'runtime-server-01', providerId: 'winlab',
+      revision: 1, capturedAt: now, installedRoles: ['AD-Domain-Services'], windowsServices: {}
+    };
+    state.machines['server-01'].powerState = 'running';
+    state.machines['server-01'].bootState = 'ready';
+    state.machineCapabilities['server-02'].windowsServices = {
+      NTDS: 'running', Netlogon: 'running', Kdc: 'running'
+    };
+    const before = structuredClone(repository.lab);
+    const params = {
+      parentDomainId: parent.id, sourceDcId: source.id,
+      domainDnsName: 'cn.corp.example.test', netbiosName: 'CN'
+    };
+    const check = (args = params) => engine.execute(labId, 'server-01', 'runtime-server-01',
+      'domain.child.preflight', args, 'corr-child-preflight');
+    expect(await check()).toMatchObject({
+      ok: true, result: {
+        mode: 'preflight-only', provisioningSupported: false,
+        parentDomainId: parent.id, sourceDcId: source.id,
+        domainDnsName: 'cn.corp.example.test',
+        domainNamingContextDn: 'DC=cn,DC=corp,DC=example,DC=test',
+        trustPlan: { type: 'parent-child', direction: 'bidirectional', transitive: true }
+      }
+    });
+    expect(repository.lab).toEqual(before);
+    expect(await check({ ...params, domainDnsName: 'other.example.test' })).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_INVALID_CHILD_DOMAIN_NAME' }
+    });
+    expect(await check({ ...params, domainDnsName: 'eu.cn.corp.example.test' })).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_INVALID_CHILD_DOMAIN_NAME' }
+    });
+    expect(await check({ ...params, domainDnsName: 'cn.corp.example.test', netbiosName: 'CORP' })).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_DOMAIN_NAME_EXISTS' }
+    });
+    expect(await check({ ...params, sourceDcId: 'not-a-dc' })).toMatchObject({
+      ok: false, error: { code: 'DIRECTORY_CHILD_PARENT_UNAVAILABLE' }
+    });
+    expect(repository.lab).toEqual(before);
+  });
+
   it('creates and enables the Recycle Bin forest optional feature through the Configuration NC scope', async () => {
     await activateDirectoryWriter();
     const state = () => repository.lab.runtimeState;

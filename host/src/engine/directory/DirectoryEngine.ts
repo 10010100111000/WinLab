@@ -3532,6 +3532,74 @@ export class DirectoryEngine {
       }
     }
 
+    if (parsed.data.operation === 'domain.child.preflight') {
+      try {
+        const lab = await this.repository.getLab(labId);
+        const preflight = preflightFailure(lab, callerMachineId, runtimeId, this.now());
+        if (preflight) return { ok: false, error: preflight };
+        const state = lab.runtimeState;
+        if (Object.values(state.domainControllers).some(dc => dc.machineId === callerMachineId)
+          || state.machines[callerMachineId]?.domainMembership) {
+          return failure('DIRECTORY_CHILD_TARGET_NOT_READY',
+            'Child Domain creation requires an unpromoted Windows Server not joined to another Domain.');
+        }
+        const request = parsed.data.arguments;
+        const parent = state.domains[request.parentDomainId];
+        const sourceDc = state.domainControllers[request.sourceDcId];
+        const forest = parent && state.forests[parent.forestId];
+        if (!parent || !forest || !sourceDc || sourceDc.domainId !== parent.id
+          || sourceDc.promotionState !== 'active' || sourceDc.ntdsServiceState !== 'running') {
+          return failure('DIRECTORY_CHILD_PARENT_UNAVAILABLE',
+            'An active parent Domain Controller and its Forest are required.');
+        }
+        const sourceMachine = state.machines[sourceDc.machineId];
+        const sourceFacts = state.machineCapabilities[sourceDc.machineId];
+        if (sourceMachine?.powerState !== 'running' || sourceMachine.bootState !== 'ready'
+          || sourceFacts?.windowsServices.NTDS !== 'running'
+          || sourceFacts?.windowsServices.Netlogon !== 'running'
+          || sourceFacts?.windowsServices.Kdc !== 'running') {
+          return failure('DIRECTORY_CHILD_PARENT_UNAVAILABLE',
+            'The parent Domain Controller must have running Directory and Kerberos services.');
+        }
+        const dnsName = normalizeDomainDnsName(request.domainDnsName);
+        const netbiosName = normalizeNetbiosName(request.netbiosName);
+        if (!dnsName || !dnsName.endsWith('.' + parent.dnsName.toLowerCase())
+          || dnsName === parent.dnsName.toLowerCase()) {
+          return failure('DIRECTORY_INVALID_CHILD_DOMAIN_NAME',
+            'A Child Domain must use a distinct DNS namespace below its parent Domain.');
+        }
+        if (!netbiosName) return failure('DIRECTORY_INVALID_NETBIOS_NAME', 'The Child Domain requires a valid NetBIOS name.');
+        if (Object.values(state.domains).some(domain =>
+          domain.dnsName.toLowerCase() === dnsName || domain.netbiosName.toUpperCase() === netbiosName)) {
+          return failure('DIRECTORY_DOMAIN_NAME_EXISTS', 'A Domain with the same DNS or NetBIOS name already exists.');
+        }
+        const ancestorDns = dnsName.slice(0, -('.' + parent.dnsName.toLowerCase()).length);
+        if (ancestorDns.includes('.')) {
+          return failure('DIRECTORY_INVALID_CHILD_DOMAIN_NAME',
+            'Provisioning a direct Child Domain requires exactly one new DNS label.');
+        }
+        return {
+          ok: true,
+          result: {
+            mode: 'preflight-only',
+            provisioningSupported: false,
+            forestId: forest.id,
+            parentDomainId: parent.id,
+            sourceDcId: sourceDc.id,
+            targetMachineId: callerMachineId,
+            domainDnsName: dnsName,
+            netbiosName,
+            domainNamingContextDn: dnsName.split('.').map(label => 'DC=' + label).join(','),
+            trustPlan: { type: 'parent-child', direction: 'bidirectional', transitive: true },
+            sharedPartitions: [forest.schemaPartitionId, forest.configurationPartitionId]
+          },
+          directoryRevision: state.directoryRevision
+        };
+      } catch {
+        return failure('DIRECTORY_PERSISTENCE_FAILED', 'Child Domain prerequisites could not be read.');
+      }
+    }
+
     if (parsed.data.operation === 'dc.join.preflight') {
       try {
         const lab = await this.repository.getLab(labId);
