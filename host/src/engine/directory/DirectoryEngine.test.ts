@@ -860,6 +860,26 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(repository.lab).toEqual(beforePromotionPreflight);
 
+    // A same-Forest sibling Domain NC must not be cloned as a writable
+    // replica when promoting another DC in this Domain.
+    const foreignPartitionId = 'partition-other-domain-test';
+    state().directoryPartitions[foreignPartitionId] = {
+      id: foreignPartitionId, forestId: domain.forestId,
+      domainId: 'domain-other-test', kind: 'domain',
+      namingContextDn: 'DC=eu,DC=corp,DC=example,DC=test',
+      rootObjectId: 'object-other-test'
+    };
+    const withOtherDomain = await promotionPreflight();
+    expect(withOtherDomain).toMatchObject({ ok: true, result: {
+      replicationPlan: expect.arrayContaining([
+        expect.objectContaining({ partitionId: domain.namingContextPartitionId })
+      ])
+    } });
+    if (!withOtherDomain.ok) throw new Error('Expected domain-scoped promotion plan.');
+    expect((withOtherDomain.result as { replicationPlan: Array<{ partitionId: string }> })
+      .replicationPlan.map(item => item.partitionId)).not.toContain(foreignPartitionId);
+    delete state().directoryPartitions[foreignPartitionId];
+
     const targetNetworkNics = Object.values(state().machineNetworks['server-01'].interfaces)
       .filter(item => item.adminState === 'up');
     const targetDns = targetNetworkNics.map(item => ({ item, dnsServers: [...item.dnsServers] }));

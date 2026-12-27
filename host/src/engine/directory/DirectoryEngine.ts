@@ -1293,6 +1293,17 @@ function isIpv4Address(value: string): boolean {
  * The target must already be a joined member with a live machine trust channel;
  * this operation does not create a DC object or mutate any replica.
  */
+// A DC hosts writable Schema + Configuration NCs for its Forest and
+// exactly one writable Domain NC: the NC of the Domain it belongs to.
+// Other Domains' NCs may be GC partial replicas, never writable here.
+function writablePartitionsForDomain(
+  lab: LabRecord, forest: ForestState, domain: DomainState
+): DirectoryPartitionState[] {
+  return [forest.schemaPartitionId, forest.configurationPartitionId, domain.namingContextPartitionId]
+    .map(id => lab.runtimeState.directoryPartitions[id])
+    .filter((partition): partition is DirectoryPartitionState => !!partition);
+}
+
 function preflightAdditionalDcJoin(
   lab: LabRecord,
   targetMachineId: string,
@@ -1417,8 +1428,7 @@ function preflightAdditionalDcJoin(
     return failure('DIRECTORY_SITE_NOT_FOUND', 'The selected Active Directory Site does not exist on the source Configuration Naming Context.');
   }
 
-  const forestPartitions = Object.values(lab.runtimeState.directoryPartitions)
-    .filter(partition => partition.forestId === forest.id);
+  const forestPartitions = writablePartitionsForDomain(lab, forest, domain);
   const replicationPlan = forestPartitions.map(partition => {
     const replica = Object.values(lab.runtimeState.directoryReplicas).find(item =>
       item.domainControllerId === sourceDc.id && item.partitionId === partition.id && item.mode === 'writable');
@@ -1430,9 +1440,9 @@ function preflightAdditionalDcJoin(
       sourceUsn: replica.highestCommittedUsn
     } : null;
   });
-  if (!forestPartitions.length || replicationPlan.some(item => item === null)) {
+  if (forestPartitions.length !== 3 || replicationPlan.some(item => item === null)) {
     return failure('DIRECTORY_REPLICA_UNAVAILABLE',
-      'The source Domain Controller does not host every Naming Context required for writable replication.');
+      'The source Domain Controller must have writable Schema, Configuration and its own Domain Naming Context.');
   }
   if (!lab.runtimeState.sysvolReplicas[sourceDc.id]) {
     return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source Domain Controller has no SYSVOL replica to seed the additional DC.');
@@ -1536,11 +1546,11 @@ function promoteAdditionalDc(
 
   const sourceReplicas = Object.values(lab.runtimeState.directoryReplicas)
     .filter(replica => replica.domainControllerId === sourceDc.id);
-  const forestPartitions = Object.values(lab.runtimeState.directoryPartitions)
-    .filter(partition => partition.forestId === forest.id);
-  if (!forestPartitions.length || forestPartitions.some(partition =>
+  const forestPartitions = writablePartitionsForDomain(lab, forest, domain);
+  if (forestPartitions.length !== 3 || forestPartitions.some(partition =>
     sourceReplicas.filter(replica => replica.partitionId === partition.id && replica.mode === 'writable').length !== 1)) {
-    return failure('DIRECTORY_REPLICA_UNAVAILABLE', 'The source DC no longer hosts exactly one writable replica for every Forest Naming Context.');
+    return failure('DIRECTORY_REPLICA_UNAVAILABLE',
+      'The source DC must host exactly one writable Schema, Configuration and its own Domain NC replica.');
   }
 
   const sourceConfigurationReplica = sourceReplicas.find(replica =>
