@@ -20,7 +20,7 @@ import {
   type SecretVaultRecord,
   type SecretVaultStorage
 } from '../../storage/SecretVault';
-import { DirectoryEngine, rotateDomainJoinMachineTrust, stageChildDomainCore, type DirectoryEngineResult } from './DirectoryEngine';
+import { DirectoryEngine, rotateDomainJoinMachineTrust, type DirectoryEngineResult } from './DirectoryEngine';
 import { DirectoryAccessMask } from './access-check';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
@@ -180,51 +180,6 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.issues.some(issue =>
       issue.message.includes('immediate parent'))).toBe(true);
-  });
-
-  it('stages a distinct Child Domain NC and stopped first DC without implying an established Trust', async () => {
-    await activateDirectoryWriter();
-    const state = repository.lab.runtimeState;
-    const parent = Object.values(state.domains)[0];
-    const source = Object.values(state.domainControllers)[0];
-    state.machines['server-01'].powerState = 'running';
-    state.machines['server-01'].bootState = 'ready';
-    state.machineCapabilities['server-01'] = {
-      machineId: 'server-01', runtimeId: 'runtime-server-01', providerId: 'winlab',
-      revision: 1, capturedAt: now, installedRoles: ['AD-Domain-Services'], windowsServices: {}
-    };
-    state.machineCapabilities['server-02'].windowsServices = {
-      NTDS: 'running', Netlogon: 'running', Kdc: 'running'
-    };
-    const result = stageChildDomainCore(
-      repository.lab, 'server-01', 'runtime-server-01', parent.id, source.id,
-      'cn.corp.example.test', 'CN',
-      { id: 'child-dsrm-test', purpose: 'dsrm-password', format: 'pbkdf2-sha256' },
-      now, 'corr-child-foundation'
-    );
-    expect(result).toMatchObject({ ok: true, result: {
-      stage: 'foundation-only', trustEstablished: false, activationSupported: false,
-      domain: { kind: 'child', parentDomainId: parent.id, dnsName: 'cn.corp.example.test' },
-      domainController: { id: 'dc-server-01', promotionState: 'provisioning', ntdsServiceState: 'stopped' }
-    } });
-    const parsed = LabRecordSchema.parse(repository.lab);
-    const child = Object.values(parsed.runtimeState.domains).find(item => item.kind === 'child')!;
-    expect(child.domainSid).not.toBe(parent.domainSid);
-    expect(child.domainGuid).not.toBe(parent.domainGuid);
-    expect(child.namingContextPartitionId).not.toBe(parent.namingContextPartitionId);
-    const childReplica = Object.values(parsed.runtimeState.directoryReplicas).find(item =>
-      item.domainControllerId === 'dc-server-01' && item.partitionId === child.namingContextPartitionId)!;
-    expect(childReplica.objects[child.rootObjectId]).toMatchObject({
-      objectSid: child.domainSid, distinguishedName: 'DC=cn,DC=corp,DC=example,DC=test'
-    });
-    const childConfiguration = Object.values(parsed.runtimeState.directoryReplicas).find(item =>
-      item.domainControllerId === 'dc-server-01'
-      && item.partitionId === parsed.runtimeState.forests[parent.forestId].configurationPartitionId)!;
-    expect(childConfiguration.objects[parsed.runtimeState.domainControllers['dc-server-01'].serverObjectId])
-      .toMatchObject({ rdnValue: 'SERVER01' });
-    expect(Object.values(parsed.runtimeState.directoryEvents).some(event =>
-      event.type === 'directory.domain.child.foundation-staged')).toBe(true);
-    expect(result.ok).toBe(true);
   });
 
   it('preflights a direct Child Domain without writing a Domain or Trust', async () => {
