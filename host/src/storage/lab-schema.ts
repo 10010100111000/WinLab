@@ -726,6 +726,9 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
   }
 
   const domainNamesByForest = new Set<string>();
+  const domainSids = new Set<string>();
+  const domainGuids = new Set<string>();
+  const domainPartitionIds = new Set<string>();
   for (const [domainId, domain] of Object.entries(runtimeState.domains)) {
     const domainRoot = Object.values(runtimeState.directoryReplicas)
       .flatMap(replica => Object.values(replica.objects))
@@ -746,11 +749,29 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     }
     if (forest && domain.kind === 'child') {
       const parent = domain.parentDomainId ? runtimeState.domains[domain.parentDomainId] : undefined;
+      const suffix = parent && '.' + parent.dnsName.toLowerCase();
+      const childName = domain.dnsName.toLowerCase();
+      const prefix = suffix && childName.endsWith(suffix) ? childName.slice(0, -suffix.length) : '';
       if (!parent || parent.forestId !== domain.forestId
-        || !domain.dnsName.toLowerCase().endsWith('.' + parent.dnsName.toLowerCase())) {
-        issue(['runtimeState', 'domains', domainId, 'parentDomainId'], 'A Child Domain must reference a parent in the same Forest and use its DNS child namespace.');
+        || !prefix || prefix.includes('.')) {
+        issue(['runtimeState', 'domains', domainId, 'parentDomainId'],
+          'A Child Domain must reference an immediate parent in the same Forest and add exactly one DNS label.');
       }
     }
+    const sidKey = domain.domainSid.toLowerCase();
+    const guidKey = domain.domainGuid.toLowerCase();
+    if (domainSids.has(sidKey)) {
+      issue(['runtimeState', 'domains', domainId, 'domainSid'], 'Domain SID must be unique across all Domains.');
+    }
+    if (domainGuids.has(guidKey)) {
+      issue(['runtimeState', 'domains', domainId, 'domainGuid'], 'Domain GUID must be unique across all Domains.');
+    }
+    if (domainPartitionIds.has(domain.namingContextPartitionId)) {
+      issue(['runtimeState', 'domains', domainId, 'namingContextPartitionId'], 'Each Domain must own a distinct Domain Naming Context.');
+    }
+    domainSids.add(sidKey);
+    domainGuids.add(guidKey);
+    domainPartitionIds.add(domain.namingContextPartitionId);
     if (forest) {
       const dnsKey = domain.forestId + ':dns:' + domain.dnsName.toLowerCase();
       const netbiosKey = domain.forestId + ':netbios:' + domain.netbiosName.toLowerCase();
@@ -770,8 +791,16 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
       parentId = runtimeState.domains[parentId]?.parentDomainId;
     }
     const partition = runtimeState.directoryPartitions[domain.namingContextPartitionId];
-    if (!partition || partition.kind !== 'domain' || partition.domainId !== domainId) {
-      issue(['runtimeState', 'domains', domainId, 'namingContextPartitionId'], 'Domain must reference its own Domain Naming Context Partition.');
+    if (!partition || partition.kind !== 'domain' || partition.domainId !== domainId
+      || partition.forestId !== domain.forestId) {
+      issue(['runtimeState', 'domains', domainId, 'namingContextPartitionId'], 'Domain must reference its own Forest-scoped Domain Naming Context Partition.');
+    } else {
+      const expectedDn = domain.dnsName.toLowerCase().split('.').map(label => 'dc=' + label).join(',');
+      if (partition.namingContextDn.toLowerCase() !== expectedDn
+        || partition.rootObjectId !== domain.rootObjectId) {
+        issue(['runtimeState', 'domains', domainId, 'namingContextPartitionId'],
+          'Domain Naming Context DN and Root Object must agree with the Domain.');
+      }
     }
     const rootExists = Object.values(runtimeState.directoryReplicas).some(replica =>
       replica.partitionId === domain.namingContextPartitionId && !!replica.objects[domain.rootObjectId]);

@@ -154,6 +154,34 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       .toMatchObject({ ok: true, result: [] });
   });
 
+  it('rejects malformed Domain Naming Contexts before a multi-domain topology can be stored', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const lab = structuredClone(repository.lab);
+    const domain = Object.values(lab.runtimeState.domains)[0];
+    const partition = lab.runtimeState.directoryPartitions[domain.namingContextPartitionId];
+    expect(LabRecordSchema.safeParse(lab).success).toBe(true);
+    partition.namingContextDn = 'DC=wrong,DC=example,DC=test';
+    const result = LabRecordSchema.safeParse(lab);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues.some(issue =>
+      issue.message.includes('Domain Naming Context DN'))).toBe(true);
+  });
+
+  it('requires Child Domains to add only one DNS label to their immediate parent', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const root = Object.values(repository.lab.runtimeState.domains)[0];
+    const malformed = structuredClone(repository.lab);
+    // Reuse the Root Domain metadata to isolate the hierarchy invariant.
+    const domain = malformed.runtimeState.domains[root.id];
+    domain.kind = 'child';
+    domain.parentDomainId = root.id;
+    domain.dnsName = 'eu.cn.corp.example.test';
+    const result = LabRecordSchema.safeParse(malformed);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.issues.some(issue =>
+      issue.message.includes('immediate parent'))).toBe(true);
+  });
+
   it('preflights a direct Child Domain without writing a Domain or Trust', async () => {
     await activateDirectoryWriter();
     const state = repository.lab.runtimeState;
