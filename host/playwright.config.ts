@@ -5,9 +5,10 @@ const runtimeUrl = 'http://127.0.0.1:4173/index.html';
 
 export default defineConfig({
   testDir: './e2e',
-  // Test cases inside a spec file remain sequential; independent spec
-  // files can run concurrently on CI. Local runs stay single-worker.
-  fullyParallel: false,
+  // Playwright gives each test an isolated browser context (and IndexedDB).
+  // Parallelize independent test cases on CI, including the large hosted
+  // runtime spec. Keep developer runs sequential for easier debugging.
+  fullyParallel: !!process.env.CI,
   workers: process.env.CI ? 3 : 1,
   timeout: 120_000,
   expect: { timeout: 45_000 },
