@@ -250,6 +250,52 @@
     }
   }
 
+  function handleInspect(message) {
+    try {
+      if (!attached || !WS.state) throw fail('RuntimeNotReady', 'The Windows Runtime is not ready.', true);
+      const sys = WS.state.system || {};
+      const installedFeatures = [];
+      if (WS.features && typeof WS.features.installedIds === 'function') {
+        installedFeatures.push(...WS.features.installedIds());
+      } else if (isObject(WS.state.features)) {
+        for (const [id, st] of Object.entries(WS.state.features)) {
+          if (st === 'Installed' || st === true || (isObject(st) && st.state === 'Installed')) {
+            installedFeatures.push(id);
+          }
+        }
+      }
+      const services = {};
+      if (isObject(WS.state.services)) {
+        for (const [name, svc] of Object.entries(WS.state.services)) {
+          if (isObject(svc) && svc.status) services[name] = String(svc.status).toLowerCase();
+        }
+      }
+      const openWindows = [];
+      if (WS.wm && typeof WS.wm.list === 'function') {
+        for (const win of WS.wm.list()) {
+          if (win && !win.closed) {
+            openWindows.push({
+              appId: String(win.app || win.appId || win.id || ''),
+              title: String(win.title || '')
+            });
+          }
+        }
+      }
+      send('runtime.inspect.result', {
+        machineId,
+        computerName: String(sys.computerName || ''),
+        pendingComputerName: sys.pendingRename ? String(sys.pendingRename) : undefined,
+        domain: sys.domain ? String(sys.domain) : undefined,
+        workgroup: sys.workgroup ? String(sys.workgroup) : undefined,
+        installedFeatures,
+        services,
+        openWindows
+      }, message.requestId);
+    } catch (error) {
+      sendError(error, message.requestId);
+    }
+  }
+
   function handlePortMessage(message) {
     if (disposed) return;
     if (!isObject(message) || message.protocolVersion !== PROTOCOL_VERSION
@@ -281,6 +327,9 @@
         break;
       case 'runtime.control':
         handleControl(message);
+        break;
+      case 'runtime.inspect':
+        handleInspect(message);
         break;
       case 'runtime.state.restore':
         handleRestore(message);

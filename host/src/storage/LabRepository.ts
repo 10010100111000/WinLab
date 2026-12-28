@@ -600,4 +600,25 @@ export class LabRepository {
       transaction.onabort = () => reject(transaction.error || new Error('Machine snapshot transaction was aborted.'));
     });
   }
+
+  async deleteSnapshotsForLab(labId: string): Promise<void> {
+    const db = await this.openDb();
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('snapshots', 'readwrite');
+      const store = transaction.objectStore('snapshots');
+      const request = store.openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const record = cursor.value as SnapshotRecord;
+        if (record && record.labId === labId) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error || new Error('Could not delete Machine snapshots.'));
+      transaction.onabort = () => reject(transaction.error || new Error('Delete snapshots transaction was aborted.'));
+    });
+  }
 }

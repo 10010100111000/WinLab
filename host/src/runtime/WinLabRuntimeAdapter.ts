@@ -6,10 +6,12 @@ import {
   RuntimeEnvelopeSchema,
   RuntimeHelloSchema,
   RuntimeInitPayloadSchema,
+  RuntimeInspectionSnapshotSchema,
   RuntimeLifecycleEventSchema,
   RuntimeMachineFactsSchema,
   RuntimeProviderSnapshotSchema,
   RuntimeEngineRequestSchema,
+  type RuntimeInspectionSnapshot,
   type RuntimeLifecycleEvent,
   type RuntimeProviderSnapshot,
   type RuntimeInitPayload
@@ -52,6 +54,7 @@ export interface RuntimeMountInput {
   machine: MachineRecord;
   startupMode: 'first-boot' | 'locked' | 'powered-off';
   providerSnapshot?: RuntimeProviderSnapshot | null;
+  provisionSteps?: Array<Record<string, unknown>>;
 }
 
 export interface RuntimeAdapterCallbacks {
@@ -228,6 +231,7 @@ export class WinLabRuntimeAdapter {
       ownershipMode: input.machine.ownershipMode,
       startupMode: input.startupMode,
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
+      ...(input.provisionSteps?.length ? { provisionSteps: input.provisionSteps } : {}),
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
     });
 
@@ -353,6 +357,11 @@ export class WinLabRuntimeAdapter {
       case 'runtime.engine.request':
         await this.handleEngineRequest(message.payload, message.requestId, message.correlationId);
         return;
+      case 'runtime.inspect.result': {
+        const snapshot = RuntimeInspectionSnapshotSchema.parse(message.payload);
+        this.resolvePending(message.requestId, snapshot);
+        return;
+      }
       case 'runtime.error': {
         const payload = message.payload as { code?: string; message?: string };
         const error = new Error(payload?.message || 'WinLab Runtime reported an error.');
@@ -1568,6 +1577,43 @@ export class WinLabRuntimeAdapter {
 
   async lock(): Promise<void> {
     await this.requestControl('lock');
+  }
+
+  async restart(): Promise<void> {
+    await this.requestControl('restart');
+  }
+
+  async shutdown(): Promise<void> {
+    await this.requestControl('shutdown');
+  }
+
+  async boot(): Promise<void> {
+    await this.requestControl('boot');
+  }
+
+  async inspect(): Promise<RuntimeInspectionSnapshot> {
+    if (!this.port || !this.runtimeInitialized || this.disposed) {
+      throw new Error('WinLab Runtime is not ready for inspection.');
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.pending.delete(requestId);
+        reject(new Error('WinLab Runtime inspection request timed out.'));
+      }, REQUEST_TIMEOUT_MS);
+      this.pending.set(requestId, {
+        resolve: value => resolve(value as RuntimeInspectionSnapshot),
+        reject,
+        timer
+      });
+      try {
+        this.send('runtime.inspect', {}, requestId);
+      } catch (error) {
+        window.clearTimeout(timer);
+        this.pending.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   async unmount(): Promise<void> {

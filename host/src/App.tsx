@@ -1,21 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LabRepository } from './storage/LabRepository';
 import { WinLabRuntimeAdapter, type RuntimeAdapterStatus } from './runtime/WinLabRuntimeAdapter';
-import { getMachineRecord, getMachineRecords, type LabRecord, type MachineRecord, type MachineRuntimeState } from './types';
+import {
+  getMachineRecord,
+  getMachineRecords,
+  type LabRecord,
+  type MachineRecord,
+  type MachineRuntimeState
+} from './types';
 import type { RuntimeLifecycleEvent, RuntimeProviderSnapshot } from './runtime/protocol';
+import {
+  createFreshLabProgress,
+  createFreshProgress,
+  type LabMode,
+  type LabProgressState
+} from './labs/labPresentation';
+import { ADD_SECOND_DC_LAB } from './labs/presets/add-second-dc';
+import {
+  evaluateCheckRule,
+  type CheckEvaluationResult
+} from './engine/validation/LabEvaluator';
+import { resetLabToSpecBaseline } from './engine/provisioning/LabProvisioner';
+import { LabTitleBar } from './components/lab/LabTitleBar';
+import { VmTabs, type MachineMenuAction } from './components/lab/VmTabs';
+import { TaskPanel, type TaskPanelView } from './components/lab/TaskPanel';
+import { CredentialsModal } from './components/lab/CredentialsModal';
+import { ResetModal } from './components/lab/ResetModal';
+import { TopologyModal } from './components/lab/TopologyModal';
+import { ExternalArrowIcon, TopologyIcon } from './components/lab/icons';
 
 const RUNTIME_URL = import.meta.env.VITE_WINLAB_RUNTIME_URL || 'http://localhost:4173/index.html';
-
-function powerLabel(state: MachineRecord['powerState']): string {
-  const labels: Record<MachineRecord['powerState'], string> = {
-    stopped: '已关机',
-    starting: '正在启动',
-    running: '运行中',
-    stopping: '正在关机',
-    error: '异常'
-  };
-  return labels[state];
-}
+const PROGRESS_STORAGE_KEY = 'winlab.taskProgress.v1';
 
 function isTransitioning(state: MachineRecord['powerState']): boolean {
   return state === 'starting' || state === 'stopping';
@@ -36,11 +51,37 @@ function statusLabel(status: RuntimeAdapterStatus | 'loading' | 'switching'): st
   return labels[status] || status;
 }
 
+function loadSavedProgress(labId: string): LabProgressState {
+  try {
+    const raw = localStorage.getItem(`${PROGRESS_STORAGE_KEY}:${labId}`);
+    if (!raw) return createFreshLabProgress();
+    const parsed = JSON.parse(raw) as Partial<LabProgressState>;
+    return {
+      guided: {
+        idx: typeof parsed.guided?.idx === 'number' ? parsed.guided.idx : 0,
+        done: Array.isArray(parsed.guided?.done) ? parsed.guided.done : []
+      },
+      challenge: {
+        idx: typeof parsed.challenge?.idx === 'number' ? parsed.challenge.idx : 0,
+        done: Array.isArray(parsed.challenge?.done) ? parsed.challenge.done : []
+      }
+    };
+  } catch {
+    return createFreshLabProgress();
+  }
+}
+
 export default function App() {
   const repository = useMemo(() => new LabRepository(), []);
   const runtimeContainer = useRef<HTMLDivElement | null>(null);
+  const vmSectionRef = useRef<HTMLElement | null>(null);
+  const mainSplitRef = useRef<HTMLElement | null>(null);
   const adapterRef = useRef<WinLabRuntimeAdapter | null>(null);
   const machineTransitionRef = useRef(false);
+  const checkTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const spec = ADD_SECOND_DC_LAB;
 
   const [lab, setLab] = useState<LabRecord | null>(null);
   const [activeMachineId, setActiveMachineId] = useState('');
@@ -48,17 +89,84 @@ export default function App() {
   const [runtimeError, setRuntimeError] = useState('');
   const [savedRevision, setSavedRevision] = useState(0);
   const [switching, setSwitching] = useState(false);
+  const [resetGeneration, setResetGeneration] = useState(0);
 
+  // Ported Lab UI/UX state
+  const [mode, setMode] = useState<LabMode>('guided');
+  const [taskView, setTaskView] = useState<TaskPanelView>('task');
+  const [hintOpen, setHintOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkResult, setCheckResult] = useState<CheckEvaluationResult | null>(null);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [draggingDivider, setDraggingDivider] = useState(false);
+  const [credOpen, setCredOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [topoOpen, setTopoOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState('');
+  const [progress, setProgress] = useState<LabProgressState>(() => loadSavedProgress(spec.id));
+
+  const machines = useMemo(() => (lab ? getMachineRecords(lab) : []), [lab]);
   const activeMachine = lab ? getMachineRecord(lab, activeMachineId) : null;
+  const currentProgress = progress[mode];
 
+  const showToast = useCallback((message: string) => {
+    setToastMsg(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg('');
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  const cancelCheck = useCallback(() => {
+    if (checkTimerRef.current !== null) {
+      window.clearTimeout(checkTimerRef.current);
+      checkTimerRef.current = null;
+    }
+    setChecking(false);
+  }, []);
+
+  useEffect(() => {
+    document.title = spec.title;
+  }, [spec.title]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${PROGRESS_STORAGE_KEY}:${spec.id}`, JSON.stringify(progress));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [spec.id, progress]);
+
+  // Escape closes modals / topology overlay
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (topoOpen) {
+        setTopoOpen(false);
+        return;
+      }
+      if (credOpen) setCredOpen(false);
+      if (resetOpen) setResetOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [topoOpen, credOpen, resetOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (checkTimerRef.current !== null) window.clearTimeout(checkTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Load or initialize LabRecord
   useEffect(() => {
     let cancelled = false;
     repository.loadOrCreateDefault()
       .then(async record => {
         if (cancelled) return;
         machineTransitionRef.current = false;
-        // A browser reload can interrupt a boot or shutdown transition. Recover transitional
-        // Machine states as powered off; the last acknowledged Provider Snapshot remains intact.
         const recoveredMachines = { ...record.runtimeState.machines };
         let didRecover = false;
         for (const [machineId, runtime] of Object.entries(recoveredMachines)) {
@@ -72,11 +180,13 @@ export default function App() {
             didRecover = true;
           }
         }
-        const recovered: LabRecord = didRecover ? {
-          ...record,
-          runtimeState: { ...record.runtimeState, machines: recoveredMachines },
-          metadata: { ...record.metadata, runtimeRevision: record.metadata.runtimeRevision + 1 }
-        } : record;
+        const recovered: LabRecord = didRecover
+          ? {
+              ...record,
+              runtimeState: { ...record.runtimeState, machines: recoveredMachines },
+              metadata: { ...record.metadata, runtimeRevision: record.metadata.runtimeRevision + 1 }
+            }
+          : record;
         if (didRecover) await repository.saveLab(recovered);
         setLab(recovered);
         setActiveMachineId(getMachineRecords(recovered)[0]?.id || '');
@@ -87,52 +197,67 @@ export default function App() {
           setRuntimeError(error instanceof Error ? error.message : String(error));
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [repository]);
 
-  const updateMachinePower = useCallback((machineId: string, event: RuntimeLifecycleEvent) => {
-    machineTransitionRef.current = isTransitioning(event.machinePowerState);
-    const labId = lab?.metadata.id;
-    if (!labId) return;
+  const updateMachinePower = useCallback(
+    (machineId: string, event: RuntimeLifecycleEvent) => {
+      machineTransitionRef.current = isTransitioning(event.machinePowerState);
+      const labId = lab?.metadata.id;
+      if (!labId) return;
 
-    void repository.mutateLab(labId, current => {
-      const machineRuntime = current.runtimeState.machines[machineId];
-      if (!machineRuntime) return { value: current, changed: false };
-      current.runtimeState.machines[machineId] = {
-        ...machineRuntime,
-        powerState: event.machinePowerState,
-        bootState: event.bootState || machineRuntime.bootState,
-        revision: machineRuntime.revision + 1
-      } as MachineRuntimeState;
-      current.metadata.runtimeRevision += 1;
-      return { value: current, changed: true };
-    }).then(setLab).catch(error => {
-      setRuntimeError(error instanceof Error ? error.message : String(error));
-    });
-  }, [repository, lab?.metadata.id]);
+      void repository
+        .mutateLab(labId, current => {
+          const machineRuntime = current.runtimeState.machines[machineId];
+          if (!machineRuntime) return { value: current, changed: false };
+          current.runtimeState.machines[machineId] = {
+            ...machineRuntime,
+            powerState: event.machinePowerState,
+            bootState: event.bootState || machineRuntime.bootState,
+            revision: machineRuntime.revision + 1
+          } as MachineRuntimeState;
+          current.metadata.runtimeRevision += 1;
+          return { value: current, changed: true };
+        })
+        .then(setLab)
+        .catch(error => {
+          setRuntimeError(error instanceof Error ? error.message : String(error));
+        });
+    },
+    [repository, lab?.metadata.id]
+  );
 
-  const markMachineError = useCallback((machineId: string, error: Error) => {
-    machineTransitionRef.current = false;
-    setRuntimeError(error.message);
-    const labId = lab?.metadata.id;
-    if (!labId) return;
+  const markMachineError = useCallback(
+    (machineId: string, error: Error) => {
+      machineTransitionRef.current = false;
+      setRuntimeError(error.message);
+      const labId = lab?.metadata.id;
+      if (!labId) return;
 
-    void repository.mutateLab(labId, current => {
-      const machineRuntime = current.runtimeState.machines[machineId];
-      if (!machineRuntime) return { value: current, changed: false };
-      current.runtimeState.machines[machineId] = {
-        ...machineRuntime,
-        powerState: 'error',
-        bootState: 'failed',
-        revision: machineRuntime.revision + 1
-      } as MachineRuntimeState;
-      current.metadata.runtimeRevision += 1;
-      return { value: current, changed: true };
-    }).then(setLab).catch(saveError => {
-      setRuntimeError(saveError instanceof Error ? saveError.message : String(saveError));
-    });
-  }, [repository, lab?.metadata.id]);
+      void repository
+        .mutateLab(labId, current => {
+          const machineRuntime = current.runtimeState.machines[machineId];
+          if (!machineRuntime) return { value: current, changed: false };
+          current.runtimeState.machines[machineId] = {
+            ...machineRuntime,
+            powerState: 'error',
+            bootState: 'failed',
+            revision: machineRuntime.revision + 1
+          } as MachineRuntimeState;
+          current.metadata.runtimeRevision += 1;
+          return { value: current, changed: true };
+        })
+        .then(setLab)
+        .catch(saveError => {
+          setRuntimeError(saveError instanceof Error ? saveError.message : String(saveError));
+        });
+    },
+    [repository, lab?.metadata.id]
+  );
 
+  // Mount active machine's real Windows desktop iframe
   useEffect(() => {
     if (!lab || !activeMachine || !runtimeContainer.current) return;
     let cancelled = false;
@@ -158,15 +283,23 @@ export default function App() {
         const snapshot = await repository.getSnapshot(lab.metadata.id, activeMachine.id);
         if (cancelled || !runtimeContainer.current) return;
 
-        const startupMode = activeMachine.powerState === 'running'
-          ? 'locked'
-          : snapshot ? 'powered-off' : 'first-boot';
+        const startupMode =
+          activeMachine.powerState === 'running'
+            ? 'locked'
+            : snapshot
+              ? 'powered-off'
+              : 'first-boot';
+
+        const machineProvisionSteps = !snapshot
+          ? (spec.setup.machineActions[activeMachine.id] as Array<Record<string, unknown>> | undefined)
+          : undefined;
 
         await adapter.mount(runtimeContainer.current, {
           labId: lab.metadata.id,
           machine: activeMachine,
           startupMode,
-          providerSnapshot: snapshot
+          providerSnapshot: snapshot,
+          provisionSteps: machineProvisionSteps
         });
       } catch (error) {
         if (!cancelled) {
@@ -183,7 +316,7 @@ export default function App() {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       });
     };
-  }, [lab?.metadata.id, activeMachineId, repository, updateMachinePower, markMachineError]);
+  }, [lab?.metadata.id, activeMachineId, resetGeneration, repository, updateMachinePower, markMachineError]);
 
   const selectMachine = async (machineId: string) => {
     if (!lab || machineId === activeMachineId || switching || machineTransitionRef.current) return;
@@ -196,15 +329,15 @@ export default function App() {
     const currentAdapter = adapterRef.current;
     try {
       if (currentAdapter) {
-        if (currentMachine?.powerState === 'running'
-          && ['ready', 'dirty'].includes(currentAdapter.currentStatus)) {
+        if (
+          currentMachine?.powerState === 'running' &&
+          ['ready', 'dirty'].includes(currentAdapter.currentStatus)
+        ) {
           await currentAdapter.lock();
         }
         await currentAdapter.unmount();
         adapterRef.current = null;
       }
-
-      // activeMachineId is Lab Session state, not part of the persisted Lab Package.
       setActiveMachineId(machineId);
     } catch (error) {
       setRuntimeStatus('failed');
@@ -214,23 +347,222 @@ export default function App() {
     }
   };
 
-  const saveCurrentMachine = async () => {
-    if (!adapterRef.current) return;
-    setRuntimeError('');
+  const handleMachineAction = async (machine: MachineRecord, action: MachineMenuAction) => {
+    if (action === 'save') {
+      if (!adapterRef.current || machine.id !== activeMachineId) return;
+      setRuntimeError('');
+      try {
+        await adapterRef.current.flush();
+        showToast(`Saved snapshot for ${machine.displayName}.`);
+      } catch (error) {
+        setRuntimeError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    if (action === 'lock') {
+      if (!adapterRef.current || machine.id !== activeMachineId) return;
+      try {
+        await adapterRef.current.lock();
+        showToast(`${machine.displayName} locked.`);
+      } catch (error) {
+        setRuntimeError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    if (action === 'restart') {
+      if (!adapterRef.current || machine.id !== activeMachineId) {
+        showToast(`Switch to ${machine.displayName} first to restart it.`);
+        return;
+      }
+      try {
+        await adapterRef.current.restart();
+        showToast(`Restarting ${machine.displayName}…`);
+      } catch (error) {
+        setRuntimeError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    if (action === 'stop') {
+      if (!adapterRef.current || machine.id !== activeMachineId) {
+        showToast(`Switch to ${machine.displayName} first to stop it.`);
+        return;
+      }
+      try {
+        await adapterRef.current.shutdown();
+        showToast(`Shutting down ${machine.displayName}…`);
+      } catch (error) {
+        setRuntimeError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    showToast(`${action} on ${machine.displayName} is ready.`);
+  };
+
+  const handleSendCtrlAltDel = async () => {
+    if (!activeMachine) return;
+    if (adapterRef.current && activeMachine.powerState === 'running') {
+      try {
+        await adapterRef.current.lock();
+        showToast(`Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
+        return;
+      } catch {
+        // Fall through to toast
+      }
+    }
+    showToast(`Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
+  };
+
+  const handleToggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+      return;
+    }
+    const el = vmSectionRef.current;
+    if (el?.requestFullscreen) {
+      void el.requestFullscreen().catch(() => showToast("Fullscreen isn't available here."));
+    } else {
+      showToast("Fullscreen isn't available here.");
+    }
+  };
+
+  const handleCopyCredential = (value: string) => {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value).then(
+        () => showToast(`Copied: ${value}`),
+        () => showToast(`Copied: ${value}`)
+      );
+    } else {
+      showToast(`Copied: ${value}`);
+    }
+  };
+
+  // TaskPanel actions
+  const handleGoToTask = (idx: number) => {
+    cancelCheck();
+    setCheckResult(null);
+    setProgress(prev => ({
+      ...prev,
+      [mode]: { ...prev[mode], idx }
+    }));
+    setTaskView('task');
+    setHintOpen(false);
+  };
+
+  const handlePrimaryCheck = async () => {
+    if (checking || !lab) return;
+    const task = spec.tasks[currentProgress.idx];
+    if (!task) return;
+
+    setChecking(true);
+    setCheckResult(null);
+
     try {
-      await adapterRef.current.flush();
+      const latestLab = (await repository.getLab(lab.metadata.id)) ?? lab;
+      const result = await evaluateCheckRule(task.check, {
+        lab: latestLab,
+        inspectMachine: async machineId => {
+          if (machineId === activeMachineId && adapterRef.current) {
+            return adapterRef.current.inspect();
+          }
+          return null;
+        },
+        getStoredSnapshot: async machineId => repository.getSnapshot(latestLab.metadata.id, machineId)
+      });
+
+      setChecking(false);
+      if (!result.passed) {
+        setCheckResult(result);
+        return;
+      }
+
+      setCheckResult(null);
+      setHintOpen(false);
+      setProgress(prev => {
+        const current = prev[mode];
+        const done = current.done.includes(current.idx)
+          ? current.done
+          : [...current.done, current.idx];
+        const isLast = current.idx >= spec.tasks.length - 1;
+        if (isLast) {
+          setTaskView('complete');
+          return { ...prev, [mode]: { ...current, done } };
+        }
+        setTaskView('task');
+        return { ...prev, [mode]: { idx: current.idx + 1, done } };
+      });
+    } catch (error) {
+      setChecking(false);
+      setCheckResult({
+        passed: false,
+        items: [
+          {
+            label: 'Verification failed',
+            passed: false,
+            detail: error instanceof Error ? error.message : String(error)
+          }
+        ]
+      });
+    }
+  };
+
+  const handleSwitchMode = () => {
+    cancelCheck();
+    setCheckResult(null);
+    setHintOpen(false);
+    setTaskView('task');
+    if (mode === 'guided') {
+      setMode('challenge');
+      setProgress(prev => ({ ...prev, challenge: createFreshProgress() }));
+    } else {
+      setMode('guided');
+    }
+  };
+
+  const handleResetConfirm = async () => {
+    setResetOpen(false);
+    cancelCheck();
+    setCheckResult(null);
+    setMode('guided');
+    setTaskView('task');
+    setHintOpen(false);
+    setProgress(createFreshLabProgress());
+
+    try {
+      if (adapterRef.current) {
+        await adapterRef.current.unmount();
+        adapterRef.current = null;
+      }
+      const freshLab = await resetLabToSpecBaseline(spec, repository);
+      setLab(freshLab);
+      setActiveMachineId(getMachineRecords(freshLab)[0]?.id || '');
+      setResetGeneration(g => g + 1);
+      showToast('Lab reset to baseline.');
     } catch (error) {
       setRuntimeError(error instanceof Error ? error.message : String(error));
     }
   };
 
-  const lockCurrentMachine = async () => {
-    if (!adapterRef.current) return;
-    try {
-      await adapterRef.current.lock();
-    } catch (error) {
-      setRuntimeError(error instanceof Error ? error.message : String(error));
-    }
+  // Divider pointer drag
+  const handleDividerPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const divider = event.currentTarget;
+    divider.setPointerCapture(event.pointerId);
+    setDraggingDivider(true);
+    event.preventDefault();
+  };
+
+  const handleDividerPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingDivider || !mainSplitRef.current) return;
+    const rect = mainSplitRef.current.getBoundingClientRect();
+    const pct = Math.max(38, Math.min(84, ((event.clientX - rect.left) / rect.width) * 100));
+    document.documentElement.style.setProperty('--vm-width', `${pct}%`);
+  };
+
+  const handleDividerPointerUp = () => {
+    if (draggingDivider) setDraggingDivider(false);
   };
 
   if (!lab) {
@@ -242,73 +574,155 @@ export default function App() {
     );
   }
 
+  const activeIndex = machines.findIndex(m => m.id === activeMachineId);
+  const disableMachineSwitch =
+    switching || (!!activeMachine && isTransitioning(activeMachine.powerState));
+
+  const dynamicCredentials = machines.map(machine => {
+    const preset = spec.credentials.find(
+      c => c.machine.toLowerCase() === machine.displayName.toLowerCase()
+    );
+    return (
+      preset ?? {
+        machine: machine.displayName,
+        username: 'Administrator',
+        password: 'Set on first boot'
+      }
+    );
+  });
+
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">AD</div>
-          <div>
-            <div className="brand-name">{lab.metadata.name}</div>
-            <div className="brand-subtitle">Windows Server Runtime</div>
-          </div>
-        </div>
+    <div
+      className={`app-shell${panelCollapsed ? ' panel-collapsed' : ''}${draggingDivider ? ' dragging-divider' : ''}`}
+    >
+      {/* TopBarPlaceholder — preserves .brand-name for global nav later */}
+      <div className="topbar-placeholder">
+        <span className="brand-name">{lab.metadata.name}</span>
+      </div>
 
-        <div className="machine-switcher" aria-label="机器切换">
-          {getMachineRecords(lab).map(machine => (
+      {/* LabTitleBar */}
+      <LabTitleBar
+        title={spec.title}
+        onOpenCredentials={() => setCredOpen(true)}
+        onOpenReset={() => setResetOpen(true)}
+      />
+
+      {/* Main split: (VmTabs + VmDisplay) | divider | TaskPanel */}
+      <main className="main" ref={mainSplitRef}>
+        <section className="vm-section" ref={vmSectionRef} aria-label="Lab machines">
+          <VmTabs
+            machines={machines}
+            activeMachineId={activeMachineId}
+            disabled={disableMachineSwitch}
+            canSaveActive={!!adapterRef.current && !disableMachineSwitch}
+            canLockActive={!!adapterRef.current && !switching && activeMachine?.powerState === 'running'}
+            onSelectMachine={machineId => void selectMachine(machineId)}
+            onMachineAction={(machine, action) => void handleMachineAction(machine, action)}
+            onSendCtrlAltDel={() => void handleSendCtrlAltDel()}
+            onToggleFullscreen={handleToggleFullscreen}
+          />
+
+          <div className="vm-display">
+            <div className="runtime-container" ref={runtimeContainer}>
+              {!activeMachine && <div className="loading-screen">请选择一台机器。</div>}
+            </div>
+            {runtimeError && (
+              <div className="runtime-error-banner" role="alert">
+                <span>{runtimeError}</span>
+                <button type="button" className="btn-ghost" onClick={() => setRuntimeError('')}>
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="vm-status">
+            <div className="vm-status-meta">
+              <span>{activeMachine?.displayName || '—'}</span>
+              <span>·</span>
+              <span>
+                VM {activeIndex >= 0 ? activeIndex + 1 : 0} of {machines.length}
+              </span>
+              <span className={`runtime-status ${runtimeStatus}`}>
+                {statusLabel(runtimeStatus)}
+              </span>
+              {savedRevision > 0 && <span>rev {savedRevision}</span>}
+            </div>
+
             <button
-              className={'machine-tab' + (machine.id === activeMachineId ? ' active' : '')}
-              key={machine.id}
-              onClick={() => void selectMachine(machine.id)}
-              disabled={switching || (!!activeMachine && isTransitioning(activeMachine.powerState))}
+              className="topo-btn"
               type="button"
+              aria-haspopup="dialog"
+              onClick={() => setTopoOpen(true)}
             >
-              <span className={'power-dot ' + machine.powerState} />
-              <span className="machine-name">{machine.displayName}</span>
-              <span className="machine-power">{powerLabel(machine.powerState)}</span>
+              <TopologyIcon />
+              AD Topology
+              <ExternalArrowIcon />
             </button>
-          ))}
-        </div>
+          </div>
+        </section>
 
-        <div className="topbar-right">
-          <span className={'runtime-status ' + runtimeStatus}>{statusLabel(runtimeStatus)}</span>
-          <button className="tool-button" onClick={() => void saveCurrentMachine()} disabled={!adapterRef.current || switching || (!!activeMachine && isTransitioning(activeMachine.powerState))} type="button">
-            保存
-          </button>
-          <button className="tool-button secondary" onClick={() => void lockCurrentMachine()} disabled={!adapterRef.current || switching || activeMachine?.powerState !== 'running'} type="button">
-            锁定
-          </button>
-        </div>
-      </header>
+        <div
+          className={`divider${draggingDivider ? ' dragging' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize panels"
+          onPointerDown={handleDividerPointerDown}
+          onPointerMove={handleDividerPointerMove}
+          onPointerUp={handleDividerPointerUp}
+          onPointerCancel={handleDividerPointerUp}
+        />
 
-      <main className="workspace">
-        <div className="runtime-container" ref={runtimeContainer}>
-          {!activeMachine && <div className="empty-state">请选择一台机器。</div>}
-        </div>
-
-        <aside className="floating-panel">
-          <div className="panel-grip" />
-          <div className="panel-heading">
-            <span className="panel-icon">▣</span>
-            <span>机器状态</span>
-          </div>
-          <div className="panel-machine">{activeMachine?.displayName || '—'}</div>
-          <div className="panel-row">
-            <span>电源</span>
-            <strong>{activeMachine ? powerLabel(activeMachine.powerState) : '—'}</strong>
-          </div>
-          <div className="panel-row">
-            <span>Runtime</span>
-            <strong>{statusLabel(runtimeStatus)}</strong>
-          </div>
-          <div className="panel-row">
-            <span>已保存版本</span>
-            <strong className="revision">{savedRevision || '—'}</strong>
-          </div>
-          <div className="panel-divider" />
-          <div className="panel-footnote">机器切换会先保存当前状态。每台机器使用独立的 Runtime Snapshot。</div>
-          {runtimeError && <div className="panel-error">{runtimeError}</div>}
-        </aside>
+        <TaskPanel
+          tasks={spec.tasks}
+          mode={mode}
+          progress={currentProgress}
+          view={taskView}
+          hintOpen={hintOpen}
+          checking={checking}
+          checkResult={checkResult}
+          collapsed={panelCollapsed}
+          onSetCollapsed={setPanelCollapsed}
+          onGoToTask={handleGoToTask}
+          onSetView={view => {
+            setCheckResult(null);
+            setTaskView(view);
+          }}
+          onPrimaryCheck={() => void handlePrimaryCheck()}
+          onToggleHint={() => {
+            setTaskView('task');
+            setHintOpen(open => !open);
+          }}
+          onSwitchMode={handleSwitchMode}
+          onRunAgain={() => void handleResetConfirm()}
+        />
       </main>
+
+      <TopologyModal
+        open={topoOpen}
+        lab={lab}
+        machines={machines}
+        activeMachineId={activeMachineId}
+        fallbackDomain={spec.domain || 'contoso.local'}
+        onClose={() => setTopoOpen(false)}
+      />
+
+      <CredentialsModal
+        open={credOpen}
+        credentials={dynamicCredentials}
+        onClose={() => setCredOpen(false)}
+        onCopy={handleCopyCredential}
+      />
+
+      <ResetModal
+        open={resetOpen}
+        onCancel={() => setResetOpen(false)}
+        onConfirm={() => void handleResetConfirm()}
+      />
+
+      <div className={`toast${toastMsg ? ' show' : ''}`} role="status">
+        {toastMsg}
+      </div>
     </div>
   );
 }

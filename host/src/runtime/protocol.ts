@@ -55,10 +55,29 @@ export const RuntimeInitPayloadSchema = z.object({
   ownershipMode: z.literal('legacy-isolated'),
   startupMode: z.enum(['first-boot', 'locked', 'powered-off']),
   providerSnapshot: RuntimeProviderSnapshotSchema.optional(),
+  provisionSteps: z.array(z.record(z.string(), z.unknown())).optional(),
   capabilities: z.array(z.string())
 });
 
 export type RuntimeInitPayload = z.infer<typeof RuntimeInitPayloadSchema>;
+
+export const RuntimeInspectionSnapshotSchema = z.object({
+  machineId: z.string().min(1),
+  computerName: z.string(),
+  pendingComputerName: z.string().optional(),
+  domain: z.string().optional(),
+  workgroup: z.string().optional(),
+  installedFeatures: z.array(z.string()),
+  services: z.record(z.string(), z.string()),
+  openWindows: z.array(
+    z.object({
+      appId: z.string(),
+      title: z.string()
+    })
+  )
+});
+
+export type RuntimeInspectionSnapshot = z.infer<typeof RuntimeInspectionSnapshotSchema>;
 
 export const RuntimeMachineFactsSchema = z.object({
   providerId: z.literal('winlab'),

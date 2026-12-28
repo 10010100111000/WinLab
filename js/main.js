@@ -22,10 +22,38 @@
     screen.appendChild(panel);
   }
 
+  function applyProvisionSteps(steps) {
+    if (!Array.isArray(steps) || !steps.length || !WS.state) return;
+    for (const step of steps) {
+      if (!step || typeof step !== 'object') continue;
+      if (step.action === 'os.setIdentity') {
+        if (typeof step.computerName === 'string' && step.computerName) {
+          WS.state.system.computerName = step.computerName;
+        }
+        if (typeof step.adminPassword === 'string' && step.adminPassword) {
+          WS.state.system.adminPassword = step.adminPassword;
+        }
+        if (typeof step.workgroup === 'string' && step.workgroup) {
+          WS.state.system.workgroup = step.workgroup;
+        }
+        if (step.skipOobe !== false) {
+          WS.state.meta.oobeDone = true;
+        }
+      } else if (step.action === 'os.installFeatures' && Array.isArray(step.features)) {
+        if (WS.features && typeof WS.features.install === 'function') {
+          WS.features.install(step.features, { includeManagementTools: step.includeManagementTools !== false });
+        }
+      }
+    }
+  }
+
   async function startHosted() {
     try {
       const init = await WS.runtime.start();
       WS.store.load(init.providerSnapshot ? init.providerSnapshot.data : null);
+      if (!init.providerSnapshot && Array.isArray(init.provisionSteps)) {
+        applyProvisionSteps(init.provisionSteps);
+      }
       await WS.runtime.attachStore(WS.state);
 
       switch (init.startupMode) {
