@@ -55,6 +55,7 @@ export interface RuntimeMountInput {
   startupMode: 'first-boot' | 'locked' | 'powered-off';
   providerSnapshot?: RuntimeProviderSnapshot | null;
   provisionSteps?: Array<Record<string, unknown>>;
+  labCapabilities?: string[];
 }
 
 export interface RuntimeAdapterCallbacks {
@@ -232,6 +233,7 @@ export class WinLabRuntimeAdapter {
       startupMode: input.startupMode,
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
       ...(input.provisionSteps?.length ? { provisionSteps: input.provisionSteps } : {}),
+      ...(input.labCapabilities?.length ? { labCapabilities: input.labCapabilities } : {}),
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
     });
 

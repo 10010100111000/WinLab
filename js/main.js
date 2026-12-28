@@ -50,6 +50,9 @@
   async function startHosted() {
     try {
       const init = await WS.runtime.start();
+      if (WS.plugins && typeof WS.plugins.configure === 'function') {
+        WS.plugins.configure(init.labCapabilities || null);
+      }
       WS.store.load(init.providerSnapshot ? init.providerSnapshot.data : null);
       if (!init.providerSnapshot && Array.isArray(init.provisionSteps)) {
         applyProvisionSteps(init.provisionSteps);

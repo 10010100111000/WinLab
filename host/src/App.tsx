@@ -21,6 +21,7 @@ import {
   type CheckEvaluationResult
 } from './engine/validation/LabEvaluator';
 import { resetLabToSpecBaseline } from './engine/provisioning/LabProvisioner';
+import { hostPlugins } from './engine/plugins/PluginRegistry';
 import { LabTitleBar } from './components/lab/LabTitleBar';
 import { VmTabs, type MachineMenuAction } from './components/lab/VmTabs';
 import { TaskPanel, type TaskPanelView } from './components/lab/TaskPanel';
@@ -291,6 +292,8 @@ export default function App() {
               ? 'powered-off'
               : 'first-boot';
 
+        await hostPlugins.loadCapabilities(spec.capabilities);
+
         const machineProvisionSteps = !snapshot
           ? (spec.setup.machineActions[activeMachine.id] as Array<Record<string, unknown>> | undefined)
           : undefined;
@@ -300,7 +303,8 @@ export default function App() {
           machine: activeMachine,
           startupMode,
           providerSnapshot: snapshot,
-          provisionSteps: machineProvisionSteps
+          provisionSteps: machineProvisionSteps,
+          labCapabilities: spec.capabilities
         });
       } catch (error) {
         if (!cancelled) {

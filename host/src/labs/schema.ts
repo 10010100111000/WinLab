@@ -210,6 +210,7 @@ export const LabPackageSpecSchema = z.object({
   domain: z.string().optional(),
   difficulty: z.enum(['beginner', 'intermediate', 'advanced']).default('intermediate'),
   estimatedMinutes: z.number().int().positive().default(20),
+  capabilities: z.array(z.string().min(1)).default(['ad', 'dns']),
   topology: z.object({
     segments: z.array(LabSegmentSpecSchema).min(1),
     machines: z.array(LabMachineSpecSchema).min(1)

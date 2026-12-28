@@ -56,6 +56,7 @@ export const RuntimeInitPayloadSchema = z.object({
   startupMode: z.enum(['first-boot', 'locked', 'powered-off']),
   providerSnapshot: RuntimeProviderSnapshotSchema.optional(),
   provisionSteps: z.array(z.record(z.string(), z.unknown())).optional(),
+  labCapabilities: z.array(z.string()).optional(),
   capabilities: z.array(z.string())
 });
 
