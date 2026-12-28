@@ -214,7 +214,7 @@ async function evalRule(
           const objClass = obj.objectClasses.map(c => c.toLowerCase());
           if (!objClass.includes(wantedClass.toLowerCase())) continue;
           const nameAttr = obj.attributes.name?.[0] ?? obj.attributes.cn?.[0] ?? obj.attributes.ou?.[0] ?? obj.attributes.sAMAccountName?.[0];
-          const nameStr = typeof nameAttr === 'string' ? nameAttr : '';
+          const nameStr = typeof nameAttr?.value === 'string' ? nameAttr.value : '';
           if (eqIgnoreCase(nameStr, rule.name)) {
             if (!rule.parentOu || obj.distinguishedName.toLowerCase().includes(`ou=${rule.parentOu.toLowerCase()}`)) {
               found = true;

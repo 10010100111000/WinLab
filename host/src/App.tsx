@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LabRepository } from './storage/LabRepository';
 import { WinLabRuntimeAdapter, type RuntimeAdapterStatus } from './runtime/WinLabRuntimeAdapter';
 import {
@@ -26,8 +26,9 @@ import { VmTabs, type MachineMenuAction } from './components/lab/VmTabs';
 import { TaskPanel, type TaskPanelView } from './components/lab/TaskPanel';
 import { CredentialsModal } from './components/lab/CredentialsModal';
 import { ResetModal } from './components/lab/ResetModal';
-import { TopologyModal } from './components/lab/TopologyModal';
 import { ExternalArrowIcon, TopologyIcon } from './components/lab/icons';
+
+const BloodHoundModal = lazy(() => import('./components/bloodhound/BloodHoundModal'));
 
 const RUNTIME_URL = import.meta.env.VITE_WINLAB_RUNTIME_URL || 'http://localhost:4173/index.html';
 const PROGRESS_STORAGE_KEY = 'winlab.taskProgress.v1';
@@ -698,14 +699,25 @@ export default function App() {
         />
       </main>
 
-      <TopologyModal
-        open={topoOpen}
-        lab={lab}
-        machines={machines}
-        activeMachineId={activeMachineId}
-        fallbackDomain={spec.domain || 'contoso.local'}
-        onClose={() => setTopoOpen(false)}
-      />
+      {topoOpen && (
+        <Suspense
+          fallback={
+            <div className="topo-overlay">
+              <div className="loading-screen">Loading BloodHound Graph…</div>
+            </div>
+          }
+        >
+          <BloodHoundModal
+            open={topoOpen}
+            lab={lab}
+            machines={machines}
+            activeMachineId={activeMachineId}
+            fallbackDomain={spec.domain || 'contoso.local'}
+            onClose={() => setTopoOpen(false)}
+            onSelectMachine={machineId => void selectMachine(machineId)}
+          />
+        </Suspense>
+      )}
 
       <CredentialsModal
         open={credOpen}
