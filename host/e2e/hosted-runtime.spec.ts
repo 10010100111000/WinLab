@@ -1408,7 +1408,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     ] as Array<[string, string[]]>) {
       let output = '';
       const code = await ws.term.native(name).run(args, { writeLine: (line: string) => { output += line + '\n'; } });
-      outcomes.push({ name, code, output });
+      outcomes.push({ command: [name, ...args].join(' '), code, output });
     }
     let rejectedImport = false;
     try { ws.store.importJSON(JSON.stringify({ meta: {}, ad: {} })); } catch { rejectedImport = true; }
@@ -1420,7 +1420,19 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     return { outcomes, rejectedImport, rejectedSnapshot, reset, unchanged: before === JSON.stringify(ws.state),
       sameRevision: revision === (await ws.directory.domain()).directoryRevision };
   });
+  const hostedReads = new Map([
+    ['whoami /all', 'USER INFORMATION'],
+    ['net user', 'User accounts for'],
+    ['net group', 'Group Accounts for'],
+    ['net accounts /domain', 'Lockout observation window']
+  ]);
   for (const outcome of legacyBoundary.outcomes) {
+    const heading = hostedReads.get(outcome.command);
+    if (heading) {
+      expect(outcome.code, outcome.command + outcome.output).toBe(0);
+      expect(outcome.output).toContain(heading);
+      continue;
+    }
     expect(outcome.code).not.toBe(0);
     expect(outcome.output).toContain('not implemented for Hosted domain services');
   }

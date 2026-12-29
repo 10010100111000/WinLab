@@ -9,6 +9,7 @@ import {
   type MachineRuntimeState
 } from './types';
 import type { RuntimeLifecycleEvent, RuntimeProviderSnapshot } from './runtime/protocol';
+import { applyMachineLifecycle } from './runtime/MachineLifecycle';
 import {
   createFreshLabProgress,
   createFreshProgress,
@@ -214,18 +215,13 @@ export default function App() {
 
       void repository
         .mutateLab(labId, current => {
-          const machineRuntime = current.runtimeState.machines[machineId];
-          if (!machineRuntime) return { value: current, changed: false };
-          current.runtimeState.machines[machineId] = {
-            ...machineRuntime,
-            powerState: event.machinePowerState,
-            bootState: event.bootState || machineRuntime.bootState,
-            revision: machineRuntime.revision + 1
-          } as MachineRuntimeState;
-          current.metadata.runtimeRevision += 1;
-          return { value: current, changed: true };
+          const changed = applyMachineLifecycle(current, machineId, event);
+          return { value: current, changed };
         })
-        .then(setLab)
+        .then(updated => {
+          setLab(updated);
+          setRuntimeError('');
+        })
         .catch(error => {
           setRuntimeError(error instanceof Error ? error.message : String(error));
         });
@@ -242,16 +238,8 @@ export default function App() {
 
       void repository
         .mutateLab(labId, current => {
-          const machineRuntime = current.runtimeState.machines[machineId];
-          if (!machineRuntime) return { value: current, changed: false };
-          current.runtimeState.machines[machineId] = {
-            ...machineRuntime,
-            powerState: 'error',
-            bootState: 'failed',
-            revision: machineRuntime.revision + 1
-          } as MachineRuntimeState;
-          current.metadata.runtimeRevision += 1;
-          return { value: current, changed: true };
+          const changed = applyMachineLifecycle(current, machineId, { machinePowerState: 'error', bootState: 'failed' });
+          return { value: current, changed };
         })
         .then(setLab)
         .catch(saveError => {
@@ -295,6 +283,7 @@ export default function App() {
               : 'first-boot';
 
         await hostPlugins.loadCapabilities(spec.capabilities);
+        if (cancelled || !runtimeContainer.current) return;
 
         const machineProvisionSteps = !snapshot
           ? (spec.setup.machineActions[activeMachine.id] as Array<Record<string, unknown>> | undefined)
@@ -470,6 +459,7 @@ export default function App() {
     try {
       const latestLab = (await repository.getLab(lab.metadata.id)) ?? lab;
       const result = await evaluateCheckRule(task.check, {
+        capabilities: spec.capabilities,
         lab: latestLab,
         inspectMachine: async machineId => {
           if (machineId === activeMachineId && adapterRef.current) {
@@ -532,11 +522,6 @@ export default function App() {
   const handleResetConfirm = async () => {
     setResetOpen(false);
     cancelCheck();
-    setCheckResult(null);
-    setMode('guided');
-    setTaskView('task');
-    setHintOpen(false);
-    setProgress(createFreshLabProgress());
 
     try {
       if (adapterRef.current) {
@@ -545,12 +530,18 @@ export default function App() {
       }
       const freshLab = await resetLabToSpecBaseline(spec, repository);
       lsassSessionEngine.clearLab(spec.id);
+      setCheckResult(null);
+      setMode('guided');
+      setTaskView('task');
+      setHintOpen(false);
+      setProgress(createFreshLabProgress());
       setLab(freshLab);
       setActiveMachineId(getMachineRecords(freshLab)[0]?.id || '');
       setResetGeneration(g => g + 1);
       showToast('Lab reset to baseline.');
     } catch (error) {
-      setRuntimeError(error instanceof Error ? error.message : String(error));
+      if (!adapterRef.current) setResetGeneration(g => g + 1);
+      showToast('Lab reset failed. ' + (error instanceof Error ? error.message : String(error)));
     }
   };
 
