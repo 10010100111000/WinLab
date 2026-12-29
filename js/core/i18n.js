@@ -188,12 +188,76 @@
     return s;
   }
 
+  // Reverse map for already-rendered text that was never bound (direct
+  // textContent / innerHTML writes). First key wins on duplicate values;
+  // bound nodes below keep their exact key and never go through this map.
+  const EN = {};
+  for (const k of Object.keys(ZH)) if (!(ZH[k] in EN)) EN[ZH[k]] = k;
+
+  // Bound text nodes / attributes, registered by the element builder for
+  // every translatable string regardless of siblings or icons. WeakRefs so
+  // discarded UI does not leak; dead entries are pruned on refresh.
+  const boundText = new Set();
+  const boundAttr = new Set();
+
+  function bindText(node, key) {
+    if (node && has(key)) boundText.add({ ref: new WeakRef(node), key });
+  }
+  function bindAttr(el, attr, key) {
+    if (el && has(key)) boundAttr.add({ ref: new WeakRef(el), attr, key });
+  }
+
+  // Translate a rendered string in either direction: exact dictionary match
+  // (English key or Chinese value), or ' · '-joined segments that are all
+  // known (window titles like 'Server Manager · Dashboard'). Surrounding
+  // whitespace is preserved. Returns null when nothing is known.
+  function translateRendered(s) {
+    if (typeof s !== 'string') return null;
+    const m = s.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    const core = m[2];
+    if (!core) return null;
+    const one = part => {
+      if (ZH[part]) return lang === 'zh' ? ZH[part] : part;
+      if (EN[part]) return lang === 'zh' ? part : EN[part];
+      return null;
+    };
+    const direct = one(core);
+    if (direct != null) return m[1] + direct + m[3];
+    if (core.includes('·')) {
+      const parts = core.split(/\s*·\s*/);
+      const out = parts.map(one);
+      if (out.every(p => p != null)) return m[1] + out.join(' · ') + m[3];
+    }
+    return null;
+  }
+
+  // Subtrees whose text is user/command content, never UI chrome.
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'PRE', 'CODE']);
+  function isSkipped(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (SKIP_TAGS.has(el.tagName)) return true;
+    if (el.getAttribute && el.getAttribute('contenteditable') === 'true') return true;
+    if (el.classList && el.classList.contains('term-out')) return true;
+    return false;
+  }
+
   function refreshDom(root) {
     const scope = root || document;
-    if (!scope || !scope.querySelectorAll) return;
+    if (!scope) return;
+    for (const entry of boundText) {
+      const node = entry.ref.deref();
+      if (!node || node.isConnected === false) { boundText.delete(entry); continue; }
+      node.nodeValue = t(entry.key);
+    }
+    for (const entry of boundAttr) {
+      const el = entry.ref.deref();
+      if (!el || el.isConnected === false) { boundAttr.delete(entry); continue; }
+      el[entry.attr] = t(entry.key);
+    }
+    if (!scope.querySelectorAll) return;
     scope.querySelectorAll('[data-i18n]').forEach(el => {
       const key = el.getAttribute('data-i18n');
-      if (key != null) el.textContent = t(key);
+      if (key != null && !el.children.length) el.textContent = t(key);
     });
     scope.querySelectorAll('[data-i18n-title]').forEach(el => {
       const key = el.getAttribute('data-i18n-title');
@@ -203,9 +267,33 @@
       const key = el.getAttribute('data-i18n-placeholder');
       if (key != null) el.placeholder = t(key);
     });
+    // Fallback for unbound rendered UI text (direct textContent/innerHTML).
+    const walk = node => {
+      for (const child of Array.from(node.childNodes || [])) {
+        if (child.nodeType === 3) {
+          const next = translateRendered(child.nodeValue);
+          if (next != null && next !== child.nodeValue) child.nodeValue = next;
+        } else if (child.nodeType === 1 && !isSkipped(child)) {
+          for (const attr of ['title', 'placeholder', 'aria-label']) {
+            const cur = attr === 'aria-label'
+              ? (child.getAttribute && child.getAttribute(attr)) : child[attr];
+            if (cur) {
+              const next = translateRendered(cur);
+              if (next != null && next !== cur) {
+                if (attr === 'aria-label') child.setAttribute(attr, next);
+                else child[attr] = next;
+              }
+            }
+          }
+          walk(child);
+        }
+      }
+    };
+    walk(scope);
     scope.querySelectorAll('.tray-lang').forEach(el => {
       el.textContent = lang === 'zh' ? '中' : 'EN';
     });
+    if (document.documentElement) document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   }
 
   WS.i18n = {
@@ -213,6 +301,9 @@
     has,
     lang: () => lang,
     dictSize: () => Object.keys(ZH).length,
+    bindText,
+    bindAttr,
+    translateRendered,
     refreshDom,
     setLang(next) {
       const target = next === 'zh' ? 'zh' : 'en';

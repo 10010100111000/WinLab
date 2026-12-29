@@ -422,7 +422,10 @@ const DomainControllerStateSchema = z.object({
   isGlobalCatalog: z.boolean(),
   promotionState: z.enum(['provisioning', 'active', 'failed']),
   ntdsServiceState: z.enum(['running', 'stopped', 'failed']),
-  resumeNtdsOnBoot: z.boolean().optional()
+  resumeNtdsOnBoot: z.boolean().optional(),
+  databasePath: z.string().min(3).max(1024).optional(),
+  logPath: z.string().min(3).max(1024).optional(),
+  sysvolPath: z.string().min(3).max(1024).optional()
 });
 const SysvolFileStateSchema = z.object({
   path: z.string().min(1).max(2048),

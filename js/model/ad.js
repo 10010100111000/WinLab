@@ -134,11 +134,11 @@
     if (!forestMode || !domainMode || forestMode !== domainMode) {
       errors.push('Hosted promotion supports matching Windows Server 2016 or Windows Server 2025 forest and domain functional levels.');
     }
-    for (const [key, defaultPath] of [
-      ['databasePath', 'C:\\Windows\\NTDS'], ['logPath', 'C:\\Windows\\NTDS'], ['sysvolPath', 'C:\\Windows\\SYSVOL']
-    ]) {
-      if (o[key] && String(o[key]).replace(/\\+$/, '').toLowerCase() !== defaultPath.toLowerCase()) {
-        errors.push('Custom ' + key + ' is not supported by the Host directory storage model.');
+    // Real AD allows custom database/log/SYSVOL folders; the Host records
+    // the chosen locations on the DC state instead of rejecting them.
+    for (const key of ['databasePath', 'logPath', 'sysvolPath']) {
+      if (o[key] && !/^[A-Za-z]:\\[^<>:"|?*]*$/.test(String(o[key]).trim())) {
+        errors.push('The ' + key + ' "' + o[key] + '" is not valid. Specify a folder on a local fixed NTFS volume.');
       }
     }
     if (o.safeModePassword !== undefined && String(o.safeModePassword).length > 1024) errors.push('The DSRM password is too long.');
@@ -150,6 +150,9 @@
       netbiosName: (o.netbios || defaultNetbios(o.domainName)).toUpperCase(),
       functionalLevel: forestMode === 'Windows2016Forest' ? 'WindowsServer2016' : 'WindowsServer2025'
     };
+    for (const key of ['databasePath', 'logPath', 'sysvolPath']) {
+      if (o[key]) request[key] = String(o[key]).trim();
+    }
     try {
       await WS.runtime.publishMachineFactsAndWait();
       const preflight = await WS.directory.preflight(request);

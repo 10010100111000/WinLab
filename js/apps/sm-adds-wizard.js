@@ -23,24 +23,28 @@
     if (existing) { existing.restore(); return null; }
     if (WS.sys.isDC() && !WS.ad.promotionPending()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.state.system.domain}.` }); return null; }
     const title = 'Active Directory Domain Services Configuration Wizard';
-    const d = { op: 'existing', domain: '', forestMode: 'Win2025', domainMode: 'Win2025', dns: true, dsrm: '', dsrm2: '', netbios: '', netbiosFor: '',
-      db: 'C:\\Windows\\NTDS', log: 'C:\\Windows\\NTDS', sysvol: 'C:\\Windows\\SYSVOL' };
+    // Form values and UI element references live in separate objects: the
+    // wizard framework exposes one data bag, and sharing it let the install
+    // page's progress-log element overwrite the log-folder path field.
+    const form = { op: 'existing', domain: '', forestMode: 'Win2025', domainMode: 'Win2025', dns: true, dsrm: '', dsrm2: '', netbios: '', netbiosFor: '',
+      databasePath: 'C:\\Windows\\NTDS', logPath: 'C:\\Windows\\NTDS', sysvolPath: 'C:\\Windows\\SYSVOL' };
+    const ui = { prereqHost: null, prereq: null, progressLog: null, progressBar: null };
 
     const pages = [
       {
         id: 'deploy', nav: 'Deployment Configuration', title: 'Deployment Configuration',
         render: () => {
           const host = h('div');
-          const radio = (op, text) => F().radio('op', text, d.op === op, { onChange: v => { if (v) { d.op = op; paint(); } } });
+          const radio = (op, text) => F().radio('op', text, form.op === op, { onChange: v => { if (v) { form.op = op; paint(); } } });
           const paint = () => {
             U.clear(host);
-            if (d.op === 'forest') {
-              const inp = F().text({ value: d.domain, onInput: v => { d.domain = v.trim(); } });
+            if (form.op === 'forest') {
+              const inp = F().text({ value: form.domain, onInput: v => { form.domain = v.trim(); } });
               host.appendChild(F().row('Root domain name:', inp, { labelWidth: 130 }));
               setTimeout(() => inp.focus(), 0);
             } else {
-              const inp = F().text({ value: d.domain, onInput: v => { d.domain = v.trim(); } });
-              if (d.op === 'child') {
+              const inp = F().text({ value: form.domain, onInput: v => { form.domain = v.trim(); } });
+              if (form.op === 'child') {
                 host.appendChild(F().row('Select domain type:', F().select(['Child Domain', 'Tree Domain'], 'Child Domain', { width: 200 }), { labelWidth: 130 }));
                 host.appendChild(F().row('Parent domain name:', h('span', { style: 'display:flex;gap:6px;flex:1' }, inp, F().button('Select...', () => notFound())), { labelWidth: 130 }));
                 host.appendChild(F().row('New domain name:', F().text(), { labelWidth: 130 }));
@@ -56,58 +60,58 @@
             h('div.wz-section', 'Specify the domain information for this operation'), host);
         },
         validate: () => {
-          if (d.op === 'forest') return WS.ad.validateDomainName(d.domain);
-          if (!d.domain) return 'You must specify the domain name.';
-          return `Verification of replica failed. The specified domain "${d.domain}" either does not exist or could not be contacted.`;
+          if (form.op === 'forest') return WS.ad.validateDomainName(form.domain);
+          if (!form.domain) return 'You must specify the domain name.';
+          return `Verification of replica failed. The specified domain "${form.domain}" either does not exist or could not be contacted.`;
         }
       },
       {
         id: 'options', nav: 'Domain Controller Options', title: 'Domain Controller Options',
         render: () => {
-          const forest = F().select(LEVELS.map(([v, l]) => ({ value: v, label: l })), d.forestMode, { width: 220 });
+          const forest = F().select(LEVELS.map(([v, l]) => ({ value: v, label: l })), form.forestMode, { width: 220 });
           const domainSel = h('span');
           const paintDomain = () => {
-            const allowed = LEVELS.filter(([v]) => v >= d.forestMode);
-            if (!allowed.some(([v]) => v === d.domainMode)) d.domainMode = allowed[0][0];
+            const allowed = LEVELS.filter(([v]) => v >= form.forestMode);
+            if (!allowed.some(([v]) => v === form.domainMode)) form.domainMode = allowed[0][0];
             U.clear(domainSel);
-            domainSel.appendChild(F().select(allowed.map(([v, l]) => ({ value: v, label: l })), d.domainMode, { width: 220, onChange: v => { d.domainMode = v; } }));
+            domainSel.appendChild(F().select(allowed.map(([v, l]) => ({ value: v, label: l })), form.domainMode, { width: 220, onChange: v => { form.domainMode = v; } }));
           };
-          forest.addEventListener('change', () => { d.forestMode = forest.value; paintDomain(); });
+          forest.addEventListener('change', () => { form.forestMode = forest.value; paintDomain(); });
           paintDomain();
-          const pw = F().text({ password: true, value: d.dsrm, onInput: v => { d.dsrm = v; } });
-          const pw2 = F().text({ password: true, value: d.dsrm2, onInput: v => { d.dsrm2 = v; } });
+          const pw = F().text({ password: true, value: form.dsrm, onInput: v => { form.dsrm = v; } });
+          const pw2 = F().text({ password: true, value: form.dsrm2, onInput: v => { form.dsrm2 = v; } });
           return h('div.wz-text',
             h('div.wz-section', { style: 'margin-top:0' }, 'Select functional level of the new forest and root domain'),
             F().row('Forest functional level:', forest, { labelWidth: 160 }),
             F().row('Domain functional level:', domainSel, { labelWidth: 160 }),
             h('div.wz-section', 'Specify domain controller capabilities'),
-            F().checkbox('Domain Name System (DNS) server', d.dns, { onChange: v => { d.dns = v; } }),
+            F().checkbox('Domain Name System (DNS) server', form.dns, { onChange: v => { form.dns = v; } }),
             F().checkbox('Global Catalog (GC)', true, { disabled: true }),
             F().checkbox('Read only domain controller (RODC)', false, { disabled: true }),
             h('div.wz-section', 'Type the Directory Services Restore Mode (DSRM) password'),
             F().row('Password:', pw, { labelWidth: 120 }), F().row('Confirm password:', pw2, { labelWidth: 120 }));
         },
         validate: () => {
-          if (!d.dsrm) return 'You must specify a Directory Services Restore Mode (DSRM) password.';
-          if (d.dsrm !== d.dsrm2) return 'The passwords do not match.';
-          if (U.checkPassword(d.dsrm, { minLength: 7 })) return 'The Directory Services Restore Mode (DSRM) password does not meet the requirements of the password policy. Use a password of at least 7 characters that contains three of the following: uppercase letters, lowercase letters, numbers, and symbols.';
+          if (!form.dsrm) return 'You must specify a Directory Services Restore Mode (DSRM) password.';
+          if (form.dsrm !== form.dsrm2) return 'The passwords do not match.';
+          if (U.checkPassword(form.dsrm, { minLength: 7 })) return 'The Directory Services Restore Mode (DSRM) password does not meet the requirements of the password policy. Use a password of at least 7 characters that contains three of the following: uppercase letters, lowercase letters, numbers, and symbols.';
           return null;
         }
       },
       {
-        id: 'dns', nav: 'DNS Options', title: 'DNS Options', rerender: true, skip: () => !d.dns,
-        render: () => h('div.wz-text', banner('', DELEGATION(d.domain)), h('div.wz-section', 'Specify DNS delegation options'), F().checkbox('Create DNS delegation', false, { disabled: true }))
+        id: 'dns', nav: 'DNS Options', title: 'DNS Options', rerender: true, skip: () => !form.dns,
+        render: () => h('div.wz-text', banner('', DELEGATION(form.domain)), h('div.wz-section', 'Specify DNS delegation options'), F().checkbox('Create DNS delegation', false, { disabled: true }))
       },
       {
         id: 'additional', nav: 'Additional Options', title: 'Additional Options', rerender: true,
         render: () => {
-          const inp = F().text({ value: d.netbiosFor === d.domain ? d.netbios : '...', disabled: d.netbiosFor !== d.domain, onInput: v => { d.netbios = v.trim().toUpperCase(); } });
-          if (d.netbiosFor !== d.domain) setTimeout(() => { d.netbios = WS.ad.defaultNetbios(d.domain); d.netbiosFor = d.domain; inp.value = d.netbios; inp.disabled = false; }, 700);
+          const inp = F().text({ value: form.netbiosFor === form.domain ? form.netbios : '...', disabled: form.netbiosFor !== form.domain, onInput: v => { form.netbios = v.trim().toUpperCase(); } });
+          if (form.netbiosFor !== form.domain) setTimeout(() => { form.netbios = WS.ad.defaultNetbios(form.domain); form.netbiosFor = form.domain; inp.value = form.netbios; inp.disabled = false; }, 700);
           return h('div.wz-text', h('div', { style: 'margin-bottom:8px' }, 'Verify the NetBIOS name assigned to the domain and change it if necessary'), F().row('The NetBIOS domain name:', inp, { labelWidth: 170 }));
         },
         validate: () => {
-          const nb = d.netbios;
-          if (!nb || d.netbiosFor !== d.domain) return 'The NetBIOS domain name is still being verified. Try again in a moment.';
+          const nb = form.netbios;
+          if (!nb || form.netbiosFor !== form.domain) return 'The NetBIOS domain name is still being verified. Try again in a moment.';
           if (nb.length > 15 || /[.\\/:*?"<>|,~!@#$%^&'(){}_ ]/.test(nb)) return `The NetBIOS domain name "${nb}" is not valid. The name can be at most 15 characters and cannot contain periods or special characters.`;
           return null;
         }
@@ -122,13 +126,13 @@
             return F().row(label, h('span', { style: 'display:flex;gap:6px;flex:1' }, inp, browse), { labelWidth: 120 });
           };
           return h('div.wz-text', h('div.wz-section', { style: 'margin-top:0' }, 'Specify the location of the AD DS database, log files, and SYSVOL'),
-            pathRow('Database folder:', 'db'), pathRow('Log files folder:', 'log'), pathRow('SYSVOL folder:', 'sysvol'));
+            pathRow('Database folder:', 'databasePath'), pathRow('Log files folder:', 'logPath'), pathRow('SYSVOL folder:', 'sysvolPath'));
         },
         validate: () => {
-          for (const k of ['db', 'log', 'sysvol']) {
+          for (const k of ['databasePath', 'logPath', 'sysvolPath']) {
             const p = d[k];
             const v = /^[A-Za-z]:\\/.test(p) && WS.storage.volume(p[0]);
-            if (!v || !['NTFS', 'ReFS'].includes(v.fs) || (k === 'sysvol' && v.fs !== 'NTFS')) return `The path "${p}" is not valid. Specify a folder on a local fixed NTFS volume.`;
+            if (!v || !['NTFS', 'ReFS'].includes(v.fs) || (k === 'sysvolPath' && v.fs !== 'NTFS')) return `The path "${p}" is not valid. Specify a folder on a local fixed NTFS volume.`;
           }
           return null;
         }
@@ -140,12 +144,12 @@
       },
       {
         id: 'prereq', nav: 'Prerequisites Check', title: 'Prerequisites Check', finish: true, rerender: true,
-        render: w => { w.data.prereqHost = h('div'); return h('div.wz-text', w.data.prereqHost); },
+        render: () => { ui.prereqHost = h('div'); return h('div.wz-text', ui.prereqHost); },
         enter: w => runPrereq(w)
       },
       {
         id: 'install', nav: 'Installation', title: 'Installation', rerender: true,
-        render: w => { w.data.log = h('div.wz-results'); w.data.bar = h('div.pbar-fill'); return h('div.wz-text', h('div', 'Progress'), h('div.wz-progress', h('div.pbar', w.data.bar)), w.data.log); },
+        render: () => { ui.progressLog = h('div.wz-results'); ui.progressBar = h('div.pbar-fill'); return h('div.wz-text', h('div', 'Progress'), h('div.wz-progress', h('div.pbar', ui.progressBar)), ui.progressLog); },
         enter: w => runInstall(w)
       },
       { id: 'results', nav: 'Results', title: 'Results', render: () => h('div') }
@@ -155,37 +159,37 @@
       return [
         'Configure this server as the first Active Directory domain controller in a new forest.',
         '',
-        `The new domain name is "${d.domain}". This is also the name of the new forest.`,
+        `The new domain name is "${form.domain}". This is also the name of the new forest.`,
         '',
-        `The NetBIOS name of the domain: ${d.netbios}`,
+        `The NetBIOS name of the domain: ${form.netbios}`,
         '',
-        `Forest Functional Level: ${levelName(d.forestMode)}`,
+        `Forest Functional Level: ${levelName(form.forestMode)}`,
         '',
-        `Domain Functional Level: ${levelName(d.domainMode)}`,
+        `Domain Functional Level: ${levelName(form.domainMode)}`,
         '',
         'Additional Options:',
         '',
         '  Global catalog: Yes',
         '',
-        `  DNS Server: ${d.dns ? 'Yes' : 'No'}`,
+        `  DNS Server: ${form.dns ? 'Yes' : 'No'}`,
         '',
         '  Create DNS Delegation: No',
         '',
-        `Database folder: ${d.db}`,
+        `Database folder: ${form.databasePath}`,
         '',
-        `Log file folder: ${d.log}`,
+        `Log file folder: ${form.logPath}`,
         '',
-        `SYSVOL folder: ${d.sysvol}`,
+        `SYSVOL folder: ${form.sysvolPath}`,
         '',
-        d.dns ? 'The DNS Server service will be configured on this computer.\n\nThis computer will be configured to use this DNS server as its preferred DNS server.\n' : null,
+        form.dns ? 'The DNS Server service will be configured on this computer.\n\nThis computer will be configured to use this DNS server as its preferred DNS server.\n' : null,
         'The password of the new domain Administrator will be the same as the password of the local Administrator of this computer.'
       ].filter(x => x !== null).join('\n');
     }
     function script() {
       return ['#', '# Windows PowerShell script for AD DS Deployment', '#', '', 'Import-Module ADDSDeployment', 'Install-ADDSForest `',
-        '-CreateDnsDelegation:$false `', `-DatabasePath "${d.db}" \``, `-DomainMode "${d.domainMode}" \``, `-DomainName "${d.domain}" \``,
-        `-DomainNetbiosName "${d.netbios}" \``, `-ForestMode "${d.forestMode}" \``, `-InstallDns:$${d.dns} \``, `-LogPath "${d.log}" \``,
-        '-NoRebootOnCompletion:$false `', `-SysvolPath "${d.sysvol}" \``, '-Force:$true', ''].join('\r\n');
+        '-CreateDnsDelegation:$false `', `-DatabasePath "${form.databasePath}" \``, `-DomainMode "${form.domainMode}" \``, `-DomainName "${form.domain}" \``,
+        `-DomainNetbiosName "${form.netbios}" \``, `-ForestMode "${form.forestMode}" \``, `-InstallDns:$${form.dns} \``, `-LogPath "${form.logPath}" \``,
+        '-NoRebootOnCompletion:$false `', `-SysvolPath "${form.sysvolPath}" \``, '-Force:$true', ''].join('\r\n');
     }
     function viewScript() {
       const name = 'C:\\Users\\Administrator\\AppData\\Local\\Temp\\' + U.randomAlnum(8) + '.tmp.ps1';
@@ -196,7 +200,7 @@
     }
 
     async function runPrereq(w) {
-      const host = w.data.prereqHost;
+      const host = ui.prereqHost;
       w.setFinish(false);
       U.clear(host);
       host.appendChild(h('div', 'Prerequisites need to be validated before Active Directory Domain Services is installed on this computer'));
@@ -204,11 +208,11 @@
       host.appendChild(h('div.wz-progress', h('div.pbar', bar)));
       for (const pct of [25, 55, 85, 100]) { bar.style.width = pct + '%'; await U.sleep(250); }
       const r = await WS.ad.checkForestPrerequisites({
-        domainName: d.domain, netbios: d.netbios, safeModePassword: d.dsrm,
-        forestMode: d.forestMode, domainMode: d.domainMode, installDns: d.dns,
-        databasePath: d.db, logPath: d.log, sysvolPath: d.sysvol
+        domainName: form.domain, netbios: form.netbios, safeModePassword: form.dsrm,
+        forestMode: form.forestMode, domainMode: form.domainMode, installDns: form.dns,
+        databasePath: form.databasePath, logPath: form.logPath, sysvolPath: form.sysvolPath
       });
-      w.data.prereq = r;
+      ui.prereq = r;
       U.clear(host);
       host.appendChild(r.errors.length
         ? banner('err', 'Prerequisites Check failed. Fix the errors shown below and then click Rerun prerequisites check.')
@@ -224,24 +228,24 @@
     }
 
     async function runInstall(w) {
-      const log = w.data.log, bar = w.data.bar;
+      const log = ui.progressLog, bar = ui.progressBar;
       const say = (t, icon) => { log.appendChild(h('div.it', icon ? h('span', { html: icon }) : h('span', { style: 'width:16px' }), h('div', t))); log.scrollTop = log.scrollHeight; };
       w.busy(true);
-      const dn = d.domain.split('.').map(p => 'DC=' + p).join(',');
+      const dn = form.domain.split('.').map(p => 'DC=' + p).join(',');
       const steps = ['Determining DNS Settings...', 'Validating environment and user input...', 'All tests completed successfully', 'Installing new forest...',
         'Configuring the local computer to host Active Directory Domain Services', `Creating directory partition: CN=Schema,CN=Configuration,${dn}`, `Creating directory partition: CN=Configuration,${dn}`];
       let pct = 0;
       for (const s of steps) { say(s); pct += 10; bar.style.width = pct + '%'; await U.sleep(300); }
-      const r = await WS.ad.installForest({ domainName: d.domain, netbios: d.netbios, safeModePassword: d.dsrm, forestMode: d.forestMode, domainMode: d.domainMode,
-        installDns: d.dns, databasePath: d.db, logPath: d.log, sysvolPath: d.sysvol, noReboot: true });
-      d.dsrm = ''; d.dsrm2 = '';
+      const r = await WS.ad.installForest({ domainName: form.domain, netbios: form.netbios, safeModePassword: form.dsrm, forestMode: form.forestMode, domainMode: form.domainMode,
+        installDns: form.dns, databasePath: form.databasePath, logPath: form.logPath, sysvolPath: form.sysvolPath, noReboot: true });
+      form.dsrm = ''; form.dsrm2 = '';
       if (!r.ok) {
         bar.style.background = '#c42b1c';
         say('The operation failed because:', I.eventError); say(r.error);
         w.busy(false);
         return;
       }
-      for (const s of [d.dns ? 'Configuring the DNS Server service on this computer...' : null, 'Securing machine\\domain controller...', 'The server was successfully configured as a domain controller'].filter(Boolean)) { say(s); pct += 10; bar.style.width = Math.min(100, pct) + '%'; await U.sleep(300); }
+      for (const s of [form.dns ? 'Configuring the DNS Server service on this computer...' : null, 'Securing machine\\domain controller...', 'The server was successfully configured as a domain controller'].filter(Boolean)) { say(s); pct += 10; bar.style.width = Math.min(100, pct) + '%'; await U.sleep(300); }
       bar.style.width = '100%';
       if (WS.directory && WS.directory.hosted()) {
         for (const warning of r.warnings || []) say(warning, I.eventWarning);
@@ -259,8 +263,8 @@
     }
 
     return WS.ui.wizard({ title, style: 'server', asWindow: true, app: 'addsconfig', icon: I.domain, width: 820, height: 600,
-      destination: 'TARGET SERVER\n' + WS.sys.fqdn(), pages, data: d, onFinish: () => null,
-      onCreate: w => { if (opts.onCreate) opts.onCreate(w, d); } });
+      destination: 'TARGET SERVER\n' + WS.sys.fqdn(), pages, data: { form, ui }, onFinish: () => null,
+      onCreate: w => { if (opts.onCreate) opts.onCreate(w, form); } });
   }
 
   WS.sm.addsConfig = launch;

@@ -59,7 +59,7 @@
 - **Directory Engine 分层（`host/src/engine/directory/`）**：
   - **纯函数基础层**：`DirectoryResult`、`DirectoryDomain`、`DirectoryObjects`、`DirectoryQuery`、`DirectoryGroups`、`DirectoryGpo`、`DirectoryReplication`（禁止依赖 `storage/` 与 `DirectoryEngine`）。
   - **核心共享层**：`DirectoryCore`（副本变更、USN、墓碑/回收站、ACL 继承与可见性投影）、`DirectoryDnsRegistrationService`、`DirectoryMachineTrustService`。
-  - **领域服务层**：`DirectoryForestService`（建林/DC 提升/DNS/GC/复制）、`DirectoryGpoService`（GPO 读写与策略处理）、`DirectorySecurityService`（ACL/审计/Owner）、`DirectoryObjectCrudService`（对象 CRUD/成员/Schema/搜索）。
+  - **领域服务层**：`DirectoryForestService`（建林/DC 提升/DNS/GC/复制；提升时接受并在 DC 状态记录自定义 `databasePath`/`logPath`/`sysvolPath`，缺省 `C:\Windows\NTDS`/`C:\Windows\SYSVOL`）、`DirectoryGpoService`（GPO 读写与策略处理）、`DirectorySecurityService`（ACL/审计/Owner）、`DirectoryObjectCrudService`（对象 CRUD/成员/Schema/搜索）。
   - **路由入口**：`DirectoryEngine.ts` 仅负责 Schema 校验与分发（~120 行）。
 - **单机权威状态层（`host/src/engine/machine/MachineStateEngine.ts`）**：
   - 从 `LabRecord` 派生单机 `MachineStateProjection`（主机名、工作组/域身份、`domainRole`、NIC IP/DNS、已装角色、Windows 服务），作为 Host→Guest 的单一事实源。

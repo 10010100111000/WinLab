@@ -130,6 +130,33 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(secretStorage.records.size).toBe(1);
   });
 
+  it('accepts and records custom database/log/SYSVOL paths at promotion', async () => {
+    const created = await engine.execute(labId, 'server-02', runtimeId, 'forest.bootstrap', {
+      domainDnsName: 'corp.example.test',
+      netbiosName: 'CORP',
+      dsrmPassword: 'DSRM-Lab-Pass!2026',
+      databasePath: 'D:\\AD\\Database',
+      logPath: 'E:\\AD\\Logs\\',
+      sysvolPath: 'D:\\AD\\SYSVOL'
+    }, 'corr-directory-bootstrap-paths');
+    expect(created.ok).toBe(true);
+    const dc = Object.values(repository.lab.runtimeState.domainControllers)[0];
+    expect(dc.databasePath).toBe('D:\\AD\\Database');
+    expect(dc.logPath).toBe('E:\\AD\\Logs');
+    expect(dc.sysvolPath).toBe('D:\\AD\\SYSVOL');
+  });
+
+  it('rejects a non-local logPath instead of promoting', async () => {
+    const created = await engine.execute(labId, 'server-02', runtimeId, 'forest.bootstrap', {
+      domainDnsName: 'corp.example.test',
+      netbiosName: 'CORP',
+      dsrmPassword: 'DSRM-Lab-Pass!2026',
+      logPath: '\\\\fileserver\\logs'
+    }, 'corr-directory-bootstrap-bad-path');
+    expect(created).toMatchObject({ ok: false, error: { code: 'DIRECTORY_INVALID_REQUEST' } });
+    expect(Object.keys(repository.lab.runtimeState.domainControllers)).toHaveLength(0);
+  });
+
   async function activateDirectoryWriter(): Promise<{ domainSid: string }> {
     const created = await bootstrap();
     if (!created.ok) throw new Error(JSON.stringify(created));

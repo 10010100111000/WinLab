@@ -486,6 +486,12 @@ export interface DomainControllerState {
   promotionState: 'provisioning' | 'active' | 'failed';
   ntdsServiceState: 'running' | 'stopped' | 'failed';
   resumeNtdsOnBoot?: boolean;
+  /** Local AD DS storage locations chosen at promotion (real AD allows
+   * custom database/log/SYSVOL folders). Absent on records created before
+   * these were tracked; defaults are C:\Windows\NTDS and C:\Windows\SYSVOL. */
+  databasePath?: string;
+  logPath?: string;
+  sysvolPath?: string;
 }
 
 export interface DirectoryObjectRecord {

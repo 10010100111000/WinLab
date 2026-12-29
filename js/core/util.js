@@ -36,14 +36,15 @@
           if (typeof v === 'string') el.style.cssText += ';' + v; else Object.assign(el.style, v);
         } else if (k === 'html') el.innerHTML = v;
         else if (k === 'text') {
-          if (WS.i18n && WS.i18n.has && WS.i18n.has(v)) el.setAttribute('data-i18n', v);
-          el.textContent = WS.i18n ? WS.i18n.t(v) : v;
+          const node = document.createTextNode(WS.i18n ? WS.i18n.t(v) : v);
+          if (WS.i18n && WS.i18n.bindText) WS.i18n.bindText(node, v);
+          el.appendChild(node);
         }
         else if (k === 'dataset') Object.assign(el.dataset, v);
         else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
         else if (PROP_KEYS.has(k)) {
-          if ((k === 'title' || k === 'placeholder') && WS.i18n && WS.i18n.has && WS.i18n.has(v)) {
-            el.setAttribute(k === 'title' ? 'data-i18n-title' : 'data-i18n-placeholder', v);
+          if ((k === 'title' || k === 'placeholder') && WS.i18n && WS.i18n.bindAttr) {
+            WS.i18n.bindAttr(el, k, v);
           }
           const val = (k === 'title' || k === 'placeholder') && WS.i18n ? WS.i18n.t(v) : v;
           try { el[k] = val; } catch (e) { el.setAttribute(k, val); }
@@ -86,10 +87,11 @@
         if (c.classList && c.classList.contains('pw-mask')) el.appendChild(pwEye(c));
       } else {
         const raw = String(c);
-        if (children.length === 1 && !el.childNodes.length && WS.i18n && WS.i18n.has && WS.i18n.has(raw)) {
-          el.setAttribute('data-i18n', raw);
-        }
-        el.appendChild(document.createTextNode(WS.i18n ? WS.i18n.t(raw) : raw));
+        const node = document.createTextNode(WS.i18n ? WS.i18n.t(raw) : raw);
+        // Bind every translatable text node, even beside icons/siblings,
+        // so a language switch re-renders it in place.
+        if (WS.i18n && WS.i18n.bindText) WS.i18n.bindText(node, raw);
+        el.appendChild(node);
       }
     }
     return el;
