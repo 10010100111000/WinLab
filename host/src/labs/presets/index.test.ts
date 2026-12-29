@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { LabPackageSpecSchema } from '../schema';
 import { buildLabRecordFromSpec } from '../../engine/provisioning/LabProvisioner';
+import { evaluateCheckRule } from '../../engine/validation/LabEvaluator';
 import {
   DEFAULT_LAB_PRESET,
   LAB_PRESETS,
@@ -43,5 +44,52 @@ describe('lab preset registry', () => {
     expect(lab.metadata.id).toBe('first-domain');
     expect(Object.keys(lab.blueprint.machines).sort()).toEqual(['server-01', 'ws-01']);
     expect(lab.blueprint.machines['ws-01'].kind).toBe('windows-workstation');
+  });
+
+  it('gpo check rule requires the GPO and its OU link in directory state', async () => {
+    const lab = buildLabRecordFromSpec(DEFAULT_LAB_PRESET);
+    const rule = {
+      type: 'gpo' as const,
+      domainName: 'contoso.local',
+      name: 'Staff Policy',
+      linkedToOu: 'Staff',
+      label: 'linked'
+    };
+    const ctx = {
+      lab,
+      inspectMachine: async () => null,
+      getStoredSnapshot: async () => null
+    };
+    expect((await evaluateCheckRule(rule, ctx)).passed).toBe(false);
+
+    const runtime = lab.runtimeState as unknown as Record<string, unknown>;
+    runtime.domains = { d1: { id: 'd1', dnsName: 'contoso.local' } };
+    runtime.directoryReplicas = {
+      r1: {
+        objects: {
+          gpo1: {
+            id: 'gpo1',
+            objectClasses: ['top', 'groupPolicyContainer'],
+            attributes: { displayName: [{ type: 'string', value: 'Staff Policy' }] },
+            distinguishedName: 'CN={x},CN=Policies,CN=System,DC=contoso,DC=local'
+          },
+          ou1: {
+            id: 'ou1',
+            objectClasses: ['top', 'organizationalUnit'],
+            attributes: { ou: [{ type: 'string', value: 'Staff' }] },
+            distinguishedName: 'OU=Staff,DC=contoso,DC=local'
+          }
+        },
+        linkedValues: {}
+      }
+    };
+    const unlinked = await evaluateCheckRule(rule, ctx);
+    expect(unlinked.passed).toBe(false);
+    expect(unlinked.items[0].detail).toContain('not linked');
+
+    (runtime.directoryReplicas as Record<string, { linkedValues: unknown }>).r1.linkedValues = {
+      l1: { id: 'l1', kind: 'gpo-link', sourceObjectId: 'ou1', targetObjectId: 'gpo1', order: 1 }
+    };
+    expect((await evaluateCheckRule(rule, ctx)).passed).toBe(true);
   });
 });

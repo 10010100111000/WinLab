@@ -275,6 +275,37 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
         parentOu: 'Staff',
         label: 'User alice exists in the Staff OU'
       }
+    },
+    {
+      id: 'create-gpo',
+      title: 'Create a Group Policy Object',
+      targetMachine: 'server-01',
+      body: 'Open Group Policy Management and create a GPO named Staff Policy. A GPO holds settings; it does nothing until linked to a scope.',
+      challengeBody: 'Create the Staff Policy GPO.',
+      code: 'New-GPO -Name "Staff Policy"',
+      hint: 'gpmc.msc → Forest → Domains → contoso.local → Group Policy Objects → New.',
+      check: {
+        type: 'gpo',
+        domainName: 'contoso.local',
+        name: 'Staff Policy',
+        label: 'GPO "Staff Policy" exists in contoso.local'
+      }
+    },
+    {
+      id: 'link-gpo',
+      title: 'Link the GPO to the Staff OU',
+      targetMachine: 'server-01',
+      body: 'Link Staff Policy to the Staff OU so its settings apply to the users in that OU, then run gpupdate on WS01 and sign in as alice to see policy processing.',
+      challengeBody: 'Link Staff Policy to the Staff OU.',
+      code: 'New-GPLink -Name "Staff Policy" -Target "OU=Staff,DC=contoso,DC=local"',
+      hint: 'In gpmc.msc, right-click the Staff OU → Link an Existing GPO → Staff Policy.',
+      check: {
+        type: 'gpo',
+        domainName: 'contoso.local',
+        name: 'Staff Policy',
+        linkedToOu: 'Staff',
+        label: 'GPO "Staff Policy" is linked to the Staff OU'
+      }
     }
   ]
 });
