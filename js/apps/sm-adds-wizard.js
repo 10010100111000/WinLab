@@ -120,8 +120,8 @@
         id: 'paths', nav: 'Paths', title: 'Paths',
         render: () => {
           const pathRow = (label, key) => {
-            const inp = F().text({ value: d[key], onInput: v => { d[key] = v.trim(); } });
-            const browse = F().button('...', async () => { const p = await WS.ui.filePicker({ mode: 'folder', path: d[key], prompt: 'Select a folder' }); if (p) { d[key] = p; inp.value = p; } });
+            const inp = F().text({ value: form[key], onInput: v => { form[key] = v.trim(); } });
+            const browse = F().button('...', async () => { const p = await WS.ui.filePicker({ mode: 'folder', path: form[key], prompt: 'Select a folder' }); if (p) { form[key] = p; inp.value = p; } });
             browse.style.minWidth = '30px';
             return F().row(label, h('span', { style: 'display:flex;gap:6px;flex:1' }, inp, browse), { labelWidth: 120 });
           };
@@ -130,7 +130,7 @@
         },
         validate: () => {
           for (const k of ['databasePath', 'logPath', 'sysvolPath']) {
-            const p = d[k];
+            const p = form[k];
             const v = /^[A-Za-z]:\\/.test(p) && WS.storage.volume(p[0]);
             if (!v || !['NTFS', 'ReFS'].includes(v.fs) || (k === 'sysvolPath' && v.fs !== 'NTFS')) return `The path "${p}" is not valid. Specify a folder on a local fixed NTFS volume.`;
           }

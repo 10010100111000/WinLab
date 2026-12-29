@@ -148,7 +148,16 @@
     await next(a);
     await wait(800);
     t('NetBIOS name computed', d.netbios === 'CONTOSO');
-    await next(a); await next(a);
+    await next(a);
+    const pathInputs = [...a.el.querySelectorAll('.wz-page:not([style*="none"]) input[type=text]')];
+    t('paths page renders default folders', a.page.id === 'paths' && a.el.textContent.includes('Specify the location of the AD DS database, log files, and SYSVOL')
+      && pathInputs.map(i => i.value).join('|') === 'C:\\Windows\\NTDS|C:\\Windows\\NTDS|C:\\Windows\\SYSVOL');
+    pathInputs[1].value = 'relative\\logs'; pathInputs[1].dispatchEvent(new Event('input'));
+    await next(a);
+    t('paths page rejects invalid log folder', a.page.id === 'paths' && dlgText().includes('The path "relative\\logs" is not valid.'));
+    await clickDlg('OK');
+    pathInputs[1].value = 'C:\\Windows\\NTDS'; pathInputs[1].dispatchEvent(new Event('input'));
+    await next(a);
     t('review options', a.page.id === 'review' && a.el.textContent.includes('The new domain name is "contoso.local"'));
     await next(a);
     await wait(1300);
