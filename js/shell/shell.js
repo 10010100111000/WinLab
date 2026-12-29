@@ -346,7 +346,14 @@
         msg.textContent = 'The user name or password is incorrect. Try again.';
         pw.value = ''; pw.focus();
       };
-      if (!pw.value) { genericFailure(); return; }
+      // An empty submit is a UI no-op, not a logon attempt: it must not
+      // write a 4625 audit event, dirty the snapshot or bump its revision.
+      if (!pw.value) {
+        revealLogin();
+        msg.textContent = 'The user name or password is incorrect. Try again.';
+        pw.focus();
+        return;
+      }
 
       const resuming = WS.session.resume === true && !!WS.session.principalSid && !!WS.session.authenticationId;
       const resumeLogonId = resuming && WS.session.logonId;

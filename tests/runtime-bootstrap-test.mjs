@@ -286,13 +286,29 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.equal(await factsPromise, factsRequest.payload.revision);
 
 
+  // Dirty notices carry the revision they precede so the Host can drop a
+  // stale notice that arrives after that snapshot persisted.
+  runtime.window.WS.runtime.markDirty(['events']);
+  const dirtyNotice = port.sent.filter(message => message.type === 'runtime.state.dirty').at(-1);
+  assert.equal(dirtyNotice.payload.revision, 1);
+
+  // A real state change still sends a new snapshot with the next revision.
+  const changedPromise = runtime.window.WS.runtime.persistState({ ...state, system: { ...state.system, computerName: 'SERVER02' } });
+  const changedSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
+  assert.equal(changedSnapshot.payload.providerSnapshot.revision, 2);
+  port.receive(hostEnvelope(ids, 5, 'runtime.state.persisted', { revision: 2 }));
+  assert.equal(await changedPromise, 2);
+  state.system.computerName = 'SERVER02';
+
   runtime.window.WS.store = { save: () => runtime.window.WS.runtime.persistState(state) };
   runtime.window.WS.shell = {};
-  port.receive(hostEnvelope(ids, 5, 'runtime.control', { operation: 'flush' }, 'flush-1'));
+  const snapshotsBeforeFlush = port.sent.filter(message => message.type === 'runtime.state.snapshot').length;
+  port.receive(hostEnvelope(ids, 6, 'runtime.control', { operation: 'flush' }, 'flush-1'));
   await new Promise(resolve => setImmediate(resolve));
-  const secondSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
-  assert.equal(secondSnapshot.payload.providerSnapshot.revision, 2);
-  port.receive(hostEnvelope(ids, 6, 'runtime.state.persisted', { revision: 2 }));
+  // Identical state: flush must not send a new snapshot or bump revision.
+  assert.equal(port.sent.filter(message => message.type === 'runtime.state.snapshot').length, snapshotsBeforeFlush);
+  assert.equal(runtime.window.WS.runtime.snapshotRevision, 2);
+  port.receive(hostEnvelope(ids, 7, 'runtime.state.persisted', { revision: 2 }));
   await new Promise(resolve => setImmediate(resolve));
   const flushAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'flush-1');
   assert.ok(flushAck);
@@ -300,18 +316,20 @@ test('Hosted Runtime completes handshake, persists snapshots and correlates Engi
   assert.equal(runtime.window.WS.runtime.persistenceOk, true);
 
   port.receive({
-    ...hostEnvelope(ids, 7, 'runtime.control', { operation: 'flush' }, 'stale-runtime'),
+    ...hostEnvelope(ids, 8, 'runtime.control', { operation: 'flush' }, 'stale-runtime'),
     runtimeId: 'runtime-old'
   });
   const error = port.sent.at(-1);
   assert.equal(error.type, 'runtime.error');
   assert.equal(error.payload.code, 'InvalidMessage');
 
-  port.receive(hostEnvelope(ids, 8, 'runtime.control', { operation: 'dispose' }, 'dispose-1'));
+  const snapshotsBeforeDispose = port.sent.filter(message => message.type === 'runtime.state.snapshot').length;
+  port.receive(hostEnvelope(ids, 9, 'runtime.control', { operation: 'dispose' }, 'dispose-1'));
   await new Promise(resolve => setImmediate(resolve));
-  const finalSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
-  assert.equal(finalSnapshot.payload.providerSnapshot.revision, 3);
-  port.receive(hostEnvelope(ids, 9, 'runtime.state.persisted', { revision: 3 }));
+  // Dispose with unchanged state also reuses the persisted revision.
+  assert.equal(port.sent.filter(message => message.type === 'runtime.state.snapshot').length, snapshotsBeforeDispose);
+  assert.equal(runtime.window.WS.runtime.snapshotRevision, 2);
+  port.receive(hostEnvelope(ids, 10, 'runtime.state.persisted', { revision: 2 }));
   await new Promise(resolve => setImmediate(resolve));
   const disposeAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'dispose-1');
   assert.ok(disposeAck);
@@ -565,4 +583,7 @@ test('joined member logon defaults to the domain even if Guest state lost it', (
   // Submit waits for the authority, so a bare name is a domain account.
   assert.match(login, /await memberNetbios;\s+const attemptedName/);
   assert.match(login, /else domainUser = raw;/);
+  // Empty-password submit is a UI no-op: no 4625 audit, no dirty snapshot.
+  assert.doesNotMatch(login, /if \(!pw\.value\) \{ genericFailure\(\); return; \}/);
+  assert.match(login, /if \(!pw\.value\) \{[\s\S]*?msg\.textContent = 'The user name or password is incorrect\. Try again\.';/);
 });

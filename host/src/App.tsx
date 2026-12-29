@@ -319,20 +319,23 @@ export default function App() {
     runtimeContainer.current.appendChild(hostEl);
 
     const machineId = activeMachine.id;
+    // Pooled adapters outlive this effect run: switching machines cleans the
+    // effect up, so callbacks must not capture `cancelled` or the status bar
+    // freezes on whatever it showed at switch-back (e.g. stuck "dirty").
     const adapter = new WinLabRuntimeAdapter(RUNTIME_URL, repository, {
       onStatus: status => {
         const entry = pool.get(machineId);
         if (entry) entry.status = status;
-        if (!cancelled && activeMachineIdRef.current === machineId) setRuntimeStatus(status);
+        if (activeMachineIdRef.current === machineId) setRuntimeStatus(status);
       },
       onLifecycle: event => updateMachinePower(machineId, event),
       onSnapshot: (snapshot: RuntimeProviderSnapshot) => {
         const entry = pool.get(machineId);
         if (entry) entry.savedRevision = snapshot.revision;
-        if (!cancelled && activeMachineIdRef.current === machineId) setSavedRevision(snapshot.revision);
+        if (activeMachineIdRef.current === machineId) setSavedRevision(snapshot.revision);
       },
       onError: error => {
-        if (!cancelled) markMachineError(machineId, error);
+        markMachineError(machineId, error);
       }
     }, lsassSessionEngine, engineBundle);
 

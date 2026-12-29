@@ -133,6 +133,7 @@ export class WinLabRuntimeAdapter {
   private runtimeOrigin = '';
   private hostSequence = 0;
   private runtimeSequence = 0;
+  private lastPersistedRevision = 0;
   private status: RuntimeAdapterStatus = 'unmounted';
   private handshakeTimer: number | null = null;
   private mountResolve: (() => void) | null = null;
@@ -223,6 +224,7 @@ export class WinLabRuntimeAdapter {
     this.lsassSessionEngine.ensureBootSessions(input.labId, input.machine.id, this.mountedMachineDisplayName);
     this.hostSequence = 0;
     this.runtimeSequence = 0;
+    this.lastPersistedRevision = input.providerSnapshot?.revision ?? 0;
     this.disposed = false;
     this.runtimeInitialized = false;
     this.setStatus('mounting');
@@ -380,9 +382,15 @@ export class WinLabRuntimeAdapter {
       case 'runtime.machine-facts':
         await this.persistMachineFacts(message.payload, message.requestId);
         return;
-      case 'runtime.state.dirty':
+      case 'runtime.state.dirty': {
+        // A dirty notice names the snapshot revision it precedes. If that
+        // snapshot (or a newer one) already persisted, the notice is stale
+        // and must not strand the status bar on "unsaved changes".
+        const dirtyRevision = (message.payload as { revision?: unknown } | null)?.revision;
+        if (typeof dirtyRevision === 'number' && dirtyRevision < this.lastPersistedRevision) return;
         this.setStatus('dirty');
         return;
+      }
       case 'runtime.lifecycle': {
         const lifecycle = RuntimeLifecycleEventSchema.parse(message.payload);
         this.callbacks.onLifecycle?.(lifecycle);
@@ -573,6 +581,7 @@ export class WinLabRuntimeAdapter {
 
     try {
       await this.repository.saveSnapshot(this.identity.labId, parsed.data);
+      this.lastPersistedRevision = Math.max(this.lastPersistedRevision, parsed.data.revision);
       this.send('runtime.state.persisted', { revision: parsed.data.revision, ok: true });
       if (this.status === 'dirty') this.setStatus('ready');
       this.callbacks.onSnapshot?.(parsed.data);
