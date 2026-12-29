@@ -1,109 +1,83 @@
-# 实验引擎：格式、自动配环境与自动验证
+# 实验引擎、数据边界与预配置契约
 
 > 返回总入口：[docs/README.md](../README.md)  
-> 代码位置：`host/src/labs/`、`host/src/engine/provisioning/`、`host/src/engine/validation/`
+> 代码位置：`host/src/labs/`、`host/src/engine/world/`、`host/src/engine/machine/`、`host/src/engine/provisioning/`、`host/src/engine/validation/`
 
 ---
 
-## 1. 声明式实验格式（`LabPackageSpec`）
+## 1. 架构范式：单运行时 KVM（`LabWorld → Machine`）
 
-定义在 [host/src/labs/schema.ts](../../host/src/labs/schema.ts)，使用 Zod 校验，一份 JSON 即可完整描述一个多机实验：
+WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单一浏览器 JS 运行时**：
 
-- **`capabilities`**：本实验所需能力模块列表（如 `['ad', 'dns']`），用于插件按需加载。
-- **`topology`**：`segments[]`（网段/子网）+ `machines[]`（支持 1～N 台、`windows-server` / `windows-workstation` / `linux-host`、多网卡静态 IP/DNS 或 DHCP）。
+- **`LabWorld`**：实验容器与机房底座，管理 `VirtualNetwork`（虚拟交换机/路由/防火墙）、所有 `Machine` 实例、`PluginRegistry`、统一预配置管线与无状态校验器。
+- **`Machine`**：每台服务器（DC01 / SRV01 / WIN11）是一个独立的内存对象，持有自己的身份、网络栈、端口监听表、服务管理器、已装角色、本机子系统（SAM / FS / 注册表 / 事件日志 / LSASS）与细粒度 `MachineEventBus`。
+- **KVM 表现层**：外层 React 工作台与复用的 Windows 桌面壳子（`js/apps/`、`js/core/wm.js`、`js/shell/`）运行在**同一 JS 内存空间**。切换机器 Tab 即切换 `LabWorld.activeMachine` 指针，零 IPC、零投影同步、零第二份状态。
+
+> **过渡期说明**：`host/src/runtime/` 下的旧 `iframe` 适配层进入冻结态（仅维持历史运行，不再投入新功能），待 Phase 3 KVM 接入跑通后整体下线。
+
+---
+
+## 2. 数据边界规范：IndexedDB vs 内存（RAM） vs 派生视图
+
+**核心铁律**：业务代码（引擎、插件、GUI、PowerShell）永远只读写**内存中的 `LabWorld` / `Machine`**，绝不直接操作 IndexedDB；由统一的 `PersistenceQueue` 监听持久化域变更后异步事务落盘。
+
+| 分层 | 数据内容 | 生命周期 | 写入规则 |
+| :--- | :--- | :--- | :--- |
+| **持久化事实<br>(IndexedDB)** | • **实验元数据**：Lab 定义、版本、初始基准快照（`initialSnapshot`）、用户快照<br>• **网络静态配置**：网段/子网、NIC、IP/掩码、网关、静态路由、DNS 区域与记录、DHCP 作用域、防火墙规则<br>• **目录与凭据库**：AD 对象/OU/组/ACL/GPO、`SecretVault`、`KerberosKeyVault`、`MachineTrustVault`<br>• **单机静态配置**：主机名、域/工作组身份、已安装角色与插件清单、服务配置（启动类型/自定义服务）、本机 SAM 用户/组、文件系统与 SMB 共享配置、注册表项<br>• **事件日志**：按机器设环形上限（如最近 500 条）持久化 | 刷新页面后保留；支持重置快照与导出 | 先经引擎/插件校验 → 更新内存并广播 `MachineEventBus` → 入队 `PersistenceQueue` 落盘；**校验失败直接抛错，不改内存、不落盘** |
+| **易失运行态<br>(仅存 RAM)** | • **认证与会话**：LSASS 登录会话、Kerberos 票据缓存（TGT/TGS）、SMB 打开句柄、NTLM Challenge<br>• **网络运行态**：ARP 缓存、DNS 客户端缓存、端口监听表（由运行中服务动态注册）、抓包/追踪流<br>• **机器与服务运行态**：电源态（`stopped`/`booting`/`running`/`stopping`）、服务实时态（开机时按启动类型自动拉起）、进程列表<br>• **UI 状态**：各机打开的窗口列表（切机恢复用）、窗口坐标、**未提交的表单草稿**、终端输入缓冲 | 刷新页面或机器重启即清空重建 | 纯内存更新；UI 草稿严格隔离在组件/弹窗局部作用域，提交时才调用 `Machine` API |
+| **纯派生视图<br>(不存储)** | • BloodHound 攻击路径图谱<br>• GPO 生效结果（RSOP）<br>• 实验 `CheckRule` 校验结果 | 按需实时计算 | 无状态纯函数 |
+| **轻量偏好<br>(`localStorage`)** | • 界面语言（`locale`）、主题、外层面板折叠状态 | 跨实验保留 | 与实验数据完全隔离 |
+
+---
+
+## 3. 声明式实验格式与统一预配置管线（`UnifiedProvisioner`）
+
+定义在 [host/src/labs/schema.ts](../../host/src/labs/schema.ts)，使用 Zod 校验。废除旧架构 `hostActions` 与 `machineActions` 分裂执行（甚至需要点开机器 iframe 才补跑初始化）的问题，全部收口为**统一插件化预配置管线**：
+
+### 3.1 `LabPackageSpec` 核心字段
+- **`capabilities`**：本实验所需能力/角色插件列表（如 `['ad-ds', 'dns']`），按需懒加载。
+- **`topology`**：`segments[]`（网段/子网）+ `machines[]`（1～N 台机器、NIC/IP/静态路由、初始角色、`initialPower`）。
 - **`credentials`**：供 `Credentials` 弹窗展示与一键复制。
-- **`setup`**：
-  - `hostActions`：外层引擎开局动作（网络、AD、DNS 等）；
-  - `machineActions`：按机器 ID 分发的桌面初始化动作（如 `os.setIdentity` 固化主机名与管理员密码、跳过 OOBE；`os.installFeatures` 预装角色）。
-- **`tasks`**：每步包含 `id`、`title`、`targetMachine`、`body`（guided）、`challengeBody`（challenge）、`code`、`hint` 及独立的 **`check: CheckRule`**。
+- **`setup.steps`**：有序的声明式预配置动作列表（向后兼容旧 `hostActions`/`machineActions`/`setup.run(ctx)`，内部统一归一化为动作序列），每步由对应的 `ProvisionActionPlugin` 执行。
+- **`tasks`**：每步包含 `id`、`title`、`targetMachine`、`body`、`challengeBody`、`code`、`hint` 及独立的无状态 `check: CheckRule`。
+
+### 3.2 四阶段原子开局与重置流程
+1. **Stage 1（拓扑实例化）**：构建网段、子网与所有 `Machine` 实例，绑定基础 NIC、静态 IP、默认/静态路由与初始角色。
+2. **Stage 2（插件动作执行）**：按声明顺序在内存中执行全部 `ProvisionActionPlugin`（设置主机名与管理员密码、安装角色、建林/提升 DC、加域、建 OU/用户/组/GPO、写初始文件/注册表等）。**无需打开任何机器界面即可完整预配置。**
+3. **Stage 3（校验与基准快照落盘）**：全部步骤完成后执行 schema 校验，原子写入 IndexedDB 并保存为 `initialSnapshot`。任一步失败则丢弃草稿并保留原实验状态。
+4. **Stage 4（按需开机）**：对 `initialPower === 'running'` 的机器调用 `machine.boot()`，按服务依赖拉起自动启动的服务并向 `PortBindingTable` 绑定监听端口。
+
+一键重置实验时，直接从 `initialSnapshot` 重建内存态并执行 Stage 4，干净无残留。
 
 ---
 
-## 2. 自动化环境构建与 Baseline 一键重置
+## 4. 自动验证引擎（`LabEvaluator`）
 
-实现在 [LabProvisioner.ts](../../host/src/engine/provisioning/LabProvisioner.ts) 与 [js/main.js](../../js/main.js)：
+实现在 [LabEvaluator.ts](../../host/src/engine/validation/LabEvaluator.ts)：
 
-1. **动态构建拓扑（`buildLabRecordFromSpec`）**：不再写死默认双服务器，按 `spec.topology` 动态生成 `schemaVersion: 5` 的 `LabRecord`（机器定义、NIC、子网、Attachment、静态 IP/DNS）。
-2. **免 OOBE 固化凭据**：首次挂载无快照的机器时，`App.tsx` 通过 `RuntimeInitPayload.provisionSteps` 下发 `spec.setup.machineActions[machineId]`；桌面在 `attachStore` 前静默设置 `computerName`、`adminPassword` 和 `oobeDone = true`，开机直接进入登录页。
-3. **一键重置（`resetLabToSpecBaseline`）**。卸载当前 iframe 后先构建并校验新记录。`LabRepository.resetLab` 在一个 IndexedDB 事务内删除目标实验快照并写入新记录。提交成功后清空任务进度并挂载首台机器。构建失败或事务中止时保留原记录、快照和任务进度，重新挂载原机器。
-4. **代码化无头开局（`setup.run(ctx)`）**。仓库内预设可在 `setup` 提供 `run(ctx: LabSetupContext)` 函数（`host/src/engine/provisioning/LabSetupContext.ts`），在未发布草稿上调用真实引擎：`setupMachine`、`promoteFirstDC`（建林/装角色/启 NTDS·DNS·Netlogon·Kdc/激活/注册 SRV·A）、`joinMember`（计算机对象/信任配对/Netlogon 安全通道）、`createDomainUser`、`addGroupMember`、`setSpn`、`configureDelegation`。`prepareLabRecordFromSpec` 在 hostActions 后执行 `run`，失败丢弃草稿，成功后完整 LabRecord 原子落盘，Guest 打开即水合真实域环境。旧 `provisionSteps`/`machineActions` 兼容保留。
-5. **电源状态**：已经运行 DNS/NTDS 的机器发出 `stopping`、`starting` 过渡事件时，Host 更新 `bootState`，暂时保留 `running` 电源状态；`running` 与 `restarting`/`booting`/`off` 的过渡组合是合法状态，持久化校验不得报错，稳态矛盾（如 `stopped`+`ready`、`running`+`failed`）才拒绝。真正关机或运行时错误时，Host 在同一事务内将机器、所托管服务和 NTDS 标记为停止，并为先前运行的实例记录恢复标记。下次开机先接收 Guest 的新服务事实，再恢复符合事实的实例；刷新页面后仍可恢复。原本就停止的服务不会被强行启动。
-   状态转换由 `runtime/MachineLifecycle.ts` 负责，页面只在仓储事务中调用它；机器、服务及目录修订号随同一事务提交。
+- **无状态幂等**：支持任意顺序跳转任务，点击 `Check` 直接读取 `LabWorld` 与各 `Machine` 的当前内存真相（无需跨 iframe `runtime.inspect` RPC，也不再有快照回退过期问题）。
+- **结构化诊断**：返回 `{ passed, items: [{ label, passed, detail }] }`，逐条展示未满足项与实际值。
+- **插件化规则**：内置逻辑组合（`none`/`all`/`any`/`not`）与基础网络/目录/单机规则，新增实验专属规则一律通过 `PluginRegistry` 注册 `CheckPlugin`。
 
 ---
 
-## 3. 自动验证引擎（`LabEvaluator` + `runtime.inspect`）
+## 5. 现有工具（GUI / CMD / PowerShell）薄适配契约
 
-实现在 [LabEvaluator.ts](../../host/src/engine/validation/LabEvaluator.ts)、[protocol.ts](../../host/src/runtime/protocol.ts) 和 [js/core/runtime-bootstrap.js](../../js/core/runtime-bootstrap.js)：
+复用现有 `js/apps/`、`js/term/` 的 Windows 工具 UI，改造集中在 `js/model/` 适配器层：
 
-### 设计原则
-- **无状态幂等**：支持用户任意顺序跳转任务，点击 `Check` 时实时检查当前系统状态。
-- **结构化诊断**：返回 `{ passed, items: [{ label, passed, detail }] }`，失败时在任务面板逐条列出未满足项与实际值。
-- **前后台机器透明**：目标机器在前台时走实时 `runtime.inspect` RPC；在后台未挂载时自动回退读取 `LabRepository` 最新快照与 `machineCapabilities`。
-
-### 已支持的校验规则（`CheckRule`）
-
-| 分类 | 规则类型 | 检查来源 |
-| :--- | :--- | :--- |
-| 逻辑组合 | `none` / `all` / `any` / `not` | 组合引擎 |
-| 网络与 DNS | `nicConfig`、`dnsZone`、`dnsRecord` | 外层 `LabRecord`（Network / Protocol Engine） |
-| AD 目录 | `adForest`、`adDomainController`、`adObject`、`adReplication` | 外层 `LabRecord`（Directory Engine） |
-| 单机桌面状态 | `computerName`、`featureInstalled`、`serviceState`、`windowOpen` | 桌面 `runtime.inspect` RPC / 快照回退 |
+1. **接口签名不动，底层换芯**：保留 `WS.sys`、`WS.features`、`WS.svc`、`WS.net`、`WS.domain`、`WS.dns`、`WS.fs`、`WS.reg`、`WS.events` 的对外函数签名，内部改为直接委托给 `LabWorld.getActiveMachine()`。
+2. **明确同步与异步边界**：
+   - **纯内存状态读写**（服务启停、NIC/IP/路由、主机名、角色、FS/注册表/日志）：**同步更新内存 + 入队异步落盘**，立刻返回结果或直接 `throw Error`。彻底消除“先改本地再异步同步”和吞错。
+   - **加密与跨机协议**（Kerberos WebCrypto、域加入、跨机 LDAP/DNS/SMB、SAM 密码哈希）：保持显式 `async/await`。
+3. **禁止绕过适配器直写 `WS.state`**：已迁入 `Machine` 权威域的数据从 `WS.state` 移除；过渡期对遗留读取挂只读代理，非法直写直接抛错告警。
+4. **事件驱动刷新**：窗口订阅当前 `Machine` 的 `MachineEventBus`（如 `services:changed`、`network:changed`、`directory:changed`、`events:changed`）以及 `world:active-machine-changed` 事件按需刷新，绝不用整包覆写破坏表单草稿。
 
 ---
 
-## 4. 目录引擎与 Runtime 路由分层架构
+## 6. 引擎模块分层约束
 
 由 [check-engine-boundaries.mjs](../../host/scripts/check-engine-boundaries.mjs) 强制校验单向依赖与零循环：
 
-- **Directory Engine 分层（`host/src/engine/directory/`）**：
-  - **纯函数基础层**：`DirectoryResult`、`DirectoryDomain`、`DirectoryObjects`、`DirectoryQuery`、`DirectoryGroups`、`DirectoryGpo`、`DirectoryReplication`（禁止依赖 `storage/` 与 `DirectoryEngine`）。
-  - **核心共享层**：`DirectoryCore`（副本变更、USN、墓碑/回收站、ACL 继承与可见性投影）、`DirectoryDnsRegistrationService`、`DirectoryMachineTrustService`。
-  - **领域服务层**：`DirectoryForestService`（建林/DC 提升/DNS/GC/复制；提升时接受并在 DC 状态记录自定义 `databasePath`/`logPath`/`sysvolPath`，缺省 `C:\Windows\NTDS`/`C:\Windows\SYSVOL`）、`DirectoryGpoService`（GPO 读写与策略处理）、`DirectorySecurityService`（ACL/审计/Owner）、`DirectoryObjectCrudService`（对象 CRUD/成员/Schema/搜索）。
-  - **路由入口**：`DirectoryEngine.ts` 仅负责 Schema 校验与分发（~120 行）。
-- **单机权威状态层（`host/src/engine/machine/MachineStateEngine.ts`）**：
-  - 从 `LabRecord` 派生单机 `MachineStateProjection`（主机名、工作组/域身份、`domainRole`、NIC IP/DNS、已装角色、Windows 服务），作为 Host→Guest 的单一事实源。
-  - 在 `runtime.init` 中随 `machineState` 下发给 Guest 水合，在 Host 侧发生变更（重命名、改工作组、角色/服务/NIC 变更、DC 提升或加域/退域）时通过 `runtime.machine.sync` 实时推送给已挂载的 Guest。
-  - 投影的 `domain` 仅在 DC `promotionState === 'active'`（或成员机已加域）时非空；提升中途投影 `domain: null` 是预期状态，Guest 不得据此删除 `WS.ad` 拥有的 `hostedPromotion` pending 记录（仅 complete/缺失记录在无域投影时清除）。
-- **Runtime 消息路由分层（`host/src/runtime/`）**：
-  - `WinLabRuntimeAdapter.ts` 负责 iframe 生命周期与 MessageChannel 通信。
-  - `runtime/handlers/` 按引擎拆分：`machineHandler.ts`、`authHandler.ts`、`securityHandler.ts`（LSASS）、`protocolHandler.ts`（Network/DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI）、`directoryHandler.ts`，通过 `RuntimeHandlerContext.ts` 共享依赖。
-
----
-
-## 5. Host↔Guest 事实归属与统一接口速查（AI / 开发者必读）
-
-> **核心原则**：Guest 内的 GUI（`js/apps/`）、CMD（`js/term/cmd.js`, `natives.js`）、PowerShell（`js/term/ps-cmdlets-*.js`）**禁止直接绕过模型层修改 `WS.state` 或手写零散协议消息**；所有读写必须走下表对应的统一门面（`js/model/`），由门面在 Hosted 模式下转发给 Host 权威引擎。
-
-### 5.1 数据归属表
-
-| 数据域 | 权威存储位置 | Guest 统一门面（GUI/CMD/PS 共用） | 同步方向 |
-| :--- | :--- | :--- | :--- |
-| 计算机名、工作组、域/DC 身份 | Host `LabRecord`（`MachineStateEngine`） | `WS.sys`（`js/model/system.js`） | Host→Guest：`init.machineState` / `runtime.machine.sync`；Guest→Host：`machine.*` |
-| Windows 角色与功能 | Host `machineCapabilities.installedRoles` | `WS.features`（`js/model/features.js`） | Host→Guest：投影水合；Guest→Host：`machine.install-roles` / `uninstall-roles` |
-| Windows 服务运行态 | Host `machineCapabilities.windowsServices` + `dc.ntdsServiceState` | `WS.svc`（`js/model/services.js`） | Host→Guest：投影水合；Guest→Host：`machine.set-service-state` |
-| 网卡 IP / 掩码 / 网关 / DNS / DHCP | Host `runtimeState.machineNetworks` | `WS.net`（`js/model/network.js`） | Host→Guest：投影水合；Guest→Host：`machine.configure-nic` |
-| AD 目录（对象、组、ACL、GPO） | Host `DirectoryEngine`（`LabRecord` + `SecretVault`） | `WS.domain`（`domain-facade.js`）/ `WS.directory`（`directory-client.js`） | Guest→Host：`directory.*` / `protocol.*`（LDAP/Kerberos） |
-| DNS 区域 / 记录、SMB、HTTP、Kerberos | Host `ProtocolServiceEngine` / `KerberosKdcEngine` / `SmbServiceEngine` | `WS.dns` / `WS.iis` / `WS.runtime.requestEngine` | Guest→Host：`protocol.*` / `auth.*` / `security.*` |
-| 本机 UI 偏好（壁纸、窗口位置、语言） | Guest 本地（`WS.state.personal` / `WS.i18n`） | `WS.i18n` / `WS.personal` | Host 可通过 `runtime.config.update` 下发 `locale` |
-
-### 5.2 Host `machine` 引擎操作清单（`WS.runtime.callMachine(op, args)`）
-
-| Operation | 参数 | 行为与约束 |
-| :--- | :--- | :--- |
-| `machine.get-state` | `{}` | 返回当前机器的权威 `MachineStateProjection` |
-| `machine.rename` | `{ computerName }` | 更新主机名；活动 DC 拒绝直接改名 |
-| `machine.set-workgroup` | `{ workgroup }` | 更新工作组；活动 DC 或已加域成员机拒绝 |
-| `machine.install-roles` | `{ roles: string[] }` | 写入 `installedRoles` 并广播 `runtime.machine.sync` |
-| `machine.uninstall-roles` | `{ roles: string[] }` | 移除角色；活动 DC 拒绝卸载 `AD-Domain-Services` |
-| `machine.set-service-state` | `{ serviceName, status }` | 更新服务状态（`running`/`stopped`/`failed`）；`NTDS` 联动 DC 状态 |
-| `machine.configure-nic` | `{ interfaceId?, dhcp?, ip?, prefixLength?, gateway?, dnsServers?, searchSuffixes?, enabled? }` | 更新 NIC 与默认路由并递增 `networkRevision` |
-| `machine.sam.list` | `{}` | 返回本机 SAM 用户（无明文密码）与本地组投影 |
-| `machine.sam.user.create` / `set-password` / `set-enabled` / `delete` | `{ name / username, password?, enabled? }` | 本机 SAM 用户管理，密码 verifier 存入 `SecretVault`（`local-user-password`） |
-| `machine.sam.group.add-member` / `remove-member` | `{ group, member }` | 管理本机安全组成员（支持本机用户或域 SID） |
-| `auth` / `local.authenticate` | `{ username, password }` | Host 权威本机 SAM 交互登录（活动 DC 自动拒绝），校验 `SecretVault` 并注册 `LsassSessionEngine` 会话 |
-| `auth` / `interactive.logon` | `{ username, password }` | 统一交互登录入口：本机（`.\user`/`HOST\user`）走 `MachineSamEngine`，域（`DOMAIN\user`/`UPN`）走真实 DNS→CLDAP→Kerberos AS-REQ 并注册 `LsassSessionEngine` 会话 |
-| `protocol` / `dns.forwarder.list` / `set` | `{ forwarders: string[] }` | 管理 `DnsServiceEngine` 默认转发器，跨机 UDP/53 真实转发非权威查询 |
-| `protocol` / `dns.conditional-forwarder.list` / `set` / `remove` | `{ domainName, servers? }` | 管理 `DnsServiceEngine` 条件转发器（按最长域名后缀匹配，带防环路保护） |
-
-
+- `host/src/engine/` 禁止依赖 React、DOM 或任何 UI 代码。
+- `engine/directory/` 保持纯函数规则层（`DirectoryDomain`、`DirectoryObjects`、`DirectoryQuery`、`DirectoryGroups`、`DirectoryGpo`、`DirectoryReplication`、`DirectoryResult`）与核心/领域服务层单向解耦。
+- `engine/world/` 与 `engine/machine/` 定义微内核与插件生命周期，不硬编码具体协议实现；DNS/AD/Kerberos/SMB/HTTP 均通过插件装配。
