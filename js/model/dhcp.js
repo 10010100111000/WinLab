@@ -39,7 +39,7 @@
 
   WS.store.init('dhcp', s => { s.dhcp = { authorized: false, configured: false, serverOptions: {}, scopes: [] }; });
 
-  const H = () => WS.state.dhcp;
+  const H = () => WS.store.machineDomain('dhcp');
   const I = U.ipToInt;
   const changed = () => { WS.store.changed('dhcp'); scheduleRefresh(); };
   const findScope = id => H().scopes.find(s => s.id === String(id).trim()) || null;

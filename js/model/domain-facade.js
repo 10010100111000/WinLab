@@ -75,10 +75,8 @@
     if (isHosted()) {
       const domain = (await WS.directory.domain()).result;
       let forestName = domain.dnsName;
-      try {
-        const forest = (await WS.directory.forest()).result;
-        if (forest?.rootDomainDnsName) forestName = forest.rootDomainDnsName;
-      } catch {}
+      const forest = (await WS.directory.forest()).result;
+      if (forest?.rootDomainDnsName) forestName = forest.rootDomainDnsName;
       return {
         id: domain.id,
         dnsName: domain.dnsName,
@@ -141,12 +139,10 @@
       if (!obj) return null;
       const user = mapHostedUser(obj);
       let groups = [];
-      try {
-        const res = await WS.directory.memberOf(obj.id, false);
-        const list = Array.isArray(res?.result?.groups) ? res.result.groups
-          : Array.isArray(res?.result) ? res.result : [];
-        groups = list.map(g => String(attrOne(g, 'sAMAccountName', g.rdnValue || g.name || g.distinguishedName || '')));
-      } catch {}
+      const res = await WS.directory.memberOf(obj.id, false);
+      const list = Array.isArray(res?.result?.groups) ? res.result.groups
+        : Array.isArray(res?.result) ? res.result : [];
+      groups = list.map(g => String(attrOne(g, 'sAMAccountName', g.rdnValue || g.name || g.distinguishedName || '')));
       return { ...user, groups };
     }
     if (WS.ad) {
@@ -211,12 +207,10 @@
       if (!obj) return null;
       const group = mapHostedGroup(obj);
       let members = [];
-      try {
-        const res = await WS.directory.members(obj.id, false);
-        const list = Array.isArray(res?.result?.members) ? res.result.members
-          : Array.isArray(res?.result) ? res.result : [];
-        members = list.map(m => String(attrOne(m, 'sAMAccountName', m.rdnValue || m.name || m.distinguishedName || '')));
-      } catch {}
+      const res = await WS.directory.members(obj.id, false);
+      const list = Array.isArray(res?.result?.members) ? res.result.members
+        : Array.isArray(res?.result) ? res.result : [];
+      members = list.map(m => String(attrOne(m, 'sAMAccountName', m.rdnValue || m.name || m.distinguishedName || '')));
       return { ...group, members };
     }
     if (WS.ad) {
@@ -316,8 +310,8 @@
     if (isHosted()) {
       let pwd = {};
       let lock = {};
-      try { pwd = (await WS.directory.domainPasswordPolicy()) || {}; } catch {}
-      try { lock = (await WS.directory.accountLockoutPolicy()) || {}; } catch {}
+      pwd = (await WS.directory.domainPasswordPolicy()) || {};
+      lock = (await WS.directory.accountLockoutPolicy()) || {};
       return {
         minAgeDays: pwd.minPasswordAgeDays ?? 1,
         maxAgeDays: pwd.maxPasswordAgeDays ?? 42,

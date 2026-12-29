@@ -56,9 +56,7 @@ describe('lab preset registry', () => {
       label: 'linked'
     };
     const ctx = {
-      lab,
-      inspectMachine: async () => null,
-      getStoredSnapshot: async () => null
+      lab
     };
     expect((await evaluateCheckRule(rule, ctx)).passed).toBe(false);
 

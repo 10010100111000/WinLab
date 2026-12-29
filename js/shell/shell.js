@@ -219,7 +219,7 @@
     // from injecting web credentials into local or domain logon prompts.
     const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
     const msg = h('div.msg');
-    const system = WS.state.system;
+    let system = WS.state.system;
     // Mutable: the Host join status (authoritative) may restore membership
     // that the Guest snapshot/projection lost, after this screen renders.
     let isMember = !!system.domain && !WS.sys.isDC();
@@ -266,9 +266,8 @@
         const netbiosName = typeof status.domainNetbiosName === 'string' && status.domainNetbiosName
           ? status.domainNetbiosName : status.domainDnsName.split('.')[0].toUpperCase();
         const previousDefault = defaultUser;
-        system.domain = status.domainDnsName.toLowerCase();
-        system.domainRole = 'MemberServer';
-        isMember = true;
+        system = WS.state.system;
+        isMember = Boolean(system.domain);
         hostedMember = true;
         domainAuthority = netbiosName;
         defaultUser = netbiosName + '\\Administrator';
@@ -280,7 +279,10 @@
         paintLogonTo();
         if (typeof refreshLoginChrome === 'function') refreshLoginChrome();
         return netbiosName.toLowerCase();
-      }).catch(() => null)
+      }).catch(error => {
+        WS.evt.write('System', { source: 'Netlogon', level: 'Error', message: error.message });
+        return null;
+      })
       : Promise.resolve(null);
     const submit = async () => {
       // Resolve the authoritative logon authority first: on a joined
@@ -503,7 +505,9 @@
           recordLogon(4625, accountName, accountDomain, unlockIdentity,
             'The credentials do not match the locked logon session.');
           if (identity.accountAuthority === 'domain' && WS.directory && WS.directory.available()) {
-            await WS.directory.signOut().catch(() => null);
+            await WS.directory.signOut().catch(error => {
+              WS.evt.write('System', { source: 'Netlogon', level: 'Error', message: error.message });
+            });
           }
           revealLogin(); msg.textContent = 'These credentials do not match the account that locked this session.';
           pw.value = ''; pw.focus(); return;
@@ -629,6 +633,7 @@
         const isAdmin = String(user || '').toLowerCase() === 'administrator'
           || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
             s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));
+        const session = WS.session;
         WS.protocol.lsass.registerSession({
           username: user,
           domain: WS.session.domain || WS.state.system.computerName,
@@ -638,8 +643,11 @@
           logonServer: WS.state.system.computerName,
           isAdmin
         }).then(res => {
-          if (res?.session?.logonId) WS.session.logonId = res.session.logonId;
-        }).catch(() => {});
+          if (res?.session?.logonId) session.logonId = res.session.logonId;
+        }).catch(error => {
+          if (WS.session === session) WS.evt.write('System', { source: 'LSASS', level: 'Error', message: error.message });
+          else WS.runtime.reportError(error);
+        });
       }
       if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
         .catch(error => console.error('Hosted user Group Policy processing failed at sign-in', error));

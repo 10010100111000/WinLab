@@ -195,7 +195,7 @@ loopback                 127
 
   function root(drive) {
     if (drive.length > 1) return remoteRoot(drive);
-    const r = WS.state.fs.drives[drive];
+    const r = WS.store.machineDomain('fs').drives[drive];
     if (!r) {
       const m = mappedDrive(drive);
       if (m) return remoteRoot(m.remote);
@@ -319,7 +319,7 @@ loopback                 127
   }
 
   /* ---------------- Recycle Bin (Explorer's Delete; Remove-Item and del still delete permanently, as on Windows) ---------------- */
-  const bin = () => (WS.state.fs.recycle = WS.state.fs.recycle || []);
+  const bin = () => (WS.store.machineDomain('fs').recycle = WS.store.machineDomain('fs').recycle || []);
   function recycle(path, cwd) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
@@ -343,12 +343,12 @@ loopback                 127
     const w = walk(item.origin);
     w.node.children[item.name.toLowerCase()] = item.node;
     touch(w.node);
-    WS.state.fs.recycle = bin().filter(x => x !== item);
+    WS.store.machineDomain('fs').recycle = bin().filter(x => x !== item);
     changed();
     return target;
   }
   function emptyRecycle(ids) {
-    WS.state.fs.recycle = ids ? bin().filter(x => !ids.includes(x.id)) : [];
+    WS.store.machineDomain('fs').recycle = ids ? bin().filter(x => !ids.includes(x.id)) : [];
     changed();
   }
   function rename(path, newName, cwd) {
@@ -402,19 +402,19 @@ loopback                 127
   /** Called by WS.storage when a volume is formatted or gets a letter. */
   const newRoot = () => D('', D('System Volume Information', 'HS'), D('$RECYCLE.BIN', 'HS'));
   function createDrive(letter) {
-    WS.state.fs.drives[letter] = newRoot();
+    WS.store.machineDomain('fs').drives[letter] = newRoot();
     changed();
   }
-  function moveDrive(from, to) { const d = WS.state.fs.drives; d[to] = d[from]; delete d[from]; changed(); }
-  function removeDrive(letter) { delete WS.state.fs.drives[letter]; changed(); }
+  function moveDrive(from, to) { const d = WS.store.machineDomain('fs').drives; d[to] = d[from]; delete d[from]; changed(); }
+  function removeDrive(letter) { delete WS.store.machineDomain('fs').drives[letter]; changed(); }
 
   WS.fs = {
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, du: (path, cwd) => { const w = walk(path, cwd); return w.node ? sizeOf(w.node) : 0; },
-    drives: () => Object.keys(WS.state.fs.drives).sort(),
+    drives: () => Object.keys(WS.store.machineDomain('fs').drives).sort(),
     /** A local volume or a mapped network drive (cd, Set-Location, Explorer). */
-    hasDrive: l => !!WS.state.fs.drives[String(l).toUpperCase()] || !!mappedDrive(String(l).toUpperCase()),
+    hasDrive: l => !!WS.store.machineDomain('fs').drives[String(l).toUpperCase()] || !!mappedDrive(String(l).toUpperCase()),
     createDrive, moveDrive, removeDrive, newRoot, nodeSize: sizeOf,
     /** The folder node at a path, not following a mount point there (WS.storage mounts volumes on it). -> node | null */
     folderNode: (path, cwd) => { try { const w = walk(path, cwd); return w.entry || (w.node && w.node.type === 'dir' ? w.node : null); } catch (e) { return null; } },
@@ -445,7 +445,7 @@ loopback                 127
       { name: 'IPC$', path: '', description: 'Remote IPC', special: true, access: [] }
     ] };
   });
-  const SH = () => WS.state.smb.shares;
+  const SH = () => WS.store.machineDomain('smb').shares;
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const RIGHTS = ['Full', 'Change', 'Read'];
   const findShare = name => SH().find(s => ieq(s.name, name)) || null;
@@ -473,7 +473,7 @@ loopback                 127
     const s = findShare(name);
     if (!s) return { ok: false, code: 'NotFound', error: `No MSFT_SMBShare objects found with property 'Name' equal to '${name}'. Verify the value of the property and retry.` };
     if (s.name === 'IPC$' || (WS.sys.isDC() && ['SYSVOL', 'NETLOGON'].includes(s.name.toUpperCase()))) return { ok: false, error: 'Access is denied.' };
-    WS.state.smb.shares = SH().filter(x => x !== s);
+    WS.store.machineDomain('smb').shares = SH().filter(x => x !== s);
     WS.store.changed('smb');
     return { ok: true };
   }
@@ -534,7 +534,7 @@ loopback                 127
 
   /* ================================================================ network paths and mapped drives */
   WS.store.init('netuse', s => { s.netuse = { drives: [], remember: true }; });
-  const NU = () => WS.state.netuse;
+  const NU = () => WS.store.machineDomain('netuse');
   // SMB errors: Win32 code (net use's "System error N"), HRESULT (Group Policy Preferences) and text
   const NETERR = {
     NetPath: { sys: 53, hr: '0x80070035', error: 'The network path was not found.' },
@@ -572,8 +572,8 @@ loopback                 127
     if (!w.node || w.node.type !== 'dir') throw new FsError('NetName', NETERR.NetName.error, remote);
     return w.node;
   }
-  function mappedDrive(letter) { const st = WS.state.netuse; return st ? st.drives.find(d => d.letter === letter) || null : null; }
-  const letterTaken = l => !!WS.state.fs.drives[l] || (WS.storage && WS.storage.isCdrom(l)) || !!mappedDrive(l);
+  function mappedDrive(letter) { const st = WS.store.machineDomain('netuse'); return st ? st.drives.find(d => d.letter === letter) || null : null; }
+  const letterTaken = l => !!WS.store.machineDomain('fs').drives[l] || (WS.storage && WS.storage.isCdrom(l)) || !!mappedDrive(l);
   /** connect(letter | '*' | null, remote, { persistent, label, hidden, source: 'user' | 'gpp', gpo, uid, from: first letter for '*' going up })
    *  '*' picks the highest free letter (net use *), or with o.from the first free one from that letter up (Drive Maps). */
   function connect(letter, remote, o = {}) {

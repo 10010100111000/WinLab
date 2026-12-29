@@ -73,7 +73,7 @@
         },
         onClose(fn) { win.closeHandlers.push(fn); },
         /** Subscribe to a store topic; auto-unsubscribed on close. */
-        listen(topic, fn) { const off = WS.store.on('change:' + topic, fn); win.onClose(off); }
+        listen(topic, fn) { const off = WS.store.on('change:' + topic, (...args) => { if (wm.windows.includes(win)) fn(...args); }); win.onClose(off); }
       };
 
       btnMin.addEventListener('click', e => { e.stopPropagation(); win.minimize(); });
@@ -114,6 +114,27 @@
     },
 
     closeAll() { wm.windows.slice().forEach(w => wm.close(w)); },
+
+    suspend() {
+      const state = { windows: wm.windows, active: wm.active, cascade, z };
+      for (const win of state.windows) win.el.remove();
+      wm.windows = [];
+      wm.active = null;
+      cascade = 0;
+      z = 10;
+      return state;
+    },
+
+    resume(state) {
+      if (state) {
+        wm.windows = state.windows;
+        wm.active = state.active;
+        cascade = state.cascade;
+        z = state.z;
+        for (const win of wm.windows) wm.layer().appendChild(win.el);
+      }
+      wm.emit();
+    },
 
     /** Snap a window into rect ({ x, y, w, h }, fractions of the desktop). Its floating size is kept for restoring. */
     snap(win, rect) {

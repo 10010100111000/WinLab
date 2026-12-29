@@ -53,7 +53,8 @@
     return cred ? { username: cred.username, password: cred.password } : null;
   }
 
-  const domains = new Set(['system', 'features', 'services', 'network', 'ad']);
+  const pluginDomains = ['fs', 'registry', 'events', 'dhcp', 'security', 'local', 'firewall', 'domainLogonCache', 'smb', 'netuse'];
+  const domains = new Set(['system', 'features', 'services', 'network', 'ad', ...pluginDomains]);
   function desktopState(state) {
     return structuredClone(Object.fromEntries(Object.keys(state || {})
       .filter(key => !domains.has(key)).map(key => [key, state[key]])));
@@ -76,6 +77,7 @@
       services: () => WS.svc.machineView(),
       network: () => WS.net.machineView()
     };
+    for (const key of pluginDomains) views[key] = () => WS.kvm.machine() ? WS.store.machineDomain(key) : {};
     for (const [key, read] of Object.entries(views)) {
       Object.defineProperty(state, key, {
         get: () => readonly(read()),
@@ -91,13 +93,15 @@
   }
 
   function attachMachine(machine) {
-    if (activeMachine && activeMachine !== machine && WS.wm && typeof WS.wm.list === 'function') {
-      try {
-        const openIds = WS.wm.list().map(w => w.appId || w.id).filter(Boolean);
-        activeMachine.setVolatile('ui.openWindows', openIds);
-      } catch {
-        // Ignore if window manager is not yet initialized
-      }
+    if (activeMachine === machine) return;
+    const previous = activeMachine;
+    const switching = Boolean(WS.state && WS.wm && WS.shell);
+    if (previous && switching) {
+      WS.store.save().catch(reportError);
+      previous.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app));
+      previous.setVolatile('ui.desktop', { windows: WS.wm.suspend(), session: WS.session });
+      WS.shell.clearOverlay();
+      WS.shell.closeFlyouts();
     }
 
     if (unsubMachineEvents) {
@@ -108,7 +112,6 @@
     activeMachine = machine || null;
 
     if (activeMachine) {
-      notifyMachine(activeMachine);
       unsubMachineEvents = activeMachine.events.onAny(topic => {
         if (
           topic === 'identity:changed' ||
@@ -122,6 +125,21 @@
       });
     }
 
+    if (switching) {
+      WS.store.load(activeMachine?.getExtensionState('desktop.state'));
+      const desktop = activeMachine?.getVolatile('ui.desktop');
+      WS.session = desktop?.session || { loggedIn: false, user: null, domain: null, logonTime: null };
+      WS.wm.resume(desktop?.windows);
+      if (activeMachine && WS.session.loggedIn) {
+        WS.shell.renderDesktop();
+        WS.shell.renderTaskbar();
+        document.getElementById('taskbar').style.display = '';
+      } else if (activeMachine) {
+        WS.shell.lock();
+      }
+    }
+
+    if (activeMachine) notifyMachine(activeMachine);
     if (WS.events && typeof WS.events.emit === 'function') {
       WS.events.emit('kvm:machine-switched', { machineId: activeMachine ? activeMachine.id : null });
     }
@@ -253,9 +271,17 @@
     desktopState,
     bindDesktopState,
     isMachineDomain: key => domains.has(key),
+    isPluginDomain: key => pluginDomains.includes(key),
     callMachine,
     requestEngine
   };
+
+  function trackWindows() {
+    WS.wm?.on(() => {
+      const machine = WS.kvm.machine();
+      if (machine) machine.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app));
+    });
+  }
 
   // Direct in-memory runtime facade (zero iframe, zero MessageChannel)
   WS.runtime = {
@@ -302,6 +328,7 @@
         return { labCapabilities: null, machineState: null, providerSnapshot: null };
       }
       this.status = 'ready';
+      trackWindows();
       const machine = kvm.getActiveMachine();
       if (machine) attachMachine(machine);
       const desktopState = machine ? machine.getExtensionState('desktop.state') : null;

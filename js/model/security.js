@@ -66,7 +66,7 @@
     if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
   });
 
-  const L = () => WS.state.local;
+  const L = () => WS.store.machineDomain('local');
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const stripMachine = n => String(n).replace(new RegExp('^(\\.|' + WS.sys.name + ')\\\\', 'i'), '');
   const dcError = () => ({ ok: false, error: 'This computer is a domain controller. This snap-in cannot be used on a domain controller. Domain accounts are managed with the Active Directory Users and Computers snap-in.' });
@@ -77,7 +77,7 @@
 
   function policy() {
     if (WS.sys.isDC() && WS.state.ad && WS.state.ad.policy) return WS.state.ad.policy;
-    return WS.state.security.policy;
+    return WS.store.machineDomain('security').policy;
   }
   function checkPassword(pw, ctx = {}) {
     const p = policy();
@@ -196,7 +196,7 @@
       const normalized = normalizePrivilegeSid(sid);
       if (normalized) token.delete(normalized);
     }
-    const policy = WS.state.security.userRights || {};
+    const policy = WS.store.machineDomain('security').userRights || {};
     const policyNames = Object.keys(policy).filter(name => /^Se[A-Za-z0-9]+Privilege$/i.test(name));
     const names = [...new Set([...Object.keys(DEFAULT_PRIVILEGE_ASSIGNMENTS), ...policyNames])];
     return names.sort((a, b) => a.localeCompare(b)).flatMap(name => {
@@ -524,7 +524,7 @@
 
   const CACHE_ITERATIONS = 120000;
   const CACHE_MAX = 50;
-  const cacheState = () => WS.state.domainLogonCache;
+  const cacheState = () => WS.store.machineDomain('domainLogonCache');
   const bytesToBase64 = bytes => {
     let binary = '';
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -549,7 +549,7 @@
   function enforceCachedLogonLimit(limit = cachedLogonLimit()) {
     const records = cacheState();
     if (records.length > limit) {
-      WS.state.domainLogonCache = records.slice(0, limit);
+      WS.store.setMachineDomain('domainLogonCache', records.slice(0, limit));
       WS.store.changed('security');
     }
     return cacheState();
@@ -574,7 +574,7 @@
     const records = cacheState().filter(item => !(item.domainDnsName === domainDnsName
       && (item.principalName === principalName || Array.isArray(item.loginNames) && item.loginNames.some(name => loginNames.includes(name)))));
     records.unshift(record);
-    WS.state.domainLogonCache = records.slice(0, count);
+    WS.store.setMachineDomain('domainLogonCache', records.slice(0, count));
     WS.store.changed('security');
     return { ok: true, cached: true };
   }
@@ -817,7 +817,7 @@
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
     currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
-      const rights = WS.state.security.userRights || {};
+      const rights = WS.store.machineDomain('security').userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
       const token = new Set(principalGroups.map(normalize));
       const denied = rights[denyRight];
@@ -854,7 +854,7 @@
         policy.allow, policy.deny, tokenSids, policy.defaultAllowedGroups || null
       );
       if (!allowed) {
-        const rights = WS.state.security.userRights || {};
+        const rights = WS.store.machineDomain('security').userRights || {};
         const denied = Array.isArray(rights[policy.deny])
           && rights[policy.deny].some(value => tokenSids.some(sid => String(sid).replace(/^[*]/, '').toLowerCase() === String(value).replace(/^[*]/, '').toLowerCase()));
         return {
@@ -871,7 +871,7 @@
       };
     },
     setPolicy(props) {
-      const p = WS.state.security.policy;
+      const p = WS.store.machineDomain('security').policy;
       for (const k of Object.keys(p)) if (k in props) p[k] = typeof p[k] === 'boolean' ? !!props[k] : Math.max(0, +props[k] || 0);
       WS.store.changed('security');
       return { ok: true };
@@ -962,7 +962,7 @@
     s.firewall = { networkCategory: 'Public', profiles: { Domain: defaultProfile(), Private: defaultProfile(), Public: defaultProfile() }, rules: BASE_RULES.map(mkRule) };
   });
 
-  const FW = () => WS.state.firewall;
+  const FW = () => WS.store.machineDomain('firewall');
   const PROFILES = ['Domain', 'Private', 'Public'];
   /** A profile with the newer settings filled in (older saved states lack them). */
   function profile(name) {

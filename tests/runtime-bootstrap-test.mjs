@@ -433,7 +433,7 @@ test('joined member logon defaults to the domain even if Guest state lost it', (
   assert.match(login, /WS\.runtime\?\.hosted && !WS\.sys\.isDC\(\) && WS\.directory\?\.available\(\)/);
   assert.doesNotMatch(login, /hostedMember && WS\.directory/);
   // Authoritative membership restores Guest identity and the default user.
-  assert.match(login, /system\.domain = status\.domainDnsName\.toLowerCase\(\)/);
+  assert.doesNotMatch(login, /system\.domain = status\.domainDnsName\.toLowerCase\(\)/);
   assert.match(login, /defaultUser = netbiosName \+ '\\\\Administrator'/);
   assert.match(login, /Log on to/);
   // Submit waits for the authority, so a bare name is a domain account.

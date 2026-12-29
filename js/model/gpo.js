@@ -794,13 +794,13 @@
       if (item) services[name] = { startup: item.startup, status: item.status };
     }
     return {
-      securityPolicy: clonePolicyState(WS.state.security && WS.state.security.policy),
-      userRights: clonePolicyState(WS.state.security && WS.state.security.userRights || {}),
-      auditPolicy: clonePolicyState(WS.state.events && WS.state.events.auditPolicy || {}),
+      securityPolicy: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').policy),
+      userRights: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').userRights || {}),
+      auditPolicy: clonePolicyState(WS.store.machineDomain('events') && WS.store.machineDomain('events').auditPolicy || {}),
       logs, services,
       system: { rdpEnabled: !!WS.state.system.rdpEnabled, rdpNla: !!WS.state.system.rdpNla },
-      firewallProfiles: clonePolicyState(WS.state.firewall && WS.state.firewall.profiles),
-      remoteDesktopRules: clonePolicyState((WS.state.firewall && WS.state.firewall.rules || []).filter(rule =>
+      firewallProfiles: clonePolicyState(WS.store.machineDomain('firewall') && WS.store.machineDomain('firewall').profiles),
+      remoteDesktopRules: clonePolicyState((WS.store.machineDomain('firewall') && WS.store.machineDomain('firewall').rules || []).filter(rule =>
         String(rule.group || '').toLowerCase() === 'remote desktop'))
     };
   }
@@ -808,13 +808,13 @@
     const gp = WS.state.gp;
     if (!gp.hostedBaseline) gp.hostedBaseline = captureHostedComputerBaseline();
     const baseline = gp.hostedBaseline;
-    if (WS.state.security) {
-      if (baseline.securityPolicy) WS.state.security.policy = clonePolicyState(baseline.securityPolicy);
-      WS.state.security.userRights = clonePolicyState(baseline.userRights || {});
+    if (WS.store.machineDomain('security')) {
+      if (baseline.securityPolicy) WS.store.machineDomain('security').policy = clonePolicyState(baseline.securityPolicy);
+      WS.store.machineDomain('security').userRights = clonePolicyState(baseline.userRights || {});
       WS.store.changed('security');
     }
-    if (WS.state.events) {
-      WS.state.events.auditPolicy = clonePolicyState(baseline.auditPolicy || {});
+    if (WS.store.machineDomain('events')) {
+      WS.store.machineDomain('events').auditPolicy = clonePolicyState(baseline.auditPolicy || {});
       WS.store.changed('events');
     }
     for (const [name, props] of Object.entries(baseline.logs || {})) {
@@ -826,10 +826,10 @@
       if (service.status === 'Running') WS.svc.start(name); else WS.svc.stop(name);
     }
     if (WS.sys && WS.sys.setRemoteDesktop) WS.sys.setRemoteDesktop(baseline.system.rdpEnabled, baseline.system.rdpNla);
-    if (baseline.firewallProfiles && WS.state.firewall) {
-      WS.state.firewall.profiles = clonePolicyState(baseline.firewallProfiles);
+    if (baseline.firewallProfiles && WS.store.machineDomain('firewall')) {
+      WS.store.machineDomain('firewall').profiles = clonePolicyState(baseline.firewallProfiles);
       const savedRules = new Map((baseline.remoteDesktopRules || []).map(rule => [rule.name, rule]));
-      WS.state.firewall.rules = (WS.state.firewall.rules || []).map(rule =>
+      WS.store.machineDomain('firewall').rules = (WS.store.machineDomain('firewall').rules || []).map(rule =>
         savedRules.has(rule.name) ? clonePolicyState(savedRules.get(rule.name)) : rule);
       WS.store.changed('firewall');
     }
@@ -1075,12 +1075,12 @@
     } else if (!WS.sys.isDC() && !WS.state.system.domain) {
       // Domain password/account policy belongs to the AD domain, not a member
       // workstation's local SAM. Only a standalone machine applies this set locally.
-      const p = WS.state.security.policy;
+      const p = WS.store.machineDomain('security').policy;
       for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) p[f] = S(k);
       WS.store.changed('security');
     }
     const userRights = preserveUnspecified
-      ? clonePolicyState(WS.state.security.userRights || {}) : {};
+      ? clonePolicyState(WS.store.machineDomain('security').userRights || {}) : {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
@@ -1095,18 +1095,18 @@
         });
       }
     }
-    WS.state.security.userRights = userRights;
+    WS.store.machineDomain('security').userRights = userRights;
     WS.store.changed('security');
-    const previousAuditPolicy = clonePolicyState(WS.state.events.auditPolicy || {});
+    const previousAuditPolicy = clonePolicyState(WS.store.machineDomain('events').auditPolicy || {});
     const auditPolicy = preserveUnspecified
-      ? clonePolicyState(WS.state.events.auditPolicy || {}) : {};
+      ? clonePolicyState(WS.store.machineDomain('events').auditPolicy || {}) : {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.kind === 'audit' && definition.inf?.[0] === 'Event Audit') {
         auditPolicy[key] = Number(setting.value) & 3;
       }
     }
-    WS.state.events.auditPolicy = auditPolicy;
+    WS.store.machineDomain('events').auditPolicy = auditPolicy;
     WS.store.changed('events');
     if (JSON.stringify(previousAuditPolicy) !== JSON.stringify(auditPolicy)
       && Object.prototype.hasOwnProperty.call(auditPolicy, 'AuditPolicyChange')) {
@@ -1220,7 +1220,7 @@
 
   /* ---------------------------------------------------------------- SYSVOL */
   function policiesRoot() {
-    const sv = WS.state.smb && WS.state.smb.shares.find(s => ieq(s.name, 'SYSVOL'));
+    const sv = WS.store.machineDomain('smb') && WS.store.machineDomain('smb').shares.find(s => ieq(s.name, 'SYSVOL'));
     return (sv ? sv.path.replace(/\\sysvol$/i, '') : 'C:\\Windows\\SYSVOL') + '\\domain\\Policies';
   }
   const gpoDir = g => `${policiesRoot()}\\${g.id}`;

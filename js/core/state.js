@@ -34,6 +34,22 @@
     return s;
   }
 
+  function machineDomain(key) {
+    if (!isHosted()) return WS.state[key];
+    const machine = WS.kvm.machine();
+    if (!machine) throw new Error('No active machine.');
+    return machine.getOrCreatePluginState('os.' + key, () => {
+      const state = {};
+      initializers.find(entry => entry.key === key)?.fn(state);
+      return state[key] ?? (key === 'domainLogonCache' ? [] : {});
+    });
+  }
+
+  function setMachineDomain(key, value) {
+    if (!isHosted()) WS.state[key] = value;
+    else WS.kvm.machine().setExtensionState('os.' + key, value);
+  }
+
   /** Fill in any slices missing from a loaded (older) state. */
   function ensure(s) {
     s.meta = s.meta || { version: 1 };
@@ -47,6 +63,14 @@
   function load(initialState) {
     if (isHosted()) {
       // Hosted Runtime state is supplied by the Host. Never read a shared origin-level key.
+      const machine = WS.kvm.machine();
+      if (machine && initialState) {
+        for (const key of Object.keys(initialState)) {
+          if (WS.kvm.isPluginDomain(key) && machine.getExtensionState('os.' + key) === undefined) {
+            machine.setExtensionState('os.' + key, initialState[key]);
+          }
+        }
+      }
       WS.state = WS.kvm.bindDesktopState(ensure(WS.kvm.desktopState(initialState)));
       return WS.state;
     }
@@ -80,7 +104,10 @@
 
   /** Mark one or more topics as changed. Listeners fire on the next microtask-ish tick, batched. */
   function changed(...topics) {
-    for (const t of topics.flat()) if (t) pendingTopics.add(t);
+    for (const t of topics.flat()) if (t) {
+      pendingTopics.add(t);
+      if (isHosted() && WS.kvm.isPluginDomain(t)) WS.kvm.machine()?.markPluginStateDirty();
+    }
     if (!flushTimer) flushTimer = setTimeout(flush, 0);
     if (isHosted() && WS.runtime.markDirty) WS.runtime.markDirty([...pendingTopics]);
     clearTimeout(saveTimer);
@@ -156,7 +183,7 @@
 
   WS.store = {
     on, off, emit, init, createDefault, ensure, load, save: saveNow, changed, reset,
-    exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
+    machineDomain, setMachineDomain, exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
     get persistenceOk() { return isHosted() && WS.runtime ? WS.runtime.persistenceOk : persistenceOk; }
   };
 

@@ -1,5 +1,4 @@
 import type { LabRecord } from '../../types';
-import type { RuntimeInspectionSnapshot, RuntimeProviderSnapshot } from '../../storage/snapshot-schema';
 import type { CheckRule } from '../../labs/schema';
 import type { LabWorld } from '../world/LabWorld';
 import { hostPlugins } from '../plugins/PluginRegistry';
@@ -18,81 +17,13 @@ export interface CheckEvaluationResult {
 export interface EvaluationContext {
   capabilities?: readonly string[];
   lab: LabRecord;
-  /** Live inspection for the currently mounted machine, if available. */
-  inspectMachine: (machineId: string) => Promise<RuntimeInspectionSnapshot | null>;
-  /** Stored snapshot fallback for background (unmounted) machines. */
-  getStoredSnapshot: (machineId: string) => Promise<RuntimeProviderSnapshot | null>;
+  world?: LabWorld;
 }
 
 const eqIgnoreCase = (a?: string | null, b?: string | null): boolean =>
   String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
-async function resolveMachineInspection(
-  machineId: string,
-  ctx: EvaluationContext,
-  cache: Map<string, RuntimeInspectionSnapshot | null>
-): Promise<RuntimeInspectionSnapshot | null> {
-  if (cache.has(machineId)) return cache.get(machineId) ?? null;
-
-  // 1. Try live runtime inspection first (for active mounted machine)
-  try {
-    const live = await ctx.inspectMachine(machineId);
-    if (live) {
-      cache.set(machineId, live);
-      return live;
-    }
-  } catch {
-    // Fall back to stored snapshot + capabilities
-  }
-
-  // 2. Fallback to persisted RuntimeProviderSnapshot + Host machineCapabilities
-  const snapshot = await ctx.getStoredSnapshot(machineId);
-  const caps = ctx.lab.runtimeState.machineCapabilities[machineId];
-  if (!snapshot && !caps) {
-    cache.set(machineId, null);
-    return null;
-  }
-
-  const data = (snapshot?.data ?? {}) as Record<string, unknown>;
-  const sys = (data.system ?? {}) as Record<string, unknown>;
-  const rawFeatures = (data.features ?? {}) as Record<string, unknown>;
-  const featureSet = new Set<string>(caps?.installedRoles ?? []);
-  for (const [id, val] of Object.entries(rawFeatures)) {
-    if (val === 'Installed' || val === true || (typeof val === 'object' && val !== null && (val as { state?: string }).state === 'Installed')) {
-      featureSet.add(id);
-    }
-  }
-
-  const services: Record<string, string> = {};
-  if (caps?.windowsServices) {
-    for (const [k, v] of Object.entries(caps.windowsServices)) services[k] = v;
-  }
-  const rawServices = (data.services ?? {}) as Record<string, unknown>;
-  for (const [k, v] of Object.entries(rawServices)) {
-    if (typeof v === 'object' && v !== null && 'status' in v) {
-      services[k] = String((v as { status: unknown }).status).toLowerCase();
-    }
-  }
-
-  const fallback: RuntimeInspectionSnapshot = {
-    machineId,
-    computerName: String(sys.computerName ?? ctx.lab.blueprint.machines[machineId]?.displayName ?? ''),
-    pendingComputerName: sys.pendingRename ? String(sys.pendingRename) : undefined,
-    domain: sys.domain ? String(sys.domain) : undefined,
-    workgroup: sys.workgroup ? String(sys.workgroup) : undefined,
-    installedFeatures: [...featureSet],
-    services,
-    openWindows: []
-  };
-  cache.set(machineId, fallback);
-  return fallback;
-}
-
-async function evalRule(
-  rule: CheckRule,
-  ctx: EvaluationContext,
-  cache: Map<string, RuntimeInspectionSnapshot | null>
-): Promise<CheckEvaluationResult> {
+async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckEvaluationResult> {
   switch (rule.type) {
     case 'custom': {
       const capabilities = ctx.capabilities ?? [];
@@ -110,7 +41,7 @@ async function evalRule(
       return { passed: true, items: [] };
 
     case 'all': {
-      const results = await Promise.all(rule.rules.map(r => evalRule(r, ctx, cache)));
+      const results = await Promise.all(rule.rules.map(r => evalRule(r, ctx)));
       return {
         passed: results.every(r => r.passed),
         items: results.flatMap(r => r.items)
@@ -118,7 +49,7 @@ async function evalRule(
     }
 
     case 'any': {
-      const results = await Promise.all(rule.rules.map(r => evalRule(r, ctx, cache)));
+      const results = await Promise.all(rule.rules.map(r => evalRule(r, ctx)));
       const passed = results.some(r => r.passed);
       return {
         passed,
@@ -129,7 +60,7 @@ async function evalRule(
     }
 
     case 'not': {
-      const inner = await evalRule(rule.rule, ctx, cache);
+      const inner = await evalRule(rule.rule, ctx);
       const passed = !inner.passed;
       return {
         passed,
@@ -389,101 +320,13 @@ async function evalRule(
       };
     }
 
-    case 'computerName': {
-      const info = await resolveMachineInspection(rule.machine, ctx, cache);
-      if (!info) {
-        return {
-          passed: false,
-          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" has not been started yet.` }]
-        };
-      }
-      const applied = eqIgnoreCase(info.computerName, rule.equals);
-      const pending = !rule.requireApplied && eqIgnoreCase(info.pendingComputerName, rule.equals);
-      const passed = applied || pending;
-      return {
-        passed,
-        items: [
-          {
-            label: rule.label,
-            passed,
-            detail: passed
-              ? undefined
-              : `Current name is "${info.computerName || 'unknown'}"${info.pendingComputerName ? ` (pending reboot: ${info.pendingComputerName})` : ''}, expected "${rule.equals}".`
-          }
-        ]
+    case 'computerName':
+    case 'featureInstalled':
+    case 'serviceState':
+    case 'windowOpen':
+      return ctx.world ? evaluateWorldCheckRule(rule, ctx.world) : {
+        passed: false, items: [{ label: rule.label, passed: false, detail: 'No live LabWorld is available.' }]
       };
-    }
-
-    case 'featureInstalled': {
-      const info = await resolveMachineInspection(rule.machine, ctx, cache);
-      if (!info) {
-        return {
-          passed: false,
-          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" has not been started yet.` }]
-        };
-      }
-      const passed = info.installedFeatures.some(f => eqIgnoreCase(f, rule.featureId));
-      return {
-        passed,
-        items: [
-          {
-            label: rule.label,
-            passed,
-            detail: passed ? undefined : `Feature "${rule.featureId}" is not installed on ${rule.machine}.`
-          }
-        ]
-      };
-    }
-
-    case 'serviceState': {
-      const info = await resolveMachineInspection(rule.machine, ctx, cache);
-      if (!info) {
-        return {
-          passed: false,
-          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" has not been started yet.` }]
-        };
-      }
-      const entry = Object.entries(info.services).find(([k]) => eqIgnoreCase(k, rule.serviceName));
-      const actualStatus = entry?.[1];
-      const passed = !!entry && (!rule.status || eqIgnoreCase(actualStatus, rule.status));
-      return {
-        passed,
-        items: [
-          {
-            label: rule.label,
-            passed,
-            detail: passed
-              ? undefined
-              : `Service "${rule.serviceName}" is "${actualStatus ?? 'not found'}", expected "${rule.status ?? 'present'}".`
-          }
-        ]
-      };
-    }
-
-    case 'windowOpen': {
-      const info = await resolveMachineInspection(rule.machine, ctx, cache);
-      if (!info) {
-        return {
-          passed: false,
-          items: [{ label: rule.label, passed: false, detail: `Switch to ${rule.machine} and start it first.` }]
-        };
-      }
-      const passed = info.openWindows.some(
-        w => eqIgnoreCase(w.appId, rule.appId) || w.title.toLowerCase().includes(rule.appId.toLowerCase())
-      );
-      return {
-        passed,
-        items: [
-          {
-            label: rule.label,
-            passed,
-            detail: passed
-              ? undefined
-              : `Window "${rule.appId}" is not currently open on ${rule.machine}.`
-          }
-        ]
-      };
-    }
   }
 }
 
@@ -491,8 +334,7 @@ export async function evaluateCheckRule(
   rule: CheckRule,
   ctx: EvaluationContext
 ): Promise<CheckEvaluationResult> {
-  const cache = new Map<string, RuntimeInspectionSnapshot | null>();
-  return evalRule(rule, ctx, cache);
+  return evalRule(rule, ctx);
 }
 
 /**

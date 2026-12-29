@@ -207,7 +207,7 @@
       };
       WS.kvm.machine().setDomain(domain.dnsName);
       WS.sys.update({ hostedPromotion: promotion });
-      WS.state.firewall.networkCategory = 'DomainAuthenticated';
+      WS.store.machineDomain('firewall').networkCategory = 'DomainAuthenticated';
       for (const name of ['NTDS', 'Kdc', 'ADWS', 'DFSR', 'IsmServ']) {
         if (!WS.svc.isRunning(name)) await WS.svc.reset(name);
       }
@@ -306,7 +306,7 @@
     sys.domain = domain;
     sys.workgroup = null;
     sys.domainRole = 'PrimaryDomainController';
-    WS.state.firewall.networkCategory = 'DomainAuthenticated';
+    WS.store.machineDomain('firewall').networkCategory = 'DomainAuthenticated';
 
     // DNS: install the role, create the AD-integrated zones, point the DNS client at itself, keep old servers as forwarders
     const a = WS.net.adapter();
@@ -332,8 +332,8 @@
     WS.fs.ensureDir(`${sv}\\domain\\scripts`);
     WS.fs.ensureDir(`${sv}\\sysvol\\${domain}\\Policies`); WS.fs.ensureDir(`${sv}\\sysvol\\${domain}\\SCRIPTS`);
     if (WS.gpo) WS.gpo.ensure(); // GPO settings, gPLink on the domain and Domain Controllers OU, GPT.INI versions
-    WS.state.smb.shares.push({ name: 'NETLOGON', path: `${sv}\\sysvol\\${domain}\\SCRIPTS`, description: 'Logon server share ', special: false, access: [{ account: 'Everyone', right: 'Read', type: 'Allow' }, { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
-    WS.state.smb.shares.push({ name: 'SYSVOL', path: `${sv}\\sysvol`, description: 'Logon server share ', special: false, access: [{ account: 'Everyone', right: 'Read', type: 'Allow' }, { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }, { account: 'NT AUTHORITY\\Authenticated Users', right: 'Full', type: 'Allow' }] });
+    WS.store.machineDomain('smb').shares.push({ name: 'NETLOGON', path: `${sv}\\sysvol\\${domain}\\SCRIPTS`, description: 'Logon server share ', special: false, access: [{ account: 'Everyone', right: 'Read', type: 'Allow' }, { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+    WS.store.machineDomain('smb').shares.push({ name: 'SYSVOL', path: `${sv}\\sysvol`, description: 'Logon server share ', special: false, access: [{ account: 'Everyone', right: 'Read', type: 'Allow' }, { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }, { account: 'NT AUTHORITY\\Authenticated Users', right: 'Full', type: 'Allow' }] });
     WS.fw.addRules(WS.fw.ADDS_RULES);
 
     WS.features.completePostTask('adds');

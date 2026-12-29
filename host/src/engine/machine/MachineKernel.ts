@@ -322,6 +322,16 @@ export class MachineKernel {
     return val === undefined ? undefined : (structuredClone(val) as T);
   }
 
+  /** The sole mutable state for a machine-local plugin. Desktop compatibility views use copies. */
+  getOrCreatePluginState<T>(key: string, initialize: () => T): T {
+    if (!this.persistentExtensions.has(key)) this.setExtensionState(key, initialize());
+    return this.persistentExtensions.get(key) as T;
+  }
+
+  markPluginStateDirty(): void {
+    this.events.emit('persisted:dirty', { machineId: this.id, domain: 'extensions' });
+  }
+
   // --- Persistence Snapshot Export & Hydration ---
 
   exportPersistentSnapshot(): MachinePersistentSnapshot {

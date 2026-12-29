@@ -232,7 +232,7 @@
   }
   function driveLabel(letter) {
     if (WS.storage.isCdrom(letter)) return `DVD Drive (${letter}:)`;
-    const m = !WS.state.fs.drives[letter] && WS.netuse ? WS.netuse.get(letter) : null;
+    const m = !WS.store.machineDomain('fs').drives[letter] && WS.netuse ? WS.netuse.get(letter) : null;
     if (m) return WS.netuse.displayName(m);
     const v = WS.storage.volume(letter);
     return `${v && v.label ? v.label : 'Local Disk'} (${letter}:)`;

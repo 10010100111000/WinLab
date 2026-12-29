@@ -22,7 +22,7 @@
   const blockedDrive = p => /^[A-Z]:/i.test(p) && !!(driveMask('NoViewOnDrive') & (1 << (p[0].toUpperCase().charCodeAt(0) - 65)));
   const drives = () => [...WS.fs.drives(), ...(WS.storage.cdrom() && WS.storage.cdrom().letter ? [WS.storage.cdrom().letter] : [])].filter((x, i, a) => a.indexOf(x) === i && !hiddenDrive(x)).sort();
   /** Mapped network drives (net use, Group Policy Drive Maps): This PC's "Network locations" group. */
-  const netDrives = () => (WS.netuse ? WS.netuse.list().map(d => d.letter).filter(l => !WS.state.fs.drives[l] && !hiddenDrive(l)) : []);
+  const netDrives = () => (WS.netuse ? WS.netuse.list().map(d => d.letter).filter(l => !WS.store.machineDomain('fs').drives[l] && !hiddenDrive(l)) : []);
   const isRoot = p => /^[A-Z]:\\$/i.test(p) || /^\\\\[^\\]+\\[^\\]+$/.test(p);
   const label = l => WS.ui.driveLabel(l);
   const title = p => (p === PC || p === BIN ? p : /^[A-Z]:\\$/i.test(p) ? label(p[0].toUpperCase()) : /^\\\\[^\\]+\\[^\\]+$/.test(p) ? `${p.split('\\').pop()} (${p.split('\\').slice(0, 3).join('\\')})` : p.replace(/\\$/, '').split('\\').pop());
@@ -55,7 +55,7 @@
       if (p && p !== PC && p !== BIN) {
         if (blockedDrive(p)) { WS.ui.msgbox({ title: 'Restrictions', icon: 'warning', message: 'This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator.' }); return false; }
         if (WS.storage.isCdrom(p[0])) { err(`${p[0]}:\\ is not accessible.\n\nThe device is not ready.`); return false; }
-        if (/^\\\\/.test(p) || (WS.netuse && WS.netuse.get(p[0]) && !WS.state.fs.drives[p[0].toUpperCase()])) {
+        if (/^\\\\/.test(p) || (WS.netuse && WS.netuse.get(p[0]) && !WS.store.machineDomain('fs').drives[p[0].toUpperCase()])) {
           const m = /^\\\\/.test(p) ? null : WS.netuse.get(p[0]);
           const r = WS.netuse.resolveUnc(m ? m.remote : p);
           if (!r.ok) { err(`${m ? p.slice(0, 3) : p.split('\\').slice(0, 4).join('\\')} is not accessible. You might not have permission to use this network resource. Contact the administrator of this server to find out if you have access permissions.\n\n${r.error}`); return false; }

@@ -46,10 +46,7 @@
   }
   WS.store.init('registry', state => { state.registry = { machine: {}, users: {} }; });
   function ensureState() {
-    if (!WS.state.registry || typeof WS.state.registry !== 'object') WS.state.registry = { machine: {}, users: {} };
-    if (!WS.state.registry.machine || typeof WS.state.registry.machine !== 'object') WS.state.registry.machine = {};
-    if (!WS.state.registry.users || typeof WS.state.registry.users !== 'object') WS.state.registry.users = {};
-    return WS.state.registry;
+    return WS.store.machineDomain('registry');
   }
   function resolve(path) {
     if (typeof path !== 'string' || !path.trim()) throw new TypeError('A registry key path is required.');

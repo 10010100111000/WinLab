@@ -19,14 +19,3 @@ export const RuntimeProviderSnapshotSchema = z.object({
 });
 
 export type RuntimeProviderSnapshot = z.infer<typeof RuntimeProviderSnapshotSchema>;
-
-export interface RuntimeInspectionSnapshot {
-  machineId: string;
-  computerName: string;
-  pendingComputerName?: string;
-  domain?: string;
-  workgroup?: string;
-  installedFeatures: string[];
-  services: Record<string, string>;
-  openWindows: Array<{ appId: string; title: string }>;
-}

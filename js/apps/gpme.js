@@ -31,7 +31,7 @@
       return { kind: 'local', id: 'local', obj: lg, title: 'Local Group Policy Editor', root: 'Local Computer Policy',
         get: (side, key) => {
           const v = lg[side][key];
-          if (v === undefined && side === 'computer' && ACCOUNT_LOCAL[key]) { const p = WS.state.security.policy[ACCOUNT_LOCAL[key]]; return p === undefined ? (key === 'ClearTextPassword' ? false : undefined) : p; }
+          if (v === undefined && side === 'computer' && ACCOUNT_LOCAL[key]) { const p = WS.store.machineDomain('security').policy[ACCOUNT_LOCAL[key]]; return p === undefined ? (key === 'ClearTextPassword' ? false : undefined) : p; }
           return v;
         },
         set: (side, key, v) => G.setSetting('local', side, key, v) };

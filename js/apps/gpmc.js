@@ -575,7 +575,7 @@
     ];
     if (res.kind === 'results') tabs.push({ label: 'Policy Events', render: b => {
       const logs = ['System', 'Application', 'Microsoft-Windows-GroupPolicy/Operational'];
-      const rows = () => logs.flatMap(l => (WS.state.events.logs[l] || []).filter(e => /GroupPolicy|SceCli/.test(e.source)).map(e => ({ ...e, log: l }))).sort((a, b2) => b2.record - a.record);
+      const rows = () => logs.flatMap(l => (WS.store.machineDomain('events').logs[l] || []).filter(e => /GroupPolicy|SceCli/.test(e.source)).map(e => ({ ...e, log: l }))).sort((a, b2) => b2.record - a.record);
       const lv = list({ columns: [{ key: 'level', label: 'Type', width: 90 }, { key: 'time', label: 'Date and Time', width: 150, value: e => when(e.time) }, { key: 'source', label: 'Source', width: 170 }, { key: 'id', label: 'Event ID', width: 70, type: 'num' }, { key: 'log', label: 'Log', width: 180 }],
         rows, getId: e => e.log + e.record, icon: () => I.eventInfo });
       b.appendChild(lv.el);
