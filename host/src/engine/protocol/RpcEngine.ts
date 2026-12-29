@@ -264,7 +264,7 @@ class AssociationLink {
       if(this.closed){endpoint.security?.close(this.associationId);endpoint.onClose?.(this.associationId);return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');}
       if(this.registry.resolve(r.labId,path)!==endpoint||!await endpoint.available(ctx))return bad('RPC_ENDPOINT_UNAVAILABLE','RPC endpoint became unavailable after dispatch.');
       const rev=await this.network.deliverTcpPdu(r.labId,{sourceMachineId:path.destinationMachineId,sourcePort:path.destinationPort,
-        destinationAddress:path.sourceAddress,destinationPort:path.sourcePort,payload:response,correlationId});
+        destinationAddress:path.sourceAddress,destinationPort:path.sourcePort,payload:response,correlationId}, true);
       if(!rev.ok)return bad('RPC_TRANSPORT_FAILURE',rev.error.message);
       if(this.closed)return bad('RPC_ASSOCIATION_CLOSED','RPC association is closed.');
       if(!reversed(path,rev.result)||rev.result.payloadLength!==response.length)return bad('RPC_ENDPOINT_CHANGED','RPC response endpoint mismatch.');

@@ -34,7 +34,7 @@
     async 'Get-GPInheritance'(ctx, p) {
       const { scope } = await hostedScope(p.Target);
       const { entries } = await hostedInventory({});
-      const links = entries.flatMap(entry => entry.links.filter(link => link.scopeObjectId === scope.id)
+      const links = entries.flatMap(entry => entry.links.filter(link => link.sourceObject?.id === scope.id)
         .map(link => ({ DisplayName: hostedGpoName(entry), GpoId: bare(entry.object.rdnValue), ...link })));
       ctx.out(psobj('Microsoft.GroupPolicy.Som', {
         Path: scope.distinguishedName,
@@ -48,6 +48,63 @@
       await WS.directory.setGpoBlockInheritance(scope.id, /^(true|yes)$/i.test(toStr(p.IsBlocked)), revision);
       await hostedCommands['Get-GPInheritance'](ctx, p);
     },
+    async 'Copy-GPO'(ctx, p) {
+      if (p.CopyAcl || p.SourceDomain || p.TargetDomain) throw new Error('Hosted GPO copy is limited to the bound domain and retains the new object ACL.');
+      const { entries, revision } = await hostedInventory({ Name: p.SourceName, Guid: p.SourceGuid });
+      const entry = singleHostedGpo(entries);
+      if (!await ctx.confirm(ctx.name, hostedGpoName(entry))) return;
+      await WS.directory.copyGpo({ sourceGpoObjectId: entry.object.id, displayName: toStr(p.TargetName) }, revision);
+      const copy = await hostedInventory({ Name: p.TargetName });
+      ctx.out(hostedGpoObject(singleHostedGpo(copy.entries)));
+    },
+    async 'Rename-GPO'(ctx, p) {
+      const { entries, revision } = await hostedInventory(p);
+      const entry = singleHostedGpo(entries);
+      if (!await ctx.confirm(ctx.name, hostedGpoName(entry))) return;
+      await WS.directory.update(entry.object.id, { displayName: [{ type: 'string', value: toStr(p.TargetName) }] }, revision);
+      const updated = await hostedInventory({ Guid: entry.object.rdnValue });
+      ctx.out(hostedGpoObject(singleHostedGpo(updated.entries)));
+    },
+    async 'Get-GPOReport'(ctx, p) {
+      if (!p.All && p.Name == null && p.Guid == null) throw new Error('Specify -Name, -Guid or -All.');
+      const { entries } = await hostedInventory(p);
+      if (!entries.length && !p.All) throw new Error('Group Policy Object not found.');
+      const escape = value => String(value ?? '').replace(/[&<>"']/g, ch =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+      const xml = p.ReportType === 'Xml';
+      const bodies = [];
+      for (const entry of entries) {
+        const policies = await Promise.all(['computer', 'user'].map(side => WS.directory.readGpoPolicy(entry.object.id, side)));
+        const values = policies.flatMap(response => {
+          const policy = response.result;
+          if (!policy.exists) return [];
+          return WS.registryPol.decode(WS.registryPol.fromBase64(policy.contentBase64)).map(value => ({
+            category: policy.category, key: value.key, name: value.value, type: value.typeName,
+            data: Array.isArray(value.data) ? value.data.join(', ') : String(value.data)
+          }));
+        });
+        const name = escape(hostedGpoName(entry));
+        const links = entry.links.map(link => ({ path: escape(link.sourceObject?.distinguishedName), order: link.order,
+          enabled: !(link.options & 1), enforced: Boolean(link.options & 2) }));
+        if (xml) {
+          bodies.push('<Gpo><Name>' + name + '</Name>' + links.map(link =>
+            '<Link order="' + link.order + '" enabled="' + link.enabled + '" enforced="' + link.enforced + '">' + link.path + '</Link>').join('')
+            + values.map(value => '<RegistryValue category="' + escape(value.category) + '" key="' + escape(value.key)
+              + '" name="' + escape(value.name) + '" type="' + escape(value.type) + '">' + escape(value.data) + '</RegistryValue>').join('') + '</Gpo>');
+        } else {
+          bodies.push('<h2>' + name + '</h2><ul>' + links.map(link => '<li>' + link.path + ' (order ' + link.order
+            + ', enabled ' + link.enabled + ', enforced ' + link.enforced + ')</li>').join('') + '</ul><table>'
+            + values.map(value => '<tr>' + [value.category, value.key, value.name, value.type, value.data]
+              .map(cell => '<td>' + escape(cell) + '</td>').join('') + '</tr>').join('') + '</table>');
+        }
+      }
+      const report = xml ? '<?xml version="1.0" encoding="UTF-8"?><GroupPolicyReport>' + bodies.join('') + '</GroupPolicyReport>'
+        : '<!doctype html><meta charset="utf-8"><title>Group Policy Report</title>' + bodies.join('');
+      if (p.Path) writeReport(ctx, p.Path, report); else ctx.out(report);
+    },
+    'Get-GPRegistryValue': (ctx, p) => hostedRegistry(ctx, p, 'get'),
+    'Set-GPRegistryValue': (ctx, p) => hostedRegistry(ctx, p, 'set'),
+    'Remove-GPRegistryValue': (ctx, p) => hostedRegistry(ctx, p, 'remove'),
     'New-GPLink': (ctx, p) => hostedLink(ctx, p, 'link'),
     'Set-GPLink': (ctx, p) => hostedLink(ctx, p, 'update'),
     'Remove-GPLink': (ctx, p) => hostedLink(ctx, p, 'unlink')
@@ -92,11 +149,63 @@
     const result = await WS.directory.mutateGpoLink(args, revision);
     if (action !== 'unlink') ctx.out(result.result);
   }
+  async function hostedRegistry(ctx, p, action) {
+    if (p.Additive) throw new Error('Hosted Registry.pol editing does not support additive value lists.');
+    const gpo = singleHostedGpo((await hostedInventory(p)).entries);
+    const key = /^(HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER):?\\(.+)$/i.exec(toStr(p.Key));
+    if (!key) throw new Error('Specify an HKLM or HKCU registry path.');
+    const computer = /^(HKLM|HKEY_LOCAL_MACHINE)$/i.test(key[1]);
+    const category = computer ? 'computer' : 'user';
+    const hive = computer ? 'HKLM' : 'HKCU';
+    const policy = await WS.directory.readGpoPolicy(gpo.object.id, category);
+    const entries = policy.result.exists
+      ? WS.registryPol.decode(WS.registryPol.fromBase64(policy.result.contentBase64)) : [];
+    const names = p.ValueName === undefined ? null : [].concat(p.ValueName).map(value => toStr(value));
+    const matches = entry => entry.key.toLowerCase() === key[2].toLowerCase()
+      && (names === null || names.some(name => name.toLowerCase() === entry.value.toLowerCase()));
+    if (action === 'get') {
+      const found = entries.filter(matches);
+      if (!found.length) throw new Error('Group Policy registry setting not found.');
+      for (const entry of found) ctx.out(regObj({ ...entry, hive, type: entry.typeName }));
+      return;
+    }
+    if (!await ctx.confirm(ctx.name, hostedGpoName(gpo))) return;
+    const next = entries.slice();
+    if (action === 'remove') {
+      if (!entries.some(matches)) throw new Error('Group Policy registry setting not found.');
+      for (let index = next.length - 1; index >= 0; index--) if (matches(next[index])) next.splice(index, 1);
+    } else {
+      const types = { String: 'REG_SZ', ExpandString: 'REG_EXPAND_SZ', Binary: 'REG_BINARY',
+        DWord: 'REG_DWORD', MultiString: 'REG_MULTI_SZ', QWord: 'REG_QWORD' };
+      const type = types[p.Type || (typeof p.Value === 'number' ? 'DWord' : 'String')];
+      if (!type) throw new Error('Unsupported registry policy value type.');
+      for (const value of names || ['']) {
+        const index = next.findIndex(entry => entry.key.toLowerCase() === key[2].toLowerCase()
+          && entry.value.toLowerCase() === value.toLowerCase());
+        const entry = { key: key[2], value, type, data: p.Value };
+        if (index < 0) next.push(entry);
+        else next[index] = entry;
+      }
+    }
+    await WS.directory.updateGpoPolicy({
+      gpoObjectId: gpo.object.id, category,
+      relativePath: computer ? 'Machine/Registry.pol' : 'User/Registry.pol',
+      contentBase64: WS.registryPol.toBase64(WS.registryPol.encode(next))
+    }, policy.directoryRevision);
+    ctx.out(hostedGpoObject(gpo));
+  }
   const gpCmd = def => PS.cmdlet({ module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
     process(ctx, p, item) {
       if (WS.runtime?.hosted && !['Invoke-GPUpdate', 'Get-GPResultantSetOfPolicy'].includes(def.name)) {
         const command = hostedCommands[def.name];
-        if (command) return command(ctx, p, item);
+        if (command) {
+          const domain = WS.state.system.domain;
+          if (p.Domain && toStr(p.Domain).toLowerCase() !== String(domain || '').toLowerCase()) {
+            throw new Error('Bind to the requested domain before issuing Group Policy commands.');
+          }
+          if (p.Server) throw new Error('Hosted Group Policy uses the bound Domain Controller.');
+          return command(ctx, p, item);
+        }
         ctx.throw({
           message: 'This GroupPolicy cmdlet is unavailable through the Host Directory.',
           category: 'NotImplemented', exception: 'NotSupportedException',

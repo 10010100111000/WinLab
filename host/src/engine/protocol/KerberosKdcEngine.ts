@@ -570,11 +570,11 @@ export class KerberosKdcEngine {
       ? await this.network.deliverUdp(labId, {
           sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
           destinationPort: path.sourcePort, payload: wireResponse, correlationId
-        })
+        }, true)
       : await this.network.deliverTcpPdu(labId, {
           sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
           destinationPort: path.sourcePort, payload: wireResponse, correlationId
-        });
+        }, true);
     if (!reverse.ok) return fail('KDC_RESPONSE_UNREACHABLE', reverse.error.message, { causeCode: reverse.error.code });
     if (!sameReversePath(path, reverse.result) || reverse.result.payloadLength !== wireResponse.length) {
       return fail('KDC_RESPONSE_ENDPOINT_CHANGED', 'Kerberos response did not return to the original client endpoint.');
@@ -655,11 +655,11 @@ export class KerberosKdcEngine {
       ? await this.network.deliverUdp(labId, {
           sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
           destinationPort: path.sourcePort, payload: wireResponse, correlationId
-        })
+        }, true)
       : await this.network.deliverTcpPdu(labId, {
           sourceMachineId: path.destinationMachineId, sourcePort: 88, destinationAddress: path.sourceAddress,
           destinationPort: path.sourcePort, payload: wireResponse, correlationId
-        });
+        }, true);
     if (!reverse.ok) return fail('KDC_RESPONSE_UNREACHABLE', reverse.error.message, { causeCode: reverse.error.code });
     if (!sameReversePath(path, reverse.result) || reverse.result.payloadLength !== wireResponse.length) {
       return fail('KDC_RESPONSE_ENDPOINT_CHANGED', 'Kerberos TGS response did not return to the original client endpoint.');

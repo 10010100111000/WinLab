@@ -9,7 +9,7 @@
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons, F = WS.ui.f, G = WS.gpo;
   const TITLE = 'Group Policy Management';
-  const A = () => WS.state.ad;
+  const A = () => WS.runtime?.hosted ? null : WS.state.ad;
   const dom = () => A().domain;
   const when = d => (d ? `${U.fmtDate(new Date(d))} ${U.fmtTime(new Date(d), true)}` : '');
   const field = (name, control) => { const el = control.input || control; el.dataset.field = name; el.setAttribute('aria-label', name); return control; };
@@ -784,6 +784,33 @@
       });
       if (result) await refresh();
     };
+    const renameSelected = async () => {
+      const selected = selectedGpo();
+      if (!selected) return;
+      const name = field('name', F.text({ value: selected.name, width: 330 }));
+      const result = await formDialog({ title: 'Rename Group Policy Object', width: 430,
+        content: h('div', F.stack('Name:', name)),
+        submit: async () => {
+          const domain = await D.domain();
+          return D.update(selected.id, { displayName: [{ type: 'string', value: name.value.trim() }] },
+            domain.directoryRevision);
+        } });
+      if (result) await refresh();
+    };
+    const showResults = () => {
+      const results = G.loggedRsop();
+      if (!results.computer && !results.user) {
+        return WS.ui.msgbox({ title: TITLE, icon: 'info', message: 'No Group Policy processing has completed for this machine or user.' });
+      }
+      return WS.ui.msgbox({ title: TITLE, icon: 'info', message: 'Last Group Policy processing',
+        detail: ['computer', 'user'].map(side => {
+          const result = results[side];
+          if (!result) return side + ': no result';
+          return [side + ': ' + result.time,
+            ...result.applied.map(gpo => gpo.name + ' (link order ' + gpo.linkOrder + (gpo.enforced ? ', enforced' : '') + ')'),
+            ...result.filtered.map(gpo => gpo.name + ': ' + gpo.reason)].join('\n');
+        }).join('\n\n') });
+    };
     const linkSelected = () => action(async () => {
       const selected = selectedGpo();
       const domain = await D.domain();
@@ -842,13 +869,14 @@
       }, domain.directoryRevision);
     });
     const toolbar = h('div.gpmc-hosted-toolbar',
-      F.button('New GPO', create), F.button('Copy GPO', copySelected), F.button('Link Existing', linkSelected),
+      F.button('New GPO', create), F.button('Copy GPO', copySelected), F.button('Rename GPO', renameSelected),
+      F.button('Link Existing', linkSelected),
       F.button('Link Enabled', () => changeLink(true)),
       F.button('Enforced', () => changeLink(false)),
       F.button('Toggle Block Inheritance', toggleBlockInheritance),
       F.button('Toggle User Config', () => changeGpoStatus('user')),
       F.button('Toggle Computer Config', () => changeGpoStatus('computer')),
-      F.button('Delete GPO', deleteSelected), F.button('Refresh', refresh));
+      F.button('Delete GPO', deleteSelected), F.button('Policy Results', showResults), F.button('Refresh', refresh));
     const content = h('div.gpmc-hosted',
       h('div.gpmc-hosted-body',
         h('div.gpmc-hosted-domain', h('b', 'Active Domain: '), status),

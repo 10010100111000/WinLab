@@ -858,8 +858,7 @@ export class NetworkEngine {
             : { ok: false, error: outcome.error!, networkRevision } as NetworkEngineResult<HostUdpDeliveryPath>
         };
       });
-      const servicePort = response ? parsed.data.sourcePort : parsed.data.destinationPort;
-      if (delivery.ok && this.virtualNetwork && [53, 389, 445].includes(servicePort)) {
+      if (delivery.ok && this.virtualNetwork) {
         const path = delivery.result;
         const packet = await this.virtualNetwork.send(path.sourceMachineId, path.destinationAddress, transport,
           path.destinationPort, parsed.data.payload,

@@ -198,7 +198,15 @@ export function bindWorldToKvmGlobal(
     credentials,
     getActiveMachine: () => world.getActiveMachine(),
     getCapabilities: () => world.capabilities,
-    requestEngine: (machineId, req) => dispatcher.dispatch(machineId, req),
+    requestEngine: async (machineId, req) => {
+      const caller = world.getActiveMachine();
+      if (!caller || caller.id !== machineId) {
+        return { ok: false, error: {
+          code: 'InvalidReference', message: 'Only the active desktop machine may originate a guest request.'
+        } };
+      }
+      return dispatcher.dispatch(caller.id, req);
+    },
     reportError: error => {
       onError?.(error instanceof Error ? error.message : String(error));
     },
