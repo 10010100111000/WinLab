@@ -22,7 +22,7 @@ import { KerberosTgsClient } from './KerberosTgsClient';
 import { KerberosTicketCacheService } from './KerberosTicketCacheService';
 import { KerberosTicketCache } from '../../storage/KerberosTicketCache';
 import { kerberosAesChecksum, kerberosAesDecrypt, kerberosAesEncrypt, kerberosAesStringToKey, kerberosComputerSalt } from './KerberosAesCrypto';
-import { decodeTgsRep, encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodeTgsReq } from './KerberosTgsWire';
+import { decodeEncTgsRepPart, decodeTgsRep, encodeApReq, encodeAuthenticator, encodeKdcReqBody, encodePaForUser, encodeTgsReq, paForUserChecksumInput } from './KerberosTgsWire';
 import { decodePac, decodePacAuthorizationData, decodePacClientInfo, decodePacLogonInfo, decodePacRequestorSid, fileTimeFromDate, PAC_BUFFER_TYPE, verifyPacSignatures, verifyPacTgtSignatures } from './KerberosPac';
 import {
   decodeAsRep,
@@ -35,6 +35,7 @@ import {
   encodeEncTicketPartForPacChecksum,
   encodeEncryptedData,
   encodePaEncTsEnc,
+  kerberosFlags,
   type KerberosPaData
 } from './KerberosWire';
 
@@ -1802,5 +1803,394 @@ describe('Kerberos KDC AS Exchange', () => {
     );
     expect(result.ok).toBe(true);
     if (result.ok) expect(decodeSingleDerElement(result.result.response).tag).toBe(0x6b);
+  });
+
+  it('issues an AS-REP without PA-ENC-TIMESTAMP for DONT_REQ_PREAUTH accounts and omits the pre-authent flag', async () => {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const created = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-asrep',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-asrep' }],
+        // NORMAL_ACCOUNT (0x0200) | DONT_REQ_PREAUTH (0x00400000)
+        userAccountControl: [{ type: 'integer', value: 0x00400200 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const asrepUser = created.result as DirectoryObjectRecord;
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+    const userPassword = 'AsRep-Roast-Password!2026';
+    const reset = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      asrepUser.id, userPassword, repository.lab.runtimeState.directoryRevision
+    );
+    expect(reset.ok).toBe(true);
+
+    // AS-REQ with no PA-DATA succeeds without KDC_ERR_PREAUTH_REQUIRED
+    const noPreauthReq = encodeAsReq({
+      padata: [],
+      kdcOptions: kerberosFlags(1),
+      cname: { nameType: 1, nameString: ['svc-asrep'] },
+      realm,
+      sname: { nameType: 2, nameString: ['krbtgt', realm] },
+      till: new Date(fixedNow + 60 * 60 * 1000),
+      nonce: 0x44556677,
+      etypes: [18, 17]
+    });
+    const response = await kdc.exchangeAs(
+      labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', noPreauthReq
+    );
+    expect(response.ok).toBe(true);
+    if (!response.ok) throw new Error(response.error.message);
+    expect(decodeSingleDerElement(response.result.response).tag).toBe(0x6b);
+    const asRep = decodeAsRep(response.result.response);
+    expect(asRep.cname.nameString).toEqual(['svc-asrep']);
+    const userKey = await kerberosAesStringToKey(userPassword, realm + 'svc-asrep', 32);
+    const encPartPlaintext = await kerberosAesDecrypt(userKey, 3, asRep.encryptedPart.cipher);
+    const encAsRep = decodeEncAsRepPart(encPartPlaintext);
+    // Bit 10 (pre-authent) must NOT be set; bit 1 (forwardable) and bit 9 (initial) ARE set
+    expect((encAsRep.flags[1] & (1 << (7 - (10 % 8)))) === 0).toBe(true);
+    expect((encAsRep.flags[0] & (1 << (7 - 1))) !== 0).toBe(true);
+    userKey.fill(0);
+    encPartPlaintext.fill(0);
+    encAsRep.key.value.fill(0);
+  });
+
+  it('supports Unconstrained Delegation (OK_AS_DELEGATE and Forwarded TGT) while honoring NOT_DELEGATED', async () => {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+
+    const unconstrainedSpn = 'HTTP/unconstrained.corp.example.test';
+    const createdSvc = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-unconstrained',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-unconstrained' }],
+        servicePrincipalName: [{ type: 'string', value: unconstrainedSpn }],
+        // NORMAL_ACCOUNT (0x0200) | TRUSTED_FOR_DELEGATION (0x00080000)
+        userAccountControl: [{ type: 'integer', value: 0x00080200 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdSvc.ok) throw new Error(JSON.stringify(createdSvc));
+    await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      (createdSvc.result as DirectoryObjectRecord).id, 'Unconstrained-Svc!2026',
+      repository.lab.runtimeState.directoryRevision
+    );
+
+    // 1. Administrator requests service ticket to unconstrained-delegation service -> OK_AS_DELEGATE (bit 13) set
+    const tgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'Administrator', password: adminPassword
+    });
+    if (!tgt.ok) throw new Error(tgt.error.message);
+    const svcTicket = await new KerberosTgsClient(kdc, () => fixedNow + 1000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: tgt.result, servicePrincipalName: unconstrainedSpn
+    });
+    expect(svcTicket.ok).toBe(true);
+    if (!svcTicket.ok) throw new Error(svcTicket.error.message);
+    // Bit 13 (ok-as-delegate): byte 1, bit (7 - 5) = 2 => 0x04
+    expect((svcTicket.result.flags[1] & (1 << (7 - (13 % 8)))) !== 0).toBe(true);
+
+    // 2. Administrator requests a FORWARDED TGT (kdcOptions bit 2) for krbtgt/<REALM>
+    const fwdBody = {
+      kdcOptions: kerberosFlags(1, 2),
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      realm,
+      sname: { nameType: 2, nameString: ['krbtgt', realm] },
+      till: new Date(fixedNow + 60 * 60 * 1000),
+      nonce: 0x55667788,
+      etypes: [18, 17]
+    };
+    const fwdCksum = await kerberosAesChecksum(tgt.result.sessionKey.value, 6, encodeKdcReqBody(fwdBody));
+    const fwdAuth = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['Administrator'] },
+      checksum: { type: 16, value: fwdCksum },
+      cusec: 101,
+      ctime: new Date(fixedNow + 2000)
+    });
+    const fwdAuthCipher = await kerberosAesEncrypt(tgt.result.sessionKey.value, 7, fwdAuth);
+    const fwdReq = encodeTgsReq({
+      padata: [{ type: 1, value: encodeApReq({ apOptions: new Uint8Array(4), ticket: tgt.result.ticket, authenticator: { etype: 18, cipher: fwdAuthCipher } }) }],
+      body: fwdBody
+    });
+    const fwdRes = await kdc.exchangeTgs(labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', fwdReq);
+    expect(fwdRes.ok).toBe(true);
+    if (!fwdRes.ok) throw new Error(fwdRes.error.message);
+    expect(decodeSingleDerElement(fwdRes.result.response).tag).toBe(0x6d);
+    const fwdRep = decodeTgsRep(fwdRes.result.response);
+    const fwdEncPart = decodeEncTgsRepPart(await kerberosAesDecrypt(tgt.result.sessionKey.value, 8, fwdRep.encryptedPart.cipher));
+    // Bit 2 (forwarded) must be set
+    expect((fwdEncPart.flags[0] & (1 << (7 - 2))) !== 0).toBe(true);
+
+    // 3. Account with UAC_NOT_DELEGATED (0x00100000) does NOT get OK_AS_DELEGATE or a forwardable TGT
+    const createdSensitive = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'sensitive-admin',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'sensitive-admin' }],
+        userAccountControl: [{ type: 'integer', value: 0x00100200 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdSensitive.ok) throw new Error(JSON.stringify(createdSensitive));
+    const resetSensitive = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      (createdSensitive.result as DirectoryObjectRecord).id, 'Protected-User!2026',
+      repository.lab.runtimeState.directoryRevision
+    );
+    expect(resetSensitive.ok).toBe(true);
+    const sensitiveTgt = await new KerberosAsClient(kdc, () => fixedNow + 3000).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'sensitive-admin', password: 'Protected-User!2026'
+    });
+    if (!sensitiveTgt.ok) throw new Error(sensitiveTgt.error.message);
+    // Forwardable bit 1 must be unset for NOT_DELEGATED account
+    expect((sensitiveTgt.result.flags[0] & (1 << (7 - 1))) === 0).toBe(true);
+    const sensitiveSvcTicket = await new KerberosTgsClient(kdc, () => fixedNow + 4000).requestServiceTicket({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', tgt: sensitiveTgt.result, servicePrincipalName: unconstrainedSpn
+    });
+    expect(sensitiveSvcTicket.ok).toBe(true);
+    if (sensitiveSvcTicket.ok) {
+      expect((sensitiveSvcTicket.result.flags[1] & (1 << (7 - (13 % 8)))) === 0).toBe(true);
+      sensitiveSvcTicket.result.sessionKey.value.fill(0);
+    }
+    tgt.result.sessionKey.value.fill(0);
+    svcTicket.result.sessionKey.value.fill(0);
+    fwdEncPart.key.value.fill(0);
+    sensitiveTgt.result.sessionKey.value.fill(0);
+  });
+
+  it('supports S4U2Self and S4U2Proxy constrained delegation and enforces protocol transition and msDS-AllowedToDelegateTo', async () => {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+
+    const webSpn = 'HTTP/webapp.corp.example.test';
+    const targetSpn = 'cifs/files.corp.example.test';
+    const otherSpn = 'ldap/other.corp.example.test';
+
+    // Target backend service (cifs/files.corp.example.test)
+    const createdBackend = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-files',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-files' }],
+        servicePrincipalName: [{ type: 'string', value: targetSpn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdBackend.ok) throw new Error(JSON.stringify(createdBackend));
+    const backendObj = createdBackend.result as DirectoryObjectRecord;
+    await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      backendObj.id, 'Backend-Files!2026', repository.lab.runtimeState.directoryRevision
+    );
+
+    // Another backend service NOT in msDS-AllowedToDelegateTo
+    const createdOther = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-other',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-other' }],
+        servicePrincipalName: [{ type: 'string', value: otherSpn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdOther.ok) throw new Error(JSON.stringify(createdOther));
+    await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      (createdOther.result as DirectoryObjectRecord).id, 'Other-Service!2026',
+      repository.lab.runtimeState.directoryRevision
+    );
+
+    // Middle-tier service with Protocol Transition (UAC_TRUSTED_TO_AUTH_FOR_DELEGATION = 0x01000000)
+    // and msDS-AllowedToDelegateTo = [targetSpn]
+    const createdWeb = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-webapp',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-webapp' }],
+        servicePrincipalName: [{ type: 'string', value: webSpn }],
+        userAccountControl: [{ type: 'integer', value: 0x01000200 }],
+        'msDS-AllowedToDelegateTo': [{ type: 'string', value: targetSpn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdWeb.ok) throw new Error(JSON.stringify(createdWeb));
+    await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      (createdWeb.result as DirectoryObjectRecord).id, 'WebApp-Service!2026',
+      repository.lab.runtimeState.directoryRevision
+    );
+
+    // Step 1: svc-webapp obtains its own forwardable TGT
+    const webTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'svc-webapp', password: 'WebApp-Service!2026'
+    });
+    if (!webTgt.ok) throw new Error(webTgt.error.message);
+
+    // Step 2: S4U2Self — svc-webapp requests a forwardable service ticket for Administrator to itself
+    const impUser = { nameType: 1, nameString: ['Administrator'] };
+    const s4uCksum = await kerberosAesChecksum(
+      webTgt.result.sessionKey.value, 17, paForUserChecksumInput(impUser, realm, 'Kerberos')
+    );
+    const paForUserBytes = encodePaForUser({
+      userName: impUser,
+      userRealm: realm,
+      cksum: { type: 16, value: s4uCksum },
+      authPackage: 'Kerberos'
+    });
+    const s4uSelfBody = {
+      kdcOptions: kerberosFlags(1),
+      cname: { nameType: 1, nameString: ['svc-webapp'] },
+      realm,
+      sname: { nameType: 2, nameString: webSpn.split('/') },
+      till: new Date(fixedNow + 60 * 60 * 1000),
+      nonce: 0x66778899,
+      etypes: [18, 17]
+    };
+    const s4uSelfBodyCksum = await kerberosAesChecksum(webTgt.result.sessionKey.value, 6, encodeKdcReqBody(s4uSelfBody));
+    const s4uSelfAuth = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['svc-webapp'] },
+      checksum: { type: 16, value: s4uSelfBodyCksum },
+      cusec: 201,
+      ctime: new Date(fixedNow + 1000)
+    });
+    const s4uSelfAuthCipher = await kerberosAesEncrypt(webTgt.result.sessionKey.value, 7, s4uSelfAuth);
+    const s4uSelfReq = encodeTgsReq({
+      padata: [
+        { type: 1, value: encodeApReq({ apOptions: new Uint8Array(4), ticket: webTgt.result.ticket, authenticator: { etype: 18, cipher: s4uSelfAuthCipher } }) },
+        { type: 129, value: paForUserBytes }
+      ],
+      body: s4uSelfBody
+    });
+    const s4uSelfRes = await kdc.exchangeTgs(labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', s4uSelfReq);
+    expect(s4uSelfRes.ok).toBe(true);
+    if (!s4uSelfRes.ok) throw new Error(s4uSelfRes.error.message);
+    expect(decodeSingleDerElement(s4uSelfRes.result.response).tag).toBe(0x6d);
+    const s4uSelfRep = decodeTgsRep(s4uSelfRes.result.response);
+    expect(s4uSelfRep.cname.nameString).toEqual(['Administrator']);
+    const s4uSelfEnc = decodeEncTgsRepPart(await kerberosAesDecrypt(webTgt.result.sessionKey.value, 8, s4uSelfRep.encryptedPart.cipher));
+    // Must be forwardable (bit 1) because UAC_TRUSTED_TO_AUTH_FOR_DELEGATION is set
+    expect((s4uSelfEnc.flags[0] & (1 << (7 - 1))) !== 0).toBe(true);
+
+    // Step 3: S4U2Proxy — svc-webapp presents the S4U2Self evidence ticket to get a ticket to cifs/files.corp.example.test
+    const s4uProxyBody = {
+      kdcOptions: kerberosFlags(1, 14),
+      cname: { nameType: 1, nameString: ['svc-webapp'] },
+      realm,
+      sname: { nameType: 2, nameString: targetSpn.split('/') },
+      till: new Date(fixedNow + 60 * 60 * 1000),
+      nonce: 0x778899aa,
+      etypes: [18, 17],
+      additionalTickets: [s4uSelfRep.ticket]
+    };
+    const s4uProxyBodyCksum = await kerberosAesChecksum(webTgt.result.sessionKey.value, 6, encodeKdcReqBody(s4uProxyBody));
+    const s4uProxyAuth = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['svc-webapp'] },
+      checksum: { type: 16, value: s4uProxyBodyCksum },
+      cusec: 202,
+      ctime: new Date(fixedNow + 2000)
+    });
+    const s4uProxyAuthCipher = await kerberosAesEncrypt(webTgt.result.sessionKey.value, 7, s4uProxyAuth);
+    const s4uProxyReq = encodeTgsReq({
+      padata: [
+        { type: 1, value: encodeApReq({ apOptions: new Uint8Array(4), ticket: webTgt.result.ticket, authenticator: { etype: 18, cipher: s4uProxyAuthCipher } }) }
+      ],
+      body: s4uProxyBody
+    });
+    const s4uProxyRes = await kdc.exchangeTgs(labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', s4uProxyReq);
+    expect(s4uProxyRes.ok).toBe(true);
+    if (!s4uProxyRes.ok) throw new Error(s4uProxyRes.error.message);
+    expect(decodeSingleDerElement(s4uProxyRes.result.response).tag).toBe(0x6d);
+    const s4uProxyRep = decodeTgsRep(s4uProxyRes.result.response);
+    expect(s4uProxyRep.cname.nameString).toEqual(['Administrator']);
+    expect(s4uProxyRep.ticket.sname.nameString).toEqual(targetSpn.split('/'));
+
+    // Decrypt the S4U2Proxy ticket with svc-files's key and verify PAC is for Administrator
+    const backendKey = await kerberosAesStringToKey('Backend-Files!2026', realm + 'svc-files', 32);
+    const proxyTicketPlain = await kerberosAesDecrypt(backendKey, 2, s4uProxyRep.ticket.encryptedPart.cipher);
+    const proxyTicketPart = decodeEncTicketPart(proxyTicketPlain);
+    expect(proxyTicketPart.cname.nameString).toEqual(['Administrator']);
+    const proxyPac = decodePacAuthorizationData(proxyTicketPart.authorizationData || []);
+    expect(proxyPac).not.toBeNull();
+    const proxyLogon = decodePacLogonInfo(decodePac(proxyPac!).find(b => b.type === PAC_BUFFER_TYPE.LOGON_INFO)!.data);
+    expect(proxyLogon.accountName).toBe('Administrator');
+
+    // Step 4: S4U2Proxy to an unauthorized SPN (not in msDS-AllowedToDelegateTo) -> KDC_ERR_BADOPTION (13)
+    const deniedProxyBody = {
+      ...s4uProxyBody,
+      sname: { nameType: 2, nameString: otherSpn.split('/') },
+      nonce: 0x778899ab
+    };
+    const deniedCksum = await kerberosAesChecksum(webTgt.result.sessionKey.value, 6, encodeKdcReqBody(deniedProxyBody));
+    const deniedAuth = encodeAuthenticator({
+      crealm: realm,
+      cname: { nameType: 1, nameString: ['svc-webapp'] },
+      checksum: { type: 16, value: deniedCksum },
+      cusec: 203,
+      ctime: new Date(fixedNow + 3000)
+    });
+    const deniedAuthCipher = await kerberosAesEncrypt(webTgt.result.sessionKey.value, 7, deniedAuth);
+    const deniedReq = encodeTgsReq({
+      padata: [
+        { type: 1, value: encodeApReq({ apOptions: new Uint8Array(4), ticket: webTgt.result.ticket, authenticator: { etype: 18, cipher: deniedAuthCipher } }) }
+      ],
+      body: deniedProxyBody
+    });
+    const deniedRes = await kdc.exchangeTgs(labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', deniedReq);
+    expect(deniedRes.ok).toBe(true);
+    if (deniedRes.ok) {
+      expect(decodeSingleDerElement(deniedRes.result.response).tag).toBe(0x7e);
+      expect(decodeKrbError(deniedRes.result.response).errorCode).toBe(13);
+    }
+
+    webTgt.result.sessionKey.value.fill(0);
+    s4uSelfEnc.key.value.fill(0);
+    backendKey.fill(0);
+    proxyTicketPlain.fill(0);
+    proxyTicketPart.key.value.fill(0);
   });
 });

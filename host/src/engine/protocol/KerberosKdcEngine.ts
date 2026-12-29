@@ -24,6 +24,7 @@ import {
   PAC_BUFFER_TYPE,
   signPac,
   signPacTgt,
+  verifyPacSignatures,
   verifyPacTgtSignatures,
   type PacBuffer,
   type PacLogonInfo
@@ -48,10 +49,12 @@ import {
 import {
   decodeApReq,
   decodeAuthenticator,
+  decodePaForUser,
   decodeTgsReq,
   encodeEncTgsRepPart,
   encodeTgsRep,
   encodeKdcReqBody,
+  paForUserChecksumInput,
   type KerberosTgsReq
 } from './KerberosTgsWire';
 
@@ -646,23 +649,35 @@ export class KerberosKdcEngine {
     if (body.realm.toUpperCase() !== realm) {
       return this.error(target.domain, KDC_ERROR.wrongRealm, 'The requested TGS realm is not hosted by this KDC.');
     }
-    if (body.sname.nameType !== 2 || body.sname.nameString.length !== 2
+    const isS4u2Self = request.padata.some(value => value.type === PA_FOR_USER);
+    const isS4u2Proxy = bitSet(body.kdcOptions, 14);
+    const isForwardedTgt = bitSet(body.kdcOptions, 2);
+    const validTwoPartSname = body.sname.nameType === 2 && body.sname.nameString.length === 2;
+    const validSelfSname = isS4u2Self && body.sname.nameType === 1 && body.sname.nameString.length === 1;
+    if ((!validTwoPartSname && !validSelfSname)
       || body.sname.nameString.some(value => !value || value.length > 256)) {
       return this.error(target.domain, KDC_ERROR.servicePrincipalUnknown, 'The requested service principal name is invalid.');
     }
-    const supportedOptions = new Set([1, 8, 15, 27]);
+    const supportedOptions = new Set([1, 2, 8, 14, 15, 27]);
     for (let position = 0; position < 32; position += 1) {
       if (bitSet(body.kdcOptions, position) && !supportedOptions.has(position)) {
         return this.error(target.domain, KDC_ERROR.badOption, 'The requested TGS KDC option is not supported.');
       }
     }
-    if (request.padata.some(value => value.type !== 1)) {
+    if (request.padata.some(value => value.type !== 1 && value.type !== PA_FOR_USER)) {
       return this.error(target.domain, KDC_ERROR.padataTypeNotSupported,
-        'Only PA-TGS-REQ is supported until the remaining Kerberos PA-DATA types are implemented.');
+        'Only PA-TGS-REQ and PA-FOR-USER are supported by this KDC.');
     }
     const paTgsReq = request.padata.filter(value => value.type === 1);
     if (paTgsReq.length !== 1) {
       return this.error(target.domain, KDC_ERROR.badIntegrity, 'TGS-REQ must contain exactly one PA-TGS-REQ.');
+    }
+    const paForUserEntries = request.padata.filter(value => value.type === PA_FOR_USER);
+    if (paForUserEntries.length > 1) {
+      return this.error(target.domain, KDC_ERROR.badIntegrity, 'TGS-REQ may contain at most one PA-FOR-USER entry.');
+    }
+    if ((isS4u2Self && isS4u2Proxy) || (isForwardedTgt && (isS4u2Self || isS4u2Proxy))) {
+      return this.error(target.domain, KDC_ERROR.badOption, 'Conflicting delegation options cannot be combined in one TGS-REQ.');
     }
     let apReq;
     try { apReq = decodeApReq(paTgsReq[0].value); }
@@ -865,49 +880,7 @@ export class KerberosKdcEngine {
         return this.error(target.domain, KDC_ERROR.repeat, 'The TGS Authenticator timestamp has already been used.');
       }
 
-      const requestedSpn = body.sname.nameString.join('/').toLowerCase();
-      const serviceMatches = Object.values(target.replica.objects).filter(object =>
-        object.lifecycle === 'live' && object.objectClasses.includes('user')
-        && stringAttributeValues(object, 'servicePrincipalName')
-          .some(value => value.toLowerCase() === requestedSpn));
-      if (serviceMatches.length === 0) {
-        return this.error(target.domain, KDC_ERROR.mustUseUserToUser,
-          'No Directory account registers the requested servicePrincipalName; user-to-user authentication is required.');
-      }
-      if (serviceMatches.length > 1) {
-        return this.error(target.domain, KDC_ERROR.principalNotUnique, 'The requested servicePrincipalName is registered on multiple Directory accounts.');
-      }
-      const serviceAccount = serviceMatches[0];
-      if ((integerAttribute(serviceAccount, 'userAccountControl') ?? 512) & 0x0002) {
-        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account is disabled.');
-      }
-      const serviceScope = servicePrincipalScope(labId, target.domain, serviceAccount);
-      if (!serviceScope) {
-        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account has no valid Kerberos principal binding.');
-      }
-      let serviceReference: KerberosKeyReference | null = null;
-      if (serviceAccount.objectClasses.includes('computer')) {
-        serviceReference = await this.computerServiceKeyReference(
-          labId, lab, target.domain, serviceAccount, serviceScope
-        );
-      } else {
-        const serviceCredential = serviceAccount.credentialRef;
-        if (!serviceCredential || serviceCredential.purpose !== 'directory-user-password') {
-          return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account has no Kerberos AES key binding.');
-        }
-        serviceReference = await this.keyVault.referenceById(serviceScope, serviceCredential.id);
-      }
-      if (!serviceReference) {
-        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account Kerberos key reference is unavailable.');
-      }
-      const offered = body.etypes.filter((etype, index) =>
-        SUPPORTED_ETYPES.includes(etype as 17 | 18) && serviceReference.etypes.includes(etype as 17 | 18)
-          && body.etypes.indexOf(etype) === index);
-      if (!offered.length) {
-        return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type is shared with the service account.');
-      }
-      const serviceEtype = offered.includes(18) ? 18 : 17;
-
+      const clientUac = integerAttribute(client, 'userAccountControl') ?? 512;
       const nowDate = new Date(now);
       if (body.till.getTime() <= now) {
         return this.error(target.domain, KDC_ERROR.neverValid, 'The requested service ticket lifetime has already expired.');
@@ -932,11 +905,395 @@ export class KerberosKdcEngine {
           return this.error(target.domain, KDC_ERROR.badOption, 'Renewable service-ticket lifetime cannot end before the ticket.');
         }
       }
+
+      // Forwarded TGT for Unconstrained Delegation (RFC 4120 §2.6 / MS-KILE)
+      if (isForwardedTgt) {
+        if (body.sname.nameType !== 2 || body.sname.nameString.length !== 2
+          || body.sname.nameString[0].toLowerCase() !== 'krbtgt'
+          || body.sname.nameString[1].toUpperCase() !== realm) {
+          return this.error(target.domain, KDC_ERROR.badOption, 'Forwarded tickets are only supported when requesting a krbtgt TGT.');
+        }
+        if (!bitSet(tgtFlags, 1) || (clientUac & UAC_NOT_DELEGATED) !== 0) {
+          return this.error(target.domain, KDC_ERROR.badOption, 'The client TGT is not forwardable or the account is marked sensitive.');
+        }
+        const offeredTgt = body.etypes.filter((etype, index) =>
+          SUPPORTED_ETYPES.includes(etype as 17 | 18) && krbtgtReference.etypes.includes(etype as 17 | 18)
+            && body.etypes.indexOf(etype) === index);
+        if (!offeredTgt.length) {
+          return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type is shared with krbtgt.');
+        }
+        const forwardedEtype = offeredTgt.includes(18) ? 18 : 17;
+        const forwardedFlagPositions = [2];
+        if (bitSet(body.kdcOptions, 1)) forwardedFlagPositions.push(1);
+        if (bitSet(tgtFlags, 10)) forwardedFlagPositions.push(10);
+        if (bitSet(tgtFlags, 12)) forwardedFlagPositions.push(12);
+        if (renewTill) forwardedFlagPositions.push(8);
+        const forwardedFlags = kerberosFlags(...forwardedFlagPositions);
+        const sessionKey = this.cryptoProvider.getRandomValues(new Uint8Array(forwardedEtype === 18 ? 32 : 16));
+        let ticketPlaintext: Uint8Array | null = null;
+        let replyPlaintext: Uint8Array | null = null;
+        let forwardedPac: Uint8Array | null = null;
+        let forwardedAuthData: ReturnType<typeof encodePacAuthorizationData> | null = null;
+        try {
+          const forwardedTicketBase: KerberosEncTicketPart = {
+            flags: forwardedFlags,
+            key: { etype: forwardedEtype, value: sessionKey },
+            crealm: ticketPart.crealm,
+            cname: { nameType: ticketPart.cname.nameType, nameString: [...ticketPart.cname.nameString] },
+            authtime: ticketPart.authtime,
+            starttime,
+            endtime,
+            ...(renewTill ? { renewTill } : {})
+          };
+          forwardedPac = await this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, keys =>
+            signPacTgt(pacBaseBuffers(lab, target.domain, target.dc, client, ticketPart.authtime),
+              keyForEtype(keys, forwardedEtype))
+          );
+          if (!forwardedPac) return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The KDC could not sign the forwarded TGT PAC.');
+          forwardedAuthData = encodePacAuthorizationData(forwardedPac);
+          forwardedPac.fill(0);
+          ticketPlaintext = encodeEncTicketPart({ ...forwardedTicketBase, authorizationData: forwardedAuthData });
+          for (const element of forwardedAuthData) element.data.fill(0);
+          const ticketCipher = await this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, keys =>
+            kerberosAesEncrypt(forwardedEtype === 18 ? keys.aes256 : keys.aes128, 2,
+              ticketPlaintext!, this.cryptoProvider)
+          );
+          if (!ticketCipher) return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The Domain krbtgt key could not be decrypted.');
+          const replyKey = authenticator.subkey || ticketPart.key;
+          const replyUsage = authenticator.subkey ? 9 : 8;
+          replyPlaintext = encodeEncTgsRepPart({
+            key: { etype: forwardedEtype, value: sessionKey },
+            nonce: body.nonce,
+            flags: forwardedFlags,
+            authtime: ticketPart.authtime,
+            starttime,
+            endtime,
+            ...(renewTill ? { renewTill } : {}),
+            srealm: realm,
+            sname: { nameType: body.sname.nameType, nameString: [...body.sname.nameString] }
+          });
+          const replyCipher = await kerberosAesEncrypt(replyKey.value, replyUsage, replyPlaintext, this.cryptoProvider);
+          const response = encodeTgsRep({
+            crealm: ticketPart.crealm,
+            cname: { nameType: ticketPart.cname.nameType, nameString: [...ticketPart.cname.nameString] },
+            ticket: {
+              realm,
+              sname: { nameType: body.sname.nameType, nameString: [...body.sname.nameString] },
+              encryptedPart: { etype: forwardedEtype, kvno: krbtgtReference.kvno, cipher: ticketCipher }
+            },
+            encryptedPart: { etype: replyKey.etype, cipher: replyCipher },
+            padata: []
+          });
+          if (this.tgsReplay.size >= MAX_REPLAY_ENTRIES) {
+            let oldestKey: string | null = null;
+            let oldestExpiry = Number.POSITIVE_INFINITY;
+            for (const [key, record] of this.tgsReplay) {
+              if (record.expiresAt < oldestExpiry) {
+                oldestKey = key;
+                oldestExpiry = record.expiresAt;
+              }
+            }
+            if (oldestKey) this.tgsReplay.delete(oldestKey);
+          }
+          this.tgsReplay.set(replayKey, {
+            expiresAt: now + MAX_CLOCK_SKEW_MS,
+            sourceMachineId: path.sourceMachineId,
+            sourceAddress: path.sourceAddress,
+            requestDigest,
+            response: response.slice()
+          });
+          return response;
+        } finally {
+          sessionKey.fill(0);
+          forwardedPac?.fill(0);
+          if (forwardedAuthData) for (const element of forwardedAuthData) element.data.fill(0);
+          ticketPlaintext?.fill(0);
+          replyPlaintext?.fill(0);
+        }
+      }
+
+      // Resolve target service account
+      const requestedSpn = body.sname.nameString.join('/').toLowerCase();
+      let serviceAccount: DirectoryObjectRecord;
+      if (isS4u2Self && body.sname.nameType === 1 && body.sname.nameString.length === 1) {
+        const selfMatches = Object.values(target.replica.objects).filter(object =>
+          object.lifecycle === 'live'
+          && (object.objectClasses.includes('user') || object.objectClasses.includes('computer'))
+          && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === requestedSpn);
+        if (selfMatches.length !== 1) {
+          return this.error(target.domain, KDC_ERROR.servicePrincipalUnknown, 'The S4U2Self target principal does not exist uniquely.');
+        }
+        serviceAccount = selfMatches[0];
+      } else {
+        const serviceMatches = Object.values(target.replica.objects).filter(object =>
+          object.lifecycle === 'live' && object.objectClasses.includes('user')
+          && stringAttributeValues(object, 'servicePrincipalName')
+            .some(value => value.toLowerCase() === requestedSpn));
+        if (serviceMatches.length === 0) {
+          return this.error(target.domain, KDC_ERROR.mustUseUserToUser,
+            'No Directory account registers the requested servicePrincipalName; user-to-user authentication is required.');
+        }
+        if (serviceMatches.length > 1) {
+          return this.error(target.domain, KDC_ERROR.principalNotUnique, 'The requested servicePrincipalName is registered on multiple Directory accounts.');
+        }
+        serviceAccount = serviceMatches[0];
+      }
+      const serviceAccountUac = integerAttribute(serviceAccount, 'userAccountControl') ?? 512;
+      if ((serviceAccountUac & UAC_ACCOUNTDISABLE) !== 0) {
+        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account is disabled.');
+      }
+
+      const resolveAccountKey = async (account: DirectoryObjectRecord): Promise<{
+        scope: KerberosKeyScope;
+        reference: KerberosKeyReference;
+      } | null> => {
+        const scope = servicePrincipalScope(labId, target.domain, account);
+        if (!scope) return null;
+        let reference: KerberosKeyReference | null = null;
+        if (account.objectClasses.includes('computer')) {
+          reference = await this.computerServiceKeyReference(labId, lab, target.domain, account, scope);
+        } else {
+          const credential = account.credentialRef;
+          if (!credential || credential.purpose !== 'directory-user-password') return null;
+          reference = await this.keyVault.referenceById(scope, credential.id);
+        }
+        return reference ? { scope, reference } : null;
+      };
+
+      const serviceKeyBinding = await resolveAccountKey(serviceAccount);
+      if (!serviceKeyBinding) {
+        return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The service account Kerberos key reference is unavailable.');
+      }
+      const { scope: serviceScope, reference: serviceReference } = serviceKeyBinding;
+      const offered = body.etypes.filter((etype, index) =>
+        SUPPORTED_ETYPES.includes(etype as 17 | 18) && serviceReference.etypes.includes(etype as 17 | 18)
+          && body.etypes.indexOf(etype) === index);
+      if (!offered.length) {
+        return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type is shared with the service account.');
+      }
+      const serviceEtype = offered.includes(18) ? 18 : 17;
+
+      const serviceExcludedPacTypes = new Set<number>([
+        PAC_BUFFER_TYPE.SERVER_CHECKSUM,
+        PAC_BUFFER_TYPE.KDC_CHECKSUM,
+        PAC_BUFFER_TYPE.TICKET_CHECKSUM,
+        PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM,
+        // MS-KILE §3.3.5.6.4.8: PAC_REQUESTOR_SID SHOULD appear only in TGTs.
+        PAC_BUFFER_TYPE.REQUESTOR_SID,
+        // MS-KILE §3.3.5.7.9: remove PAC_ATTRIBUTES_INFO when issuing a
+        // service ticket for which domain-local group membership is processed.
+        PAC_BUFFER_TYPE.ATTRIBUTES_INFO
+      ]);
+
+      let issuedCname: KerberosPrincipalName = {
+        nameType: ticketPart.cname.nameType,
+        nameString: [...ticketPart.cname.nameString]
+      };
+      let issuedCrealm = ticketPart.crealm;
+      let issuedAuthtime = ticketPart.authtime;
+      let baseBuffers: PacBuffer[] = [];
       const flagPositions: number[] = [];
-      if (bitSet(tgtFlags, 1) && bitSet(body.kdcOptions, 1)) flagPositions.push(1);
-      if (bitSet(tgtFlags, 10)) flagPositions.push(10);
-      if (bitSet(tgtFlags, 12)) flagPositions.push(12);
-      if (renewTill) flagPositions.push(8);
+
+      if (isS4u2Self) {
+        // MS-SFU §3.2.5.1: S4U2Self (PA-FOR-USER)
+        if (serviceAccount.id !== client.id) {
+          return this.error(target.domain, KDC_ERROR.badOption, 'S4U2Self can only request a service ticket to the requesting service itself.');
+        }
+        let paForUser;
+        try { paForUser = decodePaForUser(paForUserEntries[0].value); }
+        catch { return this.error(target.domain, KDC_ERROR.badIntegrity, 'PA-FOR-USER is malformed.'); }
+        if (paForUser.authPackage.toLowerCase() !== 'kerberos'
+          || paForUser.userRealm.toUpperCase() !== realm
+          || paForUser.userName.nameType !== 1 || paForUser.userName.nameString.length !== 1) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'PA-FOR-USER principal, realm or auth-package is invalid.');
+        }
+        if (paForUser.cksum.type !== expectedChecksumType || paForUser.cksum.value.length !== 12) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'PA-FOR-USER checksum must use the matching AES keyed checksum.');
+        }
+        const s4uInput = paForUserChecksumInput(paForUser.userName, paForUser.userRealm, paForUser.authPackage);
+        if (!await kerberosAesVerifyChecksum(ticketPart.key.value, 17, s4uInput,
+          paForUser.cksum.value, this.cryptoProvider)) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'PA-FOR-USER checksum verification failed.');
+        }
+        const targetUserName = paForUser.userName.nameString[0].toLowerCase();
+        const impersonatedMatches = Object.values(target.replica.objects).filter(object =>
+          object.lifecycle === 'live'
+          && (object.objectClasses.includes('user') || object.objectClasses.includes('computer'))
+          && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === targetUserName);
+        if (impersonatedMatches.length !== 1) {
+          return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The S4U2Self target user does not exist uniquely.');
+        }
+        const impersonatedUser = impersonatedMatches[0];
+        const impersonatedUac = integerAttribute(impersonatedUser, 'userAccountControl') ?? 512;
+        if ((impersonatedUac & UAC_ACCOUNTDISABLE) !== 0) {
+          return this.error(target.domain, KDC_ERROR.clientRevoked, 'The S4U2Self target user account is disabled.');
+        }
+        const impersonatedSam = stringAttribute(impersonatedUser, 'sAMAccountName') || impersonatedUser.rdnValue;
+        issuedCname = { nameType: 1, nameString: [impersonatedSam] };
+        issuedCrealm = realm;
+        issuedAuthtime = nowDate;
+        // MS-SFU §3.2.5.1.2: forwardable only if protocol transition is enabled and target user is delegatable
+        if (bitSet(tgtFlags, 1) && bitSet(body.kdcOptions, 1)
+          && (clientUac & UAC_TRUSTED_TO_AUTH_FOR_DELEGATION) !== 0
+          && (impersonatedUac & UAC_NOT_DELEGATED) === 0) {
+          flagPositions.push(1);
+        }
+        if (bitSet(tgtFlags, 10)) flagPositions.push(10);
+        if (bitSet(tgtFlags, 12)) flagPositions.push(12);
+        if (renewTill) flagPositions.push(8);
+        baseBuffers = pacBaseBuffers(lab, target.domain, target.dc, impersonatedUser, nowDate)
+          .filter(buffer => !serviceExcludedPacTypes.has(buffer.type));
+      } else if (isS4u2Proxy) {
+        // MS-SFU §3.2.5.2: S4U2Proxy (Constrained Delegation)
+        if (!body.additionalTickets || body.additionalTickets.length !== 1) {
+          return this.error(target.domain, KDC_ERROR.badOption, 'S4U2Proxy requires exactly one evidence ticket in additional-tickets.');
+        }
+        const allowedSpns = stringAttributeValues(client, 'msDS-AllowedToDelegateTo')
+          .map(value => value.toLowerCase());
+        if (!allowedSpns.includes(requestedSpn)) {
+          return this.error(target.domain, KDC_ERROR.badOption,
+            'The requesting service is not authorized in msDS-AllowedToDelegateTo for the target SPN.');
+        }
+        const evidenceTicket = body.additionalTickets[0];
+        if (evidenceTicket.realm.toUpperCase() !== realm) {
+          return this.error(target.domain, KDC_ERROR.wrongRealm, 'The S4U2Proxy evidence ticket is not for this realm.');
+        }
+        const evidenceEtype = evidenceTicket.encryptedPart.etype;
+        if (evidenceEtype !== 17 && evidenceEtype !== 18) {
+          return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'The S4U2Proxy evidence ticket uses an unsupported encryption type.');
+        }
+        const clientKeyBinding = await resolveAccountKey(client);
+        if (!clientKeyBinding || !clientKeyBinding.reference.etypes.includes(evidenceEtype)) {
+          return this.error(target.domain, KDC_ERROR.serviceUnavailable, 'The requesting service Kerberos key is unavailable to decrypt the evidence ticket.');
+        }
+        let evidencePlaintext: Uint8Array | null = null;
+        let evidencePart: KerberosEncTicketPart | null = null;
+        try {
+          const decrypted = await this.keyVault.withKeySet(clientKeyBinding.scope, clientKeyBinding.reference, keys =>
+            kerberosAesDecrypt(evidenceEtype === 18 ? keys.aes256 : keys.aes128, 2,
+              evidenceTicket.encryptedPart.cipher, this.cryptoProvider)
+          );
+          if (!decrypted) return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket could not be decrypted.');
+          evidencePlaintext = decrypted;
+          try { evidencePart = decodeEncTicketPart(decrypted); }
+          catch { return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket EncTicketPart is malformed.'); }
+        } catch {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket failed decryption.');
+        } finally {
+          evidencePlaintext?.fill(0);
+        }
+        if (!evidencePart) return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket is unavailable.');
+        try {
+          if (bitSet(evidencePart.flags, 7)) {
+            return this.error(target.domain, KDC_ERROR.clientRevoked, 'The S4U2Proxy evidence ticket is marked invalid.');
+          }
+          if (evidencePart.starttime.getTime() > now + MAX_CLOCK_SKEW_MS) {
+            return this.error(target.domain, KDC_ERROR.ticketNotYetValid, 'The S4U2Proxy evidence ticket is not yet valid.');
+          }
+          if (evidencePart.endtime.getTime() <= now) {
+            return this.error(target.domain, KDC_ERROR.ticketExpired, 'The S4U2Proxy evidence ticket has expired.');
+          }
+          if (!bitSet(evidencePart.flags, 1)) {
+            return this.error(target.domain, KDC_ERROR.badOption, 'The S4U2Proxy evidence ticket must be forwardable.');
+          }
+          if (evidencePart.crealm.toUpperCase() !== realm
+            || evidencePart.cname.nameType !== 1 || evidencePart.cname.nameString.length !== 1) {
+            return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket client identity is invalid.');
+          }
+          const evidenceUserName = evidencePart.cname.nameString[0].toLowerCase();
+          const evidenceUserMatches = Object.values(target.replica.objects).filter(object =>
+            object.lifecycle === 'live'
+            && (object.objectClasses.includes('user') || object.objectClasses.includes('computer'))
+            && stringAttribute(object, 'sAMAccountName')?.toLowerCase() === evidenceUserName);
+          if (evidenceUserMatches.length !== 1) {
+            return this.error(target.domain, KDC_ERROR.clientPrincipalUnknown, 'The S4U2Proxy impersonated user no longer resolves uniquely.');
+          }
+          const evidenceUser = evidenceUserMatches[0];
+          const evidenceUserUac = integerAttribute(evidenceUser, 'userAccountControl') ?? 512;
+          if ((evidenceUserUac & UAC_ACCOUNTDISABLE) !== 0) {
+            return this.error(target.domain, KDC_ERROR.clientRevoked, 'The S4U2Proxy impersonated user account is disabled.');
+          }
+          if ((evidenceUserUac & UAC_NOT_DELEGATED) !== 0) {
+            return this.error(target.domain, KDC_ERROR.badOption, 'The S4U2Proxy impersonated user is marked sensitive and cannot be delegated.');
+          }
+          let evidencePac: Uint8Array | null = null;
+          let evidenceChecksumInput: Uint8Array | null = null;
+          let decodedEvidencePac: PacBuffer[] | null = null;
+          try {
+            evidencePac = decodePacAuthorizationData(evidencePart.authorizationData || []);
+            if (!evidencePac) {
+              return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket has no PAC.');
+            }
+            evidenceChecksumInput = encodeEncTicketPartForPacChecksum({
+              ...evidencePart,
+              authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
+            });
+            const evidencePacValid = await this.keyVault.withKeySet(clientKeyBinding.scope, clientKeyBinding.reference, clientKeys =>
+              this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, krbtgtKeys =>
+                verifyPacSignatures(evidencePac!, {
+                  serviceKey: keyForEtype(clientKeys, evidenceEtype),
+                  krbtgtKey: krbtgtKeys.aes256
+                }, evidenceChecksumInput!)
+              )
+            );
+            if (!evidencePacValid) {
+              return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket PAC signatures are invalid.');
+            }
+            decodedEvidencePac = decodePac(evidencePac);
+            const logonInfo = decodedEvidencePac.find(buffer => buffer.type === PAC_BUFFER_TYPE.LOGON_INFO);
+            if (!logonInfo) {
+              return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket PAC is missing LOGON_INFO.');
+            }
+            const pacLogon = decodePacLogonInfo(logonInfo.data);
+            if (pacLogon.accountName.toLowerCase() !== evidenceUserName) {
+              return this.error(target.domain, KDC_ERROR.badIntegrity, 'The S4U2Proxy evidence ticket PAC does not match its client principal.');
+            }
+            baseBuffers = decodedEvidencePac
+              .filter(buffer => !serviceExcludedPacTypes.has(buffer.type))
+              .map(buffer => ({ type: buffer.type, data: buffer.data.slice() }));
+          } finally {
+            evidencePac?.fill(0);
+            evidenceChecksumInput?.fill(0);
+            if (decodedEvidencePac) for (const buffer of decodedEvidencePac) buffer.data.fill(0);
+          }
+          issuedCname = { nameType: evidencePart.cname.nameType, nameString: [...evidencePart.cname.nameString] };
+          issuedCrealm = evidencePart.crealm;
+          issuedAuthtime = evidencePart.authtime;
+          if (bitSet(evidencePart.flags, 1) && bitSet(body.kdcOptions, 1)) flagPositions.push(1);
+          if (bitSet(evidencePart.flags, 10)) flagPositions.push(10);
+          if (bitSet(evidencePart.flags, 12)) flagPositions.push(12);
+          if (renewTill) flagPositions.push(8);
+        } finally {
+          evidencePart.key.value.fill(0);
+        }
+      } else {
+        // Standard TGS-REQ service ticket
+        if (bitSet(tgtFlags, 1) && bitSet(body.kdcOptions, 1) && (clientUac & UAC_NOT_DELEGATED) === 0) {
+          flagPositions.push(1);
+        }
+        if (bitSet(tgtFlags, 10)) flagPositions.push(10);
+        if (bitSet(tgtFlags, 12)) flagPositions.push(12);
+        // Unconstrained Delegation: set OK_AS_DELEGATE (bit 13) when target service has TRUSTED_FOR_DELEGATION
+        if ((serviceAccountUac & UAC_TRUSTED_FOR_DELEGATION) !== 0 && (clientUac & UAC_NOT_DELEGATED) === 0) {
+          flagPositions.push(13);
+        }
+        if (renewTill) flagPositions.push(8);
+        const sourceTgtPac = decodePacAuthorizationData(ticketPart.authorizationData || []);
+        if (!sourceTgtPac) {
+          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The verified TGT PAC is unavailable for service-ticket issuance.');
+        }
+        let decodedTgtPac: PacBuffer[] | null = null;
+        try {
+          decodedTgtPac = decodePac(sourceTgtPac);
+          baseBuffers = decodedTgtPac
+            .filter(buffer => !serviceExcludedPacTypes.has(buffer.type))
+            .map(buffer => ({ type: buffer.type, data: buffer.data.slice() }));
+        } finally {
+          sourceTgtPac.fill(0);
+          if (decodedTgtPac) for (const buffer of decodedTgtPac) buffer.data.fill(0);
+        }
+      }
+
       const flags = kerberosFlags(...flagPositions);
       const sessionKey = this.cryptoProvider.getRandomValues(new Uint8Array(serviceEtype === 18 ? 32 : 16));
       let ticketPlaintext: Uint8Array | null = null;
@@ -948,9 +1305,9 @@ export class KerberosKdcEngine {
         const ticketPartBase: KerberosEncTicketPart = {
           flags,
           key: { etype: serviceEtype, value: sessionKey },
-          crealm: ticketPart.crealm,
-          cname: { nameType: ticketPart.cname.nameType, nameString: [...ticketPart.cname.nameString] },
-          authtime: ticketPart.authtime,
+          crealm: issuedCrealm,
+          cname: issuedCname,
+          authtime: issuedAuthtime,
           starttime,
           endtime,
           ...(renewTill ? { renewTill } : {})
@@ -959,32 +1316,6 @@ export class KerberosKdcEngine {
           ...ticketPartBase,
           authorizationData: encodePacAuthorizationData(Uint8Array.of(0))
         });
-        const serviceExcludedPacTypes = new Set<number>([
-          PAC_BUFFER_TYPE.SERVER_CHECKSUM,
-          PAC_BUFFER_TYPE.KDC_CHECKSUM,
-          PAC_BUFFER_TYPE.TICKET_CHECKSUM,
-          PAC_BUFFER_TYPE.EXTENDED_KDC_CHECKSUM,
-          // MS-KILE §3.3.5.6.4.8: PAC_REQUESTOR_SID SHOULD appear only in TGTs.
-          PAC_BUFFER_TYPE.REQUESTOR_SID,
-          // MS-KILE §3.3.5.7.9: remove PAC_ATTRIBUTES_INFO when issuing a
-          // service ticket for which domain-local group membership is processed.
-          PAC_BUFFER_TYPE.ATTRIBUTES_INFO
-        ]);
-        const sourceTgtPac = decodePacAuthorizationData(ticketPart.authorizationData || []);
-        if (!sourceTgtPac) {
-          return this.error(target.domain, KDC_ERROR.badIntegrity, 'The verified TGT PAC is unavailable for service-ticket issuance.');
-        }
-        let decodedTgtPac: PacBuffer[] | null = null;
-        let baseBuffers: PacBuffer[] = [];
-        try {
-          decodedTgtPac = decodePac(sourceTgtPac);
-          baseBuffers = decodedTgtPac
-            .filter(buffer => !serviceExcludedPacTypes.has(buffer.type))
-            .map(buffer => ({ type: buffer.type, data: buffer.data.slice() }));
-        } finally {
-          sourceTgtPac.fill(0);
-          if (decodedTgtPac) for (const buffer of decodedTgtPac) buffer.data.fill(0);
-        }
         try {
           servicePac = await this.keyVault.withKeySet(serviceScope, serviceReference, serviceKeys =>
             this.keyVault.withKeySet(krbtgtKeyScope, krbtgtReference, krbtgtKeys =>
@@ -1013,7 +1344,7 @@ export class KerberosKdcEngine {
           key: { etype: serviceEtype, value: sessionKey },
           nonce: body.nonce,
           flags,
-          authtime: ticketPart.authtime,
+          authtime: issuedAuthtime,
           starttime,
           endtime,
           ...(renewTill ? { renewTill } : {}),
@@ -1022,8 +1353,8 @@ export class KerberosKdcEngine {
         });
         const replyCipher = await kerberosAesEncrypt(replyKey.value, replyUsage, replyPlaintext, this.cryptoProvider);
         const response = encodeTgsRep({
-          crealm: ticketPart.crealm,
-          cname: { nameType: ticketPart.cname.nameType, nameString: [...ticketPart.cname.nameString] },
+          crealm: issuedCrealm,
+          cname: issuedCname,
           ticket: {
             realm,
             sname: { nameType: body.sname.nameType, nameString: [...body.sname.nameString] },
@@ -1177,76 +1508,88 @@ export class KerberosKdcEngine {
       && request.etypes.indexOf(etype) === index);
     if (!offered.length) return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'No supported AES encryption type was offered.');
 
+    const userUac = integerAttribute(user, 'userAccountControl') ?? 512;
+    const dontReqPreauth = (userUac & UAC_DONT_REQ_PREAUTH) !== 0;
     const timestamps = request.padata.filter(value => value.type === 2);
-    if (!timestamps.length) {
-      const hints = offered.map(etype => ({
-        etype, salt: clientReference.salt, s2kparams: Uint8Array.of(0, 0, 0x10, 0x00)
-      }));
-      const methodData = encodeMethodData([encodeEtypeInfo2PaData(hints)]);
-      return this.error(target.domain, KDC_ERROR.preauthRequired, 'Additional pre-authentication is required.', methodData);
-    }
-    if (timestamps.length !== 1) {
-      return this.error(target.domain, KDC_ERROR.preauthFailed, 'Exactly one PA-ENC-TIMESTAMP is required.');
-    }
-    let encryptedTimestamp;
-    try { encryptedTimestamp = decodeEncryptedData(timestamps[0].value); }
-    catch { return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP is malformed.'); }
-    const etype = encryptedTimestamp.etype;
-    if (!offered.includes(etype) || (etype !== 17 && etype !== 18)) {
-      return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'PA-ENC-TIMESTAMP uses an encryption type not offered by the client.');
-    }
-
-    let timestampPlaintext: Uint8Array | null = null;
-    let decryptedTimestamp: Uint8Array | null = null;
-    let timestamp: { timestamp: Date; microseconds?: number };
-    try {
-      decryptedTimestamp = await this.keyVault.withKeySet(clientScope, clientReference, keys =>
-        kerberosAesDecrypt(etype === 18 ? keys.aes256 : keys.aes128, 1, encryptedTimestamp.cipher, this.cryptoProvider)
-      );
-    } catch {
-      if (isUserPrincipal) {
-        const next = await this.updateAccountLockout(labId, target.domain.id, target.dc.id, user.id,
-          state => recordBadPassword(state, lockoutPolicy, this.now()));
-        if (next && evaluateAccountLockout(next, lockoutPolicy, this.now()).locked) {
-          return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is locked.');
-        }
-      }
-      return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP could not be authenticated.');
-    }
-    if (!decryptedTimestamp) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be read.');
-    timestampPlaintext = decryptedTimestamp;
-    try {
-      timestamp = decodePaEncTsEnc(decryptedTimestamp);
-    } catch {
-      return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP is malformed.');
-    } finally {
-      timestampPlaintext?.fill(0);
-    }
-
     const now = Math.floor(this.now() / 1000) * 1000;
-    if (Math.abs(now - timestamp.timestamp.getTime()) > MAX_CLOCK_SKEW_MS) {
-      return this.error(target.domain, KDC_ERROR.clockSkew, 'Client and KDC clocks differ by more than five minutes.');
-    }
-    const replayKey = [labId, target.domain.id, user.objectSid, timestamp.timestamp.getTime(), timestamp.microseconds ?? 0].join(':');
-    for (const [key, record] of this.replay) if (record.expiresAt <= now) this.replay.delete(key);
+    let etype: 17 | 18;
+    let preauthenticated = false;
+    let replayKey: string | null = null;
     const requestDigest = toHex(payload);
-    const existingReplay = this.replay.get(replayKey);
-    if (existingReplay) {
-      // A byte-identical retransmission from the same Machine and address is
-      // the required UDP-to-TCP retry after KRB_ERR_RESPONSE_TOO_BIG. Any
-      // modified request or different source is a replay and is rejected.
-      if (existingReplay.sourceMachineId === path.sourceMachineId
-        && existingReplay.sourceAddress === path.sourceAddress
-        && existingReplay.requestDigest === requestDigest) {
-        return existingReplay.response.slice();
-      }
-      return this.error(target.domain, KDC_ERROR.repeat, 'The pre-authentication timestamp has already been used.');
-    }
 
-    if (isUserPrincipal && (lockoutState.badPwdCount || lockoutState.badPasswordTime || lockoutState.lockoutTime)) {
-      await this.updateAccountLockout(labId, target.domain.id, target.dc.id, user.id, () => ({
-        badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0
-      }));
+    if (!timestamps.length) {
+      if (!dontReqPreauth) {
+        const hints = offered.map(item => ({
+          etype: item, salt: clientReference.salt, s2kparams: Uint8Array.of(0, 0, 0x10, 0x00)
+        }));
+        const methodData = encodeMethodData([encodeEtypeInfo2PaData(hints)]);
+        return this.error(target.domain, KDC_ERROR.preauthRequired, 'Additional pre-authentication is required.', methodData);
+      }
+      etype = offered.includes(18) ? 18 : 17;
+    } else {
+      if (timestamps.length !== 1) {
+        return this.error(target.domain, KDC_ERROR.preauthFailed, 'Exactly one PA-ENC-TIMESTAMP is required.');
+      }
+      let encryptedTimestamp;
+      try { encryptedTimestamp = decodeEncryptedData(timestamps[0].value); }
+      catch { return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP is malformed.'); }
+      const tsEtype = encryptedTimestamp.etype;
+      if (!offered.includes(tsEtype) || (tsEtype !== 17 && tsEtype !== 18)) {
+        return this.error(target.domain, KDC_ERROR.etypeNotSupported, 'PA-ENC-TIMESTAMP uses an encryption type not offered by the client.');
+      }
+      etype = tsEtype;
+
+      let timestampPlaintext: Uint8Array | null = null;
+      let decryptedTimestamp: Uint8Array | null = null;
+      let timestamp: { timestamp: Date; microseconds?: number };
+      try {
+        decryptedTimestamp = await this.keyVault.withKeySet(clientScope, clientReference, keys =>
+          kerberosAesDecrypt(etype === 18 ? keys.aes256 : keys.aes128, 1, encryptedTimestamp.cipher, this.cryptoProvider)
+        );
+      } catch {
+        if (isUserPrincipal) {
+          const next = await this.updateAccountLockout(labId, target.domain.id, target.dc.id, user.id,
+            state => recordBadPassword(state, lockoutPolicy, this.now()));
+          if (next && evaluateAccountLockout(next, lockoutPolicy, this.now()).locked) {
+            return this.error(target.domain, KDC_ERROR.clientRevoked, 'The client account is locked.');
+          }
+        }
+        return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP could not be authenticated.');
+      }
+      if (!decryptedTimestamp) return this.error(target.domain, KDC_ERROR.preauthFailed, 'The client Kerberos key could not be read.');
+      timestampPlaintext = decryptedTimestamp;
+      try {
+        timestamp = decodePaEncTsEnc(decryptedTimestamp);
+      } catch {
+        return this.error(target.domain, KDC_ERROR.preauthFailed, 'PA-ENC-TIMESTAMP is malformed.');
+      } finally {
+        timestampPlaintext?.fill(0);
+      }
+
+      if (Math.abs(now - timestamp.timestamp.getTime()) > MAX_CLOCK_SKEW_MS) {
+        return this.error(target.domain, KDC_ERROR.clockSkew, 'Client and KDC clocks differ by more than five minutes.');
+      }
+      replayKey = [labId, target.domain.id, user.objectSid, timestamp.timestamp.getTime(), timestamp.microseconds ?? 0].join(':');
+      for (const [key, record] of this.replay) if (record.expiresAt <= now) this.replay.delete(key);
+      const existingReplay = this.replay.get(replayKey);
+      if (existingReplay) {
+        // A byte-identical retransmission from the same Machine and address is
+        // the required UDP-to-TCP retry after KRB_ERR_RESPONSE_TOO_BIG. Any
+        // modified request or different source is a replay and is rejected.
+        if (existingReplay.sourceMachineId === path.sourceMachineId
+          && existingReplay.sourceAddress === path.sourceAddress
+          && existingReplay.requestDigest === requestDigest) {
+          return existingReplay.response.slice();
+        }
+        return this.error(target.domain, KDC_ERROR.repeat, 'The pre-authentication timestamp has already been used.');
+      }
+
+      preauthenticated = true;
+      if (isUserPrincipal && (lockoutState.badPwdCount || lockoutState.badPasswordTime || lockoutState.lockoutTime)) {
+        await this.updateAccountLockout(labId, target.domain.id, target.dc.id, user.id, () => ({
+          badPwdCount: 0, badPasswordTime: 0, lockoutTime: 0
+        }));
+      }
     }
 
     const krbtgt = await this.getKrbtgtKey(labId, target.domain, target);
@@ -1277,8 +1620,8 @@ export class KerberosKdcEngine {
         return this.error(target.domain, KDC_ERROR.badOption, 'Renewable lifetime cannot end before the initial ticket.');
       }
     }
-    const flagPositions = [9, 10, 12];
-    if (bitSet(request.kdcOptions, 1)) flagPositions.push(1);
+    const flagPositions = preauthenticated ? [9, 10, 12] : [9, 12];
+    if (bitSet(request.kdcOptions, 1) && (userUac & UAC_NOT_DELEGATED) === 0) flagPositions.push(1);
     if (renewTill) flagPositions.push(8);
     const flags = kerberosFlags(...flagPositions);
     const sessionKey = this.cryptoProvider.getRandomValues(new Uint8Array(etype === 18 ? 32 : 16));
@@ -1333,24 +1676,26 @@ export class KerberosKdcEngine {
         },
         encryptedPart: { etype, kvno: clientReference.kvno, cipher: replyCipher }
       });
-      if (this.replay.size >= MAX_REPLAY_ENTRIES) {
-        let oldestKey: string | null = null;
-        let oldestExpiry = Number.POSITIVE_INFINITY;
-        for (const [key, record] of this.replay) {
-          if (record.expiresAt < oldestExpiry) {
-            oldestKey = key;
-            oldestExpiry = record.expiresAt;
+      if (replayKey) {
+        if (this.replay.size >= MAX_REPLAY_ENTRIES) {
+          let oldestKey: string | null = null;
+          let oldestExpiry = Number.POSITIVE_INFINITY;
+          for (const [key, record] of this.replay) {
+            if (record.expiresAt < oldestExpiry) {
+              oldestKey = key;
+              oldestExpiry = record.expiresAt;
+            }
           }
+          if (oldestKey) this.replay.delete(oldestKey);
         }
-        if (oldestKey) this.replay.delete(oldestKey);
+        this.replay.set(replayKey, {
+          expiresAt: now + MAX_CLOCK_SKEW_MS,
+          sourceMachineId: path.sourceMachineId,
+          sourceAddress: path.sourceAddress,
+          requestDigest,
+          response: response.slice()
+        });
       }
-      this.replay.set(replayKey, {
-        expiresAt: now + MAX_CLOCK_SKEW_MS,
-        sourceMachineId: path.sourceMachineId,
-        sourceAddress: path.sourceAddress,
-        requestDigest,
-        response: response.slice()
-      });
       return response;
     } finally {
       sessionKey.fill(0);
