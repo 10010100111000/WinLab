@@ -6,7 +6,7 @@ import { DirectoryEngine } from '../engine/directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../engine/directory/DirectoryAuthenticationEngine';
 import { DomainJoinEngine } from '../engine/directory/DomainJoinEngine';
 import { NetworkEngine } from '../engine/network/NetworkEngine';
-import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
+import { DnsServiceEngine } from '../engine/protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../engine/protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../engine/protocol/CldapEngine';
 import { RpcEndpointRegistry, RpcEngine } from '../engine/protocol/RpcEngine';
@@ -35,7 +35,7 @@ export interface LabEngineBundle {
   readonly authenticationEngine: DirectoryAuthenticationEngine;
   readonly kerberosKdcEngine: KerberosKdcEngine;
   readonly kerberosApEngine: KerberosApEngine;
-  readonly protocolServiceEngine: ProtocolServiceEngine;
+  readonly dnsServiceEngine: DnsServiceEngine;
   readonly ldapServiceEngine: LdapServiceEngine;
   readonly dcLocatorEngine: DcLocatorEngine;
   readonly cldapLocator: CldapDcLocator;
@@ -71,11 +71,11 @@ export function createLabEngineBundle(
     repository, networkEngine, kerberosKeyVault, undefined, undefined, machineTrustVault
   );
   const kerberosApEngine = new KerberosApEngine(repository, kerberosKeyVault);
-  const protocolServiceEngine = new ProtocolServiceEngine(repository, networkEngine);
+  const dnsServiceEngine = new DnsServiceEngine(repository, networkEngine);
   const ldapServiceEngine = new LdapServiceEngine(
     repository, networkEngine, directoryEngine, authenticationEngine, undefined, { kerberosAp: kerberosApEngine }
   );
-  const dcLocatorEngine = new DcLocatorEngine(protocolServiceEngine);
+  const dcLocatorEngine = new DcLocatorEngine(dnsServiceEngine);
   const cldapLocator = new CldapDcLocator(dcLocatorEngine, new CldapEngine(repository, networkEngine));
   const rpcEndpointRegistry = new RpcEndpointRegistry();
   const rpcEngine = new RpcEngine(networkEngine, rpcEndpointRegistry);
@@ -106,7 +106,7 @@ export function createLabEngineBundle(
     authenticationEngine,
     kerberosKdcEngine,
     kerberosApEngine,
-    protocolServiceEngine,
+    dnsServiceEngine,
     ldapServiceEngine,
     dcLocatorEngine,
     cldapLocator,

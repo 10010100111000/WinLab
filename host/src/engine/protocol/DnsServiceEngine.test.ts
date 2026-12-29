@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { LabRecord } from '../../types';
 import { createDefaultLab, LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine } from '../network/NetworkEngine';
-import { ProtocolServiceEngine } from './ProtocolServiceEngine';
+import { DnsServiceEngine } from './DnsServiceEngine';
 
 class MemoryLabRepository {
   lab: LabRecord;
@@ -84,13 +84,13 @@ function getDnsService(repository: MemoryLabRepository) {
 describe('Protocol Service Engine DNS v1', () => {
   let repository: MemoryLabRepository;
   let network: NetworkEngine;
-  let engine: ProtocolServiceEngine;
+  let engine: DnsServiceEngine;
   const labId = 'ad-lab-default';
 
   beforeEach(() => {
     repository = new MemoryLabRepository();
     network = new NetworkEngine(repository as unknown as LabRepository, () => 1_800_000_000_000);
-    engine = new ProtocolServiceEngine(repository as unknown as LabRepository, network, () => 1_800_000_000_000);
+    engine = new DnsServiceEngine(repository as unknown as LabRepository, network, () => 1_800_000_000_000);
   });
 
   it('resolves an A record through Host UDP delivery and the reverse response path', async () => {
@@ -442,4 +442,87 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('TRANSPORT_NO_ROUTE');
   });
+
+  it('forwards non-authoritative queries via conditional forwarders and default forwarders with loop protection', async () => {
+    // Provision a second DNS server on server-01 (192.168.10.10) hosting partner.local
+    const synced = await engine.manageDns(
+      labId, 'server-01', 'dns.service.sync', undefined,
+      { installed: true, status: 'running' }, 'corr-dns-sync-s1'
+    );
+    expect(synced.ok).toBe(true);
+    const s1ServiceId = Object.values(repository.lab.runtimeState.services)
+      .find(s => s.hostMachineId === 'server-01' && s.serviceType === 'dns')!.id;
+
+    const partnerZone = await engine.manageDns(
+      labId, 'server-01', 'dns.zone.create', s1ServiceId,
+      { name: 'partner.local' }, 'corr-dns-partner-zone'
+    );
+    expect(partnerZone.ok).toBe(true);
+    if (!partnerZone.ok) return;
+    const partnerZoneId = (partnerZone.result as any).id;
+
+    const added = await engine.manageDns(
+      labId, 'server-01', 'dns.record.add', s1ServiceId,
+      { zoneId: partnerZoneId, record: { ownerName: 'app', type: 'A', ttl: 300, data: { address: '192.168.10.99' } } },
+      'corr-dns-partner-record'
+    );
+    expect(added.ok).toBe(true);
+
+    // Configure conditional forwarder on server-02 (192.168.10.11) for partner.local -> 192.168.10.10
+    const setCond = await engine.manageDns(
+      labId, 'server-02', 'dns.conditional-forwarder.set', 'dns-server-02',
+      { domainName: 'partner.local', servers: ['192.168.10.10'] }, 'corr-dns-set-cond'
+    );
+    if (!setCond.ok) throw new Error(JSON.stringify(setCond));
+
+    // Querying server-02 for app.partner.local forwards over real NetworkEngine UDP/53 to server-01
+    const viaCond = await engine.resolveDns(labId, 'server-01', {
+      name: 'app.partner.local', type: 'A', server: '192.168.10.11'
+    }, 'corr-dns-via-cond');
+    expect(viaCond.ok).toBe(true);
+    if (!viaCond.ok) return;
+    expect(viaCond.result.responseCode).toBe(0);
+    expect(viaCond.result.authoritative).toBe(false);
+    expect(viaCond.result.answers).toEqual([
+      expect.objectContaining({ type: 'A', data: { address: '192.168.10.99' } })
+    ]);
+
+    // Remove conditional forwarder and set default forwarder on server-01 -> server-02 (192.168.10.11)
+    const rmCond = await engine.manageDns(
+      labId, 'server-02', 'dns.conditional-forwarder.remove', 'dns-server-02',
+      { domainName: 'partner.local' }, 'corr-dns-rm-cond'
+    );
+    expect(rmCond.ok).toBe(true);
+
+    const setFwd1 = await engine.manageDns(
+      labId, 'server-01', 'dns.forwarder.set', s1ServiceId,
+      { forwarders: ['192.168.10.11'] }, 'corr-dns-fwd-s1'
+    );
+    expect(setFwd1.ok).toBe(true);
+
+    // Querying server-01 for www.example.test forwards to server-02
+    const viaFwd = await engine.resolveDns(labId, 'server-02', {
+      name: 'www.example.test', type: 'A', server: '192.168.10.10'
+    }, 'corr-dns-via-fwd');
+    expect(viaFwd.ok).toBe(true);
+    if (!viaFwd.ok) return;
+    expect(viaFwd.result.responseCode).toBe(0);
+    expect(viaFwd.result.authoritative).toBe(false);
+    expect(viaFwd.result.answers[0]).toMatchObject({ type: 'A', data: { address: '192.0.2.10' } });
+
+    // Forwarding loop protection: server-01 <-> server-02 for unknown domain terminates cleanly with REFUSED (5)
+    const setFwd2 = await engine.manageDns(
+      labId, 'server-02', 'dns.forwarder.set', 'dns-server-02',
+      { forwarders: ['192.168.10.10'] }, 'corr-dns-fwd-s2'
+    );
+    expect(setFwd2.ok).toBe(true);
+
+    const loopResult = await engine.resolveDns(labId, 'server-01', {
+      name: 'does-not-exist.invalid', type: 'A', server: '192.168.10.11'
+    }, 'corr-dns-loop');
+    expect(loopResult.ok).toBe(true);
+    if (!loopResult.ok) return;
+    expect(loopResult.result.responseCode).toBe(5);
+  });
 });
+

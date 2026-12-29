@@ -103,5 +103,7 @@
 | `machine.sam.group.add-member` / `remove-member` | `{ group, member }` | 管理本机安全组成员（支持本机用户或域 SID） |
 | `auth` / `local.authenticate` | `{ username, password }` | Host 权威本机 SAM 交互登录（活动 DC 自动拒绝），校验 `SecretVault` 并注册 `LsassSessionEngine` 会话 |
 | `auth` / `interactive.logon` | `{ username, password }` | 统一交互登录入口：本机（`.\user`/`HOST\user`）走 `MachineSamEngine`，域（`DOMAIN\user`/`UPN`）走真实 DNS→CLDAP→Kerberos AS-REQ 并注册 `LsassSessionEngine` 会话 |
+| `protocol` / `dns.forwarder.list` / `set` | `{ forwarders: string[] }` | 管理 `DnsServiceEngine` 默认转发器，跨机 UDP/53 真实转发非权威查询 |
+| `protocol` / `dns.conditional-forwarder.list` / `set` / `remove` | `{ domainName, servers? }` | 管理 `DnsServiceEngine` 条件转发器（按最长域名后缀匹配，带防环路保护） |
 
 

@@ -9,7 +9,7 @@ import { prepareLabRecordFromSpec } from '../provisioning/LabProvisioner';
 import { MachineStateEngine } from '../machine/MachineStateEngine';
 import { MachineSamEngine } from '../machine/MachineSamEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
-import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
+import { DnsServiceEngine } from '../protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
 import { KerberosKdcEngine } from '../protocol/KerberosKdcEngine';
@@ -96,8 +96,8 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
     const machineStateEngine = new MachineStateEngine(repo as LabRepository);
     const machineSamEngine = new MachineSamEngine(repo as LabRepository, secretVault, lsass);
     const networkEngine = new NetworkEngine(repo as LabRepository);
-    const protocolServiceEngine = new ProtocolServiceEngine(repo as LabRepository, networkEngine);
-    const dcLocatorEngine = new DcLocatorEngine(protocolServiceEngine);
+    const dnsServiceEngine = new DnsServiceEngine(repo as LabRepository, networkEngine);
+    const dcLocatorEngine = new DcLocatorEngine(dnsServiceEngine);
     const cldapLocator = new CldapDcLocator(dcLocatorEngine, new CldapEngine(repo as LabRepository, networkEngine));
     const kerberosKdcEngine = new KerberosKdcEngine(
       repo as LabRepository, networkEngine, kerberosKeyVault, undefined, undefined, machineTrustVault

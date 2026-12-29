@@ -125,7 +125,21 @@ export const ProtocolServiceAdminRequestSchema = z.discriminatedUnion('operation
   z.object({ operation: z.literal('dns.record.list'), serviceInstanceId: id, zoneId: id, ownerName: ownerName.optional(), type: z.enum(['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA']).optional() }).strict(),
   z.object({ operation: z.literal('dns.record.add'), serviceInstanceId: id, zoneId: id, record: DnsRecordInputSchema }).strict(),
   z.object({ operation: z.literal('dns.record.update'), serviceInstanceId: id, zoneId: id, recordId: id, changes: DnsRecordChangesSchema }).strict(),
-  z.object({ operation: z.literal('dns.record.remove'), serviceInstanceId: id, zoneId: id, recordId: id }).strict()
+  z.object({ operation: z.literal('dns.record.remove'), serviceInstanceId: id, zoneId: id, recordId: id }).strict(),
+  z.object({ operation: z.literal('dns.forwarder.list'), serviceInstanceId: id }).strict(),
+  z.object({ operation: z.literal('dns.forwarder.set'), serviceInstanceId: id, forwarders: z.array(ipv4Text).max(16) }).strict(),
+  z.object({ operation: z.literal('dns.conditional-forwarder.list'), serviceInstanceId: id }).strict(),
+  z.object({
+    operation: z.literal('dns.conditional-forwarder.set'),
+    serviceInstanceId: id,
+    domainName: dnsName,
+    servers: z.array(ipv4Text).min(1).max(16)
+  }).strict(),
+  z.object({
+    operation: z.literal('dns.conditional-forwarder.remove'),
+    serviceInstanceId: id,
+    domainName: dnsName
+  }).strict()
 ]);
 
 export type DnsResolveRequest = z.infer<typeof DnsResolveRequestSchema>;

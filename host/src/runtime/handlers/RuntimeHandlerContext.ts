@@ -5,7 +5,7 @@ import type { DirectoryEngine } from "../../engine/directory/DirectoryEngine";
 import type { DirectoryAuthenticationEngine } from "../../engine/directory/DirectoryAuthenticationEngine";
 import type { DomainJoinEngine } from "../../engine/directory/DomainJoinEngine";
 import type { NetworkEngine } from "../../engine/network/NetworkEngine";
-import type { ProtocolServiceEngine } from "../../engine/protocol/ProtocolServiceEngine";
+import type { DnsServiceEngine } from "../../engine/protocol/DnsServiceEngine";
 import type { DcLocatorEngine } from "../../engine/protocol/DcLocatorEngine";
 import type { CldapDcLocator } from "../../engine/protocol/CldapEngine";
 import type { LdapBoundConnection, LdapServiceEngine } from "../../engine/protocol/LdapServiceEngine";
@@ -46,7 +46,7 @@ export interface RuntimeHandlerContext {
   readonly authenticationEngine: DirectoryAuthenticationEngine;
   readonly kerberosKdcEngine: KerberosKdcEngine;
   readonly kerberosApEngine: KerberosApEngine;
-  readonly protocolServiceEngine: ProtocolServiceEngine;
+  readonly dnsServiceEngine: DnsServiceEngine;
   readonly ldapServiceEngine: LdapServiceEngine;
   readonly dcLocatorEngine: DcLocatorEngine;
   readonly cldapLocator: CldapDcLocator;

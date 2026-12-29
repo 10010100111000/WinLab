@@ -75,6 +75,7 @@ interface DnsDispatchSuccess {
   answers: DnsWireResourceRecord[];
   authority: DnsWireResourceRecord[];
   truncated: boolean;
+  forwardTargets?: string[];
 }
 
 interface DnsDispatchFailure {
@@ -424,7 +425,27 @@ function serviceFailure(
   return { ok: false, error: failure };
 }
 
-export class ProtocolServiceEngine {
+function selectForwardTargets(service: DnsServiceInstanceState, queryName: string): string[] {
+  const normalized = canonicalizeDnsName(queryName);
+  const conditional = service.configuration.conditionalForwarders;
+  if (conditional && normalized) {
+    let bestDomain = '';
+    let bestServers: string[] = [];
+    for (const [domain, servers] of Object.entries(conditional)) {
+      const dom = canonicalizeDnsName(domain);
+      if (!dom || !servers.length) continue;
+      if ((normalized === dom || normalized.endsWith('.' + dom)) && dom.length > bestDomain.length) {
+        bestDomain = dom;
+        bestServers = servers;
+      }
+    }
+    if (bestServers.length > 0) return [...bestServers];
+  }
+  const forwarders = service.configuration.forwarders;
+  return Array.isArray(forwarders) && forwarders.length > 0 ? [...forwarders] : [];
+}
+
+export class DnsServiceEngine {
   constructor(
     private readonly repository: LabRepository,
     private readonly networkEngine: NetworkEngine,
@@ -853,6 +874,49 @@ export class ProtocolServiceEngine {
               zoneId: zone.id, recordId: record.id, ownerName: record.ownerName, type: record.type, serial: zone.serial
             }, { recordId: record.id, zoneId: zone.id });
           }
+          case 'dns.forwarder.list': {
+            return { changed: false, value: { ok: true, result: [...(service.configuration.forwarders ?? [])] } };
+          }
+          case 'dns.forwarder.set': {
+            const unique = [...new Set(request.forwarders)];
+            service.configuration.forwarders = unique;
+            service.configuration.recursionEnabled = unique.length > 0 || Object.keys(service.configuration.conditionalForwarders ?? {}).length > 0;
+            return completeMutation('protocol.dns.forwarders.updated', {
+              forwarders: unique
+            }, { forwarders: unique });
+          }
+          case 'dns.conditional-forwarder.list': {
+            return {
+              changed: false,
+              value: { ok: true, result: structuredClone(service.configuration.conditionalForwarders ?? {}) }
+            };
+          }
+          case 'dns.conditional-forwarder.set': {
+            const domain = canonicalizeDnsName(request.domainName);
+            if (!domain) return failResult(error('DNS_INVALID_NAME', 'A valid domain name is required for a conditional forwarder.'));
+            const servers = [...new Set(request.servers)];
+            service.configuration.conditionalForwarders = {
+              ...(service.configuration.conditionalForwarders ?? {}),
+              [domain]: servers
+            };
+            service.configuration.recursionEnabled = true;
+            return completeMutation('protocol.dns.conditional-forwarder.updated', {
+              domainName: domain, servers
+            }, { domainName: domain, servers });
+          }
+          case 'dns.conditional-forwarder.remove': {
+            const domain = canonicalizeDnsName(request.domainName);
+            if (!domain || !service.configuration.conditionalForwarders?.[domain]) {
+              return failResult(error('DNS_ZONE_NOT_FOUND', 'The conditional forwarder does not exist.', { domainName: request.domainName }));
+            }
+            const next = { ...service.configuration.conditionalForwarders };
+            delete next[domain];
+            service.configuration.conditionalForwarders = next;
+            service.configuration.recursionEnabled = (service.configuration.forwarders?.length ?? 0) > 0 || Object.keys(next).length > 0;
+            return completeMutation('protocol.dns.conditional-forwarder.removed', {
+              domainName: domain
+            }, { domainName: domain });
+          }
           default:
             return failResult(error('DNS_NOT_SUPPORTED', 'The requested Protocol Service operation is not implemented.'));
         }
@@ -866,7 +930,8 @@ export class ProtocolServiceEngine {
     labId: string,
     callerMachineId: string,
     request: unknown,
-    correlationId: string = crypto.randomUUID()
+    correlationId: string = crypto.randomUUID(),
+    visitedServers: ReadonlySet<string> = new Set()
   ): Promise<ProtocolServiceResult<DnsResolutionResult>> {
     const parsed = DnsResolveRequestSchema.safeParse(request);
     if (!parsed.success) {
@@ -1028,6 +1093,10 @@ export class ProtocolServiceEngine {
             responsePayloadLength: responsePayload.byteLength,
             truncated
           });
+          const forwardTargets = response.rcode === 5
+            ? selectForwardTargets(service, queryName)
+            : [];
+
           current.runtimeState.serviceRevision += 1;
           current.metadata.runtimeRevision += 1;
           return {
@@ -1039,7 +1108,8 @@ export class ProtocolServiceEngine {
               responsePayload,
               answers,
               authority,
-              truncated
+              truncated,
+              ...(forwardTargets.length > 0 ? { forwardTargets } : {})
             } as DnsDispatchSuccess
           };
         } catch (cause) {
@@ -1064,12 +1134,51 @@ export class ProtocolServiceEngine {
 
     if (!dispatch.ok) return { ok: false, error: dispatch.error };
 
+    let finalResponse = dispatch.response;
+    let finalResponsePayload = dispatch.responsePayload;
+    let finalAnswers = dispatch.answers;
+    let finalAuthority = dispatch.authority;
+    let finalTruncated = dispatch.truncated;
+
+    if (
+      dispatch.response.rcode === 5
+      && dispatch.forwardTargets?.length
+      && visitedServers.size < 4
+    ) {
+      const nextVisited = new Set(visitedServers);
+      nextVisited.add(path.destinationAddress);
+      for (const upstreamIp of dispatch.forwardTargets) {
+        if (nextVisited.has(upstreamIp)) continue;
+        const forwarded = await this.resolveDns(
+          labId,
+          path.destinationMachineId,
+          { name: queryName, type: parsed.data.type, server: upstreamIp },
+          correlationId,
+          nextVisited
+        );
+        if (forwarded.ok && forwarded.result.responseCode !== 5) {
+          finalResponse = {
+            ...dispatch.response,
+            rcode: forwarded.result.responseCode,
+            authoritative: false,
+            answers: forwarded.result.answers,
+            authority: forwarded.result.authority
+          };
+          finalResponsePayload = encodeDnsResponse(finalResponse);
+          finalAnswers = forwarded.result.answers;
+          finalAuthority = forwarded.result.authority;
+          finalTruncated = forwarded.result.truncated;
+          break;
+        }
+      }
+    }
+
     const reverseDelivery = await this.networkEngine.deliverUdp(labId, {
       sourceMachineId: path.destinationMachineId,
       sourcePort: 53,
       destinationAddress: path.sourceAddress,
       destinationPort: path.sourcePort,
-      payload: dispatch.responsePayload,
+      payload: finalResponsePayload,
       correlationId
     });
     if (!reverseDelivery.ok) {
@@ -1086,12 +1195,12 @@ export class ProtocolServiceEngine {
         serverMachineId: path.destinationMachineId,
         serviceInstanceId: dispatch.serviceInstanceId,
         question: { name: queryName, type: parsed.data.type },
-        responseCode: dispatch.response.rcode,
-        authoritative: dispatch.response.authoritative,
-        truncated: dispatch.truncated,
-        answers: dispatch.answers,
-        authority: dispatch.authority,
-        responsePayloadLength: dispatch.responsePayload.byteLength
+        responseCode: finalResponse.rcode,
+        authoritative: finalResponse.authoritative,
+        truncated: finalTruncated,
+        answers: finalAnswers,
+        authority: finalAuthority,
+        responsePayloadLength: finalResponsePayload.byteLength
       }
     };
   }

@@ -166,9 +166,11 @@ const DirectoryDnsZoneStateSchema = DnsZoneStateSchema.omit({ fileName: true, st
   replicationScope: z.enum(['domain', 'forest'])
 }).strict();
 const DnsServiceConfigurationSchema = z.object({
-  recursionEnabled: z.literal(false),
+  recursionEnabled: z.boolean(),
   allowZoneTransfers: z.literal(false),
-  listenOn: z.literal('bound-interfaces')
+  listenOn: z.literal('bound-interfaces'),
+  forwarders: z.array(z.ipv4()).max(16).optional(),
+  conditionalForwarders: z.record(z.string().min(1).max(253), z.array(z.ipv4()).min(1).max(16)).optional()
 });
 const DnsServiceRuntimeDataSchema = z.object({
   zones: z.record(z.string(), DnsZoneStateSchema)

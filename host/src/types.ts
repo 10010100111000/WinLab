@@ -343,9 +343,11 @@ export interface DirectoryDnsZoneState extends Omit<DnsZoneState, 'storage' | 'f
 export type AuthoritativeDnsZone = DnsZoneState | DirectoryDnsZoneState;
 
 export interface DnsServiceConfiguration {
-  recursionEnabled: false;
+  recursionEnabled: boolean;
   allowZoneTransfers: false;
   listenOn: 'bound-interfaces';
+  forwarders?: string[];
+  conditionalForwarders?: Record<string, string[]>;
 }
 
 export interface DnsServiceRuntimeData {

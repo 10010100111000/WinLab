@@ -19,7 +19,7 @@ import {
 import type { LabRepository } from '../storage/LabRepository';
 import type { MachineRecord } from '../types';
 import { NetworkEngine } from '../engine/network/NetworkEngine';
-import { ProtocolServiceEngine } from '../engine/protocol/ProtocolServiceEngine';
+import { DnsServiceEngine } from '../engine/protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../engine/protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../engine/protocol/CldapEngine';
 import { DomainJoinEngine } from '../engine/directory/DomainJoinEngine';
@@ -145,7 +145,7 @@ export class WinLabRuntimeAdapter {
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
   private readonly networkEngine: NetworkEngine;
-  private readonly protocolServiceEngine: ProtocolServiceEngine;
+  private readonly dnsServiceEngine: DnsServiceEngine;
   private readonly dcLocatorEngine: DcLocatorEngine;
   private readonly cldapLocator: CldapDcLocator;
   private readonly domainJoinEngine: DomainJoinEngine;
@@ -186,7 +186,7 @@ export class WinLabRuntimeAdapter {
     this.machineTrustVault = bundle.machineTrustVault;
     this.kerberosKdcEngine = bundle.kerberosKdcEngine;
     this.kerberosApEngine = bundle.kerberosApEngine;
-    this.protocolServiceEngine = bundle.protocolServiceEngine;
+    this.dnsServiceEngine = bundle.dnsServiceEngine;
     this.ldapServiceEngine = bundle.ldapServiceEngine;
     this.dcLocatorEngine = bundle.dcLocatorEngine;
     this.cldapLocator = bundle.cldapLocator;
@@ -671,7 +671,7 @@ export class WinLabRuntimeAdapter {
       authenticationEngine: this.authenticationEngine,
       kerberosKdcEngine: this.kerberosKdcEngine,
       kerberosApEngine: this.kerberosApEngine,
-      protocolServiceEngine: this.protocolServiceEngine,
+      dnsServiceEngine: this.dnsServiceEngine,
       ldapServiceEngine: this.ldapServiceEngine,
       dcLocatorEngine: this.dcLocatorEngine,
       cldapLocator: this.cldapLocator,

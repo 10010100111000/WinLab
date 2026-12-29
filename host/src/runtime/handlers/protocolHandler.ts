@@ -466,7 +466,7 @@ export async function handleProtocolEngineRequest(
         return true;
       }
       try {
-        const result = await ctx.protocolServiceEngine.resolveDns(
+        const result = await ctx.dnsServiceEngine.resolveDns(
           ctx.identity.labId,
           ctx.identity.machineId,
           req.arguments,
@@ -493,6 +493,8 @@ export async function handleProtocolEngineRequest(
       || req.operation.startsWith('dns.service.')
       || req.operation.startsWith('dns.zone.')
       || req.operation.startsWith('dns.record.')
+      || req.operation.startsWith('dns.forwarder.')
+      || req.operation.startsWith('dns.conditional-forwarder.')
     )) {
       if (req.target?.domainId) {
         ctx.sendResponse({
@@ -502,7 +504,7 @@ export async function handleProtocolEngineRequest(
         return true;
       }
       try {
-        const result = await ctx.protocolServiceEngine.manageDns(
+        const result = await ctx.dnsServiceEngine.manageDns(
           ctx.identity.labId,
           ctx.identity.machineId,
           req.operation,
