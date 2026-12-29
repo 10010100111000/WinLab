@@ -434,12 +434,31 @@
 
   /* ---------------------------------------------------------------- editor console */
   const open = new Map();
-  function launch(x, opts = {}) {
-    if (WS.runtime?.hosted && x !== 'local' && !(x && G.isLocal(x))) {
-      WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'warning', message: 'Hosted domain Group Policy management is not implemented yet.' });
+  async function openDirectoryGpo(objectId, opts = {}) {
+    try {
+      const object = await WS.directory.get({ objectId });
+      const [computer, user] = await Promise.all([
+        WS.directory.readGpoPolicy(objectId, 'computer'),
+        WS.directory.readGpoPolicy(objectId, 'user')
+      ]);
+      if (computer.directoryRevision !== user.directoryRevision || object.directoryRevision !== computer.directoryRevision) {
+        throw new Error('Group Policy changed while loading the editor. Open it again to refresh.');
+      }
+      const editor = createHostedPolicyTarget(objectId, object.result, { computer, user });
+      editor.onChanged = opts.onChanged;
+      return openEditor(editor, opts);
+    } catch (cause) {
+      await WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'error', message: cause.message });
       return null;
     }
-    const t = target(x);
+  }
+
+  function launch(x, opts = {}) {
+    if (x === 'local' || (x && G.isLocal(x))) return openEditor(target('local'), opts);
+    return openDirectoryGpo(typeof x === 'string' ? x : x?.id, opts);
+  }
+
+  function openEditor(t, opts) {
     if (!t) { WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'error', message: 'The Group Policy object could not be found. It may have been deleted.' }); return null; }
     const existing = open.get(t.id);
     if (existing && existing.el.isConnected) { existing.restore(); if (opts.onCreate) opts.onCreate(existing.gpme); return existing; }
@@ -448,6 +467,7 @@
     const pathTo = id => { const out = []; for (let n = CAT.node(id.replace(/^gpme:/, '')); n; n = CAT.parent(n.id)) if (keep(n)) out.unshift('gpme:' + n.id); return ['gpme-root', ...out]; };
     /** Which catalog nodes this editor shows (the local GPO has no Policies/Preferences level; Starter GPOs only Administrative Templates). */
     function keep(n) {
+      if (t.kind === 'hosted') return /^[cu](?:\.pol)?$/.test(n.id) || /\.adm/.test(n.id);
       if (t.kind === 'local') return !/^[cu]\.pol$/.test(n.id) && !/\.pref/.test(n.id) && !LOCAL_SKIP.has(n.id);
       if (t.kind === 'starter') return /^[cu]$/.test(n.id) || /\.adm/.test(n.id);
       return true;
@@ -498,7 +518,7 @@
     mmc = WS.mmc.create({ app: 'gpme', title: t.title, icon: ICON.security, width: 1080, height: 680, treeWidth: 330, topics: ['gpo', 'gp', 'services'],
       select: 'gpme-root',
       nodes: () => [{ id: 'gpme-root', label: t.root, icon: t.kind === 'local' ? ICON.computer : ICON.setting, expanded: true, children: roots,
-        properties: () => gpoProperties(t), view: { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => CAT.tree.filter(keep).map(n => ({ id: n.id, name: n.label, node: n })), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) } }],
+        properties: t.kind === 'hosted' ? undefined : () => gpoProperties(t), view: { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => CAT.tree.filter(keep).map(n => ({ id: n.id, name: n.label, node: n })), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) } }],
       onClose: () => open.delete(t.id) });
     mmc.win.gpme = ctl;
     open.set(t.id, mmc.win);
@@ -506,7 +526,7 @@
     return mmc.win;
   }
 
-  WS.gpme = { open: launch, policyDialog: (x, side, key, o) => policyDialog(target(x), side, key, o), securityDialog: (x, side, key, o) => securityDialog(target(x), side, key, o),
+  WS.gpme = { open: launch, openDirectoryGpo, policyDialog: (x, side, key, o) => policyDialog(target(x), side, key, o), securityDialog: (x, side, key, o) => securityDialog(target(x), side, key, o),
     properties: (x, o) => gpoProperties(target(x), o), target, ICON };
   WS.apps.register({ id: 'gpme', name: 'Group Policy Management Editor', icon: ICON.security, hidden: true, launch: o => launch(o && o.gpo, o) });
   WS.apps.register({ id: 'gpedit', name: 'Local Group Policy Editor', icon: ICON.security, launch: o => launch('local', o), keywords: ['gpedit', 'gpedit.msc', 'local group policy', 'edit group policy'] });

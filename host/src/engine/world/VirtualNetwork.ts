@@ -22,6 +22,7 @@ export interface SendPacketOptions {
   /** Server responses are delivered to a client endpoint checked by the protocol engine. */
   readonly response?: boolean;
   readonly receive?: PortHandler;
+  readonly serviceName?: string;
   readonly expectedPeer?: { sourceIp: string; destinationMachineId: string };
 }
 
@@ -246,7 +247,7 @@ export class VirtualNetwork {
       return { accepted: false, code: 'HOST_UNREACHABLE', error: 'Network endpoint differs from the protocol connection.' };
     }
     if (options.response) return { accepted: true };
-    return target.ports.dispatch(packet, options.receive);
+    return target.ports.dispatch(packet, options.receive, options.serviceName);
   }
 
   private findDestination(

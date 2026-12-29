@@ -186,9 +186,9 @@ export class PortBindingTable {
     return this.list().filter(b => b.serviceName.toLowerCase() === target);
   }
 
-  async dispatch(packet: PortPacket, receive?: PortHandler): Promise<PortDispatchResult> {
+  async dispatch(packet: PortPacket, receive?: PortHandler, serviceName?: string): Promise<PortDispatchResult> {
     const entry = this.resolveEntry(packet.protocol, packet.dstPort, packet.dstIp);
-    if (!entry) {
+    if (!entry || (serviceName && entry.binding.serviceName.toLowerCase() !== serviceName.toLowerCase())) {
       return {
         accepted: false,
         code: 'PORT_CLOSED',

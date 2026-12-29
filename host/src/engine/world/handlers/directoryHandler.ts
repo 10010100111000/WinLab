@@ -36,91 +36,101 @@ export async function handleDirectoryEngineRequest(
           req.operation, args, requestCorrelationId, authContext || undefined
         );
         const remote: { result?: Awaited<ReturnType<typeof execute>> } = {};
-        // The authenticated DC, rather than an arbitrary target supplied by the guest,
-        // owns remote directory operations. Use the LDAP endpoint for their delivery.
-        if (authContext && authContext.domainControllerMachineId
-          && authContext.domainControllerMachineId !== ctx.identity.machineId) {
+        // A member obtains directory metadata from the same DC as its domain
+        // operations. Forest creation and other local bootstrap steps stay local.
+        const lab = await ctx.repository.getLab(ctx.identity.labId);
+        const member = lab.runtimeState.machines[ctx.identity.machineId]?.domainMembership;
+        const metadata = ['forest.get', 'domain.get', 'domain.list', 'partition.list', 'dc.list', 'replica.list',
+          'schema.class.list', 'schema.class.get', 'schema.attribute.list', 'schema.attribute.get'].includes(req.operation);
+        const dcId = authContext?.domainControllerId ?? (metadata && member?.phase === 'joined' ? member.domainControllerId : undefined);
+        const server = dcId && lab.runtimeState.domainControllers[dcId]?.machineId;
+        if (dcId && !server) {
+          ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE', message: 'The domain controller is unavailable.' } });
+          return true;
+        }
+        if (server && server !== ctx.identity.machineId) {
           if (typeof req.arguments.domainControllerId === 'string'
-            && req.arguments.domainControllerId !== authContext.domainControllerId) {
+            && req.arguments.domainControllerId !== dcId) {
             ctx.sendResponse({ ok: false, error: { code: 'InvalidReference',
               message: 'Bind to the requested Domain Controller before issuing directory operations.' } });
             return true;
           }
-          const lab = await ctx.repository.getLab(ctx.identity.labId);
-          const server = authContext.domainControllerMachineId;
           const connection = ctx.getLdapConnection();
           const addresses = Object.values(lab.runtimeState.machineNetworks[server]?.interfaces ?? {})
             .filter(nic => nic.adminState === 'up')
             .flatMap(nic => nic.addresses.map(item => item.address));
-          const address = connection?.sessionId === authContext.sessionId ? connection.serverAddress : addresses[0];
+          const address = connection && connection.sessionId === authContext?.sessionId ? connection.serverAddress : addresses[0];
           if (!address) {
             ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE', message: 'The Domain Controller has no enabled network address.' } });
             return true;
           }
           const random = crypto.getRandomValues(new Uint16Array(1))[0];
           const request = new TextEncoder().encode(JSON.stringify({ operation: req.operation, arguments: req.arguments }));
-          for (let offset = 0; offset + 4280 < request.length; offset += 4280) {
-            const part = await ctx.networkEngine.deliverTcpPdu(ctx.identity.labId, {
+          const received = new Uint8Array(request.length);
+          let delivery;
+          for (let offset = 0; offset < request.length; offset += 4280) {
+            const fragment = request.subarray(offset, offset + 4280);
+            delivery = await ctx.networkEngine.deliverTcpPdu(ctx.identity.labId, {
               sourceMachineId: ctx.identity.machineId, sourcePort: 49152 + random % 16384,
-              destinationAddress: address, destinationPort: 389, payload: request.subarray(offset, offset + 4280),
+              destinationAddress: address, destinationPort: 389, payload: fragment,
               correlationId: requestCorrelationId
-            });
-            if (!part.ok || part.result.destinationMachineId !== server) {
+            }, false, async packet => {
+              if (packet.dstMachineId !== server || !(packet.payload instanceof Uint8Array)) {
+                throw new Error('LDAP message reached an unexpected endpoint.');
+              }
+              received.set(packet.payload, offset);
+              if (offset + fragment.length !== request.length) return;
+              const message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(received)) as {
+                operation: string;
+                arguments: Record<string, unknown>;
+              };
+              if (message.operation !== req.operation) throw new Error('LDAP operation changed during delivery.');
+              const argumentsValue = message.operation === 'gpo.process'
+                ? { ...message.arguments, domainControllerId: dcId }
+                : message.arguments;
+              if (req.operation === 'gpo.process' || req.operation === 'gpo.gpt.read') {
+                if (!authContext) throw new Error('SYSVOL access requires a domain session.');
+                const domain = lab.runtimeState.domains[authContext.domainId];
+                const configuration = Object.values(lab.runtimeState.services)
+                  .find(service => service.serviceType === 'smb' && service.hostMachineId === server);
+                const controllers = lab.runtimeState.domainControllers[authContext.domainControllerId];
+                const serverObject = controllers && Object.values(lab.runtimeState.directoryReplicas)
+                  .find(replica => replica.domainControllerId === controllers.id && replica.objects[controllers.serverObjectId])
+                  ?.objects[controllers.serverObjectId];
+                const serverHost = serverObject?.attributes.dNSHostName?.find(value => value.type === 'string')?.value;
+                const cifs = configuration?.serviceType === 'smb'
+                  ? configuration.configuration.servicePrincipalNames.find(name => name.toLowerCase().endsWith('.' + domain?.dnsName.toLowerCase()))
+                  : undefined;
+                const host = cifs?.slice('cifs/'.length) || serverHost || lab.blueprint.machines[server]?.displayName;
+                if (!domain || !host) throw new Error('SYSVOL server has no domain identity.');
+                const fqdn = host.includes('.') ? host : host + '.' + domain.dnsName;
+                const sysvol = await ctx.smbServiceEngine.accessShares(
+                  ctx.identity.labId, ctx.identity.machineId, ctx.identity.runtimeId,
+                  { host: fqdn, serverAddress: address, share: 'SYSVOL' }, requestCorrelationId
+                );
+                if (!sysvol.ok) throw new Error(sysvol.error.message);
+              }
+              remote.result = await execute(argumentsValue);
+            }, 'NTDS');
+            if (!delivery.ok || delivery.result.destinationMachineId !== server) {
               ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE',
-                message: part.ok ? 'LDAP request fragment reached the wrong server.' : part.error.message } });
+                message: delivery.ok ? 'LDAP endpoint does not match the selected Domain Controller.' : delivery.error.message } });
               return true;
             }
           }
-          const finalOffset = Math.floor((request.length - 1) / 4280) * 4280;
-          const delivery = await ctx.networkEngine.deliverTcpPdu(ctx.identity.labId, {
-            sourceMachineId: ctx.identity.machineId, sourcePort: 49152 + random % 16384,
-            destinationAddress: address, destinationPort: 389,
-            payload: request.subarray(finalOffset),
-            correlationId: requestCorrelationId
-          }, false, async packet => {
-            if (packet.dstMachineId !== server) throw new Error('LDAP endpoint does not match the authenticated Domain Controller.');
-            const argumentsValue = req.operation === 'gpo.process'
-              ? { ...req.arguments, domainControllerId: authContext.domainControllerId }
-              : req.arguments;
-            if (req.operation === 'gpo.process' || req.operation === 'gpo.gpt.read') {
-              const domain = lab.runtimeState.domains[authContext.domainId];
-              const configuration = Object.values(lab.runtimeState.services)
-                .find(service => service.serviceType === 'smb' && service.hostMachineId === server);
-              const controllers = lab.runtimeState.domainControllers[authContext.domainControllerId];
-              const serverObject = controllers && Object.values(lab.runtimeState.directoryReplicas)
-                .find(replica => replica.domainControllerId === controllers.id && replica.objects[controllers.serverObjectId])
-                ?.objects[controllers.serverObjectId];
-              const serverHost = serverObject?.attributes.dNSHostName?.find(value => value.type === 'string')?.value;
-              const cifs = configuration?.serviceType === 'smb'
-                ? configuration.configuration.servicePrincipalNames.find(name => name.toLowerCase().endsWith('.' + domain?.dnsName.toLowerCase()))
-                : undefined;
-              const host = cifs?.slice('cifs/'.length) || serverHost || lab.blueprint.machines[server]?.displayName;
-              if (!domain || !host) throw new Error('SYSVOL server has no domain identity.');
-              const fqdn = host.includes('.') ? host : host + '.' + domain.dnsName;
-              const sysvol = await ctx.smbServiceEngine.accessShares(
-                ctx.identity.labId, ctx.identity.machineId, ctx.identity.runtimeId,
-                { host: fqdn, serverAddress: address, share: 'SYSVOL' }, requestCorrelationId
-              );
-              if (!sysvol.ok) throw new Error(sysvol.error.message);
-            }
-            remote.result = await execute(argumentsValue);
-          });
-          if (!delivery.ok || delivery.result.destinationMachineId !== server) {
-            ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE',
-              message: delivery.ok ? 'LDAP endpoint does not match the authenticated Domain Controller.' : delivery.error.message } });
-            return true;
-          }
-          if (!remote.result) {
+          if (!delivery?.ok || !remote.result) {
             ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE', message: 'LDAP endpoint did not process the request.' } });
             return true;
           }
           const reply = new TextEncoder().encode(JSON.stringify(remote.result.ok
             ? { ok: true, result: ctx.stripHostOnlyDirectoryFields(remote.result.result), directoryRevision: remote.result.directoryRevision }
             : { ok: false, error: remote.result.error }));
+          const responseBytes = new Uint8Array(reply.length);
           for (let offset = 0; offset < reply.length; offset += 4280) {
+            const fragment = reply.subarray(offset, offset + 4280);
             const reverse = await ctx.networkEngine.deliverTcpPdu(ctx.identity.labId, {
               sourceMachineId: server, sourcePort: 389, destinationAddress: delivery.result.sourceAddress,
-              destinationPort: delivery.result.sourcePort, payload: reply.subarray(offset, offset + 4280),
+              destinationPort: delivery.result.sourcePort, payload: fragment,
               correlationId: requestCorrelationId
             }, true);
             if (!reverse.ok || reverse.result.destinationMachineId !== ctx.identity.machineId) {
@@ -128,9 +138,13 @@ export async function handleDirectoryEngineRequest(
                 message: reverse.ok ? 'LDAP response did not return to the calling machine.' : reverse.error.message } });
               return true;
             }
+            responseBytes.set(fragment, offset);
           }
+          const response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(responseBytes)) as Parameters<typeof ctx.sendResponse>[0];
+          ctx.sendResponse(response);
+          return true;
         }
-        const result = remote.result ?? await execute(req.arguments);
+        const result = await execute(req.arguments);
         ctx.sendResponse(result.ok
           ? { ok: true, result: ctx.stripHostOnlyDirectoryFields(result.result), directoryRevision: result.directoryRevision }
           : { ok: false, error: result.error });
