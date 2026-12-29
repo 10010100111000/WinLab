@@ -9,7 +9,7 @@
     // Local Vite Host defaults; replace/add the exact production Host origin before deployment.
     hostOrigins: Array.isArray(current.hostOrigins)
       ? current.hostOrigins.slice()
-      : ['http://localhost:5173', 'http://127.0.0.1:5173'],
+      : ['http://localhost:5173', 'http://127.0.0.1:5173', 'https://winlab-dusky.vercel.app'],
     handshakeTimeoutMs: Number(current.handshakeTimeoutMs) > 0 ? Number(current.handshakeTimeoutMs) : 15000,
     requestTimeoutMs: Number(current.requestTimeoutMs) > 0 ? Number(current.requestTimeoutMs) : 15000
   };

@@ -161,6 +161,8 @@
 
   /* Lock screen: Ctrl+Alt+Del can't be captured by a browser, so any key/click, Ctrl+Alt+End or the host bar's Ctrl+Alt+Delete unlocks. */
   function lock() {
+    // Hosted labs skip the lock screen: go straight to sign-in.
+    if (WS.runtime && WS.runtime.hosted) return login();
     disposeLock();
     closeFlyouts();
     WS.session.loggedIn = false;
