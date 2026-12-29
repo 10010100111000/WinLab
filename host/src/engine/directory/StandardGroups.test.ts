@@ -69,7 +69,7 @@ it('creates the specified empty standard groups and projects their high-value st
   const lab = repository.lab;
   const domain = Object.values(lab.runtimeState.domains)[0];
   const replica = Object.values(lab.runtimeState.directoryReplicas).find(r => r.partitionId === domain.namingContextPartitionId)!;
-  const graph = projectLabToBloodHoundGraph(lab, getMachineRecords(lab), 'corp.example.test');
+  const graph = projectLabToBloodHoundGraph(lab, getMachineRecords(lab));
   const cases: [string, string, string, number, boolean][] = [
     ['Account Operators', 'Builtin', 'S-1-5-32-548', -2147483644, true],
     ['Server Operators', 'Builtin', 'S-1-5-32-549', -2147483644, true],

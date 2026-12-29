@@ -24,7 +24,7 @@
   - ACL（解析真实 `SecurityDescriptor`）：`GenericAll`、`WriteDacl`、`WriteOwner`、`GenericWrite`、`ForceChangePassword`、`AddMember`、`GetChanges`、`GetChangesAll`（同时具备后两者自动标注 `DCSync` 风险）
 - **风险标签**：自动识别 `Kerberoastable`（用户带 SPN）、`AS-REP Roastable`（`DONT_REQ_PREAUTH`）、`Unconstrained Delegation`、`DCSync`。
 - **OpenGraph 导出**：`exportToOpenGraphJson(graph)` 一键下载标准 JSON，可导入外部 BloodHound / Z-Hound。
-- **未建域回退**：域尚未提升前，自动基于当前 Lab 的真实机器生成预览图，不白屏。
+- **未建域状态**：域尚未提升前只投影当前 Lab 的真实机器节点，不生成域/组/用户节点与任何关系边；UI 显示“尚未创建域”空状态。
 
 ### 2.2 攻击路径引擎（[AttackPathEngine.ts](../../host/src/engine/bloodhound/AttackPathEngine.ts)）
 - **`findShortestPath`**：按允许的边类别执行 BFS 最短路径计算，返回命中节点、边集合与跳数。

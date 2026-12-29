@@ -171,7 +171,7 @@ export function runBuiltInQuery(
 
   if (queryId === 'dc-replication') {
     const dcNodes = graph.nodes.filter(
-      n => n.kind === 'Domain' || (n.kind === 'Computer' && (n.riskFlags.some(f => f.startsWith('DC')) || graph.isPreviewFallback))
+      n => n.kind === 'Domain' || (n.kind === 'Computer' && n.riskFlags.some(f => f.startsWith('DC')))
     );
     const nodeIds = new Set(dcNodes.map(n => n.id));
     const edgeIds = new Set(

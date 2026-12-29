@@ -23,7 +23,6 @@ export interface BloodHoundModalProps {
   lab: LabRecord;
   machines: MachineRecord[];
   activeMachineId: string;
-  fallbackDomain: string;
   lsassSessions?: LsassLogonSession[];
   onClose: () => void;
   onSelectMachine?: (machineId: string) => void;
@@ -51,7 +50,6 @@ export default function BloodHoundModal({
   lab,
   machines,
   activeMachineId,
-  fallbackDomain,
   lsassSessions = [],
   onClose,
   onSelectMachine
@@ -69,8 +67,8 @@ export default function BloodHoundModal({
   );
 
   const graph = useMemo(
-    () => projectLabToBloodHoundGraph(lab, machines, fallbackDomain, lsassSessions),
-    [lab, machines, fallbackDomain, lsassSessions]
+    () => projectLabToBloodHoundGraph(lab, machines, lsassSessions),
+    [lab, machines, lsassSessions]
   );
 
   const activePath = useMemo(() => {
@@ -341,10 +339,9 @@ export default function BloodHoundModal({
           <div>
             <h2>{t('AD Topology')}</h2>
             <span>
-              {graph.domainName} ·{' '}
-              {graph.isPreviewFallback
-                ? t('Preview (promote a DC for live AD objects)')
-                : `${graph.nodes.length} nodes · ${graph.edges.length} edges`}
+              {graph.hasDomain
+                ? `${graph.domainName} · ${graph.nodes.length} nodes · ${graph.edges.length} edges`
+                : t('No domain created yet')}
             </span>
           </div>
         </div>
@@ -473,6 +470,13 @@ export default function BloodHoundModal({
         </div>
 
         <div className="topo-canvas" ref={cyContainerRef} />
+
+        {!graph.hasDomain && (
+          <div className="topo-empty-state" role="status">
+            <strong>{t('No domain created yet')}</strong>
+            <span>{t('Promote a domain controller first. Only the lab machines exist so far, so there are no AD relationships to show.')}</span>
+          </div>
+        )}
 
         {selectedNode && selectedRelations && (
           <aside className="bh-inspector" aria-label={t('Node details')}>
