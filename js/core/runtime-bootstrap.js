@@ -46,6 +46,8 @@
   let inSequence = 0;
   let snapshotRevision = 0;
   let lastPersistedRevision = 0;
+  let lastSnapshotJson = null;
+  let lastSnapshotPromise = null;
   let machineFactsRevision = 0;
   let attached = false;
   let disposed = false;
@@ -494,6 +496,10 @@
     try { data = cloneJson(state); }
     catch (error) { return Promise.reject(fail('SnapshotInvalid', 'WinLab state is not JSON serializable.')); }
     if (data.ad != null) return Promise.reject(fail('LegacyDirectoryNotSupported', 'A Hosted Machine snapshot cannot contain a standalone directory.'));
+    // No state change, no new revision: re-saving identical state (flush,
+    // dispose, a no-op change notification) must not bump rev or re-dirty.
+    const dataJson = JSON.stringify(data);
+    if (dataJson === lastSnapshotJson && lastSnapshotPromise) return lastSnapshotPromise;
     const revision = ++snapshotRevision;
     const snapshot = {
       machineId,
@@ -503,25 +509,38 @@
       capturedAt: Date.now(),
       data
     };
-    return new Promise((resolve, reject) => {
+    lastSnapshotJson = dataJson;
+    lastSnapshotPromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingSnapshots.delete(revision);
+        if (lastSnapshotJson === dataJson) { lastSnapshotJson = null; lastSnapshotPromise = null; }
         reject(fail('PersistenceFailed', 'The Host did not acknowledge Runtime snapshot revision ' + revision + '.', true));
       }, requestTimeoutMs);
-      pendingSnapshots.set(revision, { resolve, reject, timer });
+      pendingSnapshots.set(revision, {
+        resolve,
+        reject: error => {
+          if (lastSnapshotJson === dataJson) { lastSnapshotJson = null; lastSnapshotPromise = null; }
+          reject(error);
+        },
+        timer
+      });
       try {
         send('runtime.state.snapshot', { providerSnapshot: snapshot });
       } catch (error) {
         clearTimeout(timer);
         pendingSnapshots.delete(revision);
+        if (lastSnapshotJson === dataJson) { lastSnapshotJson = null; lastSnapshotPromise = null; }
         reject(error);
       }
     });
+    return lastSnapshotPromise;
   }
 
   function markDirty(topics) {
     if (!attached || disposed) return;
-    try { send('runtime.state.dirty', { topics: Array.isArray(topics) ? topics : [] }); }
+    // Carry the revision this dirty notice precedes so the Host can drop a
+    // stale notice that arrives after that snapshot already persisted.
+    try { send('runtime.state.dirty', { topics: Array.isArray(topics) ? topics : [], revision: snapshotRevision }); }
     catch (e) { /* next explicit Save / Flush will report the connection failure */ }
   }
 
