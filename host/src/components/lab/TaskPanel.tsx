@@ -1,3 +1,4 @@
+import { t, hostLang } from '../../i18n';
 import { useEffect, useRef } from 'react';
 import type { LabMode, LabTaskItem, ModeProgress } from '../../labs/labPresentation';
 import type { CheckEvaluationResult } from '../../engine/validation/LabEvaluator';
@@ -85,20 +86,20 @@ export function TaskPanel({
     : currentTask?.body ?? '';
 
   return (
-    <aside className="side" aria-label="Lab panel">
+    <aside className="side" aria-label={t('Lab panel')}>
       <button
         className="rail"
         type="button"
-        aria-label="Expand Tasks panel"
+        aria-label={t('Expand Tasks panel')}
         aria-expanded={!collapsed}
-        title="Expand Tasks panel"
+        title={t('Expand Tasks panel')}
         onClick={handleExpand}
       >
         <span className="rail-chev" aria-hidden="true">
           <ChevronLeftIcon />
         </span>
         <span className="rail-label">
-          Tasks <span className="rail-count">{countLabel}</span>
+          {t('Tasks')} <span className="rail-count">{countLabel}</span>
         </span>
       </button>
 
@@ -106,14 +107,14 @@ export function TaskPanel({
         <div className="panel-tabs">
           <span className="panel-tab">
             <TasksIcon />
-            Tasks <span className="tab-count">{countLabel}</span>
+            {t('Tasks')} <span className="tab-count">{countLabel}</span>
           </span>
           <button
             className="icon-btn collapse-btn"
             type="button"
-            aria-label="Collapse Tasks panel"
+            aria-label={t('Collapse Tasks panel')}
             aria-expanded={!collapsed}
-            title="Collapse Tasks panel"
+            title={t('Collapse Tasks panel')}
             onClick={handleCollapse}
           >
             <ChevronRightIcon />
@@ -126,12 +127,12 @@ export function TaskPanel({
               <div className="complete-badge">
                 <CheckIcon size={36} strokeWidth={2.6} />
               </div>
-              <h2>Lab complete</h2>
+              <h2>{t('Lab complete')}</h2>
               <p>
-                {doneSet.size} of {tasks.length} tasks done.
+                {hostLang() === 'zh' ? `已完成 ${doneSet.size}/${tasks.length} 个任务。` : `${doneSet.size} of ${tasks.length} tasks done.`}
               </p>
               <button type="button" className="btn-orange" onClick={onRunAgain}>
-                Run it again
+                {t('Run it again')}
               </button>
             </div>
           )}
@@ -144,12 +145,12 @@ export function TaskPanel({
                 onClick={() => onSetView('task')}
               >
                 <BackIcon />
-                Back to current task
+                {t('Back to current task')}
               </button>
               <div className="eyebrow-row">
-                <span className="eyebrow">All tasks</span>
+                <span className="eyebrow">{t('All tasks')}</span>
                 <span className="eyebrow">
-                  {doneSet.size} of {tasks.length} done
+                  {hostLang() === 'zh' ? `已完成 ${doneSet.size}/${tasks.length}` : `${doneSet.size} of ${tasks.length} done`}
                 </span>
               </div>
               <div className="task-list">
@@ -166,7 +167,7 @@ export function TaskPanel({
                       <span className={`task-num${isDone ? ' done' : ''}`}>
                         {isDone ? <CheckIcon /> : idx + 1}
                       </span>
-                      <span>{task.title}</span>
+                      <span>{t(task.title)}</span>
                     </button>
                   );
                 })}
@@ -178,26 +179,26 @@ export function TaskPanel({
             <>
               <div className="eyebrow-row">
                 <span className="eyebrow">
-                  Task {progress.idx + 1} of {tasks.length}
+                  {hostLang() === 'zh' ? `任务 ${progress.idx + 1}/${tasks.length}` : `Task ${progress.idx + 1} of ${tasks.length}`}
                 </span>
                 <button
                   type="button"
                   className="all-tasks-link"
                   onClick={() => onSetView('all')}
                 >
-                  All tasks
+                  {t('All tasks')}
                 </button>
               </div>
-              <h2 className="task-title">{currentTask.title}</h2>
+              <h2 className="task-title">{t(currentTask.title)}</h2>
               <div className="task-body">
-                <p>{taskBody}</p>
+                <p>{t(taskBody)}</p>
                 {mode === 'guided' && currentTask.code && (
                   <code className="code-block">{currentTask.code}</code>
                 )}
               </div>
               {checkResult && !checkResult.passed && checkResult.items.length > 0 && (
                 <div className="check-feedback" role="status">
-                  <div className="check-feedback-head">Not quite yet</div>
+                  <div className="check-feedback-head">{t('Not quite yet')}</div>
                   <ul className="check-feedback-list">
                     {checkResult.items.map((item, i) => (
                       <li
@@ -208,7 +209,7 @@ export function TaskPanel({
                           {item.passed ? '✓' : '✗'}
                         </span>
                         <div>
-                          <span>{item.label}</span>
+                          <span>{t(item.label)}</span>
                           {item.detail && (
                             <span className="check-feedback-detail">{item.detail}</span>
                           )}
@@ -220,8 +221,8 @@ export function TaskPanel({
               )}
               {hintOpen && currentTask.hint && (
                 <div className="hint-card" ref={hintCardRef}>
-                  <div className="hint-label">Hint</div>
-                  {currentTask.hint}
+                  <div className="hint-label">{t('Hint')}</div>
+                  {t(currentTask.hint)}
                 </div>
               )}
             </>
@@ -239,10 +240,10 @@ export function TaskPanel({
               {checking ? (
                 <>
                   <span className="spinner" />
-                  Checking…
+                  {t('Checking…')}
                 </>
               ) : (
-                'Check'
+                t('Check')
               )}
             </button>
             <div className="footer-sub">
@@ -253,19 +254,19 @@ export function TaskPanel({
                 onClick={onToggleHint}
               >
                 <HintIcon />
-                {hintOpen ? 'Hide hint' : 'Get a hint'}
+                {hintOpen ? t('Hide hint') : t('Get a hint')}
               </button>
               <button
                 type="button"
                 className="switch-pill"
                 onClick={onSwitchMode}
               >
-                {mode === 'challenge' ? 'Switch to guided' : 'Switch to challenge'}
+                {mode === 'challenge' ? t('Switch to guided') : t('Switch to challenge')}
               </button>
             </div>
             <div className="footer-upnext">
               <div className="up-next">
-                Up next: <b>{nextTask ? nextTask.title : 'Lab complete'}</b>
+                {hostLang() === 'zh' ? '下一个：' : 'Up next: '}<b>{nextTask ? t(nextTask.title) : t('Lab complete')}</b>
               </div>
             </div>
           </div>

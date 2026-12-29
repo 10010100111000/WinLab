@@ -752,7 +752,8 @@
     const quick = h('div.tray-item.tray-quick', { title: '', onClick: e => { e.stopPropagation(); if (WS.shell.quickSettings) WS.shell.quickSettings(); } }, netIcon, volIcon);
     const bell = h('span.tray-bell');
     const clockBtn = h('div.tray-item.tray-clock', { onClick: e => { e.stopPropagation(); if (WS.shell.notificationCenter) WS.shell.notificationCenter(); } }, clock, bell);
-    tb.appendChild(h('div.tb-tray', quick, clockBtn,
+    const langBtn = h('div.tray-item.tray-lang', { title: 'Language / 语言', onClick: e => { e.stopPropagation(); if (WS.i18n) WS.i18n.toggle(); } }, WS.i18n && WS.i18n.lang() === 'zh' ? '中' : 'EN');
+    tb.appendChild(h('div.tb-tray', langBtn, quick, clockBtn,
       h('div.tb-showdesk', { title: 'Show desktop', onClick: e => { e.stopPropagation(); showDesktop(); } })));
     const tick = () => {
       const d = now();

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { MachineRecord } from '../../types';
 import { ChevronDownIcon, FullscreenIcon, KeyboardIcon } from './icons';
@@ -19,16 +20,16 @@ interface VmTabsProps {
 function powerStateText(state: MachineRecord['powerState']): string {
   switch (state) {
     case 'running':
-      return 'running';
+      return t('running');
     case 'starting':
-      return 'starting';
+      return t('starting');
     case 'stopping':
-      return 'stopping';
+      return t('stopping');
     case 'error':
-      return 'error';
+      return t('error');
     case 'stopped':
     default:
-      return 'stopped';
+      return t('stopped');
   }
 }
 
@@ -91,7 +92,7 @@ export function VmTabs({
 
   return (
     <div className="vm-toolbar" ref={toolbarRef}>
-      <div className="machine-tabs" role="tablist" aria-label="Machines">
+      <div className="machine-tabs" role="tablist" aria-label={t('Machines')}>
         {machines.map(machine => {
           const isActive = machine.id === activeMachineId;
           return (
@@ -132,7 +133,7 @@ export function VmTabs({
         <button
           className="vm-ctl-btn"
           type="button"
-          aria-label="Send Ctrl+Alt+Del"
+          aria-label={t('Send Ctrl+Alt+Del')}
           onClick={onSendCtrlAltDel}
         >
           <KeyboardIcon />
@@ -141,7 +142,7 @@ export function VmTabs({
         <button
           className="vm-ctl-btn icon-only"
           type="button"
-          aria-label="Fullscreen machine"
+          aria-label={t('Fullscreen machine')}
           onClick={onToggleFullscreen}
         >
           <FullscreenIcon />
@@ -166,7 +167,7 @@ export function VmTabs({
               onMachineAction(menuMachine, 'save');
             }}
           >
-            Take snapshot
+            {t('Take snapshot')}
           </button>
           <button
             type="button"
@@ -176,7 +177,7 @@ export function VmTabs({
               onMachineAction(menuMachine, 'lock');
             }}
           >
-            Lock screen
+            {t('Lock screen')}
           </button>
           <button
             type="button"
@@ -185,7 +186,7 @@ export function VmTabs({
               onMachineAction(menuMachine, 'restart');
             }}
           >
-            Restart
+            {t('Restart')}
           </button>
           <button
             type="button"
@@ -194,7 +195,7 @@ export function VmTabs({
               onMachineAction(menuMachine, 'clipboard');
             }}
           >
-            Clipboard
+            {t('Clipboard')}
           </button>
           <button
             type="button"
@@ -203,7 +204,7 @@ export function VmTabs({
               onMachineAction(menuMachine, 'stop');
             }}
           >
-            Stop
+            {t('Stop')}
           </button>
         </div>
       )}

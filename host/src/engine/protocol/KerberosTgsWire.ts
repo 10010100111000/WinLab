@@ -106,6 +106,78 @@ export interface KerberosChecksum {
   value: Uint8Array;
 }
 
+export interface KerberosPaForUser {
+  userName: KerberosPrincipalName;
+  userRealm: string;
+  cksum: KerberosChecksum;
+  authPackage: string;
+}
+
+export function paForUserChecksumInput(
+  userName: KerberosPrincipalName,
+  userRealm: string,
+  authPackage: string
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const nameTypeBytes = new Uint8Array(4);
+  new DataView(nameTypeBytes.buffer).setInt32(0, userName.nameType, true);
+  parts.push(nameTypeBytes);
+  for (const component of userName.nameString) {
+    parts.push(encoder.encode(component));
+  }
+  parts.push(encoder.encode(userRealm));
+  parts.push(encoder.encode(authPackage));
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    output.set(part, offset);
+    offset += part.length;
+  }
+  return output;
+}
+
+export function encodePaForUser(value: KerberosPaForUser): Uint8Array {
+  requireTgs(typeof value.userRealm === 'string' && value.userRealm.length > 0 && value.userRealm.length <= 253,
+    'PA-FOR-USER userRealm is invalid.');
+  requireTgs(typeof value.authPackage === 'string' && value.authPackage.length > 0 && value.authPackage.length <= 64,
+    'PA-FOR-USER authPackage is invalid.');
+  requireTgs(Number.isInteger(value.cksum.type) && value.cksum.type > 0
+    && value.cksum.value instanceof Uint8Array && value.cksum.value.length > 0 && value.cksum.value.length <= 64,
+    'PA-FOR-USER checksum is invalid.');
+  return derSequence(
+    derExplicit(0, encodePrincipalName(value.userName)),
+    derExplicit(1, derGeneralString(value.userRealm)),
+    derExplicit(2, derSequence(
+      derExplicit(0, derInteger(value.cksum.type)),
+      derExplicit(1, derOctetString(value.cksum.value))
+    )),
+    derExplicit(3, derGeneralString(value.authPackage))
+  );
+}
+
+export function decodePaForUser(data: Uint8Array): KerberosPaForUser {
+  const reader = new KerberosDerReader(data);
+  const sequence = reader.readSequence();
+  reader.finish();
+  const userName = readContextPrincipal(sequence, 0);
+  const userRealm = readContextString(sequence, 1);
+  const cksum = readContext(sequence, 2, value => {
+    const fields = value.readSequence();
+    const type = readContextInteger(fields, 0);
+    const cksumValue = readContextOctets(fields, 1);
+    fields.finish();
+    return { type, value: cksumValue };
+  });
+  const authPackage = readContextString(sequence, 3);
+  sequence.finish();
+  requireTgs(userRealm.length > 0 && userRealm.length <= 253, 'PA-FOR-USER userRealm is invalid.');
+  requireTgs(authPackage.length > 0 && authPackage.length <= 64, 'PA-FOR-USER authPackage is invalid.');
+  requireTgs(cksum.value.length > 0 && cksum.value.length <= 64, 'PA-FOR-USER checksum is invalid.');
+  return { userName, userRealm, cksum, authPackage };
+}
+
 export interface KerberosAuthenticator {
   crealm: string;
   cname: KerberosPrincipalName;

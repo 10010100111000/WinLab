@@ -1,3 +1,4 @@
+import { t, hostLang, toggleHostLang } from '../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { KeyIcon, ResetIcon } from './icons';
 
@@ -59,7 +60,7 @@ export function LabTitleBar({
           aria-expanded={open}
           onClick={() => setOpen(value => !value)}
         >
-          <h1>{title}</h1>
+          <h1>{t(title)}</h1>
           <svg
             className="lab-title-chev"
             width="15"
@@ -75,7 +76,7 @@ export function LabTitleBar({
           </svg>
         </button>
         {open && (
-          <div className="lab-menu" role="menu" aria-label="Switch lab">
+          <div className="lab-menu" role="menu" aria-label={t('Switch lab')}>
             {labs.map(lab => (
               <button
                 key={lab.id}
@@ -87,7 +88,7 @@ export function LabTitleBar({
                   onSelectLab(lab.id);
                 }}
               >
-                <span>{lab.title}</span>
+                <span>{t(lab.title)}</span>
                 {lab.id === currentLabId && <span aria-hidden="true">✓</span>}
               </button>
             ))}
@@ -95,13 +96,14 @@ export function LabTitleBar({
         )}
       </div>
       <div className="title-actions">
+        <button className="outline-btn" type="button" onClick={toggleHostLang} title={hostLang() === 'zh' ? 'Switch to English' : '切换到中文'}>{hostLang() === 'zh' ? 'EN' : '中文'}</button>
         <button className="outline-btn" type="button" onClick={onOpenCredentials}>
           <KeyIcon />
-          Credentials
+          {t('Credentials')}
         </button>
         <button className="outline-btn" type="button" onClick={onOpenReset}>
           <ResetIcon />
-          Reset
+          {t('Reset')}
         </button>
       </div>
     </header>

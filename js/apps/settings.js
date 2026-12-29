@@ -675,7 +675,7 @@
       group(card({ title: 'Additional clocks', desc: 'Clocks for different time zones', icon: 'time', go: () => WS.apps.launch('timedate') }))];
   };
   RENDER.regionlanguage = ctx => [h3('Language'),
-    group(card({ title: 'Windows display language', desc: 'Windows features like Settings and File Explorer will appear in this language', icon: 'region', right: select(['English (United States)'], 'English (United States)', null, { disabled: true }) }),
+    group(card({ title: 'Windows display language', desc: 'Windows features like Settings and File Explorer will appear in this language', icon: 'region', right: select([['en', 'English (United States)'], ['zh', 'Chinese (Simplified, China)']], WS.i18n ? WS.i18n.lang() : 'en', v => WS.i18n && WS.i18n.setLang(v)) }),
       card({ title: 'Preferred languages', desc: 'English (United States)', icon: 'region' })),
     h3('Region'),
     group(card({ title: 'Country or region', icon: 'region', right: select(['United States'], 'United States', null, { disabled: true }) }),

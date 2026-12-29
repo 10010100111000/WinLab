@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { LabRecord, MachineRecord } from '../../types';
 import { CloseIcon, TopologyIcon } from './icons';
@@ -192,21 +193,21 @@ export function TopologyModal({
   const vy = size.height / 2 - cy * k;
 
   return (
-    <div className="topo-overlay" role="dialog" aria-modal="true" aria-label="AD Topology graph">
+    <div className="topo-overlay" role="dialog" aria-modal="true" aria-label={t('AD Topology graph')}>
       <div className="topo-head">
         <div className="topo-title">
           <span className="topo-mark" aria-hidden="true">
             <TopologyIcon size={19} />
           </span>
           <div>
-            <h2>AD Topology</h2>
+            <h2>{t('AD Topology')}</h2>
             <span>{domainLabel} · BloodHound-style graph</span>
           </div>
         </div>
         <button
           className="icon-btn topo-close"
           type="button"
-          aria-label="Close topology and return to the lab"
+          aria-label={t('Close topology and return to the lab')}
           onClick={onClose}
         >
           <CloseIcon size={20} />

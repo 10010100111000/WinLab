@@ -251,6 +251,22 @@ export const DIRECTORY_ATTRIBUTE_CATALOG: Record<string, DirectoryAttributeDefin
       systemOnly: false,
       source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada3/0b541500-9735-42c1-ab2d-3bfe3bbd3e0f'
     }, ldapDisplayName: 'servicePrincipalName', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: 'f3a64788-5306-11d1-a9c5-0000f80367c1', attributeSecurityGuid: 'e48d0154-bcf8-11d1-8702-00c04fb96050', writePolicy: 'normal' },
+  'msDS-AllowedToDelegateTo': { adSchema: {
+      attributeId: '1.2.840.113556.1.4.1782',
+      attributeSyntaxOid: '2.5.5.12',
+      omSyntax: 64,
+      isSingleValued: false,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/0c3a500c-1925-445f-841e-d57c862d13d9'
+    }, ldapDisplayName: 'msDS-AllowedToDelegateTo', attributeSyntax: 'string', singleValued: false, systemOnly: false, maxLength: 256, schemaIdGuid: '4b6e08c3-df3c-11d1-9c86-006008764d0e', writePolicy: 'normal' },
+  'msDS-AllowedToActOnBehalfOfOtherIdentity': { adSchema: {
+      attributeId: '1.2.840.113556.1.4.2211',
+      attributeSyntaxOid: '2.5.5.15',
+      omSyntax: 66,
+      isSingleValued: true,
+      systemOnly: false,
+      source: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ada2/11f4048a-f752-415d-883f-f00215370549'
+    }, ldapDisplayName: 'msDS-AllowedToActOnBehalfOfOtherIdentity', attributeSyntax: 'string', singleValued: true, systemOnly: false, maxLength: 8192, schemaIdGuid: '3f78c3e5-f79a-46bd-a0b8-9d18116ddc79', writePolicy: 'normal' },
   gPOptions: { adSchema: {
       attributeId: '1.2.840.113556.1.4.892',
       attributeSyntaxOid: '2.5.5.9',
@@ -337,7 +353,7 @@ export const DIRECTORY_CLASS_CATALOG: Record<DirectoryObjectClassName, Directory
     ldapDisplayName: 'user', category: 'structural', schemaIdGuid: 'bf967aba-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'person', 'organizationalPerson', 'user'],
     rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
-    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'servicePrincipalName'],
+    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'givenName', 'sn', 'userAccountControl', 'primaryGroupID', 'servicePrincipalName', 'msDS-AllowedToDelegateTo', 'msDS-AllowedToActOnBehalfOfOtherIdentity'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
   },
   group: {
@@ -365,7 +381,7 @@ export const DIRECTORY_CLASS_CATALOG: Record<DirectoryObjectClassName, Directory
     ldapDisplayName: 'computer', category: 'structural', schemaIdGuid: 'bf967a86-0de6-11d0-a285-00aa003049e2',
     objectClasses: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
     rdnAttribute: 'CN', mustContain: ['sAMAccountName'],
-    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'userAccountControl', 'primaryGroupID', 'dNSHostName', 'servicePrincipalName'],
+    mayContain: ['sAMAccountName', 'userPrincipalName', 'displayName', 'description', 'userAccountControl', 'primaryGroupID', 'dNSHostName', 'servicePrincipalName', 'msDS-AllowedToDelegateTo', 'msDS-AllowedToActOnBehalfOfOtherIdentity'],
     systemPossSuperiors: ['domainDNS', 'organizationalUnit', 'container']
   },
   organizationalUnit: {

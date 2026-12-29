@@ -6,6 +6,7 @@ import {
   decodeApRep,
   decodeEncApRepPart,
   decodeEncTgsRepPart,
+  decodePaForUser,
   decodeTgsRep,
   decodeTgsReq,
   encodeAuthenticator,
@@ -14,8 +15,10 @@ import {
   encodeEncApRepPart,
   encodeEncTgsRepPart,
   encodeKdcReqBody,
+  encodePaForUser,
   encodeTgsRep,
   encodeTgsReq,
+  paForUserChecksumInput,
   type KerberosKdcReqBody
 } from './KerberosTgsWire';
 import type { KerberosTicket } from './KerberosWire';
@@ -156,5 +159,19 @@ describe('RFC 4120 Kerberos TGS wire structures', () => {
     expect(() => encodeAuthenticator({
       crealm: realm, cname: alice, cusec: 1_000_000, ctime: now
     })).toThrow(/microseconds/);
+  });
+
+  it('round-trips PA-FOR-USER and builds S4UByteArray checksum input', () => {
+    const paForUser = {
+      userName: alice,
+      userRealm: realm,
+      cksum: { type: 16, value: new Uint8Array(12).fill(0xab) },
+      authPackage: 'Kerberos'
+    };
+    const encoded = encodePaForUser(paForUser);
+    expect(decodePaForUser(encoded)).toEqual(paForUser);
+    const input = paForUserChecksumInput(alice, realm, 'Kerberos');
+    expect(input.slice(0, 4)).toEqual(Uint8Array.of(1, 0, 0, 0));
+    expect(new TextDecoder().decode(input.slice(4))).toBe('aliceCORP.EXAMPLE.TESTKerberos');
   });
 });

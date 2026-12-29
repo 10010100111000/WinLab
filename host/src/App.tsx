@@ -1,3 +1,4 @@
+import { t, hostLang } from './i18n';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LabRepository } from './storage/LabRepository';
 import { WinLabRuntimeAdapter, type RuntimeAdapterStatus } from './runtime/WinLabRuntimeAdapter';
@@ -41,17 +42,17 @@ function isTransitioning(state: MachineRecord['powerState']): boolean {
 }
 
 function statusLabel(status: RuntimeAdapterStatus | 'loading' | 'switching'): string {
-  const labels: Record<string, string> = {
-    loading: '载入 Lab',
-    mounting: '启动 Runtime',
-    'awaiting-init': '等待初始化',
-    ready: '已连接',
-    dirty: '有未保存更改',
-    flushing: '正在保存',
-    failed: 'Runtime 错误',
-    unmounted: '未挂载',
-    switching: '正在切换'
+  const zh: Record<string, string> = {
+    loading: '载入实验', mounting: '启动 Runtime', 'awaiting-init': '等待初始化',
+    ready: '已连接', dirty: '有未保存更改', flushing: '正在保存',
+    failed: 'Runtime 错误', unmounted: '未挂载', switching: '正在切换'
   };
+  const en: Record<string, string> = {
+    loading: 'Loading lab', mounting: 'Starting runtime', 'awaiting-init': 'Awaiting init',
+    ready: 'Connected', dirty: 'Unsaved changes', flushing: 'Saving',
+    failed: 'Runtime error', unmounted: 'Unmounted', switching: 'Switching'
+  };
+  const labels = hostLang() === 'zh' ? zh : en;
   return labels[status] || status;
 }
 
@@ -360,7 +361,7 @@ export default function App() {
       setRuntimeError('');
       try {
         await adapterRef.current.flush();
-        showToast(`Saved snapshot for ${machine.displayName}.`);
+        showToast(hostLang() === 'zh' ? `已为 ${machine.displayName} 创建快照。` : `Saved snapshot for ${machine.displayName}.`);
       } catch (error) {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       }
@@ -371,7 +372,7 @@ export default function App() {
       if (!adapterRef.current || machine.id !== activeMachineId) return;
       try {
         await adapterRef.current.lock();
-        showToast(`${machine.displayName} locked.`);
+        showToast(hostLang() === 'zh' ? `${machine.displayName} 已锁屏。` : `${machine.displayName} locked.`);
       } catch (error) {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       }
@@ -380,12 +381,12 @@ export default function App() {
 
     if (action === 'restart') {
       if (!adapterRef.current || machine.id !== activeMachineId) {
-        showToast(`Switch to ${machine.displayName} first to restart it.`);
+        showToast(hostLang() === 'zh' ? `先切换到 ${machine.displayName} 才能重启它。` : `Switch to ${machine.displayName} first to restart it.`);
         return;
       }
       try {
         await adapterRef.current.restart();
-        showToast(`Restarting ${machine.displayName}…`);
+        showToast(hostLang() === 'zh' ? `正在重启 ${machine.displayName}…` : `Restarting ${machine.displayName}…`);
       } catch (error) {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       }
@@ -394,19 +395,19 @@ export default function App() {
 
     if (action === 'stop') {
       if (!adapterRef.current || machine.id !== activeMachineId) {
-        showToast(`Switch to ${machine.displayName} first to stop it.`);
+        showToast(hostLang() === 'zh' ? `先切换到 ${machine.displayName} 才能停止它。` : `Switch to ${machine.displayName} first to stop it.`);
         return;
       }
       try {
         await adapterRef.current.shutdown();
-        showToast(`Shutting down ${machine.displayName}…`);
+        showToast(hostLang() === 'zh' ? `正在关闭 ${machine.displayName}…` : `Shutting down ${machine.displayName}…`);
       } catch (error) {
         setRuntimeError(error instanceof Error ? error.message : String(error));
       }
       return;
     }
 
-    showToast(`${action} on ${machine.displayName} is ready.`);
+    showToast(hostLang() === 'zh' ? `${machine.displayName} 的操作已就绪。` : `${action} on ${machine.displayName} is ready.`);
   };
 
   const handleSendCtrlAltDel = async () => {
@@ -414,13 +415,13 @@ export default function App() {
     if (adapterRef.current && activeMachine.powerState === 'running') {
       try {
         await adapterRef.current.lock();
-        showToast(`Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
+        showToast(hostLang() === 'zh' ? `已向 ${activeMachine.displayName} 发送 Ctrl+Alt+Del。` : `Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
         return;
       } catch {
         // Fall through to toast
       }
     }
-    showToast(`Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
+    showToast(hostLang() === 'zh' ? `已向 ${activeMachine.displayName} 发送 Ctrl+Alt+Del。` : `Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
   };
 
   const handleToggleFullscreen = () => {
@@ -432,18 +433,18 @@ export default function App() {
     if (el?.requestFullscreen) {
       void el.requestFullscreen().catch(() => showToast("Fullscreen isn't available here."));
     } else {
-      showToast("Fullscreen isn't available here.");
+      showToast(t("Fullscreen isn't available here."));
     }
   };
 
   const handleCopyCredential = (value: string) => {
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(value).then(
-        () => showToast(`Copied: ${value}`),
-        () => showToast(`Copied: ${value}`)
+        () => showToast(hostLang() === 'zh' ? `已复制：${value}` : `Copied: ${value}`),
+        () => showToast(hostLang() === 'zh' ? `已复制：${value}` : `Copied: ${value}`)
       );
     } else {
-      showToast(`Copied: ${value}`);
+      showToast(hostLang() === 'zh' ? `已复制：${value}` : `Copied: ${value}`);
     }
   };
 
@@ -549,10 +550,10 @@ export default function App() {
       setLab(freshLab);
       setActiveMachineId(getMachineRecords(freshLab)[0]?.id || '');
       setResetGeneration(g => g + 1);
-      showToast('Lab reset to baseline.');
+      showToast(t('Lab reset to baseline.'));
     } catch (error) {
       if (!adapterRef.current) setResetGeneration(g => g + 1);
-      showToast('Lab reset failed. ' + (error instanceof Error ? error.message : String(error)));
+      showToast(t('Lab reset failed. ') + (error instanceof Error ? error.message : String(error)));
     }
   };
 
@@ -579,7 +580,7 @@ export default function App() {
     return (
       <div className="loading-screen">
         <div className="loading-mark">AD</div>
-        <div>{runtimeError || '正在准备实验环境…'}</div>
+        <div>{runtimeError || (hostLang() === 'zh' ? '正在准备实验环境…' : 'Preparing the lab environment…')}</div>
       </div>
     );
   }
@@ -627,7 +628,7 @@ export default function App() {
 
       {/* Main split: (VmTabs + VmDisplay) | divider | TaskPanel */}
       <main className="main" ref={mainSplitRef}>
-        <section className="vm-section" ref={vmSectionRef} aria-label="Lab machines">
+        <section className="vm-section" ref={vmSectionRef} aria-label={t('Lab machines')}>
           <VmTabs
             machines={machines}
             activeMachineId={activeMachineId}
@@ -674,7 +675,7 @@ export default function App() {
               onClick={() => setTopoOpen(true)}
             >
               <TopologyIcon />
-              AD Topology
+              {t('AD Topology')}
               <ExternalArrowIcon />
             </button>
           </div>
@@ -684,7 +685,7 @@ export default function App() {
           className={`divider${draggingDivider ? ' dragging' : ''}`}
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize panels"
+          aria-label={t('Resize panels')}
           onPointerDown={handleDividerPointerDown}
           onPointerMove={handleDividerPointerMove}
           onPointerUp={handleDividerPointerUp}
@@ -720,7 +721,7 @@ export default function App() {
         <Suspense
           fallback={
             <div className="topo-overlay">
-              <div className="loading-screen">Loading BloodHound Graph…</div>
+              <div className="loading-screen">{t('Loading BloodHound Graph…')}</div>
             </div>
           }
         >
