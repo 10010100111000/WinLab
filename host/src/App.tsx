@@ -9,7 +9,9 @@ import {
   reattachRolePlugins,
   UnifiedProvisioner
 } from './engine/provisioning/UnifiedProvisioner';
+import { LabRepository } from './storage/LabRepository';
 import { LabWorld, type WorldPersistentSnapshot } from './engine/world/LabWorld';
+import { WorldEngineDispatcher } from './engine/world/WorldEngineDispatcher';
 import { IndexedDbPersistenceDriver } from './engine/world/PersistenceQueue';
 import {
   evaluateWorldCheckRule,
@@ -90,6 +92,7 @@ export default function App() {
     () => new IndexedDbPersistenceDriver<WorldPersistentSnapshot>('winlab-world-v1'),
     []
   );
+  const repository = useMemo(() => new LabRepository(), []);
   const provisioner = useMemo(() => new UnifiedProvisioner(hostPlugins), []);
 
   const vmSectionRef = useRef<HTMLElement | null>(null);
@@ -97,6 +100,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   const [world, setWorld] = useState<LabWorld | null>(null);
+  const [dispatcher, setDispatcher] = useState<WorldEngineDispatcher | null>(null);
   const [worldTick, setWorldTick] = useState(0);
   const [activeMachineId, setActiveMachineId] = useState('');
   const [runtimeError, setRuntimeError] = useState('');
@@ -190,6 +194,8 @@ export default function App() {
           activeWorld = provisioned.world;
         }
 
+        const activeDispatcher = new WorldEngineDispatcher(activeWorld, repository, spec);
+        await activeDispatcher.ensureReady();
         if (cancelled) return;
         const firstMachine = activeWorld.listMachines()[0];
         if (firstMachine) {
@@ -199,6 +205,7 @@ export default function App() {
           }
         }
         setWorld(activeWorld);
+        setDispatcher(activeDispatcher);
         setActiveMachineId(activeWorld.activeMachineId ?? '');
         setWorldTick(n => n + 1);
       } catch (error) {
@@ -497,14 +504,20 @@ export default function App() {
           />
 
           <div className="vm-display">
-            <KvmDesktopHost
-              world={world}
-              registry={hostPlugins}
-              activeMachine={activeKernel}
-              powerState={activeKernel?.powerState ?? null}
-              onPowerOn={id => void handlePowerOn(id)}
-              onError={setRuntimeError}
-            />
+            {dispatcher ? (
+              <KvmDesktopHost
+                world={world}
+                registry={hostPlugins}
+                dispatcher={dispatcher}
+                credentials={spec.credentials}
+                activeMachine={activeKernel}
+                powerState={activeKernel?.powerState ?? null}
+                onPowerOn={id => void handlePowerOn(id)}
+                onError={setRuntimeError}
+              />
+            ) : (
+              <div className="loading-screen">正在初始化引擎分发器…</div>
+            )}
             {runtimeError && (
               <div className="runtime-error-banner" role="alert">
                 <span>{runtimeError}</span>

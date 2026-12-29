@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { MachineKernel } from '../../engine/machine/MachineKernel';
 import type { HostPluginRegistry } from '../../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../../engine/world/LabWorld';
+import type { WorldEngineDispatcher } from '../../engine/world/WorldEngineDispatcher';
+import type { LabCredentialSpec } from '../../labs/schema';
 import {
   attachMachineToDesktop,
   bindWorldToKvmGlobal,
@@ -11,6 +13,8 @@ import {
 export interface KvmDesktopHostProps {
   world: LabWorld;
   registry: HostPluginRegistry;
+  dispatcher: WorldEngineDispatcher;
+  credentials: readonly LabCredentialSpec[];
   activeMachine: MachineKernel | null;
   powerState: MachineKernel['powerState'] | null;
   onPowerOn: (machineId: string) => void;
@@ -24,6 +28,8 @@ export interface KvmDesktopHostProps {
 export function KvmDesktopHost({
   world,
   registry,
+  dispatcher,
+  credentials,
   activeMachine,
   powerState,
   onPowerOn,
@@ -32,16 +38,16 @@ export function KvmDesktopHost({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [desktopReady, setDesktopReady] = useState(false);
 
-  // Keep global KVM pointer synced with latest LabWorld instance
+  // Keep global KVM pointer synced with latest LabWorld & dispatcher
   useEffect(() => {
-    bindWorldToKvmGlobal(world, registry);
-  }, [world, registry]);
+    bindWorldToKvmGlobal(world, registry, dispatcher, credentials, onError);
+  }, [world, registry, dispatcher, credentials, onError]);
 
   // Mount desktop shell once when a running machine is active
   useEffect(() => {
     if (!hostRef.current || !activeMachine || powerState !== 'running') return;
     let cancelled = false;
-    mountSameSpaceDesktop(hostRef.current, world, registry)
+    mountSameSpaceDesktop(hostRef.current, world, registry, dispatcher, credentials, onError)
       .then(() => {
         if (!cancelled) {
           setDesktopReady(true);
@@ -56,7 +62,7 @@ export function KvmDesktopHost({
     return () => {
       cancelled = true;
     };
-  }, [world, registry, activeMachine, powerState, onError]);
+  }, [world, registry, dispatcher, credentials, activeMachine, powerState, onError]);
 
   // Instant in-memory KVM switch whenever activeMachine changes
   useEffect(() => {

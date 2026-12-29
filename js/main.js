@@ -1,6 +1,6 @@
 /* Entry point.
  * - KVM single-runtime mode (window.__WINLAB_KVM__): mounts directly in the same JS space
- *   and binds to LabWorld.activeMachine (zero iframe, zero MessageChannel).
+ *   and authenticates via the real InteractiveLogonEngine (MachineSamEngine / Kerberos).
  * - Standalone mode (?quick=1): preserves standalone local desktop testing.
  */
 (function () {
@@ -30,7 +30,7 @@
       if (WS.plugins && typeof WS.plugins.configure === 'function') {
         WS.plugins.configure(init.labCapabilities || null);
       }
-      WS.store.load(null);
+      WS.store.load(init.providerSnapshot ? init.providerSnapshot.data : null);
       if (WS.state && WS.state.meta) {
         WS.state.meta.oobeDone = true;
       }
@@ -41,12 +41,46 @@
       if (WS.sys && typeof WS.sys.onBoot === 'function') {
         WS.sys.onBoot();
       }
-      if (WS.shell && typeof WS.shell.startSession === 'function') {
-        WS.shell.startSession('Administrator');
+
+      // Authenticate strictly through the real InteractiveLogonEngine (SAM or Kerberos).
+      // Never bypass logon or invent a fake SID.
+      const cred = WS.runtime.autoLogon;
+      if (cred && cred.username && cred.password) {
+        const logonResp = await WS.runtime.requestEngine({
+          engine: 'auth',
+          operation: 'interactive.logon',
+          arguments: { username: cred.username, password: cred.password }
+        });
+        if (logonResp && logonResp.ok && logonResp.result && logonResp.result.principal) {
+          const { principal, logonId, authPackage, authority } = logonResp.result;
+          WS.shell.startSession(principal.name || principal.username || cred.username, {
+            accountAuthority: authority === 'domain' ? 'domain' : 'local',
+            domain: principal.domain || machine?.identity.domain || machine?.identity.computerName,
+            principalSid: principal.sid,
+            tokenSids: Array.isArray(principal.tokenSids) ? principal.tokenSids : [principal.sid],
+            logonId,
+            authenticationType: authPackage === 'Kerberos' ? 'kerberos' : 'ntlm'
+          });
+          return;
+        }
+        WS.runtime.reportError(
+          new Error(
+            (logonResp && logonResp.error && logonResp.error.message) ||
+              'Automatic logon failed authentication.'
+          )
+        );
+      }
+
+      // No valid credential or real authentication failed -> show real login screen
+      if (WS.shell && typeof WS.shell.lock === 'function') {
+        WS.shell.lock();
       } else if (WS.shell && typeof WS.shell.boot === 'function') {
         await WS.shell.boot();
       }
     } catch (error) {
+      if (WS.runtime && typeof WS.runtime.reportError === 'function') {
+        WS.runtime.reportError(error);
+      }
       showRuntimeError(error);
     }
   }

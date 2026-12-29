@@ -624,10 +624,8 @@
     // User policy is processed at sign-in. Hosted mode must ask the Host
     // Directory for the authenticated principal; it must never consult a local AD snapshot.
     if (WS.runtime?.hosted) {
-      if (WS.protocol?.lsass && !WS.session.logonId) {
-        const localSid = WS.session.principalSid
-          || (WS.sec?.localUserSid ? WS.sec.localUserSid(user) : null)
-          || 'S-1-5-21-0-0-0-500';
+      if (WS.protocol?.lsass && !WS.session.logonId && WS.session.principalSid) {
+        const localSid = WS.session.principalSid;
         const isAdmin = String(user || '').toLowerCase() === 'administrator'
           || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
             s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));

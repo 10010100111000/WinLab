@@ -2,11 +2,19 @@ import type { MachineKernel } from '../engine/machine/MachineKernel';
 import type { HostPluginRegistry } from '../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../engine/world/LabWorld';
 
+import type { WorldEngineDispatcher } from '../engine/world/WorldEngineDispatcher';
+import type { RuntimeEngineRequest } from '../engine/world/handlers/RuntimeHandlerContext';
+import type { LabCredentialSpec } from '../labs/schema';
+
 export interface WinLabKvmGlobal {
   readonly world: LabWorld;
   readonly registry: HostPluginRegistry;
+  readonly dispatcher: WorldEngineDispatcher;
+  readonly credentials: readonly LabCredentialSpec[];
   getActiveMachine: () => MachineKernel | null;
   getCapabilities: () => readonly string[];
+  requestEngine: (machineId: string, req: RuntimeEngineRequest) => Promise<Record<string, unknown>>;
+  reportError: (error: unknown) => void;
   onActiveMachineChange: (listener: (machine: MachineKernel | null) => void) => () => void;
 }
 
@@ -176,12 +184,24 @@ function loadScriptSequential(src: string): Promise<void> {
   });
 }
 
-export function bindWorldToKvmGlobal(world: LabWorld, registry: HostPluginRegistry): void {
+export function bindWorldToKvmGlobal(
+  world: LabWorld,
+  registry: HostPluginRegistry,
+  dispatcher: WorldEngineDispatcher,
+  credentials: readonly LabCredentialSpec[] = [],
+  onError?: (message: string) => void
+): void {
   window.__WINLAB_KVM__ = {
     world,
     registry,
+    dispatcher,
+    credentials,
     getActiveMachine: () => world.getActiveMachine(),
     getCapabilities: () => world.capabilities,
+    requestEngine: (machineId, req) => dispatcher.dispatch(machineId, req),
+    reportError: error => {
+      onError?.(error instanceof Error ? error.message : String(error));
+    },
     onActiveMachineChange: listener =>
       world.on('active-machine:changed', e => {
         listener(e.activeMachineId ? world.getMachine(e.activeMachineId) ?? null : null);
@@ -217,9 +237,13 @@ export function ensureDesktopDom(container: HTMLElement): HTMLElement {
 export async function mountSameSpaceDesktop(
   container: HTMLElement,
   world: LabWorld,
-  registry: HostPluginRegistry
+  registry: HostPluginRegistry,
+  dispatcher: WorldEngineDispatcher,
+  credentials: readonly LabCredentialSpec[] = [],
+  onError?: (message: string) => void
 ): Promise<void> {
-  bindWorldToKvmGlobal(world, registry);
+  bindWorldToKvmGlobal(world, registry, dispatcher, credentials, onError);
+  await dispatcher.ensureReady();
   ensureDesktopDom(container);
   ensureStylesheetsLoaded();
 

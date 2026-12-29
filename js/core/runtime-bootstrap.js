@@ -1,6 +1,6 @@
 /* Single-runtime KVM bridge (Zero iframe, zero MessageChannel).
  * Connects the reused Windows desktop shell (window.WS) directly to the live
- * LabWorld and MachineKernel objects in the same JS memory space.
+ * LabWorld, MachineKernel, and WorldEngineDispatcher objects in the same JS memory space.
  */
 (function () {
   'use strict';
@@ -8,6 +8,8 @@
 
   let activeMachine = null;
   let unsubMachineEvents = null;
+  let persistenceOk = true;
+  let snapshotRevision = 0;
 
   function getKvmGlobal() {
     return window.__WINLAB_KVM__ || null;
@@ -24,6 +26,31 @@
       throw new Error('No active MachineKernel is attached to the KVM desktop.');
     }
     return machine;
+  }
+
+  function buildInitPayload(machine) {
+    const kvm = getKvmGlobal();
+    if (!kvm || !machine) return null;
+    return {
+      labId: kvm.world.id,
+      machineId: machine.id,
+      runtimeId: `kvm-${machine.id}`,
+      labCapabilities: [...kvm.getCapabilities()],
+      machineDisplayName: machine.identity.computerName || machine.displayName
+    };
+  }
+
+  function resolveAutoLogonCredential(machine) {
+    const kvm = getKvmGlobal();
+    if (!kvm || !machine || !Array.isArray(kvm.credentials)) return null;
+    const compName = String(machine.identity.computerName || '').toLowerCase();
+    const dispName = String(machine.displayName || '').toLowerCase();
+    const mId = String(machine.id || '').toLowerCase();
+    const cred = kvm.credentials.find(c => {
+      const target = String(c.machine || '').toLowerCase();
+      return target === compName || target === dispName || target === mId;
+    });
+    return cred ? { username: cred.username, password: cred.password } : null;
   }
 
   function syncViewFromMachine(machine) {
@@ -82,7 +109,6 @@
 
   function attachMachine(machine) {
     if (activeMachine && activeMachine !== machine && WS.wm && typeof WS.wm.list === 'function') {
-      // Save outgoing machine's open window IDs in volatile RAM
       try {
         const openIds = WS.wm.list().map(w => w.appId || w.id).filter(Boolean);
         activeMachine.setVolatile('ui.openWindows', openIds);
@@ -119,8 +145,55 @@
   }
 
   /**
-   * Direct in-memory machine operations (zero IPC, never swallows errors).
+   * Direct in-memory dispatch to WorldEngineDispatcher (zero iframe, zero MessageChannel).
+   * Handles directory, auth, protocol (DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI),
+   * security (LSASS), network, and machine requests.
    */
+  async function requestEngine(request) {
+    const kvm = getKvmGlobal();
+    if (!kvm || typeof kvm.requestEngine !== 'function') {
+      throw Object.assign(new Error('KVM engine dispatcher is unavailable.'), { code: 'RuntimeNotReady' });
+    }
+    const machine = requireActiveMachine();
+    return kvm.requestEngine(machine.id, request);
+  }
+
+  /**
+   * Persists durable desktop state slice into activeMachine.extensions['desktop.state']
+   * and triggers PersistenceQueue. Never duplicates AD directory state (`ad`).
+   */
+  async function persistState(state) {
+    const kvm = getKvmGlobal();
+    const machine = requireActiveMachine();
+    if (!state || typeof state !== 'object') {
+      return false;
+    }
+    try {
+      const durable = structuredClone(state);
+      if ('ad' in durable) {
+        delete durable.ad;
+      }
+      machine.setExtensionState('desktop.state', durable);
+      snapshotRevision += 1;
+      if (kvm && kvm.world) {
+        await kvm.world.persistence.flush();
+      }
+      persistenceOk = true;
+      return true;
+    } catch (err) {
+      persistenceOk = false;
+      reportError(err);
+      throw err;
+    }
+  }
+
+  function reportError(error) {
+    const kvm = getKvmGlobal();
+    if (kvm && typeof kvm.reportError === 'function') {
+      kvm.reportError(error);
+    }
+  }
+
   async function callMachine(operation, args) {
     const machine = requireActiveMachine();
     const kvm = getKvmGlobal();
@@ -138,15 +211,11 @@
           services: machine.services.list()
         };
 
-      case 'machine.rename': {
-        const id = machine.setComputerName(String(params.computerName || ''));
-        return id;
-      }
+      case 'machine.rename':
+        return machine.setComputerName(String(params.computerName || ''));
 
-      case 'machine.set-workgroup': {
-        const id = machine.setWorkgroup(String(params.workgroup || ''));
-        return id;
-      }
+      case 'machine.set-workgroup':
+        return machine.setWorkgroup(String(params.workgroup || ''));
 
       case 'machine.install-roles': {
         const roles = Array.isArray(params.roles) ? params.roles : [];
@@ -202,33 +271,66 @@
     machine: () => activeMachine || (getKvmGlobal() ? getKvmGlobal().getActiveMachine() : null),
     attachMachine,
     syncViewFromMachine,
-    callMachine
+    callMachine,
+    requestEngine
   };
 
-  // Thin runtime facade directly backed by in-memory LabWorld (zero iframe/MessageChannel)
+  // Direct in-memory runtime facade (zero iframe, zero MessageChannel)
   WS.runtime = {
-    hosted: isKvmMode(),
+    get hosted() {
+      return isKvmMode();
+    },
+    set hosted(_val) {
+      // Derived from window.__WINLAB_KVM__
+    },
     status: isKvmMode() ? 'ready' : 'standalone',
+    get initPayload() {
+      return buildInitPayload(WS.kvm.machine());
+    },
+    get persistenceOk() {
+      return persistenceOk;
+    },
+    get snapshotRevision() {
+      return snapshotRevision;
+    },
+    get autoLogon() {
+      return resolveAutoLogonCredential(WS.kvm.machine());
+    },
     isHosted: isKvmMode,
     activeMachine: () => WS.kvm.machine(),
+    requestEngine,
     callMachine,
+    persistState,
+    reportError,
+    publishLifecycle() {
+      // Power lifecycle is owned directly by MachineKernel in the same memory space
+    },
+    publishMachineFacts() {
+      // MachineKernel is the single source of truth; nothing to duplicate
+    },
+    async publishMachineFactsAndWait() {
+      const kvm = getKvmGlobal();
+      if (kvm && kvm.world) {
+        await kvm.world.persistence.flush();
+      }
+    },
     async start() {
       const kvm = getKvmGlobal();
       if (!kvm) {
         return { labCapabilities: null, machineState: null, providerSnapshot: null };
       }
-      this.hosted = true;
       this.status = 'ready';
       const machine = kvm.getActiveMachine();
       if (machine) attachMachine(machine);
+      const desktopState = machine ? machine.getExtensionState('desktop.state') : null;
       return {
         labCapabilities: [...kvm.getCapabilities()],
         machineState: machine ? await callMachine('machine.get-state', {}) : null,
-        providerSnapshot: null
+        providerSnapshot: desktopState ? { data: desktopState } : null
       };
     },
     markDirty() {
-      // No-op: MachineKernel emits 'persisted:dirty' directly to PersistenceQueue
+      // PersistenceQueue is driven directly by persistState and MachineKernel 'persisted:dirty'
     },
     flush() {
       const world = WS.kvm.world();
