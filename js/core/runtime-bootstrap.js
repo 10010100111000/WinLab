@@ -559,6 +559,7 @@
         if (sys.domain) {
           sys.hostedPromotion = {
             ...(isObject(sys.hostedPromotion) ? sys.hostedPromotion : {}),
+            dnsName: sys.domain,
             domainDnsName: sys.domain,
             netbiosName: typeof projection.netbiosName === 'string' && projection.netbiosName
               ? projection.netbiosName
@@ -566,7 +567,11 @@
             domainId: projection.domainId || undefined,
             domainControllerId: projection.domainControllerId || undefined
           };
-        } else {
+        } else if (!(isObject(sys.hostedPromotion) && sys.hostedPromotion.status === 'pending')) {
+          // The projection only reports a domain once the DC is active, so a
+          // null domain mid-promotion is expected, not a demotion. The pending
+          // promotion record is Guest workflow state owned by WS.ad; only a
+          // completed/absent record is cleared when Host reports no domain.
           delete sys.hostedPromotion;
         }
       }

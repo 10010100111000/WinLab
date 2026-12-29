@@ -64,6 +64,7 @@
 - **单机权威状态层（`host/src/engine/machine/MachineStateEngine.ts`）**：
   - 从 `LabRecord` 派生单机 `MachineStateProjection`（主机名、工作组/域身份、`domainRole`、NIC IP/DNS、已装角色、Windows 服务），作为 Host→Guest 的单一事实源。
   - 在 `runtime.init` 中随 `machineState` 下发给 Guest 水合，在 Host 侧发生变更（重命名、改工作组、角色/服务/NIC 变更、DC 提升或加域/退域）时通过 `runtime.machine.sync` 实时推送给已挂载的 Guest。
+  - 投影的 `domain` 仅在 DC `promotionState === 'active'`（或成员机已加域）时非空；提升中途投影 `domain: null` 是预期状态，Guest 不得据此删除 `WS.ad` 拥有的 `hostedPromotion` pending 记录（仅 complete/缺失记录在无域投影时清除）。
 - **Runtime 消息路由分层（`host/src/runtime/`）**：
   - `WinLabRuntimeAdapter.ts` 负责 iframe 生命周期与 MessageChannel 通信。
   - `runtime/handlers/` 按引擎拆分：`machineHandler.ts`、`authHandler.ts`、`securityHandler.ts`（LSASS）、`protocolHandler.ts`（Network/DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI）、`directoryHandler.ts`，通过 `RuntimeHandlerContext.ts` 共享依赖。
