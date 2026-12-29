@@ -135,6 +135,43 @@ function stringAttributeValues(object: DirectoryObjectRecord, name: string): str
     item.type === 'string').map(item => item.value);
 }
 
+export function parseRbcdSecurityDescriptor(sddl: string): { allowedSids: string[]; deniedSids: string[] } {
+  const allowedSids: string[] = [];
+  const deniedSids: string[] = [];
+  const daclMatch = /D:(.*?)(?=[OGS]:|$)/.exec(sddl);
+  if (!daclMatch) return { allowedSids, deniedSids };
+  const acePattern = /\(([^()]*)\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = acePattern.exec(daclMatch[1])) !== null) {
+    const parts = match[1].split(';');
+    if (parts.length !== 6) continue;
+    const [aceType, , rights, , , trusteeSid] = parts;
+    const sid = trusteeSid.trim().toUpperCase();
+    if (!sid || !rights.trim()) continue;
+    if (aceType.trim().toUpperCase() === 'D') {
+      deniedSids.push(sid);
+    } else if (aceType.trim().toUpperCase() === 'A') {
+      allowedSids.push(sid);
+    }
+  }
+  return { allowedSids, deniedSids };
+}
+
+function isRbcdAllowed(
+  lab: LabRecord,
+  domain: DomainState,
+  serviceAccount: DirectoryObjectRecord,
+  client: DirectoryObjectRecord
+): boolean {
+  const sddl = stringAttribute(serviceAccount, 'msDS-AllowedToActOnBehalfOfOtherIdentity');
+  if (!sddl) return false;
+  const { allowedSids, deniedSids } = parseRbcdSecurityDescriptor(sddl);
+  if (allowedSids.length === 0) return false;
+  const clientSids = buildTokenSids(lab, client, domain.domainSid).map(sid => sid.toUpperCase());
+  if (clientSids.some(sid => deniedSids.includes(sid))) return false;
+  return clientSids.some(sid => allowedSids.includes(sid));
+}
+
 function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath, now: number): KdcTarget | null {
   const state = lab.runtimeState;
   const machine = state.machines[path.destinationMachineId];
@@ -1150,9 +1187,12 @@ export class KerberosKdcEngine {
         }
         const allowedSpns = stringAttributeValues(client, 'msDS-AllowedToDelegateTo')
           .map(value => value.toLowerCase());
-        if (!allowedSpns.includes(requestedSpn)) {
+        const authorizedByConstrainedDelegation = allowedSpns.includes(requestedSpn);
+        const authorizedByRbcd = !authorizedByConstrainedDelegation
+          && isRbcdAllowed(lab, target.domain, serviceAccount, client);
+        if (!authorizedByConstrainedDelegation && !authorizedByRbcd) {
           return this.error(target.domain, KDC_ERROR.badOption,
-            'The requesting service is not authorized in msDS-AllowedToDelegateTo for the target SPN.');
+            'The requesting service is not authorized via msDS-AllowedToDelegateTo or target msDS-AllowedToActOnBehalfOfOtherIdentity.');
         }
         const evidenceTicket = body.additionalTickets[0];
         if (evidenceTicket.realm.toUpperCase() !== realm) {
@@ -1193,7 +1233,7 @@ export class KerberosKdcEngine {
           if (evidencePart.endtime.getTime() <= now) {
             return this.error(target.domain, KDC_ERROR.ticketExpired, 'The S4U2Proxy evidence ticket has expired.');
           }
-          if (!bitSet(evidencePart.flags, 1)) {
+          if (!authorizedByRbcd && !bitSet(evidencePart.flags, 1)) {
             return this.error(target.domain, KDC_ERROR.badOption, 'The S4U2Proxy evidence ticket must be forwardable.');
           }
           if (evidencePart.crealm.toUpperCase() !== realm
