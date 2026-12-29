@@ -13,7 +13,7 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - **`Machine`**：每台服务器（DC01 / SRV01 / WIN11）是一个独立的内存对象，持有自己的身份、网络栈、端口监听表、服务管理器、已装角色、本机子系统（SAM / FS / 注册表 / 事件日志 / LSASS）与细粒度 `MachineEventBus`。
 - **KVM 表现层**：外层 React 工作台与复用的 Windows 桌面壳子（`js/apps/`、`js/core/wm.js`、`js/shell/`）运行在**同一 JS 内存空间**。切换机器 Tab 即切换 `LabWorld.activeMachine` 指针，零 IPC、零投影同步、零第二份状态。
 
-> **过渡期说明**：`host/src/runtime/` 下的旧 `iframe` 适配层进入冻结态（仅维持历史运行，不再投入新功能），待 Phase 3 KVM 接入跑通后整体下线。
+> **无过渡期**：`host/src/runtime/` 旧 `iframe` 适配层直接下线删除，不冻结保留，不双轨并行。
 
 ---
 
@@ -69,7 +69,7 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 2. **明确同步与异步边界**：
    - **纯内存状态读写**（服务启停、NIC/IP/路由、主机名、角色、FS/注册表/日志）：**同步更新内存 + 入队异步落盘**，立刻返回结果或直接 `throw Error`。彻底消除“先改本地再异步同步”和吞错。
    - **加密与跨机协议**（Kerberos WebCrypto、域加入、跨机 LDAP/DNS/SMB、SAM 密码哈希）：保持显式 `async/await`。
-3. **禁止绕过适配器直写 `WS.state`**：已迁入 `Machine` 权威域的数据从 `WS.state` 移除；过渡期对遗留读取挂只读代理，非法直写直接抛错告警。
+3. **禁止绕过适配器直写 `WS.state`**：已迁入 `Machine` 权威域的数据从 `WS.state` 移除；遗留读取直接报错，非法直写抛错，不设只读代理过渡。
 4. **事件驱动刷新**：窗口订阅当前 `Machine` 的 `MachineEventBus`（如 `services:changed`、`network:changed`、`directory:changed`、`events:changed`）以及 `world:active-machine-changed` 事件按需刷新，绝不用整包覆写破坏表单草稿。
 
 ---

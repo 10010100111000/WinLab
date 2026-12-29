@@ -13,7 +13,7 @@
 | `host/src/engine/` | 核心模拟基座（`world/`、`machine/`、`network/`、`directory/`、`protocol/`、`provisioning/`、`validation/`、`bloodhound/`、`plugins/`） | 纯 TypeScript + Zod（**禁止依赖 React/DOM**） |
 | `host/src/labs/` | 声明式实验格式（`schema.ts`）与实验预设（`presets/`） | TypeScript + Zod |
 | `host/src/storage/` | IndexedDB 持久化适配器与凭据库（仅存持久化事实，不存易失运行态） | IndexedDB |
-| `host/src/runtime/` | **[过渡期冻结]** 旧 `iframe` + `MessageChannel` 兼容层，Phase 3 跑通后下线，**禁止继续投入新功能** | MessageChannel（待移除） |
+| `host/src/runtime/` | **[待删除]** 旧 `iframe` + `MessageChannel` 兼容层，直接下线删除，不冻结保留 | MessageChannel（待移除） |
 | `index.html`, `js/`, `css/` | 复用的 Windows 桌面壳子与管理工具（`js/apps/`、`js/term/`、`js/shell/`）；Phase 3 起以 KVM 模式运行在同一 JS 空间，通过薄适配器直连 `activeMachine` | 原生 JS（`window.WS`） |
 
 ---

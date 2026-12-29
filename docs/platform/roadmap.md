@@ -14,7 +14,7 @@
 
 ## 2. 当前主线：单运行时 KVM + 全插件化机器基座重构
 
-**核心决策**：彻底移除 `iframe` + `MessageChannel` 双端隔离（消除双写、异步吞错与投影覆盖），新基座独立推进，旧 `host/src/runtime/` 冻结不动；保留并复用现有 Windows 桌面工具 UI（通过 KVM 模式运行在同一 JS 空间）；暂保留 `host/` 目录路径以降低初期构建改动成本。
+**核心决策**：彻底移除 `iframe` + `MessageChannel` 双端隔离（消除双写、异步吞错与投影覆盖），旧 `host/src/runtime/` 直接下线删除，不冻结、不双轨；保留并复用现有 Windows 桌面工具 UI（通过 KVM 模式运行在同一 JS 空间）；暂保留 `host/` 目录路径以降低初期构建改动成本。
 
 ### Phase 0 — 文档与架构契约对齐（已完成）
 - 更新 `AGENTS.md`、`docs/README.md`、`docs/platform/lab-engine.md`、`docs/platform/plugin-system.md`、`docs/platform/roadmap.md`，并在 `RFC-002` 标注废弃。
