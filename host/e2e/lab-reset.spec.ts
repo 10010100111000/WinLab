@@ -3,7 +3,7 @@ import { ADD_SECOND_DC_LAB } from '../src/labs/presets/add-second-dc';
 
 test('an aborted reset reconnects the previous runtime', async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('.runtime-status.ready')).toBeAttached();
+  await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, ...args) {
@@ -18,8 +18,8 @@ test('an aborted reset reconnects the previous runtime', async ({ page }) => {
   await page.getByRole('button', { name: 'Reset', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Reset lab' }).click();
   await expect(page.locator('.toast')).toContainText('Lab reset failed');
-  await expect(page.locator('iframe.runtime-frame')).toBeAttached();
-  await expect(page.locator('.runtime-status.ready')).toBeAttached();
+  await expect(page.locator('.winlab-desktop-root')).toBeAttached();
+  await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
 });
 
 test('reset persists the declared baseline across reload', async ({ page }) => {

@@ -15,7 +15,7 @@ test('standalone slots follow repeated configuration changes in the same documen
 });
 
 test('hosted runtimes honor defaults, an empty list and explicit lab capabilities', async ({ page }) => {
-  // Vary only the preset. Exercise the real adapter, message channel and Guest.
+  // Vary only the preset. Exercise the real same-space KVM desktop adapter.
   let selected: string[] | undefined;
   await page.route('**/src/labs/presets/add-second-dc.ts*', async route => {
     const response = await route.fetch();
@@ -26,8 +26,8 @@ test('hosted runtimes honor defaults, an empty list and explicit lab capabilitie
   for (const caps of [undefined, [], ['DNS'], ['ad'], ['DNS']]) {
     selected = caps;
     await page.goto('/');
-    await expect(page.locator('.runtime-status.ready')).toBeAttached();
-    const actual = await page.frameLocator('iframe.runtime-frame').locator('body').evaluate(() => {
+    await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
+    const actual = await page.evaluate(() => {
       const plugins = (window as any).WS.plugins;
       return ['ad', 'dns', 'extra'].filter(id => plugins.hasCapability(id));
     });

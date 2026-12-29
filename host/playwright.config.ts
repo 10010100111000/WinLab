@@ -34,10 +34,6 @@ export default defineConfig({
       command: 'npm run dev -- --host 127.0.0.1 --port 5173 --strictPort',
       cwd: '.',
       url: hostUrl,
-      env: {
-        ...process.env,
-        VITE_WINLAB_RUNTIME_URL: runtimeUrl
-      },
       reuseExistingServer: !process.env.CI,
       timeout: 60_000
     }

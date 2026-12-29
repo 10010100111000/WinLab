@@ -13,116 +13,259 @@ const shellSource = fs.readFileSync(path.join(here, '../js/shell/shell.js'), 'ut
 const securitySource = fs.readFileSync(path.join(here, '../js/model/security.js'), 'utf8');
 const indexSource = fs.readFileSync(path.join(here, '../index.html'), 'utf8');
 
-class FakePort {
-  constructor() {
-    this.sent = [];
-    this.onmessage = null;
-    this.onmessageerror = null;
-    this.closed = false;
-  }
-  postMessage(message) { this.sent.push(message); }
-  start() {}
-  close() { this.closed = true; }
-  receive(data) {
-    if (this.onmessage) this.onmessage({ data });
-  }
+// Single-runtime KVM architecture: no iframe, no MessageChannel handshake.
+// The desktop shell reads window.__WINLAB_KVM__ and talks directly to the
+// live LabWorld / MachineKernel / WorldEngineDispatcher in the same JS space.
+
+function createFakeMachine(overrides = {}) {
+  const listeners = new Set();
+  const machine = {
+    id: 'server-01',
+    displayName: 'SERVER01',
+    identity: { computerName: 'SERVER01', workgroup: 'WORKGROUP', domain: null },
+    roles: ['AD-Domain-Services', 'DNS'],
+    serviceList: [
+      { name: 'NTDS', startupType: 'auto', status: 'running' },
+      { name: 'DNS', startupType: 'auto', status: 'stopped' }
+    ],
+    nics: [{
+      id: 'nic-1', name: 'Ethernet', macAddress: '02-AD-00-00-00-01', enabled: true,
+      dhcp: false, ip: '10.10.0.10', prefixLength: 24, gateway: '10.10.0.1',
+      dnsServers: ['10.10.0.10'], searchSuffixes: ['corp.local']
+    }],
+    extensionState: new Map(),
+    volatile: new Map(),
+    listRoles() { return [...this.roles]; },
+    services: {
+      list: () => machine.serviceList.map(s => ({ ...s })),
+      start(name) { const s = machine.serviceList.find(x => x.name === name); if (s) s.status = 'running'; return { ok: true }; },
+      stop(name) { const s = machine.serviceList.find(x => x.name === name); if (s) s.status = 'stopped'; return { ok: true }; }
+    },
+    net: {
+      listNics: () => machine.nics.map(n => ({ ...n, dnsServers: [...n.dnsServers], searchSuffixes: [...n.searchSuffixes] })),
+      configureNic(id, patch) { Object.assign(machine.nics.find(n => n.id === id), patch); return { ok: true }; }
+    },
+    events: {
+      onAny(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      emit(topic) { for (const fn of [...listeners]) fn(topic); }
+    },
+    setExtensionState(key, value) { this.extensionState.set(key, value); },
+    getExtensionState(key) { return this.extensionState.get(key) ?? null; },
+    setVolatile(key, value) { this.volatile.set(key, value); },
+    setComputerName(name) { this.identity.computerName = name; return { ok: true }; },
+    setWorkgroup(name) { this.identity.workgroup = name; return { ok: true }; },
+    async installRole(plugin) { this.roles.push(plugin.id); },
+    async uninstallRole(roleId) { this.roles = this.roles.filter(r => r !== roleId); },
+    ...overrides
+  };
+  return machine;
+}
+
+function createKvm(machine, overrides = {}) {
+  const kvm = {
+    world: { id: 'lab-1', persistence: { flushCount: 0, async flush() { this.flushCount += 1; } } },
+    credentials: [{ machine: 'SERVER01', username: 'Administrator', password: 'Password123!' }],
+    engineRequests: [],
+    errors: [],
+    getActiveMachine: () => machine,
+    getCapabilities: () => ['ad', 'dns'],
+    async requestEngine(machineId, request) {
+      kvm.engineRequests.push({ machineId, request });
+      return { ok: true, result: { address: '10.10.0.10' } };
+    },
+    registry: { getRolePlugin: id => ({ id }) },
+    reportError(err) { kvm.errors.push(err); },
+    ...overrides
+  };
+  return kvm;
 }
 
 function createRuntime(options = {}) {
-  const search = options.search || '?hosted=1&labId=lab-1&machineId=server-1&runtimeId=runtime-1';
-  const protocol = options.protocol || 'https:';
-  const hostOrigins = options.hostOrigins || ['https://adlab.example.test'];
-  const listeners = new Map();
-  const postedToParent = [];
-  const parent = {
-    postMessage(message, targetOrigin) {
-      postedToParent.push({ message, targetOrigin });
-    }
-  };
   const window = {
     WS: { util: { deepClone: value => JSON.parse(JSON.stringify(value)) } },
-    WS_RUNTIME_CONFIG: { hostOrigins, handshakeTimeoutMs: 1000, requestTimeoutMs: 1000 },
-    location: { search, protocol, origin: protocol === 'file:' ? 'null' : 'https://winlab.example.test' },
-    parent,
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    removeEventListener(type, listener) {
-      listeners.set(type, (listeners.get(type) || []).filter(item => item !== listener));
-    }
+    location: { search: options.search || '', protocol: 'https:', origin: 'https://winlab.example.test' }
   };
+  if (options.kvm) window.__WINLAB_KVM__ = options.kvm;
   const context = {
-    window,
-    URL,
-    URLSearchParams,
-    Date,
-    Math,
-    JSON,
-    Map,
-    Set,
-    Promise,
-    Object,
-    Array,
-    String,
-    Number,
-    RegExp,
-    Error,
-    setTimeout,
-    clearTimeout
+    window, URL, URLSearchParams, Date, Math, JSON, Map, Set, Promise,
+    Object, Array, String, Number, RegExp, Error, structuredClone,
+    setTimeout, clearTimeout
   };
   vm.runInNewContext(bootstrapSource, context, { filename: 'runtime-bootstrap.js' });
-  return {
-    window,
-    postedToParent,
-    dispatch(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event);
-    }
-  };
+  return { window };
 }
 
-function hostEnvelope(ids, sequence, type, payload, requestId) {
-  return {
-    protocolVersion: 1,
-    messageId: 'host-message-' + sequence,
-    labId: ids.labId,
-    machineId: ids.machineId,
-    runtimeId: ids.runtimeId,
-    sequence,
-    type,
-    payload,
-    ...(requestId ? { requestId } : {})
-  };
-}
-
-function initPayload(ids, overrides = {}) {
-  return {
-    protocolVersion: 1,
-    labId: ids.labId,
-    machineId: ids.machineId,
-    runtimeId: ids.runtimeId,
-    osProfile: { profileId: 'windows-server-2025', version: '1', provider: 'winlab' },
-    machinePowerState: 'stopped',
-    ownershipMode: 'legacy-isolated',
-    startupMode: 'first-boot',
-    capabilities: [],
-    ...overrides
-  };
-}
-
-
-test('Hosted startup waits for Host initialization and uses the exported lockSession API', () => {
-  const hostedStart = mainSource.slice(
-    mainSource.indexOf('async function startHosted()'),
-    mainSource.indexOf("if (WS.runtime && WS.runtime.hosted)")
+test('KVM startup authenticates through the real logon engine, never a fake session', () => {
+  const startKvm = mainSource.slice(
+    mainSource.indexOf('async function startKvm()'),
+    mainSource.indexOf('if (WS.kvm')
   );
-  assert.match(hostedStart, /await WS\.runtime\.start\(\)/);
-  assert.match(hostedStart, /WS\.store\.load\(/);
-  assert.match(hostedStart, /WS\.shell\.lockSession\(\)/);
-  assert.doesNotMatch(hostedStart, /WS\.shell\.lock\(\)/);
-  assert.doesNotMatch(hostedStart, /P@ssw0rd/);
+  assert.match(startKvm, /await WS\.runtime\.start\(\)/);
+  assert.match(startKvm, /WS\.store\.load\(/);
+  assert.match(startKvm, /engine: 'auth'/);
+  assert.match(startKvm, /operation: 'interactive\.logon'/);
+  assert.match(startKvm, /principalSid: principal\.sid/);
+  // Failed or absent auto-logon falls back to the real login screen.
+  assert.match(startKvm, /WS\.shell\.lock\(\)/);
+  assert.doesNotMatch(startKvm, /P@ssw0rd/);
   assert.ok(indexSource.indexOf('js/core/runtime-bootstrap.js') < indexSource.indexOf('js/core/state.js'));
+});
+
+test('hosted is derived from window.__WINLAB_KVM__, no handshake or origin whitelist', async () => {
+  const machine = createFakeMachine();
+  const { window } = createRuntime({ kvm: createKvm(machine) });
+  assert.equal(window.WS.runtime.hosted, true);
+  assert.equal(window.WS.kvm.isActive(), true);
+
+  const init = await window.WS.runtime.start();
+  assert.equal(window.WS.runtime.status, 'ready');
+  assert.deepEqual([...init.labCapabilities], ['ad', 'dns']);
+  assert.equal(init.machineState.machineId, 'server-01');
+  assert.equal(init.machineState.computerName, 'SERVER01');
+  assert.equal(init.providerSnapshot, null);
+
+  const payload = window.WS.runtime.initPayload;
+  assert.equal(payload.labId, 'lab-1');
+  assert.equal(payload.machineId, 'server-01');
+  assert.equal(payload.runtimeId, 'kvm-server-01');
+
+  const standalone = createRuntime();
+  assert.equal(standalone.window.WS.runtime.hosted, false);
+  assert.equal(standalone.window.WS.runtime.initPayload, null);
+  const standaloneInit = await standalone.window.WS.runtime.start();
+  assert.equal(standaloneInit.machineState, null);
+});
+
+test('requestEngine dispatches in-memory to the WorldEngineDispatcher for the active machine', async () => {
+  const machine = createFakeMachine();
+  const kvm = createKvm(machine);
+  const { window } = createRuntime({ kvm });
+  await window.WS.runtime.start();
+
+  const result = await window.WS.runtime.requestEngine({
+    engine: 'network', operation: 'resolve', arguments: { name: 'dc01.corp.local' }
+  });
+  assert.equal(result.result.address, '10.10.0.10');
+  assert.equal(kvm.engineRequests.length, 1);
+  assert.equal(kvm.engineRequests[0].machineId, 'server-01');
+  assert.equal(kvm.engineRequests[0].request.operation, 'resolve');
+
+  const noDispatcher = createRuntime({ kvm: createKvm(machine, { requestEngine: undefined }) });
+  await assert.rejects(
+    noDispatcher.window.WS.runtime.requestEngine({ engine: 'auth', operation: 'interactive.logon' }),
+    { code: 'RuntimeNotReady' }
+  );
+});
+
+test('persistState writes the desktop slice to machine extension state and flushes', async () => {
+  const machine = createFakeMachine();
+  const kvm = createKvm(machine);
+  const { window } = createRuntime({ kvm });
+  await window.WS.runtime.start();
+
+  const state = {
+    meta: { version: 1, oobeDone: true },
+    system: { computerName: 'SERVER01' },
+    ad: { objects: [{ cn: 'must-not-duplicate' }] }
+  };
+  assert.equal(await window.WS.runtime.persistState(state), true);
+  const saved = machine.getExtensionState('desktop.state');
+  assert.equal(saved.system.computerName, 'SERVER01');
+  assert.equal('ad' in saved, false, 'AD directory state is never duplicated into the desktop slice');
+  assert.equal(kvm.world.persistence.flushCount, 1);
+  assert.equal(window.WS.runtime.persistenceOk, true);
+  assert.equal(window.WS.runtime.snapshotRevision, 1);
+
+  // start() returns the persisted desktop slice as the provider snapshot.
+  const init = await window.WS.runtime.start();
+  assert.equal(init.providerSnapshot.data.system.computerName, 'SERVER01');
+});
+
+test('persistState failure is reported, never reported as saved', async () => {
+  const machine = createFakeMachine();
+  const kvm = createKvm(machine);
+  kvm.world.persistence.flush = async () => { throw new Error('IndexedDB quota exceeded'); };
+  const { window } = createRuntime({ kvm });
+  await window.WS.runtime.start();
+
+  await assert.rejects(
+    window.WS.runtime.persistState({ meta: { version: 1 }, system: { computerName: 'SERVER01' } }),
+    /IndexedDB quota exceeded/
+  );
+  assert.equal(window.WS.runtime.persistenceOk, false);
+  assert.equal(kvm.errors.length, 1);
+});
+
+test('syncViewFromMachine hydrates identity, roles, services and NICs, and resyncs on machine events', async () => {
+  const machine = createFakeMachine();
+  machine.identity.domain = 'corp.local';
+  const { window } = createRuntime({ kvm: createKvm(machine) });
+  window.WS.state = {
+    system: { computerName: 'WIN-FAKE', workgroup: 'WORKGROUP', domain: null },
+    features: {},
+    services: { state: {} },
+    network: { nics: [] }
+  };
+  await window.WS.runtime.start();
+
+  assert.equal(window.WS.state.system.computerName, 'SERVER01');
+  assert.equal(window.WS.state.system.domain, 'corp.local');
+  assert.equal(window.WS.state.features['ad-domain-services'], 'Installed');
+  assert.equal(window.WS.state.features['dns'], 'Installed');
+  assert.equal(window.WS.state.services.state.NTDS.status, 'Running');
+  assert.equal(window.WS.state.services.state.DNS.status, 'Stopped');
+  assert.equal(window.WS.state.network.nics[0].ip, '10.10.0.10');
+  assert.deepEqual([...window.WS.state.network.nics[0].dns], ['10.10.0.10']);
+
+  machine.serviceList.find(s => s.name === 'NTDS').status = 'stopped';
+  machine.events.emit('services:changed');
+  assert.equal(window.WS.state.services.state.NTDS.status, 'Stopped');
+});
+
+test('callMachine operates directly on the active MachineKernel', async () => {
+  const machine = createFakeMachine();
+  const { window } = createRuntime({ kvm: createKvm(machine) });
+  await window.WS.runtime.start();
+
+  const state = await window.WS.runtime.callMachine('machine.get-state', {});
+  assert.equal(state.machineId, 'server-01');
+  assert.deepEqual([...state.installedRoles], ['AD-Domain-Services', 'DNS']);
+
+  await window.WS.runtime.callMachine('machine.set-service-state', { serviceName: 'DNS', status: 'running' });
+  assert.equal(machine.serviceList.find(s => s.name === 'DNS').status, 'running');
+
+  await window.WS.runtime.callMachine('machine.configure-nic', { interfaceId: 'nic-1', ip: '10.10.0.20' });
+  assert.equal(machine.nics[0].ip, '10.10.0.20');
+
+  await assert.rejects(window.WS.runtime.callMachine('machine.nope', {}), /NotSupported/);
+});
+
+test('autoLogon resolves the provisioned credential for the active machine only', async () => {
+  const machine = createFakeMachine();
+  const { window } = createRuntime({ kvm: createKvm(machine) });
+  await window.WS.runtime.start();
+  assert.deepEqual({ ...window.WS.runtime.autoLogon }, { username: 'Administrator', password: 'Password123!' });
+
+  const other = createFakeMachine({ id: 'server-02', displayName: 'SERVER02' });
+  other.identity.computerName = 'SERVER02';
+  const kvm = createKvm(other);
+  const second = createRuntime({ kvm });
+  await second.window.WS.runtime.start();
+  assert.equal(second.window.WS.runtime.autoLogon, null);
+});
+
+test('attachMachine switch records open windows on the previous machine volatile state', async () => {
+  const first = createFakeMachine();
+  const second = createFakeMachine({ id: 'server-02', displayName: 'SERVER02' });
+  second.identity.computerName = 'SERVER02';
+  const { window } = createRuntime({ kvm: createKvm(first) });
+  window.WS.wm = { list: () => [{ appId: 'dsa' }, { appId: 'dnsmgmt' }] };
+  await window.WS.runtime.start();
+
+  window.WS.kvm.attachMachine(second);
+  assert.deepEqual([...first.volatile.get('ui.openWindows')], ['dsa', 'dnsmgmt']);
+  assert.equal(window.WS.kvm.machine(), second);
+  assert.equal(window.WS.runtime.initPayload.machineId, 'server-02');
 });
 
 test('Hosted shell publishes lifecycle and persists before reboot and shutdown transitions', () => {
@@ -197,195 +340,6 @@ test('standalone mode does not start a Host handshake', () => {
   assert.equal(runtime.window.WS.runtime.hosted, false);
 });
 
-test('Hosted mode starts without a configured Host origin whitelist', async () => {
-  const runtime = createRuntime({ hostOrigins: [] });
-  const startPromise = runtime.window.WS.runtime.start();
-  startPromise.catch(() => {});
-  assert.equal(runtime.postedToParent.length, 1);
-  assert.equal(runtime.postedToParent[0].message.type, 'runtime.hello');
-});
-
-test('Hosted mode validates URL identifiers before sending hello', async () => {
-  const runtime = createRuntime({ search: '?hosted=1&labId=bad%20id&machineId=server-1&runtimeId=runtime-1' });
-  await assert.rejects(runtime.window.WS.runtime.start(), /valid labId/);
-  assert.equal(runtime.postedToParent.length, 0);
-});
-
-test('Hosted Runtime completes handshake, persists snapshots and correlates Engine requests', async () => {
-  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
-  const runtime = createRuntime();
-  const startPromise = runtime.window.WS.runtime.start();
-
-  assert.equal(runtime.postedToParent.length, 1);
-  assert.equal(runtime.postedToParent[0].message.type, 'runtime.hello');
-  assert.equal(runtime.postedToParent[0].targetOrigin, '*');
-
-  const port = new FakePort();
-  const parent = runtime.window.parent;
-  runtime.dispatch('message', {
-    source: parent,
-    origin: 'https://adlab.example.test',
-    data: { type: 'runtime.connect', protocolVersion: 1, ...ids, requestId: 'connect-1' },
-    ports: [port]
-  });
-  assert.equal(port.sent[0].type, 'runtime.ack');
-  assert.equal(port.sent[0].payload.phase, 'connected');
-
-  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
-  const init = await startPromise;
-  assert.equal(init.ownershipMode, 'legacy-isolated');
-  assert.equal(runtime.window.WS.runtime.status, 'awaiting-init');
-
-  const state = {
-    meta: { version: 1, oobeDone: false, bootCount: 0 },
-    system: { computerName: 'SERVER01', adminPassword: 'simulated-only' }
-  };
-  const attachPromise = runtime.window.WS.runtime.attachStore(state);
-  const initialized = port.sent.find(message => message.type === 'runtime.initialized');
-  const firstSnapshot = port.sent.find(message => message.type === 'runtime.state.snapshot');
-  assert.ok(initialized);
-  assert.equal(initialized.payload.ownershipMode, 'legacy-isolated');
-  assert.equal(firstSnapshot.payload.providerSnapshot.machineId, ids.machineId);
-  assert.equal(firstSnapshot.payload.providerSnapshot.providerId, 'winlab');
-  assert.equal(JSON.stringify(firstSnapshot.payload.providerSnapshot.data.system), JSON.stringify(state.system));
-
-  port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', { revision: 1 }));
-  await attachPromise;
-  assert.equal(runtime.window.WS.runtime.persistenceOk, true);
-  assert.equal(runtime.window.WS.runtime.lastPersistedRevision, 1);
-
-  const beforeRejectedSnapshot = port.sent.length;
-  await assert.rejects(runtime.window.WS.runtime.persistState({ ...state, ad: { objects: [] } }),
-    { code: 'LegacyDirectoryNotSupported' });
-  assert.equal(port.sent.length, beforeRejectedSnapshot);
-  assert.equal(runtime.window.WS.runtime.lastPersistedRevision, 1);
-
-  const enginePromise = runtime.window.WS.runtime.requestEngine({
-    engine: 'network',
-    operation: 'resolve',
-    arguments: { name: 'dc01.contoso.test' }
-  });
-  const engineRequest = port.sent.find(message => message.type === 'runtime.engine.request');
-  assert.ok(engineRequest);
-  port.receive(hostEnvelope(ids, 3, 'runtime.engine.response', {
-    ok: true,
-    result: { address: '192.168.10.10' }
-  }, engineRequest.requestId));
-  assert.deepEqual(await enginePromise, { address: '192.168.10.10' });
-
-  const factsPromise = runtime.window.WS.runtime.publishMachineFactsAndWait();
-  const factsRequest = port.sent.filter(message => message.type === 'runtime.machine-facts').at(-1);
-  assert.ok(factsRequest.requestId);
-  let factsAcknowledged = false;
-  factsPromise.then(() => { factsAcknowledged = true; });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(factsAcknowledged, false);
-  port.receive(hostEnvelope(ids, 4, 'runtime.machine-facts.persisted', {
-    ok: true, result: { revision: factsRequest.payload.revision }
-  }, factsRequest.requestId));
-  assert.equal(await factsPromise, factsRequest.payload.revision);
-
-
-  // Dirty notices carry the revision they precede so the Host can drop a
-  // stale notice that arrives after that snapshot persisted.
-  runtime.window.WS.runtime.markDirty(['events']);
-  const dirtyNotice = port.sent.filter(message => message.type === 'runtime.state.dirty').at(-1);
-  assert.equal(dirtyNotice.payload.revision, 1);
-
-  // A real state change still sends a new snapshot with the next revision.
-  const changedPromise = runtime.window.WS.runtime.persistState({ ...state, system: { ...state.system, computerName: 'SERVER02' } });
-  const changedSnapshot = port.sent.filter(message => message.type === 'runtime.state.snapshot').at(-1);
-  assert.equal(changedSnapshot.payload.providerSnapshot.revision, 2);
-  port.receive(hostEnvelope(ids, 5, 'runtime.state.persisted', { revision: 2 }));
-  assert.equal(await changedPromise, 2);
-  state.system.computerName = 'SERVER02';
-
-  runtime.window.WS.store = { save: () => runtime.window.WS.runtime.persistState(state) };
-  runtime.window.WS.shell = {};
-  const snapshotsBeforeFlush = port.sent.filter(message => message.type === 'runtime.state.snapshot').length;
-  port.receive(hostEnvelope(ids, 6, 'runtime.control', { operation: 'flush' }, 'flush-1'));
-  await new Promise(resolve => setImmediate(resolve));
-  // Identical state: flush must not send a new snapshot or bump revision.
-  assert.equal(port.sent.filter(message => message.type === 'runtime.state.snapshot').length, snapshotsBeforeFlush);
-  assert.equal(runtime.window.WS.runtime.snapshotRevision, 2);
-  port.receive(hostEnvelope(ids, 7, 'runtime.state.persisted', { revision: 2 }));
-  await new Promise(resolve => setImmediate(resolve));
-  const flushAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'flush-1');
-  assert.ok(flushAck);
-  assert.equal(flushAck.payload.ok, true);
-  assert.equal(runtime.window.WS.runtime.persistenceOk, true);
-
-  port.receive({
-    ...hostEnvelope(ids, 8, 'runtime.control', { operation: 'flush' }, 'stale-runtime'),
-    runtimeId: 'runtime-old'
-  });
-  const error = port.sent.at(-1);
-  assert.equal(error.type, 'runtime.error');
-  assert.equal(error.payload.code, 'InvalidMessage');
-
-  const snapshotsBeforeDispose = port.sent.filter(message => message.type === 'runtime.state.snapshot').length;
-  port.receive(hostEnvelope(ids, 9, 'runtime.control', { operation: 'dispose' }, 'dispose-1'));
-  await new Promise(resolve => setImmediate(resolve));
-  // Dispose with unchanged state also reuses the persisted revision.
-  assert.equal(port.sent.filter(message => message.type === 'runtime.state.snapshot').length, snapshotsBeforeDispose);
-  assert.equal(runtime.window.WS.runtime.snapshotRevision, 2);
-  port.receive(hostEnvelope(ids, 10, 'runtime.state.persisted', { revision: 2 }));
-  await new Promise(resolve => setImmediate(resolve));
-  const disposeAck = port.sent.find(message => message.type === 'runtime.ack' && message.requestId === 'dispose-1');
-  assert.ok(disposeAck);
-  assert.equal(disposeAck.payload.operation, 'dispose');
-  assert.equal(runtime.window.WS.runtime.status, 'unmounted');
-  assert.equal(port.closed, false, 'The Host owns closing the MessagePort after receiving the acknowledgement.');
-});
-
-
-test('Hosted Runtime does not report a snapshot saved when the Host rejects persistence', async () => {
-  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
-  const runtime = createRuntime();
-  const startPromise = runtime.window.WS.runtime.start();
-  const port = new FakePort();
-
-  runtime.dispatch('message', {
-    source: runtime.window.parent,
-    origin: 'https://adlab.example.test',
-    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
-    ports: [port]
-  });
-  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
-  await startPromise;
-
-  const attachPromise = runtime.window.WS.runtime.attachStore({
-    meta: { version: 1 },
-    system: { computerName: 'SERVER01' }
-  });
-  port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', {
-    revision: 1,
-    ok: false,
-    error: { message: 'IndexedDB quota exceeded' }
-  }));
-  await assert.rejects(attachPromise, /IndexedDB quota exceeded/);
-  assert.equal(runtime.window.WS.runtime.persistenceOk, false);
-});
-
-test('Runtime accepts a connect message from any embedding parent origin', async () => {
-  const runtime = createRuntime();
-  const startPromise = runtime.window.WS.runtime.start();
-  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
-  const port = new FakePort();
-
-  runtime.dispatch('message', {
-    source: runtime.window.parent,
-    origin: 'https://evil.example.test',
-    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
-    ports: [port]
-  });
-  assert.equal(port.sent.length, 1);
-  assert.equal(port.sent[0].type, 'runtime.ack');
-  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
-  await startPromise;
-  assert.equal(runtime.window.WS.runtime.status, 'awaiting-init');
-});
-
 test('Hosted state store never reads or writes shared localStorage', async () => {
   const persisted = [];
   const window = {
@@ -443,128 +397,6 @@ test('Hosted state store never reads or writes shared localStorage', async () =>
   assert.equal(await window.WS.store.applyState({ meta: { version: 1 }, ad: null, sample: { value: 3 } }), true);
   assert.equal(window.WS.state.sample.value, 3);
   assert.equal(persisted.length, 2);
-});
-
-test('Guest hydrates system, network, roles, and services from Host MachineStateProjection and live runtime.machine.sync', async () => {
-  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
-  const runtime = createRuntime();
-  const changedTopics = [];
-  runtime.window.WS.state = {
-    meta: { version: 1 },
-    system: {
-      computerName: 'WIN-FAKE12345',
-      pendingComputerName: null,
-      workgroup: 'WORKGROUP',
-      domain: null,
-      domainRole: 'StandaloneServer'
-    },
-    features: { installed: { 'FileAndStorage-Services': true }, pending: {} },
-    services: { state: { NTDS: { startup: 'Automatic', status: 'Stopped', logon: 'Local System', logonIdentity: null } }, custom: [] },
-    network: { adapters: [{ name: 'Ethernet', ifIndex: 6, mac: '00-00-00-00-00-00', enabled: true, connected: true, dhcp: true, ip: '192.168.1.100', prefix: 24, gateway: '192.168.1.1', dnsServers: ['192.168.1.1'], dnsSuffix: '' }] }
-  };
-  runtime.window.WS.store = {
-    changed(...topics) { changedTopics.push(...topics.flat()); }
-  };
-
-  const startPromise = runtime.window.WS.runtime.start();
-  const port = new FakePort();
-  runtime.dispatch('message', {
-    source: runtime.window.parent,
-    origin: 'https://adlab.example.test',
-    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
-    ports: [port]
-  });
-
-  const dcProjection = {
-    machineId: 'server-1',
-    revision: 3,
-    computerName: 'DC01',
-    workgroup: 'WORKGROUP',
-    domain: 'corp.local',
-    netbiosName: 'CORP',
-    domainRole: 'PrimaryDomainController',
-    domainId: 'dom-1',
-    domainControllerId: 'dc-1',
-    nics: [{
-      interfaceId: 'nic-server-1',
-      interfaceIndex: 1,
-      name: 'Ethernet',
-      macAddress: '02-AD-00-00-00-01',
-      enabled: true,
-      dhcp: false,
-      ip: '10.10.0.10',
-      prefixLength: 24,
-      gateway: '10.10.0.1',
-      dnsServers: ['10.10.0.10'],
-      searchSuffixes: ['corp.local']
-    }],
-    installedRoles: ['AD-Domain-Services', 'DNS'],
-    windowsServices: { NTDS: 'running', DNS: 'running' }
-  };
-
-  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids, { machineState: dcProjection })));
-  const init = await startPromise;
-  assert.equal(init.machineState.computerName, 'DC01');
-
-  runtime.window.WS.runtime.applyMachineProjection(init.machineState, { notify: false });
-  assert.equal(runtime.window.WS.state.system.computerName, 'DC01');
-  assert.equal(runtime.window.WS.state.system.domain, 'corp.local');
-  assert.equal(runtime.window.WS.state.system.domainRole, 'PrimaryDomainController');
-  assert.equal(runtime.window.WS.state.system.hostedPromotion.netbiosName, 'CORP');
-  assert.equal(runtime.window.WS.state.features.installed['AD-Domain-Services'], true);
-  assert.equal(runtime.window.WS.state.features.installed['DNS'], true);
-  assert.equal(runtime.window.WS.state.services.state.NTDS.status, 'Running');
-  assert.equal(runtime.window.WS.state.network.adapters[0].ip, '10.10.0.10');
-  assert.deepEqual(runtime.window.WS.state.network.adapters[0].dnsServers, ['10.10.0.10']);
-  assert.equal(changedTopics.length, 0);
-
-  // Attach store and acknowledge snapshot
-  const attachPromise = runtime.window.WS.runtime.attachStore(runtime.window.WS.state);
-  const snapMsg = port.sent.find(m => m.type === 'runtime.state.snapshot');
-  assert.ok(snapMsg);
-  port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', { revision: snapMsg.payload.providerSnapshot.revision, ok: true }));
-  await attachPromise;
-
-  // Live runtime.machine.sync from Host updates Guest state and emits store change topics
-  port.receive(hostEnvelope(ids, 3, 'runtime.machine.sync', {
-    machineState: {
-      ...dcProjection,
-      revision: 4,
-      windowsServices: { NTDS: 'stopped', DNS: 'running' }
-    }
-  }));
-  assert.equal(runtime.window.WS.state.services.state.NTDS.status, 'Stopped');
-  assert.deepEqual(changedTopics, ['system', 'network', 'features', 'services']);
-
-  // callMachine sends engine: 'machine' request over MessagePort
-  const callPromise = runtime.window.WS.runtime.callMachine('machine.set-service-state', { serviceName: 'NTDS', status: 'running' });
-  const reqMsg = port.sent.find(m => m.type === 'runtime.engine.request' && m.payload.engine === 'machine');
-  assert.ok(reqMsg);
-  assert.equal(reqMsg.payload.operation, 'machine.set-service-state');
-  port.receive(hostEnvelope(ids, 4, 'runtime.engine.response', { ok: true, result: dcProjection }, reqMsg.requestId));
-  const res = await callPromise;
-  assert.equal(res.computerName, 'DC01');
-
-  // Mid-promotion the Host projection still reports domain: null (the DC is
-  // not active yet). That must not delete the Guest's pending promotion
-  // record, or promotion completion dereferences undefined (.status).
-  const sys = runtime.window.WS.state.system;
-  sys.hostedPromotion = { status: 'pending', domainId: 'dom-2', domainControllerId: 'dc-2', dnsName: 'new.local', netbiosName: 'NEW' };
-  runtime.window.WS.runtime.applyMachineProjection(
-    { ...dcProjection, revision: 5, domain: null, netbiosName: null, domainId: null, domainControllerId: null, domainRole: 'StandaloneServer' },
-    { notify: false }
-  );
-  assert.equal(sys.hostedPromotion.status, 'pending');
-  assert.equal(sys.hostedPromotion.domainControllerId, 'dc-2');
-
-  // Once promotion completes, a no-domain projection is a real demotion/reset
-  // signal and clears the stale record.
-  sys.hostedPromotion.status = 'complete';
-  runtime.window.WS.runtime.applyMachineProjection(
-    { ...dcProjection, revision: 6, domain: null, netbiosName: null, domainId: null, domainControllerId: null, domainRole: 'StandaloneServer' },
-    { notify: false }
-  );
-  assert.equal(sys.hostedPromotion, undefined);
 });
 
 test('joined member logon defaults to the domain even if Guest state lost it', () => {
