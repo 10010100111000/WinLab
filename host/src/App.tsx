@@ -33,7 +33,7 @@ import { ExternalArrowIcon, TopologyIcon } from './components/lab/icons';
 
 const BloodHoundModal = lazy(() => import('./components/bloodhound/BloodHoundModal'));
 
-const RUNTIME_URL = import.meta.env.VITE_WINLAB_RUNTIME_URL || 'http://localhost:4173/index.html';
+const RUNTIME_URL = new URL(import.meta.env.VITE_WINLAB_RUNTIME_URL || 'http://localhost:4173/index.html', window.location.href).href;
 const PROGRESS_STORAGE_KEY = 'winlab.taskProgress.v1';
 
 function isTransitioning(state: MachineRecord['powerState']): boolean {
