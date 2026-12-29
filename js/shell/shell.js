@@ -539,6 +539,25 @@
     // User policy is processed at sign-in. Hosted mode must ask the Host
     // Directory for the authenticated principal; it must never consult a local AD snapshot.
     if (WS.runtime?.hosted) {
+      if (WS.protocol?.lsass && !WS.session.logonId) {
+        const localSid = WS.session.principalSid
+          || (WS.sec?.localUserSid ? WS.sec.localUserSid(user) : null)
+          || 'S-1-5-21-0-0-0-500';
+        const isAdmin = String(user || '').toLowerCase() === 'administrator'
+          || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
+            s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));
+        WS.protocol.lsass.registerSession({
+          username: user,
+          domain: WS.session.domain || WS.state.system.computerName,
+          principalSid: localSid,
+          logonType: 'Interactive',
+          authPackage: WS.session.authenticationType === 'kerberos' ? 'Kerberos' : 'NTLM',
+          logonServer: WS.state.system.computerName,
+          isAdmin
+        }).then(res => {
+          if (res?.session?.logonId) WS.session.logonId = res.session.logonId;
+        }).catch(() => {});
+      }
       if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
         .catch(error => console.error('Hosted user Group Policy processing failed at sign-in', error));
     } else if (WS.gpo) {

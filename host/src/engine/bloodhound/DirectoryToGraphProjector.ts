@@ -5,15 +5,18 @@ import type {
   SecurityDescriptor
 } from '../../types';
 
+import type { LsassLogonSession } from '../security/LsassSessionEngine';
+
 export type BhNodeKind = 'Domain' | 'OU' | 'GPO' | 'Computer' | 'User' | 'Group';
 
-export type BhEdgeCategory = 'structure' | 'membership' | 'acl' | 'replication';
+export type BhEdgeCategory = 'structure' | 'membership' | 'acl' | 'replication' | 'session';
 
 export type BhEdgeKind =
   | 'Contains'
   | 'MemberOf'
   | 'GpLink'
   | 'Replication'
+  | 'HasSession'
   | 'GenericAll'
   | 'WriteDacl'
   | 'WriteOwner'
@@ -143,7 +146,8 @@ function extractAclEdgeKinds(ace: SecurityDescriptor['dacl'][number]): BhEdgeKin
 export function projectLabToBloodHoundGraph(
   lab: LabRecord,
   machines: MachineRecord[],
-  fallbackDomain: string
+  fallbackDomain: string,
+  lsassSessions: LsassLogonSession[] = []
 ): BhGraph {
   const domains = Object.values(lab.runtimeState.domains);
   const replicas = Object.values(lab.runtimeState.directoryReplicas);
@@ -352,6 +356,25 @@ export function projectLabToBloodHoundGraph(
         addEdge(dcIds[i], dcIds[j], 'Replication', 'replication');
         addEdge(dcIds[j], dcIds[i], 'Replication', 'replication');
       }
+    }
+  }
+
+  // 5. Active LSASS logon sessions -> Computer --HasSession--> User
+  for (const session of lsassSessions) {
+    if (session.state !== 'Active' || session.logonId === '0x3e7' || session.principalSid === 'S-1-5-18') {
+      continue;
+    }
+    const compNode = nodes.find(n => n.kind === 'Computer' && n.machineId === session.machineId);
+    if (!compNode) continue;
+    const userNodeId =
+      nodeIdBySid.get(session.principalSid) ||
+      nodes.find(
+        n =>
+          n.kind === 'User' &&
+          String(n.properties.sAMAccountName || n.label).toLowerCase() === session.username.toLowerCase()
+      )?.id;
+    if (userNodeId) {
+      addEdge(compNode.id, userNodeId, 'HasSession', 'session');
     }
   }
 

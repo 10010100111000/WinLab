@@ -14,6 +14,7 @@ import {
   runBuiltInQuery,
   type BuiltInQueryId
 } from '../../engine/bloodhound/AttackPathEngine';
+import type { LsassLogonSession } from '../../engine/security/LsassSessionEngine';
 import { CloseIcon, TopologyIcon } from '../lab/icons';
 
 export interface BloodHoundModalProps {
@@ -22,6 +23,7 @@ export interface BloodHoundModalProps {
   machines: MachineRecord[];
   activeMachineId: string;
   fallbackDomain: string;
+  lsassSessions?: LsassLogonSession[];
   onClose: () => void;
   onSelectMachine?: (machineId: string) => void;
 }
@@ -39,6 +41,7 @@ const ALL_CATEGORIES: Array<{ id: BhEdgeCategory; label: string }> = [
   { id: 'structure', label: 'Structure' },
   { id: 'membership', label: 'Membership' },
   { id: 'acl', label: 'ACL' },
+  { id: 'session', label: 'Sessions' },
   { id: 'replication', label: 'Replication' }
 ];
 
@@ -48,6 +51,7 @@ export default function BloodHoundModal({
   machines,
   activeMachineId,
   fallbackDomain,
+  lsassSessions = [],
   onClose,
   onSelectMachine
 }: BloodHoundModalProps) {
@@ -60,12 +64,12 @@ export default function BloodHoundModal({
   const [pathSource, setPathSource] = useState('');
   const [pathTarget, setPathTarget] = useState('');
   const [enabledCategories, setEnabledCategories] = useState<Set<BhEdgeCategory>>(
-    () => new Set<BhEdgeCategory>(['structure', 'membership', 'acl', 'replication'])
+    () => new Set<BhEdgeCategory>(['structure', 'membership', 'acl', 'session', 'replication'])
   );
 
   const graph = useMemo(
-    () => projectLabToBloodHoundGraph(lab, machines, fallbackDomain),
-    [lab, machines, fallbackDomain]
+    () => projectLabToBloodHoundGraph(lab, machines, fallbackDomain, lsassSessions),
+    [lab, machines, fallbackDomain, lsassSessions]
   );
 
   const activePath = useMemo(() => {
@@ -240,6 +244,14 @@ export default function BloodHoundModal({
           style: {
             'line-color': '#a78bfa',
             'target-arrow-color': '#a78bfa'
+          }
+        },
+        {
+          selector: 'edge.cat-session',
+          style: {
+            'line-color': '#fbbf24',
+            'target-arrow-color': '#fbbf24',
+            'line-style': 'dotted'
           }
         },
         {

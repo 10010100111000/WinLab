@@ -293,6 +293,27 @@
         return request('protocol', 'kerberos.cache.purge', {}).then(response => response.result);
       }
     },
+    lsass: {
+      listSessions() {
+        return request('security', 'lsass.sessions.list', {}).then(response => response.result);
+      },
+      currentSession() {
+        return request('security', 'lsass.session.current', {}).then(response => response.result);
+      },
+      registerSession(args) {
+        return request('security', 'lsass.session.register', args || {}).then(response => response.result);
+      },
+      enablePrivilege(privilege, logonId) {
+        return request('security', 'lsass.privilege.enable', {
+          privilege, ...(logonId ? { logonId } : {})
+        }).then(response => response.result);
+      },
+      readCredentials(logonId) {
+        return request('security', 'lsass.credentials.read', {
+          ...(logonId ? { logonId } : {})
+        }).then(response => response.result);
+      }
+    },
     ldap: {
       rootDse(serverAddress, attributes = []) {
         return request('protocol', 'ldap.rootdse', { serverAddress, attributes }).then(response => response.result);

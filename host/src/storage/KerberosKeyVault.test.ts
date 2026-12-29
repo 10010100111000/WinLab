@@ -125,4 +125,19 @@ describe('Kerberos Key Vault', () => {
     expect(await vault.currentReference(userScope)).toBeNull();
     expect(await vault.deleteKeySet(userScope, reference)).toBe(false);
   });
+
+  it('derives standard Windows NT hash (MD4 UTF-16LE), seals it, and zeroes the buffer after callback', async () => {
+    const storage = new MemoryKerberosKeyStorage();
+    const vault = new KerberosKeyVault(storage);
+    const reference = await vault.createPasswordKeySet(userScope, 'password');
+    let capturedNt: Uint8Array | undefined;
+    const ntHex = await vault.withKeySet(userScope, reference, keys => {
+      capturedNt = keys.ntHash;
+      return keys.ntHash ? hex(keys.ntHash) : '';
+    });
+    expect(ntHex).toBe('8846f7eaee8fb117ad06bdd830b7586c');
+    expect(capturedNt && [...capturedNt].every(byte => byte === 0)).toBe(true);
+    const stored = storage.records.get(reference.id)!;
+    expect(JSON.stringify(stored)).not.toContain('8846f7eaee8fb117ad06bdd830b7586c');
+  });
 });

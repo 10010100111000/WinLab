@@ -100,7 +100,7 @@ export const RuntimeLifecycleEventSchema = z.object({
 export type RuntimeLifecycleEvent = z.infer<typeof RuntimeLifecycleEventSchema>;
 
 export const RuntimeEngineRequestSchema = z.object({
-  engine: z.enum(['network', 'directory', 'protocol', 'auth']),
+  engine: z.enum(['network', 'directory', 'protocol', 'auth', 'security']),
   operation: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/),
   target: z.object({
     machineId: z.string().optional(),

@@ -22,6 +22,7 @@ import {
 } from './engine/validation/LabEvaluator';
 import { resetLabToSpecBaseline } from './engine/provisioning/LabProvisioner';
 import { hostPlugins } from './engine/plugins/PluginRegistry';
+import { LsassSessionEngine } from './engine/security/LsassSessionEngine';
 import { LabTitleBar } from './components/lab/LabTitleBar';
 import { VmTabs, type MachineMenuAction } from './components/lab/VmTabs';
 import { TaskPanel, type TaskPanelView } from './components/lab/TaskPanel';
@@ -75,6 +76,7 @@ function loadSavedProgress(labId: string): LabProgressState {
 
 export default function App() {
   const repository = useMemo(() => new LabRepository(), []);
+  const lsassSessionEngine = useMemo(() => new LsassSessionEngine(), []);
   const runtimeContainer = useRef<HTMLDivElement | null>(null);
   const vmSectionRef = useRef<HTMLElement | null>(null);
   const mainSplitRef = useRef<HTMLElement | null>(null);
@@ -277,7 +279,7 @@ export default function App() {
       onError: error => {
         if (!cancelled) markMachineError(activeMachine.id, error);
       }
-    });
+    }, lsassSessionEngine);
     adapterRef.current = adapter;
 
     void (async () => {
@@ -542,6 +544,7 @@ export default function App() {
         adapterRef.current = null;
       }
       const freshLab = await resetLabToSpecBaseline(spec, repository);
+      lsassSessionEngine.clearLab(spec.id);
       setLab(freshLab);
       setActiveMachineId(getMachineRecords(freshLab)[0]?.id || '');
       setResetGeneration(g => g + 1);
@@ -717,6 +720,7 @@ export default function App() {
             machines={machines}
             activeMachineId={activeMachineId}
             fallbackDomain={spec.domain || 'contoso.local'}
+            lsassSessions={lsassSessionEngine.listSessions(lab.metadata.id)}
             onClose={() => setTopoOpen(false)}
             onSelectMachine={machineId => void selectMachine(machineId)}
           />
