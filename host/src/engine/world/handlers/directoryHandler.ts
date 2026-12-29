@@ -132,13 +132,17 @@ export async function handleDirectoryEngineRequest(
               sourceMachineId: server, sourcePort: 389, destinationAddress: delivery.result.sourceAddress,
               destinationPort: delivery.result.sourcePort, payload: fragment,
               correlationId: requestCorrelationId
-            }, true);
+            }, true, packet => {
+              if (packet.dstMachineId !== ctx.identity.machineId || !(packet.payload instanceof Uint8Array)) {
+                throw new Error('LDAP response reached an unexpected endpoint.');
+              }
+              responseBytes.set(packet.payload, offset);
+            });
             if (!reverse.ok || reverse.result.destinationMachineId !== ctx.identity.machineId) {
               ctx.sendResponse({ ok: false, error: { code: 'LDAP_RESPONSE_UNREACHABLE',
                 message: reverse.ok ? 'LDAP response did not return to the calling machine.' : reverse.error.message } });
               return true;
             }
-            responseBytes.set(fragment, offset);
           }
           const response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(responseBytes)) as Parameters<typeof ctx.sendResponse>[0];
           ctx.sendResponse(response);

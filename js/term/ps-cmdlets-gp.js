@@ -197,10 +197,10 @@
 
   hostedCommands['Invoke-GPUpdate'] = async (ctx, p) => {
     if (p.Computer && !['localhost', WS.sys.name.toLowerCase()].includes(toStr(p.Computer).split('.')[0].toLowerCase())) {
-      throw new Error('Remote Group Policy scheduling is unavailable.');
+      ctx.throw({ message: 'Remote Group Policy scheduling is unavailable.', category: 'OperationTimeout', exception: 'COMException', id: 'COMException,' + cls(ctx.name) });
     }
     if (p.AsJob || p.Boot || p.LogOff || p.Sync || p.RandomDelayInMinutes) {
-      throw new Error('Group Policy refresh supports synchronous local processing.');
+      ctx.throw({ message: 'Group Policy refresh supports synchronous local processing.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(ctx.name) });
     }
     const sides = p.Target ? [p.Target.toLowerCase()] : ['computer', 'user'];
     const result = await WS.directory.refreshPolicies({ target: p.Target?.toLowerCase() || 'both', force: !!p.Force });
@@ -246,7 +246,7 @@
   const gpCmd = def => PS.cmdlet({
     module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
     async process(ctx, p, item) {
-      if (!WS.directory?.available()) throw new Error('The Directory connection is unavailable.');
+      if (!WS.directory || (WS.directory.available && !WS.directory.available())) throw new Error('The Directory connection is unavailable.');
       const command = hostedCommands[def.name];
       if (!command) ctx.throw({ message: 'The Directory engine does not implement ' + def.name + '.',
         category: 'NotImplemented', exception: 'NotSupportedException', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(def.name) });
@@ -280,7 +280,7 @@
   gpCmd({ name: 'Set-GPInheritance', shouldProcess: true, synopsis: 'Blocks or unblocks inheritance for a specified domain or OU.', params: { Target: { mandatory: true, pos: 0 }, IsBlocked: { mandatory: true, pos: 1, type: 'enum', values: ['Yes', 'No'] }, ...COMMON } });
   gpCmd({ name: 'Get-GPPermission', synopsis: 'Gets the permission level for one or more security principals on a specified GPO.', params: { ...NAME, TargetName: {}, TargetType: { type: 'enum', values: ['Computer', 'User', 'Group'] }, All: { type: 'switch' }, ...COMMON } });
   gpCmd({ name: 'Set-GPPermission', shouldProcess: true, synopsis: 'Grants a level of permissions to a security principal for one GPO or for all the GPOs in a domain.',
-    params: { ...NAME, All: { type: 'switch' }, PermissionLevel: { mandatory: true, type: 'enum', values: ['GpoRead', 'GpoApply', 'GpoEdit', 'GpoEditDeleteModifySecurity', 'WmiFilterEdit', 'WmiFilterEditAll', 'WmiFilterCustom', 'StarterGpoRead', 'StarterGpoEdit', 'StarterGpoEditDeleteModifySecurity', 'StarterGpoCustom', 'None'] } });
+    params: { ...NAME, All: { type: 'switch' }, PermissionLevel: { mandatory: true, type: 'enum', values: ['GpoRead', 'GpoApply', 'GpoEdit', 'GpoEditDeleteModifySecurity', 'WmiFilterEdit', 'WmiFilterEditAll', 'WmiFilterCustom', 'StarterGpoRead', 'StarterGpoEdit', 'StarterGpoEditDeleteModifySecurity', 'StarterGpoCustom', 'None'] }, TargetName: { mandatory: true }, TargetType: { mandatory: true, type: 'enum', values: ['Computer', 'User', 'Group'] }, Replace: { type: 'switch' }, ...COMMON } });
   gpCmd({ name: 'Get-GPRegistryValue', synopsis: 'Retrieves one or more registry-based policy settings under either Computer Configuration or User Configuration in a GPO.', params: { ...NAME, Key: { mandatory: true }, ValueName: {}, ...COMMON } });
   gpCmd({ name: 'Set-GPRegistryValue', shouldProcess: true, synopsis: 'Configures one or more registry-based policy settings under either Computer Configuration or User Configuration in a GPO.',
     params: { ...NAME, Key: { mandatory: true }, ValueName: { type: 'string[]' }, Type: { type: 'enum', values: ['String', 'ExpandString', 'Binary', 'DWord', 'MultiString', 'QWord'] }, Value: { type: 'object' }, Additive: { type: 'switch' }, ...COMMON } });

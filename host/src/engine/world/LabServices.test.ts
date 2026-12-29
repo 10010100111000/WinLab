@@ -7,9 +7,9 @@ import { registerBuiltinPlugins } from '../plugins/builtinPlugins';
 import { UnifiedProvisioner } from '../provisioning/UnifiedProvisioner';
 import { InMemoryPersistenceDriver } from './PersistenceQueue';
 import type { WorldPersistentSnapshot } from './LabWorld';
-import { WorldEngineDispatcher } from './WorldEngineDispatcher';
+import { LabServices } from './LabServices';
 
-describe('WorldEngineDispatcher (same-space direct dispatch)', () => {
+describe('LabServices machine-bound clients', () => {
   it('authenticates local interactive logon via real MachineSamEngine with real SID and rejects wrong password', async () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
@@ -18,12 +18,11 @@ describe('WorldEngineDispatcher (same-space direct dispatch)', () => {
     const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
 
     const repository = new LabRepository();
-    const dispatcher = new WorldEngineDispatcher(world, repository, FIRST_DOMAIN_LAB);
-    await dispatcher.ensureReady();
+    const services = new LabServices(world, repository, FIRST_DOMAIN_LAB);
+    const client = services.clientFor(world.getMachine('server-01')!);
 
     // Valid credential seeded from FIRST_DOMAIN_LAB
-    const okResp = await dispatcher.dispatch('server-01', {
-      engine: 'auth',
+    const okResp = await client.auth({
       operation: 'interactive.logon',
       arguments: { username: 'Administrator', password: 'Password123!' }
     });
@@ -39,8 +38,7 @@ describe('WorldEngineDispatcher (same-space direct dispatch)', () => {
     expect(result.principal.sid).not.toBe('S-1-5-21-0-0-0-500');
 
     // Wrong password must fail authentication cleanly
-    const badResp = await dispatcher.dispatch('server-01', {
-      engine: 'auth',
+    const badResp = await client.auth({
       operation: 'interactive.logon',
       arguments: { username: 'Administrator', password: 'WrongPassword!' }
     });
@@ -49,7 +47,7 @@ describe('WorldEngineDispatcher (same-space direct dispatch)', () => {
     await repository.close();
   });
 
-  it('dispatches directory, network, security, and machine requests without RuntimeNotReady', async () => {
+  it('serves local machine requests and rejects direct remote targets', async () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
@@ -57,20 +55,18 @@ describe('WorldEngineDispatcher (same-space direct dispatch)', () => {
     const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
 
     const repository = new LabRepository();
-    const dispatcher = new WorldEngineDispatcher(world, repository, FIRST_DOMAIN_LAB);
-    await dispatcher.ensureReady();
+    const services = new LabServices(world, repository, FIRST_DOMAIN_LAB);
+    const client = services.clientFor(world.getMachine('server-01')!);
 
     // Public directory metadata call succeeds
-    const dirResp = await dispatcher.dispatch('server-01', {
-      engine: 'directory',
+    const dirResp = await client.directory({
       operation: 'domain.list',
       arguments: {}
     });
     expect(dirResp.ok).toBe(true);
 
     // Unauthenticated directory object read is properly gated (AuthenticationRequired, NOT RuntimeNotReady)
-    const gatedResp = await dispatcher.dispatch('server-01', {
-      engine: 'directory',
+    const gatedResp = await client.directory({
       operation: 'object.search',
       arguments: { filter: '(objectClass=user)' }
     });
@@ -78,16 +74,20 @@ describe('WorldEngineDispatcher (same-space direct dispatch)', () => {
     expect((gatedResp.error as { code?: string }).code).toBe('AuthenticationRequired');
 
     // Machine projection works
-    const machineResp = await dispatcher.dispatch('server-01', {
-      engine: 'machine',
+    const machineResp = await client.machine({
       operation: 'machine.get-state',
       arguments: {}
     });
     expect(machineResp.ok).toBe(true);
+    const remoteResp = await client.machine({
+      operation: 'machine.get-state',
+      target: { machineId: 'another-machine' },
+      arguments: {}
+    });
+    expect(remoteResp).toMatchObject({ ok: false, error: { code: 'InvalidReference' } });
 
     // LSASS session listing works
-    const secResp = await dispatcher.dispatch('server-01', {
-      engine: 'security',
+    const secResp = await client.security({
       operation: 'lsass.sessions.list',
       arguments: {}
     });

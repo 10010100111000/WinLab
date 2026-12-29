@@ -10,7 +10,7 @@ import {
 } from './engine/provisioning/UnifiedProvisioner';
 import { LabRepository } from './storage/LabRepository';
 import { LabWorld, type WorldPersistentSnapshot } from './engine/world/LabWorld';
-import { WorldEngineDispatcher } from './engine/world/WorldEngineDispatcher';
+import { LabServices } from './engine/world/LabServices';
 import { IndexedDbPersistenceDriver } from './engine/world/PersistenceQueue';
 import {
   evaluateWorldCheckRule,
@@ -99,7 +99,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
 
   const [world, setWorld] = useState<LabWorld | null>(null);
-  const [dispatcher, setDispatcher] = useState<WorldEngineDispatcher | null>(null);
+  const [labServices, setLabServices] = useState<LabServices | null>(null);
   const [worldTick, setWorldTick] = useState(0);
   const [activeMachineId, setActiveMachineId] = useState('');
   const [runtimeError, setRuntimeError] = useState('');
@@ -193,8 +193,8 @@ export default function App() {
           activeWorld = provisioned.world;
         }
 
-        const activeDispatcher = new WorldEngineDispatcher(activeWorld, repository, spec);
-        await activeDispatcher.ensureReady();
+        const activeServices = new LabServices(activeWorld, repository, spec);
+        await activeServices.ensureReady();
         if (cancelled) return;
         const firstMachine = activeWorld.listMachines()[0];
         if (firstMachine) {
@@ -204,7 +204,7 @@ export default function App() {
           }
         }
         setWorld(activeWorld);
-        setDispatcher(activeDispatcher);
+        setLabServices(activeServices);
         setActiveMachineId(activeWorld.activeMachineId ?? '');
         setWorldTick(n => n + 1);
       } catch (error) {
@@ -260,12 +260,12 @@ export default function App() {
 
   const [bloodHoundLab, setBloodHoundLab] = useState<LabRecord | null>(null);
   useEffect(() => {
-    if (!topoOpen || !dispatcher || !world) return;
+    if (!topoOpen || !labServices || !world) return;
     let disposed = false;
     setBloodHoundLab(null);
     const refresh = async () => {
       try {
-        const lab = await dispatcher.repository.getLab(world.id);
+        const lab = await labServices.repository.getLab(world.id);
         if (!disposed) setBloodHoundLab(lab);
       } catch (error) {
         if (!disposed) setRuntimeError(error instanceof Error ? error.message : String(error));
@@ -274,7 +274,7 @@ export default function App() {
     void refresh();
     const timer = setInterval(refresh, 1000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [topoOpen, dispatcher, world]);
+  }, [topoOpen, labServices, world]);
 
   const selectMachine = useCallback(
     async (machineId: string) => {
@@ -518,11 +518,11 @@ export default function App() {
           />
 
           <div className="vm-display">
-            {dispatcher ? (
+            {labServices ? (
               <KvmDesktopHost
                 world={world}
                 registry={hostPlugins}
-                dispatcher={dispatcher}
+                labServices={labServices}
                 credentials={spec.credentials}
                 activeMachine={activeKernel}
                 powerState={activeKernel?.powerState ?? null}
@@ -605,7 +605,7 @@ export default function App() {
         />
       </main>
 
-      {topoOpen && bloodHoundLab && dispatcher && world && (
+      {topoOpen && bloodHoundLab && labServices && world && (
         <Suspense
           fallback={
             <div className="topo-overlay">
@@ -618,7 +618,7 @@ export default function App() {
             lab={bloodHoundLab}
             machines={machines}
             activeMachineId={activeMachineId}
-            lsassSessions={dispatcher.lsassSessionEngine.listSessions(world.id)}
+            lsassSessions={labServices.lsassSessionEngine.listSessions(world.id)}
             onClose={() => setTopoOpen(false)}
             onSelectMachine={machineId => void selectMachine(machineId)}
           />

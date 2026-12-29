@@ -1,6 +1,6 @@
 /* Single-runtime KVM bridge (Zero iframe, zero MessageChannel).
  * Connects the reused Windows desktop shell (window.WS) directly to the live
- * LabWorld, MachineKernel, and WorldEngineDispatcher objects in the same JS memory space.
+ * LabWorld and MachineKernel objects in the same JS memory space.
  */
 (function () {
   'use strict';
@@ -32,7 +32,7 @@
     const kvm = getKvmGlobal();
     if (!kvm || !machine) return null;
     return {
-      labId: kvm.world.id,
+      labId: kvm.labId,
       machineId: machine.id,
       runtimeId: `kvm-${machine.id}`,
       labCapabilities: [...kvm.getCapabilities()],
@@ -145,18 +145,19 @@
     }
   }
 
-  /**
-   * Direct in-memory dispatch to WorldEngineDispatcher (zero iframe, zero MessageChannel).
-   * Handles directory, auth, protocol (DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI),
-   * security (LSASS), network, and machine requests.
-   */
+  // Existing desktop tools use an envelope. The selected local client owns routing.
   async function requestEngine(request) {
-    const kvm = getKvmGlobal();
-    if (!kvm || typeof kvm.requestEngine !== 'function') {
-      throw Object.assign(new Error('KVM engine dispatcher is unavailable.'), { code: 'RuntimeNotReady' });
-    }
+    const { engine, ...operation } = request;
+    const client = getKvmGlobal()?.activeGuestClient?.();
+    if (!client) throw Object.assign(new Error('The active desktop client is unavailable.'), { code: 'RuntimeNotReady' });
     const machine = requireActiveMachine();
-    return kvm.requestEngine(machine.id, request);
+    if (machine !== getKvmGlobal()?.getActiveMachine()) {
+      throw Object.assign(new Error('The active desktop machine has changed.'), { code: 'InvalidReference' });
+    }
+    if (!Object.prototype.hasOwnProperty.call(client, engine)) {
+      throw Object.assign(new Error('Unknown desktop client: ' + engine), { code: 'NotSupported' });
+    }
+    return client[engine](operation);
   }
 
   /**
@@ -173,9 +174,7 @@
       const durable = desktopState(state);
       machine.setExtensionState('desktop.state', durable);
       snapshotRevision += 1;
-      if (kvm && kvm.world) {
-        await kvm.world.persistence.flush();
-      }
+      await kvm?.flushPersistence();
       persistenceOk = true;
       return true;
     } catch (err) {
@@ -265,15 +264,13 @@
 
   WS.kvm = {
     isActive: isKvmMode,
-    world: () => (getKvmGlobal() ? getKvmGlobal().world : null),
     machine: () => activeMachine === undefined ? getKvmGlobal()?.getActiveMachine() ?? null : activeMachine,
     attachMachine,
     desktopState,
     bindDesktopState,
     isMachineDomain: key => domains.has(key),
     isPluginDomain: key => pluginDomains.includes(key),
-    callMachine,
-    requestEngine
+    callMachine
   };
 
   function trackWindows() {
@@ -318,9 +315,7 @@
     },
     async publishMachineFactsAndWait() {
       const kvm = getKvmGlobal();
-      if (kvm && kvm.world) {
-        await kvm.world.persistence.flush();
-      }
+      await kvm?.flushPersistence();
     },
     async start() {
       const kvm = getKvmGlobal();
@@ -342,8 +337,7 @@
       // PersistenceQueue is driven directly by persistState and MachineKernel 'persisted:dirty'
     },
     flush() {
-      const world = WS.kvm.world();
-      return world ? world.persistence.flush() : Promise.resolve();
+      return getKvmGlobal()?.flushPersistence() ?? Promise.resolve();
     }
   };
 })();

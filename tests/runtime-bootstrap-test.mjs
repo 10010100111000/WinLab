@@ -16,7 +16,7 @@ const modelSource = name => fs.readFileSync(path.join(here, '../js/model', name)
 
 // Single-runtime KVM architecture: no iframe, no MessageChannel handshake.
 // The desktop shell reads window.__WINLAB_KVM__ and talks directly to the
-// live LabWorld / MachineKernel / WorldEngineDispatcher in the same JS space.
+// live MachineKernel and its protocol clients in the same JS space.
 
 function createFakeMachine(overrides = {}) {
   const listeners = new Set();
@@ -65,15 +65,21 @@ function createFakeMachine(overrides = {}) {
 
 function createKvm(machine, overrides = {}) {
   const kvm = {
-    world: { id: 'lab-1', persistence: { flushCount: 0, async flush() { this.flushCount += 1; } } },
+    labId: 'lab-1',
+    flushCount: 0,
+    async flushPersistence() { kvm.flushCount += 1; },
     credentials: [{ machine: 'SERVER01', username: 'Administrator', password: 'Password123!' }],
     engineRequests: [],
     errors: [],
     getActiveMachine: () => machine,
     getCapabilities: () => ['ad', 'dns'],
-    async requestEngine(machineId, request) {
-      kvm.engineRequests.push({ machineId, request });
-      return { ok: true, result: { address: '10.10.0.10' } };
+    activeGuestClient() {
+      return {
+        async network(request) {
+          kvm.engineRequests.push({ machineId: machine.id, request });
+          return { ok: true, result: { address: '10.10.0.10' } };
+        }
+      };
     },
     registry: { getRolePlugin: id => ({ id }) },
     reportError(err) { kvm.errors.push(err); },
@@ -138,7 +144,7 @@ test('hosted is derived from window.__WINLAB_KVM__, no handshake or origin white
   assert.equal(standaloneInit.machineState, null);
 });
 
-test('requestEngine dispatches in-memory to the WorldEngineDispatcher for the active machine', async () => {
+test('requestEngine calls the network client bound to the active machine', async () => {
   const machine = createFakeMachine();
   const kvm = createKvm(machine);
   const { window } = createRuntime({ kvm });
@@ -152,9 +158,9 @@ test('requestEngine dispatches in-memory to the WorldEngineDispatcher for the ac
   assert.equal(kvm.engineRequests[0].machineId, 'server-01');
   assert.equal(kvm.engineRequests[0].request.operation, 'resolve');
 
-  const noDispatcher = createRuntime({ kvm: createKvm(machine, { requestEngine: undefined }) });
+  const noGuestClient = createRuntime({ kvm: createKvm(machine, { activeGuestClient: undefined }) });
   await assert.rejects(
-    noDispatcher.window.WS.runtime.requestEngine({ engine: 'auth', operation: 'interactive.logon' }),
+    noGuestClient.window.WS.runtime.requestEngine({ engine: 'auth', operation: 'interactive.logon' }),
     { code: 'RuntimeNotReady' }
   );
 });
@@ -183,7 +189,7 @@ test('persistState writes the desktop slice to machine extension state and flush
   }
   assert.deepEqual([...saved.notepad.open], ['notes.txt']);
   assert.equal(saved.meta.oobeDone, true);
-  assert.equal(kvm.world.persistence.flushCount, 1);
+  assert.equal(kvm.flushCount, 1);
   assert.equal(window.WS.runtime.persistenceOk, true);
   assert.equal(window.WS.runtime.snapshotRevision, 1);
 
@@ -196,7 +202,7 @@ test('persistState writes the desktop slice to machine extension state and flush
 test('persistState failure is reported, never reported as saved', async () => {
   const machine = createFakeMachine();
   const kvm = createKvm(machine);
-  kvm.world.persistence.flush = async () => { throw new Error('IndexedDB quota exceeded'); };
+  kvm.flushPersistence = async () => { throw new Error('IndexedDB quota exceeded'); };
   const { window } = createRuntime({ kvm });
   await window.WS.runtime.start();
 
@@ -397,14 +403,14 @@ test('Hosted state store never reads or writes shared localStorage', async () =>
   assert.equal(window.WS.state.sample.value, 2);
   assert.equal(await window.WS.store.save(), true);
   assert.equal(machine.getExtensionState('desktop.state').sample.value, 2);
-  assert.equal(kvm.world.persistence.flushCount, 1);
+  assert.equal(kvm.flushCount, 1);
 
   assert.equal(window.WS.store.listCheckpoints().length, 0);
   assert.throws(() => window.WS.store.createCheckpoint(), /managed by the AD Lab Host/);
   assert.throws(() => window.WS.store.reset(), /Reset Hosted Labs/);
   assert.throws(() => window.WS.store.importJSON(JSON.stringify({ meta: {}, ad: {} })), /Import Hosted Labs/);
   assert.equal(window.WS.state.sample.value, 2);
-  assert.equal(kvm.world.persistence.flushCount, 1);
+  assert.equal(kvm.flushCount, 1);
 
   // Machine-owned domains in a loaded slice are stripped and ignored,
   // never trusted and never re-persisted.

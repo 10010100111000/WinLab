@@ -2,18 +2,17 @@ import type { MachineKernel } from '../engine/machine/MachineKernel';
 import type { HostPluginRegistry } from '../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../engine/world/LabWorld';
 
-import type { WorldEngineDispatcher } from '../engine/world/WorldEngineDispatcher';
-import type { RuntimeEngineRequest } from '../engine/world/handlers/RuntimeHandlerContext';
+import type { GuestMachineClient, LabServices } from '../engine/world/LabServices';
 import type { LabCredentialSpec } from '../labs/schema';
 
 export interface WinLabKvmGlobal {
-  readonly world: LabWorld;
+  readonly labId: string;
+  flushPersistence: () => Promise<void>;
   readonly registry: HostPluginRegistry;
-  readonly dispatcher: WorldEngineDispatcher;
   readonly credentials: readonly LabCredentialSpec[];
   getActiveMachine: () => MachineKernel | null;
   getCapabilities: () => readonly string[];
-  requestEngine: (machineId: string, req: RuntimeEngineRequest) => Promise<Record<string, unknown>>;
+  activeGuestClient: () => GuestMachineClient | null;
   reportError: (error: unknown) => void;
   onActiveMachineChange: (listener: (machine: MachineKernel | null) => void) => () => void;
 }
@@ -187,25 +186,29 @@ function loadScriptSequential(src: string): Promise<void> {
 export function bindWorldToKvmGlobal(
   world: LabWorld,
   registry: HostPluginRegistry,
-  dispatcher: WorldEngineDispatcher,
+  labServices: LabServices,
   credentials: readonly LabCredentialSpec[] = [],
   onError?: (message: string) => void
 ): void {
   window.__WINLAB_KVM__ = {
-    world,
+    labId: world.id,
+    flushPersistence: () => world.persistence.flush(),
     registry,
-    dispatcher,
     credentials,
     getActiveMachine: () => world.getActiveMachine(),
     getCapabilities: () => world.capabilities,
-    requestEngine: async (machineId, req) => {
-      const caller = world.getActiveMachine();
-      if (!caller || caller.id !== machineId) {
-        return { ok: false, error: {
-          code: 'InvalidReference', message: 'Only the active desktop machine may originate a guest request.'
-        } };
-      }
-      return dispatcher.dispatch(caller.id, req);
+    activeGuestClient: () => {
+      const machine = world.getActiveMachine();
+      if (!machine) return null;
+      const client = labServices.clientFor(machine);
+      const local = (channel: keyof GuestMachineClient): GuestMachineClient[typeof channel] => request => {
+        if (world.getActiveMachine() !== machine) {
+          return Promise.resolve({ ok: false, error: { code: 'InvalidReference', message: 'The active desktop machine has changed.' } });
+        }
+        return client[channel](request);
+      };
+      return { auth: local('auth'), directory: local('directory'), machine: local('machine'),
+        network: local('network'), protocol: local('protocol'), security: local('security') };
     },
     reportError: error => {
       onError?.(error instanceof Error ? error.message : String(error));
@@ -246,12 +249,12 @@ export async function mountSameSpaceDesktop(
   container: HTMLElement,
   world: LabWorld,
   registry: HostPluginRegistry,
-  dispatcher: WorldEngineDispatcher,
+  labServices: LabServices,
   credentials: readonly LabCredentialSpec[] = [],
   onError?: (message: string) => void
 ): Promise<void> {
-  bindWorldToKvmGlobal(world, registry, dispatcher, credentials, onError);
-  await dispatcher.ensureReady();
+  bindWorldToKvmGlobal(world, registry, labServices, credentials, onError);
+  await labServices.ensureReady();
   ensureDesktopDom(container);
   ensureStylesheetsLoaded();
 

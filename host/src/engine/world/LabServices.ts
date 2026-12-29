@@ -24,6 +24,7 @@ import { MachineSamEngine } from '../machine/MachineSamEngine';
 import { InteractiveLogonEngine } from '../security/InteractiveLogonEngine';
 import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { buildLabRecordFromSpec } from '../provisioning/LabProvisioner';
+import type { MachineKernel } from '../machine/MachineKernel';
 import type { LabWorld } from './LabWorld';
 import { handleDirectoryEngineRequest } from './handlers/directoryHandler';
 import { handleMachineEngineRequest } from './handlers/machineHandler';
@@ -36,12 +37,14 @@ interface PerMachineSessionState {
   ldapConnection: LdapBoundConnection | null;
 }
 
-/**
- * Same-space direct engine dispatcher for a LabWorld (zero iframe, zero MessageChannel).
- * Routes directory, auth, protocol (DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI),
- * security (LSASS), network, and machine requests directly to the real TypeScript engines.
- */
-export class WorldEngineDispatcher {
+type DomainRequest = Omit<RuntimeEngineRequest, 'engine'>;
+type GuestReply = Promise<Record<string, unknown>>;
+export type GuestMachineClient = Readonly<Record<RuntimeEngineRequest['engine'], (request: DomainRequest) => GuestReply>>;
+
+type GuestHandler = (ctx: RuntimeHandlerContext, request: RuntimeEngineRequest) => Promise<boolean>;
+
+/** Owns lab services and issues clients that are bound to one local MachineKernel. */
+export class LabServices {
   readonly world: LabWorld;
   readonly repository: LabRepository;
   readonly secretVault: SecretVault;
@@ -196,17 +199,25 @@ export class WorldEngineDispatcher {
     return state;
   }
 
-  /**
-   * Dispatches a structured engine request directly in memory for the given machine.
-   * Never swallows errors; always returns a structured `{ ok, result | error }` envelope.
-   */
-  async dispatch(machineId: string, req: RuntimeEngineRequest): Promise<Record<string, unknown>> {
-    await this.readyPromise;
+  clientFor(machine: MachineKernel): GuestMachineClient {
+    const channel = (engine: RuntimeEngineRequest['engine'], handler: GuestHandler) =>
+      (request: DomainRequest) => this.runLocalRequest(machine, handler, { ...request, engine });
+    return Object.freeze({
+      auth: channel('auth', handleAuthEngineRequest),
+      directory: channel('directory', handleDirectoryEngineRequest),
+      machine: channel('machine', handleMachineEngineRequest),
+      network: channel('network', handleProtocolEngineRequest),
+      protocol: channel('protocol', handleProtocolEngineRequest),
+      security: channel('security', handleSecurityEngineRequest)
+    });
+  }
 
-    if (req.target?.machineId && req.target.machineId !== machineId) {
+  private async runLocalRequest(machine: MachineKernel, handler: GuestHandler, req: RuntimeEngineRequest): GuestReply {
+    await this.readyPromise;
+    const machineId = machine.id;
+    if (this.world.getMachine(machineId) !== machine || (req.target?.machineId && req.target.machineId !== machineId)) {
       return { ok: false, error: { code: 'InvalidReference', message: 'Remote endpoints must be reached through a protocol client.' } };
     }
-    const machine = this.world.getMachine(machineId);
     const sessionState = this.getMachineSessionState(machineId);
     const requestId = `req-${++this.requestCounter}`;
     let responsePayload: Record<string, unknown> | undefined;
@@ -331,12 +342,7 @@ export class WorldEngineDispatcher {
     };
 
     try {
-      const handled =
-        (await handleAuthEngineRequest(ctx, req)) ||
-        (await handleDirectoryEngineRequest(ctx, req)) ||
-        (await handleProtocolEngineRequest(ctx, req)) ||
-        (await handleSecurityEngineRequest(ctx, req)) ||
-        (await handleMachineEngineRequest(ctx, req));
+      const handled = await handler(ctx, req);
 
       if (!handled) {
         return {

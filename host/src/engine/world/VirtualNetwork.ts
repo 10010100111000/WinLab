@@ -246,7 +246,14 @@ export class VirtualNetwork {
     if (peer && (packet.srcIp !== peer.sourceIp || packet.dstMachineId !== peer.destinationMachineId)) {
       return { accepted: false, code: 'HOST_UNREACHABLE', error: 'Network endpoint differs from the protocol connection.' };
     }
-    if (options.response) return { accepted: true };
+    if (options.response) {
+      try {
+        await options.receive?.(packet);
+        return { accepted: true };
+      } catch (cause) {
+        return { accepted: false, code: 'HANDLER_ERROR', error: cause instanceof Error ? cause.message : String(cause) };
+      }
+    }
     return target.ports.dispatch(packet, options.receive, options.serviceName);
   }
 
