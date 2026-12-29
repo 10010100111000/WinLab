@@ -359,7 +359,9 @@ export default function App() {
         if (cancelled || !runtimeContainer.current) return;
 
         const machineProvisionSteps = !snapshot
-          ? (spec.setup.machineActions[machineId] as Array<Record<string, unknown>> | undefined)
+          ? spec.setup.steps
+              .filter(step => step.machineId === machineId)
+              .map(step => ({ action: step.action, ...step.parameters }))
           : undefined;
         const machineSpec = spec.topology.machines.find(m => m.id === machineId);
         const allowAutoLogon = machineSpec?.autoLogon !== false;

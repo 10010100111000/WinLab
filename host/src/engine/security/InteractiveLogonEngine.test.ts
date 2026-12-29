@@ -50,7 +50,7 @@ function buildTestSpec(): LabPackageSpec {
       ]
     },
     credentials: [],
-    setup: { hostActions: [], machineActions: {} },
+    setup: { steps: [] },
     tasks: [{ id: 't1', title: 'noop', body: 'noop', check: { type: 'none' } }]
   });
   spec.setup.run = async ctx => {

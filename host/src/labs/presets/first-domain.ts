@@ -67,25 +67,26 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     { machine: 'WS01', username: 'Administrator', password: 'Password123!' }
   ],
   setup: {
-    hostActions: [],
-    machineActions: {
-      'server-01': [
-        {
-          action: 'os.setIdentity',
+    steps: [
+      {
+        action: 'machine.setIdentity',
+        machineId: 'server-01',
+        parameters: {
           computerName: 'SERVER01',
           adminPassword: 'Password123!',
           skipOobe: true
         }
-      ],
-      'ws-01': [
-        {
-          action: 'os.setIdentity',
+      },
+      {
+        action: 'machine.setIdentity',
+        machineId: 'ws-01',
+        parameters: {
           computerName: 'WS01',
           adminPassword: 'Password123!',
           skipOobe: true
         }
-      ]
-    }
+      }
+    ]
   },
   tasks: [
     {

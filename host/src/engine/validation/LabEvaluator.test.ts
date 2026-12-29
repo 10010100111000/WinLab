@@ -77,7 +77,7 @@ describe('LabProvisioner + LabEvaluator', () => {
         ]
       },
       credentials: [],
-      setup: { hostActions: [], machineActions: {} },
+      setup: { steps: [] },
       tasks: [{ id: 't1', title: 'Intro', body: 'Start', check: { type: 'none' } }]
     });
 

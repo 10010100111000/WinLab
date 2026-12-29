@@ -43,43 +43,14 @@ export const LabCredentialSpecSchema = z.object({
   note: z.string().optional()
 });
 
-export const GuestProvisionActionSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('os.setIdentity'),
-    computerName: z.string().min(1).optional(),
-    adminPassword: z.string().min(1).optional(),
-    workgroup: z.string().min(1).optional(),
-    skipOobe: z.boolean().default(true)
-  }),
-  z.object({
-    action: z.literal('os.installFeatures'),
-    features: z.array(z.string().min(1)).min(1),
-    includeManagementTools: z.boolean().default(true)
-  }),
-  z.object({
-    action: z.literal('ui.openApps'),
-    apps: z.array(z.string().min(1))
-  })
-]);
+export const UnifiedProvisionStepSchema = z.object({
+  action: z.string().min(1),
+  machineId: z.string().min(1).optional(),
+  capability: z.string().trim().min(1).optional(),
+  parameters: z.record(z.string(), z.unknown()).default({})
+});
 
-export type GuestProvisionAction = z.infer<typeof GuestProvisionActionSchema>;
-
-export const HostProvisionActionSchema = z.discriminatedUnion('action', [
-  z.object({
-    action: z.literal('custom'), handler: z.string().min(1),
-    capability: z.string().trim().min(1),
-    parameters: z.record(z.string(), z.unknown()).default({})
-  }),
-  z.object({
-    action: z.literal('network.configureNic'),
-    machineId: z.string().min(1),
-    ip: z.string().min(1),
-    prefixLength: z.number().int().min(1).max(32).default(24),
-    dns: z.array(z.string().min(1)).default([])
-  })
-]);
-
-export type HostProvisionAction = z.infer<typeof HostProvisionActionSchema>;
+export type UnifiedProvisionStepSpec = z.infer<typeof UnifiedProvisionStepSchema>;
 
 export type CheckRule =
   | { type: 'custom'; handler: string; capability: string; parameters: Record<string, unknown>; label: string }
@@ -238,8 +209,7 @@ export const LabPackageSpecSchema = z.object({
   }),
   credentials: z.array(LabCredentialSpecSchema),
   setup: z.object({
-    hostActions: z.array(HostProvisionActionSchema).default([]),
-    machineActions: z.record(z.string(), z.array(GuestProvisionActionSchema)).default({})
+    steps: z.array(UnifiedProvisionStepSchema).default([])
   }),
   tasks: z.array(LabTaskSpecSchema).min(1)
 });
