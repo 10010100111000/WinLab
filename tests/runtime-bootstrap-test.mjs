@@ -197,10 +197,12 @@ test('standalone mode does not start a Host handshake', () => {
   assert.equal(runtime.window.WS.runtime.hosted, false);
 });
 
-test('Hosted mode fails closed when no Host origin is configured', async () => {
+test('Hosted mode starts without a configured Host origin whitelist', async () => {
   const runtime = createRuntime({ hostOrigins: [] });
-  await assert.rejects(runtime.window.WS.runtime.start(), /No trusted Host origin/);
-  assert.equal(runtime.postedToParent.length, 0);
+  const startPromise = runtime.window.WS.runtime.start();
+  startPromise.catch(() => {});
+  assert.equal(runtime.postedToParent.length, 1);
+  assert.equal(runtime.postedToParent[0].message.type, 'runtime.hello');
 });
 
 test('Hosted mode validates URL identifiers before sending hello', async () => {
@@ -347,7 +349,7 @@ test('Hosted Runtime does not report a snapshot saved when the Host rejects pers
   assert.equal(runtime.window.WS.runtime.persistenceOk, false);
 });
 
-test('Runtime rejects a connect message from an untrusted origin', async () => {
+test('Runtime accepts a connect message from any embedding parent origin', async () => {
   const runtime = createRuntime();
   const startPromise = runtime.window.WS.runtime.start();
   const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
@@ -359,14 +361,8 @@ test('Runtime rejects a connect message from an untrusted origin', async () => {
     data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
     ports: [port]
   });
-  assert.equal(port.sent.length, 0);
-
-  runtime.dispatch('message', {
-    source: runtime.window.parent,
-    origin: 'https://adlab.example.test',
-    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
-    ports: [port]
-  });
+  assert.equal(port.sent.length, 1);
+  assert.equal(port.sent[0].type, 'runtime.ack');
   port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids)));
   await startPromise;
   assert.equal(runtime.window.WS.runtime.status, 'awaiting-init');

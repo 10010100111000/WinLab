@@ -66,7 +66,7 @@
 
   /* ---------------- overlays ---------------- */
   const overlays = () => document.getElementById('overlays');
-  let lockGo = null, cleanupLock = null;
+  let lockGo = null, cleanupLock = null, autoLogonPending = false;
   function disposeLock() { if (cleanupLock) cleanupLock(); }
   function showOverlay(cls, ...children) {
     disposeLock();
@@ -106,12 +106,7 @@
     publishRuntimeLifecycle('starting', 'booting', 'boot-started');
     WS.wm.closeAll();
     document.getElementById('taskbar').style.display = 'none';
-    const status = h('div.status', statusText || '');
-    showOverlay('boot',
-      h('div.logo', { html: I.winlogoWhite }),
-      h('div.spinner', h('i'), h('i'), h('i'), h('i'), h('i')),
-      status);
-    await U.sleep(statusText ? 1800 : 2200);
+    showOverlay('boot', h('div.status', statusText || 'Starting…'));
     // A reboot destroys the prior LSA logon session. A later sign-in is
     // a new logon, not an unlock of the pre-reboot desktop.
     WS.session = { loggedIn: false, user: null, domain: null, logonTime: null, resume: false };
@@ -129,6 +124,7 @@
       publishRuntimeLifecycle('running', 'ready', 'boot-complete');
     }
     if (!WS.state.meta.oobeDone) return oobe();
+    autoLogonPending = true;
     lock();
   }
 
@@ -161,8 +157,14 @@
 
   /* Lock screen: Ctrl+Alt+Del can't be captured by a browser, so any key/click, Ctrl+Alt+End or the host bar's Ctrl+Alt+Delete unlocks. */
   function lock() {
-    // Hosted labs skip the lock screen: go straight to sign-in.
-    if (WS.runtime && WS.runtime.hosted) return login();
+    // Hosted labs skip lock + sign-in on first boot: auto-logon with the
+    // preset credentials through the real sign-in path. Manual lock/sign-out
+    // afterwards shows the normal sign-in page.
+    if (WS.runtime && WS.runtime.hosted) {
+      const preset = autoLogonPending ? WS.runtime.autoLogon : null;
+      autoLogonPending = false;
+      return login(preset || undefined);
+    }
     disposeLock();
     closeFlyouts();
     WS.session.loggedIn = false;
@@ -210,7 +212,7 @@
     setTimeout(() => ok.focus(), 50);
   }
 
-  function login() {
+  function login(preset) {
     // This is the simulated Windows sign-in UI. Keep browser password managers
     // from injecting web credentials into local or domain logon prompts.
     const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
@@ -224,10 +226,11 @@
     const defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
     const hideLast = gpComp('DontDisplayLastUserName') === true;
     // A member computer must allow both DOMAIN\user and .\local-user logons.
-    const name = isMember || hideLast ? h('input', {
+    const name = h('input', {
       type: 'text', placeholder: 'User name', spellcheck: false, autocomplete: 'off',
-      value: isMember ? defaultUser : ''
-    }) : null;
+      value: hideLast ? '' : defaultUser
+    });
+    let otherUser = isMember || hideLast;
     // The Host knows the member's joined domain even if its simulated DC is
     // offline. Do not replace input the learner has already started editing.
     let editedName = false;
@@ -307,6 +310,7 @@
           fields, id === 4625 ? 'failure' : 'success');
       };
       const genericFailure = () => {
+        revealLogin();
         recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, 'Unknown account or invalid credentials.');
         msg.textContent = 'The user name or password is incorrect. Try again.';
         pw.value = ''; pw.focus();
@@ -367,7 +371,7 @@
             if (!WS.directory || !WS.directory.available()) {
               identity = await offline();
               if (!identity) {
-                msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                revealLogin(); msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
                 pw.value = ''; pw.focus(); return;
               }
             } else {
@@ -384,7 +388,7 @@
                 if (!cause || !offlineCodes.has(cause.code)) throw cause;
                 identity = await offline();
                 if (!identity) {
-                  msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                  revealLogin(); msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
                   pw.value = ''; pw.focus(); return;
                 }
               }
@@ -439,6 +443,7 @@
         }
       } catch (cause) {
         recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
+        revealLogin();
         msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
           ? 'The Domain Controller is unavailable. Check the network connection and try again.'
           : cause && cause.code === 'ACCOUNT_LOCKED'
@@ -462,7 +467,7 @@
           if (identity.accountAuthority === 'domain' && WS.directory && WS.directory.available()) {
             await WS.directory.signOut().catch(() => null);
           }
-          msg.textContent = 'These credentials do not match the account that locked this session.';
+          revealLogin(); msg.textContent = 'These credentials do not match the account that locked this session.';
           pw.value = ''; pw.focus(); return;
         }
         if (WS.evt && WS.evt.audit) WS.evt.audit(4801, 'Other Logon/Logoff Events',
@@ -476,7 +481,6 @@
             ]
           ]]);
         msg.textContent = 'Welcome';
-        await U.sleep(500);
         resumeSession();
         return;
       }
@@ -484,7 +488,7 @@
       if (!logonAuthorization.ok) {
         recordLogon(4625, accountName, accountDomain, identity,
           'The requested logon type is not granted.');
-        msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
+        revealLogin(); msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
         pw.value = ''; pw.focus(); return;
       }
       identity.authenticationId = WS.sec.createLogonSessionId();
@@ -495,23 +499,43 @@
       }
       recordLogon(4624, accountName, accountDomain, identity);
       msg.textContent = identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome';
-      await U.sleep(500);
       if (WS.session.resume) { resumeSession(); return; }
       startSession(accountName, identity);
       if (WS.state.system.unexpectedShutdown && WS.shell.unexpectedShutdownTracker) setTimeout(() => WS.shell.unexpectedShutdownTracker(), 600);
     };
     pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
-    if (name) name.addEventListener('keydown', e => { if (e.key === 'Enter') pw.focus(); });
-    showOverlay('login',
-      h('div.bg', { style: { background: wallpaperStyle(), zIndex: -1, filter: 'blur(20px)' } }),
-      h('div.avatar', { html: I.user }), name ? h('div.pw.user', name) : h('div.name', defaultUser),
-      h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
-      msg,
-      h('div.reset', { onClick: resetLab }, 'Forgot the password? Reset the lab'));
-    // Hosted members resolve the NetBIOS authority asynchronously. Focus
-    // the password first so that lookup can finish before username editing;
-    // focusing the username then freezes the displayed value for that edit.
-    setTimeout(() => (hostedMember ? pw : name || pw).focus(), 50);
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') pw.focus(); });
+    let revealed = false;
+    function revealLogin() {
+      if (revealed) return;
+      revealed = true;
+      const nameRow = h('div.pw.user', name);
+      const label = h('div.name', defaultUser);
+      const other = h('div.reset', { onClick: () => {
+        otherUser = true;
+        if (label.style) label.style.display = 'none';
+        if (other.style) other.style.display = 'none';
+        if (nameRow.style) nameRow.style.display = '';
+        name.value = '';
+        name.focus();
+      } }, 'Other user');
+      if (otherUser) { if (label.style) label.style.display = 'none'; if (other.style) other.style.display = 'none'; }
+      else if (nameRow.style) nameRow.style.display = 'none';
+      showOverlay('login',
+        h('div.bg', { style: { background: wallpaperStyle(), zIndex: -1, filter: 'blur(20px)' } }),
+        h('div.avatar', { html: I.user }), label, nameRow,
+        h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
+        msg, other,
+        h('div.reset', 'Forgot your password? See Credentials above the lab.'));
+      setTimeout(() => (hostedMember || !otherUser ? pw : name).focus(), 50);
+    }
+    if (preset && preset.username && typeof preset.password === 'string') {
+      // Auto-logon: real sign-in path, no form shown unless it fails.
+      name.value = preset.username;
+      pw.value = preset.password;
+      showOverlay('boot', h('div.status', 'Signing in…'));
+      submit();
+    } else revealLogin();
   }
 
   async function resetLab() {
@@ -1049,7 +1073,7 @@
     WS.wm.closeAll();
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
-    showOverlay('boot', h('div.spinner', h('i'), h('i'), h('i'), h('i'), h('i')), h('div.status', restart ? 'Restarting' : 'Shutting down'));
+    showOverlay('boot', h('div.status', restart ? 'Restarting…' : 'Shutting down…'));
     await U.sleep(1800);
     if (restart) return boot();
     poweredOff();

@@ -227,3 +227,8 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .bsod-more { display: flex; gap: 18px; font-size: 14px; line-height: 1.45; }
 .bsod-qr { width: 92px; height: 92px; flex: none; }
 .bsod-gap { margin-top: 20px; }
+
+.pw-mask{-webkit-text-security:disc}
+.pw-mask.pw-show{-webkit-text-security:none}
+.pw-eye{background:none;border:none;cursor:pointer;font-size:14px;padding:0 4px;opacity:.7}
+.pw-eye:hover{opacity:1}

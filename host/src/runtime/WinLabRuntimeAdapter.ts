@@ -61,6 +61,7 @@ export interface RuntimeMountInput {
   providerSnapshot?: RuntimeProviderSnapshot | null;
   provisionSteps?: Array<Record<string, unknown>>;
   labCapabilities?: string[];
+  autoLogon?: { username: string; password: string };
 }
 
 export interface RuntimeAdapterCallbacks {
@@ -245,6 +246,7 @@ export class WinLabRuntimeAdapter {
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
       ...(input.provisionSteps?.length ? { provisionSteps: input.provisionSteps } : {}),
       ...(input.labCapabilities !== undefined ? { labCapabilities: input.labCapabilities } : {}),
+      ...(input.autoLogon ? { autoLogon: input.autoLogon } : {}),
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
     });
 
@@ -677,7 +679,7 @@ export class WinLabRuntimeAdapter {
     ));
   }
 
-  private requestControl(operation: 'flush' | 'lock' | 'boot' | 'shutdown' | 'restart' | 'dispose'): Promise<unknown> {
+  private requestControl(operation: 'flush' | 'lock' | 'ctrl-alt-del' | 'boot' | 'shutdown' | 'restart' | 'dispose'): Promise<unknown> {
     const requestId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const timer = window.setTimeout(() => {
@@ -744,6 +746,10 @@ export class WinLabRuntimeAdapter {
 
   async lock(): Promise<void> {
     await this.requestControl('lock');
+  }
+
+  async sendCtrlAltDel(): Promise<void> {
+    await this.requestControl('ctrl-alt-del');
   }
 
   async restart(): Promise<void> {
