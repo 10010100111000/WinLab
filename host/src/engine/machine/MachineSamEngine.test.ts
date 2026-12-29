@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import { createDefaultLab } from '../../storage/LabRepository';
+import { LabRecordSchema } from '../../storage/lab-schema';
+import { SecretVault, type SecretVaultRecord, type SecretVaultStorage } from '../../storage/SecretVault';
+import { LsassSessionEngine } from '../security/LsassSessionEngine';
+import { DirectoryEngine } from '../directory/DirectoryEngine';
+import { MachineStateEngine } from './MachineStateEngine';
+import { MachineSamEngine } from './MachineSamEngine';
+import type { LabRecord } from '../../types';
+
+class MemorySecretVaultStorage implements SecretVaultStorage {
+  readonly records = new Map<string, SecretVaultRecord>();
+  async get(id: string): Promise<SecretVaultRecord | null> { return this.records.get(id) || null; }
+  async put(record: SecretVaultRecord): Promise<void> { this.records.set(record.id, structuredClone(record)); }
+  async delete(id: string): Promise<void> { this.records.delete(id); }
+}
+
+class MemoryLabRepository {
+  lab: LabRecord;
+  constructor() {
+    this.lab = createDefaultLab();
+    this.lab.runtimeState.machines['server-01'].powerState = 'running';
+    this.lab.runtimeState.machines['server-01'].bootState = 'ready';
+    this.lab.runtimeState.machines['server-02'].powerState = 'running';
+    this.lab.runtimeState.machines['server-02'].bootState = 'ready';
+  }
+  async getLab(labId: string): Promise<LabRecord> {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
+    return structuredClone(this.lab);
+  }
+  async getSnapshot() { return null; }
+  async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
+    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
+    const draft = structuredClone(this.lab);
+    const result = mutate(draft);
+    if (result.changed) this.lab = LabRecordSchema.parse(draft);
+    return result.value;
+  }
+}
+
+describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
+  const labId = 'ad-lab-default';
+
+  it('provisions default SAM, stores PBKDF2 verifiers in SecretVault, and registers LSASS logon sessions', async () => {
+    const repo = new MemoryLabRepository();
+    const vaultStorage = new MemorySecretVaultStorage();
+    const secretVault = new SecretVault(vaultStorage, globalThis.crypto, () => 1_800_000_000_000);
+    const lsass = new LsassSessionEngine();
+    const samEngine = new MachineSamEngine(repo as any, secretVault, lsass);
+
+    const initial = await samEngine.ensureDefaultSam(labId, 'server-01');
+    expect(initial.users.map(u => u.name)).toEqual(['Administrator', 'Guest']);
+    expect(initial.groups.map(g => g.sid)).toEqual(
+      expect.arrayContaining(['S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-32-555', 'S-1-5-32-551'])
+    );
+
+    // Create a local user with a password; verify no plaintext appears in LabRecord
+    const afterCreate = await samEngine.createUser(labId, 'server-01', {
+      name: 'ops',
+      password: 'OpsUser!2026',
+      description: 'Local operator'
+    });
+    const opsUser = afterCreate.users.find(u => u.name === 'ops')!;
+    expect(opsUser).toMatchObject({ name: 'ops', enabled: true, hasPassword: true });
+    expect(JSON.stringify(repo.lab)).not.toContain('OpsUser!2026');
+    expect(vaultStorage.records.size).toBe(1);
+
+    // Wrong password fails
+    const badPw = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'WrongPass!');
+    expect(badPw).toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+
+    // Correct password succeeds as standard user (non-admin) and registers LSASS session
+    const userLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026');
+    expect(userLogon.ok).toBe(true);
+    if (!userLogon.ok) throw new Error('Expected ops logon to succeed');
+    expect(userLogon.principal.isAdmin).toBe(false);
+    expect(userLogon.principal.tokenSids).toContain('S-1-5-32-545');
+    expect(userLogon.principal.tokenSids).not.toContain('S-1-5-32-544');
+    expect(lsass.listSessions(labId, 'server-01').some(s => s.logonId === userLogon.session.logonId)).toBe(true);
+
+    // Adding ops to Administrators elevates tokenSids and isAdmin
+    await samEngine.addGroupMember(labId, 'server-01', 'Administrators', 'ops');
+    const adminLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026');
+    expect(adminLogon.ok).toBe(true);
+    if (!adminLogon.ok) throw new Error('Expected elevated ops logon to succeed');
+    expect(adminLogon.principal.isAdmin).toBe(true);
+    expect(adminLogon.principal.tokenSids).toContain('S-1-5-32-544');
+
+    // Disabling account blocks logon
+    await samEngine.setUserEnabled(labId, 'server-01', 'ops', false);
+    const disabledLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026');
+    expect(disabledLogon).toMatchObject({ ok: false, code: 'ACCOUNT_DISABLED' });
+
+    // Built-in accounts cannot be deleted; custom accounts can be deleted cleanly
+    await expect(samEngine.deleteUser(labId, 'server-01', 'Administrator')).rejects.toThrow(/Built-in account/);
+    const afterDelete = await samEngine.deleteUser(labId, 'server-01', 'ops');
+    expect(afterDelete.users.find(u => u.name === 'ops')).toBeUndefined();
+  });
+
+  it('rejects local SAM interactive logon on an active Domain Controller', async () => {
+    const now = 1_800_000_000_000;
+    const repo = new MemoryLabRepository();
+    const secretVault = new SecretVault(new MemorySecretVaultStorage(), globalThis.crypto, () => now);
+    const lsass = new LsassSessionEngine();
+    const machineEngine = new MachineStateEngine(repo as any, () => now);
+    const samEngine = new MachineSamEngine(repo as any, secretVault, lsass);
+    const directoryEngine = new DirectoryEngine(repo as any, secretVault, () => now);
+
+    await machineEngine.installRoles(labId, 'server-01', ['AD-Domain-Services', 'DNS']);
+    const runtimeId = repo.lab.runtimeState.machineCapabilities['server-01'].runtimeId;
+    const bootstrapped = await directoryEngine.execute(labId, 'server-01', runtimeId, 'forest.bootstrap', {
+      domainDnsName: 'corp.local',
+      netbiosName: 'CORP',
+      dsrmPassword: 'DSRM-Lab-Pass!2026'
+    }, 'corr-sam-dc-bootstrap');
+    if (!bootstrapped.ok) throw new Error(JSON.stringify(bootstrapped));
+
+    await machineEngine.setServiceState(labId, 'server-01', 'NTDS', 'running');
+    const dc = Object.values(repo.lab.runtimeState.domainControllers)[0];
+    const activated = await directoryEngine.execute(labId, 'server-01', runtimeId, 'dc.activate', {
+      domainControllerId: dc.id
+    }, 'corr-sam-dc-activate');
+    if (!activated.ok) throw new Error(JSON.stringify(activated));
+
+    const res = await samEngine.authenticateLocal(labId, 'server-01', 'Administrator', '');
+    expect(res).toMatchObject({ ok: false, code: 'LOCAL_SAM_UNAVAILABLE_ON_DC' });
+  });
+});

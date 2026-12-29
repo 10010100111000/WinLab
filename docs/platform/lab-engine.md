@@ -98,5 +98,9 @@
 | `machine.uninstall-roles` | `{ roles: string[] }` | 移除角色；活动 DC 拒绝卸载 `AD-Domain-Services` |
 | `machine.set-service-state` | `{ serviceName, status }` | 更新服务状态（`running`/`stopped`/`failed`）；`NTDS` 联动 DC 状态 |
 | `machine.configure-nic` | `{ interfaceId?, dhcp?, ip?, prefixLength?, gateway?, dnsServers?, searchSuffixes?, enabled? }` | 更新 NIC 与默认路由并递增 `networkRevision` |
+| `machine.sam.list` | `{}` | 返回本机 SAM 用户（无明文密码）与本地组投影 |
+| `machine.sam.user.create` / `set-password` / `set-enabled` / `delete` | `{ name / username, password?, enabled? }` | 本机 SAM 用户管理，密码 verifier 存入 `SecretVault`（`local-user-password`） |
+| `machine.sam.group.add-member` / `remove-member` | `{ group, member }` | 管理本机安全组成员（支持本机用户或域 SID） |
+| `auth` / `local.authenticate` | `{ username, password }` | Host 权威本机 SAM 交互登录（活动 DC 自动拒绝），校验 `SecretVault` 并注册 `LsassSessionEngine` 会话 |
 
 

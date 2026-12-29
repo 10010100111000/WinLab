@@ -19,6 +19,7 @@ import { HttpServiceEngine } from '../engine/protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../engine/protocol/SmbServiceEngine';
 import { LsassSessionEngine } from '../engine/security/LsassSessionEngine';
 import { MachineStateEngine } from '../engine/machine/MachineStateEngine';
+import { MachineSamEngine } from '../engine/machine/MachineSamEngine';
 
 export interface LabEngineBundle {
   readonly secretVault: SecretVault;
@@ -26,6 +27,7 @@ export interface LabEngineBundle {
   readonly machineTrustVault: MachineTrustVault;
   readonly lsassSessionEngine: LsassSessionEngine;
   readonly machineStateEngine: MachineStateEngine;
+  readonly machineSamEngine: MachineSamEngine;
   readonly networkEngine: NetworkEngine;
   readonly directoryEngine: DirectoryEngine;
   readonly authenticationEngine: DirectoryAuthenticationEngine;
@@ -57,6 +59,7 @@ export function createLabEngineBundle(
   const kerberosKeyVault = new KerberosKeyVault();
   const machineTrustVault = new MachineTrustVault();
   const machineStateEngine = new MachineStateEngine(repository);
+  const machineSamEngine = new MachineSamEngine(repository, secretVault, lsassSessionEngine);
   const networkEngine = new NetworkEngine(repository);
   const directoryEngine = new DirectoryEngine(repository, secretVault);
   const authenticationEngine = new DirectoryAuthenticationEngine(
@@ -91,6 +94,7 @@ export function createLabEngineBundle(
     machineTrustVault,
     lsassSessionEngine,
     machineStateEngine,
+    machineSamEngine,
     networkEngine,
     directoryEngine,
     authenticationEngine,

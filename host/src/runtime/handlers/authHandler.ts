@@ -6,6 +6,24 @@ export async function handleAuthEngineRequest(
 ): Promise<boolean> {
   const { requestCorrelationId } = ctx;
     if (req.engine === 'auth') {
+      if (req.operation === 'local.authenticate') {
+        const username = req.arguments.username;
+        const password = req.arguments.password;
+        if (typeof username !== 'string' || typeof password !== 'string') {
+          ctx.sendResponse({
+            ok: false,
+            error: { code: 'InvalidMessage', message: 'username and password are required for local authentication.', retryable: false }
+          });
+          return true;
+        }
+        const result = await ctx.machineSamEngine.authenticateLocal(
+          ctx.identity.labId, ctx.identity.machineId, username, password
+        );
+        ctx.sendResponse(result.ok
+          ? { ok: true, result: { principal: result.principal, logonId: result.session.logonId } }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } });
+        return true;
+      }
       if (req.operation === 'password.set') {
         const userObjectId = req.arguments.userObjectId;
         const password = req.arguments.password;

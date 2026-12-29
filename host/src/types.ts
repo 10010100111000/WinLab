@@ -68,10 +68,38 @@ export interface SmbShare {
   domainControllerId?: DomainControllerId;
 }
 
+export interface LocalSamUserRecord {
+  id: string;
+  name: string;
+  fullName?: string;
+  description?: string;
+  sid: string;
+  enabled: boolean;
+  passwordNeverExpires: boolean;
+  credentialRef?: SecretRef;
+}
+
+export interface LocalSamGroupRecord {
+  id: string;
+  name: string;
+  description?: string;
+  sid: string;
+  builtIn: boolean;
+  members: string[];
+}
+
+export interface LocalSamState {
+  machineSid: string;
+  nextRid: number;
+  users: Record<string, LocalSamUserRecord>;
+  groups: Record<string, LocalSamGroupRecord>;
+}
+
 export interface MachineRuntimeStateBase {
   smbShares?: SmbShare[];
   domainMembership?: DomainMembershipPreparation;
   workgroup?: string;
+  localSam?: LocalSamState;
   machineId: MachineId;
   revision: number;
   powerState: MachinePowerState;
@@ -466,7 +494,7 @@ export interface DirectoryPartitionState {
   domainId?: DomainId;
 }
 
-export type SecretPurpose = 'dsrm-password' | 'directory-user-password' | 'trust-secret';
+export type SecretPurpose = 'dsrm-password' | 'directory-user-password' | 'local-user-password' | 'trust-secret';
 
 export interface SecretRef {
   id: string;

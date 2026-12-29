@@ -81,6 +81,57 @@ export async function handleMachineEngineRequest(
         ctx.sendResponse({ ok: true, result: projection });
         return true;
       }
+      case 'machine.sam.list': {
+        const sam = await ctx.machineSamEngine.getProjection(labId, machineId);
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
+      case 'machine.sam.user.create': {
+        const sam = await ctx.machineSamEngine.createUser(labId, machineId, {
+          name: typeof args.name === 'string' ? args.name : '',
+          password: typeof args.password === 'string' ? args.password : undefined,
+          fullName: typeof args.fullName === 'string' ? args.fullName : undefined,
+          description: typeof args.description === 'string' ? args.description : undefined,
+          enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+          passwordNeverExpires: typeof args.passwordNeverExpires === 'boolean' ? args.passwordNeverExpires : undefined
+        });
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
+      case 'machine.sam.user.set-password': {
+        const username = typeof args.username === 'string' ? args.username : '';
+        const password = typeof args.password === 'string' ? args.password : '';
+        const sam = await ctx.machineSamEngine.setUserPassword(labId, machineId, username, password);
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
+      case 'machine.sam.user.set-enabled': {
+        const username = typeof args.username === 'string' ? args.username : '';
+        const enabled = Boolean(args.enabled);
+        const sam = await ctx.machineSamEngine.setUserEnabled(labId, machineId, username, enabled);
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
+      case 'machine.sam.user.delete': {
+        const username = typeof args.username === 'string' ? args.username : '';
+        const sam = await ctx.machineSamEngine.deleteUser(labId, machineId, username);
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
+      case 'machine.sam.group.add-member': {
+        const group = typeof args.group === 'string' ? args.group : '';
+        const member = typeof args.member === 'string' ? args.member : '';
+        const sam = await ctx.machineSamEngine.addGroupMember(labId, machineId, group, member);
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
+      case 'machine.sam.group.remove-member': {
+        const group = typeof args.group === 'string' ? args.group : '';
+        const member = typeof args.member === 'string' ? args.member : '';
+        const sam = await ctx.machineSamEngine.removeGroupMember(labId, machineId, group, member);
+        ctx.sendResponse({ ok: true, result: sam });
+        return true;
+      }
       default:
         return false;
     }

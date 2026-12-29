@@ -110,7 +110,7 @@ export class SecretVault {
   async create(labId: string, purpose: SecretPurpose, secret: string, ownerMachineId?: string): Promise<SecretRef> {
     if (!labId.trim()) throw new Error('A Lab ID is required for a Secret Vault entry.');
     if (purpose === 'dsrm-password' && !ownerMachineId) throw new Error('A DSRM Secret must be bound to its owning Machine.');
-    const minimumLength = purpose === 'directory-user-password' ? 1 : 8;
+    const minimumLength = (purpose === 'directory-user-password' || purpose === 'local-user-password') ? 1 : 8;
     if (typeof secret !== 'string' || secret.length < minimumLength || secret.length > 1024) {
       throw new Error('The secret must contain between ' + minimumLength + ' and 1024 characters.');
     }
