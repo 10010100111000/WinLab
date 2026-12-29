@@ -47,15 +47,22 @@
     return el;
   }
 
+  const EYE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 8 10 8a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/></svg>';
+
   function pwEye(input) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'pw-eye';
-    btn.textContent = '👁';
+    btn.innerHTML = EYE_SVG;
     btn.title = WS.i18n ? WS.i18n.t('Show password') : 'Show password';
+    btn.setAttribute('aria-label', btn.title);
     btn.addEventListener('click', () => {
       const shown = input.classList.toggle('pw-show');
-      btn.textContent = shown ? '🙈' : '👁';
+      btn.innerHTML = shown ? EYE_OFF_SVG : EYE_SVG;
+      btn.title = WS.i18n ? WS.i18n.t(shown ? 'Hide password' : 'Show password')
+        : (shown ? 'Hide password' : 'Show password');
+      btn.setAttribute('aria-label', btn.title);
       input.focus();
     });
     return btn;
