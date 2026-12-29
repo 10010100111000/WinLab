@@ -339,6 +339,9 @@
       }
     },
     smb: {
+      accessShares(serverAddress, host, share) {
+        return request('protocol', 'smb.shares', { serverAddress, host, share }).then(response => response.result);
+      },
       syncService(installed, status, servicePrincipalNames = []) {
         return request('protocol', 'smb.service.sync', {
           installed, status, servicePrincipalNames

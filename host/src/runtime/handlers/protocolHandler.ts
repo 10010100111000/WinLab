@@ -339,7 +339,7 @@ export async function handleProtocolEngineRequest(
       return true;
     }
 
-    if (req.engine === 'protocol' && req.operation === 'smb.session.setup') {
+    if (req.engine === 'protocol' && ['smb.session.setup', 'smb.shares'].includes(req.operation)) {
       if ((req.target?.machineId && req.target.machineId !== ctx.identity.machineId)
         || req.target?.serviceInstanceId || req.target?.domainId) {
         ctx.sendResponse({
@@ -349,7 +349,9 @@ export async function handleProtocolEngineRequest(
         return true;
       }
       try {
-        const result = await ctx.smbServiceEngine.sessionSetupWithCachedTicket(
+        const result = req.operation === 'smb.shares' ? await ctx.smbServiceEngine.accessShares(
+          ctx.identity.labId, ctx.identity.machineId, ctx.identity.runtimeId, req.arguments, requestCorrelationId
+        ) : await ctx.smbServiceEngine.sessionSetupWithCachedTicket(
           ctx.identity.labId, ctx.identity.machineId, ctx.identity.runtimeId,
           req.arguments, requestCorrelationId
         );

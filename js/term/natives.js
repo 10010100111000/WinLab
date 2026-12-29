@@ -1962,6 +1962,21 @@
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
+  async function hostedNetShare(unc, io, connect) {
+    const parts = /^\\\\([^\\/\s]+)(?:\\([^\\/\s]+))?$/.exec(unc || '');
+    if (!parts || Boolean(parts[2]) !== connect) return netErr(io, 'Invalid network path.', 67);
+    const domain = WS.state.system.domain;
+    const host = !parts[1].includes('.') && domain ? parts[1] + '.' + domain : parts[1];
+    try {
+      const dns = await WS.protocol.dns.resolve(host, 'A');
+      const address = dns.answers.find(answer => answer.type === 'A')?.data.address;
+      if (!address || dns.responseCode !== 0) return netErr(io, 'Host lookup failed.', 53);
+      const result = await WS.protocol.smb.accessShares(address, host, parts[2]);
+      if (!connect) for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
+      return netOk(io);
+    } catch (cause) { return netErr(io, cause.message, 53); }
+  }
+
   async function netUse(argv, io) {
     const NU = WS.netuse;
     const sysErr = r => { io.writeLine(`System error ${r.sys} has occurred.\n\n${r.error}\n`); return 2; };
@@ -1984,6 +1999,10 @@
     }
     const dev = args[0] && /^([a-z]:|\*)$/i.test(args[0]) ? args[0] : null;
     const remote = args.find(a => /^\\\\/.test(a));
+    if (WS.runtime?.hosted && remote && !del) {
+      if (dev || args.length !== 1 || flags.length) return netErr(io, 'Hosted share connections require a UNC path with cached credentials.', 50);
+      return hostedNetShare(remote, io, true);
+    }
     if (del) {
       if (dev === '*') {
         const list = NU.list();
@@ -2029,7 +2048,8 @@
       case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
       case 'session': io.writeLine('There are no entries in the list.\n'); return 0;
-      case 'view': io.writeLine('System error 6118 has occurred.\n\nThe list of servers for this workgroup is not currently available\n'); return 2;
+      case 'view': if (WS.runtime?.hosted) return hostedNetShare(rest[0], io, false);
+        io.writeLine('System error 6118 has occurred.\n\nThe list of servers for this workgroup is not currently available\n'); return 2;
       case 'helpmsg': io.writeLine(`\n${{ 2221: 'The user name could not be found.', 2224: 'The account already exists.', 2245: 'The password does not meet the password policy requirements.', 2182: 'The requested service has already been started.', 3521: '*** service is not started.' }[argv[1]] || 'The message number is not valid.'}\n`); return 0;
       default:
         io.writeLine('The syntax of this command is:\n\nNET\n    [ ACCOUNTS | COMPUTER | CONFIG | CONTINUE | FILE | GROUP | HELP |\n      HELPMSG | LOCALGROUP | PAUSE | SESSION | SHARE | START |\n      STATISTICS | STOP | TIME | USE | USER | VIEW ]\n');

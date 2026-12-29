@@ -1,4 +1,5 @@
-import { smbServiceRunning } from './SmbShareRegistry';
+import { decodeTreeConnectPath, encodeTreeConnectRequest, encodeTreeConnectResponse } from './Smb2Wire';
+import { registeredShares, smbServiceRunning } from './SmbShareRegistry';
 import type {
   LabRecord,
   ProtocolServiceEvent,
@@ -67,6 +68,7 @@ export interface SmbExchangeResult {
 }
 
 export interface SmbSessionSetupResult {
+  sourcePort: number;
   serverAddress: string;
   serverMachineId: string;
   serviceInstanceId: string;
@@ -86,6 +88,7 @@ interface NegotiatedClient {
 }
 
 interface SmbSession {
+  trees: Map<number, string>;
   labId: string;
   clientMachineId: string;
   serverMachineId: string;
@@ -435,8 +438,8 @@ export class SmbServiceEngine {
       return { ok: false, error: error('SMB_INVALID_REQUEST', cause instanceof Error ? cause.message : 'The SMB2 request header is malformed.') };
     }
     if (requestHeader.command !== SMB2_COMMAND.NEGOTIATE
-      && requestHeader.command !== SMB2_COMMAND.SESSION_SETUP) {
-      return { ok: false, error: error('SMB_COMMAND_NOT_SUPPORTED', 'Only SMB2 NEGOTIATE and SESSION_SETUP are implemented.') };
+      && requestHeader.command !== SMB2_COMMAND.SESSION_SETUP && requestHeader.command !== SMB2_COMMAND.TREE_CONNECT) {
+      return { ok: false, error: error('SMB_COMMAND_NOT_SUPPORTED', 'Unsupported SMB2 command.') };
     }
 
     const requestPath = await this.network.deliverTcpPdu(labId, {
@@ -478,7 +481,9 @@ export class SmbServiceEngine {
 
     let dispatched: DispatchResult;
     try {
-      dispatched = requestHeader.command === SMB2_COMMAND.NEGOTIATE
+      dispatched = requestHeader.command === SMB2_COMMAND.TREE_CONNECT
+        ? this.treeConnect(lab, service, path, requestHeader, requestPayload)
+        : requestHeader.command === SMB2_COMMAND.NEGOTIATE
         ? this.dispatchNegotiate(lab, service, path, requestPayload, requestHeader)
         : await this.dispatchSessionSetup(lab, service, path, requestPayload, requestHeader);
     } catch {
@@ -487,6 +492,54 @@ export class SmbServiceEngine {
     return this.deliverResponse(
       labId, callerMachineId, path, service, dispatched, correlationId, requestHeader
     );
+  }
+
+  private treeConnect(lab: LabRecord, service: SmbServiceInstanceState, path: HostUdpDeliveryPath,
+    header: ReturnType<typeof decodeSmb2Header>, payload: Uint8Array): DispatchResult {
+    this.pruneSessions();
+    const session = this.sessions.get(sessionKey(header.sessionId));
+    if (!session || session.connectionKey !== negotiationKey(lab.metadata.id, path)
+      || session.serviceInstanceId !== service.id || header.treeId !== 0) {
+      return this.errorDispatch(header, SMB2_STATUS.ACCESS_DENIED, 'protocol.smb.tree.failed', {});
+    }
+    const unc = decodeTreeConnectPath(payload);
+    const share = registeredShares(lab.runtimeState, path.destinationMachineId)
+      .find(item => item.name.toLowerCase() === unc.share.toLowerCase() && item.type === 'disk');
+    if (!share || !service.configuration.servicePrincipalNames.includes(normalizeCifsSpn('CIFS/' + unc.host) ?? '')) {
+      return this.errorDispatch(header, 0xc00000cc, 'protocol.smb.tree.failed', {});
+    }
+    let treeId = [...session.trees].find(([, name]) => name === share.name)?.[0];
+    if (!treeId) {
+      treeId = session.trees.size + 1;
+      session.trees.set(treeId, share.name);
+    }
+    return { status: 0, command: header.command, authenticated: true, sessionId: header.sessionId,
+      payload: encodeTreeConnectResponse(header, treeId), eventType: 'protocol.smb.tree.connected',
+      eventPayload: { treeId, share: share.name } };
+  }
+
+  async accessShares(labId: string, machineId: string, runtimeId: string,
+    args: Record<string, unknown>, correlationId: string | undefined): Promise<SmbServiceResult<unknown>> {
+    const { host, serverAddress, share } = args;
+    if (share !== undefined && (typeof share !== 'string' || !share || share.length > 80 || /[\\/\0]/.test(share))) {
+      return { ok: false, error: error('SMB_INVALID_REQUEST', 'Invalid share name.') };
+    }
+    const setup = await this.sessionSetupWithCachedTicket(labId, machineId, runtimeId, { host, serverAddress }, correlationId);
+    if (!setup.ok) return setup;
+    const lab = await this.repository.getLab(labId);
+    const target = setup.result.serverMachineId;
+    const service = lab.runtimeState.services[setup.result.serviceInstanceId];
+    if (service?.serviceType !== 'smb' || !smbServiceRunning(lab.runtimeState, service)) {
+      return { ok: false, error: error('SMB_SERVICE_STOPPED', 'SMB is unavailable.') };
+    }
+    if (share === undefined) return { ok: true, result: { shares: registeredShares(lab.runtimeState, target)
+      .map(({ name, type }) => ({ name, type })) } };
+    const connected = await this.request(labId, machineId, { serverAddress, sourcePort: setup.result.sourcePort,
+      requestPayload: encodeTreeConnectRequest(BigInt('0x' + setup.result.sessionId), '\\\\' + host + '\\' + share) }, correlationId);
+    if (!connected.ok) return connected;
+    if (connected.result.status !== 0) return { ok: false, error: error('SMB_TREE_CONNECT_FAILED', 'Share connection rejected.') };
+    return { ok: true, result: { treeId: decodeSmb2Header(connected.result.responsePayload).treeId,
+      sessionId: setup.result.sessionId } };
   }
 
   async sessionSetupWithCachedTicket(
@@ -547,6 +600,7 @@ export class SmbServiceEngine {
       return {
         ok: true,
         result: {
+          sourcePort,
           serverAddress: setup.result.serverAddress,
           serverMachineId: setup.result.serverMachineId,
           serviceInstanceId: setup.result.serviceInstanceId,
@@ -681,6 +735,7 @@ export class SmbServiceEngine {
         return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.session.setup.failed', { reason: 'session-id-collision' });
       }
       const session: SmbSession = {
+        trees: new Map(),
         labId: lab.metadata.id,
         clientMachineId: path.sourceMachineId,
         serverMachineId: path.destinationMachineId,
