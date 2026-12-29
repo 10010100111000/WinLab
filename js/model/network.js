@@ -167,6 +167,14 @@
   const isApipa = ip => /^169\.254\./.test(ip || '');
 
   /* ---------------- configuration (used by ncpa.cpl, New-NetIPAddress, netsh, sconfig) ---------------- */
+  function syncHostNic(a, patch) {
+    if (!WS.runtime || !WS.runtime.hosted || WS.runtime.applyingProjection || !WS.runtime.callMachine) return;
+    WS.runtime.callMachine('machine.configure-nic', {
+      ...(a && a.interfaceId ? { interfaceId: a.interfaceId } : {}),
+      ...patch
+    }).catch(() => {});
+  }
+
   /** setStatic(adapter, { ip, prefix | mask, gateway }) -> { ok, error?, warnings[] } */
   function setStatic(which, cfg) {
     const a = adapter(which);
@@ -183,6 +191,7 @@
       WS.evt.write('System', { id: 4199, source: 'Tcpip', level: 'Error', message: `The system detected an address conflict for IP address ${ip} with the system having network hardware address ${p.mac}. Network operations on this system may be disrupted as a result.` });
     }
     changed(a);
+    syncHostNic(a, { dhcp: false, ip, prefixLength: prefix, gateway: gw || null, dnsServers: a.dnsServers.slice() });
     return { ok: true, warnings };
   }
   /** Validate a static configuration without applying it (IPv4 Properties checks before OK closes it). */
@@ -208,23 +217,31 @@
     a.dhcp = true;
     applyDhcp(a);
     changed(a);
+    syncHostNic(a, { dhcp: true });
     return { ok: true };
   }
   /** servers: array of IPs, or null to get DNS servers from DHCP again (Set-DnsClientServerAddress -ResetServerAddresses). */
   function setDnsServers(which, servers) {
     const a = adapter(which);
     if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
-    if (servers == null) { a.dnsDhcp = true; a.dnsServers = []; if (a.dhcp) applyDhcp(a); changed(a); return { ok: true }; }
+    if (servers == null) {
+      a.dnsDhcp = true; a.dnsServers = []; if (a.dhcp) applyDhcp(a); changed(a);
+      syncHostNic(a, { dnsServers: [] });
+      return { ok: true };
+    }
     const list = [].concat(servers).map(x => String(x).trim()).filter(Boolean);
     const bad = list.find(x => !U.isValidIp(x));
     if (bad) return { ok: false, error: `The address ${bad} is not a valid DNS server address.` };
     a.dnsDhcp = false; a.dnsServers = list;
     changed(a);
+    syncHostNic(a, { dnsServers: list.slice() });
     return { ok: true };
   }
   function setEnabled(which, enabled) {
     const a = adapter(which); if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
-    a.enabled = !!enabled; changed(a); return { ok: true };
+    a.enabled = !!enabled; changed(a);
+    syncHostNic(a, { enabled: !!enabled });
+    return { ok: true };
   }
   function renameAdapter(which, newName) {
     const a = adapter(which); if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };

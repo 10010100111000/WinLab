@@ -57,6 +57,9 @@
       if (!init.providerSnapshot && Array.isArray(init.provisionSteps)) {
         applyProvisionSteps(init.provisionSteps);
       }
+      if (init.machineState && WS.runtime && typeof WS.runtime.applyMachineProjection === 'function') {
+        WS.runtime.applyMachineProjection(init.machineState, { notify: false });
+      }
       await WS.runtime.attachStore(WS.state);
 
       switch (init.startupMode) {

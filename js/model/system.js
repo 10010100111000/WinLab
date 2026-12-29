@@ -83,6 +83,9 @@
       WS.state.system.pendingComputerName = newName.toUpperCase();
       requireReboot('rename');
       WS.store.changed('system');
+      if (WS.runtime && WS.runtime.hosted && !WS.runtime.applyingProjection && WS.runtime.callMachine) {
+        WS.runtime.callMachine('machine.rename', { computerName: newName.toUpperCase() }).catch(() => {});
+      }
       return { ok: true, restartRequired: true };
     },
     setWorkgroup(name) {
@@ -93,6 +96,9 @@
       WS.state.system.workgroup = name;
       requireReboot('rename');
       WS.store.changed('system');
+      if (WS.runtime && WS.runtime.hosted && !WS.runtime.applyingProjection && WS.runtime.callMachine) {
+        WS.runtime.callMachine('machine.set-workgroup', { workgroup: name }).catch(() => {});
+      }
       return { ok: true, restartRequired: true };
     },
     setDomainMembership(domainDnsName) {

@@ -26,7 +26,8 @@
 1. **动态构建拓扑（`buildLabRecordFromSpec`）**：不再写死默认双服务器，按 `spec.topology` 动态生成 `schemaVersion: 5` 的 `LabRecord`（机器定义、NIC、子网、Attachment、静态 IP/DNS）。
 2. **免 OOBE 固化凭据**：首次挂载无快照的机器时，`App.tsx` 通过 `RuntimeInitPayload.provisionSteps` 下发 `spec.setup.machineActions[machineId]`；桌面在 `attachStore` 前静默设置 `computerName`、`adminPassword` 和 `oobeDone = true`，开机直接进入登录页。
 3. **一键重置（`resetLabToSpecBaseline`）**。卸载当前 iframe 后先构建并校验新记录。`LabRepository.resetLab` 在一个 IndexedDB 事务内删除目标实验快照并写入新记录。提交成功后清空任务进度并挂载首台机器。构建失败或事务中止时保留原记录、快照和任务进度，重新挂载原机器。
-4. **电源状态**：已经运行 DNS/NTDS 的机器发出 `stopping`、`starting` 过渡事件时，Host 更新 `bootState`，暂时保留 `running` 电源状态。真正关机或运行时错误时，Host 在同一事务内将机器、所托管服务和 NTDS 标记为停止，并为先前运行的实例记录恢复标记。下次开机先接收 Guest 的新服务事实，再恢复符合事实的实例；刷新页面后仍可恢复。原本就停止的服务不会被强行启动。
+4. **代码化无头开局（`setup.run(ctx)`）**。仓库内预设可在 `setup` 提供 `run(ctx: LabSetupContext)` 函数（`host/src/engine/provisioning/LabSetupContext.ts`），在未发布草稿上调用真实引擎：`setupMachine`、`promoteFirstDC`（建林/装角色/启 NTDS·DNS·Netlogon·Kdc/激活/注册 SRV·A）、`joinMember`（计算机对象/信任配对/Netlogon 安全通道）、`createDomainUser`、`addGroupMember`、`setSpn`、`configureDelegation`。`prepareLabRecordFromSpec` 在 hostActions 后执行 `run`，失败丢弃草稿，成功后完整 LabRecord 原子落盘，Guest 打开即水合真实域环境。旧 `provisionSteps`/`machineActions` 兼容保留。
+5. **电源状态**：已经运行 DNS/NTDS 的机器发出 `stopping`、`starting` 过渡事件时，Host 更新 `bootState`，暂时保留 `running` 电源状态。真正关机或运行时错误时，Host 在同一事务内将机器、所托管服务和 NTDS 标记为停止，并为先前运行的实例记录恢复标记。下次开机先接收 Guest 的新服务事实，再恢复符合事实的实例；刷新页面后仍可恢复。原本就停止的服务不会被强行启动。
    状态转换由 `runtime/MachineLifecycle.ts` 负责，页面只在仓储事务中调用它；机器、服务及目录修订号随同一事务提交。
 
 ---
@@ -60,7 +61,41 @@
   - **核心共享层**：`DirectoryCore`（副本变更、USN、墓碑/回收站、ACL 继承与可见性投影）、`DirectoryDnsRegistrationService`、`DirectoryMachineTrustService`。
   - **领域服务层**：`DirectoryForestService`（建林/DC 提升/DNS/GC/复制）、`DirectoryGpoService`（GPO 读写与策略处理）、`DirectorySecurityService`（ACL/审计/Owner）、`DirectoryObjectCrudService`（对象 CRUD/成员/Schema/搜索）。
   - **路由入口**：`DirectoryEngine.ts` 仅负责 Schema 校验与分发（~120 行）。
+- **单机权威状态层（`host/src/engine/machine/MachineStateEngine.ts`）**：
+  - 从 `LabRecord` 派生单机 `MachineStateProjection`（主机名、工作组/域身份、`domainRole`、NIC IP/DNS、已装角色、Windows 服务），作为 Host→Guest 的单一事实源。
+  - 在 `runtime.init` 中随 `machineState` 下发给 Guest 水合，在 Host 侧发生变更（重命名、改工作组、角色/服务/NIC 变更、DC 提升或加域/退域）时通过 `runtime.machine.sync` 实时推送给已挂载的 Guest。
 - **Runtime 消息路由分层（`host/src/runtime/`）**：
   - `WinLabRuntimeAdapter.ts` 负责 iframe 生命周期与 MessageChannel 通信。
-  - `runtime/handlers/` 按引擎拆分：`authHandler.ts`、`securityHandler.ts`（LSASS）、`protocolHandler.ts`（Network/DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI）、`directoryHandler.ts`，通过 `RuntimeHandlerContext.ts` 共享依赖。
+  - `runtime/handlers/` 按引擎拆分：`machineHandler.ts`、`authHandler.ts`、`securityHandler.ts`（LSASS）、`protocolHandler.ts`（Network/DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI）、`directoryHandler.ts`，通过 `RuntimeHandlerContext.ts` 共享依赖。
+
+---
+
+## 5. Host↔Guest 事实归属与统一接口速查（AI / 开发者必读）
+
+> **核心原则**：Guest 内的 GUI（`js/apps/`）、CMD（`js/term/cmd.js`, `natives.js`）、PowerShell（`js/term/ps-cmdlets-*.js`）**禁止直接绕过模型层修改 `WS.state` 或手写零散协议消息**；所有读写必须走下表对应的统一门面（`js/model/`），由门面在 Hosted 模式下转发给 Host 权威引擎。
+
+### 5.1 数据归属表
+
+| 数据域 | 权威存储位置 | Guest 统一门面（GUI/CMD/PS 共用） | 同步方向 |
+| :--- | :--- | :--- | :--- |
+| 计算机名、工作组、域/DC 身份 | Host `LabRecord`（`MachineStateEngine`） | `WS.sys`（`js/model/system.js`） | Host→Guest：`init.machineState` / `runtime.machine.sync`；Guest→Host：`machine.*` |
+| Windows 角色与功能 | Host `machineCapabilities.installedRoles` | `WS.features`（`js/model/features.js`） | Host→Guest：投影水合；Guest→Host：`machine.install-roles` / `uninstall-roles` |
+| Windows 服务运行态 | Host `machineCapabilities.windowsServices` + `dc.ntdsServiceState` | `WS.svc`（`js/model/services.js`） | Host→Guest：投影水合；Guest→Host：`machine.set-service-state` |
+| 网卡 IP / 掩码 / 网关 / DNS / DHCP | Host `runtimeState.machineNetworks` | `WS.net`（`js/model/network.js`） | Host→Guest：投影水合；Guest→Host：`machine.configure-nic` |
+| AD 目录（对象、组、ACL、GPO） | Host `DirectoryEngine`（`LabRecord` + `SecretVault`） | `WS.domain`（`domain-facade.js`）/ `WS.directory`（`directory-client.js`） | Guest→Host：`directory.*` / `protocol.*`（LDAP/Kerberos） |
+| DNS 区域 / 记录、SMB、HTTP、Kerberos | Host `ProtocolServiceEngine` / `KerberosKdcEngine` / `SmbServiceEngine` | `WS.dns` / `WS.iis` / `WS.runtime.requestEngine` | Guest→Host：`protocol.*` / `auth.*` / `security.*` |
+| 本机 UI 偏好（壁纸、窗口位置、语言） | Guest 本地（`WS.state.personal` / `WS.i18n`） | `WS.i18n` / `WS.personal` | Host 可通过 `runtime.config.update` 下发 `locale` |
+
+### 5.2 Host `machine` 引擎操作清单（`WS.runtime.callMachine(op, args)`）
+
+| Operation | 参数 | 行为与约束 |
+| :--- | :--- | :--- |
+| `machine.get-state` | `{}` | 返回当前机器的权威 `MachineStateProjection` |
+| `machine.rename` | `{ computerName }` | 更新主机名；活动 DC 拒绝直接改名 |
+| `machine.set-workgroup` | `{ workgroup }` | 更新工作组；活动 DC 或已加域成员机拒绝 |
+| `machine.install-roles` | `{ roles: string[] }` | 写入 `installedRoles` 并广播 `runtime.machine.sync` |
+| `machine.uninstall-roles` | `{ roles: string[] }` | 移除角色；活动 DC 拒绝卸载 `AD-Domain-Services` |
+| `machine.set-service-state` | `{ serviceName, status }` | 更新服务状态（`running`/`stopped`/`failed`）；`NTDS` 联动 DC 状态 |
+| `machine.configure-nic` | `{ interfaceId?, dhcp?, ip?, prefixLength?, gateway?, dnsServers?, searchSuffixes?, enabled? }` | 更新 NIC 与默认路由并递增 `networkRevision` |
+
 

@@ -166,6 +166,16 @@
     'Lab Guide': '实验指南', 'Windows Server 2025': 'Windows Server 2025'
   };
 
+  function has(s) {
+    if (typeof s !== 'string') return false;
+    if (ZH[s]) return true;
+    if (s.includes('&')) {
+      const plain = s.replace(/&(?=[A-Za-z])/, '');
+      if (ZH[plain]) return true;
+    }
+    return false;
+  }
+
   function t(s) {
     if (lang !== 'zh' || typeof s !== 'string') return s;
     if (ZH[s]) return ZH[s];
@@ -178,14 +188,41 @@
     return s;
   }
 
+  function refreshDom(root) {
+    const scope = root || document;
+    if (!scope || !scope.querySelectorAll) return;
+    scope.querySelectorAll('[data-i18n]').forEach(el => {
+      const key = el.getAttribute('data-i18n');
+      if (key != null) el.textContent = t(key);
+    });
+    scope.querySelectorAll('[data-i18n-title]').forEach(el => {
+      const key = el.getAttribute('data-i18n-title');
+      if (key != null) el.title = t(key);
+    });
+    scope.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+      const key = el.getAttribute('data-i18n-placeholder');
+      if (key != null) el.placeholder = t(key);
+    });
+    scope.querySelectorAll('.tray-lang').forEach(el => {
+      el.textContent = lang === 'zh' ? '中' : 'EN';
+    });
+  }
+
   WS.i18n = {
     t,
+    has,
     lang: () => lang,
     dictSize: () => Object.keys(ZH).length,
+    refreshDom,
     setLang(next) {
-      lang = next === 'zh' ? 'zh' : 'en';
+      const target = next === 'zh' ? 'zh' : 'en';
+      if (target === lang) return;
+      lang = target;
       try { localStorage.setItem(KEY, lang); } catch (e) { /* ignore */ }
-      window.location.reload();
+      refreshDom(document);
+      if (WS.bus && typeof WS.bus.emit === 'function') {
+        WS.bus.emit('i18n:changed', lang);
+      }
     },
     toggle() { WS.i18n.setLang(lang === 'zh' ? 'en' : 'zh'); }
   };

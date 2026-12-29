@@ -71,6 +71,7 @@ export interface SmbShare {
 export interface MachineRuntimeStateBase {
   smbShares?: SmbShare[];
   domainMembership?: DomainMembershipPreparation;
+  workgroup?: string;
   machineId: MachineId;
   revision: number;
   powerState: MachinePowerState;
