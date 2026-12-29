@@ -83,6 +83,15 @@
     if (!tasks.some(t => t.id === node.postConfig && !t.done)) tasks.push({ id: node.postConfig, feature: node.id, title: POST_TASKS[node.postConfig], done: false, created: new Date().toISOString() });
   }
 
+  function syncHostRoles(operation, roles) {
+    if (!WS.runtime || !WS.runtime.hosted || WS.runtime.applyingProjection) return;
+    if (WS.runtime.callMachine) {
+      if (roles.length) WS.runtime.callMachine(operation, { roles }).catch(() => {});
+    } else if (WS.runtime.publishMachineFacts) {
+      WS.runtime.publishMachineFacts();
+    }
+  }
+
   /** Install-WindowsFeature. Returns { ok, success, restartNeeded: 'No'|'Yes', exitCode, featureResult: [nodes], error } */
   function install(ids, opts = {}) {
     const p = plan(ids, opts);
@@ -93,15 +102,16 @@
     if (!p.toInstall.length) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };
     const nodes = p.toInstall.map(id => C.get(id));
     const needsReboot = nodes.some(n => n.reboot);
+    const installedNow = [];
     for (const n of nodes) {
       if (n.reboot) st().pending[n.id] = 'install';
-      else { st().installed[n.id] = true; delete st().pending[n.id]; }
+      else { st().installed[n.id] = true; delete st().pending[n.id]; installedNow.push(n.id); }
       addPostTask(n);
     }
     if (needsReboot) WS.sys.requireReboot('features');
     WS.store.changed('features');
     for (const n of nodes) if (!n.reboot) fire('install', n.id);
-    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
+    syncHostRoles('machine.install-roles', installedNow);
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: 'The Windows Modules Installer service entered the running state.' });
     if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
     return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: nodes };
@@ -122,11 +132,12 @@
     }
     if (!set.size) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };
     let needsReboot = false;
+    const uninstalledNow = [];
     for (const id of set) {
       const n = C.get(id);
       if (st().pending[id] === 'install') { delete st().pending[id]; continue; }
       if (n.reboot || (n.kind === 'role' && n.depth === 0)) { st().pending[id] = 'uninstall'; needsReboot = true; }
-      else { delete st().installed[id]; fire('uninstall', id); }
+      else { delete st().installed[id]; uninstalledNow.push(id); fire('uninstall', id); }
     }
     // a tool container (RSAT, Role Administration Tools...) with nothing left under it is no longer installed
     for (let again = true; again;) {
@@ -139,20 +150,23 @@
     st().postTasks = st().postTasks.filter(t => !set.has(t.feature));
     if (needsReboot) WS.sys.requireReboot('features');
     WS.store.changed('features');
-    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
+    syncHostRoles('machine.uninstall-roles', uninstalledNow);
     if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
     return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: [...set].map(id => C.get(id)) };
   }
 
   WS.sys.on('boot', () => {
     const pend = st().pending;
+    const installedBoot = [];
+    const uninstalledBoot = [];
     for (const [id, what] of Object.entries(pend)) {
       delete pend[id];
-      if (what === 'install') { st().installed[id] = true; fire('install', id); }
-      else { delete st().installed[id]; fire('uninstall', id); }
+      if (what === 'install') { st().installed[id] = true; installedBoot.push(id); fire('install', id); }
+      else { delete st().installed[id]; uninstalledBoot.push(id); fire('uninstall', id); }
     }
     WS.store.changed('features');
-    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
+    syncHostRoles('machine.install-roles', installedBoot);
+    syncHostRoles('machine.uninstall-roles', uninstalledBoot);
   });
 
   WS.features = {

@@ -18,7 +18,7 @@
 | 文档 | 负责层次 | 内容说明 |
 | :--- | :--- | :--- |
 | [展示层 UI/UX 实现](./platform/presentation-ui.md) | 展示层（`host/src/components/`） | Lab 主工作区布局、1～N 台机器 Tabs 适配、Tasks 双模式（Guided/Challenge）、凭据/重置弹窗与响应式细节 |
-| [实验引擎：格式、自动配环境与自动验证](./platform/lab-engine.md) | 应用层（`host/src/labs/`, `provisioning/`, `validation/`） | 声明式 `LabPackageSpec`、自动化环境构建与 Baseline 一键重置、跨层 `Check` 验证引擎与 `runtime.inspect` 协议 |
+| [实验引擎与 Host↔Guest 接口契约](./platform/lab-engine.md) | 应用层 & 契约（`host/src/labs/`, `engine/machine/`, `provisioning/`, `validation/`） | 声明式 `LabPackageSpec`、自动构建与重置、跨层 `Check` 验证、**Host↔Guest 事实归属与统一接口速查** |
 | [微内核与插件解耦架构](./platform/plugin-system.md) | 扩展机制（`PluginRegistry`, `WS.plugins`） | `capabilities` 按需加载、PowerShell 命令注册表、GUI 点击懒加载与属性页插槽（Extension Points） |
 | [BloodHound 模拟器实现](./platform/bloodhound.md) | 拓扑与安全分析（`bloodhound/`） | `DirectoryEngine` 实时投影、BFS 最短路径与预设查询、Cytoscape.js 懒加载视图、OpenGraph JSON 导出 |
 

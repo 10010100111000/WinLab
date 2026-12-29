@@ -20,7 +20,7 @@
 
 ## 2. 核心工程红线（必须遵守）
 
-1. **权威边界**：网络、AD 目录、DNS/LDAP/Kerberos/SMB 权威状态归 `host/src/engine/`；单机桌面只管本机 OS 与界面，不得伪造跨机状态。
+1. **权威边界**：网络、AD 目录、单机权威状态（`MachineStateEngine`）、DNS/LDAP/Kerberos/SMB 权威状态归 `host/src/engine/`；单机桌面只管本机 UI 与偏好，GUI/CMD/PS 统一通过 `js/model/` 门面调用 Host 引擎（契约速查见 [docs/platform/lab-engine.md](./docs/platform/lab-engine.md#5-hostguest-事实归属与统一接口速查ai--开发者必读)）。
 2. **新能力插件化**：新增 PowerShell 命令、GUI 应用/属性页插槽、自定义 `CheckRule`、开局动作，必须通过 `hostPlugins`（`host/src/engine/plugins/PluginRegistry.ts`）或 `WS.plugins`（`js/core/plugins.js`）注册，并按实验 `capabilities` 门控；**禁止继续往核心大文件堆 `switch`**。
 3. **逻辑共享不重复**：核心业务能力写在引擎服务里，GUI、PowerShell、Provisioner 共用同一份实现。
 4. **控制首屏体积**：重型视图/第三方库（如图引擎、终端库）必须使用 `React.lazy` 或动态 `import()` 懒加载。

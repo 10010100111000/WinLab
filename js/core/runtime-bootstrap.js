@@ -609,6 +609,7 @@
             registerDns: true,
             ipv6: true,
             ...prev,
+            interfaceId: nic.interfaceId || prev.interfaceId,
             name: nic.name || prev.name || 'Ethernet',
             ifIndex: Number.isInteger(nic.interfaceIndex) ? nic.interfaceIndex : (idx + 1),
             mac: nic.macAddress || prev.mac || '02-AD-00-00-00-01',

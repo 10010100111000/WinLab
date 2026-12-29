@@ -67,3 +67,34 @@
   - `WinLabRuntimeAdapter.ts` 负责 iframe 生命周期与 MessageChannel 通信。
   - `runtime/handlers/` 按引擎拆分：`machineHandler.ts`、`authHandler.ts`、`securityHandler.ts`（LSASS）、`protocolHandler.ts`（Network/DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI）、`directoryHandler.ts`，通过 `RuntimeHandlerContext.ts` 共享依赖。
 
+---
+
+## 5. Host↔Guest 事实归属与统一接口速查（AI / 开发者必读）
+
+> **核心原则**：Guest 内的 GUI（`js/apps/`）、CMD（`js/term/cmd.js`, `natives.js`）、PowerShell（`js/term/ps-cmdlets-*.js`）**禁止直接绕过模型层修改 `WS.state` 或手写零散协议消息**；所有读写必须走下表对应的统一门面（`js/model/`），由门面在 Hosted 模式下转发给 Host 权威引擎。
+
+### 5.1 数据归属表
+
+| 数据域 | 权威存储位置 | Guest 统一门面（GUI/CMD/PS 共用） | 同步方向 |
+| :--- | :--- | :--- | :--- |
+| 计算机名、工作组、域/DC 身份 | Host `LabRecord`（`MachineStateEngine`） | `WS.sys`（`js/model/system.js`） | Host→Guest：`init.machineState` / `runtime.machine.sync`；Guest→Host：`machine.*` |
+| Windows 角色与功能 | Host `machineCapabilities.installedRoles` | `WS.features`（`js/model/features.js`） | Host→Guest：投影水合；Guest→Host：`machine.install-roles` / `uninstall-roles` |
+| Windows 服务运行态 | Host `machineCapabilities.windowsServices` + `dc.ntdsServiceState` | `WS.svc`（`js/model/services.js`） | Host→Guest：投影水合；Guest→Host：`machine.set-service-state` |
+| 网卡 IP / 掩码 / 网关 / DNS / DHCP | Host `runtimeState.machineNetworks` | `WS.net`（`js/model/network.js`） | Host→Guest：投影水合；Guest→Host：`machine.configure-nic` |
+| AD 目录（对象、组、ACL、GPO） | Host `DirectoryEngine`（`LabRecord` + `SecretVault`） | `WS.domain`（`domain-facade.js`）/ `WS.directory`（`directory-client.js`） | Guest→Host：`directory.*` / `protocol.*`（LDAP/Kerberos） |
+| DNS 区域 / 记录、SMB、HTTP、Kerberos | Host `ProtocolServiceEngine` / `KerberosKdcEngine` / `SmbServiceEngine` | `WS.dns` / `WS.iis` / `WS.runtime.requestEngine` | Guest→Host：`protocol.*` / `auth.*` / `security.*` |
+| 本机 UI 偏好（壁纸、窗口位置、语言） | Guest 本地（`WS.state.personal` / `WS.i18n`） | `WS.i18n` / `WS.personal` | Host 可通过 `runtime.config.update` 下发 `locale` |
+
+### 5.2 Host `machine` 引擎操作清单（`WS.runtime.callMachine(op, args)`）
+
+| Operation | 参数 | 行为与约束 |
+| :--- | :--- | :--- |
+| `machine.get-state` | `{}` | 返回当前机器的权威 `MachineStateProjection` |
+| `machine.rename` | `{ computerName }` | 更新主机名；活动 DC 拒绝直接改名 |
+| `machine.set-workgroup` | `{ workgroup }` | 更新工作组；活动 DC 或已加域成员机拒绝 |
+| `machine.install-roles` | `{ roles: string[] }` | 写入 `installedRoles` 并广播 `runtime.machine.sync` |
+| `machine.uninstall-roles` | `{ roles: string[] }` | 移除角色；活动 DC 拒绝卸载 `AD-Domain-Services` |
+| `machine.set-service-state` | `{ serviceName, status }` | 更新服务状态（`running`/`stopped`/`failed`）；`NTDS` 联动 DC 状态 |
+| `machine.configure-nic` | `{ interfaceId?, dhcp?, ip?, prefixLength?, gateway?, dnsServers?, searchSuffixes?, enabled? }` | 更新 NIC 与默认路由并递增 `networkRevision` |
+
+
