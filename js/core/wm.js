@@ -34,7 +34,8 @@
       const y = opts.y != null ? opts.y : Math.max(10, (H - height) / 2 - 40 + (cascade % 6) * 28);
       cascade++;
 
-      const titleEl = h('div.win-title', opts.title || '');
+      const titleEl = h('div.win-title',
+        WS.i18n ? (WS.i18n.translateRendered(opts.title || '') ?? (opts.title || '')) : (opts.title || ''));
       const btnMin = h('button.min', { html: GLYPH.min, title: 'Minimize' });
       const btnMax = h('button.max', { html: GLYPH.max, title: 'Maximize' });
       const btnClose = h('button.close', { html: GLYPH.close, title: 'Close' });
@@ -48,7 +49,12 @@
       const win = {
         id: WS.util.uid('win'), app: opts.app || 'app', title: opts.title || '', icon: opts.icon || '',
         el, body, bar, btnMax, resizable: opts.resizable !== false, minimized: false, maximized: false, snap: null, prev: null, closeHandlers: [],
-        setTitle(t) { win.title = t; titleEl.textContent = t; wm.emit(); },
+        setTitle(t) {
+          win.title = t;
+          const rendered = WS.i18n ? (WS.i18n.translateRendered(t) ?? t) : t;
+          titleEl.textContent = rendered;
+          wm.emit();
+        },
         focus() { wm.focus(win); },
         close() { wm.close(win); },
         minimize() { win.minimized = true; el.classList.add('min'); if (wm.active === win) wm.active = null; wm.emit(); },

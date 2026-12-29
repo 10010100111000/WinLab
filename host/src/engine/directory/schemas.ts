@@ -6,6 +6,9 @@ const guidString = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const domainDnsName = z.string().min(1).max(253);
 const netbiosName = z.string().min(1).max(15).regex(/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i);
 const functionalLevel = z.enum(['WindowsServer2016', 'WindowsServer2025']);
+// Local absolute Windows folder path for AD DS database/log/SYSVOL locations.
+const windowsFolderPath = z.string().min(3).max(1024)
+  .regex(/^[A-Za-z]:\\[^<>:"|?*\u0000-\u001f]*$/, 'must be a local absolute Windows folder path');
 
 const SecurityDescriptorAceInputSchema = z.object({
   aceType: z.enum(['allow', 'deny', 'audit']),
@@ -114,7 +117,10 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
     arguments: z.object({
       domainDnsName,
       netbiosName,
-      functionalLevel: functionalLevel.optional()
+      functionalLevel: functionalLevel.optional(),
+      databasePath: windowsFolderPath.optional(),
+      logPath: windowsFolderPath.optional(),
+      sysvolPath: windowsFolderPath.optional()
     }).strict()
   }).strict(),
   z.object({
@@ -123,7 +129,10 @@ export const DirectoryEngineRequestSchema = z.discriminatedUnion('operation', [
       domainDnsName,
       netbiosName,
       dsrmPassword: z.string().min(8).max(1024),
-      functionalLevel: functionalLevel.optional()
+      functionalLevel: functionalLevel.optional(),
+      databasePath: windowsFolderPath.optional(),
+      logPath: windowsFolderPath.optional(),
+      sysvolPath: windowsFolderPath.optional()
     }).strict()
   }).strict(),
   z.object({

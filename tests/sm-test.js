@@ -157,6 +157,7 @@
     wzBtn(a, 'Install').click();
     await wait(4000);
     t('promoted to DC', WS.sys.isDC() && WS.state.system.domain === 'contoso.local' && WS.ad.netbios() === 'CONTOSO');
+    t('wizard form paths survive install page render', d.logPath === 'C:\\Windows\\NTDS' && d.databasePath === 'C:\\Windows\\NTDS' && d.sysvolPath === 'C:\\Windows\\SYSVOL');
     t('sign-out notice shown', dlgText().includes("You're about to be signed out") || a.el.textContent.includes('successfully configured as a domain controller'));
     await clickDlg('Close');
     a.close();

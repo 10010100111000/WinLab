@@ -471,6 +471,12 @@ function promoteAdditionalDc(
   };
 }
 
+/** AD DS storage folder chosen at promotion; trailing separators trimmed. */
+function normalizeFolderPath(value: string | undefined, fallback: string): string {
+  const trimmed = String(value || '').trim().replace(/\\+$/, '');
+  return trimmed.length >= 3 ? trimmed : fallback;
+}
+
 function createForest(
   lab: LabRecord,
   callerMachineId: string,
@@ -788,7 +794,10 @@ function createForest(
     siteId: site.id,
     isGlobalCatalog: true,
     promotionState: 'provisioning',
-    ntdsServiceState: 'stopped'
+    ntdsServiceState: 'stopped',
+    databasePath: normalizeFolderPath(request.databasePath, 'C:\\Windows\\NTDS'),
+    logPath: normalizeFolderPath(request.logPath, 'C:\\Windows\\NTDS'),
+    sysvolPath: normalizeFolderPath(request.sysvolPath, 'C:\\Windows\\SYSVOL')
   };
   const sysvol: SysvolReplicaState = {
     domainControllerId,
