@@ -12,6 +12,7 @@ import type { LabPackageSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
 import { hostPlugins } from '../plugins/PluginRegistry';
 import type { HostProvisionAction } from '../../labs/schema';
+import { LabSetupContext, type LabSetupVaults } from './LabSetupContext';
 
 function configureNic(
   networks: LabRecord['runtimeState']['machineNetworks'],
@@ -233,13 +234,17 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
  */
 export async function resetLabToSpecBaseline(
   spec: LabPackageSpec,
-  repository: LabRepository
+  repository: LabRepository,
+  vaults?: LabSetupVaults
 ): Promise<LabRecord> {
-  return repository.resetLab(await prepareLabRecordFromSpec(spec));
+  return repository.resetLab(await prepareLabRecordFromSpec(spec, vaults));
 }
 
 /** Run extensions against an unpublished draft before committing the complete baseline. */
-export async function prepareLabRecordFromSpec(spec: LabPackageSpec): Promise<LabRecord> {
+export async function prepareLabRecordFromSpec(
+  spec: LabPackageSpec,
+  vaults?: LabSetupVaults
+): Promise<LabRecord> {
   await hostPlugins.loadCapabilities(spec.capabilities);
   const lab = buildLabRecordFromSpec({ ...spec, setup: { ...spec.setup, hostActions: [] } });
   for (const action of spec.setup.hostActions) {
@@ -251,6 +256,12 @@ export async function prepareLabRecordFromSpec(spec: LabPackageSpec): Promise<La
     } else {
       configureNic(lab.runtimeState.machineNetworks, action);
     }
+  }
+  if (spec.setup.run) {
+    const ctx = new LabSetupContext(lab, vaults);
+    await spec.setup.run(ctx);
+    if (ctx.lab.metadata.id !== spec.id) throw new Error('Lab setup changed the Lab identity.');
+    return ctx.lab;
   }
   if (lab.metadata.id !== spec.id) throw new Error('Provision handler changed the Lab identity.');
   return lab;

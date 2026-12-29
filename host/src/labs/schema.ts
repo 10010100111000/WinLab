@@ -245,6 +245,15 @@ export const LabPackageSpecSchema = z.object({
 });
 
 export type LabTaskSpec = z.infer<typeof LabTaskSpecSchema>;
-export type LabPackageSpec = z.infer<typeof LabPackageSpecSchema>;
+export type LabPackageSpec = z.infer<typeof LabPackageSpecSchema> & {
+  setup: z.infer<typeof LabPackageSpecSchema>['setup'] & {
+    /**
+     * Code-first headless setup: runs against real Host engines on the
+     * unpublished draft LabRecord before the baseline is persisted.
+     * Not part of the JSON schema; only available to in-repo presets.
+     */
+    run?: (ctx: import('../engine/provisioning/LabSetupContext').LabSetupContext) => Promise<void> | void;
+  };
+};
 export type LabMachineSpec = z.infer<typeof LabMachineSpecSchema>;
 export type LabCredentialSpec = z.infer<typeof LabCredentialSpecSchema>;
