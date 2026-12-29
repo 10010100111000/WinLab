@@ -220,12 +220,23 @@
     const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
     const msg = h('div.msg');
     const system = WS.state.system;
-    const isMember = !!system.domain && !WS.sys.isDC();
-    const hostedMember = isMember && WS.runtime?.hosted;
+    // Mutable: the Host join status (authoritative) may restore membership
+    // that the Guest snapshot/projection lost, after this screen renders.
+    let isMember = !!system.domain && !WS.sys.isDC();
+    let hostedMember = isMember && !!WS.runtime?.hosted;
     // The DNS name is a valid fallback qualifier, unlike its first label.
-    const domainAuthority = system.domain && (hostedMember ? system.domain
+    let domainAuthority = system.domain && (hostedMember ? system.domain
       : isMember ? system.domain.split('.')[0].toUpperCase() : WS.sys.netbiosDomain());
-    const defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
+    let defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
+    const logonTo = h('div.logon-to');
+    const paintLogonTo = () => {
+      // Real Windows shows the default logon authority under the user name
+      // on a domain-joined machine; a bare name is a domain account there.
+      logonTo.textContent = isMember && domainAuthority
+        ? (WS.i18n?.t ? WS.i18n.t('Log on to') : 'Log on to')
+          + ': ' + String(domainAuthority).split('.')[0].toUpperCase() : '';
+      if (logonTo.style) logonTo.style.display = logonTo.textContent ? '' : 'none';
+    };
     const hideLast = gpComp('DontDisplayLastUserName') === true;
     // A member computer must allow both DOMAIN\user and .\local-user logons.
     const name = h('input', {
@@ -243,21 +254,39 @@
       name.addEventListener('focus', () => { editedName = true; });
       name.addEventListener('input', () => { editedName = true; });
     }
-    const memberNetbios = hostedMember && WS.directory?.available()
+    let refreshLoginChrome = null;
+    // Join status is intentionally available before user authentication and
+    // is the Host-authoritative membership fact. Ask even when the Guest
+    // snapshot has no domain: a joined machine must default to its domain
+    // (bare name = domain account, .\name = local), never silently fall
+    // back to local logon because a projection was missed or cleared.
+    const memberNetbios = WS.runtime?.hosted && !WS.sys.isDC() && WS.directory?.available()
       ? WS.directory.joinStatus().then(status => {
-        // Join status is intentionally available before user authentication.
-        // Do not query the protected Directory Engine to resolve the logon
-        // authority while the sign-in screen has no Directory session.
-        const netbiosName = status?.domainNetbiosName;
-        if (!status?.joined || status.domainDnsName?.toLowerCase() !== system.domain?.toLowerCase()
-          || typeof netbiosName !== 'string' || !netbiosName) return null;
-        if (name?.isConnected && !editedName && name.value === defaultUser) {
-          name.value = netbiosName + '\\Administrator';
+        if (!status?.joined || typeof status.domainDnsName !== 'string' || !status.domainDnsName) return null;
+        const netbiosName = typeof status.domainNetbiosName === 'string' && status.domainNetbiosName
+          ? status.domainNetbiosName : status.domainDnsName.split('.')[0].toUpperCase();
+        const previousDefault = defaultUser;
+        system.domain = status.domainDnsName.toLowerCase();
+        system.domainRole = 'MemberServer';
+        isMember = true;
+        hostedMember = true;
+        domainAuthority = netbiosName;
+        defaultUser = netbiosName + '\\Administrator';
+        otherUser = true;
+        if (!editedName && !hideLast && (name.value === previousDefault || name.value === 'Administrator'
+          || name.value.toLowerCase() === (preset?.username || '').toLowerCase())) {
+          name.value = defaultUser;
         }
+        paintLogonTo();
+        if (typeof refreshLoginChrome === 'function') refreshLoginChrome();
         return netbiosName.toLowerCase();
       }).catch(() => null)
       : Promise.resolve(null);
     const submit = async () => {
+      // Resolve the authoritative logon authority first: on a joined
+      // machine a bare user name is a domain account (Windows default),
+      // even if this screen rendered before membership was restored.
+      await memberNetbios;
       const attemptedName = name ? name.value.trim() : defaultUser;
       const recordLogon = (id, account, accountDomain, identity = null, failureReason = null) => {
         if (!WS.evt || !WS.evt.audit) return null;
@@ -523,9 +552,21 @@
       } }, 'Other user');
       if (otherUser) { if (label.style) label.style.display = 'none'; if (other.style) other.style.display = 'none'; }
       else if (nameRow.style) nameRow.style.display = 'none';
+      paintLogonTo();
+      // Membership may resolve after first paint; refresh the chrome so a
+      // joined machine never keeps showing a bare local user name.
+      refreshLoginChrome = () => {
+        label.textContent = defaultUser;
+        if (otherUser) {
+          if (label.style) label.style.display = 'none';
+          if (other.style) other.style.display = 'none';
+          if (nameRow.style) nameRow.style.display = '';
+        }
+        paintLogonTo();
+      };
       showOverlay('login',
         h('div.bg', { style: { background: wallpaperStyle(), zIndex: -1, filter: 'blur(20px)' } }),
-        h('div.avatar', { html: I.user }), label, nameRow,
+        h('div.avatar', { html: I.user }), label, nameRow, logonTo,
         h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
         msg, other,
         h('div.reset', 'Forgot your password? See Credentials above the lab.'));

@@ -33,7 +33,7 @@
     'Press Ctrl+Alt+Delete to unlock.': '按 Ctrl+Alt+Delete 解锁。',
     '(In the browser: click, press any key, or use Ctrl+Alt+End)': '（在浏览器中：单击、按任意键，或使用 Ctrl+Alt+End）',
     'Click or press any key to sign in.': '单击或按任意键登录。',
-    'Other user': '其他用户', 'Show password': '显示密码', 'Hide password': '隐藏密码',
+    'Other user': '其他用户', 'Show password': '显示密码', 'Hide password': '隐藏密码', 'Log on to': '登录到',
     'Forgot your password? See Credentials above the lab.': '忘记密码请查看实验上方的“凭据”。', 'Sign-in options': '登录选项', 'I forgot my password': '我忘记了密码',
     'Customize settings': '自定义设置', 'Reenter password': '重新输入密码',
     'Type a password for the built-in administrator account that you can use to sign in to this computer.':

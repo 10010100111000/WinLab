@@ -549,3 +549,20 @@ test('Guest hydrates system, network, roles, and services from Host MachineState
   assert.equal(sys.hostedPromotion, undefined);
 });
 
+test('joined member logon defaults to the domain even if Guest state lost it', () => {
+  const login = shellSource.slice(
+    shellSource.indexOf('function login(preset)'),
+    shellSource.indexOf('async function resetLab()')
+  );
+  // Join status is queried on any hosted non-DC, not only when the Guest
+  // snapshot already knows the domain (that gate caused bare local logon).
+  assert.match(login, /WS\.runtime\?\.hosted && !WS\.sys\.isDC\(\) && WS\.directory\?\.available\(\)/);
+  assert.doesNotMatch(login, /hostedMember && WS\.directory/);
+  // Authoritative membership restores Guest identity and the default user.
+  assert.match(login, /system\.domain = status\.domainDnsName\.toLowerCase\(\)/);
+  assert.match(login, /defaultUser = netbiosName \+ '\\\\Administrator'/);
+  assert.match(login, /Log on to/);
+  // Submit waits for the authority, so a bare name is a domain account.
+  assert.match(login, /await memberNetbios;\s+const attemptedName/);
+  assert.match(login, /else domainUser = raw;/);
+});
