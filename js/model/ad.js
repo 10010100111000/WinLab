@@ -187,17 +187,25 @@
         return { ok: false, code: 'Prerequisites', error: 'A DSRM password of at least eight characters is required.' };
       }
       const D = WS.directory;
-      const resuming = check.preflight.result.mode === 'resume';
+      const fail = (code, message) => { const e = new Error(message); e.code = code; return e; };
+      const resuming = check.preflight?.result?.mode === 'resume';
       const provision = resuming ? check.preflight : await D.bootstrap({ ...check.request, dsrmPassword: o.safeModePassword });
-      const { domain, domainController: dc } = provision.result;
+      const { domain, domainController: dc } = provision?.result || {};
+      if (!domain?.id || !domain.dnsName || !dc?.id) {
+        throw fail('PromotionContract', 'The Host did not return the provisioned domain and domain controller references.');
+      }
 
       // Only machine-local configuration and Host references are persisted in
       // the provider snapshot. No domain object, SID allocator, GPO tree or
       // DSRM secret is copied into WS.state.ad or the local file system.
-      sys.hostedPromotion = {
+      // Keep a local reference: Host machine projections may rewrite
+      // sys.hostedPromotion while promotion awaits below, so completion must
+      // re-assert this record instead of assuming it still exists.
+      const promotion = {
         status: 'pending', domainId: domain.id, domainControllerId: dc.id,
         dnsName: domain.dnsName, netbiosName: domain.netbiosName
       };
+      sys.hostedPromotion = promotion;
       sys.domain = domain.dnsName;
       sys.workgroup = null;
       sys.domainRole = 'PrimaryDomainController';
@@ -228,7 +236,10 @@
         directoryRevision = registration.directoryRevision;
         // Set the DC's own DNS client to its registered static address using
         // the canonical Network Engine, never the standalone DNS model.
-        const endpoint = registration.result.endpoints[0];
+        const endpoint = registration?.result?.endpoints?.[0];
+        if (!endpoint?.interfaceId || !endpoint.address) {
+          throw fail('PromotionContract', 'The Host did not return a registered DNS endpoint for this domain controller.');
+        }
         await WS.net.shared.setDns(endpoint.interfaceId, { dnsServers: [endpoint.address] });
       }
       try {
@@ -244,11 +255,15 @@
       }
 
       WS.features.completePostTask('adds');
-      sys.hostedPromotion.status = 'complete';
+      promotion.status = 'complete';
+      sys.hostedPromotion = promotion;
+      sys.domain = domain.dnsName;
+      sys.domainRole = 'PrimaryDomainController';
       WS.sys.requireReboot('adds');
       WS.store.changed('system', 'features', 'services');
       if (await WS.store.save() === false) {
-        sys.hostedPromotion.status = 'pending';
+        promotion.status = 'pending';
+        sys.hostedPromotion = promotion;
         sys.pendingReboot = sys.pendingReboot.filter(tag => tag !== 'adds');
         throw new Error('The Host could not persist the completed Machine configuration. Resume promotion to verify the existing Forest.');
       }

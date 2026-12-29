@@ -526,5 +526,26 @@ test('Guest hydrates system, network, roles, and services from Host MachineState
   port.receive(hostEnvelope(ids, 4, 'runtime.engine.response', { ok: true, result: dcProjection }, reqMsg.requestId));
   const res = await callPromise;
   assert.equal(res.computerName, 'DC01');
+
+  // Mid-promotion the Host projection still reports domain: null (the DC is
+  // not active yet). That must not delete the Guest's pending promotion
+  // record, or promotion completion dereferences undefined (.status).
+  const sys = runtime.window.WS.state.system;
+  sys.hostedPromotion = { status: 'pending', domainId: 'dom-2', domainControllerId: 'dc-2', dnsName: 'new.local', netbiosName: 'NEW' };
+  runtime.window.WS.runtime.applyMachineProjection(
+    { ...dcProjection, revision: 5, domain: null, netbiosName: null, domainId: null, domainControllerId: null, domainRole: 'StandaloneServer' },
+    { notify: false }
+  );
+  assert.equal(sys.hostedPromotion.status, 'pending');
+  assert.equal(sys.hostedPromotion.domainControllerId, 'dc-2');
+
+  // Once promotion completes, a no-domain projection is a real demotion/reset
+  // signal and clears the stale record.
+  sys.hostedPromotion.status = 'complete';
+  runtime.window.WS.runtime.applyMachineProjection(
+    { ...dcProjection, revision: 6, domain: null, netbiosName: null, domainId: null, domainControllerId: null, domainRole: 'StandaloneServer' },
+    { notify: false }
+  );
+  assert.equal(sys.hostedPromotion, undefined);
 });
 
