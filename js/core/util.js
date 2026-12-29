@@ -21,6 +21,10 @@
       children.unshift(attrs);
       attrs = null;
     }
+    // Password fields render as masked text so browsers never offer
+    // autofill / save-password prompts for simulated credentials.
+    const isPw = attrs && attrs.type === 'password';
+    if (isPw) attrs = { ...attrs, type: 'text', autocomplete: 'off', name: 'wl-secret', spellcheck: false };
     if (attrs) {
       for (const k in attrs) {
         const v = attrs[k];
@@ -39,14 +43,32 @@
       }
     }
     append(el, children);
+    if (isPw && el.classList) el.classList.add('pw-mask');
     return el;
+  }
+
+  function pwEye(input) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-eye';
+    btn.textContent = '👁';
+    btn.title = WS.i18n ? WS.i18n.t('Show password') : 'Show password';
+    btn.addEventListener('click', () => {
+      const shown = input.classList.toggle('pw-show');
+      btn.textContent = shown ? '🙈' : '👁';
+      input.focus();
+    });
+    return btn;
   }
 
   function append(el, children) {
     for (const c of children) {
       if (c == null || c === false || c === true) continue;
       if (Array.isArray(c)) append(el, c);
-      else if (c instanceof Node) el.appendChild(c);
+      else if (c instanceof Node) {
+        el.appendChild(c);
+        if (c.classList && c.classList.contains('pw-mask')) el.appendChild(pwEye(c));
+      }
       else el.appendChild(document.createTextNode(WS.i18n ? WS.i18n.t(String(c)) : String(c)));
     }
     return el;

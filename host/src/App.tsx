@@ -307,7 +307,13 @@ export default function App() {
           startupMode,
           providerSnapshot: snapshot,
           provisionSteps: machineProvisionSteps,
-          labCapabilities: spec.capabilities
+          labCapabilities: spec.capabilities,
+          autoLogon: (() => {
+            const preset = spec.credentials.find(
+              c => c.machine.toLowerCase() === activeMachine.displayName.toLowerCase()
+            );
+            return preset ? { username: preset.username, password: preset.password } : undefined;
+          })()
         });
       } catch (error) {
         if (!cancelled) {
@@ -414,7 +420,7 @@ export default function App() {
     if (!activeMachine) return;
     if (adapterRef.current && activeMachine.powerState === 'running') {
       try {
-        await adapterRef.current.lock();
+        await adapterRef.current.sendCtrlAltDel();
         showToast(hostLang() === 'zh' ? `已向 ${activeMachine.displayName} 发送 Ctrl+Alt+Del。` : `Ctrl+Alt+Del sent to ${activeMachine.displayName}.`);
         return;
       } catch {

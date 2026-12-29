@@ -210,6 +210,14 @@
         case 'lock':
           WS.shell.lockSession ? WS.shell.lockSession() : WS.shell.lock();
           break;
+        case 'ctrl-alt-del':
+          // Logged in: CAD locks (security screen). Locked/signed out: CAD
+          // dismisses the lock screen to the sign-in prompt.
+          if (WS.session && WS.session.loggedIn) {
+            WS.shell.lockSession ? WS.shell.lockSession() : WS.shell.lock();
+          } else if (WS.shell.unlock) WS.shell.unlock();
+          else WS.shell.lock();
+          break;
         case 'boot':
           await WS.shell.boot();
           break;
@@ -574,6 +582,11 @@
     get persistenceOk() { return pendingSnapshots.size === 0 && lastPersistedRevision >= snapshotRevision; },
     get lastPersistedRevision() { return lastPersistedRevision; },
     get snapshotRevision() { return snapshotRevision; },
-    get initPayload() { return initPayload; }
+    get initPayload() { return initPayload; },
+    get autoLogon() {
+      const value = initPayload && initPayload.autoLogon;
+      return value && typeof value.username === 'string' && typeof value.password === 'string'
+        ? value : null;
+    }
   };
 })();
