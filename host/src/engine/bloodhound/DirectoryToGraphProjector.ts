@@ -53,7 +53,7 @@ export interface BhEdge {
 
 export interface BhGraph {
   domainName: string;
-  isPreviewFallback: boolean;
+  hasDomain: boolean;
   nodes: BhNode[];
   edges: BhEdge[];
 }
@@ -144,13 +144,13 @@ function extractAclEdgeKinds(ace: SecurityDescriptor['dacl'][number]): BhEdgeKin
 
 /**
  * Projects live WinLab DirectoryEngine state into a BloodHound-compatible graph.
- * When no AD forest has been promoted yet, falls back to a clean preview graph
- * built from the Lab's real machines so the view is immediately usable.
+ * Before any forest is promoted there is no domain, group or user to project:
+ * only the Lab's real machines appear, with no relationship edges. Nothing is
+ * fabricated to fill the view.
  */
 export function projectLabToBloodHoundGraph(
   lab: LabRecord,
   machines: MachineRecord[],
-  fallbackDomain: string,
   lsassSessions: LsassLogonSession[] = []
 ): BhGraph {
   const domains = Object.values(lab.runtimeState.domains);
@@ -158,7 +158,7 @@ export function projectLabToBloodHoundGraph(
   const dcs = Object.values(lab.runtimeState.domainControllers);
 
   if (domains.length === 0 || replicas.length === 0) {
-    return buildPreviewGraph(machines, fallbackDomain);
+    return buildNoDomainGraph(machines);
   }
 
   const primaryDomain = domains[0];
@@ -384,54 +384,19 @@ export function projectLabToBloodHoundGraph(
 
   return {
     domainName,
-    isPreviewFallback: false,
+    hasDomain: true,
     nodes,
     edges
   };
 }
 
-function buildPreviewGraph(machines: MachineRecord[], fallbackDomain: string): BhGraph {
-  const nodes: BhNode[] = [
-    {
-      id: 'preview-domain',
-      kind: 'Domain',
-      label: fallbackDomain,
-      sublabel: 'Domain (not promoted yet)',
-      highValue: true,
-      riskFlags: [],
-      properties: { status: 'Not yet promoted', domain: fallbackDomain }
-    },
-    {
-      id: 'preview-da',
-      kind: 'Group',
-      label: 'Domain Admins',
-      sublabel: 'Group',
-      highValue: true,
-      riskFlags: [],
-      properties: { highValue: true }
-    },
-    {
-      id: 'preview-admin',
-      kind: 'User',
-      label: 'Administrator',
-      sublabel: 'User',
-      highValue: false,
-      riskFlags: [],
-      properties: { enabled: true }
-    }
-  ];
-
-  const edges: BhEdge[] = [
-    { id: 'pe-1', source: 'preview-admin', target: 'preview-da', kind: 'MemberOf', category: 'membership' },
-    { id: 'pe-2', source: 'preview-domain', target: 'preview-admin', kind: 'Contains', category: 'structure' },
-    { id: 'pe-3', source: 'preview-domain', target: 'preview-da', kind: 'Contains', category: 'structure' }
-  ];
-
-  machines.forEach((m, idx) => {
-    const id = `preview-machine-${m.id}`;
-    nodes.push({
-      id,
-      kind: 'Computer',
+function buildNoDomainGraph(machines: MachineRecord[]): BhGraph {
+  return {
+    domainName: '',
+    hasDomain: false,
+    nodes: machines.map(m => ({
+      id: `machine-${m.id}`,
+      kind: 'Computer' as const,
       label: m.displayName,
       sublabel: m.kind === 'windows-workstation' ? 'Workstation' : m.kind === 'linux-host' ? 'Linux Host' : 'Server',
       highValue: false,
@@ -439,18 +404,8 @@ function buildPreviewGraph(machines: MachineRecord[], fallbackDomain: string): B
       powerState: m.powerState,
       riskFlags: [],
       properties: { kind: m.kind, osProfile: m.osProfileId, powerState: m.powerState }
-    });
-    edges.push(
-      { id: `pe-c-${idx}`, source: 'preview-domain', target: id, kind: 'Contains', category: 'structure' },
-      { id: `pe-a-${idx}`, source: 'preview-da', target: id, kind: 'AdminTo', category: 'acl' }
-    );
-  });
-
-  return {
-    domainName: fallbackDomain,
-    isPreviewFallback: true,
-    nodes,
-    edges
+    })),
+    edges: []
   };
 }
 

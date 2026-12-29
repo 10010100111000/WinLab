@@ -787,7 +787,6 @@ export default function App() {
             lab={lab}
             machines={machines}
             activeMachineId={activeMachineId}
-            fallbackDomain={spec.domain || 'contoso.local'}
             lsassSessions={lsassSessionEngine.listSessions(lab.metadata.id)}
             onClose={() => setTopoOpen(false)}
             onSelectMachine={machineId => void selectMachine(machineId)}

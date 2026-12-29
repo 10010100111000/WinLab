@@ -10,16 +10,21 @@ import {
 import { findShortestPath, runBuiltInQuery } from './AttackPathEngine';
 
 describe('BloodHound Projector & AttackPathEngine', () => {
-  it('falls back to a preview graph built from real machines before AD promotion', () => {
+  it('projects only real machines and no relationships before AD promotion', () => {
     const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
     const machines = getMachineRecords(lab);
-    const graph = projectLabToBloodHoundGraph(lab, machines, 'contoso.local');
+    const graph = projectLabToBloodHoundGraph(lab, machines);
 
-    expect(graph.isPreviewFallback).toBe(true);
-    expect(graph.domainName).toBe('contoso.local');
+    expect(graph.hasDomain).toBe(false);
+    expect(graph.domainName).toBe('');
+    // No fabricated domain / group / user nodes, and no relationship edges.
+    expect(graph.nodes.every(n => n.kind === 'Computer')).toBe(true);
+    expect(graph.nodes.some(n => n.id.startsWith('preview-'))).toBe(false);
+    expect(graph.edges).toEqual([]);
     expect(graph.nodes.filter(n => n.kind === 'Computer')).toHaveLength(2);
     expect(graph.nodes.some(n => n.label === 'SERVER01')).toBe(true);
     expect(graph.nodes.some(n => n.label === 'SERVER02')).toBe(true);
+    expect(graph.nodes.every(n => machines.some(m => m.id === n.machineId))).toBe(true);
   });
 
   it('projects real DirectoryEngine objects, MemberOf links, and ACL edges into BloodHound graph', () => {
@@ -166,8 +171,8 @@ describe('BloodHound Projector & AttackPathEngine', () => {
       deletedLinkedValues: {}
     };
 
-    const graph = projectLabToBloodHoundGraph(lab, getMachineRecords(lab), 'fallback.local');
-    expect(graph.isPreviewFallback).toBe(false);
+    const graph = projectLabToBloodHoundGraph(lab, getMachineRecords(lab));
+    expect(graph.hasDomain).toBe(true);
     expect(graph.domainName).toBe('contoso.local');
 
     // Alice -> MemberOf -> Helpdesk -> WriteDacl -> Domain Admins
@@ -189,7 +194,7 @@ describe('BloodHound Projector & AttackPathEngine', () => {
   it('returns null when no path exists between disconnected nodes', () => {
     const graph: BhGraph = {
       domainName: 'test.local',
-      isPreviewFallback: false,
+      hasDomain: true,
       nodes: [
         { id: 'a', kind: 'User', label: 'A', sublabel: 'User', highValue: false, riskFlags: [], properties: {} },
         { id: 'b', kind: 'Group', label: 'B', sublabel: 'Group', highValue: true, riskFlags: [], properties: {} }

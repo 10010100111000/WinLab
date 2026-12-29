@@ -8,7 +8,6 @@ interface TopologyModalProps {
   lab: LabRecord;
   machines: MachineRecord[];
   activeMachineId: string;
-  fallbackDomain: string;
   onClose: () => void;
 }
 
@@ -63,7 +62,6 @@ export function TopologyModal({
   lab,
   machines,
   activeMachineId,
-  fallbackDomain,
   onClose
 }: TopologyModalProps) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -86,7 +84,8 @@ export function TopologyModal({
   if (!open) return null;
 
   const domains = Object.values(lab.runtimeState.domains);
-  const domainLabel = domains[0]?.dnsName || fallbackDomain;
+  const hasDomain = domains.length > 0;
+  const domainLabel = domains[0]?.dnsName || '';
   const dcMachineIds = new Set(
     Object.values(lab.runtimeState.domainControllers).map(dc => dc.machineId)
   );
@@ -107,11 +106,13 @@ export function TopologyModal({
   }> = [];
 
   if (narrow) {
-    nodes.push(
-      { id: 'admin', type: 'user', label: 'Administrator', sub: 'User', x: 105, y: 105 },
-      { id: 'da', type: 'group', label: 'Domain Admins', sub: 'Group', x: 290, y: 220 },
-      { id: 'domain', type: 'domain', label: domainLabel, sub: 'Domain', x: 105, y: 350 }
-    );
+    if (hasDomain) {
+      nodes.push(
+        { id: 'admin', type: 'user', label: 'Administrator', sub: 'User', x: 105, y: 105 },
+        { id: 'da', type: 'group', label: 'Domain Admins', sub: 'Group', x: 290, y: 220 },
+        { id: 'domain', type: 'domain', label: domainLabel, sub: 'Domain', x: 105, y: 350 }
+      );
+    }
     machines.forEach((m, idx) => {
       nodes.push({
         id: `m-${m.id}`,
@@ -125,11 +126,13 @@ export function TopologyModal({
       });
     });
   } else {
-    nodes.push(
-      { id: 'admin', type: 'user', label: 'Administrator', sub: 'User', x: 230, y: 180 },
-      { id: 'da', type: 'group', label: 'Domain Admins', sub: 'Group', x: 400, y: 360 },
-      { id: 'domain', type: 'domain', label: domainLabel, sub: 'Domain', x: 570, y: 360 }
-    );
+    if (hasDomain) {
+      nodes.push(
+        { id: 'admin', type: 'user', label: 'Administrator', sub: 'User', x: 230, y: 180 },
+        { id: 'da', type: 'group', label: 'Domain Admins', sub: 'Group', x: 400, y: 360 },
+        { id: 'domain', type: 'domain', label: domainLabel, sub: 'Domain', x: 570, y: 360 }
+      );
+    }
     const total = Math.max(1, machines.length);
     const span = Math.min(420, Math.max(220, (total - 1) * 180));
     const startY = 360 - span / 2;
@@ -142,7 +145,7 @@ export function TopologyModal({
         sub: dcMachineIds.has(m.id) ? 'DC · DNS' : m.kind === 'windows-workstation' ? 'Workstation' : 'Server',
         machineId: m.id,
         powerState: m.powerState,
-        x: 850,
+        x: hasDomain ? 850 : 570,
         y
       });
     });
@@ -150,24 +153,28 @@ export function TopologyModal({
 
   const posById = new Map(nodes.map(n => [n.id, n]));
 
-  const edges: Array<{ from: string; to: string; label: string; curve: number }> = [
-    { from: 'admin', to: 'da', label: 'MemberOf', curve: -26 },
-    { from: 'domain', to: 'admin', label: 'Contains', curve: -46 },
-    { from: 'domain', to: 'da', label: 'Contains', curve: 26 }
-  ];
+  const edges: Array<{ from: string; to: string; label: string; curve: number }> = hasDomain
+    ? [
+        { from: 'admin', to: 'da', label: 'MemberOf', curve: -26 },
+        { from: 'domain', to: 'admin', label: 'Contains', curve: -46 },
+        { from: 'domain', to: 'da', label: 'Contains', curve: 26 }
+      ]
+    : [];
 
-  machines.forEach((m, idx) => {
-    const nodeId = `m-${m.id}`;
-    edges.push(
-      { from: 'da', to: nodeId, label: 'AdminTo', curve: idx % 2 === 0 ? -38 : 34 },
-      { from: 'domain', to: nodeId, label: 'Contains', curve: idx % 2 === 0 ? -22 : 22 }
-    );
-    if (idx === 0) {
-      edges.push({ from: 'admin', to: nodeId, label: 'HasSession', curve: -95 });
-    }
-  });
+  if (hasDomain) {
+    machines.forEach((m, idx) => {
+      const nodeId = `m-${m.id}`;
+      edges.push(
+        { from: 'da', to: nodeId, label: 'AdminTo', curve: idx % 2 === 0 ? -38 : 34 },
+        { from: 'domain', to: nodeId, label: 'Contains', curve: idx % 2 === 0 ? -22 : 22 }
+      );
+      if (idx === 0) {
+        edges.push({ from: 'admin', to: nodeId, label: 'HasSession', curve: -95 });
+      }
+    });
+  }
 
-  // Replication edges between DCs (or first two servers in preview)
+  // Replication edges between real DCs
   const dcNodes = machines.filter(m => dcMachineIds.has(m.id));
   if (dcNodes.length >= 2) {
     for (let i = 0; i < dcNodes.length - 1; i += 1) {
@@ -201,7 +208,7 @@ export function TopologyModal({
           </span>
           <div>
             <h2>{t('AD Topology')}</h2>
-            <span>{domainLabel} · BloodHound-style graph</span>
+            <span>{hasDomain ? `${domainLabel} · BloodHound-style graph` : t('No domain created yet')}</span>
           </div>
         </div>
         <button
@@ -306,6 +313,13 @@ export function TopologyModal({
             </g>
           </svg>
         </div>
+
+        {!hasDomain && (
+          <div className="topo-empty-state" role="status">
+            <strong>{t('No domain created yet')}</strong>
+            <span>{t('Promote a domain controller first. Only the lab machines exist so far, so there are no AD relationships to show.')}</span>
+          </div>
+        )}
 
         <div className="topo-legend" aria-hidden="true">
           <span>
