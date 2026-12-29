@@ -18,10 +18,10 @@ export interface HostPluginRegistry {
   loadCapabilities(capabilityIds: string[]): Promise<string[]>;
   isCapabilityLoaded(capabilityId: string): boolean;
   listRegisteredCapabilities(): string[];
-  registerCheckHandler(ruleType: string, handler: CustomCheckHandler): void;
-  getCheckHandler(ruleType: string): CustomCheckHandler | undefined;
-  registerProvisionHandler(actionType: string, handler: CustomProvisionHandler): void;
-  getProvisionHandler(actionType: string): CustomProvisionHandler | undefined;
+  registerCheckHandler(ruleType: string, handler: CustomCheckHandler, capabilityId?: string): void;
+  getCheckHandler(ruleType: string, capabilities?: readonly string[]): CustomCheckHandler | undefined;
+  registerProvisionHandler(actionType: string, handler: CustomProvisionHandler, capabilityId?: string): void;
+  getProvisionHandler(actionType: string, capabilities?: readonly string[]): CustomProvisionHandler | undefined;
 }
 
 /**
@@ -34,7 +34,9 @@ export function createPluginRegistry(): HostPluginRegistry {
   const loaded = new Set<string>();
   const inflight = new Map<string, Promise<void>>();
   const checkHandlers = new Map<string, CustomCheckHandler>();
+  const checkOwners = new Map<string, string>();
   const provisionHandlers = new Map<string, CustomProvisionHandler>();
+  const provisionOwners = new Map<string, string>();
 
   return {
     registerCapabilityModule(capabilityId, loader) {
@@ -76,19 +78,31 @@ export function createPluginRegistry(): HostPluginRegistry {
       return [...loaders.keys()];
     },
 
-    registerCheckHandler(ruleType, handler) {
+    registerCheckHandler(ruleType, handler, capabilityId) {
+      if (checkHandlers.has(ruleType)) throw new Error('Duplicate Check handler: ' + ruleType);
       checkHandlers.set(ruleType, handler);
+      if (capabilityId) checkOwners.set(ruleType, capabilityId.trim().toLowerCase());
     },
 
-    getCheckHandler(ruleType) {
+    getCheckHandler(ruleType, capabilities) {
+      if (capabilities !== undefined) {
+        const owner = checkOwners.get(ruleType);
+        if (!owner || !capabilities.some(id => id.trim().toLowerCase() === owner)) return undefined;
+      }
       return checkHandlers.get(ruleType);
     },
 
-    registerProvisionHandler(actionType, handler) {
+    registerProvisionHandler(actionType, handler, capabilityId) {
+      if (provisionHandlers.has(actionType)) throw new Error('Duplicate Provision handler: ' + actionType);
       provisionHandlers.set(actionType, handler);
+      if (capabilityId) provisionOwners.set(actionType, capabilityId.trim().toLowerCase());
     },
 
-    getProvisionHandler(actionType) {
+    getProvisionHandler(actionType, capabilities) {
+      if (capabilities !== undefined) {
+        const owner = provisionOwners.get(actionType);
+        if (!owner || !capabilities.some(id => id.trim().toLowerCase() === owner)) return undefined;
+      }
       return provisionHandlers.get(actionType);
     }
   };

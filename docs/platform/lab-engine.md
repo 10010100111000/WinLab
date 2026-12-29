@@ -25,7 +25,9 @@
 
 1. **动态构建拓扑（`buildLabRecordFromSpec`）**：不再写死默认双服务器，按 `spec.topology` 动态生成 `schemaVersion: 5` 的 `LabRecord`（机器定义、NIC、子网、Attachment、静态 IP/DNS）。
 2. **免 OOBE 固化凭据**：首次挂载无快照的机器时，`App.tsx` 通过 `RuntimeInitPayload.provisionSteps` 下发 `spec.setup.machineActions[machineId]`；桌面在 `attachStore` 前静默设置 `computerName`、`adminPassword` 和 `oobeDone = true`，开机直接进入登录页。
-3. **真正的一键重置（`resetLabToSpecBaseline`）**：卸载当前 iframe → 调用 `LabRepository.deleteSnapshotsForLab(labId)` 清空所有机器持久化快照 → 重建干净 `LabRecord` → 重置任务进度并重新挂载。
+3. **一键重置（`resetLabToSpecBaseline`）**。卸载当前 iframe 后先构建并校验新记录。`LabRepository.resetLab` 在一个 IndexedDB 事务内删除目标实验快照并写入新记录。提交成功后清空任务进度并挂载首台机器。构建失败或事务中止时保留原记录、快照和任务进度，重新挂载原机器。
+4. **电源状态**：已经运行 DNS/NTDS 的机器发出 `stopping`、`starting` 过渡事件时，Host 更新 `bootState`，暂时保留 `running` 电源状态。真正关机或运行时错误时，Host 在同一事务内将机器、所托管服务和 NTDS 标记为停止，并为先前运行的实例记录恢复标记。下次开机先接收 Guest 的新服务事实，再恢复符合事实的实例；刷新页面后仍可恢复。原本就停止的服务不会被强行启动。
+   状态转换由 `runtime/MachineLifecycle.ts` 负责，页面只在仓储事务中调用它；机器、服务及目录修订号随同一事务提交。
 
 ---
 

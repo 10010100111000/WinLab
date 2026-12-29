@@ -602,14 +602,30 @@ export class LabRepository {
   }
 
   async deleteSnapshotsForLab(labId: string): Promise<void> {
+    await this.clearLabSnapshots(labId);
+  }
+
+  async resetLab(lab: LabRecord): Promise<LabRecord> {
+    const baseline = LabRecordSchema.parse(lab);
+    baseline.metadata.updatedAt = Date.now();
+    await this.clearLabSnapshots(baseline.metadata.id, baseline);
+    return baseline;
+  }
+
+  private async clearLabSnapshots(labId: string, baseline?: LabRecord): Promise<void> {
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('snapshots', 'readwrite');
+      const stores = baseline ? ['snapshots', 'labs-v2'] : ['snapshots'];
+      const transaction = db.transaction(stores, 'readwrite');
       const store = transaction.objectStore('snapshots');
       const request = store.openCursor();
       request.onsuccess = () => {
         const cursor = request.result;
-        if (!cursor) return;
+        if (!cursor) {
+          // Commit the replacement and all deletions together, including on write failure.
+          if (baseline) transaction.objectStore('labs-v2').put(baseline);
+          return;
+        }
         const record = cursor.value as SnapshotRecord;
         if (record && record.labId === labId) {
           cursor.delete();

@@ -19,6 +19,25 @@
 
 ## 2. 外层平台插件注册表（`hostPlugins`）
 
+自定义 Check 使用 `type: custom`，声明 handler、capability、parameters 和 label。处理器注册时传入所属能力，校验器按当前实验清单和注册归属双重核对。处理器收到实验记录及参数的副本，其修改不会影响后续校验。未启用、未注册或执行异常均返回逐条失败结果，重复注册报错。处理器代码可缓存，执行权限按每次请求决定。
+
+自定义 Host 开局动作使用 `action: custom`，声明 handler、capability 和 parameters。`prepareLabRecordFromSpec` 按声明顺序处理动作，插件只修改尚未发布的草稿。全部动作完成并通过记录校验后，重置入口用原子事务保存实验并清理快照。插件失败时丢弃草稿。处理器不得自行持久化或触发外部副作用。同步 builder 遇到自定义动作明确报错，调用方应使用异步准备入口。
+
+### P0.3 能力与生命周期约定
+
+| 输入 | 可选扩展的可见范围 |
+| --- | --- |
+| 独立桌面、旧版挂载消息未传 labCapabilities | 保留全开兼容行为 |
+| 实验预设省略 capabilities | LabPackageSpecSchema 默认提供 ad、dns |
+| 显式空数组 | 保留核心功能，关闭带能力标记的扩展 |
+| 非空数组 | 仅启用列出的能力，忽略大小写 |
+
+消息中的 capabilities 表示通信协议能力，labCapabilities 表示实验扩展。后者必须保留空数组。能力过滤只管理扩展入口，业务授权仍由 Host 校验。
+
+Host 缓存加载结果，失败可重试。isCapabilityLoaded 只能说明代码已加载。异步加载返回后检查挂载是否已取消。Guest 每次挂载使用新 iframe，插槽查询按当前清单过滤。已注册命令与应用仍依赖 iframe 销毁释放，暂不支持在原桌面热卸载。
+
+P0.6 接入自定义 Check 和 Provision 分派时，按当前实验核对处理器所属能力，停用后拒绝旧回调。验收需在同一 Host 内切换 A → B → A，确认 B 无法执行 A 专有动作，返回 A 后动作只执行一次。
+
 位于 [PluginRegistry.ts](../../host/src/engine/plugins/PluginRegistry.ts)：
 - **`registerCapabilityModule(id, () => import('...'))`** + **`loadCapabilities(ids)`**：动态分包懒加载，内置并发去重。
 - **`registerCheckHandler(type, fn)`**：插件可注册专属自动验证规则，无需把 `LabEvaluator.ts` 写成超大 `switch`。

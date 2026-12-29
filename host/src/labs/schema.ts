@@ -63,6 +63,11 @@ export type GuestProvisionAction = z.infer<typeof GuestProvisionActionSchema>;
 
 export const HostProvisionActionSchema = z.discriminatedUnion('action', [
   z.object({
+    action: z.literal('custom'), handler: z.string().min(1),
+    capability: z.string().trim().min(1),
+    parameters: z.record(z.string(), z.unknown()).default({})
+  }),
+  z.object({
     action: z.literal('network.configureNic'),
     machineId: z.string().min(1),
     ip: z.string().min(1),
@@ -74,6 +79,7 @@ export const HostProvisionActionSchema = z.discriminatedUnion('action', [
 export type HostProvisionAction = z.infer<typeof HostProvisionActionSchema>;
 
 export type CheckRule =
+  | { type: 'custom'; handler: string; capability: string; parameters: Record<string, unknown>; label: string }
   | { type: 'none'; label?: string }
   | { type: 'all'; rules: CheckRule[]; label?: string }
   | { type: 'any'; rules: CheckRule[]; label?: string }
@@ -107,6 +113,10 @@ export type CheckRule =
 
 export const CheckRuleSchema: z.ZodType<CheckRule> = z.lazy(() =>
   z.discriminatedUnion('type', [
+    z.object({
+      type: z.literal('custom'), handler: z.string().min(1), capability: z.string().trim().min(1),
+      parameters: z.record(z.string(), z.unknown()).default({}), label: z.string().min(1)
+    }),
     z.object({ type: z.literal('none'), label: z.string().optional() }),
     z.object({ type: z.literal('all'), rules: z.array(CheckRuleSchema).min(1), label: z.string().optional() }),
     z.object({ type: z.literal('any'), rules: z.array(CheckRuleSchema).min(1), label: z.string().optional() }),
@@ -210,7 +220,7 @@ export const LabPackageSpecSchema = z.object({
   domain: z.string().optional(),
   difficulty: z.enum(['beginner', 'intermediate', 'advanced']).default('intermediate'),
   estimatedMinutes: z.number().int().positive().default(20),
-  capabilities: z.array(z.string().min(1)).default(['ad', 'dns']),
+  capabilities: z.array(z.string().trim().min(1)).default(['ad', 'dns']),
   topology: z.object({
     segments: z.array(LabSegmentSpecSchema).min(1),
     machines: z.array(LabMachineSpecSchema).min(1)

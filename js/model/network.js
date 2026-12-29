@@ -426,6 +426,7 @@
   }
 
   WS.sys.on('boot', () => {
+    if (WS.runtime?.hosted) return;
     for (const a of net().adapters) if (a.dhcp) applyDhcp(a);
     WS.store.changed('network');
   });
@@ -474,12 +475,23 @@
       operation,
       target: { machineId: identity.machineId },
       arguments: args
+    }).then(result => {
+      if (['interface.set-admin-state', 'interface.set-dns', 'address.add', 'address.remove'].includes(operation)) {
+        WS.store.emit('change:sharedNetwork');
+      }
+      return result;
     });
   }
 
   const shared = {
     available: () => !!(WS.runtime && WS.runtime.hosted && WS.runtime.status === 'ready'),
     listInterfaces: () => sharedRequest('interface.list'),
+    async addressSummary() {
+      const { interfaces } = await shared.listInterfaces();
+      if (interfaces.some(item => !item.configuration)) throw new Error('Adapter configuration unavailable');
+      return interfaces.flatMap(({ configuration }) => configuration.adminState === 'up'
+        ? configuration.addresses.map(item => item.address) : []).join(', ');
+    },
     setAdminState: (interfaceId, adminState) => sharedRequest('interface.set-admin-state', { interfaceId, adminState }),
     setDns: (interfaceId, settings) => sharedRequest('interface.set-dns', { interfaceId, ...settings }),
     addAddress: (interfaceId, address, prefixLength) => sharedRequest('address.add', { interfaceId, address, prefixLength }),

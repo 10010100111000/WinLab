@@ -10,6 +10,19 @@ import type {
 } from '../../types';
 import type { LabPackageSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
+import { hostPlugins } from '../plugins/PluginRegistry';
+import type { HostProvisionAction } from '../../labs/schema';
+
+function configureNic(
+  networks: LabRecord['runtimeState']['machineNetworks'],
+  action: Extract<HostProvisionAction, { action: 'network.configureNic' }>
+) {
+  const nic = Object.values(networks[action.machineId]?.interfaces ?? {})[0];
+  if (!nic) throw new Error('Provision target NIC is unavailable: ' + action.machineId);
+  nic.addresses = [{ address: action.ip, prefixLength: action.prefixLength, origin: 'static' }];
+  nic.dhcp = { enabled: false, state: 'disabled' };
+  nic.dnsServers = [...action.dns];
+}
 
 function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80) || 'machine';
@@ -27,11 +40,14 @@ function macFor(index: number): string {
 }
 
 /**
- * Builds a schemaVersion 4 LabRecord dynamically from any declarative LabPackageSpec.
+ * Builds a schemaVersion 5 LabRecord dynamically from any declarative LabPackageSpec.
  * Supports 1..N machines of any MachineKind (windows-server, windows-workstation, linux-host)
  * and multiple network segments.
  */
 export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
+  if (spec.setup.hostActions.some(action => action.action === 'custom')) {
+    throw new Error('Custom Provision actions require prepareLabRecordFromSpec.');
+  }
   const now = Date.now();
   const labId = spec.id;
 
@@ -139,15 +155,7 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
   // Apply host-level network actions defined in setup.hostActions
   for (const action of spec.setup.hostActions) {
     if (action.action === 'network.configureNic') {
-      const net = machineNetworks[action.machineId];
-      if (!net) continue;
-      const firstNic = Object.values(net.interfaces)[0];
-      if (!firstNic) continue;
-      firstNic.addresses = [
-        { address: action.ip, prefixLength: action.prefixLength ?? 24, origin: 'static' }
-      ];
-      firstNic.dhcp = { enabled: false, state: 'disabled' };
-      firstNic.dnsServers = [...action.dns];
+      configureNic(machineNetworks, action);
     }
   }
 
@@ -210,8 +218,23 @@ export async function resetLabToSpecBaseline(
   spec: LabPackageSpec,
   repository: LabRepository
 ): Promise<LabRecord> {
-  await repository.deleteSnapshotsForLab(spec.id);
-  const fresh = buildLabRecordFromSpec(spec);
-  await repository.saveLab(fresh);
-  return fresh;
+  return repository.resetLab(await prepareLabRecordFromSpec(spec));
+}
+
+/** Run extensions against an unpublished draft before committing the complete baseline. */
+export async function prepareLabRecordFromSpec(spec: LabPackageSpec): Promise<LabRecord> {
+  await hostPlugins.loadCapabilities(spec.capabilities);
+  const lab = buildLabRecordFromSpec({ ...spec, setup: { ...spec.setup, hostActions: [] } });
+  for (const action of spec.setup.hostActions) {
+    if (action.action === 'custom') {
+      const enabled = spec.capabilities.some(id => id.toLowerCase() === action.capability.toLowerCase());
+      const handler = enabled ? hostPlugins.getProvisionHandler(action.handler, [action.capability]) : undefined;
+      if (!handler) throw new Error('Provision capability or handler is unavailable: ' + action.handler);
+      await handler(structuredClone(action.parameters), lab);
+    } else {
+      configureNic(lab.runtimeState.machineNetworks, action);
+    }
+  }
+  if (lab.metadata.id !== spec.id) throw new Error('Provision handler changed the Lab identity.');
+  return lab;
 }

@@ -44,17 +44,7 @@
         id: 'SharedNetworkEngineRequired,' + ctx.name
       });
     }
-    const all = WS.net.adapters();
-    if (p.InterfaceIndex != null) { const a = all.filter(x => toArray(p.InterfaceIndex).includes(x.ifIndex)); if (!a.length) notFound(ctx, cls, 'InterfaceIndex', p.InterfaceIndex); return a; }
-    const names = p.InterfaceAlias || p.Name;
-    if (names == null) return all;
-    const out = [];
-    for (const n of toArray(names)) {
-      const hits = all.filter(a => wild(n, a.name));
-      if (!hits.length) notFound(ctx, cls, p.InterfaceAlias ? 'InterfaceAlias' : 'Name', n);
-      out.push(...hits);
-    }
-    return out;
+    return selectAdapters(WS.net.adapters(), ctx, p, cls);
   }
   async function adaptersForCommand(ctx, p, cls = 'MSFT_NetAdapter') {
     if (!isHostedNetwork()) return adaptersFor(ctx, p, cls);
@@ -98,6 +88,9 @@
         sharedInterfaceId: definition.id
       };
     });
+    return selectAdapters(all, ctx, p, cls);
+  }
+  function selectAdapters(all, ctx, p, cls) {
     if (p.InterfaceIndex != null) {
       const selected = all.filter(adapter => toArray(p.InterfaceIndex).includes(adapter.ifIndex));
       if (!selected.length) notFound(ctx, cls, 'InterfaceIndex', p.InterfaceIndex);

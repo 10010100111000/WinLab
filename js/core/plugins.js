@@ -26,7 +26,7 @@
   }
 
   function configure(capabilities) {
-    if (Array.isArray(capabilities) && capabilities.length > 0) {
+    if (Array.isArray(capabilities)) {
       activeCapabilities = new Set(capabilities.map(normalize));
     } else {
       activeCapabilities = null;

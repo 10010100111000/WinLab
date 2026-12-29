@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "test:e2e": "playwright test",
     "test:unit": "vitest run src",
+    "check:boundaries": "node scripts/check-engine-boundaries.mjs",
     "interop:windows-kdc": "node scripts/windows-kdc-interop.mjs",
     "interop:windows-kdc:check": "node scripts/windows-kdc-interop.mjs --check"
   },

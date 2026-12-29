@@ -2,8 +2,8 @@ import { expect, test, type Frame, type Page } from '@playwright/test';
 
 const domain = 'classroom.example.test';
 const dcAddress = '192.168.10.10';
-const dcPassword = 'Practice-Directory!42';
-const memberPassword = 'Practice-Desktop!83';
+const dcPassword = 'Password123!';
+const memberPassword = 'Password123!';
 
 async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise<Frame> {
   await page.locator('.machine-tab').filter({ has: page.getByText(name, { exact: true }) }).click();
@@ -12,6 +12,7 @@ async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise
   await expect(frame.locator('#screen')).toBeVisible();
   const machineId = name === 'SERVER01' ? 'server-01' : 'server-02';
   await expect(page.locator('iframe.runtime-frame')).toHaveAttribute('src', new RegExp('machineId=' + machineId));
+  await expect.poll(() => page.frames().some(candidate => candidate.url().includes('machineId=' + machineId))).toBe(true);
   return page.frames().find(candidate => candidate.url().includes('machineId=' + machineId))!;
 }
 
@@ -51,11 +52,8 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
 }
 
 async function firstSignIn(frame: Frame, password: string) {
-  const oobe = frame.locator('#overlays .overlay.oobe');
-  await expect(oobe).toBeVisible();
-  await oobe.locator('input[type="password"]').nth(0).fill(password);
-  await oobe.locator('input[type="password"]').nth(1).fill(password);
-  await oobe.getByRole('button', { name: 'Finish', exact: true }).click();
+  // The Host preset provisions local Administrator and skips the old OOBE.
+  await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
   await signIn(frame, password);
 }
 
@@ -96,7 +94,13 @@ async function openJoin(frame: Frame, selectDomain: boolean) {
   const username = credentials.locator('input[type="text"]');
   const password = credentials.locator('input[type="password"]');
   await username.fill('Administrator');
-  await password.fill(dcPassword);
+  // Chromium may redirect Playwright's password fill back to the focused user field.
+  await password.evaluate((element, value) => {
+    const input = element as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, dcPassword);
+  await username.fill('Administrator');
   await expect(username).toHaveValue('Administrator');
   await expect(password).toHaveValue(dcPassword);
   await credentials.getByRole('button', { name: 'OK', exact: true }).click();
@@ -118,6 +122,45 @@ async function promoteController(page: Page, netbios = 'TRAINING') {
   await expect(dc.locator('#overlays .overlay.lock')).toBeVisible();
   return dc;
 }
+
+test('a promoted DC powers off and starts with Host services restored', async ({ page }) => {
+  const dc = await promoteController(page);
+  const read = () => page.evaluate(async () => {
+    const { LabRepository } = await import('/src/storage/LabRepository.ts');
+    const repository = new LabRepository();
+    const lab = await repository.getLab('ad-lab-default');
+    await repository.close();
+    const service = Object.values(lab.runtimeState.services).find((item: any) => item.serviceType === 'dns' && item.hostMachineId === 'server-01') as any;
+    const controller = Object.values(lab.runtimeState.domainControllers).find((item: any) => item.machineId === 'server-01') as any;
+    return { power: lab.runtimeState.machines['server-01'].powerState, dns: service?.status, ntds: controller?.ntdsServiceState };
+  });
+  await dc.evaluate(() => (window as any).WS.shell.shutdown());
+  await expect(dc.locator('#overlays .overlay.off')).toBeVisible();
+  await expect.poll(read).toEqual({ power: 'stopped', dns: 'stopped', ntds: 'stopped' });
+  await expect(page.locator('.runtime-error-banner')).toHaveCount(0);
+  await page.reload();
+  const resumed = await selectMachine(page, 'SERVER01');
+  await expect(resumed.locator('#overlays .overlay.off')).toBeVisible();
+  await resumed.locator('#overlays .overlay.off button').click();
+  await expect(resumed.locator('#overlays .overlay.lock')).toBeVisible();
+  await expect.poll(read).toEqual({ power: 'running', dns: 'running', ntds: 'running' });
+  await expect(page.locator('.runtime-error-banner')).toHaveCount(0);
+
+  await resumed.evaluate(async () => {
+    const ws = (window as any).WS;
+    const stopped = ws.svc.stop('DNS');
+    if (!stopped.ok) throw new Error(stopped.error);
+    await ws.protocol.dns.syncService();
+  });
+  await expect.poll(read).toEqual({ power: 'running', dns: 'stopped', ntds: 'running' });
+  await resumed.evaluate(() => (window as any).WS.shell.shutdown());
+  await expect.poll(read).toEqual({ power: 'stopped', dns: 'stopped', ntds: 'stopped' });
+  await page.reload();
+  const secondBoot = await selectMachine(page, 'SERVER01');
+  await secondBoot.locator('#overlays .overlay.off button').click();
+  await expect(secondBoot.locator('#overlays .overlay.lock')).toBeVisible();
+  await expect.poll(read).toEqual({ power: 'running', dns: 'stopped', ntds: 'running' });
+});
 
 test('a learner promotes a server and joins a second machine after setting DNS', async ({ page }) => {
   test.setTimeout(160_000);

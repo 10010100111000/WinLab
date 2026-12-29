@@ -164,6 +164,7 @@ const ServiceInstanceBaseSchema = z.object({
   id,
   hostMachineId: id,
   status: z.enum(['stopped', 'starting', 'running', 'failed']),
+  resumeOnBoot: z.boolean().optional(),
   bindings: z.array(ServiceBindingSchema).max(32),
   revision: z.number().int().nonnegative()
 });
@@ -406,7 +407,8 @@ const DomainControllerStateSchema = z.object({
   siteId: id.optional(),
   isGlobalCatalog: z.boolean(),
   promotionState: z.enum(['provisioning', 'active', 'failed']),
-  ntdsServiceState: z.enum(['running', 'stopped', 'failed'])
+  ntdsServiceState: z.enum(['running', 'stopped', 'failed']),
+  resumeNtdsOnBoot: z.boolean().optional()
 });
 const SysvolFileStateSchema = z.object({
   path: z.string().min(1).max(2048),

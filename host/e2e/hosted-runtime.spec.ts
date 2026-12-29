@@ -12,13 +12,12 @@ async function getRuntimeFrame(page: import('@playwright/test').Page, machineId:
   return frame!;
 }
 
-async function finishOobe(frame: Frame, password: string): Promise<void> {
-  await expect(frame.locator('#overlays .overlay.oobe')).toBeVisible();
-  const fields = frame.locator('input[type="password"]');
-  await fields.nth(0).fill(password);
-  await fields.nth(1).fill(password);
-  await frame.getByRole('button', { name: 'Finish' }).click();
+async function setTestLocalPassword(frame: Frame, password: string): Promise<void> {
+  // Host provisioning already completed OOBE. Set each test's local password
+  // through the account service before testing interactive sign-in.
   await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
+  const result = await frame.evaluate(value => (window as any).WS.local.setPassword('Administrator', value), password);
+  expect(result.ok, result.error).toBe(true);
 }
 
 async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
@@ -92,6 +91,104 @@ async function getPersistedNetworkState(page: import('@playwright/test').Page): 
   });
 }
 
+test('Standalone Settings and PowerShell use local adapter state', async ({ page }) => {
+  await page.goto('http://127.0.0.1:4173/index.html?quick=1');
+  await page.waitForFunction(() => (window as any).WS?.state?.network?.adapters?.length);
+  expect(await page.evaluate(() => {
+    const ws = (window as any).WS;
+    const before = JSON.stringify(ws.state.features);
+    const result = ws.features.install(['Hyper-V'], { includeManagementTools: true });
+    return { error: result.error, unchanged: before === JSON.stringify(ws.state.features),
+      registered: !!ws.apps.get('virtmgmt') || !!ws.apps.get('vmconnect'), modelLoaded: !!ws.hv };
+  })).toEqual({ error: 'NotSupported: Hyper-V simulation is outside the scope of this lab platform.', unchanged: true, registered: false, modelLoaded: false });
+  await page.evaluate(() => (window as any).WS.apps.launch('settings', { page: 'network-advancedsettings' }));
+  await page.locator('.st-content button[data-action="disable"]').click();
+  const status = await page.evaluate(async () => {
+    const ws = (window as any).WS;
+    const output = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: output });
+    await ps.execute('Get-NetAdapter -InterfaceIndex ' + ws.net.adapter().ifIndex);
+    return output.text();
+  });
+  expect(status).toContain('Disabled');
+  await page.locator('.st-content button[data-action="enable"]').click();
+  expect(await page.evaluate(() => (window as any).WS.net.adapter().enabled)).toBe(true);
+});
+
+test('Hosted Settings and PowerShell share NIC state without local fallback', async ({ page }) => {
+  await page.goto('/');
+  const frame = await getRuntimeFrame(page, 'server-01');
+  // The channel is ready before first boot finishes initializing the desktop.
+  await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
+  const local = await frame.evaluate(() => {
+    const ws = (window as any).WS;
+    ws.apps.launch('settings', { page: 'network-advancedsettings' });
+    return JSON.stringify(ws.state.network);
+  });
+  await frame.evaluate(() => {
+    const ws = (window as any).WS;
+    ws.apps.launch('ncpa');
+    ws.apps.launch('netcenter');
+    ws.sm.open('local');
+  });
+  const disable = frame.locator('.st-content button[data-action="disable"]').first();
+  const enable = frame.locator('.nc-items button[data-action="enable"]').first();
+  const manager = frame.locator('.sm-nic');
+  const ip = await frame.evaluate(async () => {
+    const { interfaces } = await (window as any).WS.net.shared.listInterfaces();
+    return interfaces[0].configuration.addresses[0].address;
+  });
+  await expect(manager).toContainText(ip);
+  await frame.evaluate(() => (window as any).WS.sm.open('all'));
+  await expect(frame.locator('.sm-sect').filter({ hasText: 'SERVERS' }).first()).toContainText(ip);
+  await frame.evaluate(() => (window as any).WS.sm.open('local'));
+  await expect(manager).toContainText(ip);
+  await expect(disable).toBeAttached();
+  await frame.evaluate(() => {
+    const shared = (window as any).WS.net.shared;
+    const original = shared.setAdminState;
+    shared.setAdminState = async () => {
+      shared.setAdminState = original;
+      throw new Error('Host rejected update');
+    };
+  });
+  await disable.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(frame.getByText('Host rejected update')).toBeAttached();
+  await expect(disable).toBeEnabled();
+  expect(await frame.evaluate(() => JSON.stringify((window as any).WS.state.network))).toBe(local);
+  await disable.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(enable).toBeAttached();
+  await expect(manager).toContainText('Disabled');
+  await expect(frame.locator('.cp-main .st-card').first()).toContainText('Disabled');
+  const read = () => frame.evaluate(async () => {
+    const ws = (window as any).WS;
+    const output = new ws.term.TextConsole();
+    const ps = new ws.ps.Session({ console: output });
+    await ps.execute('Get-NetAdapter -InterfaceIndex 6');
+    return output.text();
+  });
+  expect(await read()).toContain('Disabled');
+  await enable.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(disable).toBeAttached();
+  await expect(manager).toContainText(ip);
+  expect(await read()).toMatch(/\bUp\b/);
+  await frame.evaluate(() => {
+    const ws = (window as any).WS;
+    const original = ws.net.shared.listInterfaces;
+    ws.net.shared.listInterfaces = async () => { throw new Error('Host unavailable'); };
+    try {
+      ws.store.emit('change:sharedNetwork');
+    } finally {
+      ws.net.shared.listInterfaces = original;
+    }
+  });
+  await expect(manager).toHaveText('Unavailable');
+  await expect(frame.locator('.nc-items')).toContainText('Host unavailable');
+  await frame.locator('.nc-items button').evaluate(button => (button as HTMLButtonElement).click());
+  await expect(frame.locator('.nc-items')).toContainText(ip);
+  expect(await frame.evaluate(() => JSON.stringify((window as any).WS.state.network))).toBe(local);
+});
+
 test('two WinLab Server runtimes keep independent state across switch and reload', async ({ page }) => {
   await page.goto('/');
   try {
@@ -103,7 +200,19 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 
   // SERVER01 first boot and local machine identity change.
   let runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Simulated-Only-DC01!');
+  async function expectProvisioned(frame: Frame, name: string) {
+    await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
+    expect(await frame.evaluate(() => {
+      const ws = (window as any).WS;
+      return [ws.state.meta.oobeDone, ws.sys.name];
+    })).toEqual([true, name]);
+  }
+  async function saveActiveMachine() {
+    await page.locator('.machine-tab.active [aria-label^="Machine actions"]').click();
+    await page.getByRole('button', { name: 'Take snapshot' }).click();
+    await expect(page.locator('.toast.show')).toContainText('Saved snapshot for');
+  }
+  await expectProvisioned(runtime, 'SERVER01');
   const hostedUserRights = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const base = {
@@ -329,22 +438,16 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
-  await page.getByRole('button', { name: '保存' }).click();
-  await expect(page.locator('.revision')).not.toHaveText('—');
+  await saveActiveMachine();
   await expectPersistedPowerState(page, 'server-01', 'running');
 
   // Switch to SERVER02. It must receive a fresh default OS state, not SERVER01's snapshot.
   await page.locator('.machine-tab').nth(1).click();
   runtime = await getRuntimeFrame(page, 'server-02');
-  await expect(runtime.getByText('Customize settings', { exact: true })).toBeVisible();
-  const initialSecondName = await runtime.evaluate(() => (window as typeof window & { WS: any }).WS.sys.name);
-  expect(initialSecondName).not.toBe('DC01');
-
-  await finishOobe(runtime, 'Simulated-Only-WS01!');
+  await expectProvisioned(runtime, 'SERVER02');
   await renameAndRestart(runtime, 'WS01');
   await expectNoLegacySharedStorage(runtime);
-  await page.getByRole('button', { name: '保存' }).click();
-  await expect(page.locator('.revision')).not.toHaveText('—');
+  await saveActiveMachine();
   await expectPersistedPowerState(page, 'server-02', 'running');
 
   // Active Machine is transient Lab Session state; reload selects the first Machine by default.
@@ -742,7 +845,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   test.setTimeout(240_000);
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Hosted-Test-Local!2026');
+  await setTestLocalPassword(runtime, 'Hosted-Test-Local!2026');
   await expectPersistedPowerState(page, 'server-01', 'running');
 
   const installation = await runtime.evaluate(async () => {
@@ -811,6 +914,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
     const state = await getPersistedNetworkState(page);
     return state.machineCapabilities['server-01']?.windowsServices?.NTDS;
   }).toBe('running');
+  await expect(page.locator('.runtime-error-banner')).toHaveCount(0);
 
   // The separate Host Directory session does not unlock the simulated
   // Windows desktop. Complete the ordinary interactive logon first.
@@ -1341,7 +1445,7 @@ test('Hosted Directory client, ADUC and PowerShell share authorized Host reads a
   // access to the DC's Runtime snapshot. DNS must use its configured NIC.
   await page.locator('.machine-tab').nth(1).click();
   let clientFrame = await getRuntimeFrame(page, 'server-02');
-  await finishOobe(clientFrame, 'Hosted-Test-Client!2026');
+  await setTestLocalPassword(clientFrame, 'Hosted-Test-Client!2026');
   await expectPersistedPowerState(page, 'server-02', 'running');
   const discovered = await clientFrame.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -3016,7 +3120,7 @@ test('Hosted computer GPO preserves unspecified local security settings across a
   await page.goto('/');
   await expect(page.locator('.brand-name')).toHaveText('Active Directory Lab', { timeout: 45_000 });
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Simulated-Only-GPO-State!2026');
+  await setTestLocalPassword(runtime, 'Simulated-Only-GPO-State!2026');
 
   const applied = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -3223,7 +3327,7 @@ test('Hosted computer GPO preserves unspecified local security settings across a
 test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Hosted-Registry-CLI!2026');
+  await setTestLocalPassword(runtime, 'Hosted-Registry-CLI!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const key = 'HKLM\\Software\\Policies\\TryToPwn\\CliIntegration';
@@ -3282,7 +3386,7 @@ test('Hosted CMD and PowerShell reg.exe share the same virtual Registry state', 
 test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtual Registry', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'PowerShell-Registry!2026');
+  await setTestLocalPassword(runtime, 'PowerShell-Registry!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const console = new ws.term.TextConsole();
@@ -3360,7 +3464,7 @@ test('PowerShell Registry PSDrive and item-property cmdlets use the shared virtu
 test('HKCU resolves the active local account SID and isolates user profiles', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'HKCU-Identity-Isolation!2026');
+  await setTestLocalPassword(runtime, 'HKCU-Identity-Isolation!2026');
   const result = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const originalUser = ws.session.user;
@@ -3394,7 +3498,7 @@ test('HKCU resolves the active local account SID and isolates user profiles', as
 test('Hosted user GPO records and Registry baselines are isolated by principal SID', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Per-User-GPO-State!2026');
+  await setTestLocalPassword(runtime, 'Per-User-GPO-State!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const sidA = 'S-1-5-21-100-200-300-1101';
@@ -3454,7 +3558,7 @@ test('Hosted user GPO records and Registry baselines are isolated by principal S
 test('PowerShell Add-Computer and Remove-Computer drive the Hosted Domain lifecycle client', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'PowerShell-Domain-Lifecycle!2026');
+  await setTestLocalPassword(runtime, 'PowerShell-Domain-Lifecycle!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const originalDirectory = ws.directory;
@@ -3525,7 +3629,7 @@ test('System Properties joins and leaves a Hosted Domain through the native memb
   await page.goto('/');
   await page.locator('.machine-tab').nth(1).click();
   const runtime = await getRuntimeFrame(page, 'server-02');
-  await finishOobe(runtime, 'System-Properties-Domain!2026');
+  await setTestLocalPassword(runtime, 'System-Properties-Domain!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const originalDirectory = ws.directory;
@@ -3614,7 +3718,7 @@ test('member logon rights derive local Administrators only from this Machine ali
   await page.goto('/');
   await page.locator('.machine-tab').nth(1).click();
   const runtime = await getRuntimeFrame(page, 'server-02');
-  await finishOobe(runtime, 'Member-Local-Group-Test!2026');
+  await setTestLocalPassword(runtime, 'Member-Local-Group-Test!2026');
   const result = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domainSid = 'S-1-5-21-101-202-303';
@@ -3664,7 +3768,7 @@ test('member logon rights derive local Administrators only from this Machine ali
 test('Remote Desktop authorization enforces service state and User Rights Assignment', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Remote-Interactive-Logon!2026');
+  await setTestLocalPassword(runtime, 'Remote-Interactive-Logon!2026');
   const result = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const tokenFor = (name: string) => {
@@ -3854,7 +3958,7 @@ test('Remote Desktop authorization enforces service state and User Rights Assign
 test('service logon rights create a dedicated service token and process identity', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'Service-Logon-Model!2026');
+  await setTestLocalPassword(runtime, 'Service-Logon-Model!2026');
   const result = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
     const administrator = ws.local.user('Administrator');
@@ -3923,7 +4027,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
   await page.goto('/');
   await page.locator('.machine-tab').nth(1).click();
   const runtime = await getRuntimeFrame(page, 'server-02');
-  await finishOobe(runtime, 'Cached-Logon-Policy-Test!2026');
+  await setTestLocalPassword(runtime, 'Cached-Logon-Policy-Test!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domain = 'cache.example.test';
@@ -4115,7 +4219,7 @@ test('cached domain logons enforce the cached-logon count, replace old verifiers
 test('interactive administrator logon models UAC split tokens and policy exceptions', async ({ page }) => {
   await page.goto('/');
   const runtime = await getRuntimeFrame(page, 'server-01');
-  await finishOobe(runtime, 'UAC-Token-Model!2026');
+  await setTestLocalPassword(runtime, 'UAC-Token-Model!2026');
   const result = await runtime.evaluate(async () => {
     const ws = (window as typeof window & { WS: any }).WS;
     const domainSid = 'S-1-5-21-101-202-303';

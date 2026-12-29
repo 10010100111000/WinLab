@@ -110,6 +110,10 @@
       throw fail('SnapshotInvalid', 'The Provider Snapshot revision is invalid.');
     }
     if (!Array.isArray(payload.capabilities)) throw fail('InvalidMessage', 'Runtime capabilities must be an array.');
+    if (payload.labCapabilities !== undefined && (!Array.isArray(payload.labCapabilities) ||
+        !payload.labCapabilities.every(id => typeof id === 'string' && id.trim()))) {
+      throw fail('InvalidMessage', 'Invalid Lab capability list.');
+    }
     return payload;
   }
 
@@ -413,7 +417,7 @@
     const roleIds = ['AD-Domain-Services', 'DNS', 'DHCP', 'Web-Server', 'File-Services', 'Hyper-V'];
     const installedRoles = roleIds.filter(id => WS.features && WS.features.isInstalled(id));
     const windowsServices = {};
-    const serviceIds = ['NTDS', 'DNS', 'Netlogon', 'Kdc', 'ADWS'];
+    const serviceIds = ['NTDS', 'DNS', 'Netlogon', 'Kdc', 'ADWS', 'LanmanServer', 'W3SVC'];
     for (const id of serviceIds) {
       if (!WS.svc || !WS.svc.get || !WS.svc.get(id)) continue;
       windowsServices[id] = WS.svc.isRunning(id) ? 'running' : 'stopped';

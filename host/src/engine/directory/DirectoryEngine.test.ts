@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  escapeRdnValue, normalizeWritableAttributes, stringValue,
+  validateDirectoryClassAttributeChanges, validateUniqueDirectoryAttributes
+} from './DirectoryObjects';
+import { matchesDirectoryFilter, objectMatchesSearchScope } from './DirectoryQuery';
 import type { AccessControlEntry, DirectoryObjectRecord, LabRecord, SecurityDescriptor } from '../../types';
 import { createDefaultLab, migrateLabRecord, type LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine } from '../network/NetworkEngine';
@@ -137,8 +142,52 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     return { domainSid: Object.values(repository.lab.runtimeState.domains)[0].domainSid };
   }
 
+  it('canonicalizes writable attributes without aliasing input and rejects removing required values', () => {
+    const input = { samaccountname: stringValue('Example') };
+    const normalized = normalizeWritableAttributes(input);
+    input.samaccountname[0].value = 'Changed';
+    expect(normalized).toEqual({ ok: true, attributes: { sAMAccountName: stringValue('Example') } });
+    expect(validateDirectoryClassAttributeChanges('user', {}, input).ok).toBe(true);
+    expect(validateDirectoryClassAttributeChanges('user', { sAMAccountName: [] }, input).ok).toBe(false);
+  });
+
+  it('checks account names within a partition and excludes the updated object', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const replicas = repository.lab.runtimeState.directoryReplicas;
+    const before = structuredClone(replicas);
+    const admin = Object.values(replicas).flatMap(replica => Object.values(replica.objects))
+      .find(object => object.attributes.sAMAccountName?.some(value => value.value === 'Administrator'))!;
+    const attributes = { sAMAccountName: stringValue('ADMINISTRATOR') };
+    expect(validateUniqueDirectoryAttributes(replicas, admin.partitionId, attributes)?.code).toBe('DIRECTORY_SAM_EXISTS');
+    expect(validateUniqueDirectoryAttributes(replicas, admin.partitionId, attributes, admin.id)).toBeNull();
+    expect(validateUniqueDirectoryAttributes(replicas, 'other-partition', attributes)).toBeNull();
+    expect(replicas).toEqual(before);
+  });
+
+  it('keeps escaped commas inside the RDN and compares directory strings without case', async () => {
+    expect((await bootstrap()).ok).toBe(true);
+    const root = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .flatMap(replica => Object.values(replica.objects))
+      .find(object => object.objectClasses.includes('domainDNS'))!;
+    const name = 'Sales, East';
+    expect(escapeRdnValue(name)).toBe('Sales\\, East');
+    const entry = {
+      ...root, rdnAttribute: 'CN', rdnValue: name,
+      distinguishedName: 'CN=' + escapeRdnValue(name) + ',' + root.distinguishedName
+    };
+    expect(objectMatchesSearchScope(entry, root.distinguishedName.toLowerCase(), 'one-level')).toBe(true);
+    expect(objectMatchesSearchScope(entry, root.distinguishedName, 'base')).toBe(false);
+    expect(matchesDirectoryFilter(entry, {
+      op: 'eq', attribute: 'cN', value: { type: 'string', value: 'SALES, EAST' }
+    })).toBe(true);
+    expect(matchesDirectoryFilter(entry, {
+      op: 'eq', attribute: 'cn', value: { type: 'dn', value: name }
+    })).toBe(false);
+  });
+
   it('lists Forest Root Domain topology without confusing it with all Forest partitions', async () => {
     expect((await bootstrap()).ok).toBe(true);
+    const before = structuredClone(repository.lab);
     const domain = Object.values(repository.lab.runtimeState.domains)[0];
     const listed = await engine.execute(labId, 'server-02', runtimeId, 'domain.list', {});
     expect(listed).toMatchObject({
@@ -152,6 +201,11 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     });
     expect(await engine.execute(labId, 'server-02', runtimeId, 'domain.list', { forestId: 'not-a-forest' }))
       .toMatchObject({ ok: true, result: [] });
+    for (const operation of ['forest.get', 'domain.get', 'partition.list', 'dc.list', 'replica.list'] as const) {
+      expect(await engine.execute(labId, 'server-02', runtimeId, operation, {}))
+        .toMatchObject({ ok: true, directoryRevision: before.runtimeState.directoryRevision });
+    }
+    expect(repository.lab).toEqual(before);
   });
 
   it('rejects malformed Domain Naming Contexts before a multi-domain topology can be stored', async () => {
@@ -212,6 +266,15 @@ describe('Directory Engine v1 Forest bootstrap', () => {
         trustPlan: { type: 'parent-child', direction: 'bidirectional', transitive: true }
       }
     });
+    expect(repository.lab).toEqual(before);
+    expect(await check({ ...params, domainDnsName: 'CN.Corp.Example.Test.', netbiosName: 'cn' }))
+      .toMatchObject({
+        ok: true, directoryRevision: state.directoryRevision,
+        result: { domainDnsName: params.domainDnsName, netbiosName: 'CN' }
+      });
+    // A collision takes precedence over the direct-child depth check.
+    expect(await check({ ...params, domainDnsName: 'eu.cn.corp.example.test', netbiosName: 'corp' }))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_DOMAIN_NAME_EXISTS' } });
     expect(repository.lab).toEqual(before);
     const unavailableSource = structuredClone(repository.lab);
     const sourceReplica = Object.values(unavailableSource.runtimeState.directoryReplicas).find(
@@ -3381,6 +3444,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       attributes: { displayName: [{ type: 'string', value: 'Alice Example' }] }
     });
 
+    const revisionBeforeDuplicate = repository.lab.runtimeState.directoryRevision;
+    const ridBeforeDuplicate = repository.lab.runtimeState.domains[domain.id].ridAllocation.nextRid;
     const duplicate = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
       partitionId: domain.namingContextPartitionId,
       parentObjectId: users.id,
@@ -3391,6 +3456,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     }, 'corr-directory-create-duplicate');
     expect(duplicate.ok).toBe(false);
     if (!duplicate.ok) expect(duplicate.error.code, JSON.stringify(duplicate)).toBe('DIRECTORY_SAM_EXISTS');
+    expect(repository.lab.runtimeState.directoryRevision).toBe(revisionBeforeDuplicate);
+    expect(repository.lab.runtimeState.domains[domain.id].ridAllocation.nextRid).toBe(ridBeforeDuplicate);
 
     const staffOu = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
       partitionId: domain.namingContextPartitionId,
@@ -3683,6 +3750,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
           .flatMap(replica => Object.values(replica.objects)).find(object => object.rdnValue === 'Domain Users')?.distinguishedName)).toBe(false);
     }
 
+    const revisionBeforeRejectedWrites = repository.lab.runtimeState.directoryRevision;
     const duplicate = await add(globalA.id, alice.id);
     expect(duplicate.ok).toBe(false);
     if (!duplicate.ok) expect(duplicate.error.code).toBe('DIRECTORY_OBJECT_EXISTS');
@@ -3694,15 +3762,18 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const universalRejectsDomainLocal = await add(universalB.id, domainLocalC.id);
     expect(universalRejectsDomainLocal.ok).toBe(false);
     if (!universalRejectsDomainLocal.ok) expect(universalRejectsDomainLocal.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+    expect(repository.lab.runtimeState.directoryRevision).toBe(revisionBeforeRejectedWrites);
 
     const cycleA = await createDirectoryObject('group', 'Cycle-A');
     const cycleB = await createDirectoryObject('group', 'Cycle-B');
     const cycleC = await createDirectoryObject('group', 'Cycle-C');
     expect((await add(cycleA.id, cycleB.id)).ok).toBe(true);
     expect((await add(cycleB.id, cycleC.id)).ok).toBe(true);
+    const revisionBeforeCycle = repository.lab.runtimeState.directoryRevision;
     const cycle = await add(cycleC.id, cycleA.id);
     expect(cycle.ok).toBe(false);
     if (!cycle.ok) expect(cycle.error.code).toBe('DIRECTORY_SCHEMA_VIOLATION');
+    expect(repository.lab.runtimeState.directoryRevision).toBe(revisionBeforeCycle);
 
     const removed = await engine.execute(labId, 'server-02', runtimeId, 'group.member.remove', {
       groupId: globalA.id, memberId: alice.id,

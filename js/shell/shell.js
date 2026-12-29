@@ -123,6 +123,9 @@
       if (saved === false) {
         throw new Error('The Host could not persist the Machine after boot.');
       }
+      // Lifecycle restoration in the Host uses this fresh post-boot service
+      // snapshot, never the service facts captured before shutdown.
+      await WS.runtime.publishMachineFactsAndWait();
       publishRuntimeLifecycle('running', 'ready', 'boot-complete');
     }
     if (!WS.state.meta.oobeDone) return oobe();

@@ -86,6 +86,9 @@
   /** Install-WindowsFeature. Returns { ok, success, restartNeeded: 'No'|'Yes', exitCode, featureResult: [nodes], error } */
   function install(ids, opts = {}) {
     const p = plan(ids, opts);
+    if ([...p.all].some(id => id === 'Hyper-V' || id.startsWith('Hyper-V-') || id.startsWith('RSAT-Hyper-V'))) {
+      return { ok: false, error: 'NotSupported: Hyper-V simulation is outside the scope of this lab platform.' };
+    }
     if (p.missing.length) return { ok: false, error: `ArgumentNotValid: The role, role service, or feature name is not valid: '${p.missing.join("', '")}'. The name was not found.` };
     if (!p.toInstall.length) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };
     const nodes = p.toInstall.map(id => C.get(id));

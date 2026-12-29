@@ -233,7 +233,7 @@ export class WinLabRuntimeAdapter {
       startupMode: input.startupMode,
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
       ...(input.provisionSteps?.length ? { provisionSteps: input.provisionSteps } : {}),
-      ...(input.labCapabilities?.length ? { labCapabilities: input.labCapabilities } : {}),
+      ...(input.labCapabilities !== undefined ? { labCapabilities: input.labCapabilities } : {}),
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
     });
 

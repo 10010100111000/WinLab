@@ -320,6 +320,7 @@
     return null;
   }
   function refreshLeases() {
+    if (WS.runtime?.hosted) return;
     const n = WS.state.network;
     for (const p of n.peers.filter(x => x.dhcpClient)) {
       if (n.lan.dhcp && n.lan.dhcp.enabled) {

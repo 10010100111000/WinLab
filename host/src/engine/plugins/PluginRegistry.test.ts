@@ -2,6 +2,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { createPluginRegistry } from './PluginRegistry';
 
 describe('HostPluginRegistry', () => {
+  it('allows a fresh load after a failed activation', async () => {
+    const registry = createPluginRegistry();
+    const load = vi.fn(async () => {}).mockRejectedValueOnce(new Error('offline'));
+    registry.registerCapabilityModule('ad', load);
+    await expect(registry.loadCapabilities(['ad'])).rejects.toThrow('offline');
+    expect(registry.isCapabilityLoaded('ad')).toBe(false);
+    await expect(registry.loadCapabilities(['ad'])).resolves.toEqual(['ad']);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('gates cached Check handlers by the active lab and rejects duplicate ownership', () => {
+    const registry = createPluginRegistry();
+    const check = vi.fn();
+    registry.registerCheckHandler('sample', check, 'ad');
+    expect(registry.getCheckHandler('sample', ['AD'])).toBe(check);
+    expect(registry.getCheckHandler('sample', ['dns'])).toBeUndefined();
+    expect(registry.getCheckHandler('sample', [])).toBeUndefined();
+    expect(registry.getCheckHandler('sample', ['ad'])).toBe(check);
+    expect(() => registry.registerCheckHandler('sample', check, 'dns')).toThrow('Duplicate');
+  });
+
   it('lazily loads only requested capabilities and deduplicates concurrent loads', async () => {
     const registry = createPluginRegistry();
     const loadAd = vi.fn(async () => {

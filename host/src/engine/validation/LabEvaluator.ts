@@ -1,6 +1,7 @@
 import type { LabRecord } from '../../types';
 import type { RuntimeInspectionSnapshot, RuntimeProviderSnapshot } from '../../runtime/protocol';
 import type { CheckRule } from '../../labs/schema';
+import { hostPlugins } from '../plugins/PluginRegistry';
 
 export interface CheckItemResult {
   label: string;
@@ -14,6 +15,7 @@ export interface CheckEvaluationResult {
 }
 
 export interface EvaluationContext {
+  capabilities?: readonly string[];
   lab: LabRecord;
   /** Live inspection for the currently mounted machine, if available. */
   inspectMachine: (machineId: string) => Promise<RuntimeInspectionSnapshot | null>;
@@ -91,6 +93,18 @@ async function evalRule(
   cache: Map<string, RuntimeInspectionSnapshot | null>
 ): Promise<CheckEvaluationResult> {
   switch (rule.type) {
+    case 'custom': {
+      const capabilities = ctx.capabilities ?? [];
+      const handler = capabilities.some(id => id.toLowerCase() === rule.capability.toLowerCase())
+        ? hostPlugins.getCheckHandler(rule.handler, [rule.capability]) : undefined;
+      if (!handler) return { passed: false, items: [{ label: rule.label, passed: false, detail: 'Check capability or handler is unavailable.' }] };
+      try {
+        // A Check is read-only: plugin code must not mutate the lab used by later rules.
+        return await handler(structuredClone(rule.parameters), { ...ctx, lab: structuredClone(ctx.lab) });
+      } catch (error) {
+        return { passed: false, items: [{ label: rule.label, passed: false, detail: error instanceof Error ? error.message : String(error) }] };
+      }
+    }
     case 'none':
       return { passed: true, items: [] };
 

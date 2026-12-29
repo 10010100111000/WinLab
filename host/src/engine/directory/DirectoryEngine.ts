@@ -28,8 +28,7 @@ import {
   DIRECTORY_CLASS_CATALOG,
   DIRECTORY_SCHEMA_CLASS_GUIDS,
   DIRECTORY_MEMBERSHIP_READ_GUIDS,
-  DIRECTORY_LINKED_ATTRIBUTE_SCHEMA,
-  type DirectoryObjectClassName
+  DIRECTORY_LINKED_ATTRIBUTE_SCHEMA
 } from './schema-catalog';
 import { isDirectoryAuthContextCurrent } from './session-validation';
 import { decodeRegistryPolicyBase64, mergeRegistryPolicyEntries } from './RegistryPolicyFile';
@@ -44,78 +43,26 @@ const DS_BEHAVIOR_WIN2008R2 = 4;
 import { decodeSecurityTemplateBase64, mergeSecurityTemplateEntries } from './SecurityTemplateFile';
 import { canonicalizeDnsName } from '../protocol/DnsWire';
 
-export type DirectoryEngineErrorCode =
-  | 'DIRECTORY_INVALID_REQUEST'
-  | 'DIRECTORY_MACHINE_NOT_FOUND'
-  | 'DIRECTORY_MACHINE_NOT_READY'
-  | 'DIRECTORY_CAPABILITY_UNAVAILABLE'
-  | 'DIRECTORY_RUNTIME_MISMATCH'
-  | 'DIRECTORY_ADDS_ROLE_NOT_INSTALLED'
-  | 'DIRECTORY_NETWORK_NOT_READY'
-  | 'DIRECTORY_DSRM_SECRET_FAILED'
-  | 'DIRECTORY_FOREST_EXISTS'
-  | 'DIRECTORY_NOT_FOUND'
-  | 'DIRECTORY_INVALID_DN'
-  | 'DIRECTORY_FILTER_INVALID'
-  | 'DIRECTORY_INVALID_DOMAIN_NAME'
-  | 'DIRECTORY_INVALID_CHILD_DOMAIN_NAME'
-  | 'DIRECTORY_DOMAIN_NAME_EXISTS'
-  | 'DIRECTORY_CHILD_TARGET_NOT_READY'
-  | 'DIRECTORY_CHILD_PARENT_UNAVAILABLE'
-  | 'DIRECTORY_INVALID_NETBIOS_NAME'
-  | 'DIRECTORY_DC_NOT_FOUND'
-  | 'DIRECTORY_DC_ALREADY_EXISTS'
-  | 'DIRECTORY_DC_SOURCE_UNAVAILABLE'
-  | 'DIRECTORY_DOMAIN_MEMBERSHIP_REQUIRED'
-  | 'DIRECTORY_DC_ACCOUNT_MISMATCH'
-  | 'DIRECTORY_SITE_NOT_FOUND'
-  | 'DIRECTORY_DNS_NOT_CONFIGURED'
-  | 'DIRECTORY_NTDS_NOT_RUNNING'
-  | 'DIRECTORY_DNS_NOT_READY'
-  | 'DIRECTORY_DNS_ZONE_CONFLICT'
-  | 'DIRECTORY_NOT_AUTHORIZED'
-  | 'DIRECTORY_PERSISTENCE_FAILED'
-  | 'DIRECTORY_NOT_SUPPORTED'
-  | 'DIRECTORY_REVISION_CONFLICT'
-  | 'DIRECTORY_SCHEMA_VIOLATION'
-  | 'DIRECTORY_OBJECT_EXISTS'
-  | 'DIRECTORY_SAM_EXISTS'
-  | 'DIRECTORY_UPN_EXISTS'
-  | 'DIRECTORY_REPLICA_UNAVAILABLE'
-  | 'DIRECTORY_REPLICATION_USN_ROLLBACK'
-  | 'DIRECTORY_PARTITION_NOT_FOUND'
-  | 'DIRECTORY_RID_POOL_EXHAUSTED'
-  | 'DIRECTORY_OBJECT_PROTECTED'
-  | 'DIRECTORY_RECYCLE_BIN_DISABLED';
+import { normalizeDomainDnsName, normalizeNetbiosName, preflightChildDomain, readDirectoryTopology } from './DirectoryDomain';
+import {
+  booleanValue, escapeRdnValue, getStructuralDirectoryClass, hasInvalidRdnControlCharacters,
+  integerValue, prepareDirectoryObjectCreation, prepareDirectoryObjectUpdate, prepareDirectoryRelocation, stringValue,
+  validateUniqueDirectoryAttributes
+} from './DirectoryObjects';
+import { matchesDirectoryFilter, objectMatchesSearchScope } from './DirectoryQuery';
+import { prepareGpoLinkChange } from './DirectoryGpo';
+import { applyDirectoryReplicaChanges, compareLinkedValueReplicationMetadata, rebuildDirectoryDistinguishedNames } from './DirectoryReplication';
+import {
+  findPrimaryGroupByRid, groupRidForDomain, groupTypeInfo, isUserOrComputer,
+  listGroupMembers, listObjectMemberOfGroups, primaryGroupIdOf, validateGroupMembershipChange,
+  type GroupMemberProjection, type MemberOfProjection
+} from './DirectoryGroups';
+import { failure, type DirectoryEngineError, type DirectoryEngineErrorCode, type DirectoryEngineResult } from './DirectoryResult';
 
-export interface DirectoryEngineError {
-  code: DirectoryEngineErrorCode;
-  message: string;
-  details?: Record<string, unknown>;
-}
-
-export type DirectoryEngineResult<T> =
-  | { ok: true; result: T; directoryRevision: number }
-  | { ok: false; error: DirectoryEngineError };
-
-function failure(code: DirectoryEngineErrorCode, message: string, details?: Record<string, unknown>): DirectoryEngineResult<never> {
-  return { ok: false, error: { code, message, details } };
-}
+export type { DirectoryEngineError, DirectoryEngineErrorCode, DirectoryEngineResult } from './DirectoryResult';
 
 function makeId(prefix: string): string {
   return prefix + '-' + crypto.randomUUID();
-}
-
-function stringValue(value: string) {
-  return [{ type: 'string' as const, value }];
-}
-
-function integerValue(value: number) {
-  return [{ type: 'integer' as const, value }];
-}
-
-function booleanValue(value: boolean) {
-  return [{ type: 'boolean' as const, value }];
 }
 
 const REGISTRY_CSE_GUID = '{35378EAC-683F-11D2-A89A-00C04FBBCFA2}';
@@ -177,36 +124,6 @@ function updateGpoExtensionNames(
   if (serialized) gpo.attributes[attributeName] = stringValue(serialized);
   else delete gpo.attributes[attributeName];
   return { ok: true, changed: true };
-}
-
-function escapeRdnValue(value: string): string {
-  return value
-    .replace(/\\/g, '\\\\')
-    .replace(/,/g, '\\,')
-    .replace(/\+/g, '\\+')
-    .replace(/"/g, '\\"')
-    .replace(/</g, '\\<')
-    .replace(/>/g, '\\>')
-    .replace(/;/g, '\\;')
-    .replace(/=/g, '\\=')
-    .replace(/^ /, '\\ ')
-    .replace(/ $/, '\\ ')
-    .replace(/^#/, '\\#')
-    .replace(/[\u0000-\u001f\u007f]/g, character =>
-      '\\' + character.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase());
-}
-
-function normalizeDomainDnsName(value: string): string | null {
-  const name = value.trim().replace(/\.$/, '').toLowerCase();
-  const labels = name.split('.');
-  if (labels.length < 2 || name.length > 253) return null;
-  if (labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
-  return name;
-}
-
-function normalizeNetbiosName(value: string): string | null {
-  const name = value.trim().toUpperCase();
-  return /^[A-Z0-9](?:[A-Z0-9-]{0,13}[A-Z0-9])?$/.test(name) ? name : null;
 }
 
 function createDomainSid(): string {
@@ -385,24 +302,6 @@ function recordDirectoryAttributeReplicationChange(
   };
 }
 
-function compareLinkedValueReplicationMetadata(
-  left: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingChangeTime' | 'originatingInvocationId' | 'originatingUsn'>,
-  right: Pick<DirectoryLinkedValue, 'id' | 'version' | 'originatingChangeTime' | 'originatingInvocationId' | 'originatingUsn'>
-): number {
-  return left.version - right.version
-    || (left.originatingChangeTime || 0) - (right.originatingChangeTime || 0)
-    || left.originatingInvocationId.localeCompare(right.originatingInvocationId)
-    || left.originatingUsn - right.originatingUsn
-    || left.id.localeCompare(right.id);
-}
-
-function sameLinkedValueIdentity(left: DirectoryLinkedValue, right: DirectoryLinkedValue): boolean {
-  return left.partitionId === right.partitionId
-    && left.kind === right.kind
-    && left.sourceObjectId === right.sourceObjectId
-    && left.targetObjectId === right.targetObjectId;
-}
-
 function writeLinkedValueTombstone(
   replica: DirectoryReplicaState,
   link: DirectoryLinkedValue,
@@ -435,16 +334,6 @@ function tombstoneLinkedValue(
   delete replica.linkedValues[linkId];
   replica.highestCommittedUsn = allocator.value;
   replica.revision += 1;
-}
-
-function compareReplicationMetadata(
-  left: { version: number; originatingChangeTime: number; originatingInvocationId: string; originatingUsn: number },
-  right: { version: number; originatingChangeTime: number; originatingInvocationId: string; originatingUsn: number }
-): number {
-  return left.version - right.version
-    || left.originatingChangeTime - right.originatingChangeTime
-    || left.originatingInvocationId.localeCompare(right.originatingInvocationId)
-    || left.originatingUsn - right.originatingUsn;
 }
 
 function addObject(
@@ -1624,7 +1513,7 @@ function promoteAdditionalDc(
     'E3514235-4B06-11D1-AB04-00C04FC2DCD2/' + ntdsSettings.objectGuid.toLowerCase()
       + '/' + domain.domainGuid.toLowerCase()
   ].map(value => ({ type: 'string' as const, value }));
-  const uniqueError = validateUniqueDirectoryAttributes(lab, domainPartition.id, {
+  const uniqueError = validateUniqueDirectoryAttributes(lab.runtimeState.directoryReplicas, domainPartition.id, {
     servicePrincipalName: servicePrincipalNames
   }, computer.id);
   if (uniqueError) return { ok: false, error: uniqueError };
@@ -2110,118 +1999,6 @@ const DIRECTORY_FILTER_ATTRIBUTES = new Set([
   'versionnumber', 'flags', 'grouptype', 'dc', 'netbiosname', 'ntsecuritydescriptor'
 ]);
 
-function directoryObjectAttributeValues(object: DirectoryObjectRecord, attribute: string): DirectoryAttributeValue[] {
-  const key = attribute.toLowerCase();
-  if (key === 'objectguid') return [{ type: 'guid', value: object.objectGuid }];
-  if (key === 'objectsid') return object.objectSid ? [{ type: 'sid', value: object.objectSid }] : [];
-  if (key === 'objectclass') return object.objectClasses.map(value => ({ type: 'string', value }));
-  if (key === 'objectcategory') {
-    const structural = getStructuralDirectoryClass(object);
-    const category = structural === 'user' ? 'Person'
-      : structural === 'computer' ? 'Computer'
-      : structural === 'group' ? 'Group'
-      : structural === 'organizationalUnit' ? 'Organizational-Unit'
-      : structural === 'container' ? 'Container'
-      : object.objectClasses.includes('domainDNS') ? 'Domain-DNS' : null;
-    if (!category) return object.attributes.objectCategory || [];
-    const marker = object.distinguishedName.search(/,DC=/i);
-    const domainDn = marker >= 0 ? object.distinguishedName.slice(marker + 1)
-      : /^DC=/i.test(object.distinguishedName) ? object.distinguishedName : '';
-    if (!domainDn) return [];
-    return [{ type: 'string', value: 'CN=' + category + ',CN=Schema,CN=Configuration,' + domainDn }];
-  }
-  if (key === 'distinguishedname') return [{ type: 'dn', value: object.distinguishedName }];
-  if (key === 'cn' && object.rdnAttribute.toLowerCase() === 'cn') return [{ type: 'string', value: object.rdnValue }];
-  if (key === 'ou' && object.rdnAttribute.toLowerCase() === 'ou') return [{ type: 'string', value: object.rdnValue }];
-  if (key === 'dc' && object.rdnAttribute.toLowerCase() === 'dc') {
-    const values = object.attributes.dc;
-    return values || [{ type: 'string', value: object.rdnValue }];
-  }
-  const name = Object.keys(object.attributes).find(candidate => candidate.toLowerCase() === key);
-  return name ? object.attributes[name] : [];
-}
-
-function directoryAttributeValueEquals(left: DirectoryAttributeValue, right: DirectoryAttributeValue): boolean {
-  if (left.type !== right.type) return false;
-  if (left.type === 'string' && right.type === 'string') return left.value.toLowerCase() === right.value.toLowerCase();
-  if (left.type === 'dn' && right.type === 'dn') return left.value.toLowerCase() === right.value.toLowerCase();
-  return left.value === right.value;
-}
-
-function matchesDirectoryFilter(object: DirectoryObjectRecord, filter: {
-  op: 'and' | 'or' | 'not' | 'eq' | 'present' | 'prefix' | 'substring';
-  filters?: any[];
-  filter?: any;
-  attribute?: string;
-  value?: any;
-  initial?: string;
-  any?: string[];
-  final?: string;
-}): boolean {
-  if (filter.op === 'and') return (filter.filters || []).every(child => matchesDirectoryFilter(object, child));
-  if (filter.op === 'or') return (filter.filters || []).some(child => matchesDirectoryFilter(object, child));
-  if (filter.op === 'not') return !matchesDirectoryFilter(object, filter.filter);
-  const values = directoryObjectAttributeValues(object, filter.attribute || '');
-  if (filter.op === 'present') return values.length > 0;
-  if (filter.op === 'eq') {
-    if ((filter.attribute || '').toLowerCase() === 'objectcategory' && filter.value?.type === 'string') {
-      const expected = filter.value.value.toLowerCase();
-      return values.some(value => {
-        if (value.type !== 'string') return false;
-        const actual = value.value.toLowerCase();
-        return expected.includes(',') ? actual === expected : actual.startsWith('cn=' + expected + ',');
-      });
-    }
-    return values.some(value => directoryAttributeValueEquals(value, filter.value));
-  }
-  if (filter.op === 'prefix') {
-    return values.some(value => value.type === 'string' && value.value.toLowerCase().startsWith(String(filter.value || '').toLowerCase()));
-  }
-  if (filter.op === 'substring') {
-    const initial = filter.initial?.toLowerCase();
-    const final = filter.final?.toLowerCase();
-    const any = (filter.any || []).map(part => part.toLowerCase());
-    return values.some(value => {
-      if (value.type !== 'string') return false;
-      const candidate = value.value.toLowerCase();
-      if (initial !== undefined && !candidate.startsWith(initial)) return false;
-      if (final !== undefined && !candidate.endsWith(final)) return false;
-      let cursor = initial?.length || 0;
-      for (const part of any) {
-        const found = candidate.indexOf(part, cursor);
-        if (found < 0) return false;
-        cursor = found + part.length;
-      }
-      return cursor <= candidate.length - (final?.length || 0);
-    });
-  }
-  return false;
-}
-
-function parentDistinguishedName(dn: string): string | null {
-  let escaped = false;
-  for (let index = 0; index < dn.length; index += 1) {
-    const character = dn[index];
-    if (escaped) { escaped = false; continue; }
-    if (character === '\\') { escaped = true; continue; }
-    if (character === ',') return dn.slice(index + 1);
-  }
-  return null;
-}
-
-function isWithinDistinguishedName(dn: string, baseDn: string): boolean {
-  const candidate = dn.toLowerCase();
-  const base = baseDn.toLowerCase();
-  return candidate === base || candidate.endsWith(',' + base);
-}
-
-function objectMatchesSearchScope(object: DirectoryObjectRecord, baseDn: string | undefined, scope: 'base' | 'one-level' | 'subtree'): boolean {
-  if (!baseDn) return true;
-  if (scope === 'base') return object.distinguishedName.toLowerCase() === baseDn.toLowerCase();
-  if (scope === 'one-level') return parentDistinguishedName(object.distinguishedName)?.toLowerCase() === baseDn.toLowerCase();
-  return isWithinDistinguishedName(object.distinguishedName, baseDn);
-}
-
 function getDirectoryObjectClassGuidPath(objectClasses: string[]): string[] {
   return objectClasses
     .map(name => DIRECTORY_SCHEMA_CLASS_GUIDS[name.toLowerCase()])
@@ -2261,82 +2038,6 @@ function directoryFilterAttributeNames(filter: Parameters<typeof matchesDirector
   if (filter.op === 'and' || filter.op === 'or') return (filter.filters || []).flatMap(directoryFilterAttributeNames);
   if (filter.op === 'not') return filter.filter ? directoryFilterAttributeNames(filter.filter) : [];
   return [String(filter.attribute || '').toLowerCase()];
-}
-
-function validateDirectoryClassAttributeChanges(
-  objectClass: DirectoryObjectClassName,
-  changes: Record<string, DirectoryAttributeValue[]>,
-  existingAttributes?: Record<string, DirectoryAttributeValue[]>
-): { ok: true } | { ok: false; message: string } {
-  const definition = DIRECTORY_CLASS_CATALOG[objectClass];
-  const allowed = new Set(definition.mayContain.map(name => name.toLowerCase()));
-  for (const name of Object.keys(changes)) {
-    if (!allowed.has(name.toLowerCase())) {
-      return { ok: false, message: 'The attribute ' + name + ' is not permitted on the ' + objectClass + ' object class.' };
-    }
-  }
-  for (const required of definition.mustContain) {
-    const changedName = Object.keys(changes).find(name => name.toLowerCase() === required.toLowerCase());
-    const existingName = Object.keys(existingAttributes || {}).find(name => name.toLowerCase() === required.toLowerCase());
-    const values = changedName ? changes[changedName] : existingName ? existingAttributes?.[existingName] : undefined;
-    if (!values?.length) {
-      return { ok: false, message: 'The required attribute ' + required + ' must be present on the ' + objectClass + ' object class.' };
-    }
-  }
-  return { ok: true };
-}
-
-function getStructuralDirectoryClass(object: DirectoryObjectRecord): DirectoryObjectClassName | null {
-  if (object.objectClasses.includes('computer')) return 'computer';
-  if (object.objectClasses.includes('group')) return 'group';
-  if (object.objectClasses.includes('user')) return 'user';
-  if (object.objectClasses.includes('organizationalUnit')) return 'organizationalUnit';
-  if (object.objectClasses.includes('container')) return 'container';
-  return null;
-}
-
-function normalizeWritableAttributes(input: Record<string, DirectoryAttributeValue[]>): {
-  ok: true;
-  attributes: Record<string, DirectoryAttributeValue[]>;
-} | { ok: false; message: string } {
-  const attributes: Record<string, DirectoryAttributeValue[]> = {};
-  const canonicalNames = new Map(Object.values(DIRECTORY_ATTRIBUTE_CATALOG).map(definition => [definition.ldapDisplayName.toLowerCase(), definition.ldapDisplayName]));
-  for (const [providedName, values] of Object.entries(input)) {
-    const name = canonicalNames.get(providedName.toLowerCase());
-    if (!name) return { ok: false, message: 'The attribute ' + providedName + ' is unknown, linked, or system-managed.' };
-    const definition = DIRECTORY_ATTRIBUTE_CATALOG[name];
-    if (!Array.isArray(values)) return { ok: false, message: 'The attribute ' + name + ' must be represented as a value array.' };
-    if (definition.systemOnly) return { ok: false, message: 'The attribute ' + name + ' is system-managed.' };
-    if (definition.singleValued && values.length > 1) return { ok: false, message: 'The attribute ' + name + ' is single-valued.' };
-    if (values.some(value => value.type !== definition.attributeSyntax)) return { ok: false, message: 'The attribute ' + name + ' has an invalid value syntax.' };
-    if (definition.maxLength && values.some(value => value.type === 'string' && value.value.length > definition.maxLength!)) {
-      return { ok: false, message: 'The attribute ' + name + ' exceeds its maximum length.' };
-    }
-    if (name === 'sAMAccountName' && values.some(value => value.type === 'string'
-      && (value.value.length < 1 || value.value.length > 20
-        || ['"', '/', String.fromCharCode(92), '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>'].some(character => value.value.includes(character))
-        || value.value.endsWith('.')))) {
-      return { ok: false, message: 'The sAMAccountName contains unsupported characters or is too long.' };
-    }
-    if (name === 'userPrincipalName' && values.some(value => value.type === 'string'
-      && (!value.value.includes('@') || value.value.startsWith('@') || value.value.endsWith('@')))) {
-      return { ok: false, message: 'The userPrincipalName must contain a valid account and suffix.' };
-    }
-    if (name === 'dNSHostName' && values.some(value => value.type === 'string' && !normalizeDomainDnsName(value.value))) {
-      return { ok: false, message: 'The dNSHostName must be a valid fully-qualified DNS name.' };
-    }
-    if (name === 'userAccountControl' && values.some(value => value.type === 'integer' && (value.value < 0 || value.value > 0xffffffff))) {
-      return { ok: false, message: 'The userAccountControl value is outside the supported range.' };
-    }
-    if (name === 'primaryGroupID' && values.some(value => value.type === 'integer' && (value.value < 1 || value.value > 0xffffffff))) {
-      return { ok: false, message: 'The primaryGroupID value is outside the supported range.' };
-    }
-    if (name === 'groupType' && values.some(value => value.type === 'integer' && (value.value < -0x80000000 || value.value > 0x7fffffff))) {
-      return { ok: false, message: 'The groupType value is outside the signed 32-bit range.' };
-    }
-    attributes[name] = structuredClone(values);
-  }
-  return { ok: true, attributes };
 }
 
 function findDirectoryWriter(
@@ -2405,27 +2106,6 @@ function findDirectoryReader(
     .find(candidate => candidate.domainControllerId === dc.id && candidate.partitionId === partitionId);
   if (!replica) return { ok: false, error: { code: 'DIRECTORY_REPLICA_UNAVAILABLE', message: 'The Domain Controller has no Replica for this Naming Context.' } };
   return { ok: true, domain, dc, replica };
-}
-
-function validateUniqueDirectoryAttributes(
-  lab: LabRecord,
-  partitionId: string,
-  attributes: Record<string, DirectoryAttributeValue[]>,
-  exceptObjectId?: string
-): DirectoryEngineError | null {
-  const sam = attributes.sAMAccountName?.find(value => value.type === 'string');
-  if (sam && Object.values(lab.runtimeState.directoryReplicas).some(replica => replica.partitionId === partitionId
-    && Object.values(replica.objects).some(object => object.id !== exceptObjectId && object.lifecycle === 'live'
-      && object.attributes.sAMAccountName?.some(value => value.type === 'string' && value.value.toLowerCase() === sam.value.toLowerCase())))) {
-    return { code: 'DIRECTORY_SAM_EXISTS', message: 'The sAMAccountName is already in use in this Domain.' };
-  }
-  const upn = attributes.userPrincipalName?.find(value => value.type === 'string');
-  if (upn && Object.values(lab.runtimeState.directoryReplicas).some(replica =>
-    Object.values(replica.objects).some(object => object.id !== exceptObjectId && object.lifecycle === 'live'
-      && object.attributes.userPrincipalName?.some(value => value.type === 'string' && value.value.toLowerCase() === upn.value.toLowerCase())))) {
-    return { code: 'DIRECTORY_UPN_EXISTS', message: 'The userPrincipalName is already in use in this Forest.' };
-  }
-  return null;
 }
 
 function collectDirectorySubtree(replica: DirectoryReplicaState, rootId: string): DirectoryObjectRecord[] {
@@ -2591,10 +2271,6 @@ export function checkDirectoryObjectAccess(
   return { granted: result.granted, result };
 }
 
-function hasInvalidRdnControlCharacters(value: string): boolean {
-  return Array.from(value).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
-}
-
 function updateDirectorySubtreeDns(
   replica: DirectoryReplicaState,
   subtree: DirectoryObjectRecord[],
@@ -2636,522 +2312,12 @@ function updateDirectorySubtreeDns(
   replica.revision += 1;
 }
 
-function rebuildDirectoryDistinguishedNames(replica: DirectoryReplicaState): void {
-  const resolved = new Map<string, string>();
-  const resolving = new Set<string>();
-  const resolve = (object: DirectoryObjectRecord): string => {
-    const cached = resolved.get(object.id);
-    if (cached) return cached;
-    if (object.namingContextRoot || !object.parentId) {
-      resolved.set(object.id, object.distinguishedName);
-      return object.distinguishedName;
-    }
-    if (resolving.has(object.id)) {
-      throw new Error('Directory object parent cycle while rebuilding distinguishedName indexes.');
-    }
-    const parent = replica.objects[object.parentId];
-    if (!parent) {
-      resolved.set(object.id, object.distinguishedName);
-      return object.distinguishedName;
-    }
-    resolving.add(object.id);
-    const dn = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue) + ',' + resolve(parent);
-    resolving.delete(object.id);
-    resolved.set(object.id, dn);
-    return dn;
-  };
-
-  for (const object of Object.values(replica.objects)) {
-    object.distinguishedName = resolve(object);
-  }
-}
 export function synchronizeDirectoryUsn(lab: LabRecord, dcId: string, allocator: { value: number }): void {
   for (const replica of Object.values(lab.runtimeState.directoryReplicas)) {
     if (replica.domainControllerId !== dcId) continue;
     replica.highestCommittedUsn = Math.max(replica.highestCommittedUsn, allocator.value);
     replica.upToDatenessVector[replica.invocationId] = Math.max(replica.upToDatenessVector[replica.invocationId] || 0, allocator.value);
   }
-}
-
-function applyDirectoryReplicaChanges(
-  source: DirectoryReplicaState,
-  destination: DirectoryReplicaState,
-  allocator: { value: number },
-  now: number
-): {
-  changed: boolean;
-  sourceCursor: number;
-  sourceHighWatermark: number;
-  objectsApplied: number;
-  attributesApplied: number;
-  linksAdded: number;
-  linksRemoved: number;
-  dnsZonesApplied: number;
-} {
-  const sourceCursor = destination.upToDatenessVector[source.invocationId] || 0;
-  const startingUsn = allocator.value;
-  let objectsApplied = 0;
-  let attributesApplied = 0;
-  let linksAdded = 0;
-  let linksRemoved = 0;
-  let dnsZonesApplied = 0;
-
-  const metadataIsNew = (metadata: {
-    originatingInvocationId: string; originatingUsn: number;
-  }) => metadata.originatingUsn > (destination.upToDatenessVector[metadata.originatingInvocationId] || 0);
-
-  const assignLocalUsn = (object: DirectoryObjectRecord): number => {
-    const usn = ++allocator.value;
-    object.usnChanged = usn;
-    object.modifiedAt = Math.max(object.modifiedAt, source.objects[object.id]?.modifiedAt || object.modifiedAt);
-    return usn;
-  };
-
-  for (const sourceObject of Object.values(source.objects)) {
-    const sourceObjectMetadata = source.objectReplicationMetadata[sourceObject.id] || {
-      objectId: sourceObject.id,
-      version: 1,
-      originatingChangeTime: sourceObject.modifiedAt,
-      originatingInvocationId: source.invocationId,
-      originatingUsn: sourceObject.usnChanged,
-      localUsn: sourceObject.usnChanged
-    };
-    const objectMetadataFresh = metadataIsNew(sourceObjectMetadata);
-    const sourceObjectChanged = sourceObject.usnChanged > sourceCursor;
-    let targetObject = destination.objects[sourceObject.id];
-
-    if (!targetObject) {
-      if (destination.purgedObjectIds?.includes(sourceObject.id)) continue;
-      if (!sourceObjectChanged && !objectMetadataFresh) continue;
-      targetObject = structuredClone(sourceObject);
-      if (targetObject.lifecycle === 'deleted') targetObject.localEffectiveDeletionTime = now;
-      else delete targetObject.localEffectiveDeletionTime;
-      const localUsn = ++allocator.value;
-      targetObject.usnCreated = localUsn;
-      targetObject.usnChanged = localUsn;
-      destination.objects[targetObject.id] = targetObject;
-      if (sourceObject.securityDescriptorId) {
-        const descriptor = source.securityDescriptors[sourceObject.securityDescriptorId];
-        if (descriptor) destination.securityDescriptors[descriptor.id] = structuredClone(descriptor);
-      }
-      destination.objectReplicationMetadata[sourceObject.id] = {
-        ...sourceObjectMetadata,
-        localUsn
-      };
-      for (const [key, metadata] of Object.entries(source.attributeReplicationMetadata)) {
-        if (metadata.objectId !== sourceObject.id) continue;
-        destination.attributeReplicationMetadata[key] = { ...metadata, localUsn };
-        attributesApplied += 1;
-      }
-      objectsApplied += 1;
-      if (targetObject.lifecycle === 'deleted' && targetObject.deletionKind !== 'deleted-object') {
-        for (const [linkId, link] of Object.entries(destination.linkedValues)) {
-          if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
-            delete destination.linkedValues[linkId];
-            linksRemoved += 1;
-          }
-        }
-        for (const [linkId, link] of Object.entries(destination.deletedLinkedValues)) {
-          if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
-            delete destination.deletedLinkedValues[linkId];
-          }
-        }
-      }
-      continue;
-    }
-
-    let objectChanged = false;
-    let structuralMetadataApplied = false;
-    const previousLifecycle = targetObject.lifecycle;
-    const previousDeletionKind = targetObject.deletionKind;
-    const appliedAttributeKeys: string[] = [];
-    const currentObjectMetadata = destination.objectReplicationMetadata[sourceObject.id];
-    if (objectMetadataFresh && (!currentObjectMetadata
-      || compareReplicationMetadata(sourceObjectMetadata, currentObjectMetadata) > 0)) {
-      targetObject.objectClasses = [...sourceObject.objectClasses];
-      targetObject.rdnAttribute = sourceObject.rdnAttribute;
-      targetObject.namingContextRoot = sourceObject.namingContextRoot;
-      // parentId and rdnValue have independent replication metadata. Applying
-      // the object-level stamp must not overwrite a concurrent Move or Rename.
-      targetObject.lifecycle = sourceObject.lifecycle;
-      targetObject.deletionKind = sourceObject.deletionKind;
-      if (sourceObject.lifecycle === 'live') {
-        delete targetObject.localEffectiveDeletionTime;
-      } else if (previousLifecycle !== 'deleted' || previousDeletionKind !== sourceObject.deletionKind) {
-        targetObject.localEffectiveDeletionTime = now;
-      }
-      targetObject.isDeletedObjectsContainer = sourceObject.isDeletedObjectsContainer;
-      targetObject.lastKnownParentId = sourceObject.lastKnownParentId;
-      targetObject.lastKnownParentDn = sourceObject.lastKnownParentDn;
-      targetObject.deletedAt = sourceObject.deletedAt;
-      targetObject.securityDescriptorId = sourceObject.securityDescriptorId;
-      if (sourceObject.securityDescriptorId) {
-        const descriptor = source.securityDescriptors[sourceObject.securityDescriptorId];
-        if (descriptor) destination.securityDescriptors[descriptor.id] = structuredClone(descriptor);
-      }
-      destination.objectReplicationMetadata[sourceObject.id] = { ...sourceObjectMetadata };
-      objectChanged = true;
-      structuralMetadataApplied = true;
-    }
-
-    for (const [key, metadata] of Object.entries(source.attributeReplicationMetadata)) {
-      if (metadata.objectId !== sourceObject.id || !metadataIsNew(metadata)) continue;
-      const currentMetadata = destination.attributeReplicationMetadata[key];
-      if (currentMetadata && compareReplicationMetadata(metadata, currentMetadata) <= 0) continue;
-      const normalizedAttributeName = metadata.attributeName.toLowerCase();
-      if (normalizedAttributeName === 'parentid') {
-        if (sourceObject.parentId) targetObject.parentId = sourceObject.parentId;
-        else delete targetObject.parentId;
-        destination.attributeReplicationMetadata[key] = { ...metadata };
-        appliedAttributeKeys.push(key);
-        objectChanged = true;
-        structuralMetadataApplied = true;
-        continue;
-      }
-      const sourceAttributeName = Object.keys(sourceObject.attributes)
-        .find(name => name.toLowerCase() === normalizedAttributeName);
-      const destinationAttributeName = Object.keys(targetObject.attributes)
-        .find(name => name.toLowerCase() === normalizedAttributeName) || metadata.attributeName;
-      if (sourceAttributeName) {
-        targetObject.attributes[destinationAttributeName] = structuredClone(sourceObject.attributes[sourceAttributeName]);
-        if (normalizedAttributeName === targetObject.rdnAttribute.toLowerCase()) {
-          targetObject.rdnValue = sourceObject.rdnValue;
-          structuralMetadataApplied = true;
-        }
-      } else {
-        delete targetObject.attributes[destinationAttributeName];
-      }
-      if (metadata.attributeName.toLowerCase() === 'unicodepwd') {
-        if (sourceObject.credentialRef) targetObject.credentialRef = structuredClone(sourceObject.credentialRef);
-        else delete targetObject.credentialRef;
-        if (sourceObject.machineTrustRef) targetObject.machineTrustRef = structuredClone(sourceObject.machineTrustRef);
-        else delete targetObject.machineTrustRef;
-      }
-      destination.attributeReplicationMetadata[key] = { ...metadata };
-      appliedAttributeKeys.push(key);
-      objectChanged = true;
-      attributesApplied += 1;
-    }
-
-    if (targetObject.lifecycle === 'deleted' && targetObject.deletionKind !== 'deleted-object') {
-      for (const [linkId, link] of Object.entries(destination.linkedValues)) {
-        if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
-          delete destination.linkedValues[linkId];
-          linksRemoved += 1;
-        }
-      }
-      for (const [linkId, link] of Object.entries(destination.deletedLinkedValues)) {
-        if (link.sourceObjectId === targetObject.id || link.targetObjectId === targetObject.id) {
-          delete destination.deletedLinkedValues[linkId];
-        }
-      }
-    }
-
-    if (objectChanged) {
-      const localUsn = assignLocalUsn(targetObject);
-      if (structuralMetadataApplied) {
-        destination.objectReplicationMetadata[sourceObject.id].localUsn = localUsn;
-      }
-      for (const key of appliedAttributeKeys) {
-        const metadata = destination.attributeReplicationMetadata[key];
-        destination.attributeReplicationMetadata[key] = { ...metadata, localUsn };
-      }
-      objectsApplied += 1;
-    }
-  }
-
-  // Parent/RDN updates change descendant DNs as derived projections. Rebuild
-  // destination DN indexes after applying all object identities; descendants
-  // do not need independent replicated object updates.
-  rebuildDirectoryDistinguishedNames(destination);
-
-  for (const [linkId, sourceLink] of Object.entries(source.linkedValues)) {
-    if (!metadataIsNew(sourceLink)) continue;
-    const currentTombstone = destination.deletedLinkedValues[linkId];
-    if (currentTombstone && compareLinkedValueReplicationMetadata(currentTombstone, sourceLink) >= 0) continue;
-
-    const logicalCandidates = Object.values(destination.linkedValues)
-      .filter(candidate => sameLinkedValueIdentity(candidate, sourceLink));
-    let winner: DirectoryLinkedValue = sourceLink;
-    for (const candidate of logicalCandidates) {
-      if (compareLinkedValueReplicationMetadata(candidate, winner) >= 0) winner = candidate;
-    }
-
-    if (winner !== sourceLink) {
-      if (winner.id !== sourceLink.id) {
-        const rejectedTombstone = destination.deletedLinkedValues[linkId];
-        const version = Math.max(sourceLink.version, rejectedTombstone?.version || 0) + 1;
-        writeLinkedValueTombstone(destination, sourceLink, allocator, now, version);
-      }
-      continue;
-    }
-
-    for (const candidate of logicalCandidates) {
-      if (candidate.id === linkId) continue;
-      writeLinkedValueTombstone(destination, candidate, allocator, now);
-      delete destination.linkedValues[candidate.id];
-      linksRemoved += 1;
-    }
-
-    const localUsn = ++allocator.value;
-    destination.linkedValues[linkId] = { ...structuredClone(sourceLink), localUsn };
-    delete destination.deletedLinkedValues[linkId];
-    linksAdded += 1;
-  }
-
-  for (const [linkId, sourceTombstone] of Object.entries(source.deletedLinkedValues)) {
-    if (!metadataIsNew(sourceTombstone)) continue;
-    const existing = destination.linkedValues[linkId];
-    const currentTombstone = destination.deletedLinkedValues[linkId];
-    if (currentTombstone && compareLinkedValueReplicationMetadata(currentTombstone, sourceTombstone) > 0) continue;
-    if (existing && compareLinkedValueReplicationMetadata(existing, sourceTombstone) > 0) continue;
-    const localUsn = ++allocator.value;
-    if (existing) {
-      delete destination.linkedValues[linkId];
-      linksRemoved += 1;
-    }
-    destination.deletedLinkedValues[linkId] = { ...structuredClone(sourceTombstone), localUsn };
-  }
-
-  for (const [zoneId, sourceZone] of Object.entries(source.dnsZones || {})) {
-    const zoneObject = source.objects[zoneId];
-    const existing = destination.dnsZones?.[zoneId];
-    if (!existing || (zoneObject && zoneObject.usnChanged > sourceCursor)) {
-      destination.dnsZones ||= {};
-      destination.dnsZones[zoneId] = structuredClone(sourceZone);
-      const destinationZoneObject = destination.objects[zoneId];
-      if (destinationZoneObject && zoneObject) {
-        destinationZoneObject.modifiedAt = zoneObject.modifiedAt;
-        destinationZoneObject.usnChanged = ++allocator.value;
-      }
-      dnsZonesApplied += 1;
-    }
-  }
-
-  const previousVector = JSON.stringify(destination.upToDatenessVector);
-  for (const [originatingInvocationId, usn] of Object.entries(source.upToDatenessVector)) {
-    if (originatingInvocationId === destination.invocationId) continue;
-    destination.upToDatenessVector[originatingInvocationId] = Math.max(
-      destination.upToDatenessVector[originatingInvocationId] || 0, usn
-    );
-  }
-  destination.upToDatenessVector[source.invocationId] = Math.max(
-    destination.upToDatenessVector[source.invocationId] || 0, source.highestCommittedUsn
-  );
-
-  const vectorChanged = previousVector !== JSON.stringify(destination.upToDatenessVector);
-  const changed = allocator.value !== startingUsn || vectorChanged;
-  if (changed) {
-    destination.highestCommittedUsn = allocator.value;
-    destination.revision += 1;
-  }
-  return {
-    changed,
-    sourceCursor,
-    sourceHighWatermark: source.highestCommittedUsn,
-    objectsApplied,
-    attributesApplied,
-    linksAdded,
-    linksRemoved,
-    dnsZonesApplied
-  };
-}
-
-type DirectoryGroupScope = 'global' | 'universal' | 'domain-local';
-type MembershipSource = 'linked' | 'primary-group';
-
-interface DirectoryGroupTypeInfo {
-  scope: DirectoryGroupScope;
-  securityEnabled: boolean;
-}
-
-interface GroupMemberProjection {
-  object: DirectoryObjectRecord;
-  membershipTypes: MembershipSource[];
-  viaGroupIds: string[];
-}
-
-interface MemberOfProjection {
-  group: DirectoryObjectRecord;
-  membershipTypes: MembershipSource[];
-  viaObjectIds: string[];
-}
-
-function groupTypeInfoFromValue(value: number): DirectoryGroupTypeInfo | null {
-  const flags = value >>> 0;
-  const scopeBits = flags & 0x0000000e;
-  const scope: DirectoryGroupScope | null = scopeBits === 0x2
-    ? 'global'
-    : scopeBits === 0x4
-      ? 'domain-local'
-      : scopeBits === 0x8
-        ? 'universal'
-        : null;
-  return scope ? { scope, securityEnabled: (flags & 0x80000000) !== 0 } : null;
-}
-
-function groupTypeInfo(group: DirectoryObjectRecord): DirectoryGroupTypeInfo | null {
-  if (!group.objectClasses.includes('group')) return null;
-  const value = group.attributes.groupType?.find(item => item.type === 'integer');
-  return value?.type === 'integer' ? groupTypeInfoFromValue(value.value) : null;
-}
-
-function isUserOrComputer(object: DirectoryObjectRecord): boolean {
-  return object.objectClasses.includes('user') || object.objectClasses.includes('computer');
-}
-
-function primaryGroupIdOf(object: DirectoryObjectRecord): number | null {
-  const value = object.attributes.primaryGroupID?.find(item => item.type === 'integer');
-  return value?.type === 'integer' ? value.value : null;
-}
-
-function groupRidForDomain(group: DirectoryObjectRecord, domainSid: string): number | null {
-  const prefix = domainSid + '-';
-  if (!group.objectSid?.startsWith(prefix)) return null;
-  const ridText = group.objectSid.slice(prefix.length);
-  if (!/^\d+$/.test(ridText)) return null;
-  const rid = Number(ridText);
-  return Number.isSafeInteger(rid) && rid > 0 ? rid : null;
-}
-
-function findPrimaryGroupByRid(replica: DirectoryReplicaState, domainSid: string, rid: number): DirectoryObjectRecord | null {
-  const sid = domainSid + '-' + rid;
-  return Object.values(replica.objects).find(object =>
-    object.lifecycle === 'live' && object.objectClasses.includes('group') && object.objectSid === sid
-  ) || null;
-}
-
-function isPrimaryGroupMember(group: DirectoryObjectRecord, member: DirectoryObjectRecord, domainSid: string): boolean {
-  const groupRid = groupRidForDomain(group, domainSid);
-  return groupRid != null && primaryGroupIdOf(member) === groupRid;
-}
-
-function groupScopeAllowsMember(parentScope: DirectoryGroupScope, memberScope: DirectoryGroupScope): boolean {
-  if (parentScope === 'global') return memberScope === 'global';
-  if (parentScope === 'universal') return memberScope === 'global' || memberScope === 'universal';
-  return true;
-}
-
-function wouldCreateGroupCycle(replica: DirectoryReplicaState, parentGroupId: string, memberGroupId: string): boolean {
-  const pending: Array<{ groupId: string; depth: number }> = [{ groupId: memberGroupId, depth: 0 }];
-  const visited = new Set<string>();
-  while (pending.length) {
-    const current = pending.pop()!;
-    if (current.groupId === parentGroupId) return true;
-    if (visited.has(current.groupId)) continue;
-    visited.add(current.groupId);
-    if (current.depth >= 32) return true;
-    for (const link of Object.values(replica.linkedValues)) {
-      if (link.kind !== 'member' || link.sourceObjectId !== current.groupId) continue;
-      const target = replica.objects[link.targetObjectId];
-      if (target?.lifecycle === 'live' && target.objectClasses.includes('group')) {
-        pending.push({ groupId: target.id, depth: current.depth + 1 });
-      }
-    }
-  }
-  return visited.size > 10000;
-}
-
-function directGroupMembers(replica: DirectoryReplicaState, group: DirectoryObjectRecord, domainSid: string): GroupMemberProjection[] {
-  const members = new Map<string, GroupMemberProjection>();
-  for (const link of Object.values(replica.linkedValues)) {
-    if (link.kind !== 'member' || link.sourceObjectId !== group.id) continue;
-    const object = replica.objects[link.targetObjectId];
-    if (!object || object.lifecycle !== 'live') continue;
-    members.set(object.id, { object, membershipTypes: ['linked'], viaGroupIds: [group.id] });
-  }
-  const groupRid = groupRidForDomain(group, domainSid);
-  if (groupRid != null) {
-    for (const object of Object.values(replica.objects)) {
-      if (object.lifecycle !== 'live' || !isUserOrComputer(object) || primaryGroupIdOf(object) !== groupRid) continue;
-      const existing = members.get(object.id);
-      if (existing) {
-        if (!existing.membershipTypes.includes('primary-group')) existing.membershipTypes.push('primary-group');
-      } else {
-        members.set(object.id, { object, membershipTypes: ['primary-group'], viaGroupIds: [group.id] });
-      }
-    }
-  }
-  return [...members.values()];
-}
-
-function listGroupMembers(replica: DirectoryReplicaState, rootGroup: DirectoryObjectRecord, domainSid: string, recursive: boolean): GroupMemberProjection[] {
-  const results = new Map<string, GroupMemberProjection>();
-  const pending: Array<{ groupId: string; depth: number; path: string[] }> = [
-    { groupId: rootGroup.id, depth: 0, path: [] }
-  ];
-  const visitedGroups = new Set<string>();
-  while (pending.length) {
-    const current = pending.shift()!;
-    if (visitedGroups.has(current.groupId)) continue;
-    visitedGroups.add(current.groupId);
-    const group = replica.objects[current.groupId];
-    if (!group || group.lifecycle !== 'live' || !group.objectClasses.includes('group')) continue;
-    const path = [...current.path, group.id];
-    for (const member of directGroupMembers(replica, group, domainSid)) {
-      const existing = results.get(member.object.id);
-      if (existing) {
-        for (const source of member.membershipTypes) if (!existing.membershipTypes.includes(source)) existing.membershipTypes.push(source);
-        for (const groupId of path) if (!existing.viaGroupIds.includes(groupId)) existing.viaGroupIds.push(groupId);
-      } else {
-        results.set(member.object.id, { object: member.object, membershipTypes: [...member.membershipTypes], viaGroupIds: path });
-      }
-      if (recursive && member.object.objectClasses.includes('group') && current.depth < 32) {
-        pending.push({ groupId: member.object.id, depth: current.depth + 1, path });
-      }
-    }
-  }
-  return [...results.values()].sort((left, right) => left.object.distinguishedName.localeCompare(right.object.distinguishedName));
-}
-
-function directMemberOfGroups(replica: DirectoryReplicaState, object: DirectoryObjectRecord, domainSid: string): MemberOfProjection[] {
-  const groups = new Map<string, MemberOfProjection>();
-  for (const link of Object.values(replica.linkedValues)) {
-    if (link.kind !== 'member' || link.targetObjectId !== object.id) continue;
-    const group = replica.objects[link.sourceObjectId];
-    if (!group || group.lifecycle !== 'live' || !group.objectClasses.includes('group')) continue;
-    groups.set(group.id, { group, membershipTypes: ['linked'], viaObjectIds: [object.id] });
-  }
-  const primaryGroupId = primaryGroupIdOf(object);
-  if (primaryGroupId != null) {
-    const group = findPrimaryGroupByRid(replica, domainSid, primaryGroupId);
-    if (group) {
-      const existing = groups.get(group.id);
-      if (existing) {
-        if (!existing.membershipTypes.includes('primary-group')) existing.membershipTypes.push('primary-group');
-      } else {
-        groups.set(group.id, { group, membershipTypes: ['primary-group'], viaObjectIds: [object.id] });
-      }
-    }
-  }
-  return [...groups.values()];
-}
-
-function listObjectMemberOfGroups(replica: DirectoryReplicaState, object: DirectoryObjectRecord, domainSid: string, recursive: boolean): MemberOfProjection[] {
-  const results = new Map<string, MemberOfProjection>();
-  const pending: Array<{ objectId: string; depth: number; path: string[] }> = [
-    { objectId: object.id, depth: 0, path: [] }
-  ];
-  const visitedObjects = new Set<string>();
-  while (pending.length) {
-    const current = pending.shift()!;
-    if (visitedObjects.has(current.objectId)) continue;
-    visitedObjects.add(current.objectId);
-    const currentObject = replica.objects[current.objectId];
-    if (!currentObject || currentObject.lifecycle !== 'live') continue;
-    const path = [...current.path, current.objectId];
-    for (const membership of directMemberOfGroups(replica, currentObject, domainSid)) {
-      const existing = results.get(membership.group.id);
-      if (existing) {
-        for (const source of membership.membershipTypes) if (!existing.membershipTypes.includes(source)) existing.membershipTypes.push(source);
-        for (const objectId of path) if (!existing.viaObjectIds.includes(objectId)) existing.viaObjectIds.push(objectId);
-      } else {
-        results.set(membership.group.id, { group: membership.group, membershipTypes: [...membership.membershipTypes], viaObjectIds: path });
-      }
-      if (recursive && current.depth < 32) pending.push({ objectId: membership.group.id, depth: current.depth + 1, path });
-    }
-  }
-  return [...results.values()].sort((left, right) => left.group.distinguishedName.localeCompare(right.group.distinguishedName));
 }
 
 // Internal transaction helper. Caller is responsible for revalidating the
@@ -3205,7 +2371,7 @@ export function stageDomainJoinAccount(
       existing.machineTrustRef || existing.credentialRef || !metadata) {
       return failure('DIRECTORY_OBJECT_EXISTS', 'A matching Computer object exists but is not a reusable disabled domain member account.');
     }
-    const unique = validateUniqueDirectoryAttributes(lab, replica.partitionId, attributes, existing.id);
+    const unique = validateUniqueDirectoryAttributes(lab.runtimeState.directoryReplicas, replica.partitionId, attributes, existing.id);
     if (unique) return { ok: false, error: unique };
     const usn = ++allocator.value;
     existing.attributes = { ...existing.attributes, ...attributes };
@@ -3220,7 +2386,7 @@ export function stageDomainJoinAccount(
     object = existing;
     reusedExistingAccount = true;
   } else {
-    const unique = validateUniqueDirectoryAttributes(lab, replica.partitionId, attributes);
+    const unique = validateUniqueDirectoryAttributes(lab.runtimeState.directoryReplicas, replica.partitionId, attributes);
     if (unique) return { ok: false, error: unique };
     const rid = domain.ridAllocation.nextRid;
     if (rid > (domain.ridAllocation.poolEnd || 0xffffffff)) return failure('DIRECTORY_RID_POOL_EXHAUSTED', 'The Domain RID pool is exhausted.');
@@ -3564,74 +2730,7 @@ export class DirectoryEngine {
         const lab = await this.repository.getLab(labId);
         const preflight = preflightFailure(lab, callerMachineId, runtimeId, this.now());
         if (preflight) return { ok: false, error: preflight };
-        const state = lab.runtimeState;
-        if (Object.values(state.domainControllers).some(dc => dc.machineId === callerMachineId)
-          || state.machines[callerMachineId]?.domainMembership) {
-          return failure('DIRECTORY_CHILD_TARGET_NOT_READY',
-            'Child Domain creation requires an unpromoted Windows Server not joined to another Domain.');
-        }
-        const request = parsed.data.arguments;
-        const parent = state.domains[request.parentDomainId];
-        const sourceDc = state.domainControllers[request.sourceDcId];
-        const forest = parent && state.forests[parent.forestId];
-        if (!parent || !forest || !sourceDc || sourceDc.domainId !== parent.id
-          || sourceDc.promotionState !== 'active' || sourceDc.ntdsServiceState !== 'running') {
-          return failure('DIRECTORY_CHILD_PARENT_UNAVAILABLE',
-            'An active parent Domain Controller and its Forest are required.');
-        }
-        const sourceMachine = state.machines[sourceDc.machineId];
-        const sourceFacts = state.machineCapabilities[sourceDc.machineId];
-        const sourceDomainReplica = Object.values(state.directoryReplicas).find(replica =>
-          replica.domainControllerId === sourceDc.id
-          && replica.partitionId === parent.namingContextPartitionId && replica.mode === 'writable'
-          && replica.objects[parent.rootObjectId]?.lifecycle === 'live');
-        const sourceConfigurationReplica = Object.values(state.directoryReplicas).find(replica =>
-          replica.domainControllerId === sourceDc.id && replica.partitionId === forest.configurationPartitionId
-          && replica.objects[sourceDc.serverObjectId]?.lifecycle === 'live');
-        if (sourceMachine?.powerState !== 'running' || sourceMachine.bootState !== 'ready'
-          || sourceFacts?.windowsServices.NTDS !== 'running'
-          || sourceFacts?.windowsServices.Netlogon !== 'running'
-          || sourceFacts?.windowsServices.Kdc !== 'running'
-          || !sourceDomainReplica || !sourceConfigurationReplica) {
-          return failure('DIRECTORY_CHILD_PARENT_UNAVAILABLE',
-            'The parent Domain Controller must have running Directory and Kerberos services.');
-        }
-        const dnsName = normalizeDomainDnsName(request.domainDnsName);
-        const netbiosName = normalizeNetbiosName(request.netbiosName);
-        if (!dnsName || !dnsName.endsWith('.' + parent.dnsName.toLowerCase())
-          || dnsName === parent.dnsName.toLowerCase()) {
-          return failure('DIRECTORY_INVALID_CHILD_DOMAIN_NAME',
-            'A Child Domain must use a distinct DNS namespace below its parent Domain.');
-        }
-        if (!netbiosName) return failure('DIRECTORY_INVALID_NETBIOS_NAME', 'The Child Domain requires a valid NetBIOS name.');
-        if (Object.values(state.domains).some(domain =>
-          domain.dnsName.toLowerCase() === dnsName || domain.netbiosName.toUpperCase() === netbiosName)) {
-          return failure('DIRECTORY_DOMAIN_NAME_EXISTS', 'A Domain with the same DNS or NetBIOS name already exists.');
-        }
-        const ancestorDns = dnsName.slice(0, -('.' + parent.dnsName.toLowerCase()).length);
-        if (ancestorDns.includes('.')) {
-          return failure('DIRECTORY_INVALID_CHILD_DOMAIN_NAME',
-            'Provisioning a direct Child Domain requires exactly one new DNS label.');
-        }
-        return {
-          ok: true,
-          result: {
-            mode: 'preflight-only',
-            provisioningSupported: false,
-            forestId: forest.id,
-            parentDomainId: parent.id,
-            sourceDcId: sourceDc.id,
-            targetMachineId: callerMachineId,
-            domainDnsName: dnsName,
-            netbiosName,
-            domainNamingContextDn: dnsName.split('.').map(label => 'DC=' + label).join(','),
-            trustPlan: { type: 'parent-child', direction: 'bidirectional', transitive: true },
-            sharedPartitions: [forest.schemaPartitionId, forest.configurationPartitionId],
-            parentWritableReplicaId: sourceDomainReplica.id,
-            parentConfigurationReplicaId: sourceConfigurationReplica.id
-          },
-          directoryRevision: state.directoryRevision
-        };
+        return preflightChildDomain(lab.runtimeState, callerMachineId, parsed.data.arguments);
       } catch {
         return failure('DIRECTORY_PERSISTENCE_FAILED', 'Child Domain prerequisites could not be read.');
       }
@@ -4988,26 +4087,10 @@ export class DirectoryEngine {
           if (!permission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the gPLink attribute of the target scope.', permission.result as unknown as Record<string, unknown>), changed: false };
           }
-          const links = Object.values(writer.replica.linkedValues)
-            .filter(link => link.kind === 'gpo-link' && link.sourceObjectId === scope.id)
-            .sort((a, b) => (a.order || 1) - (b.order || 1));
-          const existing = links.find(link => link.targetObjectId === gpo.id);
           const action = argumentsValue.action;
-          if (action === 'link' && existing) {
-            return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The GPO is already linked to this scope.'), changed: false };
-          }
-          if (action !== 'link' && !existing) {
-            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested GPO link does not exist.'), changed: false };
-          }
-          if (action === 'link' && links.length >= 4096) {
-            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'The target scope has reached the supported GPO link limit.'), changed: false };
-          }
-          const currentOrder = existing ? (existing.order || 1) : undefined;
-          const requestedOrder = argumentsValue.order ?? (action === 'link' ? links.length + 1 : currentOrder || 1);
-          const maximumOrder = action === 'link' ? links.length + 1 : links.length;
-          if (requestedOrder < 1 || requestedOrder > maximumOrder) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The requested GPO link order is outside the valid range.'), changed: false };
-          }
+          const plan = prepareGpoLinkChange(writer.replica.linkedValues, scope.id, gpo.id, action, argumentsValue.order);
+          if (!plan.ok) return { value: { ok: false, error: plan.error }, changed: false };
+          const { links, existing, requestedOrder } = plan;
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
@@ -5103,67 +4186,12 @@ export class DirectoryEngine {
           if (!createPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Create Child permission on the parent object.', createPermission.result as unknown as Record<string, unknown>), changed: false };
           }
-          if (!classDefinition.systemPossSuperiors.some(superior => parent.objectClasses.includes(superior))) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The selected parent object is not an allowed superior for the ' + objectClass + ' object class.'), changed: false };
-          }
-          const rdnAttribute = classDefinition.rdnAttribute;
-          const rdnValue = createArguments.rdnValue.trim();
-          if (!rdnValue || Array.from(rdnValue).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The RDN value contains invalid control characters.'), changed: false };
-          }
-          const attributesResult = normalizeWritableAttributes(createArguments.attributes);
-          if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
-          const attributes = attributesResult.attributes;
-          const classAttributeValidation = validateDirectoryClassAttributeChanges(objectClass, attributes);
-          if (!classAttributeValidation.ok) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', classAttributeValidation.message), changed: false };
-          }
-          const requiredAccount = objectClass === 'user' || objectClass === 'group' || objectClass === 'computer';
-          if (Object.values(writer.replica.objects).some(object => object.lifecycle === 'live'
-            && object.parentId === parent.id
-            && object.rdnAttribute.toLowerCase() === rdnAttribute.toLowerCase()
-            && object.rdnValue.toLowerCase() === rdnValue.toLowerCase())) {
-            return { value: failure('DIRECTORY_OBJECT_EXISTS', 'A child object with this RDN already exists.'), changed: false };
-          }
-          const uniqueError = validateUniqueDirectoryAttributes(current, createArguments.partitionId, attributes);
-          if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
-
-          const classes = classDefinition.objectClasses;
-          const systemAttributes = { ...attributes };
-          systemAttributes.name = stringValue(rdnValue);
-          systemAttributes[rdnAttribute.toLowerCase()] = stringValue(rdnValue);
-          if (objectClass === 'user' && !systemAttributes.userAccountControl) systemAttributes.userAccountControl = integerValue(512);
-          if (objectClass === 'user' && !systemAttributes.primaryGroupID) systemAttributes.primaryGroupID = integerValue(513);
-          if (objectClass === 'computer' && !systemAttributes.userAccountControl) systemAttributes.userAccountControl = integerValue(4096);
-          if (objectClass === 'computer' && !systemAttributes.primaryGroupID) systemAttributes.primaryGroupID = integerValue(515);
-          if (objectClass === 'group' && !systemAttributes.groupType) systemAttributes.groupType = integerValue(-2147483646);
-          if (objectClass === 'group') {
-            const groupType = systemAttributes.groupType?.find(value => value.type === 'integer');
-            if (groupType?.type !== 'integer' || !groupTypeInfoFromValue(groupType.value)) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The groupType must define exactly one supported Global, Universal or Domain Local scope.'), changed: false };
-            }
-          } else if (systemAttributes.groupType) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'groupType can only be assigned to a Group object.'), changed: false };
-          }
-          if (objectClass !== 'user' && objectClass !== 'computer' && systemAttributes.primaryGroupID) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'primaryGroupID is only valid on User and Computer objects.'), changed: false };
-          }
-          if (objectClass === 'user' || objectClass === 'computer') {
-            const primaryGroupValue = systemAttributes.primaryGroupID?.find(value => value.type === 'integer');
-            const defaultPrimaryGroupRid = objectClass === 'user' ? 513 : 515;
-            if (authContext && primaryGroupValue?.type === 'integer'
-              && primaryGroupValue.value !== defaultPrimaryGroupRid) {
-              return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Authenticated object creation currently supports only the default primary group.'), changed: false };
-            }
-            const primaryGroup = primaryGroupValue?.type === 'integer'
-              ? findPrimaryGroupByRid(writer.replica, writer.domain.domainSid, primaryGroupValue.value)
-              : null;
-            const primaryGroupType = primaryGroup ? groupTypeInfo(primaryGroup) : null;
-            if (!primaryGroup || !primaryGroupType || primaryGroupType.scope !== 'global' || !primaryGroupType.securityEnabled) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'primaryGroupID must reference an existing security-enabled Global Group in this Domain.'), changed: false };
-            }
-          }
-
+          const creation = prepareDirectoryObjectCreation(
+            current.runtimeState.directoryReplicas, writer.replica, parent, objectClass,
+            createArguments.rdnValue, createArguments.attributes, writer.domain.domainSid, !!authContext
+          );
+          if (!creation.ok) return { value: { ok: false, error: creation.error }, changed: false };
+          const { rdnAttribute, rdnValue, attributes: systemAttributes, requiredAccount } = creation;
           let objectSid: string | undefined;
           if (requiredAccount) {
             const rid = writer.domain.ridAllocation.nextRid;
@@ -5244,23 +4272,9 @@ export class DirectoryEngine {
           if (object.lifecycle !== 'live' || object.namingContextRoot) {
             return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Deleted objects and Naming Context roots cannot be updated through object.update.'), changed: false };
           }
-          const attributesResult = normalizeWritableAttributes(updateArguments.attributes);
-          if (!attributesResult.ok) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', attributesResult.message), changed: false };
+          const attributesResult = prepareDirectoryObjectUpdate(object, updateArguments.attributes);
+          if (!attributesResult.ok) return { value: { ok: false, error: attributesResult.error }, changed: false };
           const attributes = attributesResult.attributes;
-          const structuralClass = getStructuralDirectoryClass(object);
-          if (!structuralClass) {
-            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Updates for this Directory Object class are not implemented by the current Schema Catalog.'), changed: false };
-          }
-          const classAttributeValidation = validateDirectoryClassAttributeChanges(structuralClass, attributes, object.attributes);
-          if (!classAttributeValidation.ok) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', classAttributeValidation.message), changed: false };
-          }
-          if (Object.prototype.hasOwnProperty.call(attributes, 'primaryGroupID')) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Use object.primary-group.set to change primaryGroupID so the referenced Group is validated.'), changed: false };
-          }
-          if (Object.prototype.hasOwnProperty.call(attributes, 'groupType')) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Changing group scope is not supported by object.update; create a Group with its intended scope.'), changed: false };
-          }
           for (const attributeName of Object.keys(attributes)) {
             const attributePermission = checkAccess(
               current,
@@ -5278,7 +4292,7 @@ export class DirectoryEngine {
               ), changed: false };
             }
           }
-          const uniqueError = validateUniqueDirectoryAttributes(current, object.partitionId, attributes, object.id);
+          const uniqueError = validateUniqueDirectoryAttributes(current.runtimeState.directoryReplicas, object.partitionId, attributes, object.id);
           if (uniqueError) return { value: { ok: false, error: uniqueError }, changed: false };
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
@@ -5366,34 +4380,11 @@ export class DirectoryEngine {
           if (!membershipPermission.granted) {
             return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'The authenticated principal lacks Write Property permission on the Group.', membershipPermission.result as unknown as Record<string, unknown>), changed: false };
           }
-          const parentGroupType = groupTypeInfo(group);
-          if (!parentGroupType) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The Group has an invalid or unsupported groupType.'), changed: false };
-          const memberIsGroup = member.objectClasses.includes('group');
-          const memberIsUserOrComputer = isUserOrComputer(member);
-          if (member.objectClasses.includes('foreignSecurityPrincipal')) {
-            return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Foreign Security Principal membership requires Trust and SID resolution, which are not implemented yet.'), changed: false };
-          }
-          if (!memberIsGroup && !memberIsUserOrComputer) {
-            return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A Group can contain only User, Computer or Group security principals in this phase.'), changed: false };
-          }
-          if (memberIsGroup) {
-            const memberGroupType = groupTypeInfo(member);
-            if (!memberGroupType) return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The member Group has an invalid or unsupported groupType.'), changed: false };
-            if (!groupScopeAllowsMember(parentGroupType.scope, memberGroupType.scope)) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The member Group scope is not permitted by the target Group scope.'), changed: false };
-            }
-          }
-          const existingLink = Object.values(groupReplica.linkedValues).find(link =>
-            link.kind === 'member' && link.sourceObjectId === group.id && link.targetObjectId === member.id
+          const membership = validateGroupMembershipChange(
+            groupReplica, group, member, writer.domain.domainSid, membershipRequest.operation
           );
+          if (!membership.ok) return { value: { ok: false, error: membership.error }, changed: false };
           if (membershipRequest.operation === 'group.member.add') {
-            if (isPrimaryGroupMember(group, member, writer.domain.domainSid)) {
-              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The object is already a member through primaryGroupID; a duplicate member link is not created.'), changed: false };
-            }
-            if (existingLink) return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The object is already present in the Group member link.'), changed: false };
-            if (memberIsGroup && wouldCreateGroupCycle(groupReplica, group.id, member.id)) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'Adding this nested Group would create a membership cycle or exceed the maximum nesting depth.'), changed: false };
-            }
             const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
               .filter(replica => replica.domainControllerId === writer.dc.id)
               .map(replica => replica.highestCommittedUsn)) };
@@ -5412,12 +4403,7 @@ export class DirectoryEngine {
               changed: true
             };
           }
-          if (!existingLink) {
-            if (isPrimaryGroupMember(group, member, writer.domain.domainSid)) {
-              return { value: failure('DIRECTORY_OBJECT_PROTECTED', 'The member belongs to this Group through primaryGroupID. Change its primary Group before removing that membership.'), changed: false };
-            }
-            return { value: failure('DIRECTORY_NOT_FOUND', 'The requested member link does not exist.'), changed: false };
-          }
+          const existingLink = membership.existingLink!;
           const allocator = { value: Math.max(0, ...Object.values(current.runtimeState.directoryReplicas)
             .filter(replica => replica.domainControllerId === writer.dc.id)
             .map(replica => replica.highestCommittedUsn)) };
@@ -5721,17 +4707,9 @@ export class DirectoryEngine {
             if (!deletePermission.granted || !createPermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Renaming requires Delete Child and Create Child permissions on the parent object.'), changed: false };
             }
-            const rdnValue = mutation.arguments.rdnValue.trim();
-            if (!rdnValue || hasInvalidRdnControlCharacters(rdnValue)) {
-              return { value: failure('DIRECTORY_INVALID_DN', 'The new RDN contains invalid control characters.'), changed: false };
-            }
-            const newDn = object.rdnAttribute + '=' + escapeRdnValue(rdnValue)
-              + (object.parentId ? ',' + replica.objects[object.parentId].distinguishedName : '');
-            if (directoryDnConflict(replica, newDn, subtreeIds)) {
-              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The new distinguished name is already in use.'), changed: false };
-            }
-            const parent = object.parentId ? replica.objects[object.parentId] : null;
-            updateDirectorySubtreeDns(replica, subtree, object, parent, rdnValue, allocator, now);
+            const plan = prepareDirectoryRelocation(replica, object, subtreeIds, { kind: 'rename', rdnValue: mutation.arguments.rdnValue });
+            if (!plan.ok) return { value: { ok: false, error: plan.error }, changed: false };
+            updateDirectorySubtreeDns(replica, subtree, object, plan.parent, plan.rdnValue, allocator, now);
           } else if (mutation.operation === 'object.move') {
             const oldParent = object.parentId ? replica.objects[object.parentId] : undefined;
             const oldParentPermission = oldParent ? checkAccess(current, replica, oldParent, DirectoryAccessMask.DeleteChild, objectClassGuid) : { granted: false };
@@ -5740,23 +4718,9 @@ export class DirectoryEngine {
             if (!oldParentPermission.granted || !newParentPermission.granted) {
               return { value: failure('DIRECTORY_NOT_AUTHORIZED', 'Moving an object requires Delete Child on its current parent and Create Child on its destination.'), changed: false };
             }
-            if (!parent || parent.lifecycle !== 'live' || parent.isDeletedObjectsContainer || !isDirectoryContainer(parent)) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination must be a live container in the same Naming Context.'), changed: false };
-            }
-            if (!structuralClass) {
-              return { value: failure('DIRECTORY_NOT_SUPPORTED', 'Move is not implemented for this Directory Object class.'), changed: false };
-            }
-            if (!DIRECTORY_CLASS_CATALOG[structuralClass].systemPossSuperiors.some(superior => parent.objectClasses.includes(superior))) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'The destination is not an allowed superior for the ' + structuralClass + ' object class.'), changed: false };
-            }
-            if (subtreeIds.has(parent.id)) {
-              return { value: failure('DIRECTORY_SCHEMA_VIOLATION', 'A Directory Object cannot be moved into its own subtree.'), changed: false };
-            }
-            const newDn = object.rdnAttribute + '=' + escapeRdnValue(object.rdnValue) + ',' + parent.distinguishedName;
-            if (directoryDnConflict(replica, newDn, subtreeIds)) {
-              return { value: failure('DIRECTORY_OBJECT_EXISTS', 'The destination already contains an object with this distinguished name.'), changed: false };
-            }
-            updateDirectorySubtreeDns(replica, subtree, object, parent, null, allocator, now);
+            const plan = prepareDirectoryRelocation(replica, object, subtreeIds, { kind: 'move', parentId: mutation.arguments.newParentId });
+            if (!plan.ok) return { value: { ok: false, error: plan.error }, changed: false };
+            updateDirectorySubtreeDns(replica, subtree, object, plan.parent, plan.rdnValue, allocator, now);
           } else if (mutation.operation === 'object.delete') {
             if (object.lifecycle !== 'live') {
               return { value: failure('DIRECTORY_NOT_FOUND', 'The Directory Object is already deleted.'), changed: false };
@@ -6227,63 +5191,13 @@ export class DirectoryEngine {
       }
       const request = parsed.data;
       switch (request.operation) {
-        case 'forest.get': {
-          const forestId = request.arguments.forestId || Object.keys(lab.runtimeState.forests)[0];
-          const forest = forestId ? lab.runtimeState.forests[forestId] : undefined;
-          return forest
-            ? { ok: true, result: forest, directoryRevision: lab.runtimeState.directoryRevision }
-            : failure('DIRECTORY_NOT_FOUND', 'No Forest was found in this Lab.');
-        }
-        case 'domain.get': {
-          const domainId = request.arguments.domainId || Object.keys(lab.runtimeState.domains)[0];
-          const domain = domainId ? lab.runtimeState.domains[domainId] : undefined;
-          return domain
-            ? { ok: true, result: domain, directoryRevision: lab.runtimeState.directoryRevision }
-            : failure('DIRECTORY_NOT_FOUND', 'No Domain was found in this Lab.');
-        }
-        case 'domain.list': {
-          const domains = Object.values(lab.runtimeState.domains)
-            .filter(domain => !request.arguments.forestId || domain.forestId === request.arguments.forestId)
-            .sort((a, b) => a.dnsName.localeCompare(b.dnsName) || a.id.localeCompare(b.id))
-            .map(domain => ({
-              id: domain.id,
-              forestId: domain.forestId,
-              kind: domain.kind,
-              parentDomainId: domain.parentDomainId,
-              dnsName: domain.dnsName,
-              netbiosName: domain.netbiosName,
-              domainSid: domain.domainSid,
-              namingContextPartitionId: domain.namingContextPartitionId,
-              controllers: Object.values(lab.runtimeState.domainControllers)
-                .filter(dc => dc.domainId === domain.id)
-                .map(dc => ({ id: dc.id, machineId: dc.machineId, promotionState: dc.promotionState }))
-            }));
-          return { ok: true, result: domains, directoryRevision: lab.runtimeState.directoryRevision };
-        }
-        case 'partition.list': {
-          const partitions = Object.values(lab.runtimeState.directoryPartitions)
-            .filter(partition => !request.arguments.forestId || partition.forestId === request.arguments.forestId);
-          return { ok: true, result: partitions, directoryRevision: lab.runtimeState.directoryRevision };
-        }
-        case 'dc.list': {
-          const domainControllers = Object.values(lab.runtimeState.domainControllers)
-            .filter(dc => !request.arguments.domainId || dc.domainId === request.arguments.domainId);
-          return { ok: true, result: domainControllers, directoryRevision: lab.runtimeState.directoryRevision };
-        }
-        case 'replica.list': {
-          const replicas = Object.values(lab.runtimeState.directoryReplicas)
-            .filter(replica => !request.arguments.domainControllerId || replica.domainControllerId === request.arguments.domainControllerId)
-            .map(replica => ({
-              id: replica.id,
-              partitionId: replica.partitionId,
-              domainControllerId: replica.domainControllerId,
-              mode: replica.mode,
-              objectCount: Object.keys(replica.objects).length,
-              revision: replica.revision,
-              highestCommittedUsn: replica.highestCommittedUsn
-            }));
-          return { ok: true, result: replicas, directoryRevision: lab.runtimeState.directoryRevision };
-        }
+        case 'forest.get':
+        case 'domain.get':
+        case 'domain.list':
+        case 'partition.list':
+        case 'dc.list':
+        case 'replica.list':
+          return readDirectoryTopology(lab.runtimeState, request);
         case 'gpo.gpt.read': {
           const args = request.arguments;
           const callerDc = Object.values(lab.runtimeState.domainControllers).find(candidate =>

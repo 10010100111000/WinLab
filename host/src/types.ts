@@ -319,6 +319,8 @@ export interface ServiceInstanceBase {
   id: ServiceInstanceId;
   hostMachineId: MachineId;
   status: ProtocolServiceStatus;
+  /** Service was running before this Machine powered off. */
+  resumeOnBoot?: boolean;
   bindings: ServiceBinding[];
   revision: number;
 }
@@ -469,6 +471,7 @@ export interface DomainControllerState {
   isGlobalCatalog: boolean;
   promotionState: 'provisioning' | 'active' | 'failed';
   ntdsServiceState: 'running' | 'stopped' | 'failed';
+  resumeNtdsOnBoot?: boolean;
 }
 
 export interface DirectoryObjectRecord {

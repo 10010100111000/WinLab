@@ -3,8 +3,47 @@ import { buildLabRecordFromSpec } from '../provisioning/LabProvisioner';
 import { evaluateCheckRule } from './LabEvaluator';
 import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
 import { LabPackageSpecSchema } from '../../labs/schema';
+import { hostPlugins } from '../plugins/PluginRegistry';
 
 describe('LabProvisioner + LabEvaluator', () => {
+  it('dispatches nested custom checks only for the active lab and reports failures', async () => {
+    let calls = 0;
+    hostPlugins.registerCheckHandler('test.sample', async parameters => {
+      calls++;
+      if (parameters.fail) throw new Error('Probe failed');
+      return { passed: true, items: [{ label: 'sample', passed: true }] };
+    }, 'sample');
+    const base = {
+      lab: buildLabRecordFromSpec(ADD_SECOND_DC_LAB),
+      inspectMachine: async () => null,
+      getStoredSnapshot: async () => null
+    };
+    const rule = { type: 'custom' as const, handler: 'test.sample', capability: 'sample', parameters: {}, label: 'Sample' };
+    for (const capabilities of [['sample'], ['other'], [], ['sample']]) {
+      const result = await evaluateCheckRule({ type: 'all', rules: [rule] }, { ...base, capabilities });
+      expect(result.passed).toBe(capabilities.includes('sample'));
+    }
+    expect(calls).toBe(2);
+    expect(await evaluateCheckRule({ ...rule, parameters: { fail: true } }, { ...base, capabilities: ['sample'] }))
+      .toMatchObject({ passed: false, items: [{ detail: 'Probe failed' }] });
+  });
+  it('isolates custom Check mutations from the authoritative evaluation input', async () => {
+    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const originalName = lab.metadata.name;
+    const parameters = { note: 'original' };
+    hostPlugins.registerCheckHandler('test.mutation', async (input, ctx) => {
+      ctx.lab.metadata.name = 'Changed by plugin';
+      input.note = 'changed';
+      return { passed: true, items: [] };
+    }, 'mutation');
+    const result = await evaluateCheckRule(
+      { type: 'custom', handler: 'test.mutation', capability: 'mutation', parameters, label: 'Isolated' },
+      { lab, capabilities: ['mutation'], inspectMachine: async () => null, getStoredSnapshot: async () => null }
+    );
+    expect(result.passed).toBe(true);
+    expect(lab.metadata.name).toBe(originalName);
+    expect(parameters.note).toBe('original');
+  });
   it('builds a multi-machine LabRecord supporting 3+ machines and non-server kinds', () => {
     const spec = LabPackageSpecSchema.parse({
       schemaVersion: 1,

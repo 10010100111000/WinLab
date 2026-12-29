@@ -212,11 +212,12 @@
     }
 
     /* ---------------- shared page sections ---------------- */
-    function section(title, sub, lvOpts, tasks) {
+    function section(title, sub, lvOpts, tasks, onReady) {
       const filter = h('input.inp.sm-filter', { type: 'text', placeholder: 'Filter' });
       const baseRows = lvOpts.rows;
       const lv = WS.ui.listView({ ...lvOpts, rows: () => { const q = filter.value.trim().toLowerCase(); const r = baseRows(); return q ? r.filter(x => lvOpts.columns.some(c => String(c.value ? c.value(x) : x[c.key] == null ? '' : x[c.key]).toLowerCase().includes(q))) : r; } });
       filter.addEventListener('input', () => lv.refresh());
+      onReady?.(lv);
       const tasksBtn = h('button.sm-tasks', 'TASKS ▾');
       tasksBtn.addEventListener('click', () => WS.ui.popupMenu(tasksBtn, () => tasks(lv.selected())));
       const subEl = h('div.sm-sub', sub(baseRows().length));
@@ -226,7 +227,9 @@
     }
     const serverName = () => WS.sys.name;
     function serversSection() {
-      const ip = () => [WS.net.primaryIp(), WS.net.adapter().ipv6 ? WS.net.adapter().linkLocal6.replace(/%\d+$/, '') : null].filter(Boolean).join(', ');
+      let addresses = 'Loading…';
+      const ip = () => WS.runtime?.hosted ? addresses :
+        [WS.net.primaryIp(), WS.net.adapter().ipv6 ? WS.net.adapter().linkLocal6.replace(/%\d+$/, '') : null].filter(Boolean).join(', ');
       return section('SERVERS', n => `All servers | ${n} total`, {
         columns: [
           { key: 'name', label: 'Server Name', width: 170 }, { key: 'ip', label: 'IPv4 Address', width: 230 },
@@ -234,7 +237,12 @@
         ],
         rows: () => [{ id: 'local', name: serverName(), ip: ip(), manage: 'Online - Performance counters not started', update: U.fmtDateTime(WS.state.system.lastBoot || new Date()), act: '00454-40000-00001-AA000 (Not activated)' }],
         multi: false, onContext: (rows, x, y) => { if (rows.length) WS.ui.contextMenu(x, y, serverMenu()); }
-      }, () => [{ label: 'Refresh', action: render }]);
+      }, () => [{ label: 'Refresh', action: render }], lv => {
+        if (WS.runtime?.hosted) WS.net.shared.addressSummary().then(
+          value => { addresses = value || '—'; },
+          () => { addresses = 'Unavailable'; }
+        ).then(() => { if (lv.el.isConnected) lv.refresh(); });
+      });
     }
     const serverMenu = () => [
       { label: 'Add Roles and Features', action: () => WS.sm.addRoles() },
@@ -297,9 +305,23 @@
     /* ---------------- local server ---------------- */
     function localServer() {
       const s = WS.state.system;
-      const nic = WS.net.adapter();
-      const st = WS.net.status(nic);
-      const nicText = st === 'Disabled' ? 'Disabled' : st !== 'Up' ? 'Not connected' : nic.dhcp ? 'IPv4 address assigned by DHCP, IPv6 enabled' : `${nic.ip}, IPv6 enabled`;
+      const nicRow = () => {
+        if (WS.runtime?.hosted) {
+          const label = h('span.sm-nic', 'Loading…');
+          WS.net.shared.listInterfaces().then(({ interfaces }) => {
+            label.textContent = interfaces.map(({ definition, configuration: config, attachment }) => {
+              const state = !config ? 'Unavailable' : config.adminState !== 'up' ? 'Disabled'
+                : !attachment?.enabled ? 'Not connected' : config.addresses.map(a => a.address).join(', ') || 'No address';
+              return definition.name + ': ' + state;
+            }).join(' · ') || 'No network adapters';
+          }).catch(() => { label.textContent = 'Unavailable'; });
+          return ['Network adapters', label, () => WS.apps.launch('ncpa')];
+        }
+        const nic = WS.net.adapter();
+        const st = WS.net.status(nic);
+        const value = st === 'Disabled' ? 'Disabled' : st !== 'Up' ? 'Not connected' : nic.dhcp ? 'IPv4 address assigned by DHCP, IPv6 enabled' : `${nic.ip}, IPv6 enabled`;
+        return [nic.name, value, () => WS.apps.launch('ncpa')];
+      };
       const prof = WS.fw.activeProfile();
       const sysdm = tab => () => WS.apps.launch('sysdm', { tab });
       const totalDisk = WS.storage.disks().reduce((a, d) => a + d.size, 0) / WS.storage.GB;
@@ -315,7 +337,7 @@
         ['Remote management', s.remoteMgmt ? 'Enabled' : 'Disabled', remoteMgmtDialog],
         ['Remote Desktop', s.rdpEnabled ? 'Enabled' : 'Disabled', sysdm('remote')],
         ['NIC Teaming', 'Disabled', () => WS.apps.notImplemented('NIC Teaming')],
-        [nic.name, nicText, () => WS.apps.launch('ncpa')],
+        nicRow(),
         ['Azure Arc Management', 'Disabled', () => WS.apps.notImplemented('Azure Arc Setup')],
         null,
         ['Operating system version', 'Microsoft Windows Server 2025 Datacenter Evaluation'],
@@ -363,6 +385,7 @@
       return h('div.sm-banner', h('span', { html: I.eventWarning }), h('span.t', text), action ? h('a.lnk', { href: '#', onClick: e => { e.preventDefault(); action(); } }, label || 'More...') : null);
     }
 
+    win.listen('sharedNetwork', () => { if (page === 'local' || page === 'all' || page.startsWith('role:')) render(); });
     for (const t of ['system', 'features', 'network', 'firewall', 'services', 'events', 'servermanager', 'sm', 'ad', 'storage', 'smb', 'updates']) win.listen(t, render);
     render();
     return win;
@@ -412,7 +435,7 @@
     ['Active Directory Users and Computers', 'dsa', 'RSAT-ADDS-Tools'], ['ADSI Edit', 'adsiedit', 'RSAT-ADDS-Tools'],
     ['Component Services', 'comexp'], ['Computer Management', 'compmgmt'], ['Defragment and Optimize Drives', 'dfrgui'],
     ['DHCP', 'dhcpmgmt', 'RSAT-DHCP'], ['Disk Cleanup', 'cleanmgr'], ['DNS', 'dnsmgmt', 'RSAT-DNS-Server'], ['Event Viewer', 'eventvwr'],
-    ['Group Policy Management', 'gpmc', 'GPMC'], ['Hyper-V Manager', 'virtmgmt', 'Hyper-V-Tools'], ['Internet Information Services (IIS) Manager', 'inetmgr', 'Web-Mgmt-Console'],
+    ['Group Policy Management', 'gpmc', 'GPMC'], ['Internet Information Services (IIS) Manager', 'inetmgr', 'Web-Mgmt-Console'],
     ['iSCSI Initiator', 'iscsicpl'], ['Microsoft Azure Services', 'azure'], ['ODBC Data Sources (32-bit)', 'odbc32'], ['ODBC Data Sources (64-bit)', 'odbc64'],
     ['Performance Monitor', 'perfmon'], ['Recovery Drive', 'recovery'], ['Registry Editor', 'regedit'], ['Resource Monitor', 'resmon'], ['Services', 'services'],
     ['System Configuration', 'msconfig'], ['System Information', 'msinfo32'], ['Task Scheduler', 'taskschd'],
