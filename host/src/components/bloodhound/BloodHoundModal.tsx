@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import cytoscape, { type Core } from 'cytoscape';
 import type { LabRecord, MachineRecord } from '../../types';
@@ -38,11 +39,11 @@ const NODE_COLORS: Record<BhNodeKind, { bg: string; border: string }> = {
 };
 
 const ALL_CATEGORIES: Array<{ id: BhEdgeCategory; label: string }> = [
-  { id: 'structure', label: 'Structure' },
-  { id: 'membership', label: 'Membership' },
+  { id: 'structure', label: t('Structure') },
+  { id: 'membership', label: t('Membership') },
   { id: 'acl', label: 'ACL' },
-  { id: 'session', label: 'Sessions' },
-  { id: 'replication', label: 'Replication' }
+  { id: 'session', label: t('Sessions') },
+  { id: 'replication', label: t('Replication') }
 ];
 
 export default function BloodHoundModal({
@@ -331,18 +332,18 @@ export default function BloodHoundModal({
   };
 
   return (
-    <div className="topo-overlay" role="dialog" aria-modal="true" aria-label="BloodHound AD Graph">
+    <div className="topo-overlay" role="dialog" aria-modal="true" aria-label={t('BloodHound AD Graph')}>
       <div className="topo-head bh-head">
         <div className="topo-title">
           <span className="topo-mark" aria-hidden="true">
             <TopologyIcon size={19} />
           </span>
           <div>
-            <h2>AD Topology</h2>
+            <h2>{t('AD Topology')}</h2>
             <span>
               {graph.domainName} ·{' '}
               {graph.isPreviewFallback
-                ? 'Preview (promote a DC for live AD objects)'
+                ? t('Preview (promote a DC for live AD objects)')
                 : `${graph.nodes.length} nodes · ${graph.edges.length} edges`}
             </span>
           </div>
@@ -353,7 +354,7 @@ export default function BloodHoundModal({
             <input
               type="search"
               className="bh-input"
-              placeholder="Search user, group, computer…"
+              placeholder={t('Search user, group, computer…')}
               value={searchText}
               onChange={e => setSearchText(e.target.value)}
             />
@@ -371,7 +372,7 @@ export default function BloodHoundModal({
 
           <select
             className="bh-select"
-            aria-label="BloodHound query"
+            aria-label={t('BloodHound query')}
             value={queryId}
             onChange={e => {
               setQueryId(e.target.value as BuiltInQueryId);
@@ -394,7 +395,7 @@ export default function BloodHoundModal({
         <button
           className="icon-btn topo-close"
           type="button"
-          aria-label="Close topology and return to the lab"
+          aria-label={t('Close topology and return to the lab')}
           onClick={onClose}
         >
           <CloseIcon size={20} />
@@ -426,11 +427,11 @@ export default function BloodHoundModal({
           <div className="bh-pathbar">
             <select
               className="bh-select small"
-              aria-label="Path start node"
+              aria-label={t('Path start node')}
               value={pathSource}
               onChange={e => setPathSource(e.target.value)}
             >
-              <option value="">Path from…</option>
+              <option value="">{t('Path from…')}</option>
               {graph.nodes.map(n => (
                 <option key={n.id} value={n.id}>
                   {n.label} ({n.kind})
@@ -440,11 +441,11 @@ export default function BloodHoundModal({
             <span className="bh-arrow">→</span>
             <select
               className="bh-select small"
-              aria-label="Path target node"
+              aria-label={t('Path target node')}
               value={pathTarget}
               onChange={e => setPathTarget(e.target.value)}
             >
-              <option value="">Path to…</option>
+              <option value="">{t('Path to…')}</option>
               {graph.nodes.map(n => (
                 <option key={n.id} value={n.id}>
                   {n.label} ({n.kind})
@@ -465,7 +466,7 @@ export default function BloodHoundModal({
             )}
             {pathSource && pathTarget && (
               <span className={`bh-path-badge ${activePath ? 'hit' : 'miss'}`}>
-                {activePath ? `${activePath.hops} hop${activePath.hops === 1 ? '' : 's'}` : 'No path'}
+                {activePath ? `${activePath.hops} hop${activePath.hops === 1 ? '' : 's'}` : t('No path')}
               </span>
             )}
           </div>
@@ -474,18 +475,18 @@ export default function BloodHoundModal({
         <div className="topo-canvas" ref={cyContainerRef} />
 
         {selectedNode && selectedRelations && (
-          <aside className="bh-inspector" aria-label="Node details">
+          <aside className="bh-inspector" aria-label={t('Node details')}>
             <div className="bh-inspector-head">
               <div>
                 <span className="bh-kind-pill">{selectedNode.kind}</span>
-                {selectedNode.highValue && <span className="bh-hv-pill">High Value</span>}
+                {selectedNode.highValue && <span className="bh-hv-pill">{t('High Value')}</span>}
                 <h3>{selectedNode.label}</h3>
                 <div className="bh-sub">{selectedNode.sublabel}</div>
               </div>
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Close inspector"
+                aria-label={t('Close inspector')}
                 onClick={() => setSelectedNodeId(null)}
               >
                 <CloseIcon size={16} />
@@ -531,7 +532,7 @@ export default function BloodHoundModal({
               )}
             </div>
 
-            <div className="bh-section-title">Properties</div>
+            <div className="bh-section-title">{t('Properties')}</div>
             <dl className="bh-props">
               {Object.entries(selectedNode.properties).map(([key, val]) => (
                 <div key={key} className="bh-prop-row">
@@ -546,7 +547,7 @@ export default function BloodHoundModal({
             </div>
             <div className="bh-rel-list">
               {selectedRelations.outbound.length === 0 ? (
-                <span className="bh-empty">None</span>
+                <span className="bh-empty">{t('None')}</span>
               ) : (
                 selectedRelations.outbound.map(({ edge, peer }) => (
                   <button
@@ -567,7 +568,7 @@ export default function BloodHoundModal({
             </div>
             <div className="bh-rel-list">
               {selectedRelations.inbound.length === 0 ? (
-                <span className="bh-empty">None</span>
+                <span className="bh-empty">{t('None')}</span>
               ) : (
                 selectedRelations.inbound.map(({ edge, peer }) => (
                   <button

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { LabCredential } from '../../labs/labPresentation';
 import { CloseIcon, CopyIcon } from './icons';
 
@@ -18,20 +19,20 @@ export function CredentialsModal({ open, credentials, onClose, onCopy }: Credent
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Credentials">
+      <div className="modal" role="dialog" aria-modal="true" aria-label={t('Credentials')}>
         <div className="modal-head">
-          <h2>Credentials</h2>
-          <button className="icon-btn" type="button" aria-label="Close" onClick={onClose}>
+          <h2>{t('Credentials')}</h2>
+          <button className="icon-btn" type="button" aria-label={t('Close')} onClick={onClose}>
             <CloseIcon />
           </button>
         </div>
-        <p className="lead">Use these accounts to sign in to the machines in this lab.</p>
+        <p className="lead">{t('Use these accounts to sign in to the machines in this lab.')}</p>
         <table className="cred-table">
           <thead>
             <tr>
-              <th>Machine</th>
-              <th>Username</th>
-              <th>Password</th>
+              <th>{t('Machine')}</th>
+              <th>{t('Username')}</th>
+              <th>{t('Password')}</th>
             </tr>
           </thead>
           <tbody>
