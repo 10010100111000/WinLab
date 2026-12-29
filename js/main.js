@@ -64,7 +64,10 @@
           await WS.shell.boot();
           break;
         case 'locked':
-          WS.shell.lockSession();
+          // Page refresh / re-mount of a running machine: recovery, not a
+          // manual lock, so auto-logon straight to the desktop.
+          if (WS.shell.restoreSession) WS.shell.restoreSession();
+          else WS.shell.lockSession();
           break;
         case 'powered-off':
           WS.shell.poweredOff();

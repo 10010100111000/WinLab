@@ -157,9 +157,11 @@
 
   /* Lock screen: Ctrl+Alt+Del can't be captured by a browser, so any key/click, Ctrl+Alt+End or the host bar's Ctrl+Alt+Delete unlocks. */
   function lock() {
-    // Hosted labs skip lock + sign-in on first boot: auto-logon with the
-    // preset credentials through the real sign-in path. Manual lock/sign-out
-    // afterwards shows the normal sign-in page.
+    // Hosted labs skip lock + sign-in whenever the page loads or the
+    // machine starts (first boot, restart, locked-state recovery after a
+    // refresh): auto-logon with the preset credentials through the real
+    // sign-in path. Only a manual lock/sign-out from inside the desktop
+    // shows the normal sign-in page; those paths clear autoLogonPending.
     if (WS.runtime && WS.runtime.hosted) {
       const preset = autoLogonPending ? WS.runtime.autoLogon : null;
       autoLogonPending = false;
@@ -511,7 +513,7 @@
       revealed = true;
       const nameRow = h('div.pw.user', name);
       const label = h('div.name', defaultUser);
-      const other = h('div.reset', { onClick: () => {
+      const other = h('div.other-user', { onClick: () => {
         otherUser = true;
         if (label.style) label.style.display = 'none';
         if (other.style) other.style.display = 'none';
@@ -1041,6 +1043,7 @@
 
   /** Lock keeps the session (windows stay open behind the lock screen), as on Windows. */
   function lockSession() {
+    autoLogonPending = false;
     closeFlyouts();
     if (WS.session && WS.session.loggedIn && WS.evt && WS.evt.audit) {
       WS.evt.audit(4800, 'Other Logon/Logoff Events', 'The workstation was locked.', [[
@@ -1058,7 +1061,12 @@
     // signing back in returns to the same desktop
     WS.session.resume = true;
   }
-  function signOut() { WS.wm.closeAll(); if (WS.proc) WS.proc.onLogoff(); if (WS.netuse) WS.netuse.onLogoff(); WS.session.resume = false; lock(); }
+  function restoreSession() {
+    WS.session = { loggedIn: false, user: null, domain: null, logonTime: null, resume: false };
+    autoLogonPending = true;
+    lock();
+  }
+  function signOut() { autoLogonPending = false; WS.wm.closeAll(); if (WS.proc) WS.proc.onLogoff(); if (WS.netuse) WS.netuse.onLogoff(); WS.session.resume = false; lock(); }
 
   async function shutdown(restart, reason) {
     closeFlyouts();
@@ -1089,6 +1097,6 @@
 
   WS.store.on('change:gpresult', () => { if (WS.session && WS.session.loggedIn) renderDesktop(); });
   WS.shell = { boot, lock, login, legalNotice, powerItems, restricted, startSession, signOut, lockSession, restart: () => shutdown(true), shutdown: () => shutdown(false), shutdownNow: shutdown, requestShutdown,
-    closeFlyouts, resetLab, explorerEnded, explorerStarted, bugcheck, bugcheckDelay: 1500, renderDesktop, renderTaskbar, refreshTray, showDesktop, desktopNew, desktopMenu, toggleStart,
+    closeFlyouts, resetLab, restoreSession, explorerEnded, explorerStarted, bugcheck, bugcheckDelay: 1500, renderDesktop, renderTaskbar, refreshTray, showDesktop, desktopNew, desktopMenu, toggleStart,
     poweredOff, isOff, showOverlay, clearOverlay, unlock: () => lockGo && lockGo(), isLocked: () => !!lockGo, DESKTOP, gpOn };
 })();
