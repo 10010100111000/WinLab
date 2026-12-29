@@ -293,7 +293,12 @@ function pacLogonInfo(
     lastFailedILogon: MAX_FILETIME,
     failedILogonCount: 0,
     reserved3: 0,
-    extraSids: [{ sid: PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY, attributes: PAC_GROUP_ATTRIBUTES }],
+    extraSids: [...new Set([
+      PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY,
+      ...Object.entries(user.attributes)
+        .filter(([name]) => name.toLowerCase() === 'sidhistory')
+        .flatMap(([, values]) => values.filter(value => value.type === 'sid').map(value => value.value))
+    ])].map(sid => ({ sid, attributes: PAC_GROUP_ATTRIBUTES })),
     resourceGroupIds: []
   };
 }
