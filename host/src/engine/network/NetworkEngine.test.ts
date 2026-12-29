@@ -1173,7 +1173,8 @@ describe('Lab Package reference integrity', () => {
 
   it('rejects inconsistent Machine Power State and Boot State', () => {
     const lab = createDefaultLab();
-    lab.runtimeState.machines['server-01'].powerState = 'running';
+    lab.runtimeState.machines['server-01'].powerState = 'stopped';
+    lab.runtimeState.machines['server-01'].bootState = 'ready';
     const parsed = LabRecordSchema.safeParse(lab);
     expect(parsed.success).toBe(false);
     if (parsed.success) return;
@@ -1352,7 +1353,8 @@ describe('Lab Package reference integrity', () => {
 
   it('rejects inconsistent Machine Power State and Boot State', () => {
     const lab = createDefaultLab();
-    lab.runtimeState.machines['server-01'].powerState = 'running';
+    lab.runtimeState.machines['server-01'].powerState = 'stopped';
+    lab.runtimeState.machines['server-01'].bootState = 'ready';
     const parsed = LabRecordSchema.safeParse(lab);
     expect(parsed.success).toBe(false);
     if (parsed.success) return;

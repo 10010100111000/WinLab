@@ -537,14 +537,19 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
     if (!runtime) issue(['runtimeState', 'machines', machineId], 'Every Machine requires Runtime State.');
     else {
       if (runtime.machineId !== machineId) issue(['runtimeState', 'machines', machineId, 'machineId'], 'Runtime State must belong to its Machine key.');
-      const expectedBoot = {
-        stopped: 'off',
-        starting: 'booting',
-        running: 'ready',
-        stopping: 'restarting',
-        error: 'failed'
-      }[runtime.powerState];
-      if (runtime.bootState !== expectedBoot) issue(['runtimeState', 'machines', machineId, 'bootState'], 'Machine Power State and Boot State are inconsistent.');
+      // Power state is the Host lifecycle; boot state is the Guest phase.
+      // A running machine passes through restarting/booting/off phases
+      // during a normal reboot or shutdown, so those transitional
+      // combinations are consistent. Steady-state contradictions
+      // (stopped+ready, running+failed, ...) remain invalid.
+      const allowedBootStates: Record<typeof runtime.powerState, ReadonlyArray<typeof runtime.bootState>> = {
+        stopped: ['off'],
+        starting: ['booting'],
+        running: ['ready', 'restarting', 'booting', 'off'],
+        stopping: ['restarting', 'off'],
+        error: ['failed']
+      };
+      if (!allowedBootStates[runtime.powerState].includes(runtime.bootState)) issue(['runtimeState', 'machines', machineId, 'bootState'], 'Machine Power State and Boot State are inconsistent.');
     }
     if (!runtimeState.machineNetworks[machineId]) {
       issue(['runtimeState', 'machineNetworks', machineId], 'Every Machine requires canonical Network Runtime State, even when it has no NICs.');
