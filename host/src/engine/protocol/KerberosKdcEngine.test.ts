@@ -2193,4 +2193,253 @@ describe('Kerberos KDC AS Exchange', () => {
     proxyTicketPlain.fill(0);
     proxyTicketPart.key.value.fill(0);
   });
+
+  it('supports RBCD via msDS-AllowedToActOnBehalfOfOtherIdentity with ACL enforcement and NOT_DELEGATED protection', async () => {
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const users = Object.values(replica.objects)
+      .find(item => item.rdnValue === 'Users' && item.objectClasses.includes('container'))!;
+    const adminLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'Administrator', adminPassword
+    );
+    if (!adminLogin.ok) throw new Error(JSON.stringify(adminLogin));
+
+    const frontSpn = 'HTTP/frontend.corp.example.test';
+    const targetSpn = 'cifs/rbcd-target.corp.example.test';
+
+    // 1. Frontend service WITHOUT msDS-AllowedToDelegateTo and WITHOUT TRUSTED_TO_AUTH_FOR_DELEGATION
+    const createdFront = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-front',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-front' }],
+        servicePrincipalName: [{ type: 'string', value: frontSpn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdFront.ok) throw new Error(JSON.stringify(createdFront));
+    const frontObj = createdFront.result as DirectoryObjectRecord;
+    const resetFront = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      frontObj.id, 'Front-Service!2026', repository.lab.runtimeState.directoryRevision
+    );
+    expect(resetFront.ok).toBe(true);
+
+    // 2. Target account (initially NO RBCD configured)
+    const createdTarget = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'svc-rbcd-target',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'svc-rbcd-target' }],
+        servicePrincipalName: [{ type: 'string', value: targetSpn }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdTarget.ok) throw new Error(JSON.stringify(createdTarget));
+    const targetObj = createdTarget.result as DirectoryObjectRecord;
+    const resetTarget = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      targetObj.id, 'Rbcd-Target!2026', repository.lab.runtimeState.directoryRevision
+    );
+    expect(resetTarget.ok).toBe(true);
+
+    // 3. Ordinary non-DA operator user to test ACL on msDS-AllowedToActOnBehalfOfOtherIdentity
+    const createdOp = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'rbcd-operator',
+      attributes: { sAMAccountName: [{ type: 'string', value: 'rbcd-operator' }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdOp.ok) throw new Error(JSON.stringify(createdOp));
+    const opObj = createdOp.result as DirectoryObjectRecord;
+    const resetOp = await authentication.resetPassword(
+      labId, dcMachineId, dcRuntimeId, adminLogin.session.sessionId,
+      opObj.id, 'Operator-Pass!2026', repository.lab.runtimeState.directoryRevision
+    );
+    expect(resetOp.ok).toBe(true);
+    const opLogin = await authentication.authenticate(
+      labId, dcMachineId, dcRuntimeId, 'rbcd-operator', 'Operator-Pass!2026'
+    );
+    if (!opLogin.ok) throw new Error(JSON.stringify(opLogin));
+
+    const frontSddl = `O:BAD:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;${frontObj.objectSid})`;
+    const otherSddl = `O:BAD:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;${opObj.objectSid})`;
+
+    const adminAuthContext = authentication.getContext(adminLogin.session.sessionId, labId, dcMachineId, dcRuntimeId)!;
+    const opAuthContext = authentication.getContext(opLogin.session.sessionId, labId, dcMachineId, dcRuntimeId)!;
+
+    // 4. Without write permission on targetObj, non-DA operator CANNOT write msDS-AllowedToActOnBehalfOfOtherIdentity
+    const deniedWrite = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: targetObj.id,
+      attributes: { 'msDS-AllowedToActOnBehalfOfOtherIdentity': [{ type: 'string', value: frontSddl }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, undefined, opAuthContext);
+    expect(deniedWrite.ok).toBe(false);
+    if (!deniedWrite.ok) expect(deniedWrite.error.code).toBe('DIRECTORY_NOT_AUTHORIZED');
+
+    // 5. Frontend gets TGT + non-forwardable S4U2Self evidence ticket for Administrator
+    const frontTgt = await new KerberosAsClient(kdc, () => fixedNow).requestTgt({
+      labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
+      serverAddress: '192.168.10.10', realm, principal: 'svc-front', password: 'Front-Service!2026'
+    });
+    if (!frontTgt.ok) throw new Error(frontTgt.error.message);
+
+    const requestS4uSelf = async (userName: string, offsetMs: number, nonce: number) => {
+      const impUser = { nameType: 1, nameString: [userName] };
+      const s4uCksum = await kerberosAesChecksum(
+        frontTgt.result.sessionKey.value, 17, paForUserChecksumInput(impUser, realm, 'Kerberos')
+      );
+      const paForUserBytes = encodePaForUser({
+        userName: impUser, userRealm: realm,
+        cksum: { type: 16, value: s4uCksum }, authPackage: 'Kerberos'
+      });
+      const body = {
+        kdcOptions: kerberosFlags(1),
+        cname: { nameType: 1, nameString: ['svc-front'] },
+        realm,
+        sname: { nameType: 2, nameString: frontSpn.split('/') },
+        till: new Date(fixedNow + 60 * 60 * 1000),
+        nonce,
+        etypes: [18, 17]
+      };
+      const bodyCksum = await kerberosAesChecksum(frontTgt.result.sessionKey.value, 6, encodeKdcReqBody(body));
+      const auth = encodeAuthenticator({
+        crealm: realm, cname: { nameType: 1, nameString: ['svc-front'] },
+        checksum: { type: 16, value: bodyCksum }, cusec: offsetMs, ctime: new Date(fixedNow + offsetMs)
+      });
+      const authCipher = await kerberosAesEncrypt(frontTgt.result.sessionKey.value, 7, auth);
+      const req = encodeTgsReq({
+        padata: [
+          { type: 1, value: encodeApReq({ apOptions: new Uint8Array(4), ticket: frontTgt.result.ticket, authenticator: { etype: 18, cipher: authCipher } }) },
+          { type: 129, value: paForUserBytes }
+        ],
+        body
+      });
+      const res = await kdc.exchangeTgs(labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', req);
+      if (!res.ok) throw new Error(res.error.message);
+      return decodeTgsRep(res.result.response);
+    };
+
+    const requestS4uProxy = async (evidenceTicket: ReturnType<typeof decodeTgsRep>['ticket'], offsetMs: number, nonce: number) => {
+      const body = {
+        kdcOptions: kerberosFlags(1, 14),
+        cname: { nameType: 1, nameString: ['svc-front'] },
+        realm,
+        sname: { nameType: 2, nameString: targetSpn.split('/') },
+        till: new Date(fixedNow + 60 * 60 * 1000),
+        nonce,
+        etypes: [18, 17],
+        additionalTickets: [evidenceTicket]
+      };
+      const bodyCksum = await kerberosAesChecksum(frontTgt.result.sessionKey.value, 6, encodeKdcReqBody(body));
+      const auth = encodeAuthenticator({
+        crealm: realm, cname: { nameType: 1, nameString: ['svc-front'] },
+        checksum: { type: 16, value: bodyCksum }, cusec: offsetMs, ctime: new Date(fixedNow + offsetMs)
+      });
+      const authCipher = await kerberosAesEncrypt(frontTgt.result.sessionKey.value, 7, auth);
+      const req = encodeTgsReq({
+        padata: [
+          { type: 1, value: encodeApReq({ apOptions: new Uint8Array(4), ticket: frontTgt.result.ticket, authenticator: { etype: 18, cipher: authCipher } }) }
+        ],
+        body
+      });
+      return kdc.exchangeTgs(labId, clientMachineId, clientRuntimeId, '192.168.10.10', 'tcp', req);
+    };
+
+    const adminEvidence = await requestS4uSelf('Administrator', 1000, 0x88112201);
+
+    // 6. Without RBCD configured -> S4U2Proxy fails with KDC_ERR_BADOPTION (13)
+    const noRbcdRes = await requestS4uProxy(adminEvidence.ticket, 2000, 0x88112202);
+    expect(noRbcdRes.ok).toBe(true);
+    if (noRbcdRes.ok) {
+      expect(decodeSingleDerElement(noRbcdRes.result.response).tag).toBe(0x7e);
+      expect(decodeKrbError(noRbcdRes.result.response).errorCode).toBe(13);
+    }
+
+    // 7. Grant Write Property (0x20) on targetObj to non-DA operator -> operator can now write RBCD!
+    const grantWrite = await directory.execute(labId, dcMachineId, dcRuntimeId, 'security-descriptor.ace.add', {
+      objectId: targetObj.id,
+      section: 'dacl',
+      ace: {
+        aceType: 'allow',
+        trusteeSid: opObj.objectSid!,
+        accessMask: 0x00000020,
+        inheritanceFlags: [],
+        propagationFlags: [],
+        inherited: false
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, undefined, adminAuthContext);
+    expect(grantWrite.ok).toBe(true);
+
+    // 8. Operator sets RBCD pointing to a DIFFERENT principal SID -> S4U2Proxy fails with KDC_ERR_BADOPTION (13)
+    const writeOtherRbcd = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: targetObj.id,
+      attributes: { 'msDS-AllowedToActOnBehalfOfOtherIdentity': [{ type: 'string', value: otherSddl }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, undefined, opAuthContext);
+    expect(writeOtherRbcd.ok).toBe(true);
+
+    const wrongPrincipalRes = await requestS4uProxy(adminEvidence.ticket, 3000, 0x88112203);
+    expect(wrongPrincipalRes.ok).toBe(true);
+    if (wrongPrincipalRes.ok) {
+      expect(decodeSingleDerElement(wrongPrincipalRes.result.response).tag).toBe(0x7e);
+      expect(decodeKrbError(wrongPrincipalRes.result.response).errorCode).toBe(13);
+    }
+
+    // 9. Operator sets RBCD pointing to svc-front -> S4U2Proxy SUCCEEDS even without TRUSTED_TO_AUTH_FOR_DELEGATION!
+    const writeFrontRbcd = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.update', {
+      objectId: targetObj.id,
+      attributes: { 'msDS-AllowedToActOnBehalfOfOtherIdentity': [{ type: 'string', value: frontSddl }] },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, undefined, opAuthContext);
+    expect(writeFrontRbcd.ok).toBe(true);
+
+    const rbcdSuccessRes = await requestS4uProxy(adminEvidence.ticket, 4000, 0x88112204);
+    expect(rbcdSuccessRes.ok).toBe(true);
+    if (!rbcdSuccessRes.ok) throw new Error(rbcdSuccessRes.error.message);
+    expect(decodeSingleDerElement(rbcdSuccessRes.result.response).tag).toBe(0x6d);
+    const rbcdRep = decodeTgsRep(rbcdSuccessRes.result.response);
+    expect(rbcdRep.cname.nameString).toEqual(['Administrator']);
+    const targetKey = await kerberosAesStringToKey('Rbcd-Target!2026', realm + 'svc-rbcd-target', 32);
+    const rbcdTicketPlain = await kerberosAesDecrypt(targetKey, 2, rbcdRep.ticket.encryptedPart.cipher);
+    const rbcdTicketPart = decodeEncTicketPart(rbcdTicketPlain);
+    expect(rbcdTicketPart.cname.nameString).toEqual(['Administrator']);
+    const rbcdPac = decodePacAuthorizationData(rbcdTicketPart.authorizationData || []);
+    expect(rbcdPac).not.toBeNull();
+    expect(decodePacLogonInfo(decodePac(rbcdPac!).find(b => b.type === PAC_BUFFER_TYPE.LOGON_INFO)!.data).accountName).toBe('Administrator');
+
+    // 10. Sensitive user (UAC_NOT_DELEGATED) is STILL blocked under RBCD
+    const createdSens = await directory.execute(labId, dcMachineId, dcRuntimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: users.id,
+      objectClass: 'user',
+      rdnValue: 'rbcd-sensitive',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'rbcd-sensitive' }],
+        userAccountControl: [{ type: 'integer', value: 0x00100200 }]
+      },
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    });
+    if (!createdSens.ok) throw new Error(JSON.stringify(createdSens));
+    const sensEvidence = await requestS4uSelf('rbcd-sensitive', 5000, 0x88112205);
+    const sensProxyRes = await requestS4uProxy(sensEvidence.ticket, 6000, 0x88112206);
+    expect(sensProxyRes.ok).toBe(true);
+    if (sensProxyRes.ok) {
+      expect(decodeSingleDerElement(sensProxyRes.result.response).tag).toBe(0x7e);
+      expect(decodeKrbError(sensProxyRes.result.response).errorCode).toBe(13);
+    }
+
+    frontTgt.result.sessionKey.value.fill(0);
+    targetKey.fill(0);
+    rbcdTicketPlain.fill(0);
+    rbcdTicketPart.key.value.fill(0);
+  });
 });
