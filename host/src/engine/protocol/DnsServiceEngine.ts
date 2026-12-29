@@ -1180,7 +1180,7 @@ export class DnsServiceEngine {
       destinationPort: path.sourcePort,
       payload: finalResponsePayload,
       correlationId
-    });
+    }, true);
     if (!reverseDelivery.ok) {
       return {
         ok: false,

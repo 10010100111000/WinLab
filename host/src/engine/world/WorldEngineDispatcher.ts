@@ -81,7 +81,7 @@ export class WorldEngineDispatcher {
     this.lsassSessionEngine = new LsassSessionEngine();
     this.machineStateEngine = new MachineStateEngine(repository);
     this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine);
-    this.networkEngine = new NetworkEngine(repository);
+    this.networkEngine = new NetworkEngine(repository, undefined, world.network);
     this.directoryEngine = new DirectoryEngine(repository, this.secretVault);
     this.authenticationEngine = new DirectoryAuthenticationEngine(
       repository,
@@ -203,6 +203,9 @@ export class WorldEngineDispatcher {
   async dispatch(machineId: string, req: RuntimeEngineRequest): Promise<Record<string, unknown>> {
     await this.readyPromise;
 
+    if (req.target?.machineId && req.target.machineId !== machineId) {
+      return { ok: false, error: { code: 'InvalidReference', message: 'Remote endpoints must be reached through a protocol client.' } };
+    }
     const machine = this.world.getMachine(machineId);
     const sessionState = this.getMachineSessionState(machineId);
     const requestId = `req-${++this.requestCounter}`;

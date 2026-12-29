@@ -14,7 +14,10 @@
 
   WS.store.init('dns', s => { s.dns = { zones: [], forwarders: [], useRootHints: true, conditionalForwarders: [] }; });
 
-  const D = () => WS.state.dns;
+  const D = () => {
+    if (WS.runtime?.hosted) throw new Error('Use the DNS protocol client for hosted DNS state.');
+    return WS.state.dns;
+  };
   const CF = () => D().conditionalForwarders || (D().conditionalForwarders = []);
   const REPLICATION = ['Forest', 'Domain', 'Legacy'];
   const DYNAMIC = ['None', 'NonsecureAndSecure', 'Secure'];
@@ -356,7 +359,7 @@
     changed(z);
   }
   WS.net.onChange(() => reregister());
-  WS.sys.on('boot', ({ renamedFrom }) => reregister(renamedFrom));
+  WS.sys.on('boot', ({ renamedFrom }) => { if (!WS.runtime?.hosted) reregister(renamedFrom); });
 
   /* ---- conditional forwarders: queries for these domains go to their master servers instead of the server forwarders ---- */
   /** addConditionalForwarder({ name, masters[], adIntegrated, replication, timeout }) */
@@ -470,7 +473,7 @@
     list.forEach(writeZoneFile);
     return { ok: true };
   }
-  WS.sys.on('shutdown', () => { if (WS.features.isInstalled('DNS')) D().zones.forEach(writeZoneFile); });
+  WS.sys.on('shutdown', () => { if (!WS.runtime?.hosted && WS.features.isInstalled('DNS')) D().zones.forEach(writeZoneFile); });
   /** Reload: a standard zone is read back from its file, so changes not yet written to it are lost (as on a real server). */
   function reloadZone(name) {
     const z = zone(name); if (!z) return zoneMissing(name);
@@ -511,7 +514,7 @@
     if (status === 'Running') started();
     else logDns({ id: 3, message: 'The DNS server has shut down.' });
   });
-  WS.sys.on('boot', () => { if (WS.features.isInstalled('DNS') && WS.svc.isRunning('DNS')) started(); });
+  WS.sys.on('boot', () => { if (!WS.runtime?.hosted && WS.features.isInstalled('DNS') && WS.svc.isRunning('DNS')) started(); });
 
   WS.dns = {
     TYPES, ROOT_HINTS, REPLICATION,

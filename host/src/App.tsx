@@ -1,10 +1,9 @@
 import { t, hostLang } from './i18n';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MachineRecord } from './types';
+import type { LabRecord, MachineRecord } from './types';
 import type { MachineKernel } from './engine/machine/MachineKernel';
 import { hostPlugins } from './engine/plugins/PluginRegistry';
 import { registerBuiltinPlugins } from './engine/plugins/builtinPlugins';
-import { buildLabRecordFromSpec } from './engine/provisioning/LabProvisioner';
 import {
   reattachRolePlugins,
   UnifiedProvisioner
@@ -259,8 +258,23 @@ export default function App() {
   const activeMachineRecord = machines.find(m => m.id === activeMachineId) ?? null;
   const currentProgress = progress[mode];
 
-  // Lightweight LabRecord projection for lazy BloodHoundModal
-  const bloodHoundLab = useMemo(() => buildLabRecordFromSpec(spec), [spec]);
+  const [bloodHoundLab, setBloodHoundLab] = useState<LabRecord | null>(null);
+  useEffect(() => {
+    if (!topoOpen || !dispatcher || !world) return;
+    let disposed = false;
+    setBloodHoundLab(null);
+    const refresh = async () => {
+      try {
+        const lab = await dispatcher.repository.getLab(world.id);
+        if (!disposed) setBloodHoundLab(lab);
+      } catch (error) {
+        if (!disposed) setRuntimeError(error instanceof Error ? error.message : String(error));
+      }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 1000);
+    return () => { disposed = true; clearInterval(timer); };
+  }, [topoOpen, dispatcher, world]);
 
   const selectMachine = useCallback(
     async (machineId: string) => {
@@ -591,7 +605,7 @@ export default function App() {
         />
       </main>
 
-      {topoOpen && (
+      {topoOpen && bloodHoundLab && dispatcher && world && (
         <Suspense
           fallback={
             <div className="topo-overlay">
@@ -604,7 +618,7 @@ export default function App() {
             lab={bloodHoundLab}
             machines={machines}
             activeMachineId={activeMachineId}
-            lsassSessions={[]}
+            lsassSessions={dispatcher.lsassSessionEngine.listSessions(world.id)}
             onClose={() => setTopoOpen(false)}
             onSelectMachine={machineId => void selectMachine(machineId)}
           />

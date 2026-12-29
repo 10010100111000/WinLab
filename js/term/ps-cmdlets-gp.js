@@ -10,14 +10,78 @@
   const G = WS.gpo;
   const MOD = 'GroupPolicy';
   const cls = n => 'Microsoft.GroupPolicy.Commands.' + n.replace('-', '') + 'Command';
-  const HOSTED_COMMANDS = new Set(['Invoke-GPUpdate']);
+  const hostedCommands = {
+    async 'Get-GPO'(ctx, p) {
+      const { entries } = await hostedInventory(p);
+      if (!p.All && p.Name == null && p.Guid == null) throw new Error('Specify -Name, -Guid or -All.');
+      if (!entries.length && !p.All) throw new Error('Group Policy Object not found.');
+      for (const entry of entries) ctx.out(hostedGpoObject(entry));
+    },
+    async 'New-GPO'(ctx, p) {
+      if (p.Comment || p.StarterGpoName || p.StarterGpoGuid) throw new Error('Hosted GPO creation does not support comments or starter templates.');
+      if (!await ctx.confirm('New-GPO', p.Name)) return;
+      const { directoryRevision } = await WS.directory.domain();
+      await WS.directory.createGpo({ displayName: toStr(p.Name) }, directoryRevision);
+      const { entries } = await hostedInventory(p);
+      for (const entry of entries) ctx.out(hostedGpoObject(entry));
+    },
+    async 'Remove-GPO'(ctx, p) {
+      if (p.KeepLinks) throw new Error('Hosted GPO deletion removes its links.');
+      const { entries, revision } = await hostedInventory(p);
+      const entry = singleHostedGpo(entries);
+      if (await ctx.confirm('Remove-GPO', hostedGpoName(entry))) await WS.directory.deleteGpo(entry.object.id, revision);
+    },
+    'New-GPLink': (ctx, p) => hostedLink(ctx, p, 'link'),
+    'Set-GPLink': (ctx, p) => hostedLink(ctx, p, 'update'),
+    'Remove-GPLink': (ctx, p) => hostedLink(ctx, p, 'unlink')
+  };
+  async function hostedInventory(p) {
+    const result = await WS.directory.gpos();
+    const name = p.Name == null ? null : toStr(p.Name);
+    const guid = p.Guid == null ? null : bare(p.Guid.Id || p.Guid);
+    return { revision: result.directoryRevision, entries: result.result.filter(entry =>
+      (name == null || wild(name, hostedGpoName(entry))) && (guid == null || bare(entry.object.rdnValue) === guid)) };
+  }
+  function hostedGpoName(entry) {
+    return WS.directory.attribute(entry.object, 'displayName')[0] || entry.object.rdnValue;
+  }
+  function hostedGpoObject(entry) {
+    return psobj('Microsoft.GroupPolicy.Gpo', {
+      DisplayName: hostedGpoName(entry), Id: bare(entry.object.rdnValue),
+      DomainName: WS.state.system.domain, CreationTime: new Date(entry.object.createdAt),
+      ModificationTime: new Date(entry.object.modifiedAt)
+    }, { str: 'Microsoft.GroupPolicy.Gpo' });
+  }
+  function singleHostedGpo(entries) {
+    if (entries.length !== 1) throw new Error('Specify a name or GUID identifying exactly one Group Policy Object.');
+    return entries[0];
+  }
+  async function hostedLink(ctx, p, action) {
+    const gpo = singleHostedGpo((await hostedInventory(p)).entries);
+    const query = await WS.directory.searchAll({ baseDn: toStr(p.Target), scope: 'base' });
+    const scope = query.objects[0];
+    if (!scope) throw new Error('Group Policy link target not found.');
+    if (!await ctx.confirm(ctx.name, hostedGpoName(gpo) + ' → ' + scope.distinguishedName)) return;
+    const args = { action, scopeObjectId: scope.id, gpoObjectId: gpo.object.id };
+    if (action !== 'unlink') {
+      if (p.Order != null) args.order = p.Order;
+      if (p.LinkEnabled && p.LinkEnabled !== 'Unspecified') args.enabled = p.LinkEnabled === 'Yes';
+      if (p.Enforced && p.Enforced !== 'Unspecified') args.enforced = p.Enforced === 'Yes';
+    }
+    const result = await WS.directory.mutateGpoLink(args, query.directoryRevision);
+    if (action !== 'unlink') ctx.out(result.result);
+  }
   const gpCmd = def => PS.cmdlet({ module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
     process(ctx, p, item) {
-      if (WS.runtime?.hosted && !HOSTED_COMMANDS.has(def.name)) ctx.throw({
-        message: 'This GroupPolicy cmdlet still requires the standalone GPO model. Hosted mode supports local Invoke-GPUpdate only.',
-        category: 'NotImplemented', exception: 'NotSupportedException',
-        target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(def.name)
-      });
+      if (WS.runtime?.hosted && def.name !== 'Invoke-GPUpdate') {
+        const command = hostedCommands[def.name];
+        if (command) return command(ctx, p, item);
+        ctx.throw({
+          message: 'This GroupPolicy cmdlet is unavailable through the Host Directory.',
+          category: 'NotImplemented', exception: 'NotSupportedException',
+          target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(def.name)
+        });
+      }
       return def.process.call(this, ctx, p, item);
     }
   });

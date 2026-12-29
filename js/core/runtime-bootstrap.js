@@ -54,7 +54,7 @@
   }
 
   const pluginDomains = ['fs', 'registry', 'events', 'dhcp', 'security', 'local', 'firewall', 'domainLogonCache', 'smb', 'netuse'];
-  const domains = new Set(['system', 'features', 'services', 'network', 'ad', ...pluginDomains]);
+  const domains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', ...pluginDomains]);
   function desktopState(state) {
     return structuredClone(Object.fromEntries(Object.keys(state || {})
       .filter(key => !domains.has(key)).map(key => [key, state[key]])));
@@ -96,9 +96,9 @@
     if (activeMachine === machine) return;
     const previous = activeMachine;
     const switching = Boolean(WS.state && WS.wm && WS.shell);
+    if (previous && WS.wm) previous.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app));
     if (previous && switching) {
       WS.store.save().catch(reportError);
-      previous.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app));
       previous.setVolatile('ui.desktop', { windows: WS.wm.suspend(), session: WS.session });
       WS.shell.clearOverlay();
       WS.shell.closeFlyouts();

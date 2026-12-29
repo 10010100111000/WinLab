@@ -31,6 +31,42 @@ export async function handleDirectoryEngineRequest(
         return true;
       }
       try {
+        // The authenticated DC, rather than an arbitrary target supplied by the guest,
+        // owns remote directory operations. Use the LDAP endpoint for their delivery.
+        if (authContext && authContext.domainControllerMachineId
+          && authContext.domainControllerMachineId !== ctx.identity.machineId) {
+          const lab = await ctx.repository.getLab(ctx.identity.labId);
+          const server = authContext.domainControllerMachineId;
+          const connection = ctx.getLdapConnection();
+          const addresses = Object.values(lab.runtimeState.machineNetworks[server]?.interfaces ?? {})
+            .filter(nic => nic.adminState === 'up')
+            .flatMap(nic => nic.addresses.map(item => item.address));
+          const address = connection?.sessionId === authContext.sessionId ? connection.serverAddress : addresses[0];
+          if (!address) {
+            ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE', message: 'The Domain Controller has no enabled network address.' } });
+            return true;
+          }
+          const random = crypto.getRandomValues(new Uint16Array(1))[0];
+          const delivery = await ctx.networkEngine.deliverTcpPdu(ctx.identity.labId, {
+            sourceMachineId: ctx.identity.machineId, sourcePort: 49152 + random % 16384,
+            destinationAddress: address, destinationPort: 389,
+            payload: new TextEncoder().encode(req.operation), correlationId: requestCorrelationId
+          });
+          if (!delivery.ok || delivery.result.destinationMachineId !== server) {
+            ctx.sendResponse({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE',
+              message: delivery.ok ? 'LDAP endpoint does not match the authenticated Domain Controller.' : delivery.error.message } });
+            return true;
+          }
+          const reverse = await ctx.networkEngine.deliverTcpPdu(ctx.identity.labId, {
+            sourceMachineId: server, sourcePort: 389, destinationAddress: delivery.result.sourceAddress,
+            destinationPort: delivery.result.sourcePort, payload: new Uint8Array(1), correlationId: requestCorrelationId
+          }, true);
+          if (!reverse.ok || reverse.result.destinationMachineId !== ctx.identity.machineId) {
+            ctx.sendResponse({ ok: false, error: { code: 'LDAP_RESPONSE_UNREACHABLE',
+              message: reverse.ok ? 'LDAP response did not return to the calling machine.' : reverse.error.message } });
+            return true;
+          }
+        }
         const result = await ctx.directoryEngine.execute(
           ctx.identity.labId,
           ctx.identity.machineId,

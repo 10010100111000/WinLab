@@ -19,6 +19,9 @@ export type PacketTraceListener = (entry: PacketTraceEntry) => void;
 
 export interface SendPacketOptions {
   readonly srcPort?: number;
+  /** Server responses are delivered to a client endpoint checked by the protocol engine. */
+  readonly response?: boolean;
+  readonly expectedPeer?: { sourceIp: string; destinationMachineId: string };
 }
 
 function parseCidr(cidr: string): { network: string; prefixLength: number } {
@@ -153,7 +156,13 @@ export class VirtualNetwork {
         this.emitTrace(packet, blocked);
         return blocked;
       }
-      const result = await sender.ports.dispatch(packet);
+      const inbound = sender.net.evaluateInbound(packet);
+      if (!inbound.allowed) {
+        const blocked: PortDispatchResult = { accepted: false, code: 'FIREWALL_BLOCKED', error: inbound.reason };
+        this.emitTrace(packet, blocked);
+        return blocked;
+      }
+      const result = await this.deliverPacket(sender, packet, options);
       this.emitTrace(packet, result);
       return result;
     }
@@ -225,9 +234,18 @@ export class VirtualNetwork {
       return blocked;
     }
 
-    const result = await target.ports.dispatch(packet);
+    const result = await this.deliverPacket(target, packet, options);
     this.emitTrace(packet, result);
     return result;
+  }
+
+  private async deliverPacket(target: MachineKernel, packet: PortPacket, options: SendPacketOptions): Promise<PortDispatchResult> {
+    const peer = options.expectedPeer;
+    if (peer && (packet.srcIp !== peer.sourceIp || packet.dstMachineId !== peer.destinationMachineId)) {
+      return { accepted: false, code: 'HOST_UNREACHABLE', error: 'Network endpoint differs from the protocol connection.' };
+    }
+    if (options.response) return { accepted: true };
+    return target.ports.dispatch(packet);
   }
 
   private findDestination(
@@ -272,8 +290,8 @@ export class VirtualNetwork {
     if (this.traceListeners.size === 0) return;
     const entry: PacketTraceEntry = {
       timestamp: Date.now(),
-      packet,
-      result
+      packet: { ...packet, payload: undefined },
+      result: { ...result, response: undefined }
     };
     for (const listener of [...this.traceListeners]) {
       listener(entry);

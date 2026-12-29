@@ -9,7 +9,7 @@ function loadRegistry() {
   const WS = {
     session: { user: { sid: 'S-1-5-21-100-200-300-1101' } },
     util: { deepClone: value => structuredClone(value) },
-    store: { init: (_key, initialize) => initialize(defaultState), changed: () => {} }
+    store: { init: (_key, initialize) => initialize(defaultState), changed: () => {}, machineDomain: key => WS.state[key] }
   };
   const defaultState = {};
   vm.runInNewContext(source, { window: { WS }, structuredClone, JSON, Object, Array, String, Number, TypeError, Error });

@@ -1,3 +1,4 @@
+import type { VirtualNetwork } from '../world/VirtualNetwork';
 import type {
   ArpCacheEntry,
   LabRecord,
@@ -800,18 +801,18 @@ export class NetworkEngine {
    * Internal Host-only UDP delivery. This method is intentionally not exposed
    * through RuntimeEngineRequestSchema or the Runtime MessagePort bridge.
    */
-  async deliverUdp(labId: string, request: unknown): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
-    return this.deliverTransport(labId, request, 'udp', 512);
+  async deliverUdp(labId: string, request: unknown, response = false): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+    return this.deliverTransport(labId, request, 'udp', 512, response);
   }
 
   // One bounded application PDU through the existing on-link IPv4 path.
   // Not a TCP segment/byte-stream implementation (no SYN, ACK, retransmit,
   // fragmentation or flow control). RPC owns association state above it.
-  async deliverTcpPdu(labId: string, request: unknown): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
-    return this.deliverTransport(labId, request, 'tcp', 4280);
+  async deliverTcpPdu(labId: string, request: unknown, response = false): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+    return this.deliverTransport(labId, request, 'tcp', 4280, response);
   }
 
-  private async deliverTransport(labId: string, request: unknown, transport: 'udp' | 'tcp', maximumLength: number): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+  private async deliverTransport(labId: string, request: unknown, transport: 'udp' | 'tcp', maximumLength: number, response: boolean): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
     const parsed = HostUdpDeliveryRequestSchema.safeParse(request);
     if (!parsed.success) {
       return {
@@ -837,7 +838,7 @@ export class NetworkEngine {
     }
 
     try {
-      return await this.repository.mutateLab(labId, lab => {
+      const delivery = await this.repository.mutateLab(labId, lab => {
         const outcome = deliverTransportOperation(
           lab,
           parsed.data,
@@ -856,6 +857,18 @@ export class NetworkEngine {
             : { ok: false, error: outcome.error!, networkRevision } as NetworkEngineResult<HostUdpDeliveryPath>
         };
       });
+      const servicePort = response ? parsed.data.sourcePort : parsed.data.destinationPort;
+      if (delivery.ok && this.virtualNetwork && [53, 389, 445].includes(servicePort)) {
+        const path = delivery.result;
+        const packet = await this.virtualNetwork.send(path.sourceMachineId, path.destinationAddress, transport,
+          path.destinationPort, parsed.data.payload,
+          { srcPort: path.sourcePort, response, expectedPeer: {
+            sourceIp: path.sourceAddress, destinationMachineId: path.destinationMachineId
+          } });
+        if (!packet.accepted) return { ok: false, networkRevision: delivery.networkRevision,
+          error: { code: packet.code ?? 'HOST_UNREACHABLE', message: packet.error ?? 'Network delivery rejected.' } };
+      }
+      return delivery;
     } catch (error) {
       return {
         ok: false,
@@ -871,7 +884,8 @@ export class NetworkEngine {
 
   constructor(
     private readonly repository: LabRepository,
-    private readonly now: () => number = () => Date.now()
+    private readonly now: () => number = () => Date.now(),
+    private readonly virtualNetwork?: VirtualNetwork
   ) {}
 
   async execute(

@@ -298,7 +298,7 @@ test('attachMachine switch records open windows on the previous machine volatile
   const second = createFakeMachine({ id: 'server-02', displayName: 'SERVER02' });
   second.identity.computerName = 'SERVER02';
   const { window } = createRuntime({ kvm: createKvm(first) });
-  window.WS.wm = { list: () => [{ appId: 'dsa' }, { appId: 'dnsmgmt' }] };
+  window.WS.wm = { windows: [{ app: 'dsa' }, { app: 'dnsmgmt' }] };
   await window.WS.runtime.start();
 
   window.WS.kvm.attachMachine(second);
@@ -317,7 +317,7 @@ test('Hosted shell publishes lifecycle and persists before reboot and shutdown t
 
 test('member-local logon derives BUILTIN alias membership from the local group configuration', () => {
   const state = { local: { groups: [{ sid: 'S-1-5-32-544', domainMembers: [] }] } };
-  const WS = { state, util: {}, store: { init() {}, changed() {} }, features: { on() {} } };
+  const WS = { state, util: {}, store: { init() {}, changed() {}, machineDomain: key => state[key] }, features: { on() {} } };
   vm.runInNewContext(securitySource, { window: { WS } }, { filename: 'security.js' });
   const domainUser = 'S-1-5-21-1-2-3-500';
   const domainAdmins = 'S-1-5-21-1-2-3-512';
