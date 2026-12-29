@@ -12,6 +12,7 @@
 
   let activeCapabilities = null; // null = standalone mode (all capabilities enabled)
   const queuedCmdlets = [];
+  const queuedNatives = [];
   const slots = new Map();
   const loadedAssets = new Set();
 
@@ -32,6 +33,7 @@
       activeCapabilities = null;
     }
     flushQueuedCmdlets();
+    flushQueuedNatives();
   }
 
   function loadStyleOnce(href) {
@@ -75,6 +77,26 @@
       const def = queuedCmdlets.shift();
       if (!def.capability || hasCapability(def.capability)) {
         WS.ps.cmdlet(def);
+      }
+    }
+  }
+
+  function registerNative(name, run, meta = {}) {
+    if (!name || typeof run !== 'function') return;
+    if (meta.capability && !hasCapability(meta.capability)) return;
+    if (WS.term && typeof WS.term.defineNative === 'function') {
+      WS.term.defineNative(name, run, meta);
+    } else {
+      queuedNatives.push({ name, run, meta });
+    }
+  }
+
+  function flushQueuedNatives() {
+    if (!WS.term || typeof WS.term.defineNative !== 'function') return;
+    while (queuedNatives.length > 0) {
+      const entry = queuedNatives.shift();
+      if (!entry.meta.capability || hasCapability(entry.meta.capability)) {
+        WS.term.defineNative(entry.name, entry.run, entry.meta);
       }
     }
   }
@@ -134,14 +156,30 @@
     });
   }
 
+  /**
+   * Resolves slot contributions into WS.ui.propertySheet tab descriptors.
+   */
+  function resolveSlotTabs(slotId, context) {
+    return getSlotItems(slotId, context)
+      .filter(item => typeof item.render === 'function')
+      .map(item => ({
+        label: item.label || item.id,
+        render: () => item.render(context),
+        ...(typeof item.apply === 'function' ? { apply: () => item.apply(context) } : {})
+      }));
+  }
+
   WS.plugins = {
     configure,
     hasCapability,
     registerCmdlet,
     flushQueuedCmdlets,
+    registerNative,
+    flushQueuedNatives,
     registerLazyApp,
     registerSlot,
     getSlotItems,
+    resolveSlotTabs,
     loadScriptOnce,
     loadStyleOnce
   };

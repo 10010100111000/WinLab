@@ -1147,15 +1147,27 @@
       io.writeLine('0x' + high + ':0x' + low);
       return 0;
     }
-    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/priv') {
-      const token = identity && identity.uac && identity.uac.currentToken;
-      if (!identity?.loggedIn || !token || !Array.isArray(token.privileges)) {
-        io.writeLine('ERROR: The current Hosted logon token privilege list is unavailable.');
+    const writeHostedUser = (withHeader) => {
+      const authority = identity?.accountAuthority === 'domain' ? identity.domainNetbiosName || identity.domain
+        : identity?.accountAuthority === 'local' ? WS.sys.name : null;
+      if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
+        io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
         return 1;
       }
-      return writePrivilegeBlock(token);
-    }
-    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
+      const account = (authority + '\\' + identity.principalName).toLowerCase();
+      const sid = identity.principalSid;
+      if (withHeader) {
+        const width = Math.max(account.length, 'User Name'.length);
+        io.writeLine('\nUSER INFORMATION\n----------------\n');
+        io.writeLine('User Name'.padEnd(width) + ' SID');
+        io.writeLine('='.repeat(width) + ' ' + '='.repeat(sid.length));
+        io.writeLine(account.padEnd(width) + ' ' + sid);
+      } else {
+        io.writeLine(account);
+      }
+      return 0;
+    };
+    const writeHostedGroups = async () => {
       if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
         io.writeLine('ERROR: The current Hosted logon token is unavailable.');
         return 1;
@@ -1199,26 +1211,30 @@
       }
       io.writeLine(integrityName.padEnd(width) + ' ' + integritySid.padEnd(sidWidth) + ' Mandatory label');
       return 0;
-    }
-    if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
-      // Use the desktop logon, not the machine's role, current AD membership,
-      // or the local account with the same name on a domain member.
-      const authority = identity?.accountAuthority === 'domain' ? identity.domainNetbiosName || identity.domain
-        : identity?.accountAuthority === 'local' ? WS.sys.name : null;
-      if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
-        io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
+    };
+    const writeHostedPriv = () => {
+      const token = identity && identity.uac && identity.uac.currentToken;
+      if (!identity?.loggedIn || !token || !Array.isArray(token.privileges)) {
+        io.writeLine('ERROR: The current Hosted logon token privilege list is unavailable.');
         return 1;
       }
-      const account = (authority + '\\' + identity.principalName).toLowerCase();
-      const sid = identity.principalSid;
-      if (a.length) {
-        const width = Math.max(account.length, 'User Name'.length);
-        io.writeLine('\nUSER INFORMATION\n----------------\n');
-        io.writeLine('User Name'.padEnd(width) + ' SID');
-        io.writeLine('='.repeat(width) + ' ' + '='.repeat(sid.length));
-        io.writeLine(account.padEnd(width) + ' ' + sid);
-      } else io.writeLine(account);
-      return 0;
+      return writePrivilegeBlock(token);
+    };
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/priv') {
+      return writeHostedPriv();
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
+      return await writeHostedGroups();
+    }
+    if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
+      return writeHostedUser(a.length > 0);
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/all') {
+      const u = writeHostedUser(true);
+      if (u !== 0) return u;
+      const g = await writeHostedGroups();
+      if (g !== 0) return g;
+      return writeHostedPriv();
     }
     if (hostedDC() || (WS.runtime?.hosted && identity?.accountAuthority === 'domain')) {
       return unsupportedDomainTool(io, 'whoami ' + argv.join(' '));
