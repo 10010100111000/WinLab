@@ -31,6 +31,9 @@
       if (url.origin === value && (url.protocol === 'https:' || localHttp)) hostOrigins.add(url.origin);
     } catch (e) { /* invalid deployment origin: fail closed */ }
   });
+  const hostOriginPatterns = (Array.isArray(config.hostOriginPatterns) ? config.hostOriginPatterns : [])
+    .map(value => { try { return new RegExp(value); } catch (e) { return null; } }).filter(Boolean);
+  const trustedHostOrigin = origin => hostOrigins.has(origin) || hostOriginPatterns.some(re => re.test(origin));
   if (testHosted) hostOrigins.add('null');
 
   let port = null;
@@ -347,7 +350,7 @@
   }
 
   function onWindowMessage(event) {
-    if (event.source !== window.parent || !hostOrigins.has(event.origin)) return;
+    if (event.source !== window.parent || !trustedHostOrigin(event.origin)) return;
     const message = event.data;
     if (!isObject(message) || message.type !== 'runtime.connect' || message.protocolVersion !== PROTOCOL_VERSION) return;
     if (message.labId !== labId || message.machineId !== machineId || message.runtimeId !== runtimeId) return;
@@ -371,7 +374,7 @@
     if (![labId, machineId, runtimeId].every(value => ID_RE.test(value))) {
       return Promise.reject(fail('InvalidMessage', 'Hosted Runtime requires valid labId, machineId and runtimeId values.'));
     }
-    if (!hostOrigins.size) return Promise.reject(fail('InvalidState', 'No trusted Host origin is configured for this WinLab Runtime.'));
+    if (!hostOrigins.size && !hostOriginPatterns.length) return Promise.reject(fail('InvalidState', 'No trusted Host origin is configured for this WinLab Runtime.'));
     startPromise = new Promise((resolve, reject) => {
       resolveStart = resolve;
       rejectStart = reject;

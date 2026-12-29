@@ -792,7 +792,7 @@ svg {
   flex: 1;
   overflow-y: auto;
   min-height: 0;
-  padding: 22px 20px 26px;
+  padding: 16px 16px 20px;
 }
 
 .eyebrow-row {
@@ -824,20 +824,20 @@ svg {
 }
 
 .task-title {
-  font-size: 20px;
-  line-height: 1.35;
+  font-size: 16px;
+  line-height: 1.4;
   font-weight: 700;
-  margin: 0 0 16px;
+  margin: 0 0 10px;
 }
 
 .task-body {
-  font-size: 17px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.6;
   color: var(--body);
 }
 
 .task-body p {
-  margin: 0 0 16px;
+  margin: 0 0 10px;
 }
 
 code {
@@ -866,9 +866,9 @@ code {
   background: var(--card-2);
   border: 1px solid var(--border-2);
   border-radius: 8px;
-  padding: 14px 16px;
-  margin-top: 18px;
-  font-size: 15.5px;
+  padding: 11px 13px;
+  margin-top: 12px;
+  font-size: 13.5px;
   line-height: 1.55;
   color: var(--body);
 }

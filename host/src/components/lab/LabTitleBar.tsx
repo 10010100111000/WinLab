@@ -1,4 +1,4 @@
-import { t, hostLang, toggleHostLang } from '../../i18n';
+import { t } from '../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { KeyIcon, ResetIcon } from './icons';
 
@@ -96,7 +96,6 @@ export function LabTitleBar({
         )}
       </div>
       <div className="title-actions">
-        <button className="outline-btn" type="button" onClick={toggleHostLang} title={hostLang() === 'zh' ? 'Switch to English' : '切换到中文'}>{hostLang() === 'zh' ? 'EN' : '中文'}</button>
         <button className="outline-btn" type="button" onClick={onOpenCredentials}>
           <KeyIcon />
           {t('Credentials')}
