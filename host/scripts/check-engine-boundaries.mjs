@@ -7,7 +7,8 @@ const hostRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceRoot = resolve(hostRoot, 'src');
 const engineRoot = resolve(sourceRoot, 'engine');
 const directoryRoot = resolve(engineRoot, 'directory');
-const helperNames = new Set(['DirectoryDomain.ts', 'DirectoryObjects.ts', 'DirectoryQuery.ts', 'DirectoryGroups.ts', 'DirectoryGpo.ts', 'DirectoryResult.ts']);
+const helperNames = new Set(['DirectoryDomain.ts', 'DirectoryObjects.ts', 'DirectoryQuery.ts', 'DirectoryGroups.ts', 'DirectoryGpo.ts', 'DirectoryResult.ts', 'DirectoryReplication.ts']);
+const serviceNames = new Set(['DirectoryCore.ts', 'DirectoryDnsRegistrationService.ts', 'DirectoryMachineTrustService.ts', 'DirectoryForestService.ts', 'DirectoryGpoService.ts', 'DirectorySecurityService.ts', 'DirectoryObjectCrudService.ts']);
 const files = [];
 function collect(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -41,8 +42,12 @@ for (const file of files) {
     if (inside(target, resolve(sourceRoot, 'components')) || inside(target, resolve(sourceRoot, 'App')) || inside(target, resolve(sourceRoot, 'runtime', 'WinLabRuntimeAdapter'))) {
       errors.push(`${location}: engine imports UI/runtime adapter ${specifier}`);
     }
-    if (helperNames.has(file.split('/').at(-1)) && (inside(target, resolve(directoryRoot, 'DirectoryEngine')) || inside(target, resolve(sourceRoot, 'storage')))) {
+    const baseName = file.split('/').at(-1);
+    if (helperNames.has(baseName) && (inside(target, resolve(directoryRoot, 'DirectoryEngine')) || inside(target, resolve(sourceRoot, 'storage')))) {
       errors.push(`${location}: directory helper imports engine entry or storage ${specifier}`);
+    }
+    if (serviceNames.has(baseName) && inside(target, resolve(directoryRoot, 'DirectoryEngine'))) {
+      errors.push(`${location}: directory service imports DirectoryEngine entry ${specifier}`);
     }
     if (!typeOnly && inside(file, directoryRoot) && inside(target, directoryRoot)) {
       const resolved = ['.ts', '.tsx'].map(ext => target + ext).find(path => files.includes(path)) || target;

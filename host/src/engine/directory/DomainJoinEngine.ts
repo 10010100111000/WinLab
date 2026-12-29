@@ -8,8 +8,9 @@ import type { RpcEngine } from '../protocol/RpcEngine';
 import { establishNetlogonSecureChannel } from '../protocol/NetlogonRpcEngine';
 import { DC_FLAGS, DOMAIN_GUID_PATTERN } from '../protocol/CldapWire';
 import { resolveJoinPrincipal, type DirectoryAuthenticationEngine, type JoinCredentialProof } from './DirectoryAuthenticationEngine';
-import { checkDirectoryObjectAccess, stageDomainJoinAccount, enableDomainJoinMachineAccount,
-  markDomainJoinSecureChannelEstablished, disableDomainJoinMachineAccount } from './DirectoryEngine';
+import { checkDirectoryObjectAccess } from './DirectoryCore';
+import { stageDomainJoinAccount, enableDomainJoinMachineAccount,
+  markDomainJoinSecureChannelEstablished, disableDomainJoinMachineAccount } from './DirectoryMachineTrustService';
 import { DirectoryAccessMask } from './access-check';
 import { DIRECTORY_ATTRIBUTE_CATALOG, DIRECTORY_CLASS_CATALOG } from './schema-catalog';
 

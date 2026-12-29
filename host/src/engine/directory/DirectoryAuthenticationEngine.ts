@@ -1,7 +1,7 @@
 import type { DirectoryEvent, DirectoryObjectRecord, DirectoryReplicaState, DomainState, DomainControllerState, LabRecord, SecretRef } from '../../types';
 import { SecretVault } from '../../storage/SecretVault';
 import type { LabRepository } from '../../storage/LabRepository';
-import { checkDirectoryObjectAccess, synchronizeDirectoryUsn } from './DirectoryEngine';
+import { checkDirectoryObjectAccess, synchronizeDirectoryUsn } from './DirectoryCore';
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
 import { accountControlVersion, isDirectoryAuthContextCurrent } from './session-validation';

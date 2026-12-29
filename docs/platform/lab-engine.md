@@ -48,3 +48,19 @@
 | 网络与 DNS | `nicConfig`、`dnsZone`、`dnsRecord` | 外层 `LabRecord`（Network / Protocol Engine） |
 | AD 目录 | `adForest`、`adDomainController`、`adObject`、`adReplication` | 外层 `LabRecord`（Directory Engine） |
 | 单机桌面状态 | `computerName`、`featureInstalled`、`serviceState`、`windowOpen` | 桌面 `runtime.inspect` RPC / 快照回退 |
+
+---
+
+## 4. 目录引擎与 Runtime 路由分层架构
+
+由 [check-engine-boundaries.mjs](../../host/scripts/check-engine-boundaries.mjs) 强制校验单向依赖与零循环：
+
+- **Directory Engine 分层（`host/src/engine/directory/`）**：
+  - **纯函数基础层**：`DirectoryResult`、`DirectoryDomain`、`DirectoryObjects`、`DirectoryQuery`、`DirectoryGroups`、`DirectoryGpo`、`DirectoryReplication`（禁止依赖 `storage/` 与 `DirectoryEngine`）。
+  - **核心共享层**：`DirectoryCore`（副本变更、USN、墓碑/回收站、ACL 继承与可见性投影）、`DirectoryDnsRegistrationService`、`DirectoryMachineTrustService`。
+  - **领域服务层**：`DirectoryForestService`（建林/DC 提升/DNS/GC/复制）、`DirectoryGpoService`（GPO 读写与策略处理）、`DirectorySecurityService`（ACL/审计/Owner）、`DirectoryObjectCrudService`（对象 CRUD/成员/Schema/搜索）。
+  - **路由入口**：`DirectoryEngine.ts` 仅负责 Schema 校验与分发（~120 行）。
+- **Runtime 消息路由分层（`host/src/runtime/`）**：
+  - `WinLabRuntimeAdapter.ts` 负责 iframe 生命周期与 MessageChannel 通信。
+  - `runtime/handlers/` 按引擎拆分：`authHandler.ts`、`securityHandler.ts`（LSASS）、`protocolHandler.ts`（Network/DNS/LDAP/Kerberos/SMB/HTTP/RPC/DRSUAPI）、`directoryHandler.ts`，通过 `RuntimeHandlerContext.ts` 共享依赖。
+
