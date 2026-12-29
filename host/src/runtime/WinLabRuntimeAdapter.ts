@@ -42,6 +42,8 @@ import { handleAuthEngineRequest } from './handlers/authHandler';
 import { handleSecurityEngineRequest } from './handlers/securityHandler';
 import { handleProtocolEngineRequest } from './handlers/protocolHandler';
 import { handleDirectoryEngineRequest } from './handlers/directoryHandler';
+import { handleMachineEngineRequest } from './handlers/machineHandler';
+import { MachineStateEngine } from '../engine/machine/MachineStateEngine';
 import { createLabEngineBundle, type LabEngineBundle } from './LabEngineBundle';
 
 const NETLOGON_RPC_PORT = 49160;
@@ -148,6 +150,8 @@ export class WinLabRuntimeAdapter {
   private readonly rpcEndpointRegistry: RpcEndpointRegistry;
   private readonly rpcEngine: RpcEngine;
   private readonly lsassSessionEngine: LsassSessionEngine;
+  private readonly machineStateEngine: MachineStateEngine;
+  private machineStateUnsubscribe: (() => void) | null = null;
   private mountedMachineDisplayName = '';
   private netlogonEndpointKey: string | null = null;
   private netlogonEndpointUnregister: Array<() => void> = [];
@@ -168,6 +172,7 @@ export class WinLabRuntimeAdapter {
     this.secretVault = bundle.secretVault;
     this.kerberosKeyVault = bundle.kerberosKeyVault;
     this.lsassSessionEngine = bundle.lsassSessionEngine;
+    this.machineStateEngine = bundle.machineStateEngine;
     this.networkEngine = bundle.networkEngine;
     this.directoryEngine = bundle.directoryEngine;
     this.authenticationEngine = bundle.authenticationEngine;
@@ -228,6 +233,10 @@ export class WinLabRuntimeAdapter {
     url.searchParams.set('runtimeId', this.identity.runtimeId);
     url.searchParams.set('protocolVersion', String(PROTOCOL_VERSION));
 
+    const machineState = await this.machineStateEngine
+      .getProjection(input.labId, input.machine.id)
+      .catch(() => undefined);
+
     this.pendingInitPayload = RuntimeInitPayloadSchema.parse({
       protocolVersion: PROTOCOL_VERSION,
       ...this.identity,
@@ -242,11 +251,23 @@ export class WinLabRuntimeAdapter {
       ownershipMode: input.machine.ownershipMode,
       startupMode: input.startupMode,
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
+      ...(machineState ? { machineState } : {}),
       ...(input.provisionSteps?.length ? { provisionSteps: input.provisionSteps } : {}),
       ...(input.labCapabilities !== undefined ? { labCapabilities: input.labCapabilities } : {}),
       ...(input.autoLogon ? { autoLogon: input.autoLogon } : {}),
       ...(input.locale ? { locale: input.locale } : {}),
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
+    });
+
+    this.machineStateUnsubscribe?.();
+    this.machineStateUnsubscribe = this.machineStateEngine.onChange(event => {
+      if (!this.identity || !this.runtimeInitialized || this.disposed || !this.port) return;
+      if (event.labId !== this.identity.labId || event.machineId !== this.identity.machineId) return;
+      try {
+        this.send('runtime.machine.sync', { machineState: event.projection });
+      } catch {
+        // Channel may be closing during teardown
+      }
     });
 
     const iframe = document.createElement('iframe');
@@ -627,6 +648,7 @@ export class WinLabRuntimeAdapter {
       repository: this.repository,
       kerberosKeyVault: this.kerberosKeyVault,
       lsassSessionEngine: this.lsassSessionEngine,
+      machineStateEngine: this.machineStateEngine,
       networkEngine: this.networkEngine,
       directoryEngine: this.directoryEngine,
       authenticationEngine: this.authenticationEngine,
@@ -657,10 +679,21 @@ export class WinLabRuntimeAdapter {
       stripHostOnlyDirectoryFields
     };
 
+    if (await handleMachineEngineRequest(handlerContext, parsed.data)) return;
     if (await handleAuthEngineRequest(handlerContext, parsed.data)) return;
     if (await handleSecurityEngineRequest(handlerContext, parsed.data)) return;
-    if (await handleProtocolEngineRequest(handlerContext, parsed.data)) return;
-    if (await handleDirectoryEngineRequest(handlerContext, parsed.data)) return;
+    if (await handleProtocolEngineRequest(handlerContext, parsed.data)) {
+      if (parsed.data.operation === 'domain.join' || parsed.data.operation === 'domain.leave') {
+        void this.machineStateEngine.notifyChanged(this.identity.labId, this.identity.machineId).catch(() => {});
+      }
+      return;
+    }
+    if (await handleDirectoryEngineRequest(handlerContext, parsed.data)) {
+      if (parsed.data.operation === 'dc.promote') {
+        void this.machineStateEngine.notifyChanged(this.identity.labId, this.identity.machineId).catch(() => {});
+      }
+      return;
+    }
     this.send('runtime.engine.response', {
       ok: false,
       error: { code: 'NotSupported', message: 'The requested Protocol or Directory Engine operation is not implemented.', retryable: false }
@@ -847,6 +880,8 @@ export class WinLabRuntimeAdapter {
       }
       this.authenticationEngine.revokeRuntime(this.identity.labId, this.identity.machineId, this.identity.runtimeId);
     }
+    this.machineStateUnsubscribe?.();
+    this.machineStateUnsubscribe = null;
     this.disposed = true;
     this.runtimeInitialized = false;
     if (this.handshakeTimer != null) window.clearTimeout(this.handshakeTimer);

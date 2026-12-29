@@ -209,7 +209,16 @@
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: `The ${c.display} service entered the ${status === 'Running' ? 'running' : 'stopped'} state.` });
     for (const fn of statusHooks) { try { fn(c.name, status); } catch (e) { console.error(e); } }
     WS.store.changed('services');
-    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
+    if (WS.runtime && WS.runtime.hosted && !WS.runtime.applyingProjection) {
+      if (WS.runtime.callMachine) {
+        WS.runtime.callMachine('machine.set-service-state', {
+          serviceName: c.name,
+          status: status === 'Running' ? 'running' : 'stopped'
+        }).catch(() => {});
+      } else if (WS.runtime.publishMachineFacts) {
+        WS.runtime.publishMachineFacts();
+      }
+    }
   }
 
   function start(name) {

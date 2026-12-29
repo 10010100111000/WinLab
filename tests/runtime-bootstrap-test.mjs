@@ -426,3 +426,105 @@ test('Hosted state store never reads or writes shared localStorage', async () =>
   assert.equal(window.WS.state.sample.value, 3);
   assert.equal(persisted.length, 2);
 });
+
+test('Guest hydrates system, network, roles, and services from Host MachineStateProjection and live runtime.machine.sync', async () => {
+  const ids = { labId: 'lab-1', machineId: 'server-1', runtimeId: 'runtime-1' };
+  const runtime = createRuntime();
+  const changedTopics = [];
+  runtime.window.WS.state = {
+    meta: { version: 1 },
+    system: {
+      computerName: 'WIN-FAKE12345',
+      pendingComputerName: null,
+      workgroup: 'WORKGROUP',
+      domain: null,
+      domainRole: 'StandaloneServer'
+    },
+    features: { installed: { 'FileAndStorage-Services': true }, pending: {} },
+    services: { state: { NTDS: { startup: 'Automatic', status: 'Stopped', logon: 'Local System', logonIdentity: null } }, custom: [] },
+    network: { adapters: [{ name: 'Ethernet', ifIndex: 6, mac: '00-00-00-00-00-00', enabled: true, connected: true, dhcp: true, ip: '192.168.1.100', prefix: 24, gateway: '192.168.1.1', dnsServers: ['192.168.1.1'], dnsSuffix: '' }] }
+  };
+  runtime.window.WS.store = {
+    changed(...topics) { changedTopics.push(...topics.flat()); }
+  };
+
+  const startPromise = runtime.window.WS.runtime.start();
+  const port = new FakePort();
+  runtime.dispatch('message', {
+    source: runtime.window.parent,
+    origin: 'https://adlab.example.test',
+    data: { type: 'runtime.connect', protocolVersion: 1, ...ids },
+    ports: [port]
+  });
+
+  const dcProjection = {
+    machineId: 'server-1',
+    revision: 3,
+    computerName: 'DC01',
+    workgroup: 'WORKGROUP',
+    domain: 'corp.local',
+    netbiosName: 'CORP',
+    domainRole: 'PrimaryDomainController',
+    domainId: 'dom-1',
+    domainControllerId: 'dc-1',
+    nics: [{
+      interfaceId: 'nic-server-1',
+      interfaceIndex: 1,
+      name: 'Ethernet',
+      macAddress: '02-AD-00-00-00-01',
+      enabled: true,
+      dhcp: false,
+      ip: '10.10.0.10',
+      prefixLength: 24,
+      gateway: '10.10.0.1',
+      dnsServers: ['10.10.0.10'],
+      searchSuffixes: ['corp.local']
+    }],
+    installedRoles: ['AD-Domain-Services', 'DNS'],
+    windowsServices: { NTDS: 'running', DNS: 'running' }
+  };
+
+  port.receive(hostEnvelope(ids, 1, 'runtime.init', initPayload(ids, { machineState: dcProjection })));
+  const init = await startPromise;
+  assert.equal(init.machineState.computerName, 'DC01');
+
+  runtime.window.WS.runtime.applyMachineProjection(init.machineState, { notify: false });
+  assert.equal(runtime.window.WS.state.system.computerName, 'DC01');
+  assert.equal(runtime.window.WS.state.system.domain, 'corp.local');
+  assert.equal(runtime.window.WS.state.system.domainRole, 'PrimaryDomainController');
+  assert.equal(runtime.window.WS.state.system.hostedPromotion.netbiosName, 'CORP');
+  assert.equal(runtime.window.WS.state.features.installed['AD-Domain-Services'], true);
+  assert.equal(runtime.window.WS.state.features.installed['DNS'], true);
+  assert.equal(runtime.window.WS.state.services.state.NTDS.status, 'Running');
+  assert.equal(runtime.window.WS.state.network.adapters[0].ip, '10.10.0.10');
+  assert.deepEqual(runtime.window.WS.state.network.adapters[0].dnsServers, ['10.10.0.10']);
+  assert.equal(changedTopics.length, 0);
+
+  // Attach store and acknowledge snapshot
+  const attachPromise = runtime.window.WS.runtime.attachStore(runtime.window.WS.state);
+  const snapMsg = port.sent.find(m => m.type === 'runtime.state.snapshot');
+  assert.ok(snapMsg);
+  port.receive(hostEnvelope(ids, 2, 'runtime.state.persisted', { revision: snapMsg.payload.providerSnapshot.revision, ok: true }));
+  await attachPromise;
+
+  // Live runtime.machine.sync from Host updates Guest state and emits store change topics
+  port.receive(hostEnvelope(ids, 3, 'runtime.machine.sync', {
+    machineState: {
+      ...dcProjection,
+      revision: 4,
+      windowsServices: { NTDS: 'stopped', DNS: 'running' }
+    }
+  }));
+  assert.equal(runtime.window.WS.state.services.state.NTDS.status, 'Stopped');
+  assert.deepEqual(changedTopics, ['system', 'network', 'features', 'services']);
+
+  // callMachine sends engine: 'machine' request over MessagePort
+  const callPromise = runtime.window.WS.runtime.callMachine('machine.set-service-state', { serviceName: 'NTDS', status: 'running' });
+  const reqMsg = port.sent.find(m => m.type === 'runtime.engine.request' && m.payload.engine === 'machine');
+  assert.ok(reqMsg);
+  assert.equal(reqMsg.payload.operation, 'machine.set-service-state');
+  port.receive(hostEnvelope(ids, 4, 'runtime.engine.response', { ok: true, result: dcProjection }, reqMsg.requestId));
+  const res = await callPromise;
+  assert.equal(res.computerName, 'DC01');
+});
+

@@ -360,6 +360,13 @@
         send('runtime.ack', { ok: true, operation: 'config.update' }, message.requestId);
         break;
       }
+      case 'runtime.machine.sync': {
+        const projection = isObject(message.payload) ? message.payload.machineState : null;
+        if (isObject(projection)) {
+          applyMachineProjection(projection, { notify: attached });
+        }
+        break;
+      }
       default:
         sendError(fail('InvalidMessage', 'Unknown Host message type: ' + message.type), message.requestId);
     }
@@ -528,14 +535,121 @@
     return persistState(WS.state).then(revision => ({ revision, reason: reason || 'manual' }));
   }
 
+  let applyingProjection = false;
+
+  function applyMachineProjection(projection, options = {}) {
+    if (!isObject(projection) || !WS.state) return false;
+    applyingProjection = true;
+    try {
+      const sys = WS.state.system;
+      if (isObject(sys)) {
+        if (typeof projection.computerName === 'string' && projection.computerName) {
+          sys.computerName = projection.computerName;
+          if (sys.pendingComputerName && sys.pendingComputerName.toUpperCase() === projection.computerName.toUpperCase()) {
+            sys.pendingComputerName = null;
+          }
+        }
+        if (typeof projection.workgroup === 'string' && projection.workgroup) {
+          sys.workgroup = projection.workgroup;
+        }
+        if (projection.domainRole === 'PrimaryDomainController' || projection.domainRole === 'MemberServer' || projection.domainRole === 'StandaloneServer') {
+          sys.domainRole = projection.domainRole;
+        }
+        sys.domain = typeof projection.domain === 'string' && projection.domain ? projection.domain : null;
+        if (sys.domain) {
+          sys.hostedPromotion = {
+            ...(isObject(sys.hostedPromotion) ? sys.hostedPromotion : {}),
+            domainDnsName: sys.domain,
+            netbiosName: typeof projection.netbiosName === 'string' && projection.netbiosName
+              ? projection.netbiosName
+              : sys.domain.split('.')[0].toUpperCase(),
+            domainId: projection.domainId || undefined,
+            domainControllerId: projection.domainControllerId || undefined
+          };
+        } else {
+          delete sys.hostedPromotion;
+        }
+      }
+
+      if (WS.state.features && isObject(WS.state.features.installed) && Array.isArray(projection.installedRoles)) {
+        const installed = WS.state.features.installed;
+        const hostRoles = new Set(projection.installedRoles.filter(r => typeof r === 'string' && r));
+        for (const roleId of hostRoles) {
+          installed[roleId] = true;
+          if (WS.state.features.pending) delete WS.state.features.pending[roleId];
+        }
+        const managedRoles = ['AD-Domain-Services', 'DNS', 'DHCP', 'Web-Server'];
+        for (const roleId of managedRoles) {
+          if (!hostRoles.has(roleId) && installed[roleId] && !(WS.state.features.pending && WS.state.features.pending[roleId])) {
+            delete installed[roleId];
+          }
+        }
+      }
+
+      if (WS.state.services && isObject(WS.state.services.state) && isObject(projection.windowsServices)) {
+        const svcState = WS.state.services.state;
+        for (const [svcName, status] of Object.entries(projection.windowsServices)) {
+          if (status !== 'running' && status !== 'stopped' && status !== 'failed') continue;
+          const mappedStatus = status === 'running' ? 'Running' : 'Stopped';
+          if (isObject(svcState[svcName])) {
+            svcState[svcName].status = mappedStatus;
+          } else {
+            svcState[svcName] = { startup: 'Automatic', status: mappedStatus, logon: 'Local System', logonIdentity: null };
+          }
+        }
+      }
+
+      if (WS.state.network && Array.isArray(projection.nics) && projection.nics.length > 0) {
+        const existing = Array.isArray(WS.state.network.adapters) ? WS.state.network.adapters : [];
+        WS.state.network.adapters = projection.nics.map((nic, idx) => {
+          const prev = existing[idx] || existing[0] || {};
+          return {
+            description: 'Microsoft Hyper-V Network Adapter',
+            linkSpeed: '10 Gbps',
+            registerDns: true,
+            ipv6: true,
+            ...prev,
+            name: nic.name || prev.name || 'Ethernet',
+            ifIndex: Number.isInteger(nic.interfaceIndex) ? nic.interfaceIndex : (idx + 1),
+            mac: nic.macAddress || prev.mac || '02-AD-00-00-00-01',
+            enabled: nic.enabled !== false,
+            connected: nic.enabled !== false,
+            dhcp: Boolean(nic.dhcp),
+            ip: nic.ip || null,
+            prefix: Number.isInteger(nic.prefixLength) ? nic.prefixLength : 24,
+            gateway: nic.gateway || null,
+            dnsDhcp: Boolean(nic.dhcp) && (!Array.isArray(nic.dnsServers) || nic.dnsServers.length === 0),
+            dnsServers: Array.isArray(nic.dnsServers) ? nic.dnsServers.slice() : [],
+            dnsSuffix: Array.isArray(nic.searchSuffixes) && nic.searchSuffixes[0] ? nic.searchSuffixes[0] : ''
+          };
+        });
+      }
+
+      if (options.notify && WS.store && typeof WS.store.changed === 'function') {
+        WS.store.changed('system', 'network', 'features', 'services');
+      }
+      return true;
+    } finally {
+      applyingProjection = false;
+    }
+  }
+
   function requestEngine(request, options = {}) {
     if (!attached || disposed) return Promise.reject(fail('RuntimeNotReady', 'The Runtime is not ready.', true));
-    if (!isObject(request) || !['network', 'directory', 'protocol', 'auth'].includes(request.engine)
+    if (!isObject(request) || !['network', 'directory', 'protocol', 'auth', 'security', 'machine'].includes(request.engine)
       || typeof request.operation !== 'string' || !/^[a-z][a-z0-9.-]{0,63}$/.test(request.operation)
       || (request.arguments != null && !isObject(request.arguments))) {
       return Promise.reject(fail('InvalidMessage', 'The shared Engine request is not a valid operation envelope.'));
     }
     return requestReply('runtime.engine.request', request, options);
+  }
+
+  function callMachine(operation, args = {}) {
+    return requestEngine({
+      engine: 'machine',
+      operation,
+      arguments: isObject(args) ? args : {}
+    });
   }
 
   function requestReply(type, payload, options = {}) {
@@ -582,10 +696,13 @@
     publishLifecycle,
     markDirty,
     requestEngine,
+    callMachine,
+    applyMachineProjection,
     publishMachineFacts,
     publishMachineFactsAndWait,
     dispose,
     reportError: sendError,
+    get applyingProjection() { return applyingProjection; },
     get status() { return runtimeStatus; },
     get persistenceOk() { return pendingSnapshots.size === 0 && lastPersistedRevision >= snapshotRevision; },
     get lastPersistedRevision() { return lastPersistedRevision; },

@@ -17,6 +17,7 @@ import type { HttpServiceEngine } from "../../engine/protocol/HttpServiceEngine"
 import type { RpcEngine } from "../../engine/protocol/RpcEngine";
 import type { SmbServiceEngine } from "../../engine/protocol/SmbServiceEngine";
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from "../../engine/security/LsassSessionEngine";
+import type { MachineStateEngine } from "../../engine/machine/MachineStateEngine";
 import type { RuntimeEngineRequestSchema } from "../protocol";
 
 export type RuntimeEngineRequest = z.infer<typeof RuntimeEngineRequestSchema>;
@@ -35,6 +36,7 @@ export interface RuntimeHandlerContext {
   readonly repository: LabRepository;
   readonly kerberosKeyVault: KerberosKeyVault;
   readonly lsassSessionEngine: LsassSessionEngine;
+  readonly machineStateEngine: MachineStateEngine;
   readonly networkEngine: NetworkEngine;
   readonly directoryEngine: DirectoryEngine;
   readonly authenticationEngine: DirectoryAuthenticationEngine;

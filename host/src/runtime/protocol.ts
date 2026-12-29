@@ -42,6 +42,35 @@ export const RuntimeProviderSnapshotSchema = z.object({
 
 export type RuntimeProviderSnapshot = z.infer<typeof RuntimeProviderSnapshotSchema>;
 
+export const MachineNicProjectionSchema = z.object({
+  interfaceId: z.string().min(1),
+  interfaceIndex: z.number().int().positive(),
+  name: z.string().min(1),
+  macAddress: z.string().min(1),
+  enabled: z.boolean(),
+  dhcp: z.boolean(),
+  ip: z.string().nullable(),
+  prefixLength: z.number().int().min(0).max(32),
+  gateway: z.string().nullable(),
+  dnsServers: z.array(z.string()),
+  searchSuffixes: z.array(z.string())
+});
+
+export const MachineStateProjectionSchema = z.object({
+  machineId: z.string().min(1),
+  revision: z.number().int().nonnegative(),
+  computerName: z.string().min(1),
+  workgroup: z.string().min(1),
+  domain: z.string().nullable(),
+  netbiosName: z.string().nullable(),
+  domainRole: z.enum(['StandaloneServer', 'MemberServer', 'PrimaryDomainController']),
+  domainId: z.string().nullable(),
+  domainControllerId: z.string().nullable(),
+  nics: z.array(MachineNicProjectionSchema),
+  installedRoles: z.array(z.string()),
+  windowsServices: z.record(z.string(), z.enum(['running', 'stopped', 'failed']))
+});
+
 export const RuntimeInitPayloadSchema = z.object({
   protocolVersion: z.literal(1),
   labId: z.string().min(1),
@@ -56,6 +85,7 @@ export const RuntimeInitPayloadSchema = z.object({
   ownershipMode: z.literal('legacy-isolated'),
   startupMode: z.enum(['first-boot', 'locked', 'powered-off']),
   providerSnapshot: RuntimeProviderSnapshotSchema.optional(),
+  machineState: MachineStateProjectionSchema.optional(),
   provisionSteps: z.array(z.record(z.string(), z.unknown())).optional(),
   labCapabilities: z.array(z.string()).optional(),
   autoLogon: z.object({ username: z.string().min(1), password: z.string() }).optional(),
@@ -104,7 +134,7 @@ export const RuntimeLifecycleEventSchema = z.object({
 export type RuntimeLifecycleEvent = z.infer<typeof RuntimeLifecycleEventSchema>;
 
 export const RuntimeEngineRequestSchema = z.object({
-  engine: z.enum(['network', 'directory', 'protocol', 'auth', 'security']),
+  engine: z.enum(['network', 'directory', 'protocol', 'auth', 'security', 'machine']),
   operation: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/),
   target: z.object({
     machineId: z.string().optional(),

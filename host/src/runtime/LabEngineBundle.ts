@@ -18,12 +18,14 @@ import { DrsuapiClientService } from '../engine/protocol/DrsuapiClientService';
 import { HttpServiceEngine } from '../engine/protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../engine/protocol/SmbServiceEngine';
 import { LsassSessionEngine } from '../engine/security/LsassSessionEngine';
+import { MachineStateEngine } from '../engine/machine/MachineStateEngine';
 
 export interface LabEngineBundle {
   readonly secretVault: SecretVault;
   readonly kerberosKeyVault: KerberosKeyVault;
   readonly machineTrustVault: MachineTrustVault;
   readonly lsassSessionEngine: LsassSessionEngine;
+  readonly machineStateEngine: MachineStateEngine;
   readonly networkEngine: NetworkEngine;
   readonly directoryEngine: DirectoryEngine;
   readonly authenticationEngine: DirectoryAuthenticationEngine;
@@ -54,6 +56,7 @@ export function createLabEngineBundle(
   const secretVault = new SecretVault();
   const kerberosKeyVault = new KerberosKeyVault();
   const machineTrustVault = new MachineTrustVault();
+  const machineStateEngine = new MachineStateEngine(repository);
   const networkEngine = new NetworkEngine(repository);
   const directoryEngine = new DirectoryEngine(repository, secretVault);
   const authenticationEngine = new DirectoryAuthenticationEngine(
@@ -87,6 +90,7 @@ export function createLabEngineBundle(
     kerberosKeyVault,
     machineTrustVault,
     lsassSessionEngine,
+    machineStateEngine,
     networkEngine,
     directoryEngine,
     authenticationEngine,

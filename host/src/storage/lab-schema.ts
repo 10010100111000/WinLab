@@ -51,6 +51,7 @@ const MachineRuntimeBaseSchema = z.object({
     preparedAt: z.number().finite(),
     machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('member') }).optional()
   }).strict().optional(),
+  workgroup: z.string().min(1).max(15).optional(),
   machineId: id,
   revision: z.number().int().nonnegative(),
   powerState: z.enum(['stopped', 'starting', 'running', 'stopping', 'error']),
