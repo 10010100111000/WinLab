@@ -31,6 +31,23 @@
       const entry = singleHostedGpo(entries);
       if (await ctx.confirm('Remove-GPO', hostedGpoName(entry))) await WS.directory.deleteGpo(entry.object.id, revision);
     },
+    async 'Get-GPInheritance'(ctx, p) {
+      const { scope } = await hostedScope(p.Target);
+      const { entries } = await hostedInventory({});
+      const links = entries.flatMap(entry => entry.links.filter(link => link.scopeObjectId === scope.id)
+        .map(link => ({ DisplayName: hostedGpoName(entry), GpoId: bare(entry.object.rdnValue), ...link })));
+      ctx.out(psobj('Microsoft.GroupPolicy.Som', {
+        Path: scope.distinguishedName,
+        GpoInheritanceBlocked: ((WS.directory.attribute(scope, 'gPOptions')[0] ?? 0) & 1) !== 0,
+        GpoLinks: links.sort((a, b) => a.order - b.order)
+      }));
+    },
+    async 'Set-GPInheritance'(ctx, p) {
+      const { scope, revision } = await hostedScope(p.Target);
+      if (!await ctx.confirm(ctx.name, scope.distinguishedName)) return;
+      await WS.directory.setGpoBlockInheritance(scope.id, /^(true|yes)$/i.test(toStr(p.IsBlocked)), revision);
+      await hostedCommands['Get-GPInheritance'](ctx, p);
+    },
     'New-GPLink': (ctx, p) => hostedLink(ctx, p, 'link'),
     'Set-GPLink': (ctx, p) => hostedLink(ctx, p, 'update'),
     'Remove-GPLink': (ctx, p) => hostedLink(ctx, p, 'unlink')
@@ -56,11 +73,15 @@
     if (entries.length !== 1) throw new Error('Specify a name or GUID identifying exactly one Group Policy Object.');
     return entries[0];
   }
-  async function hostedLink(ctx, p, action) {
-    const gpo = singleHostedGpo((await hostedInventory(p)).entries);
-    const query = await WS.directory.searchAll({ baseDn: toStr(p.Target), scope: 'base' });
+  async function hostedScope(target) {
+    const query = await WS.directory.searchAll({ baseDn: toStr(target), scope: 'base' });
     const scope = query.objects[0];
     if (!scope) throw new Error('Group Policy link target not found.');
+    return { scope, revision: query.directoryRevision };
+  }
+  async function hostedLink(ctx, p, action) {
+    const gpo = singleHostedGpo((await hostedInventory(p)).entries);
+    const { scope, revision } = await hostedScope(p.Target);
     if (!await ctx.confirm(ctx.name, hostedGpoName(gpo) + ' → ' + scope.distinguishedName)) return;
     const args = { action, scopeObjectId: scope.id, gpoObjectId: gpo.object.id };
     if (action !== 'unlink') {
@@ -68,12 +89,12 @@
       if (p.LinkEnabled && p.LinkEnabled !== 'Unspecified') args.enabled = p.LinkEnabled === 'Yes';
       if (p.Enforced && p.Enforced !== 'Unspecified') args.enforced = p.Enforced === 'Yes';
     }
-    const result = await WS.directory.mutateGpoLink(args, query.directoryRevision);
+    const result = await WS.directory.mutateGpoLink(args, revision);
     if (action !== 'unlink') ctx.out(result.result);
   }
   const gpCmd = def => PS.cmdlet({ module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
     process(ctx, p, item) {
-      if (WS.runtime?.hosted && def.name !== 'Invoke-GPUpdate') {
+      if (WS.runtime?.hosted && !['Invoke-GPUpdate', 'Get-GPResultantSetOfPolicy'].includes(def.name)) {
         const command = hostedCommands[def.name];
         if (command) return command(ctx, p, item);
         ctx.throw({
@@ -308,8 +329,10 @@
           ctx.throw({ message: 'The Host Directory policy-processing endpoint is unavailable.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', target: '', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(ctx.name) });
         }
         const result = await WS.directory.refreshPolicies({ target: p.Target ? p.Target.toLowerCase() : 'both' });
-        if (!result || result.ok !== true) {
-          ctx.throw({ message: 'The Host could not complete Group Policy processing.', category: 'InvalidOperation', exception: 'InvalidOperationException', target: '', id: 'DIRECTORY_POLICY_PROCESSING_FAILED,' + cls(ctx.name) });
+        const sides = p.Target ? [p.Target.toLowerCase()] : ['computer', 'user'];
+        const failure = sides.find(side => !result?.[side]?.ok);
+        if (!result || result.ok !== true || failure) {
+          ctx.throw({ message: result?.[failure]?.reason || result?.reason || 'The Host could not complete Group Policy processing.', category: 'InvalidOperation', exception: 'InvalidOperationException', target: '', id: 'DIRECTORY_POLICY_PROCESSING_FAILED,' + cls(ctx.name) });
         }
         ctx.out(psobj('WinLab.GroupPolicy.RefreshResult', {
           Computer: result.computer, User: result.user, Synchronous: true

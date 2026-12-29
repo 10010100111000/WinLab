@@ -110,6 +110,18 @@
   /* ---------------------------------------------------------------- RSoP report */
   /** o: { title, only: 'summary' | 'settings' } */
   function rsopBody(rs, o = {}) {
+    if (WS.runtime?.hosted) {
+      return '<div class="gprep">' + ['computer', 'user'].map(side => {
+        const report = rs[side];
+        if (!report) return sec(1, side, '<p>No Group Policy processing has completed.</p>');
+        return sec(1, side, kv([['Last applied', when(report.time)]])
+          + sec(2, 'Applied GPOs', table(['Name', 'Scope', 'Application order', 'Link order', 'Enforced'],
+            report.applied.map(entry => [entry.name, entry.somPath, entry.applicationOrder, entry.linkOrder, entry.enforced ? 'Yes' : 'No'])))
+          + sec(2, 'Filtered GPOs', table(['Name', 'Scope', 'Reason'],
+            report.filtered.map(entry => [entry.name, entry.somPath, entry.reason])))
+          + sec(2, 'Settings', settingsBlocks(settingRows(report.settings, side), report.registry, true)));
+      }).join('') + '</div>';
+    }
     const ad = WS.state.ad;
     const part = (s, label) => {
       const r = rs[s];

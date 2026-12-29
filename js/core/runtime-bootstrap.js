@@ -277,7 +277,7 @@
   };
 
   function trackWindows() {
-    WS.wm?.on(() => {
+    WS.wm?.on?.(() => {
       const machine = WS.kvm.machine();
       if (machine) machine.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app));
     });

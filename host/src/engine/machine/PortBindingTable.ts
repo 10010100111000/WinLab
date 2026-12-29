@@ -186,7 +186,7 @@ export class PortBindingTable {
     return this.list().filter(b => b.serviceName.toLowerCase() === target);
   }
 
-  async dispatch(packet: PortPacket): Promise<PortDispatchResult> {
+  async dispatch(packet: PortPacket, receive?: PortHandler): Promise<PortDispatchResult> {
     const entry = this.resolveEntry(packet.protocol, packet.dstPort, packet.dstIp);
     if (!entry) {
       return {
@@ -196,7 +196,7 @@ export class PortBindingTable {
       };
     }
     try {
-      const response = await entry.handler(packet);
+      const response = await (receive ?? entry.handler)(packet);
       return { accepted: true, response };
     } catch (err) {
       return {

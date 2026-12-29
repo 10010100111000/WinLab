@@ -1,3 +1,4 @@
+import type { PortHandler } from '../machine/PortBindingTable';
 import type { VirtualNetwork } from '../world/VirtualNetwork';
 import type {
   ArpCacheEntry,
@@ -808,11 +809,11 @@ export class NetworkEngine {
   // One bounded application PDU through the existing on-link IPv4 path.
   // Not a TCP segment/byte-stream implementation (no SYN, ACK, retransmit,
   // fragmentation or flow control). RPC owns association state above it.
-  async deliverTcpPdu(labId: string, request: unknown, response = false): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
-    return this.deliverTransport(labId, request, 'tcp', 4280, response);
+  async deliverTcpPdu(labId: string, request: unknown, response = false, receive?: PortHandler): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+    return this.deliverTransport(labId, request, 'tcp', 4280, response, receive);
   }
 
-  private async deliverTransport(labId: string, request: unknown, transport: 'udp' | 'tcp', maximumLength: number, response: boolean): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
+  private async deliverTransport(labId: string, request: unknown, transport: 'udp' | 'tcp', maximumLength: number, response: boolean, receive?: PortHandler): Promise<NetworkEngineResult<HostUdpDeliveryPath>> {
     const parsed = HostUdpDeliveryRequestSchema.safeParse(request);
     if (!parsed.success) {
       return {
@@ -862,7 +863,7 @@ export class NetworkEngine {
         const path = delivery.result;
         const packet = await this.virtualNetwork.send(path.sourceMachineId, path.destinationAddress, transport,
           path.destinationPort, parsed.data.payload,
-          { srcPort: path.sourcePort, response, expectedPeer: {
+          { srcPort: path.sourcePort, response, receive, expectedPeer: {
             sourceIp: path.sourceAddress, destinationMachineId: path.destinationMachineId
           } });
         if (!packet.accepted) return { ok: false, networkRevision: delivery.networkRevision,

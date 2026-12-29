@@ -1,6 +1,6 @@
 import type { MachineKernel } from '../machine/MachineKernel';
 import { ipInCidr, isValidIpv4, prefixToMaskUint32 } from '../machine/MachineNetworkStack';
-import type { PortDispatchResult, PortPacket, TransportProtocol } from '../machine/PortBindingTable';
+import type { PortDispatchResult, PortHandler, PortPacket, TransportProtocol } from '../machine/PortBindingTable';
 
 export interface NetworkSegmentSpec {
   readonly id: string;
@@ -21,6 +21,7 @@ export interface SendPacketOptions {
   readonly srcPort?: number;
   /** Server responses are delivered to a client endpoint checked by the protocol engine. */
   readonly response?: boolean;
+  readonly receive?: PortHandler;
   readonly expectedPeer?: { sourceIp: string; destinationMachineId: string };
 }
 
@@ -245,7 +246,7 @@ export class VirtualNetwork {
       return { accepted: false, code: 'HOST_UNREACHABLE', error: 'Network endpoint differs from the protocol connection.' };
     }
     if (options.response) return { accepted: true };
-    return target.ports.dispatch(packet);
+    return target.ports.dispatch(packet, options.receive);
   }
 
   private findDestination(

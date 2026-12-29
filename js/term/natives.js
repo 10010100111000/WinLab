@@ -1417,7 +1417,6 @@
 
   /* ================================================================ gpupdate / shutdown / tasklist / dcdiag */
   defineNative('gpupdate', async (argv, io) => {
-    if (hostedDC()) return unsupportedDomainTool(io, 'gpupdate');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     if (a.includes('/?')) {
       io.writeLine('Updates multiple Group Policy settings.\n\nGPUPDATE [/Target:{Computer | User}] [/Force] [/Wait:<value>]\n         [/Logoff] [/Boot] [/Sync]\n\nParameters:\n\nValue                     Description\n/Target:{Computer | User} Specifies that only User or only Computer\n                          policy settings are updated. By default,\n                          both User and Computer policy settings are\n                          updated.\n\n/Force                    Reapplies all policy settings. By default,\n                          only policy settings that have changed are\n                          applied.\n\n/Wait:{value}             Sets the number of seconds to wait for policy\n                          processing to finish before returning to the\n                          command prompt. The default value is 600 seconds.\n\n/Logoff                   Causes a logoff after the Group Policy settings\n                          have been updated.\n\n/Boot                     Causes a computer restart after the Group Policy\n                          settings are applied.\n\n/Sync                     Causes the next foreground policy application to\n                          be done synchronously.\n');
@@ -1427,6 +1426,25 @@
     if (bad) { io.writeLine(`\nERROR: Invalid argument/option - '${argv[a.indexOf(bad)]}'.\nType "GPUPDATE /?" for usage.\n`); return 1; }
     const tgt = (a.find(x => x.startsWith('/target:')) || '').slice(8) || 'both';
     io.writeLine('Updating policy...\n');
+    if (WS.runtime?.hosted) {
+      if (a.some(flag => ['/boot', '/logoff', '/sync'].includes(flag) || flag.startsWith('/wait:'))) {
+        io.writeLine('Hosted gpupdate supports synchronous local policy refresh.');
+        return 1;
+      }
+      try {
+        const result = await WS.directory.refreshPolicies({ target: tgt, force: a.includes('/force') });
+        let failed = false;
+        for (const side of ['computer', 'user'].filter(side => tgt === 'both' || tgt === side)) {
+          const policy = result[side];
+          if (policy?.ok) io.writeLine(side + ' policy applied. GPOs applied: ' + policy.applied + '.');
+          else { failed = true; io.writeLine(side + ' policy was not applied: ' + (policy?.reason || result.reason || 'No result returned.')); }
+        }
+        return failed ? 1 : 0;
+      } catch (error) {
+        io.writeLine(error.message);
+        return 1;
+      }
+    }
     if (!(await io.wait(1200))) return 1;
     const r = WS.gpo ? WS.gpo.refresh({ target: tgt, force: a.includes('/force'), reason: 'manual' }) : null;
     if (tgt !== 'user') io.writeLine('Computer Policy update has completed successfully.');
@@ -1437,7 +1455,6 @@
   /* gpresult: the logged RSoP data (what the last policy processing applied), as /R, /V, /Z, /H or /X */
   const GPRESULT_HELP = '\nGPRESULT [/S system [/U username [/P [password]]]] [/SCOPE scope]\n           [/USER targetusername] [/R | /V | /Z] [(/X | /H) <filename> [/F]]\n\nDescription:\n    This command line tool displays the Resultant Set of Policy (RSoP)\n    information for a target user and computer.\n\nParameter List:\n    /S        system           Specifies the remote system to connect to.\n\n    /U        [domain\\]user    Specifies the user context under which the\n                               command should run.\n                               Can not be used with /X, /H.\n\n    /P        [password]       Specifies the password for the given user\n                               context. Prompts for input if omitted.\n                               Cannot be used with /X, /H.\n\n    /SCOPE    scope            Specifies whether the user or the\n                               computer settings need to be displayed.\n                               Valid values: "USER", "COMPUTER".\n\n    /USER     [domain\\]user    Specifies the user name for which the\n                               RSoP data is to be displayed.\n\n    /X        <filename>       Saves the report in XML format at the\n                               location and with the file name specified\n                               by the <filename> parameter.\n\n    /H        <filename>       Saves the report in HTML format at the\n                               location and with the file name specified by\n                               the <filename> parameter.\n\n    /F                         Forces Gpresult to overwrite the file name\n                               specified in the /X or /H command.\n\n    /R                         Displays RSoP summary data.\n\n    /V                         Specifies that verbose information should\n                               be displayed. Verbose information provides\n                               additional detailed settings that have\n                               been applied with a precedence of 1.\n\n    /Z                         Specifies that the super-verbose\n                               information should be displayed.\n\n    /?                         Displays this help message.\n\n\nExamples:\n    GPRESULT /R\n    GPRESULT /H GPReport.html\n    GPRESULT /USER targetusername /V\n    GPRESULT /S system /USER targetusername /SCOPE COMPUTER /Z\n    GPRESULT /S system /U username /P password /SCOPE USER /V\n';
   defineNative('gpresult', async (argv, io) => {
-    if (hostedDC()) return unsupportedDomainTool(io, 'gpresult');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     if (!a.length || a.includes('/?')) { io.writeLine(GPRESULT_HELP); return a.length ? 0 : 1; }
     const val = flag => { const i = a.indexOf(flag); return i >= 0 ? argv[i + 1] : null; };
@@ -1461,6 +1478,20 @@
       return 0;
     }
     if (!a.some(x => /^\/(r|v|z)$/.test(x))) { io.writeLine('ERROR: Invalid Syntax.\nType "GPRESULT /?" for usage.'); return 1; }
+    if (WS.runtime?.hosted) {
+      for (const side of ['computer', 'user'].filter(side => !scope || lc(scope) === side)) {
+        const report = out[side];
+        io.writeLine(side.toUpperCase() + ' SETTINGS');
+        if (!report) { io.writeLine('No Group Policy processing has completed for this target.'); continue; }
+        io.writeLine('Last applied: ' + report.time);
+        for (const entry of report.applied) {
+          io.writeLine('  ' + entry.name + ' | application order ' + entry.applicationOrder
+            + ' | link order ' + entry.linkOrder + (entry.enforced ? ' | enforced' : ''));
+        }
+        for (const entry of report.filtered) io.writeLine('  Filtered: ' + entry.name + ' | ' + entry.reason);
+      }
+      return 0;
+    }
     const verbose = a.includes('/v') || a.includes('/z');
     const pad = (k, v) => `    ${(k + ':').padEnd(36)}${v}`;
     const when = d => `${U.fmtDate(new Date(d))} at ${U.fmtTime(new Date(d), true)}`;

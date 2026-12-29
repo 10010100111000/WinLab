@@ -213,7 +213,13 @@ export type NetworkEngineErrorCode =
   | 'CommandNotSupported'
   | 'RevisionConflict'
   | 'PersistenceFailed'
-  | 'PayloadTooLarge';
+  | 'PayloadTooLarge'
+  | 'PORT_CLOSED'
+  | 'HANDLER_ERROR'
+  | 'MACHINE_OFF'
+  | 'FIREWALL_BLOCKED'
+  | 'NO_ROUTE'
+  | 'HOST_UNREACHABLE';
 
 export interface NetworkEngineError {
   code: NetworkEngineErrorCode;

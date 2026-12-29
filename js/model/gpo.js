@@ -1174,6 +1174,16 @@
   }
   /** The last processing results in the shape rsop() returns (what Group Policy Results and gpresult report), or nulls. */
   function loggedRsop() {
+    if (WS.runtime?.hosted) {
+      const ap = WS.state.gp.applied;
+      const userSid = WS.session?.principalSid;
+      const expand = (snap, side) => snap ? {
+        ...snap, side, target: null,
+        applied: snap.applied.map(entry => ({ ...entry, somPath: entry.som })),
+        filtered: snap.filtered.map(entry => ({ ...entry, somPath: entry.som }))
+      } : null;
+      return { computer: expand(ap.computer, 'computer'), user: expand(userSid ? ap.users?.[userSid] : null, 'user') };
+    }
     ensure();
     const ap = WS.state.gp.applied;
     const conv = (snap, side) => snap && {
