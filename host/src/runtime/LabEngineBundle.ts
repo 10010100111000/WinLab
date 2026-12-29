@@ -20,6 +20,7 @@ import { SmbServiceEngine } from '../engine/protocol/SmbServiceEngine';
 import { LsassSessionEngine } from '../engine/security/LsassSessionEngine';
 import { MachineStateEngine } from '../engine/machine/MachineStateEngine';
 import { MachineSamEngine } from '../engine/machine/MachineSamEngine';
+import { InteractiveLogonEngine } from '../engine/security/InteractiveLogonEngine';
 
 export interface LabEngineBundle {
   readonly secretVault: SecretVault;
@@ -28,6 +29,7 @@ export interface LabEngineBundle {
   readonly lsassSessionEngine: LsassSessionEngine;
   readonly machineStateEngine: MachineStateEngine;
   readonly machineSamEngine: MachineSamEngine;
+  readonly interactiveLogonEngine: InteractiveLogonEngine;
   readonly networkEngine: NetworkEngine;
   readonly directoryEngine: DirectoryEngine;
   readonly authenticationEngine: DirectoryAuthenticationEngine;
@@ -79,6 +81,9 @@ export function createLabEngineBundle(
   const rpcEngine = new RpcEngine(networkEngine, rpcEndpointRegistry);
   const domainJoinEngine = new DomainJoinEngine(repository, cldapLocator, authenticationEngine, machineTrustVault);
   const kerberosTicketCacheService = new KerberosTicketCacheService(repository, cldapLocator, kerberosKdcEngine);
+  const interactiveLogonEngine = new InteractiveLogonEngine(
+    machineStateEngine, machineSamEngine, kerberosTicketCacheService, lsassSessionEngine
+  );
   const drsuapiClientService = new DrsuapiClientService(rpcEngine, kerberosTicketCacheService);
   const httpServiceEngine = new HttpServiceEngine(
     repository, networkEngine, kerberosApEngine, kerberosTicketCacheService
@@ -95,6 +100,7 @@ export function createLabEngineBundle(
     lsassSessionEngine,
     machineStateEngine,
     machineSamEngine,
+    interactiveLogonEngine,
     networkEngine,
     directoryEngine,
     authenticationEngine,

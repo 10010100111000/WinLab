@@ -102,5 +102,6 @@
 | `machine.sam.user.create` / `set-password` / `set-enabled` / `delete` | `{ name / username, password?, enabled? }` | 本机 SAM 用户管理，密码 verifier 存入 `SecretVault`（`local-user-password`） |
 | `machine.sam.group.add-member` / `remove-member` | `{ group, member }` | 管理本机安全组成员（支持本机用户或域 SID） |
 | `auth` / `local.authenticate` | `{ username, password }` | Host 权威本机 SAM 交互登录（活动 DC 自动拒绝），校验 `SecretVault` 并注册 `LsassSessionEngine` 会话 |
+| `auth` / `interactive.logon` | `{ username, password }` | 统一交互登录入口：本机（`.\user`/`HOST\user`）走 `MachineSamEngine`，域（`DOMAIN\user`/`UPN`）走真实 DNS→CLDAP→Kerberos AS-REQ 并注册 `LsassSessionEngine` 会话 |
 
 

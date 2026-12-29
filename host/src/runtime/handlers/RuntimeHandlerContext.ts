@@ -19,6 +19,7 @@ import type { SmbServiceEngine } from "../../engine/protocol/SmbServiceEngine";
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from "../../engine/security/LsassSessionEngine";
 import type { MachineStateEngine } from "../../engine/machine/MachineStateEngine";
 import type { MachineSamEngine } from "../../engine/machine/MachineSamEngine";
+import type { InteractiveLogonEngine } from "../../engine/security/InteractiveLogonEngine";
 import type { RuntimeEngineRequestSchema } from "../protocol";
 
 export type RuntimeEngineRequest = z.infer<typeof RuntimeEngineRequestSchema>;
@@ -39,6 +40,7 @@ export interface RuntimeHandlerContext {
   readonly lsassSessionEngine: LsassSessionEngine;
   readonly machineStateEngine: MachineStateEngine;
   readonly machineSamEngine: MachineSamEngine;
+  readonly interactiveLogonEngine: InteractiveLogonEngine;
   readonly networkEngine: NetworkEngine;
   readonly directoryEngine: DirectoryEngine;
   readonly authenticationEngine: DirectoryAuthenticationEngine;

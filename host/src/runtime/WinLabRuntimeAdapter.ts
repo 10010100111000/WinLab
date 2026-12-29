@@ -45,6 +45,7 @@ import { handleDirectoryEngineRequest } from './handlers/directoryHandler';
 import { handleMachineEngineRequest } from './handlers/machineHandler';
 import { MachineStateEngine } from '../engine/machine/MachineStateEngine';
 import { MachineSamEngine } from '../engine/machine/MachineSamEngine';
+import { InteractiveLogonEngine } from '../engine/security/InteractiveLogonEngine';
 import { createLabEngineBundle, type LabEngineBundle } from './LabEngineBundle';
 
 const NETLOGON_RPC_PORT = 49160;
@@ -154,6 +155,7 @@ export class WinLabRuntimeAdapter {
   private readonly lsassSessionEngine: LsassSessionEngine;
   private readonly machineStateEngine: MachineStateEngine;
   private readonly machineSamEngine: MachineSamEngine;
+  private readonly interactiveLogonEngine: InteractiveLogonEngine;
   private machineStateUnsubscribe: (() => void) | null = null;
   private mountedMachineDisplayName = '';
   private netlogonEndpointKey: string | null = null;
@@ -177,6 +179,7 @@ export class WinLabRuntimeAdapter {
     this.lsassSessionEngine = bundle.lsassSessionEngine;
     this.machineStateEngine = bundle.machineStateEngine;
     this.machineSamEngine = bundle.machineSamEngine;
+    this.interactiveLogonEngine = bundle.interactiveLogonEngine;
     this.networkEngine = bundle.networkEngine;
     this.directoryEngine = bundle.directoryEngine;
     this.authenticationEngine = bundle.authenticationEngine;
@@ -662,6 +665,7 @@ export class WinLabRuntimeAdapter {
       lsassSessionEngine: this.lsassSessionEngine,
       machineStateEngine: this.machineStateEngine,
       machineSamEngine: this.machineSamEngine,
+      interactiveLogonEngine: this.interactiveLogonEngine,
       networkEngine: this.networkEngine,
       directoryEngine: this.directoryEngine,
       authenticationEngine: this.authenticationEngine,

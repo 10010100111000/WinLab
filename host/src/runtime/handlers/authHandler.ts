@@ -6,6 +6,45 @@ export async function handleAuthEngineRequest(
 ): Promise<boolean> {
   const { requestCorrelationId } = ctx;
     if (req.engine === 'auth') {
+      if (req.operation === 'interactive.logon') {
+        const username = req.arguments.username;
+        const password = req.arguments.password;
+        if (typeof username !== 'string' || typeof password !== 'string') {
+          ctx.sendResponse({
+            ok: false,
+            error: { code: 'InvalidMessage', message: 'username and password are required for interactive logon.', retryable: false }
+          });
+          return true;
+        }
+        const result = await ctx.interactiveLogonEngine.logon(
+          ctx.identity.labId,
+          ctx.identity.machineId,
+          ctx.identity.runtimeId,
+          { username, password },
+          requestCorrelationId
+        );
+        ctx.sendResponse(result.ok
+          ? {
+              ok: true,
+              result: {
+                authority: result.authority,
+                authPackage: result.authPackage,
+                principal: result.principal,
+                logonId: result.session.logonId,
+                ...(result.tgt ? { tgt: result.tgt } : {})
+              }
+            }
+          : {
+              ok: false,
+              error: {
+                code: result.code,
+                message: result.message,
+                ...(result.kerberosErrorCode !== undefined ? { kerberosErrorCode: result.kerberosErrorCode } : {}),
+                retryable: false
+              }
+            });
+        return true;
+      }
       if (req.operation === 'local.authenticate') {
         const username = req.arguments.username;
         const password = req.arguments.password;
