@@ -75,6 +75,13 @@ const MAX_TICKET_LIFETIME_MS = 10 * 60 * 60 * 1000;
 const MAX_RENEWABLE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REPLAY_ENTRIES = 2048;
 const SUPPORTED_ETYPES = [18, 17] as const;
+// userAccountControl bits (MS-ADTS §2.2.16)
+const UAC_ACCOUNTDISABLE = 0x0002;
+const UAC_TRUSTED_FOR_DELEGATION = 0x00080000;
+const UAC_NOT_DELEGATED = 0x00100000;
+const UAC_DONT_REQ_PREAUTH = 0x00400000;
+const UAC_TRUSTED_TO_AUTH_FOR_DELEGATION = 0x01000000;
+const PA_FOR_USER = 129;
 interface KerberosReplayRecord {
   expiresAt: number;
   sourceMachineId: string;
@@ -142,9 +149,7 @@ function getKdcTarget(lab: LabRecord, path: HostUdpDeliveryPath, now: number): K
     || facts.windowsServices.NTDS !== 'running' || facts.windowsServices.Kdc !== 'running') return null;
   const domain = state.domains[dc.domainId];
   const forest = domain && state.forests[domain.forestId];
-  const root = forest && state.domains[forest.rootDomainId];
-  if (!domain || !forest || !root || root.id !== domain.id
-    || Object.keys(state.domains).length !== 1 || Object.keys(state.domainControllers).length !== 1) return null;
+  if (!domain || !forest) return null;
   const replicas = Object.values(state.directoryReplicas).filter(replica =>
     replica.domainControllerId === dc.id && replica.partitionId === domain.namingContextPartitionId
       && replica.mode === 'writable');
@@ -295,7 +300,12 @@ function pacLogonInfo(
     lastFailedILogon: MAX_FILETIME,
     failedILogonCount: 0,
     reserved3: 0,
-    extraSids: [{ sid: PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY, attributes: PAC_GROUP_ATTRIBUTES }],
+    extraSids: [...new Set([
+      PAC_AUTHENTICATION_AUTHORITY_ASSERTED_IDENTITY,
+      ...Object.entries(user.attributes)
+        .filter(([name]) => name.toLowerCase() === 'sidhistory')
+        .flatMap(([, values]) => values.filter(value => value.type === 'sid').map(value => value.value))
+    ])].map(sid => ({ sid, attributes: PAC_GROUP_ATTRIBUTES })),
     resourceGroupIds: []
   };
 }

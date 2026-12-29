@@ -4,7 +4,7 @@ import type { LabRepository } from '../../storage/LabRepository';
 import { checkDirectoryObjectAccess, synchronizeDirectoryUsn } from './DirectoryCore';
 import { DirectoryAccessMask, DirectoryPasswordRight } from './access-check';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
-import { accountControlVersion, isDirectoryAuthContextCurrent } from './session-validation';
+import { accountControlVersion, isDirectoryAuthContextCurrent, localKerberosController } from './session-validation';
 import { DEFAULT_ACCOUNT_LOCKOUT_POLICY, evaluateAccountLockout, recordBadPassword, type AccountLockoutPolicy, type AccountLockoutState } from './AccountLockoutPolicy';
 import { decodeSecurityTemplateBase64 } from './SecurityTemplateFile';
 
@@ -674,12 +674,14 @@ export class DirectoryAuthenticationEngine {
       || !facts || facts.runtimeId !== runtimeId) {
       return { ok: false, code: 'RUNTIME_NOT_AUTHORIZED', message: 'The calling Runtime is not active for this Machine.' };
     }
-    if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established'
-      || !membership.machineTrustRef || membership.machineTrustRef.endpoint !== 'member') {
+    const local = localKerberosController(lab, callerMachineId);
+    if (local === null) return { ok: false, code: 'DOMAIN_CONTROLLER_UNAVAILABLE', message: 'The local KDC is unavailable.' };
+    if (!local && (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established'
+      || !membership.machineTrustRef || membership.machineTrustRef.endpoint !== 'member')) {
       return { ok: false, code: 'DOMAIN_MEMBERSHIP_REQUIRED', message: 'A joined Machine with an established Secure Channel is required.' };
     }
-    const domain = lab.runtimeState.domains[membership.domainId];
-    const dc = lab.runtimeState.domainControllers[membership.domainControllerId];
+    const domain = lab.runtimeState.domains[local?.domainId ?? membership?.domainId ?? ''];
+    const dc = local ?? lab.runtimeState.domainControllers[membership?.domainControllerId ?? ''];
     const dcMachine = dc && lab.runtimeState.machines[dc.machineId];
     const dcFacts = dc && lab.runtimeState.machineCapabilities[dc.machineId];
     if (!domain || !dc || dc.domainId !== domain.id || dc.promotionState !== 'active'
@@ -693,15 +695,17 @@ export class DirectoryAuthenticationEngine {
       item.domainControllerId === dc.id && item.partitionId === domain.namingContextPartitionId && item.mode === 'writable');
     if (replicas.length !== 1) return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The writable Domain naming context is unavailable.' };
     const replica = replicas[0];
-    const computer = replica.objects[membership.computerObjectId];
-    const memberRef = membership.machineTrustRef;
-    const dcRef = computer?.machineTrustRef;
-    if (!computer || computer.lifecycle !== 'live' || !computer.objectClasses.includes('computer')
-      || !computer.objectSid || !dcRef || dcRef.endpoint !== 'dc'
-      || dcRef.pairId !== memberRef.pairId || dcRef.generation !== memberRef.generation
-      || dcRef.id === memberRef.id || dcRef.format !== 'utf16le-machine-password'
-      || memberRef.format !== 'utf16le-machine-password') {
-      return { ok: false, code: 'DOMAIN_SECURE_CHANNEL_INVALID', message: 'The joined Machine no longer has a current paired Secure Channel.' };
+    if (!local && membership?.machineTrustRef) {
+      const computer = replica.objects[membership.computerObjectId];
+      const memberRef = membership.machineTrustRef;
+      const dcRef = computer?.machineTrustRef;
+      if (!computer || computer.lifecycle !== 'live' || !computer.objectClasses.includes('computer')
+        || !computer.objectSid || !dcRef || dcRef.endpoint !== 'dc'
+        || dcRef.pairId !== memberRef.pairId || dcRef.generation !== memberRef.generation
+        || dcRef.id === memberRef.id || dcRef.format !== 'utf16le-machine-password'
+        || memberRef.format !== 'utf16le-machine-password') {
+        return { ok: false, code: 'DOMAIN_SECURE_CHANNEL_INVALID', message: 'The joined Machine no longer has a current paired Secure Channel.' };
+      }
     }
     const users = Object.values(replica.objects).filter(object => object.lifecycle === 'live'
       && object.objectClasses.includes('user') && !object.objectClasses.includes('computer')

@@ -20,6 +20,40 @@ export interface LdapBindRequest {
   password: string;
 }
 
+export interface LdapSaslBindRequest {
+  kind: 'sasl-bind';
+  messageId: number;
+  version: number;
+  name: string;
+  mechanism: string;
+  credentials: Uint8Array;
+}
+
+export interface LdapAttributeValues {
+  type: string;
+  values: string[];
+}
+
+export interface LdapAddRequest {
+  kind: 'add';
+  messageId: number;
+  dn: string;
+  attributes: LdapAttributeValues[];
+}
+
+export interface LdapModifyRequest {
+  kind: 'modify';
+  messageId: number;
+  dn: string;
+  changes: Array<{ operation: 'add' | 'delete' | 'replace'; attribute: LdapAttributeValues }>;
+}
+
+export interface LdapDeleteRequest {
+  kind: 'delete';
+  messageId: number;
+  dn: string;
+}
+
 export interface LdapSearchRequest {
   kind: 'search';
   messageId: number;
@@ -39,10 +73,12 @@ export interface LdapUnbindRequest {
   messageId: number;
 }
 
-export type LdapRequest = LdapBindRequest | LdapSearchRequest | LdapUnbindRequest;
+export type LdapRequest = LdapBindRequest | LdapSaslBindRequest | LdapSearchRequest
+  | LdapAddRequest | LdapModifyRequest | LdapDeleteRequest | LdapUnbindRequest;
 
 export type LdapResponse =
-  | { kind: 'bind'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string }
+  | { kind: 'bind'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string; serverSaslCreds?: Uint8Array }
+  | { kind: 'add' | 'modify' | 'delete'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string }
   | { kind: 'search-entry'; messageId: number; objectName: string; attributes: Array<{ type: string; values: Uint8Array[] }> }
   | { kind: 'search-done'; messageId: number; resultCode: number; matchedDn: string; diagnosticMessage: string; estimatedSize?: number; cookie?: Uint8Array };
 
@@ -333,6 +369,53 @@ export function encodeBindRequest(messageId: number, name: string, password: str
   return payload;
 }
 
+export function encodeSaslBindRequest(
+  messageId: number, mechanism: string, credentials: Uint8Array, name = ''
+): Uint8Array {
+  requireWire(mechanism.length > 0 && mechanism.length <= 64, 2, 'Invalid SASL mechanism.');
+  const sasl = tlv(0xa3, octets(mechanism), octets(credentials));
+  const operation = tlv(0x60, integer(3), octets(name), sasl);
+  const payload = ldapMessage(messageId, operation);
+  requireWire(payload.length <= MAX_PDU, 2, 'LDAP SASL Bind request exceeds the PDU limit.');
+  return payload;
+}
+
+function encodeAttributeValues(attribute: LdapAttributeValues): Uint8Array {
+  requireWire(attribute.type.length > 0 && attribute.type.length <= 128
+    && attribute.values.length <= 64
+    && attribute.values.every(value => value.length <= 2048), 2, 'Invalid LDAP attribute values.');
+  return sequence(octets(attribute.type), tlv(0x31, ...attribute.values.map(value => octets(value))));
+}
+
+export function encodeAddRequest(messageId: number, dn: string, attributes: LdapAttributeValues[]): Uint8Array {
+  requireWire(dn.length > 0 && dn.length <= 2048 && attributes.length >= 1 && attributes.length <= 64,
+    2, 'Invalid LDAP Add request.');
+  const operation = tlv(0x68, octets(dn), sequence(...attributes.map(encodeAttributeValues)));
+  const payload = ldapMessage(messageId, operation);
+  requireWire(payload.length <= MAX_PDU, 2, 'LDAP Add request exceeds the PDU limit.');
+  return payload;
+}
+
+export function encodeModifyRequest(
+  messageId: number,
+  dn: string,
+  changes: LdapModifyRequest['changes']
+): Uint8Array {
+  requireWire(dn.length > 0 && dn.length <= 2048 && changes.length >= 1 && changes.length <= 64,
+    2, 'Invalid LDAP Modify request.');
+  const operations = { add: 0, delete: 1, replace: 2 } as const;
+  const operation = tlv(0x66, octets(dn), sequence(...changes.map(change =>
+    sequence(integer(operations[change.operation], 0x0a), encodeAttributeValues(change.attribute)))));
+  const payload = ldapMessage(messageId, operation);
+  requireWire(payload.length <= MAX_PDU, 2, 'LDAP Modify request exceeds the PDU limit.');
+  return payload;
+}
+
+export function encodeDeleteRequest(messageId: number, dn: string): Uint8Array {
+  requireWire(dn.length > 0 && dn.length <= 2048, 2, 'Invalid LDAP Delete request.');
+  return ldapMessage(messageId, tlv(0x4a, encoder.encode(dn)));
+}
+
 export function encodeSearchRequest(input: {
   messageId: number;
   baseDn: string;
@@ -386,11 +469,20 @@ export function decodeLdapRequest(payload: Uint8Array): LdapRequest {
     const authentication = body.readAny();
     body.finish();
     requireWire(version === 3, 2, 'Only LDAP version 3 is supported.');
-    requireWire(authentication.tag === 0x80, 7, 'Only LDAP simple Bind authentication is supported.');
-    let password: string;
-    try { password = decoder.decode(authentication.value); }
-    catch { throw new LdapWireError(2, 'LDAP Bind password is not valid UTF-8.'); }
-    request = { kind: 'bind', messageId, version, name, password };
+    if (authentication.tag === 0xa3) {
+      const sasl = new Reader(authentication.value);
+      const mechanism = sasl.str();
+      const credentials = sasl.done ? new Uint8Array() : sasl.take(0x04);
+      sasl.finish();
+      requireWire(mechanism.length > 0 && mechanism.length <= 64, 2, 'Invalid SASL mechanism.');
+      request = { kind: 'sasl-bind', messageId, version, name, mechanism, credentials };
+    } else {
+      requireWire(authentication.tag === 0x80, 7, 'The LDAP Bind authentication method is not supported.');
+      let password: string;
+      try { password = decoder.decode(authentication.value); }
+      catch { throw new LdapWireError(2, 'LDAP Bind password is not valid UTF-8.'); }
+      request = { kind: 'bind', messageId, version, name, password };
+    }
   } else if (operation.tag === 0x63) {
     const body = new Reader(operation.value);
     const baseDn = body.str();
@@ -420,6 +512,46 @@ export function decodeLdapRequest(payload: Uint8Array): LdapRequest {
       scope: scopeValue === 0 ? 'base' : scopeValue === 1 ? 'one-level' : 'subtree',
       sizeLimit, timeLimit, typesOnly, filter, attributes, pageSize, cookie
     };
+  } else if (operation.tag === 0x68 || operation.tag === 0x66) {
+    const body = new Reader(operation.value);
+    const dn = body.str();
+    requireWire(dn.length > 0 && dn.length <= 2048, 2, 'Invalid LDAP write DN.');
+    const list = body.child(0x30);
+    body.finish();
+    const readAttribute = (reader: Reader): LdapAttributeValues => {
+      const type = reader.str();
+      const valuesReader = reader.child(0x31);
+      const values: string[] = [];
+      while (!valuesReader.done) values.push(valuesReader.str());
+      reader.finish();
+      requireWire(type.length > 0 && type.length <= 128 && values.length <= 64, 2, 'Invalid LDAP attribute values.');
+      return { type, values };
+    };
+    if (operation.tag === 0x68) {
+      const attributes: LdapAttributeValues[] = [];
+      while (!list.done) attributes.push(readAttribute(list.child(0x30)));
+      requireWire(attributes.length >= 1 && attributes.length <= 64, 2, 'Invalid LDAP Add request.');
+      request = { kind: 'add', messageId, dn, attributes };
+    } else {
+      const names = ['add', 'delete', 'replace'] as const;
+      const changes: LdapModifyRequest['changes'] = [];
+      while (!list.done) {
+        const change = list.child(0x30);
+        const op = change.number(0x0a);
+        requireWire(op <= 2, 2, 'Invalid LDAP Modify operation.');
+        const attribute = readAttribute(change.child(0x30));
+        change.finish();
+        changes.push({ operation: names[op], attribute });
+      }
+      requireWire(changes.length >= 1 && changes.length <= 64, 2, 'Invalid LDAP Modify request.');
+      request = { kind: 'modify', messageId, dn, changes };
+    }
+  } else if (operation.tag === 0x4a) {
+    let dn: string;
+    try { dn = decoder.decode(operation.value); }
+    catch { throw new LdapWireError(2, 'LDAP Delete DN is not valid UTF-8.'); }
+    requireWire(dn.length > 0 && dn.length <= 2048, 2, 'Invalid LDAP Delete DN.');
+    request = { kind: 'delete', messageId, dn };
   } else if (operation.tag === 0x42) {
     requireWire(operation.value.length === 0, 2, 'LDAP Unbind must have an empty value.');
     request = { kind: 'unbind', messageId };
@@ -436,8 +568,20 @@ export function decodeLdapRequest(payload: Uint8Array): LdapRequest {
   return request;
 }
 
-export function encodeBindResponse(messageId: number, resultCode: number, diagnosticMessage = '', matchedDn = ''): Uint8Array {
-  return ldapMessage(messageId, tlv(0x61, integer(resultCode, 0x0a), octets(matchedDn), octets(diagnosticMessage)));
+export function encodeBindResponse(
+  messageId: number, resultCode: number, diagnosticMessage = '', matchedDn = '',
+  serverSaslCreds?: Uint8Array
+): Uint8Array {
+  return ldapMessage(messageId, tlv(0x61, integer(resultCode, 0x0a), octets(matchedDn), octets(diagnosticMessage),
+    ...(serverSaslCreds ? [tlv(0x87, serverSaslCreds)] : [])));
+}
+
+export function encodeWriteResponse(
+  kind: 'add' | 'modify' | 'delete', messageId: number, resultCode: number,
+  diagnosticMessage = '', matchedDn = ''
+): Uint8Array {
+  const tags = { add: 0x69, modify: 0x67, delete: 0x6b } as const;
+  return ldapMessage(messageId, tlv(tags[kind], integer(resultCode, 0x0a), octets(matchedDn), octets(diagnosticMessage)));
 }
 
 export function encodeSearchEntry(messageId: number, objectName: string, attributes: Array<{ type: string; values: Uint8Array[] }>): Uint8Array {
@@ -468,14 +612,20 @@ export function decodeLdapResponse(payload: Uint8Array): LdapResponse {
   const messageId = message.number();
   const operation = message.readAny();
   let response: LdapResponse;
-  if (operation.tag === 0x61 || operation.tag === 0x65) {
+  if (operation.tag === 0x61 || operation.tag === 0x65
+    || operation.tag === 0x69 || operation.tag === 0x67 || operation.tag === 0x6b) {
     const body = new Reader(operation.value);
     const resultCode = body.number(0x0a);
     const matchedDn = body.str();
     const diagnosticMessage = body.str();
+    let serverSaslCreds: Uint8Array | undefined;
+    if (!body.done) serverSaslCreds = body.take(0x87);
     body.finish();
     if (operation.tag === 0x61) {
-      response = { kind: 'bind', messageId, resultCode, matchedDn, diagnosticMessage };
+      response = { kind: 'bind', messageId, resultCode, matchedDn, diagnosticMessage, serverSaslCreds };
+    } else if (operation.tag !== 0x65) {
+      const kinds = { 0x69: 'add', 0x67: 'modify', 0x6b: 'delete' } as const;
+      response = { kind: kinds[operation.tag as 0x69 | 0x67 | 0x6b], messageId, resultCode, matchedDn, diagnosticMessage };
     } else {
       let estimatedSize: number | undefined;
       let cookie: Uint8Array | undefined;

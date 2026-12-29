@@ -400,6 +400,7 @@
     if (!isObject(state) || !isObject(state.meta)) return Promise.reject(fail('SnapshotInvalid', 'WinLab produced an invalid initial state.'));
     attached = true;
     runtimeStatus = 'ready';
+    WS.store?.on?.('change:local', publishMachineFacts);
     send('runtime.initialized', {
       ownershipMode: initPayload.ownershipMode,
       startupMode: initPayload.startupMode,
@@ -416,6 +417,14 @@
   function collectMachineFacts() {
     const roleIds = ['AD-Domain-Services', 'DNS', 'DHCP', 'Web-Server', 'File-Services', 'Hyper-V'];
     const installedRoles = roleIds.filter(id => WS.features && WS.features.isInstalled(id));
+    // Report direct domain principals only. Built-in SIDs survive local group renames.
+    const groups = WS.state?.local?.groups;
+    const localGroupMembership = Array.isArray(groups) ? Object.fromEntries(
+      ['S-1-5-32-544', 'S-1-5-32-555'].map(sid => {
+        const members = groups.find(group => group.sid === sid)?.domainMembers || [];
+        return [sid, members.map(member => ({ sid: member.sid.toUpperCase(), name: member.name }))];
+      })
+    ) : undefined;
     const windowsServices = {};
     const serviceIds = ['NTDS', 'DNS', 'Netlogon', 'Kdc', 'ADWS', 'LanmanServer', 'W3SVC'];
     for (const id of serviceIds) {
@@ -428,6 +437,7 @@
       revision: ++machineFactsRevision,
       capturedAt: Date.now(),
       installedRoles,
+      ...(localGroupMembership ? { localGroupMembership } : {}),
       windowsServices
     };
   }

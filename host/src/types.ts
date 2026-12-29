@@ -61,7 +61,15 @@ export interface DomainMembershipPreparation {
   machineTrustRef?: MachineTrustReference;
 }
 
+export interface SmbShare {
+  name: string;
+  path: string;
+  type: 'disk' | 'print' | 'ipc';
+  domainControllerId?: DomainControllerId;
+}
+
 export interface MachineRuntimeStateBase {
+  smbShares?: SmbShare[];
   domainMembership?: DomainMembershipPreparation;
   machineId: MachineId;
   revision: number;
@@ -401,6 +409,7 @@ export type DirectoryAttributeValue =
   | { type: 'binary-base64'; value: string };
 
 export interface MachineCapabilitySnapshot {
+  localGroupMembership?: import('./engine/security/LocalGroupMembership').LocalGroupMembership;
   machineId: MachineId;
   runtimeId: string;
   providerId: 'winlab';
@@ -413,6 +422,8 @@ export interface MachineCapabilitySnapshot {
 export interface ForestState {
   id: ForestId;
   rootDomainId: DomainId;
+  schemaMasterDcId?: DomainControllerId;
+  domainNamingMasterDcId?: DomainControllerId;
   schemaPartitionId: DirectoryPartitionId;
   configurationPartitionId: DirectoryPartitionId;
   functionalLevel?: string;
@@ -439,6 +450,8 @@ export interface DomainState {
   domainGuid: string;
   domainSid: string;
   ridAllocation: RidAllocationState;
+  pdcEmulatorDcId?: DomainControllerId;
+  infrastructureMasterDcId?: DomainControllerId;
   functionalLevel?: string;
 }
 

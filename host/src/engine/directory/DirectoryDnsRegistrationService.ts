@@ -123,7 +123,8 @@ export function registerDirectoryDns(
   }
   const currentContext = dcContexts.find(item => item.dc.id === dc.id);
   if (!currentContext) return reject('DIRECTORY_DNS_NOT_READY', 'The current Domain Controller is not in the active DC set.');
-  const primaryContext = dcContexts.find(item => item.dc.id === domain.ridAllocation.ridMasterDcId) || dcContexts[0];
+  const pdcId = domain.pdcEmulatorDcId ?? domain.ridAllocation.ridMasterDcId;
+  const primaryContext = dcContexts.find(item => item.dc.id === pdcId) || dcContexts[0];
   const dnsName = domain.dnsName.toLowerCase();
   const msdcs = '_msdcs.' + dnsName;
   const domainDns = 'DC=DomainDnsZones,' + domainPartition.namingContextDn;
@@ -169,7 +170,7 @@ export function registerDirectoryDns(
         srv('_kerberos._tcp.dc', context, 88);
         srv('_kerberos._tcp.' + context.siteName + '._sites.dc', context, 88);
         srv('_ldap._tcp.' + domain.domainGuid.toLowerCase() + '.domains', context, 389);
-        if (context.dc.id === primaryContext.dc.id) srv('_ldap._tcp.pdc', context, 389);
+        if (context.dc.id === pdcId) srv('_ldap._tcp.pdc', context, 389);
         if (context.dc.isGlobalCatalog) {
           addA('gc', context.addresses);
           srv('_ldap._tcp.gc', context, 3268);

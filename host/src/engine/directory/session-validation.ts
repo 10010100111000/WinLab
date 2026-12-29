@@ -1,6 +1,22 @@
 import type { LabRecord, DirectoryObjectRecord, DirectoryReplicaState } from '../../types';
 import type { DirectoryAuthContext } from './DirectoryAuthenticationEngine';
 
+// Undefined denotes a non-DC. A DC outside the KDC's supported scope must
+// never fall back to member credentials, even if membership data remains.
+export function localKerberosController(lab: LabRecord, machineId: string) {
+  const state = lab.runtimeState;
+  const controllers = Object.values(state.domainControllers).filter(item => item.machineId === machineId);
+  const dc = controllers[0];
+  if (!dc) return undefined;
+  const domain = state.domains[dc.domainId];
+  const facts = state.machineCapabilities[machineId];
+  if (controllers.length !== 1 || !domain || !state.forests[domain.forestId]
+    || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running'
+    || !facts?.installedRoles.includes('AD-Domain-Services')
+    || facts.windowsServices.NTDS !== 'running' || facts.windowsServices.Kdc !== 'running') return null;
+  return dc;
+}
+
 export function accountControlVersion(replica: DirectoryReplicaState, user: DirectoryObjectRecord): number {
   return replica.attributeReplicationMetadata[user.id + ':useraccountcontrol']?.version || 0;
 }
@@ -36,6 +52,7 @@ export function isDirectoryAuthContextCurrent(
   const uac = user.attributes.userAccountControl?.find(value => value.type === 'integer');
   if (uac?.type !== 'integer' || (uac.value & 2) !== 0) return false;
   if (context.authenticationType === 'kerberos') {
+    if (dcMachineId === machineId) return localKerberosController(lab, machineId)?.id === dc.id;
     const membership = machine.domainMembership;
     if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established'
       || membership.domainId !== context.domainId || membership.domainControllerId !== context.domainControllerId

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { LocalGroupMembershipSchema } from '../engine/security/LocalGroupMembership';
+import { registeredShares } from '../engine/protocol/SmbShareRegistry';
 import {
   MachineNetworkConfigSchema,
   NetworkAttachmentDefinitionSchema,
@@ -33,6 +35,12 @@ const MachineTrustReferenceSchema = z.object({
 }).strict();
 
 const MachineRuntimeBaseSchema = z.object({
+  smbShares: z.array(z.object({
+    name: z.string().min(1).max(80),
+    path: z.string().min(1),
+    type: z.enum(['disk', 'print', 'ipc']),
+    domainControllerId: id.optional()
+  })).optional(),
   domainMembership: z.object({
     kind: z.literal('account-provisioned'),
     phase: z.enum(['account-provisioned','account-enabled','joined']).optional(),
@@ -352,6 +360,7 @@ const DirectoryReplicaStateSchema = z.object({
   revision: z.number().int().nonnegative()
 });
 const MachineCapabilitySnapshotSchema = z.object({
+  localGroupMembership: LocalGroupMembershipSchema.optional(),
   machineId: id,
   runtimeId: id,
   providerId: z.literal('winlab'),
@@ -363,6 +372,8 @@ const MachineCapabilitySnapshotSchema = z.object({
 const ForestStateSchema = z.object({
   id,
   rootDomainId: id,
+  schemaMasterDcId: id.optional(),
+  domainNamingMasterDcId: id.optional(),
   schemaPartitionId: id,
   configurationPartitionId: id,
   functionalLevel: z.string().min(1).max(64).optional()
@@ -386,6 +397,8 @@ const DomainStateSchema = z.object({
   domainGuid: z.string().uuid(),
   domainSid: z.string().min(1).max(128),
   ridAllocation: RidAllocationStateSchema,
+  pdcEmulatorDcId: id.optional(),
+  infrastructureMasterDcId: id.optional(),
   functionalLevel: z.string().min(1).max(64).optional()
 });
 const DirectoryPartitionStateSchema = z.object({
@@ -1045,6 +1058,12 @@ export const LabRecordSchema = LabRecordBaseSchema.superRefine((lab, context) =>
   for (const nodeId of Object.keys(layout.nodes)) {
     if (!resourceIds.has(nodeId)) issue(['layout', 'nodes', nodeId], 'Topology layout node must reference a Lab resource.');
   }
+}).transform(lab => {
+  // Apply ownership cleanup on every LabRecord write, including DC removal and restore.
+  for (const machine of Object.values(lab.runtimeState.machines)) {
+    if (machine.smbShares) machine.smbShares = registeredShares(lab.runtimeState, machine.machineId);
+  }
+  return lab;
 });
 
 export type ValidatedLabRecord = z.infer<typeof LabRecordSchema>;

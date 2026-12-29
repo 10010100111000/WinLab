@@ -79,7 +79,11 @@ const HIGH_VALUE_GROUP_NAMES = new Set([
   'schema admins',
   'domain controllers',
   'account operators',
-  'backup operators'
+  'backup operators',
+  'server operators',
+  'print operators',
+  'dnsadmins',
+  'cert publishers'
 ]);
 
 function firstStringAttr(obj: DirectoryObjectRecord, ...names: string[]): string | undefined {

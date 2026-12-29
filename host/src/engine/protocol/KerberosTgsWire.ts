@@ -219,6 +219,7 @@ export interface KerberosKdcReqBody {
   rtime?: Date;
   nonce: number;
   etypes: number[];
+  additionalTickets?: KerberosTicket[];
 }
 
 export interface KerberosTgsReq {
@@ -388,7 +389,10 @@ export function encodeKdcReqBody(value: KerberosKdcReqBody): Uint8Array {
     derExplicit(5, derGeneralizedTime(value.till)),
     ...(value.rtime ? [derExplicit(6, derGeneralizedTime(value.rtime))] : []),
     derExplicit(7, derInteger(value.nonce)),
-    derExplicit(8, derSequence(...value.etypes.map(derInteger)))
+    derExplicit(8, derSequence(...value.etypes.map(derInteger))),
+    ...(value.additionalTickets?.length
+      ? [derExplicit(11, derSequence(...value.additionalTickets.map(encodeTicket)))]
+      : [])
   );
 }
 
@@ -414,10 +418,22 @@ function decodeKdcReqBody(reader: KerberosDerReader): KerberosKdcReqBody {
     values.finish();
     return result;
   });
+  const additionalTickets = sequence.peekTag() === 0xab ? readContext(sequence, 11, value => {
+    const values = value.readSequence();
+    const result: KerberosTicket[] = [];
+    while (!values.done) {
+      requireTgs(result.length < 4, 'Kerberos KDC request contains too many additional tickets.');
+      const element = values.readElement(0x61);
+      result.push(decodeTicket(derTlv(0x61, element.value)));
+    }
+    values.finish();
+    return result;
+  }) : undefined;
   sequence.finish();
   requireTgs(etypes.length > 0, 'Kerberos KDC request must offer at least one encryption type.');
   return { kdcOptions: options.value, ...(cname ? { cname } : {}), realm, sname,
-    ...(from ? { from } : {}), till, ...(rtime ? { rtime } : {}), nonce, etypes };
+    ...(from ? { from } : {}), till, ...(rtime ? { rtime } : {}), nonce, etypes,
+    ...(additionalTickets?.length ? { additionalTickets } : {}) };
 }
 
 export function encodeTgsReq(value: KerberosTgsReq): Uint8Array {

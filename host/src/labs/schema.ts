@@ -96,6 +96,7 @@ export type CheckRule =
       label: string;
     }
   | { type: 'adReplication'; domainName: string; sourceDc: string; targetDc: string; label: string }
+  | { type: 'gpo'; domainName: string; name: string; linkedToOu?: string; label: string }
   | { type: 'dnsZone'; machine: string; zoneName: string; adIntegrated?: boolean; label: string }
   | {
       type: 'dnsRecord';
@@ -154,6 +155,13 @@ export const CheckRuleSchema: z.ZodType<CheckRule> = z.lazy(() =>
       domainName: z.string().min(1),
       sourceDc: z.string().min(1),
       targetDc: z.string().min(1),
+      label: z.string().min(1)
+    }),
+    z.object({
+      type: z.literal('gpo'),
+      domainName: z.string().min(1),
+      name: z.string().min(1),
+      linkedToOu: z.string().min(1).optional(),
       label: z.string().min(1)
     }),
     z.object({

@@ -250,6 +250,64 @@ async function evalRule(
       };
     }
 
+    case 'gpo': {
+      const domains = Object.values(ctx.lab.runtimeState.domains);
+      const targetDomain = domains.find(d => eqIgnoreCase(d.dnsName, rule.domainName));
+      if (!targetDomain) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `Domain "${rule.domainName}" does not exist.` }]
+        };
+      }
+      let gpoFound = false;
+      let linkFound = !rule.linkedToOu;
+      for (const replica of Object.values(ctx.lab.runtimeState.directoryReplicas)) {
+        const gpos = Object.values(replica.objects).filter(obj =>
+          obj.objectClasses.some(c => eqIgnoreCase(c, 'groupPolicyContainer')) &&
+          eqIgnoreCase(
+            typeof obj.attributes.displayName?.[0]?.value === 'string'
+              ? obj.attributes.displayName[0].value
+              : '',
+            rule.name
+          )
+        );
+        if (gpos.length) gpoFound = true;
+        if (rule.linkedToOu && gpos.length) {
+          const gpoIds = new Set(gpos.map(gpo => gpo.id));
+          const scope = Object.values(replica.objects).find(obj =>
+            obj.objectClasses.some(c => eqIgnoreCase(c, 'organizationalUnit')) &&
+            eqIgnoreCase(
+              typeof obj.attributes.ou?.[0]?.value === 'string' ? obj.attributes.ou[0].value : '',
+              rule.linkedToOu
+            )
+          );
+          if (scope && Object.values(replica.linkedValues ?? {}).some(link =>
+            link.kind === 'gpo-link' &&
+            link.sourceObjectId === scope.id &&
+            gpoIds.has(link.targetObjectId)
+          )) {
+            linkFound = true;
+          }
+        }
+        if (gpoFound && linkFound) break;
+      }
+      const passed = gpoFound && linkFound;
+      return {
+        passed,
+        items: [
+          {
+            label: rule.label,
+            passed,
+            detail: passed
+              ? undefined
+              : !gpoFound
+                ? `GPO "${rule.name}" was not found in ${rule.domainName}.`
+                : `GPO "${rule.name}" exists but is not linked to OU "${rule.linkedToOu}".`
+          }
+        ]
+      };
+    }
+
     case 'adReplication': {
       const dcs = Object.values(ctx.lab.runtimeState.domainControllers);
       const src = dcs.find(dc => dc.machineId === rule.sourceDc);

@@ -16,7 +16,7 @@ import {
   type LabMode,
   type LabProgressState
 } from './labs/labPresentation';
-import { ADD_SECOND_DC_LAB } from './labs/presets/add-second-dc';
+import { LAB_PRESETS, labPresetIdFromUrl, resolveLabPreset } from './labs/presets';
 import {
   evaluateCheckRule,
   type CheckEvaluationResult
@@ -86,7 +86,12 @@ export default function App() {
   const checkTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const spec = ADD_SECOND_DC_LAB;
+  // Lab selection: ?lab=<id> picks a preset from the registry;
+  // missing/unknown ids fall back to the default first-domain lab.
+  const spec = useMemo(
+    () => resolveLabPreset(labPresetIdFromUrl(window.location.search)),
+    []
+  );
 
   const [lab, setLab] = useState<LabRecord | null>(null);
   const [activeMachineId, setActiveMachineId] = useState('');
@@ -168,7 +173,13 @@ export default function App() {
   // Load or initialize LabRecord
   useEffect(() => {
     let cancelled = false;
-    repository.loadOrCreateDefault()
+    // Each preset owns its LabRecord (metadata.id === spec.id), so labs
+    // never share machines or directory state. The legacy default lab
+    // keeps its migration path; other presets load or provision fresh.
+    const loadRecord = spec.id === 'ad-lab-default'
+      ? repository.loadOrCreateDefault()
+      : repository.getLab(spec.id).catch(() => resetLabToSpecBaseline(spec, repository));
+    loadRecord
       .then(async record => {
         if (cancelled) return;
         machineTransitionRef.current = false;
@@ -602,6 +613,14 @@ export default function App() {
       {/* LabTitleBar */}
       <LabTitleBar
         title={spec.title}
+        labs={LAB_PRESETS.map(preset => ({ id: preset.id, title: preset.title }))}
+        currentLabId={spec.id}
+        onSelectLab={labId => {
+          if (labId === spec.id) return;
+          const url = new URL(window.location.href);
+          url.searchParams.set('lab', labId);
+          window.location.assign(url.toString());
+        }}
         onOpenCredentials={() => setCredOpen(true)}
         onOpenReset={() => setResetOpen(true)}
       />

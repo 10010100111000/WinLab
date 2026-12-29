@@ -2,7 +2,8 @@ import { KerberosDerError } from './KerberosDer';
 
 export const SMB2_COMMAND = {
   NEGOTIATE: 0x0000,
-  SESSION_SETUP: 0x0001
+  SESSION_SETUP: 0x0001,
+  TREE_CONNECT: 0x0003
 } as const;
 
 export const SMB2_STATUS = {
@@ -391,4 +392,36 @@ export function encodeSmb2ErrorResponse(requestHeader: Smb2Header, status: numbe
   result.set(header);
   result.set(body, header.length);
   return result;
+}
+
+export function encodeTreeConnectRequest(sessionId: bigint, unc: string): Uint8Array {
+  requireSmb(unc.length <= 512, 'UNC path too long.');
+  const data = new Uint8Array(72 + unc.length * 2);
+  data.set(encodeHeader({ command: SMB2_COMMAND.TREE_CONNECT, messageId: 3n, processId: 0xfeff,
+    sessionId, treeId: 0, nextCommand: 0, flags: 0, status: 0 }, 0, sessionId, false));
+  writeU16(data, 64, 9);
+  writeU16(data, 68, 72);
+  writeU16(data, 70, unc.length * 2);
+  for (let i = 0; i < unc.length; i++) writeU16(data, 72 + 2 * i, unc.charCodeAt(i));
+  return data;
+}
+
+export function decodeTreeConnectPath(data: Uint8Array) {
+  requireSmb(data.length >= 72 && readU16(data, 64) === 9 && readU16(data, 66) === 0, 'Invalid TREE_CONNECT.');
+  const offset = readU16(data, 68), length = readU16(data, 70);
+  requireSmb(offset >= 72 && length % 2 === 0 && offset + length <= data.length, 'Invalid UNC buffer.');
+  const unc = new TextDecoder('utf-16le', { fatal: true }).decode(data.subarray(offset, offset + length));
+  const parts = /^\\\\([^\\/\0]+)\\([^\\/\0]+)$/.exec(unc);
+  requireSmb(!!parts, 'Invalid UNC path.');
+  return { host: parts![1], share: parts![2] };
+}
+
+export function encodeTreeConnectResponse(header: Smb2Header, treeId: number) {
+  const data = new Uint8Array(80);
+  data.set(encodeHeader(header, 0, header.sessionId));
+  writeU32(data, 36, treeId);
+  writeU16(data, 64, 16);
+  data[66] = 1; // SMB2_SHARE_TYPE_DISK
+  writeU32(data, 76, 0x120089); // FILE_GENERIC_READ
+  return data;
 }

@@ -1,3 +1,4 @@
+import { registerControllerShares } from '../protocol/SmbShareRegistry';
 import type {
   DirectoryObjectRecord,
   DirectoryPartitionState,
@@ -429,6 +430,7 @@ function promoteAdditionalDc(
   }
   lab.runtimeState.sysvolReplicas[targetDcId] = sysvolReplica;
   lab.runtimeState.domainControllers[targetDcId] = dc;
+  registerControllerShares(lab.runtimeState, dc);
   target.revision += 1;
   lab.runtimeState.directoryRevision += 1;
   lab.metadata.runtimeRevision += 1;
@@ -656,6 +658,10 @@ function createForest(
   const enterpriseAdmins = addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Enterprise Admins', 519, 'universal');
   addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Group Policy Creator Owners', 520, 'global');
 
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Cert Publishers', 517, 'domain-local');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Enterprise Read-only Domain Controllers', 498, 'universal');
+  addGroup(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'DnsAdmins', 1101, 'domain-local');
+
   const builtinAdministrators = addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', 'Administrators', builtin, {
     sAMAccountName: stringValue('Administrators'),
     groupType: integerValue(-2147483644)
@@ -672,6 +678,19 @@ function createForest(
     sAMAccountName: stringValue('Remote Desktop Users'),
     groupType: integerValue(-2147483644)
   }, { objectSid: 'S-1-5-32-555' });
+
+  for (const [name, rid] of [
+    ['Account Operators', 548],
+    ['Server Operators', 549],
+    ['Print Operators', 550],
+    ['Backup Operators', 551],
+    ['Pre-Windows 2000 Compatible Access', 554]
+  ] as const) {
+    addObject(domainReplica, domainPartitionId, domainSid, now, usnAllocator, ['top', 'group'], 'CN', name, builtin, {
+      sAMAccountName: stringValue(name),
+      groupType: integerValue(-2147483644)
+    }, { objectSid: 'S-1-5-32-' + rid });
+  }
 
   const administrator = addUser(domainReplica, domainPartitionId, domainSid, now, usnAllocator, users, 'Administrator', 500, 512, 513);
   // The built-in domain Administrator supports both down-level and UPN logon names.
@@ -733,6 +752,8 @@ function createForest(
   const forest: ForestState = {
     id: forestId,
     rootDomainId: domainId,
+    schemaMasterDcId: domainControllerId,
+    domainNamingMasterDcId: domainControllerId,
     schemaPartitionId,
     configurationPartitionId,
     functionalLevel
@@ -741,6 +762,8 @@ function createForest(
     id: domainId,
     forestId,
     kind: 'forest-root',
+    pdcEmulatorDcId: domainControllerId,
+    infrastructureMasterDcId: domainControllerId,
     namingContextPartitionId: domainPartitionId,
     rootObjectId: domainRoot.id,
     domainSid,
@@ -801,6 +824,7 @@ function createForest(
   lab.runtimeState.directoryReplicas[configurationReplica.id] = configurationReplica;
   lab.runtimeState.directoryReplicas[domainReplica.id] = domainReplica;
   lab.runtimeState.domainControllers[domainControllerId] = domainController;
+  registerControllerShares(lab.runtimeState, domainController);
   lab.runtimeState.sysvolReplicas[domainControllerId] = sysvol;
   lab.runtimeState.directoryRevision += 1;
   lab.metadata.runtimeRevision += 1;

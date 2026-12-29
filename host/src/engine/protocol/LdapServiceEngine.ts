@@ -4,18 +4,25 @@ import type { LabRepository } from '../../storage/LabRepository';
 import { DirectoryEngine, type DirectoryEngineResult } from '../directory/DirectoryEngine';
 import type { DirectoryAuthContext, DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { NetworkEngine, type HostUdpDeliveryPath } from '../network/NetworkEngine';
+import type { KerberosApAuthentication, KerberosApResult } from './KerberosApEngine';
 import {
   decodeLdapRequest,
   decodeLdapResponse,
+  encodeAddRequest,
   encodeBindRequest,
   encodeBindResponse,
+  encodeDeleteRequest,
   encodeGuidValue,
+  encodeModifyRequest,
+  encodeSaslBindRequest,
   encodeSearchDone,
   encodeSearchEntry,
   encodeSearchRequest,
   encodeSidValue,
   encodeUnbindRequest,
+  encodeWriteResponse,
   LdapWireError,
+  type LdapAttributeValues,
   type LdapFilter,
   type LdapRequest
 } from './LdapWire';
@@ -55,6 +62,64 @@ export interface LdapBoundConnection {
   domainId: string;
   serverAddress: string;
   expiresAt: number;
+  authenticationType?: 'password' | 'kerberos';
+  /** Negotiated SASL security layer; 'sign'/'seal' satisfy LDAP signing. */
+  securityLayer?: 'none' | 'sign' | 'seal';
+}
+
+export interface LdapKerberosApVerifier {
+  authenticate(
+    labId: string,
+    serviceMachineId: string,
+    expectedServicePrincipalName: string,
+    requestPayload: Uint8Array
+  ): Promise<KerberosApResult<KerberosApAuthentication>>;
+}
+
+export interface LdapServiceOptions {
+  kerberosAp?: LdapKerberosApVerifier;
+  /** Require a SASL sign/seal security layer on Kerberos binds. Default true. */
+  requireSigning?: boolean;
+}
+
+const SaslBindArgumentsSchema = z.object({
+  serverAddress: ipv4,
+  mechanism: z.enum(['GSSAPI', 'GSS-SPNEGO']).default('GSSAPI'),
+  /** Base64 Kerberos AP-REQ (or SPNEGO token wrapping one). */
+  apReq: z.string().min(1).max(65536),
+  /** RFC 4752 security layer the client offers after bind. */
+  securityLayer: z.enum(['none', 'sign', 'seal']).default('sign')
+}).strict();
+
+const LdapAttributeValuesSchema = z.object({
+  type: z.string().min(1).max(128),
+  values: z.array(z.string().max(2048)).max(64)
+}).strict();
+
+const WriteArgumentsSchema = z.discriminatedUnion('operation', [
+  z.object({
+    operation: z.literal('add'),
+    dn: z.string().min(1).max(2048),
+    attributes: z.array(LdapAttributeValuesSchema).min(1).max(64)
+  }).strict(),
+  z.object({
+    operation: z.literal('modify'),
+    dn: z.string().min(1).max(2048),
+    changes: z.array(z.object({
+      operation: z.enum(['add', 'delete', 'replace']),
+      attribute: LdapAttributeValuesSchema
+    }).strict()).min(1).max(64)
+  }).strict(),
+  z.object({
+    operation: z.literal('delete'),
+    dn: z.string().min(1).max(2048)
+  }).strict()
+]);
+
+export interface LdapWritePublicResult {
+  resultCode: number;
+  diagnosticMessage: string;
+  dn: string;
 }
 
 export interface LdapServiceError {
@@ -412,6 +477,58 @@ function encodeRootDseAttributes(
   return result;
 }
 
+function splitDn(dn: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  for (let index = 0; index < dn.length; index += 1) {
+    const char = dn[index];
+    if (char === '\\' && index + 1 < dn.length) {
+      current += char + dn[index + 1];
+      index += 1;
+    } else if (char === ',') {
+      parts.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function firstRdn(dn: string): { type: string; value: string } | null {
+  const first = splitDn(dn)[0];
+  if (!first) return null;
+  const eq = first.indexOf('=');
+  if (eq <= 0) return null;
+  return {
+    type: first.slice(0, eq).trim(),
+    value: first.slice(eq + 1).trim().replace(/\\(.)/g, '$1')
+  };
+}
+
+function parentDistinguishedName(dn: string): string | null {
+  const parts = splitDn(dn);
+  return parts.length > 1 ? parts.slice(1).join(',') : null;
+}
+
+const INTEGER_ATTRIBUTES = new Set([
+  'useraccountcontrol', 'primarygroupid', 'grouptype', 'versionnumber', 'flags', 'instancetype'
+]);
+
+function toDirectoryValue(attribute: string, value: string): DirectoryAttributeValue {
+  const name = attribute.toLowerCase();
+  if (INTEGER_ATTRIBUTES.has(name) && /^-?\d+$/.test(value)) {
+    return { type: 'integer', value: Number(value) };
+  }
+  if (['distinguishedname', 'member', 'memberof', 'manager'].includes(name)) {
+    return { type: 'dn', value };
+  }
+  if (name === 'objectsid') return { type: 'sid', value };
+  if (name === 'objectguid') return { type: 'guid', value };
+  return { type: 'string', value };
+}
+
 function publicEntry(entry: Extract<ReturnType<typeof decodeLdapResponse>, { kind: 'search-entry' }>): LdapSearchEntry {
   const attributes: Record<string, string[]> = {};
   for (const attribute of entry.attributes) {
@@ -428,7 +545,8 @@ export class LdapServiceEngine {
     private readonly networkEngine: NetworkEngine,
     private readonly directoryEngine: DirectoryEngine,
     private readonly authenticationEngine: DirectoryAuthenticationEngine,
-    private readonly now: () => number = () => Date.now()
+    private readonly now: () => number = () => Date.now(),
+    private readonly options: LdapServiceOptions = {}
   ) {}
 
   private async deliverRequest(
@@ -636,6 +754,286 @@ export class LdapServiceEngine {
       expiresAt: authenticated.session.expiresAt
     };
     return { ok: true, result: { connection, response: publicResult } };
+  }
+
+  /**
+   * SASL/GSSAPI Kerberos bind. The AP-REQ is verified by the existing
+   * KerberosApEngine against LDAP/<dc-fqdn>; the directory session is then
+   * issued by DirectoryAuthenticationEngine.authenticateKerberos, so account
+   * state, lockout and token construction share the existing authority.
+   * LDAP signing: when required (default), the client must negotiate the
+   * RFC 4752 sign or seal security layer; 'none' is rejected with
+   * unwillingToPerform, mirroring a DC with LDAP signing required.
+   */
+  async bindSasl(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    argumentsValue: unknown,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<LdapServiceResult<{ connection?: LdapBoundConnection; response: LdapBindPublicResult }>> {
+    const parsed = SaslBindArgumentsSchema.safeParse(argumentsValue);
+    if (!parsed.success) return fail('LDAP_INVALID_REQUEST', 'The LDAP SASL Bind arguments failed validation.');
+    if (!this.options.kerberosAp) {
+      return fail('LDAP_SASL_UNAVAILABLE', 'Kerberos SASL bind is not configured on this Host.');
+    }
+    let apReq: Uint8Array;
+    try { apReq = base64ToBytes(parsed.data.apReq); }
+    catch { return fail('LDAP_INVALID_REQUEST', 'The Kerberos AP-REQ is not valid Base64.'); }
+    const messageId = randomMessageId();
+    let requestPayload: Uint8Array;
+    try {
+      requestPayload = encodeSaslBindRequest(messageId, parsed.data.mechanism, apReq);
+    } catch (cause) {
+      return fail('LDAP_INVALID_REQUEST', cause instanceof Error ? cause.message : 'The LDAP SASL Bind request is invalid.');
+    }
+    const delivery = await this.deliverRequest(labId, callerMachineId, parsed.data.serverAddress, requestPayload, correlationId);
+    if (!delivery.ok) return delivery;
+    let request: LdapRequest;
+    try { request = decodeLdapRequest(requestPayload); }
+    catch (cause) { return fail('LDAP_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'The SASL Bind request could not be decoded.'); }
+    if (request.kind !== 'sasl-bind' || request.messageId !== messageId) {
+      return fail('LDAP_PROTOCOL_ERROR', 'The LDAP endpoint received an unexpected operation.');
+    }
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return fail('LDAP_SERVER_UNAVAILABLE', 'The Lab state could not be read.'); }
+    const target = activeDirectoryTarget(lab, delivery.result);
+    if (!target) return fail('LDAP_SERVER_UNAVAILABLE', 'The destination does not expose an active AD DS LDAP endpoint.');
+
+    const requireSigning = this.options.requireSigning !== false;
+    const layer = parsed.data.securityLayer;
+    const respond = async (
+      resultCode: number, diagnosticMessage: string,
+      extra?: Partial<LdapBindPublicResult>, connection?: LdapBoundConnection
+    ): Promise<LdapServiceResult<{ connection?: LdapBoundConnection; response: LdapBindPublicResult }>> => {
+      // RFC 4752 security-layer offer: layer byte + max buffer size (3 bytes).
+      const layerByte = layer === 'seal' ? 4 : layer === 'sign' ? 2 : 1;
+      const serverSaslCreds = resultCode === LDAP_RESULT.success
+        ? Uint8Array.from([layerByte, 0xff, 0xff, 0xff]) : undefined;
+      const payload = encodeBindResponse(messageId, resultCode, diagnosticMessage, '', serverSaslCreds);
+      const sent = await this.deliverResponse(labId, delivery.result, payload, correlationId);
+      if (!sent.ok) return sent;
+      const response = decodeLdapResponse(payload);
+      if (response.kind !== 'bind' || response.messageId !== messageId) {
+        return fail('LDAP_PROTOCOL_ERROR', 'The LDAP SASL Bind response did not match the request.');
+      }
+      return {
+        ok: true,
+        result: {
+          ...(connection ? { connection } : {}),
+          response: {
+            authenticated: response.resultCode === LDAP_RESULT.success,
+            resultCode: response.resultCode,
+            diagnosticMessage: response.diagnosticMessage,
+            serverAddress: parsed.data.serverAddress,
+            serverMachineId: target.machineId,
+            ...extra
+          }
+        }
+      };
+    };
+
+    if (requireSigning && layer === 'none') {
+      return respond(LDAP_RESULT.unwillingToPerform,
+        'The server requires LDAP signing; negotiate the SASL sign or seal security layer.');
+    }
+    const dnsHostName = rootDseAttributes(lab, target).dnsHostName?.[0];
+    if (!dnsHostName) {
+      return respond(LDAP_RESULT.serverDown, 'The Domain Controller has no DNS host name for the LDAP SPN.');
+    }
+    const verified = await this.options.kerberosAp.authenticate(
+      labId, target.machineId, 'LDAP/' + dnsHostName, request.credentials
+    );
+    if (!verified.ok) {
+      return respond(LDAP_RESULT.invalidCredentials, 'The Kerberos ticket could not be verified.');
+    }
+    const authenticated = await this.authenticationEngine.authenticateKerberos(
+      labId, callerMachineId, runtimeId, verified.result.clientSid
+    );
+    if (!authenticated.ok) {
+      const code = authenticated.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
+        ? LDAP_RESULT.serverDown : LDAP_RESULT.invalidCredentials;
+      return respond(code, 'The Kerberos principal could not be bound to a directory session.');
+    }
+    const context = this.authenticationEngine.getContext(
+      authenticated.session.sessionId, labId, callerMachineId, runtimeId
+    );
+    if (!context || context.domainControllerId !== target.dcId
+      || context.domainControllerMachineId !== target.machineId) {
+      this.authenticationEngine.revoke(authenticated.session.sessionId, labId, callerMachineId, runtimeId);
+      return respond(LDAP_RESULT.invalidCredentials,
+        'The Kerberos session was issued by a different Domain Controller than the LDAP endpoint.');
+    }
+    const connection: LdapBoundConnection = {
+      sessionId: authenticated.session.sessionId,
+      callerMachineId,
+      runtimeId,
+      domainControllerId: target.dcId,
+      domainControllerMachineId: target.machineId,
+      domainControllerRuntimeId: target.runtimeId,
+      domainId: target.domainId,
+      serverAddress: parsed.data.serverAddress,
+      expiresAt: authenticated.session.expiresAt,
+      authenticationType: 'kerberos',
+      securityLayer: layer
+    };
+    return respond(LDAP_RESULT.success, '', {
+      principalSid: authenticated.session.principalSid,
+      principalName: authenticated.session.principalName,
+      domainDnsName: authenticated.session.domainDnsName,
+      tokenSids: [...authenticated.session.tokenSids],
+      expiresAt: authenticated.session.expiresAt
+    }, connection);
+  }
+
+  /**
+   * Add/Modify/Delete through DirectoryEngine object.* operations, so the
+   * same ACL checks, replication and audit path apply as every other
+   * directory write. No LDAP-local mutation.
+   */
+  async write(
+    labId: string,
+    callerMachineId: string,
+    runtimeId: string,
+    connection: LdapBoundConnection,
+    authContext: DirectoryAuthContext,
+    argumentsValue: unknown,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<LdapServiceResult<LdapWritePublicResult>> {
+    const parsed = WriteArgumentsSchema.safeParse(argumentsValue);
+    if (!parsed.success) return fail('LDAP_INVALID_REQUEST', 'The LDAP write arguments failed validation.');
+    if (connection.callerMachineId !== callerMachineId || connection.runtimeId !== runtimeId
+      || connection.sessionId !== authContext.sessionId || connection.domainControllerId !== authContext.domainControllerId
+      || connection.domainControllerMachineId !== authContext.domainControllerMachineId
+      || connection.domainControllerRuntimeId !== authContext.domainControllerRuntimeId
+      || connection.expiresAt <= this.now()) {
+      return fail('LDAP_SESSION_INVALID', 'The LDAP Bind session is no longer valid.');
+    }
+    if (this.options.requireSigning !== false
+      && connection.authenticationType === 'kerberos'
+      && connection.securityLayer !== 'sign' && connection.securityLayer !== 'seal') {
+      return fail('LDAP_SIGNING_REQUIRED', 'LDAP signing is required for writes on this connection.');
+    }
+    const messageId = randomMessageId();
+    let requestPayload: Uint8Array;
+    try {
+      requestPayload = parsed.data.operation === 'add'
+        ? encodeAddRequest(messageId, parsed.data.dn, parsed.data.attributes)
+        : parsed.data.operation === 'modify'
+          ? encodeModifyRequest(messageId, parsed.data.dn, parsed.data.changes)
+          : encodeDeleteRequest(messageId, parsed.data.dn);
+    } catch (cause) {
+      return fail('LDAP_INVALID_REQUEST', cause instanceof Error ? cause.message : 'The LDAP write request is invalid.');
+    }
+    const delivery = await this.deliverRequest(labId, callerMachineId, connection.serverAddress, requestPayload, correlationId);
+    if (!delivery.ok) return delivery;
+    let lab: LabRecord;
+    try { lab = await this.repository.getLab(labId); }
+    catch { return fail('LDAP_SERVER_UNAVAILABLE', 'The Lab state could not be read.'); }
+    const target = activeDirectoryTarget(lab, delivery.result);
+    if (!target || target.dcId !== connection.domainControllerId
+      || target.machineId !== connection.domainControllerMachineId || target.runtimeId !== connection.domainControllerRuntimeId) {
+      return fail('LDAP_SERVER_UNAVAILABLE', 'The bound Domain Controller endpoint is no longer available.');
+    }
+    let request: LdapRequest;
+    try { request = decodeLdapRequest(requestPayload); }
+    catch (cause) { return fail('LDAP_PROTOCOL_ERROR', cause instanceof Error ? cause.message : 'The LDAP write request could not be decoded.'); }
+    if (request.kind !== parsed.data.operation || request.messageId !== messageId) {
+      return fail('LDAP_PROTOCOL_ERROR', 'The LDAP endpoint received an unexpected operation.');
+    }
+
+    const respond = async (resultCode: number, diagnosticMessage: string) => {
+      const payload = encodeWriteResponse(parsed.data.operation, messageId, resultCode, diagnosticMessage);
+      const sent = await this.deliverResponse(labId, delivery.result, payload, correlationId);
+      if (!sent.ok) return sent;
+      const response = decodeLdapResponse(payload);
+      if (response.kind !== parsed.data.operation || response.messageId !== messageId) {
+        return fail('LDAP_PROTOCOL_ERROR', 'The LDAP write response did not match the request.');
+      }
+      return {
+        ok: true as const,
+        result: { resultCode: response.resultCode, diagnosticMessage: response.diagnosticMessage, dn: parsed.data.dn }
+      };
+    };
+    const revision = () => this.repository.getLab(labId)
+      .then(current => current.runtimeState.directoryRevision);
+    const getObject = (dn: string) => this.directoryEngine.execute(
+      labId, callerMachineId, runtimeId, 'object.get',
+      { partitionId: target.partitionId, distinguishedName: dn }, correlationId, authContext
+    );
+
+    if (request.kind === 'add') {
+      const parentDn = parentDistinguishedName(request.dn);
+      const rdn = firstRdn(request.dn);
+      if (!parentDn || !rdn) return respond(LDAP_RESULT.invalidDNSyntax, 'The Add DN has no parent or RDN.');
+      const parent = await getObject(parentDn);
+      if (!parent.ok) return respond(LDAP_RESULT.noSuchObject, 'The parent object does not exist or is not visible.');
+      const objectClass = request.attributes
+        .find(attribute => attribute.type.toLowerCase() === 'objectclass')?.values
+        .map(value => value.toLowerCase())
+        .find(value => ['user', 'group', 'computer', 'organizationalunit', 'container'].includes(value));
+      if (!objectClass) return respond(LDAP_RESULT.unwillingToPerform, 'The Add entry must carry a supported objectClass.');
+      const attributes: Record<string, DirectoryAttributeValue[]> = {};
+      for (const attribute of request.attributes) {
+        if (attribute.type.toLowerCase() === 'objectclass') continue;
+        attributes[attribute.type] = attribute.values.map(value => toDirectoryValue(attribute.type, value));
+      }
+      const created = await this.directoryEngine.execute(
+        labId, target.machineId, target.runtimeId, 'object.create',
+        {
+          partitionId: target.partitionId,
+          parentObjectId: (parent.result as DirectoryObjectRecord).id,
+          objectClass: objectClass === 'organizationalunit' ? 'organizationalUnit' : objectClass,
+          rdnValue: rdn.value,
+          attributes,
+          expectedRevision: await revision()
+        },
+        correlationId, authContext
+      );
+      if (!created.ok) return respond(mapDirectoryFailure(created), created.error.message);
+      return respond(LDAP_RESULT.success, '');
+    }
+
+    const existing = await getObject(request.dn);
+    if (!existing.ok) return respond(LDAP_RESULT.noSuchObject, 'The object does not exist or is not visible.');
+    const object = existing.result as DirectoryObjectRecord;
+
+    if (request.kind === 'delete') {
+      const deleted = await this.directoryEngine.execute(
+        labId, target.machineId, target.runtimeId, 'object.delete',
+        { objectId: object.id, expectedRevision: await revision() },
+        correlationId, authContext
+      );
+      if (!deleted.ok) return respond(mapDirectoryFailure(deleted), deleted.error.message);
+      return respond(LDAP_RESULT.success, '');
+    }
+
+    // modify
+    const bag: Record<string, DirectoryAttributeValue[]> = {};
+    for (const change of request.changes) {
+      const key = Object.keys(object.attributes)
+        .find(name => name.toLowerCase() === change.attribute.type.toLowerCase()) || change.attribute.type;
+      const current = bag[key] ?? object.attributes[key] ?? [];
+      const incoming = change.attribute.values.map(value => toDirectoryValue(change.attribute.type, value));
+      if (change.operation === 'replace') {
+        bag[key] = incoming;
+      } else if (change.operation === 'add') {
+        const seen = new Set(current.map(value => JSON.stringify(value)));
+        bag[key] = [...current, ...incoming.filter(value => !seen.has(JSON.stringify(value)))];
+      } else {
+        const removing = new Set(incoming.map(value => JSON.stringify(value)));
+        bag[key] = change.attribute.values.length
+          ? current.filter(value => !removing.has(JSON.stringify(value))) : [];
+      }
+    }
+    const updated = await this.directoryEngine.execute(
+      labId, target.machineId, target.runtimeId, 'object.update',
+      { objectId: object.id, attributes: bag, expectedRevision: await revision() },
+      correlationId, authContext
+    );
+    if (!updated.ok) return respond(mapDirectoryFailure(updated), updated.error.message);
+    return respond(LDAP_RESULT.success, '');
   }
 
   async search(
