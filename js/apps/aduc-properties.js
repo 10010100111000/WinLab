@@ -193,6 +193,13 @@
       o.sid ? F.row('Object SID:', F.value(o.sid)) : null,
       ['user', 'group', 'computer', 'organizationalUnit', 'container'].includes(o.type) ? check('protected', 'Protect object from accidental deletion') : null),
       apply: () => apply(['protected']) });
+    if (WS.plugins && typeof WS.plugins.resolveSlotTabs === 'function') {
+      tabs.push(...WS.plugins.resolveSlotTabs('aduc.object.properties', {
+        object: o,
+        advanced: !!opts.advanced,
+        ad: A
+      }));
+    }
     return WS.ui.propertySheet({ title: o.name + ' Properties', width: 520, errorTitle: 'Active Directory Domain Services', tabs,
       onCreate: s => { sheet = s; if (opts.onCreate) opts.onCreate(s); } });
   }

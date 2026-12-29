@@ -6,6 +6,31 @@ import {
   kerberosComputerSalt,
   kerberosUserSalt
 } from '../engine/protocol/KerberosAesCrypto';
+import { ntowfV1 } from '../engine/protocol/NetlogonCrypto';
+
+export function stringToUtf16Le(value: string): Uint8Array {
+  const bytes = new Uint8Array(value.length * 2);
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    bytes[index * 2] = code & 0xff;
+    bytes[index * 2 + 1] = (code >>> 8) & 0xff;
+  }
+  return bytes;
+}
+
+/** Standard Windows NT Hash: MD4(UTF-16LE(password)) (16 bytes). */
+export function computeNtHash(password: string): Uint8Array {
+  const utf16 = stringToUtf16Le(password.slice(0, 256));
+  try {
+    return ntowfV1(utf16);
+  } finally {
+    utf16.fill(0);
+  }
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 export type KerberosPrincipalKind = 'user' | 'computer' | 'krbtgt';
 
@@ -31,6 +56,7 @@ export interface KerberosAesKeySet {
   kvno: number;
   aes128: Uint8Array;
   aes256: Uint8Array;
+  ntHash?: Uint8Array;
 }
 
 export interface KerberosKeyVaultRecord {
@@ -73,7 +99,8 @@ function defaultKerberosKeyStorage(): KerberosKeyVaultStorage {
 
 const DATABASE = 'ad-lab-kerberos-key-vault-v1';
 const STORE = 'principal-keysets';
-const KEY_MATERIAL_LENGTH = 48;
+const LEGACY_KEY_MATERIAL_LENGTH = 48;
+const KEY_MATERIAL_LENGTH_WITH_NT = 64;
 
 function buffer(value: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(value.length);
@@ -262,10 +289,12 @@ export class KerberosKeyVault {
     };
     const aes128 = await kerberosAesStringToKey(password, salt, 16, iterations, this.cryptoProvider);
     let aes256: Uint8Array | null = null;
+    let ntHash: Uint8Array | null = null;
     let material: Uint8Array | null = null;
     try {
       aes256 = await kerberosAesStringToKey(password, salt, 32, iterations, this.cryptoProvider);
-      material = concat(aes128, aes256);
+      ntHash = computeNtHash(password);
+      material = concat(concat(aes128, aes256), ntHash);
       const sealed = await this.seal(scope, reference, material);
       await this.storage.add({
         id: reference.id, scope: { ...scope }, reference,
@@ -275,6 +304,7 @@ export class KerberosKeyVault {
     } finally {
       aes128.fill(0);
       aes256?.fill(0);
+      ntHash?.fill(0);
       material?.fill(0);
     }
   }
@@ -323,17 +353,21 @@ export class KerberosKeyVault {
       tagLength: 128
     }, record.key, buffer(record.ciphertext)));
     try {
-      if (material.length !== KEY_MATERIAL_LENGTH) throw new Error('Invalid Kerberos keyset material.');
+      if (material.length !== LEGACY_KEY_MATERIAL_LENGTH && material.length !== KEY_MATERIAL_LENGTH_WITH_NT) {
+        throw new Error('Invalid Kerberos keyset material.');
+      }
       const keys: KerberosAesKeySet = {
         kvno: reference.kvno,
         aes128: material.slice(0, 16),
-        aes256: material.slice(16, 48)
+        aes256: material.slice(16, 48),
+        ...(material.length === KEY_MATERIAL_LENGTH_WITH_NT ? { ntHash: material.slice(48, 64) } : {})
       };
       try {
         return await consume(keys);
       } finally {
         keys.aes128.fill(0);
         keys.aes256.fill(0);
+        keys.ntHash?.fill(0);
       }
     } finally {
       material.fill(0);

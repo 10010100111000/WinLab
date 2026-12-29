@@ -991,11 +991,12 @@
     18: 'AES-256-CTS-HMAC-SHA1-96'
   }[etype] || 'etype ' + etype);
   const kerberosUsage = [
-    'KLIST [GET <service/host> | PURGE]',
+    'KLIST [GET <service/host> | PURGE | SESSIONS]',
     '',
-    'Displays or manages tickets in the current WinLab Kerberos credential context.',
+    'Displays or manages tickets and logon sessions in the current WinLab Kerberos context.',
     '  GET       Request and cache a service ticket using the current TGT.',
     '  PURGE     Remove all tickets from the current Runtime cache.',
+    '  SESSIONS  List active LSASS logon sessions on this machine.',
     '',
     'KINIT <sAMAccountName>',
     '  WinLab training helper (not a built-in Windows command). Acquires a TGT',
@@ -1102,8 +1103,83 @@
         return 1;
       }
     }
+    if (action === 'sessions' && argv.length === 1) {
+      if (!WS.protocol?.lsass) {
+        io.writeLine('ERROR: LSASS session enumeration is unavailable.');
+        return 1;
+      }
+      try {
+        const result = await WS.protocol.lsass.listSessions();
+        const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
+        const current = await WS.protocol.lsass.currentSession();
+        io.writeLine('');
+        io.writeLine('Current LogonId is 0:' + (current?.session?.logonId || '0x0'));
+        io.writeLine('Targeted LogonId is 0:0x0');
+        io.writeLine('');
+        io.writeLine(`Logon sessions (${sessions.length}):`);
+        sessions.forEach((s, idx) => {
+          io.writeLine(`[${idx}] Session ${s.sessionId} 0:${s.logonId} ${s.domain}\\${s.username} ${s.authPackage}:${s.logonType}`);
+        });
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'Unable to query LSASS logon sessions.'));
+        return 1;
+      }
+    }
     io.writeLine(kerberosUsage);
     return 1;
+  });
+
+  defineNative('quser', async (argv, io) => {
+    const a = argv.map(lc);
+    if (a.includes('/?') || a.includes('-?')) {
+      io.writeLine('\nDisplay information about users logged on to the system.\n\nQUSER\n');
+      return 0;
+    }
+    let rows = [];
+    if (WS.runtime?.hosted && WS.protocol?.lsass) {
+      try {
+        const res = await WS.protocol.lsass.listSessions();
+        rows = (res?.sessions || [])
+          .filter(s => s.logonId !== '0x3e7' && s.logonType === 'Interactive')
+          .map(s => ({
+            user: s.username,
+            sessionName: s.sessionId === 1 ? 'console' : 'rdp-tcp#' + s.sessionId,
+            id: String(s.sessionId),
+            state: s.state || 'Active',
+            idle: '.',
+            logonTime: new Date(s.logonTime).toLocaleString()
+          }));
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'Unable to query user sessions.'));
+        return 1;
+      }
+    } else if (WS.session?.loggedIn) {
+      rows = [{
+        user: WS.session.user || 'Administrator',
+        sessionName: 'console',
+        id: '1',
+        state: 'Active',
+        idle: '.',
+        logonTime: WS.session.logonTime ? new Date(WS.session.logonTime).toLocaleString() : ''
+      }];
+    }
+    if (!rows.length) {
+      io.writeLine('No User exists for *');
+      return 1;
+    }
+    io.writeLine(' USERNAME              SESSIONNAME        ID  STATE   IDLE TIME  LOGON TIME');
+    for (const r of rows) {
+      io.writeLine(
+        ('>' + r.user).padEnd(22) + ' ' +
+        r.sessionName.padEnd(18) + ' ' +
+        r.id.padEnd(3) + ' ' +
+        r.state.padEnd(7) + ' ' +
+        r.idle.padEnd(10) + ' ' +
+        r.logonTime
+      );
+    }
+    return 0;
   });
 
   /* ================================================================ hostname / whoami / systeminfo */
@@ -1147,15 +1223,27 @@
       io.writeLine('0x' + high + ':0x' + low);
       return 0;
     }
-    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/priv') {
-      const token = identity && identity.uac && identity.uac.currentToken;
-      if (!identity?.loggedIn || !token || !Array.isArray(token.privileges)) {
-        io.writeLine('ERROR: The current Hosted logon token privilege list is unavailable.');
+    const writeHostedUser = (withHeader) => {
+      const authority = identity?.accountAuthority === 'domain' ? identity.domainNetbiosName || identity.domain
+        : identity?.accountAuthority === 'local' ? WS.sys.name : null;
+      if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
+        io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
         return 1;
       }
-      return writePrivilegeBlock(token);
-    }
-    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
+      const account = (authority + '\\' + identity.principalName).toLowerCase();
+      const sid = identity.principalSid;
+      if (withHeader) {
+        const width = Math.max(account.length, 'User Name'.length);
+        io.writeLine('\nUSER INFORMATION\n----------------\n');
+        io.writeLine('User Name'.padEnd(width) + ' SID');
+        io.writeLine('='.repeat(width) + ' ' + '='.repeat(sid.length));
+        io.writeLine(account.padEnd(width) + ' ' + sid);
+      } else {
+        io.writeLine(account);
+      }
+      return 0;
+    };
+    const writeHostedGroups = async () => {
       if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
         io.writeLine('ERROR: The current Hosted logon token is unavailable.');
         return 1;
@@ -1199,26 +1287,30 @@
       }
       io.writeLine(integrityName.padEnd(width) + ' ' + integritySid.padEnd(sidWidth) + ' Mandatory label');
       return 0;
-    }
-    if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
-      // Use the desktop logon, not the machine's role, current AD membership,
-      // or the local account with the same name on a domain member.
-      const authority = identity?.accountAuthority === 'domain' ? identity.domainNetbiosName || identity.domain
-        : identity?.accountAuthority === 'local' ? WS.sys.name : null;
-      if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
-        io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
+    };
+    const writeHostedPriv = () => {
+      const token = identity && identity.uac && identity.uac.currentToken;
+      if (!identity?.loggedIn || !token || !Array.isArray(token.privileges)) {
+        io.writeLine('ERROR: The current Hosted logon token privilege list is unavailable.');
         return 1;
       }
-      const account = (authority + '\\' + identity.principalName).toLowerCase();
-      const sid = identity.principalSid;
-      if (a.length) {
-        const width = Math.max(account.length, 'User Name'.length);
-        io.writeLine('\nUSER INFORMATION\n----------------\n');
-        io.writeLine('User Name'.padEnd(width) + ' SID');
-        io.writeLine('='.repeat(width) + ' ' + '='.repeat(sid.length));
-        io.writeLine(account.padEnd(width) + ' ' + sid);
-      } else io.writeLine(account);
-      return 0;
+      return writePrivilegeBlock(token);
+    };
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/priv') {
+      return writeHostedPriv();
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
+      return await writeHostedGroups();
+    }
+    if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
+      return writeHostedUser(a.length > 0);
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/all') {
+      const u = writeHostedUser(true);
+      if (u !== 0) return u;
+      const g = await writeHostedGroups();
+      if (g !== 0) return g;
+      return writeHostedPriv();
     }
     if (hostedDC() || (WS.runtime?.hosted && identity?.accountAuthority === 'domain')) {
       return unsupportedDomainTool(io, 'whoami ' + argv.join(' '));
@@ -1606,8 +1698,46 @@
   const netOk = io => { io.writeLine('The command completed successfully.\n'); return 0; };
   const netErr = (io, text, msg) => { io.writeLine(`${text}\n\nMore help is available by typing NET HELPMSG ${msg}.\n`); return 2; };
   const cols3 = names => { const out = []; for (let i = 0; i < names.length; i += 3) out.push(names.slice(i, i + 3).map((n, j) => (j < 2 ? n.padEnd(25) : n)).join('').replace(/\s+$/, '')); return out; };
-  async function netUser(argv, io) {
-    if (hostedDC() || (WS.runtime?.hosted && argv.some(arg => lc(arg) === '/domain'))) return unsupportedDomainTool(io, 'net user');
+  async function netUser(argv, io, domainFlag = false) {
+    const useHostedDomain = Boolean(WS.runtime?.hosted && (hostedDC() || domainFlag));
+    if (useHostedDomain) {
+      if (!WS.domain) return unsupportedDomainTool(io, 'net user /domain');
+      const args = argv.filter(a => !/^\//.test(a));
+      const flags = argv.filter(a => /^\//.test(a)).map(lc);
+      if (flags.includes('/add') || flags.includes('/delete')) {
+        return unsupportedDomainTool(io, 'net user /domain mutation (use New-ADUser / Remove-ADUser or ADUC)');
+      }
+      try {
+        const info = await WS.domain.getDomainInfo();
+        if (!info) return netErr(io, 'The request will be processed at a domain controller for domain.', 1355);
+        const name = args[0];
+        if (!name) {
+          const users = (await WS.domain.listUsers()).map(u => u.sam);
+          io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+          io.writeLine(`User accounts for \\\\${info.dnsName}\n\n-------------------------------------------------------------------------------`);
+          cols3(users).forEach(l => io.writeLine(l));
+          return netOk(io);
+        }
+        const u = await WS.domain.getUser(name);
+        if (!u) return netErr(io, 'The user name could not be found.', 2221);
+        io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+        const rows = [
+          ['User name', u.sam],
+          ['Full Name', u.displayName || ''],
+          ['Comment', u.description || ''],
+          ['Account active', u.enabled ? 'Yes' : 'No'],
+          ['User Principal Name', u.upn || ''],
+          ['Security ID', u.sid || ''],
+          ['Distinguished Name', u.dn || ''],
+          ['Global Group memberships', u.groups?.length ? u.groups.map(g => '*' + g).join('  ') : '*None']
+        ];
+        for (const [k, v] of rows) io.writeLine((k.padEnd(29) + v).replace(/\s+$/, ''));
+        return netOk(io);
+      } catch (cause) {
+        io.writeLine('System error: ' + (cause instanceof Error ? cause.message : String(cause)));
+        return 2;
+      }
+    }
     const dc = WS.sys.isDC();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
@@ -1667,8 +1797,37 @@
     if (a !== b) { io.writeLine('The passwords do not match.\n\nMore help is available by typing NET HELPMSG 2219.\n'); return null; }
     return a;
   }
-  function netGroup(argv, io, localgroup) {
-    if (hostedDC() || (WS.runtime?.hosted && argv.some(arg => lc(arg) === '/domain'))) return unsupportedDomainTool(io, 'net group/localgroup');
+  async function netGroup(argv, io, localgroup, domainFlag = false) {
+    const useHostedDomain = Boolean(WS.runtime?.hosted && (hostedDC() || domainFlag));
+    if (useHostedDomain) {
+      if (!WS.domain) return unsupportedDomainTool(io, 'net group/localgroup');
+      const args = argv.filter(a => !/^\//.test(a));
+      const flags = argv.filter(a => /^\//.test(a)).map(lc);
+      if (flags.includes('/add') || flags.includes('/delete')) {
+        return unsupportedDomainTool(io, 'net group /domain mutation (use Add-ADGroupMember / Remove-ADGroupMember or ADUC)');
+      }
+      try {
+        const info = await WS.domain.getDomainInfo();
+        if (!info) return netErr(io, 'The request will be processed at a domain controller for domain.', 1355);
+        const name = args[0];
+        if (!name) {
+          const allGroups = await WS.domain.listGroups(localgroup ? { builtinOnly: true } : { excludeBuiltin: true });
+          io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+          io.writeLine(`${localgroup ? 'Aliases' : 'Group Accounts'} for \\\\${info.dnsName}\n\n-------------------------------------------------------------------------------`);
+          allGroups.forEach(g => io.writeLine('*' + g.name));
+          return netOk(io);
+        }
+        const g = await WS.domain.getGroup(name);
+        if (!g) return netErr(io, localgroup ? 'The specified local group does not exist.' : 'The group name could not be found.', localgroup ? 1376 : 2220);
+        io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+        io.writeLine(`${localgroup ? 'Alias name' : 'Group name'}     ${g.name}\nComment        ${g.description || ''}\n\nMembers\n\n-------------------------------------------------------------------------------`);
+        (localgroup ? (g.members || []).map(m => [m]) : cols3(g.members || []).map(l => [l])).forEach(l => io.writeLine(l[0]));
+        return netOk(io);
+      } catch (cause) {
+        io.writeLine('System error: ' + (cause instanceof Error ? cause.message : String(cause)));
+        return 2;
+      }
+    }
     const dc = WS.sys.isDC();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
@@ -1771,9 +1930,25 @@
     io.writeLine(`Share name        ${s.name}\nPath              ${s.path}\nRemark            ${s.description}\nMaximum users     No limit\nUsers\nCaching           Manual caching of documents\nPermission        ${s.access.map(a => `${a.account}, ${a.right.toUpperCase()}`).join('\n                  ')}\n`);
     return netOk(io);
   }
-  function netAccounts(argv, io) {
-    if (hostedDC() || (WS.runtime?.hosted && argv.some(arg => lc(arg) === '/domain'))) return unsupportedDomainTool(io, 'net accounts');
-    const p = WS.sec.policy();
+  async function netAccounts(argv, io, domainFlag = false) {
+    const useHostedDomain = Boolean(WS.runtime?.hosted && (hostedDC() || domainFlag));
+    let p;
+    let role = WS.sys.isDC() ? 'PRIMARY' : 'SERVER';
+    if (useHostedDomain) {
+      if (!WS.domain) return unsupportedDomainTool(io, 'net accounts');
+      try {
+        const info = await WS.domain.getDomainInfo();
+        if (!info) return netErr(io, 'The request will be processed at a domain controller for domain.', 1355);
+        p = await WS.domain.getPasswordPolicy();
+        io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+        role = 'PRIMARY';
+      } catch (cause) {
+        io.writeLine('System error: ' + (cause instanceof Error ? cause.message : String(cause)));
+        return 2;
+      }
+    } else {
+      p = WS.sec.policy();
+    }
     const row = (k, v) => io.writeLine((k + ':').padEnd(54) + v);
     row('Force user logoff how long after time expires?', 'Never');
     row('Minimum password age (days)', p.minAgeDays);
@@ -1783,7 +1958,7 @@
     row('Lockout threshold', p.lockoutThreshold || 'Never');
     row('Lockout duration (minutes)', p.lockoutMinutes || 10);
     row('Lockout observation window (minutes)', p.lockoutWindowMinutes || p.lockoutMinutes || 10);
-    row('Computer role', WS.sys.isDC() ? 'PRIMARY' : 'SERVER');
+    row('Computer role', role);
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
@@ -1842,15 +2017,16 @@
   }
   defineNative('net', async (argv, io) => {
     const sub = lc(argv[0] || '');
+    const domainFlag = argv.slice(1).some(a => lc(a) === '/domain');
     const rest = argv.slice(1).filter(a => lc(a) !== '/domain');
     switch (sub) {
-      case 'user': case 'users': return netUser(rest, io);
-      case 'localgroup': return netGroup(rest, io, true);
-      case 'group': return netGroup(rest, io, false);
+      case 'user': case 'users': return netUser(rest, io, domainFlag);
+      case 'localgroup': return netGroup(rest, io, true, domainFlag);
+      case 'group': return netGroup(rest, io, false, domainFlag);
       case 'start': return netStartStop(rest, io, true);
       case 'stop': return netStartStop(rest, io, false);
       case 'share': return netShare(rest, io);
-      case 'accounts': return netAccounts(rest, io);
+      case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
       case 'session': io.writeLine('There are no entries in the list.\n'); return 0;
       case 'view': io.writeLine('System error 6118 has occurred.\n\nThe list of servers for this workgroup is not currently available\n'); return 2;
@@ -1861,6 +2037,146 @@
     }
   });
   natives.net1 = natives.net;
+
+  /* ================================================================ nltest / setspn / netstat */
+  defineNative('nltest', async (argv, io) => {
+    if (!argv.length || argv.some(a => /^\/?\?$/.test(a))) {
+      io.writeLine('Usage: nltest [/dclist:<DomainName>] [/dsgetdc:<DomainName>] [/domain_trusts]');
+      return 0;
+    }
+    if (!WS.domain) { io.writeLine('ERROR: Domain services are unavailable.'); return 1; }
+    try {
+      const info = await WS.domain.getDomainInfo();
+      if (!info) {
+        io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN');
+        return 1;
+      }
+      const dclistArg = argv.find(a => /^\/dclist(?::|$)/i.test(a));
+      if (dclistArg) {
+        const dcs = await WS.domain.listDomainControllers();
+        io.writeLine(`Get list of DCs in domain '${info.dnsName}' from '\\\\${dcs[0]?.name || info.dnsName}'.`);
+        for (const dc of dcs) {
+          const flags = [dc.isPrimary ? '[PDC]' : '', dc.isGc ? '[GC]' : '', '[DS]'].filter(Boolean).join(' ');
+          io.writeLine(`    ${(dc.fqdn || dc.name).padEnd(32)} ${flags} [site: ${dc.site}]`);
+        }
+        io.writeLine('The command completed successfully');
+        return 0;
+      }
+      const dsgetdcArg = argv.find(a => /^\/dsgetdc(?::|$)/i.test(a));
+      if (dsgetdcArg) {
+        const dcs = await WS.domain.listDomainControllers();
+        const dc = dcs[0];
+        if (!dc) { io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN'); return 1; }
+        io.writeLine(`           DC: \\\\${dc.fqdn || dc.name}`);
+        io.writeLine(`      Address: \\\\${dc.ipv4 || '127.0.0.1'}`);
+        io.writeLine(`     Dom Name: ${info.dnsName}`);
+        io.writeLine(`  Forest Name: ${info.forestName}`);
+        io.writeLine(` Dc Site Name: ${dc.site}`);
+        io.writeLine(`        Flags: PDC ${dc.isGc ? 'GC ' : ''}DS LDAP KDC TIMESERV WRITABLE DNS_DC DNS_DOMAIN DNS_FOREST`);
+        io.writeLine('The command completed successfully');
+        return 0;
+      }
+      if (argv.some(a => lc(a) === '/domain_trusts')) {
+        io.writeLine('List of domain trusts:');
+        io.writeLine(`    0: ${info.netbiosName} ${info.dnsName} (NT 5) (Forest Tree Root) (Primary Domain) (Native)`);
+        io.writeLine('The command completed successfully');
+        return 0;
+      }
+      io.writeLine('ERROR: Unsupported nltest option. Supported: /dclist, /dsgetdc, /domain_trusts');
+      return 1;
+    } catch (cause) {
+      io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : String(cause)));
+      return 1;
+    }
+  });
+
+  defineNative('setspn', async (argv, io) => {
+    if (!argv.length || argv.some(a => /^[/-]\?$/.test(a))) {
+      io.writeLine('Usage: setspn [-T <domain>] -Q <SPN> | -L <account>');
+      return 0;
+    }
+    if (!WS.domain) { io.writeLine('ERROR: Domain services are unavailable.'); return 1; }
+    let queryPattern = null;
+    let listAccount = null;
+    for (let i = 0; i < argv.length; i++) {
+      const f = lc(argv[i]);
+      if (f === '-t' || f === '/t') { i++; continue; }
+      if (f === '-q' || f === '/q') { queryPattern = argv[++i] || '*/*'; }
+      else if (f === '-l' || f === '/l') { listAccount = argv[++i] || ''; }
+    }
+    if (!queryPattern && !listAccount) {
+      io.writeLine('Usage: setspn [-T <domain>] -Q <SPN> | -L <account>');
+      return 1;
+    }
+    try {
+      const info = await WS.domain.getDomainInfo();
+      if (!info) { io.writeLine('ERROR: Unable to locate a domain controller.'); return 1; }
+      const entries = await WS.domain.listSpns(listAccount ? { account: listAccount } : { pattern: queryPattern });
+      if (listAccount) {
+        io.writeLine(`Registered ServicePrincipalNames for ${entries[0]?.dn || listAccount}:`);
+        for (const spn of entries[0]?.spns || []) io.writeLine('        ' + spn);
+        return 0;
+      }
+      io.writeLine(`Checking domain ${info.distinguishedName || info.dnsName}`);
+      for (const entry of entries) {
+        io.writeLine(entry.dn || entry.account);
+        for (const spn of entry.spns) io.writeLine('        ' + spn);
+      }
+      io.writeLine('');
+      io.writeLine(entries.length ? `Existing SPN found! (${entries.reduce((n, e) => n + e.spns.length, 0)} SPN(s))` : 'No such SPN found.');
+      return 0;
+    } catch (cause) {
+      io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : String(cause)));
+      return 1;
+    }
+  });
+
+  defineNative('netstat', (argv, io) => {
+    const flags = argv.join(' ').toLowerCase();
+    if (flags.includes('/?') || flags.includes('-?')) {
+      io.writeLine('\nDisplays protocol statistics and current TCP/IP network connections.\n\nNETSTAT [-a] [-n] [-o]\n');
+      return 0;
+    }
+    const showPid = flags.includes('o');
+    const numeric = flags.includes('n');
+    const procs = WS.proc?.list ? WS.proc.list() : [];
+    const pidForService = svcName => {
+      const hit = procs.find(p => Array.isArray(p.services) && p.services.some(s => lc(s) === lc(svcName)));
+      return hit ? hit.pid : (procs.find(p => p.key === 'lsass')?.pid || 4);
+    };
+    const running = name => WS.svc?.isRunning ? WS.svc.isRunning(name) : false;
+    const SERVICE_PORTS = [
+      { svc: 'DNS', proto: 'TCP', port: 53 },
+      { svc: 'DNS', proto: 'UDP', port: 53 },
+      { svc: 'W3SVC', proto: 'TCP', port: 80 },
+      { svc: 'Kdc', proto: 'TCP', port: 88 },
+      { svc: 'Kdc', proto: 'UDP', port: 88 },
+      { svc: 'RpcSs', proto: 'TCP', port: 135 },
+      { svc: 'NTDS', proto: 'TCP', port: 389 },
+      { svc: 'NTDS', proto: 'UDP', port: 389 },
+      { svc: 'LanmanServer', proto: 'TCP', port: 445 },
+      { svc: 'NTDS', proto: 'TCP', port: 636 },
+      { svc: 'NTDS', proto: 'TCP', port: 3268 },
+      { svc: 'TermService', proto: 'TCP', port: 3389 },
+      { svc: 'WinRM', proto: 'TCP', port: 5985 }
+    ];
+    io.writeLine('\nActive Connections\n');
+    io.writeLine(showPid
+      ? '  Proto  Local Address          Foreign Address        State           PID'
+      : '  Proto  Local Address          Foreign Address        State');
+    const hostAddr = numeric ? '0.0.0.0' : (WS.sys?.name || '0.0.0.0');
+    const foreignAddr = numeric ? '0.0.0.0:0' : `${hostAddr}:0`;
+    for (const item of SERVICE_PORTS) {
+      if (!running(item.svc)) continue;
+      const local = `${hostAddr}:${item.port}`;
+      const state = item.proto === 'TCP' ? 'LISTENING' : '';
+      const pid = showPid ? String(pidForService(item.svc)) : '';
+      io.writeLine(
+        `  ${item.proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
+      );
+    }
+    return 0;
+  });
 
   /* ================================================================ sc */
   const SC_START = { Automatic: '2   AUTO_START', AutomaticDelayedStart: '2   AUTO_START  (DELAYED)', Manual: '3   DEMAND_START', Disabled: '4   DISABLED' };

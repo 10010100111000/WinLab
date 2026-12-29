@@ -53,8 +53,9 @@ P0.6 接入自定义 Check 和 Provision 分派时，按当前实验核对处理
 | :--- | :--- | :--- |
 | 能力门控 | `WS.plugins.hasCapability(cap)` | 未声明的能力模块不注册、不显示（独立模式默认全开） |
 | PowerShell 命令注册 | `WS.plugins.registerCmdlet(def)` | 新增命令独立成文件并注册，**0 修改** `ps-runtime.js` |
+| 原生终端命令注册 | `WS.plugins.registerNative(name, fn, meta)` | 新增 `icacls` / `takeown` 等原生命令，**0 修改** `natives.js` |
 | 图形应用点击懒加载 | `WS.plugins.registerLazyApp(def)` | 核心仅存元数据，用户点击图标/运行命令时才加载 JS 与 CSS |
-| 局部界面插槽（Slots） | `WS.plugins.registerSlot(slotId, item)` / `getSlotItems(slotId, ctx)` | 一套通用组件（如 `Security/ACL` 选项卡）可同时插进 `aduc.object.properties`、`fs.item.properties` 等多个窗口 |
+| 局部界面插槽（Slots） | `WS.plugins.registerSlot` / `resolveSlotTabs` | 已接入 [aduc-properties.js](../../js/apps/aduc-properties.js)（`aduc.object.properties`）与 [explorer.js](../../js/apps/explorer.js)（`fs.item.properties`），样板插件见 [security-acl-tab.js](../../js/plugins/security-acl-tab.js) |
 
 ---
 

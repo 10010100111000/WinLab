@@ -34,9 +34,10 @@ import { KerberosKdcEngine } from '../engine/protocol/KerberosKdcEngine';
 import { KerberosApEngine } from '../engine/protocol/KerberosApEngine';
 import { HttpServiceEngine } from '../engine/protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../engine/protocol/SmbServiceEngine';
-import { KerberosKeyVault } from '../storage/KerberosKeyVault';
+import { KerberosKeyVault, type KerberosKeyScope } from '../storage/KerberosKeyVault';
 import { KerberosTicketCacheService } from '../engine/protocol/KerberosTicketCacheService';
 import { KerberosAsExchangeRequestSchema } from '../engine/protocol/schemas';
+import { LsassSessionEngine, type LsassAuthPackage, type LsassLogonType } from '../engine/security/LsassSessionEngine';
 
 const NETLOGON_RPC_PORT = 49160;
 
@@ -139,6 +140,8 @@ export class WinLabRuntimeAdapter {
   private readonly machineTrustVault: MachineTrustVault;
   private readonly rpcEndpointRegistry: RpcEndpointRegistry;
   private readonly rpcEngine: RpcEngine;
+  private readonly lsassSessionEngine: LsassSessionEngine;
+  private mountedMachineDisplayName = '';
   private netlogonEndpointKey: string | null = null;
   private netlogonEndpointUnregister: Array<() => void> = [];
   private drsuapiEndpointKey: string | null = null;
@@ -147,10 +150,12 @@ export class WinLabRuntimeAdapter {
   constructor(
     private readonly runtimeUrl: string,
     private readonly repository: LabRepository,
-    private readonly callbacks: RuntimeAdapterCallbacks = {}
+    private readonly callbacks: RuntimeAdapterCallbacks = {},
+    lsassSessionEngine?: LsassSessionEngine
   ) {
     this.secretVault = new SecretVault();
     this.kerberosKeyVault = new KerberosKeyVault();
+    this.lsassSessionEngine = lsassSessionEngine || new LsassSessionEngine();
     this.networkEngine = new NetworkEngine(repository);
     this.directoryEngine = new DirectoryEngine(this.repository, this.secretVault);
     this.authenticationEngine = new DirectoryAuthenticationEngine(
@@ -206,6 +211,8 @@ export class WinLabRuntimeAdapter {
       machineId: input.machine.id,
       runtimeId: crypto.randomUUID()
     };
+    this.mountedMachineDisplayName = input.machine.displayName || input.machine.id;
+    this.lsassSessionEngine.ensureBootSessions(input.labId, input.machine.id, this.mountedMachineDisplayName);
     this.hostSequence = 0;
     this.runtimeSequence = 0;
     this.disposed = false;
@@ -763,6 +770,16 @@ export class WinLabRuntimeAdapter {
         if (this.authSessionId) this.authenticationEngine.revoke(
           this.authSessionId, identity.labId, identity.machineId, identity.runtimeId);
         this.authSessionId = result.session.sessionId;
+        const lsassSession = await this.registerDomainLsassSession(
+          identity.labId,
+          identity.machineId,
+          result.session.principalSid,
+          result.session.principalName,
+          result.session.domainDnsName,
+          result.session.domainNetbiosName,
+          result.session.tokenSids,
+          'Kerberos'
+        );
         this.send('runtime.engine.response', {
           ok: true,
           result: {
@@ -773,7 +790,8 @@ export class WinLabRuntimeAdapter {
             domainNetbiosName: result.session.domainNetbiosName,
             tokenSids: [...result.session.tokenSids],
             expiresAt: result.session.expiresAt,
-            authenticationType: 'kerberos'
+            authenticationType: 'kerberos',
+            logonId: lsassSession.logonId
           }
         }, requestId);
         return;
@@ -802,6 +820,16 @@ export class WinLabRuntimeAdapter {
         if (this.authSessionId) this.authenticationEngine.revoke(
           this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId);
         this.authSessionId = result.session.sessionId;
+        const lsassSession = await this.registerDomainLsassSession(
+          this.identity.labId,
+          this.identity.machineId,
+          result.session.principalSid,
+          result.session.principalName,
+          result.session.domainDnsName,
+          result.session.domainNetbiosName,
+          result.session.tokenSids,
+          'Negotiate'
+        );
         this.send('runtime.engine.response', {
           ok: true,
           result: {
@@ -810,7 +838,8 @@ export class WinLabRuntimeAdapter {
             principalName: result.session.principalName,
             domainDnsName: result.session.domainDnsName,
             tokenSids: [...result.session.tokenSids],
-            expiresAt: result.session.expiresAt
+            expiresAt: result.session.expiresAt,
+            logonId: lsassSession.logonId
           }
         }, requestId);
         return;
@@ -822,6 +851,12 @@ export class WinLabRuntimeAdapter {
             this.authSessionId, this.identity.labId, this.identity.machineId, this.identity.runtimeId
           );
           this.authSessionId = null;
+        }
+        const activeInteractive = this.lsassSessionEngine.getCurrentInteractiveSession(
+          this.identity.labId, this.identity.machineId
+        );
+        if (activeInteractive) {
+          this.lsassSessionEngine.logoffSession(this.identity.labId, this.identity.machineId, activeInteractive.logonId);
         }
         this.kerberosTicketCacheService.purge(this.identity.labId, this.identity.machineId, this.identity.runtimeId, {});
         this.send('runtime.engine.response', { ok: true, result: { authenticated: false } }, requestId);
@@ -837,6 +872,9 @@ export class WinLabRuntimeAdapter {
         const context = isCurrent ? validated : null;
         if (!context && this.authSessionId === sessionId) this.authSessionId = null;
         if (!context && this.ldapConnection?.sessionId === sessionId) await this.clearLdapConnection();
+        const activeInteractive = this.lsassSessionEngine.getCurrentInteractiveSession(
+          this.identity.labId, this.identity.machineId
+        );
         this.send('runtime.engine.response', {
           ok: true,
           result: context ? {
@@ -844,7 +882,8 @@ export class WinLabRuntimeAdapter {
             principalSid: context.principalSid,
             tokenSids: [...context.tokenSids],
             expiresAt: context.expiresAt,
-            authenticationType: context.authenticationType
+            authenticationType: context.authenticationType,
+            ...(activeInteractive ? { logonId: activeInteractive.logonId } : {})
           } : { authenticated: false }
         }, requestId);
         return;
@@ -852,6 +891,83 @@ export class WinLabRuntimeAdapter {
       this.send('runtime.engine.response', {
         ok: false,
         error: { code: 'NotSupported', message: 'The requested Authentication Engine operation is not supported.', retryable: false }
+      }, requestId);
+      return;
+    }
+    if (parsed.data.engine === 'security') {
+      const identity = this.identity;
+      const args = parsed.data.arguments;
+      if (parsed.data.operation === 'lsass.sessions.list') {
+        this.lsassSessionEngine.ensureBootSessions(identity.labId, identity.machineId, this.mountedMachineDisplayName || identity.machineId);
+        const sessions = this.lsassSessionEngine.listSessions(identity.labId, identity.machineId);
+        const protection = this.lsassSessionEngine.getMachineProtection(identity.labId, identity.machineId);
+        this.send('runtime.engine.response', { ok: true, result: { sessions, protection } }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'lsass.session.current') {
+        this.lsassSessionEngine.ensureBootSessions(identity.labId, identity.machineId, this.mountedMachineDisplayName || identity.machineId);
+        const session = this.lsassSessionEngine.getCurrentInteractiveSession(identity.labId, identity.machineId);
+        this.send('runtime.engine.response', { ok: true, result: { session } }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'lsass.session.register') {
+        const username = typeof args.username === 'string' && args.username.trim() ? args.username.trim() : '';
+        const domain = typeof args.domain === 'string' && args.domain.trim() ? args.domain.trim() : (this.mountedMachineDisplayName || identity.machineId);
+        const principalSid = typeof args.principalSid === 'string' && args.principalSid.trim() ? args.principalSid.trim() : '';
+        if (!username || !principalSid) {
+          this.send('runtime.engine.response', {
+            ok: false,
+            error: { code: 'InvalidArguments', message: 'username and principalSid are required.', retryable: false }
+          }, requestId);
+          return;
+        }
+        const logonType = (typeof args.logonType === 'string' ? args.logonType : 'Interactive') as LsassLogonType;
+        const authPackage = (typeof args.authPackage === 'string' ? args.authPackage : 'NTLM') as LsassAuthPackage;
+        const logonServer = typeof args.logonServer === 'string' && args.logonServer.trim()
+          ? args.logonServer.trim()
+          : (this.mountedMachineDisplayName || identity.machineId);
+        const keyVaultScope = await this.resolveDomainKeyVaultScope(identity.labId, domain, principalSid, username);
+        const session = this.lsassSessionEngine.registerLogonSession({
+          labId: identity.labId,
+          machineId: identity.machineId,
+          machineName: this.mountedMachineDisplayName || identity.machineId,
+          username,
+          domain,
+          principalSid,
+          logonType,
+          authPackage,
+          logonServer,
+          isAdmin: args.isAdmin === true,
+          ...(keyVaultScope ? { keyVaultScope } : {}),
+          ...(typeof args.localPassword === 'string' && args.localPassword.length > 0 ? { localPassword: args.localPassword } : {})
+        });
+        this.send('runtime.engine.response', { ok: true, result: { session } }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'lsass.privilege.enable') {
+        const privilegeName = typeof args.privilege === 'string' ? args.privilege : '';
+        const current = this.lsassSessionEngine.getCurrentInteractiveSession(identity.labId, identity.machineId);
+        const logonId = typeof args.logonId === 'string' && args.logonId ? args.logonId : (current?.logonId || '');
+        const outcome = this.lsassSessionEngine.enablePrivilege(identity.labId, identity.machineId, logonId, privilegeName);
+        this.send('runtime.engine.response', outcome.ok
+          ? { ok: true, result: { logonId, privilege: privilegeName, enabled: true } }
+          : { ok: false, error: { code: outcome.errorCode || 'PRIVILEGE_ERROR', message: outcome.message || 'Privilege enable failed.', retryable: false } }, requestId);
+        return;
+      }
+      if (parsed.data.operation === 'lsass.credentials.read') {
+        const current = this.lsassSessionEngine.getCurrentInteractiveSession(identity.labId, identity.machineId);
+        const logonId = typeof args.logonId === 'string' && args.logonId ? args.logonId : (current?.logonId || '');
+        const outcome = await this.lsassSessionEngine.readSessionCredentials(
+          identity.labId, identity.machineId, logonId, this.kerberosKeyVault
+        );
+        this.send('runtime.engine.response', outcome.ok
+          ? { ok: true, result: { entries: outcome.entries || [] } }
+          : { ok: false, error: { code: outcome.errorCode || 'ACCESS_DENIED', message: outcome.message || 'LSASS access denied.', retryable: false } }, requestId);
+        return;
+      }
+      this.send('runtime.engine.response', {
+        ok: false,
+        error: { code: 'NotSupported', message: 'The requested Security Engine operation is not supported.', retryable: false }
       }, requestId);
       return;
     }
@@ -1667,5 +1783,61 @@ export class WinLabRuntimeAdapter {
     this.iframe = null;
     this.identity = null;
     this.setStatus('unmounted');
+  }
+
+  private async resolveDomainKeyVaultScope(
+    labId: string,
+    domainName: string,
+    principalSid: string,
+    principalName: string
+  ): Promise<KerberosKeyScope | undefined> {
+    const lab = await this.repository.getLab(labId);
+    if (!lab) return undefined;
+    const normalized = domainName.trim().toLowerCase();
+    const domain = Object.values(lab.runtimeState.domains).find(item =>
+      item.dnsName.toLowerCase() === normalized || item.netbiosName.toLowerCase() === normalized
+    );
+    if (!domain) return undefined;
+    return {
+      labId,
+      domainId: domain.id,
+      principalSid,
+      principalName,
+      realm: domain.dnsName,
+      kind: principalName.endsWith('$') ? 'computer' : 'user'
+    };
+  }
+
+  private async registerDomainLsassSession(
+    labId: string,
+    machineId: string,
+    principalSid: string,
+    principalName: string,
+    domainDnsName: string,
+    domainNetbiosName: string | undefined,
+    tokenSids: string[],
+    authPackage: LsassAuthPackage
+  ) {
+    const isAdmin = tokenSids.some(sid =>
+      sid === 'S-1-5-32-544'
+      || sid.endsWith('-500')
+      || sid.endsWith('-512')
+      || sid.endsWith('-519')
+    );
+    const keyVaultScope = await this.resolveDomainKeyVaultScope(labId, domainDnsName, principalSid, principalName);
+    const domainLabel = (domainNetbiosName || domainDnsName.split('.')[0] || domainDnsName).toUpperCase();
+    return this.lsassSessionEngine.registerLogonSession({
+      labId,
+      machineId,
+      machineName: this.mountedMachineDisplayName || machineId,
+      username: principalName,
+      domain: domainLabel,
+      principalSid,
+      logonType: 'Interactive',
+      authPackage,
+      logonServer: domainDnsName.toUpperCase(),
+      isAdmin,
+      ...(keyVaultScope ? { keyVaultScope } : {})
+    });
   }
 }
