@@ -1,3 +1,4 @@
+import { registerControllerShares } from '../protocol/SmbShareRegistry';
 import type {
   DirectoryObjectRecord,
   DirectoryPartitionState,
@@ -429,6 +430,7 @@ function promoteAdditionalDc(
   }
   lab.runtimeState.sysvolReplicas[targetDcId] = sysvolReplica;
   lab.runtimeState.domainControllers[targetDcId] = dc;
+  registerControllerShares(lab.runtimeState, dc);
   target.revision += 1;
   lab.runtimeState.directoryRevision += 1;
   lab.metadata.runtimeRevision += 1;
@@ -750,6 +752,8 @@ function createForest(
   const forest: ForestState = {
     id: forestId,
     rootDomainId: domainId,
+    schemaMasterDcId: domainControllerId,
+    domainNamingMasterDcId: domainControllerId,
     schemaPartitionId,
     configurationPartitionId,
     functionalLevel
@@ -758,6 +762,8 @@ function createForest(
     id: domainId,
     forestId,
     kind: 'forest-root',
+    pdcEmulatorDcId: domainControllerId,
+    infrastructureMasterDcId: domainControllerId,
     namingContextPartitionId: domainPartitionId,
     rootObjectId: domainRoot.id,
     domainSid,
@@ -818,6 +824,7 @@ function createForest(
   lab.runtimeState.directoryReplicas[configurationReplica.id] = configurationReplica;
   lab.runtimeState.directoryReplicas[domainReplica.id] = domainReplica;
   lab.runtimeState.domainControllers[domainControllerId] = domainController;
+  registerControllerShares(lab.runtimeState, domainController);
   lab.runtimeState.sysvolReplicas[domainControllerId] = sysvol;
   lab.runtimeState.directoryRevision += 1;
   lab.metadata.runtimeRevision += 1;

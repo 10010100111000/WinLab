@@ -1,3 +1,4 @@
+import { smbServiceRunning } from './SmbShareRegistry';
 import type {
   LabRecord,
   ProtocolServiceEvent,
@@ -469,7 +470,7 @@ export class SmbServiceEngine {
       return { ok: false, error: error('SMB_PORT_UNREACHABLE', 'No unique Host SMB Service is bound to the delivered network endpoint.') };
     }
     const service = services[0];
-    if (service.status !== 'running') {
+    if (!smbServiceRunning(lab.runtimeState, service)) {
       return { ok: false, error: error('SMB_SERVICE_STOPPED', 'The Host SMB Service is stopped.') };
     }
     this.pruneNegotiations();

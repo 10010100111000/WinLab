@@ -57,10 +57,10 @@ function serverResponse(lab: LabRecord, path: HostUdpDeliveryPath, requestedDoma
   // MS-ADTS 6.3.3.2: the single-site case requires no subnet mapping.
   // For multiple sites the subnet-to-site model is not yet implemented.
   const clientSiteName = sites.length === 1 ? sites[0].rdnValue : '';
-  // The bootstrap invariant has one DC holding all initial FSMO roles.
   // GC and KDC flags reflect modelled role/service capabilities, not a TCP
   // 3268 or Kerberos protocol handshake. Full FSMO transfer is deferred.
-  let flags: number = DC_FLAGS.LDAP | DC_FLAGS.DS | DC_FLAGS.PDC;
+  let flags: number = DC_FLAGS.LDAP | DC_FLAGS.DS;
+  if ((domain.pdcEmulatorDcId ?? domain.ridAllocation.ridMasterDcId) === dc.id) flags |= DC_FLAGS.PDC;
   if (dc.isGlobalCatalog) flags |= DC_FLAGS.GC;
   if (facts.windowsServices.Kdc === 'running') flags |= DC_FLAGS.KDC;
   if (facts.windowsServices.W32Time === 'running') flags |= DC_FLAGS.TIMESERV;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LocalGroupMembershipSchema } from '../engine/security/LocalGroupMembership';
 
 export const RuntimeEnvelopeSchema = z.object({
   protocolVersion: z.literal(1),
@@ -81,6 +82,7 @@ export const RuntimeInspectionSnapshotSchema = z.object({
 export type RuntimeInspectionSnapshot = z.infer<typeof RuntimeInspectionSnapshotSchema>;
 
 export const RuntimeMachineFactsSchema = z.object({
+  localGroupMembership: LocalGroupMembershipSchema.optional(),
   providerId: z.literal('winlab'),
   schemaVersion: z.literal(1),
   revision: z.number().int().nonnegative(),
