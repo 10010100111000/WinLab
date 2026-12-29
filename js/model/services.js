@@ -44,9 +44,34 @@
   };
   const pathOf = name => { const c = cat(name); return (c && c.path) || PATHS[c ? c.name : name] || SVCHOST('netsvcs'); };
 
+  const manager = () => WS.kvm?.machine()?.services;
+  const startupName = type => ({ auto: 'Automatic', disabled: 'Disabled', manual: 'Manual' })[type] || 'Manual';
+  function kernelView(service) {
+    return { name: service.name, display: service.displayName, description: service.description,
+      startup: startupName(service.startupType), startType: startupName(service.startupType),
+      status: service.status === 'running' ? 'Running' : 'Stopped', logon: cat(service.name)?.logon || 'LocalSystem',
+      path: pathOf(service.name), canStop: service.status === 'running' && !service.unstoppable,
+      dependsOn: service.dependsOn, dependents: service.dependents };
+  }
+  function machineView() {
+    return { custom: [], state: Object.fromEntries((manager()?.list() || []).map(service => [service.name, kernelView(service)])) };
+  }
+  async function changeKernelService(name, action, opts) {
+    try {
+      const service = await manager()[action](name, opts);
+      const status = kernelView(service).status;
+      WS.store.changed('services');
+      for (const hook of statusHooks) hook(service.name, status);
+      return { ok: true, changed: true };
+    } catch (error) {
+      return { ok: false, code: error.code, error: error.message };
+    }
+  }
+
   const st = name => {
     const c = cat(name);
     if (!c) return null;
+    if (WS.runtime?.hosted) return machineView().state[c.name] || { startup: c.startup, status: 'Stopped', logon: c.logon };
     const all = WS.state.services.state;
     const state = all[c.name] = all[c.name] || { startup: c.startup, status: c.status, logon: c.logon, logonIdentity: null };
     if (state.logon === undefined) state.logon = c.logon;
@@ -76,6 +101,7 @@
 
   function list(pattern) {
     const re = pattern ? WS.util.wildcardToRegex(pattern) : null;
+    if (WS.runtime?.hosted) return (manager()?.list() || []).map(kernelView).filter(c => !re || re.test(c.name) || re.test(c.display));
     return all().filter(present).filter(c => !re || re.test(c.name) || re.test(c.display))
       .sort((a, b) => a.display.localeCompare(b.display)).map(view);
   }
@@ -163,6 +189,7 @@
     } };
   }
   function configureLogonAccount(name, account) {
+    if (WS.runtime?.hosted) return { ok: false, error: 'This service operation is unavailable in MachineKernel.' };
     if (!elevatedAdministrator()) {
       return { ok: false, code: 'AccessDenied', error: 'Access is denied. An elevated local Administrators token is required to change a service logon account.' };
     }
@@ -209,19 +236,11 @@
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: `The ${c.display} service entered the ${status === 'Running' ? 'running' : 'stopped'} state.` });
     for (const fn of statusHooks) { try { fn(c.name, status); } catch (e) { console.error(e); } }
     WS.store.changed('services');
-    if (WS.runtime && WS.runtime.hosted && !WS.runtime.applyingProjection) {
-      if (WS.runtime.callMachine) {
-        WS.runtime.callMachine('machine.set-service-state', {
-          serviceName: c.name,
-          status: status === 'Running' ? 'running' : 'stopped'
-        }).catch(() => {});
-      } else if (WS.runtime.publishMachineFacts) {
-        WS.runtime.publishMachineFacts();
-      }
-    }
+
   }
 
   function start(name) {
+    if (WS.runtime?.hosted) return changeKernelService(name, 'start');
     const c = find(name);
     if (!c) return notFound(name);
     const s = st(c.name);
@@ -244,6 +263,7 @@
 
   /** stop(name, {force}) - without force, running dependents make it fail (as Stop-Service does). */
   function stop(name, opts = {}) {
+    if (WS.runtime?.hosted) return changeKernelService(name, 'stop', opts);
     const c = find(name);
     if (!c) return notFound(name);
     const s = st(c.name);
@@ -260,6 +280,7 @@
   }
 
   function restart(name, opts) {
+    if (WS.runtime?.hosted) return changeKernelService(name, 'restart', opts);
     const r = stop(name, opts);
     if (!r.ok) return r;
     return start(name);
@@ -267,6 +288,15 @@
 
   /** type: Automatic | AutomaticDelayedStart | Manual | Disabled, or a services.msc label. */
   function setStartup(name, type) {
+    if (WS.runtime?.hosted) {
+      try {
+        const startup = { Automatic: 'auto', AutomaticDelayedStart: 'auto', Manual: 'manual', Disabled: 'disabled' }[type];
+        if (!startup) return { ok: false, error: 'Invalid service startup type.' };
+        manager().setStartupType(name, startup);
+        WS.store.changed('services');
+        return { ok: true };
+      } catch (error) { return { ok: false, code: error.code, error: error.message }; }
+    }
     const c = find(name);
     if (!c) return notFound(name);
     const s = st(c.name);
@@ -284,6 +314,7 @@
 
   /* At boot, services return to what their startup type says. */
   WS.sys.on('boot', () => {
+    if (WS.runtime?.hosted) return;
     for (const c of all()) WS.sec.clearServiceThreadImpersonation(c.name);
     serviceLogonSessions.clear();
     for (const k of Object.keys(failures)) delete failures[k];
@@ -329,6 +360,7 @@
     return /^Automatic/.test(c.startup) && c.status === 'Running' ? { restart: true, ms: 60000 } : { restart: false };
   };
   function crash(name) {
+    if (WS.runtime?.hosted) return { ok: false, error: 'This service operation is unavailable in MachineKernel.' };
     const c = find(name);
     if (!c) return notFound(name);
     const s = st(c.name);
@@ -358,6 +390,7 @@
 
   /** Add (or replace) a lab-defined service: { name, display, startup, status, logon, desc, path, recovery, restartMs, depends }. */
   function define(def) {
+    if (WS.runtime?.hosted) return { ok: false, error: 'This service operation is unavailable in MachineKernel.' };
     const list = WS.state.services.custom = WS.state.services.custom || [];
     const c = Object.assign({ startup: 'Automatic', status: 'Running', logon: 'Local System', desc: '', feature: null }, def);
     const i = list.findIndex(x => x.name.toLowerCase() === c.name.toLowerCase());
@@ -381,6 +414,7 @@
   }
 
   WS.svc = {
+    machineView,
     list, find, pathOf, crash, define, configureLogonAccount,
     logonToken: name => {
       const token = serviceLogonSessions.get((cat(name) || {}).name || String(name));
@@ -443,13 +477,14 @@
     timeScale: 1,
     /** How many times a service terminated unexpectedly since the last boot. */
     failures: name => failures[(cat(name) || {}).name] || 0,
-    get: name => { const c = find(name); return c ? view(c) : null; },
-    isRunning: name => { const c = find(name); return !!c && st(c.name).status === 'Running'; },
+    get: name => { if (WS.runtime?.hosted) { const service = manager()?.get(name); return service ? kernelView(service) : null; } const c = find(name); return c ? view(c) : null; },
+    isRunning: name => { if (WS.runtime?.hosted) return manager()?.get(name)?.status === 'running'; const c = find(name); return !!c && st(c.name).status === 'Running'; },
     start, stop, restart, setStartup, dependents: name => dependents(name).map(view),
     /** on('status', (name, status) => ...) fires when a service starts or stops outside a boot (boot uses WS.sys.on('boot')). */
     on(event, fn) { if (event === 'status') statusHooks.push(fn); },
     /** Used by models when a role (e.g. AD DS) brings its services up outside a feature install. */
     reset(name) {
+      if (WS.runtime?.hosted) return manager()?.has(name) ? changeKernelService(name, 'start') : notFound(name);
       const c = cat(name);
       if (!c) return notFound(name);
       WS.sec.clearServiceThreadImpersonation(c.name);

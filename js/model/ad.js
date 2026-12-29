@@ -205,24 +205,22 @@
         status: 'pending', domainId: domain.id, domainControllerId: dc.id,
         dnsName: domain.dnsName, netbiosName: domain.netbiosName
       };
-      sys.hostedPromotion = promotion;
-      sys.domain = domain.dnsName;
-      sys.workgroup = null;
-      sys.domainRole = 'PrimaryDomainController';
+      WS.kvm.machine().setDomain(domain.dnsName);
+      WS.sys.update({ hostedPromotion: promotion });
       WS.state.firewall.networkCategory = 'DomainAuthenticated';
       for (const name of ['NTDS', 'Kdc', 'ADWS', 'DFSR', 'IsmServ']) {
-        if (!WS.svc.isRunning(name)) WS.svc.reset(name);
+        if (!WS.svc.isRunning(name)) await WS.svc.reset(name);
       }
       WS.svc.setStartup('Netlogon', 'Automatic');
       for (const name of ['NTDS', 'Kdc', 'ADWS', 'Netlogon']) {
-        const result = WS.svc.start(name);
+        const result = await WS.svc.start(name);
         if (!result.ok) throw new Error(result.error || ('Could not start ' + name));
       }
       if (o.installDns !== false) {
-        const installed = WS.features.install(['DNS'], { includeManagementTools: true });
+        const installed = await WS.features.install(['DNS'], { includeManagementTools: true });
         if (!installed.ok) throw new Error(installed.error || 'DNS role installation failed.');
         if (!WS.features.isInstalled('DNS')) throw new Error('Restart the server to finish DNS role installation, then resume promotion.');
-        const running = WS.svc.start('DNS');
+        const running = await WS.svc.start('DNS');
         if (!running.ok) throw new Error(running.error || 'DNS service could not be started.');
         await WS.protocol.dns.syncService();
       }
@@ -256,15 +254,12 @@
 
       WS.features.completePostTask('adds');
       promotion.status = 'complete';
-      sys.hostedPromotion = promotion;
-      sys.domain = domain.dnsName;
-      sys.domainRole = 'PrimaryDomainController';
+      WS.sys.update({ hostedPromotion: promotion });
       WS.sys.requireReboot('adds');
       WS.store.changed('system', 'features', 'services');
       if (await WS.store.save() === false) {
         promotion.status = 'pending';
-        sys.hostedPromotion = promotion;
-        sys.pendingReboot = sys.pendingReboot.filter(tag => tag !== 'adds');
+        WS.sys.update({ hostedPromotion: promotion, pendingReboot: WS.state.system.pendingReboot.filter(tag => tag !== 'adds') });
         throw new Error('The Host could not persist the completed Machine configuration. Resume promotion to verify the existing Forest.');
       }
       if (!o.noReboot) setTimeout(() => WS.shell.restart(), 0);

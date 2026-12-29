@@ -30,28 +30,24 @@
 
   function createDefault() {
     const s = { meta: { version: 1, created: new Date().toISOString(), oobeDone: false, setupDone: false, bootCount: 0 } };
-    for (const { key, fn } of initializers) { if (s[key] === undefined) fn(s); }
+    for (const { key, fn } of initializers) { if (!(isHosted() && WS.kvm.isMachineDomain(key)) && s[key] === undefined) fn(s); }
     return s;
   }
 
   /** Fill in any slices missing from a loaded (older) state. */
   function ensure(s) {
     s.meta = s.meta || { version: 1 };
-    for (const { key, fn } of initializers) { if (s[key] === undefined) fn(s); }
+    for (const { key, fn } of initializers) { if (!(isHosted() && WS.kvm.isMachineDomain(key)) && s[key] === undefined) fn(s); }
     return s;
   }
 
   function isHosted() { return !!(WS.runtime && WS.runtime.hosted); }
 
-  function assertHostedDirectoryBoundary(state) {
-    if (isHosted() && state?.ad != null) throw new Error('Hosted mode cannot import a standalone AD directory. The Host Directory is authoritative.');
-  }
 
   function load(initialState) {
     if (isHosted()) {
       // Hosted Runtime state is supplied by the Host. Never read a shared origin-level key.
-      assertHostedDirectoryBoundary(initialState);
-      WS.state = initialState ? ensure(WS.util.deepClone(initialState)) : createDefault();
+      WS.state = WS.kvm.bindDesktopState(ensure(WS.kvm.desktopState(initialState)));
       return WS.state;
     }
     let s = null;
@@ -109,7 +105,7 @@
   function reset() {
     if (isHosted()) throw new Error('Reset Hosted Labs from the AD Lab Host. A Machine-only reset cannot reset shared directory state.');
     try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
-    WS.state = createDefault();
+    WS.state = isHosted() ? WS.kvm.bindDesktopState(createDefault()) : createDefault();
     return saveNow();
   }
 
@@ -118,7 +114,7 @@
     if (isHosted()) throw new Error('Import Hosted Labs through the AD Lab Host. Standalone state files cannot replace Hosted Machine state.');
     const s = JSON.parse(text);
     if (!s || typeof s !== 'object' || !s.meta) throw new Error('Not a lab state file.');
-    WS.state = ensure(s);
+    WS.state = isHosted() ? WS.kvm.bindDesktopState(ensure(WS.kvm.desktopState(s))) : ensure(s);
     return saveNow();
   }
 
@@ -144,13 +140,12 @@
     if (isHosted()) throw new Error('Checkpoint restore is managed by the AD Lab Host in Hosted mode.');
     const cp = listCheckpoints().find(c => c.id === id);
     if (!cp) throw new Error('Checkpoint not found.');
-    WS.state = ensure(WS.util.deepClone(cp.state));
+    WS.state = isHosted() ? WS.kvm.bindDesktopState(ensure(WS.kvm.desktopState(WS.util.deepClone(cp.state)))) : ensure(WS.util.deepClone(cp.state));
     saveNow();
   }
   /** Replace the whole lab state (a lab step snapshot); the caller restarts the VM. */
   function applyState(st) {
-    assertHostedDirectoryBoundary(st);
-    WS.state = ensure(WS.util.deepClone(st));
+    WS.state = isHosted() ? WS.kvm.bindDesktopState(ensure(WS.kvm.desktopState(st))) : ensure(WS.util.deepClone(st));
     return saveNow();
   }
   function deleteCheckpoint(id) {

@@ -963,7 +963,7 @@
         const a = await ctx.ask('\nExecution Policy Change', 'The execution policy helps protect you from scripts that you do not trust. Changing the execution policy might expose\nyou to the security risks described in the about_Execution_Policies help topic at\nhttps:/go.microsoft.com/fwlink/?LinkID=135170. Do you want to change the execution policy?', [['Y', 'Yes'], ['A', 'Yes to All'], ['N', 'No'], ['L', 'No to All'], ['S', 'Suspend']], 'N');
         if (!['Y', 'A'].includes(a)) return;
       }
-      WS.state.system.executionPolicy = p.ExecutionPolicy === 'Default' ? 'RemoteSigned' : p.ExecutionPolicy;
+      WS.sys.update({ executionPolicy: p.ExecutionPolicy === 'Default' ? 'RemoteSigned' : p.ExecutionPolicy });
       WS.store.changed('system');
       const mp = gpExecPolicy('computer'), up = gpExecPolicy('user');
       const eff = mp !== 'Undefined' ? mp : up;
@@ -1003,8 +1003,8 @@
       DependentServices: s.dependents, MachineName: '.', ServiceName: s.name, ServicesDependedOn: s.dependsOn, ServiceHandle: null, Status: s.status,
       ServiceType: WS.services && /svchost/i.test(WS.services.pathOf(s.name)) ? 'Win32ShareProcess' : 'Win32OwnProcess', StartType: startTypeOf(s), Site: null, Container: null
     }, { str: 'System.ServiceProcess.ServiceController', methods: {
-      Start() { const r = WS.svc.start(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Start" with "0" argument(s): "Cannot start service ${s.name} on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
-      Stop() { const r = WS.svc.stop(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Stop" with "0" argument(s): "Cannot stop ${s.name} service on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
+      async Start() { const r = await WS.svc.start(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Start" with "0" argument(s): "Cannot start service ${s.name} on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
+      async Stop() { const r = await WS.svc.stop(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Stop" with "0" argument(s): "Cannot stop ${s.name} service on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
       Refresh() {}, WaitForStatus() {}
     } });
   }
@@ -1048,7 +1048,7 @@
     async process(ctx, p) {
       for (const s of findServices(ctx, p, 'StartService')) {
         if (!(await ctx.confirm('Start-Service', `${s.display} (${s.name})`))) continue;
-        const r = WS.svc.start(s.name);
+        const r = await WS.svc.start(s.name);
         if (!r.ok) { svcFail(ctx, s, r, 'start', 'StartService'); continue; }
         if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
       }
@@ -1057,7 +1057,7 @@
     async process(ctx, p) {
       for (const s of findServices(ctx, p, 'StopService')) {
         if (!(await ctx.confirm('Stop-Service', `${s.display} (${s.name})`))) continue;
-        const r = WS.svc.stop(s.name, { force: p.Force });
+        const r = await WS.svc.stop(s.name, { force: p.Force });
         if (!r.ok) { svcFail(ctx, s, r, 'stop', 'StopService'); continue; }
         if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
       }
@@ -1066,9 +1066,9 @@
     async process(ctx, p) {
       for (const s of findServices(ctx, p, 'RestartService')) {
         if (!(await ctx.confirm('Restart-Service', `${s.display} (${s.name})`))) continue;
-        if (s.status === 'Running') { const r = WS.svc.stop(s.name, { force: p.Force }); if (!r.ok) { svcFail(ctx, s, r, 'stop', 'RestartService'); continue; } }
+        if (s.status === 'Running') { const r = await WS.svc.stop(s.name, { force: p.Force }); if (!r.ok) { svcFail(ctx, s, r, 'stop', 'RestartService'); continue; } }
         ctx.warn(`Waiting for service '${s.display} (${s.name})' to start...`);
-        const r = WS.svc.start(s.name);
+        const r = await WS.svc.start(s.name);
         if (!r.ok) { svcFail(ctx, s, r, 'start', 'RestartService'); continue; }
         if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
       }
@@ -1082,8 +1082,8 @@
       if (!s) { ctx.error({ message: `Service ${name} was not found on computer '.'.`, category: 'ObjectNotFound', target: '.', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.SetServiceCommand' }); return; }
       if (!(await ctx.confirm('Set-Service', `${s.display} (${s.name})`))) return;
       if (p.StartupType) { if (['Boot', 'System'].includes(p.StartupType)) ctx.throw({ message: 'The parameter is incorrect.', category: 'InvalidArgument', exception: 'Win32Exception', id: 'CouldNotSetService,Microsoft.PowerShell.Commands.SetServiceCommand' }); WS.svc.setStartup(s.name, p.StartupType); }
-      if (p.Status === 'Running') { const r = WS.svc.start(s.name); if (!r.ok) svcFail(ctx, s, r, 'start', 'SetService'); }
-      if (p.Status === 'Stopped') { const r = WS.svc.stop(s.name); if (!r.ok) ctx.error({ message: `Service '${s.display} (${s.name})' cannot be configured due to the following error: ${r.code === 'ServiceHasDependentServices' ? 'it has dependent services' : 'Access is denied'}`, category: 'PermissionDenied', target: 'System.ServiceProcess.ServiceController', targetType: 'ServiceController', exception: 'ServiceCommandException', id: 'CouldNotStopService,Microsoft.PowerShell.Commands.SetServiceCommand' }); }
+      if (p.Status === 'Running') { const r = await WS.svc.start(s.name); if (!r.ok) svcFail(ctx, s, r, 'start', 'SetService'); }
+      if (p.Status === 'Stopped') { const r = await WS.svc.stop(s.name); if (!r.ok) ctx.error({ message: `Service '${s.display} (${s.name})' cannot be configured due to the following error: ${r.code === 'ServiceHasDependentServices' ? 'it has dependent services' : 'Access is denied'}`, category: 'PermissionDenied', target: 'System.ServiceProcess.ServiceController', targetType: 'ServiceController', exception: 'ServiceCommandException', id: 'CouldNotStopService,Microsoft.PowerShell.Commands.SetServiceCommand' }); }
       if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
     } });
   cmdlet({ name: 'New-Service', module: MGMT, params: { Name: { pos: 0, mandatory: true }, BinaryPathName: { pos: 1, mandatory: true } },
@@ -1128,7 +1128,7 @@
     if (!(await ctx.confirm(install ? 'Install' : 'Uninstall', names.join(', ')))) return;
     const steps = [0, 12, 27, 44, 61, 78, 93];
     for (const pct of steps) { ctx.progress({ activity: install ? 'Start Installation...' : 'Start Removal...', status: `${pct}%`, percent: pct }); await ctx.sleep(220); }
-    const r = install ? WS.features.install(names, { includeManagementTools: p.IncludeManagementTools, includeAllSubFeature: p.IncludeAllSubFeature, restart: p.Restart }) : WS.features.uninstall(names, { includeManagementTools: p.IncludeManagementTools, restart: p.Restart });
+    const r = install ? await WS.features.install(names, { includeManagementTools: p.IncludeManagementTools, includeAllSubFeature: p.IncludeAllSubFeature, restart: p.Restart }) : await WS.features.uninstall(names, { includeManagementTools: p.IncludeManagementTools, restart: p.Restart });
     if (!r.ok) ctx.throw({ message: r.error, category: 'InvalidOperation', target: '', exception: 'Exception', id: `RemoveWindowsFeature,Microsoft.Windows.ServerManager.Commands.${install ? 'Add' : 'Remove'}WindowsFeatureCommand` });
     if (r.restartNeeded === 'Yes') ctx.warn(`You must restart this server to finish the ${install ? 'installation' : 'removal'} process.`);
     ctx.out(psobj('Microsoft.Windows.ServerManager.Commands.FeatureOperationResult', { Success: r.success, RestartNeeded: r.restartNeeded, FeatureResult: (r.featureResult || []).map(featResult), ExitCode: r.exitCode }));
@@ -1517,7 +1517,7 @@
   cmdlet({ name: 'Enable-PSRemoting', module: CORE, shouldProcess: true, params: { Force: { type: 'switch' }, SkipNetworkProfileCheck: { type: 'switch' } },
     process(ctx) {
       WS.svc.setStartup('WinRM', 'Automatic'); WS.svc.start('WinRM');
-      WS.state.system.remoteMgmt = true; WS.store.changed('system');
+      WS.sys.update({ remoteMgmt: true }); WS.store.changed('system');
       ctx.host('WinRM is already set up to receive requests on this computer.\nWinRM is already set up for remote management on this computer.\n');
     } });
   cmdlet({ name: 'Test-WSMan', module: 'Microsoft.WSMan.Management', params: { ComputerName: { pos: 0 } },

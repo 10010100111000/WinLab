@@ -391,11 +391,11 @@
     // VMConnect's Turn Off / Reset: the machine lost power, so this boot reports an unexpected shutdown
     const lost = WS.state.system.powerLoss;
     if (lost) {
-      delete WS.state.system.powerLoss;
+      WS.sys.update({ powerLoss: null });
       const t = new Date(lost.time);
       write('System', { id: 41, level: 'Critical', source: 'Microsoft-Windows-Kernel-Power', task: '(63)', message: 'The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly.' });
       write('System', { id: 6008, level: 'Error', source: 'EventLog', message: `The previous system shutdown at ${WS.util.fmtTime(t, true)} on ${WS.util.fmtDate(t)} was unexpected.` });
-      WS.state.system.unexpectedShutdown = { time: lost.time, kind: lost.kind };
+      WS.sys.update({ unexpectedShutdown: { time: lost.time, kind: lost.kind } });
     }
     write('System', { id: 12, source: 'Microsoft-Windows-Kernel-General', message: `The operating system started at system time ${sysTime(now)}.` });
     write('System', { id: 6009, source: 'EventLog', message: `Microsoft (R) Windows (R) 10.00. ${build.split('.')[0]}  Multiprocessor Free.` });

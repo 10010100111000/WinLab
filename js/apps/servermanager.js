@@ -268,7 +268,7 @@
     function servicesSection(roleId) {
       const act = async (rows, fn, verb) => {
         for (const s of rows) {
-          const r = fn(s.name);
+          const r = await fn(s.name);
           if (!r.ok) { await WS.ui.msgbox({ title: 'Server Manager', icon: 'error', message: `Couldn't ${verb} service ${s.display} on server ${serverName()}.`, detail: r.detail || r.error }); break; }
         }
       };
@@ -420,7 +420,7 @@
       buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }] })
       .then(r => {
         if (r !== 'ok') return;
-        WS.state.system.remoteMgmt = cb.checked;
+        WS.sys.update({ remoteMgmt: cb.checked });
         WS.fw.setGroupEnabled('Windows Remote Management', cb.checked);
         if (cb.checked) WS.svc.start('WinRM');
         WS.store.changed('system');

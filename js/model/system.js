@@ -35,9 +35,8 @@
     ['New Zealand Standard Time', '(UTC+12:00) Auckland, Wellington', 'Pacific/Auckland']
   ].map(([id, display, iana]) => ({ id, display, iana }));
 
-  WS.store.init('system', s => {
-    s.system = {
-      computerName: 'WIN-' + U.randomAlnum(11),
+  const defaults = (computerName, installDate) => ({
+      computerName,
       pendingComputerName: null,
       workgroup: 'WORKGROUP',
       domain: null,              // FQDN once the server is a domain controller, e.g. 'contoso.local'
@@ -51,10 +50,30 @@
       rdpNla: true,
       remoteMgmt: true,
       adminPassword: null,
-      installDate: new Date().toISOString(),
+      installDate,
       pendingReboot: []
-    };
   });
+  WS.store.init('system', s => { s.system = defaults('WIN-' + U.randomAlnum(11), new Date().toISOString()); });
+
+  const machine = () => WS.kvm?.machine();
+  function machineView() {
+    const m = machine();
+    if (!m) return { computerName: '', workgroup: '', domain: null, pendingReboot: [] };
+    const options = m.getExtensionState('os.settings') || {};
+    return { ...defaults(), ...structuredClone(options), ...m.identity,
+      domainRole: options.hostedPromotion?.dnsName === m.identity.domain ? 'PrimaryDomainController'
+        : m.identity.domain ? 'MemberServer' : 'StandaloneServer' };
+  }
+
+  function update(patch) {
+    if (!WS.runtime?.hosted) Object.assign(WS.state.system, patch);
+    else {
+      const m = machine();
+      if (!m) throw new Error('No active machine.');
+      m.setExtensionState('os.settings', { ...m.getExtensionState('os.settings'), ...patch });
+    }
+    WS.store.changed('system');
+  }
 
   const hooks = { boot: [], shutdown: [] };
   function runHooks(kind, arg) {
@@ -62,10 +81,11 @@
   }
   function requireReboot(tag) {
     const p = WS.state.system.pendingReboot;
-    if (!p.includes(tag)) { p.push(tag); WS.store.changed('system'); }
+    if (!p.includes(tag)) update({ pendingReboot: [...p, tag] });
   }
 
   WS.sys = {
+    machineView, update,
     timeZones: TIME_ZONES,
     get name() { return WS.state.system.computerName; },
     isDC: () => WS.state.system.domainRole === 'PrimaryDomainController',
@@ -80,12 +100,13 @@
     rename(newName) {
       const err = U.validateComputerName(newName);
       if (err) return { ok: false, error: err };
-      WS.state.system.pendingComputerName = newName.toUpperCase();
+      if (WS.runtime?.hosted) {
+        try { machine().setComputerName(newName.toUpperCase()); }
+        catch (error) { return { ok: false, code: error.code, error: error.message }; }
+      }
+      else update({ pendingComputerName: newName.toUpperCase() });
       requireReboot('rename');
       WS.store.changed('system');
-      if (WS.runtime && WS.runtime.hosted && !WS.runtime.applyingProjection && WS.runtime.callMachine) {
-        WS.runtime.callMachine('machine.rename', { computerName: newName.toUpperCase() }).catch(() => {});
-      }
       return { ok: true, restartRequired: true };
     },
     setWorkgroup(name) {
@@ -93,12 +114,13 @@
       if (!name) return { ok: false, error: 'The workgroup name cannot be blank.' };
       if (name.length > 15 || /[\\/:*?"<>|,]/.test(name)) return { ok: false, error: `The new workgroup name "${name}" is not valid.` };
       if (WS.sys.isDC()) return { ok: false, error: 'The domain membership of a domain controller cannot be changed.' };
-      WS.state.system.workgroup = name;
+      if (WS.runtime?.hosted) {
+        try { machine().setWorkgroup(name); }
+        catch (error) { return { ok: false, code: error.code, error: error.message }; }
+      }
+      else update({ workgroup: name });
       requireReboot('rename');
       WS.store.changed('system');
-      if (WS.runtime && WS.runtime.hosted && !WS.runtime.applyingProjection && WS.runtime.callMachine) {
-        WS.runtime.callMachine('machine.set-workgroup', { workgroup: name }).catch(() => {});
-      }
       return { ok: true, restartRequired: true };
     },
     setDomainMembership(domainDnsName) {
@@ -108,8 +130,8 @@
       }
       if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot be joined as a member computer.' };
       const state = WS.state.system;
-      state.domain = domain;
-      state.domainRole = 'MemberServer';
+      if (WS.runtime?.hosted) machine().setDomain(domain);
+      else { state.domain = domain; state.domainRole = 'MemberServer'; }
       requireReboot('domain-membership');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
@@ -117,9 +139,9 @@
     leaveDomainMembership(workgroupName = 'WORKGROUP') {
       if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot leave its own Domain.' };
       const state = WS.state.system;
-      state.domain = null;
-      state.domainRole = 'StandaloneServer';
-      state.workgroup = String(workgroupName || 'WORKGROUP').trim().toUpperCase();
+      const workgroup = String(workgroupName || 'WORKGROUP').trim().toUpperCase();
+      if (WS.runtime?.hosted) { machine().setWorkgroup(workgroup); machine().setDomain(null); }
+      else Object.assign(state, { domain: null, domainRole: 'StandaloneServer', workgroup });
       requireReboot('domain-membership');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
@@ -127,8 +149,7 @@
     setTimeZone(idOrDisplay) {
       const tz = TIME_ZONES.find(t => t.id.toLowerCase() === String(idOrDisplay).toLowerCase() || t.display === idOrDisplay);
       if (!tz) return { ok: false, error: `The time zone '${idOrDisplay}' was not found.` };
-      const s = WS.state.system;
-      s.timeZoneId = tz.id; s.timeZone = tz.display;
+      update({ timeZoneId: tz.id, timeZone: tz.display });
       WS.store.changed('system');
       return { ok: true };
     },
@@ -144,14 +165,12 @@
     },
     /** The VM lost power without shutting down (VMConnect's Turn Off or Reset): the next boot logs 41/6008 and asks why. */
     powerLoss(kind) {
-      WS.state.system.powerLoss = { kind, time: new Date().toISOString() };
+      update({ powerLoss: { kind, time: new Date().toISOString() } });
       WS.store.save();
     },
     /** Enable/disable Remote Desktop: also flips the firewall rule group and the TermService service. */
     setRemoteDesktop(enabled, nla) {
-      const s = WS.state.system;
-      s.rdpEnabled = !!enabled;
-      if (nla != null) s.rdpNla = !!nla;
+      update({ rdpEnabled: !!enabled, ...(nla == null ? {} : { rdpNla: !!nla }) });
       if (WS.fw) WS.fw.setGroupEnabled('Remote Desktop', !!enabled);
       if (WS.svc) {
         if (enabled) { WS.svc.setStartup('TermService', 'Manual'); WS.svc.start('TermService'); WS.svc.start('UmRdpService'); }
@@ -194,10 +213,9 @@
     onBoot() {
       const sys = WS.state.system;
       const oldName = sys.computerName;
-      if (sys.pendingComputerName) { sys.computerName = sys.pendingComputerName; sys.pendingComputerName = null; }
-      sys.pendingReboot = [];
+      if (!WS.runtime?.hosted && sys.pendingComputerName) { sys.computerName = sys.pendingComputerName; sys.pendingComputerName = null; }
+      update({ pendingReboot: [], lastBoot: new Date().toISOString(), installDate: sys.installDate || new Date().toISOString() });
       WS.state.meta.bootCount = (WS.state.meta.bootCount || 0) + 1;
-      sys.lastBoot = new Date().toISOString();
       runHooks('boot', { renamedFrom: oldName !== sys.computerName ? oldName : null });
       WS.store.changed('system');
     },

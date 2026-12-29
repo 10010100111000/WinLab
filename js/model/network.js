@@ -46,14 +46,14 @@
     applyDhcp(s.network.adapters[0], s.network);
   });
 
-  const net = () => WS.state.network;
+  const net = () => WS.runtime?.hosted ? machineView() : WS.state.network;
   const hooks = [];
   function changed(a) { WS.store.changed('network'); for (const fn of hooks) { try { fn(a); } catch (e) { console.error(e); } } }
 
   function adapter(nameOrIndex) {
     const list = net().adapters;
     if (nameOrIndex == null) return list[0];
-    return list.find(a => a.ifIndex === +nameOrIndex || a.name.toLowerCase() === String(nameOrIndex).toLowerCase()) || null;
+    return list.find(a => a.interfaceId === nameOrIndex || a.ifIndex === +nameOrIndex || a.name.toLowerCase() === String(nameOrIndex).toLowerCase()) || null;
   }
 
   /* ---------------- DHCP client ---------------- */
@@ -116,6 +116,7 @@
     if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
     const def = BINDINGS.find(b => b[0].toLowerCase() === String(id).toLowerCase() || b[1].toLowerCase() === String(id).toLowerCase());
     if (!def) return { ok: false, code: 'NotFound', error: `No MSFT_NetAdapterBindingSettingData objects found with property 'ComponentID' equal to '${id}'.` };
+    if (WS.runtime?.hosted) return { ok: false, error: 'MachineKernel does not support changing protocol bindings.' };
     if (def[0] === 'ms_tcpip6') a.ipv6 = !!enabled;
     else { a.bindings = a.bindings || {}; a.bindings[def[0]] = !!enabled; }
     changed(a);
@@ -128,15 +129,18 @@
     if ('suffix' in o) {
       const s = String(o.suffix || '').trim().replace(/\.$/, '');
       if (s && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(s)) return { ok: false, error: `The DNS suffix ${s} is not valid. It can contain only letters, digits, hyphens and periods.` };
+      if (WS.runtime?.hosted) return configure(a, { searchSuffixes: s ? [s] : [] });
       a.suffixConfigured = !!s;
       a.dnsSuffix = s || (a.dhcp && net().lan.dhcp && net().lan.dhcp.enabled ? net().lan.dhcp.domain || '' : '');
     }
+    if (WS.runtime?.hosted) return { ok: false, error: 'MachineKernel does not support changing DNS registration settings.' };
     if ('register' in o) a.registerDns = !!o.register;
     changed(a);
     return { ok: true };
   }
   /** IPv4 Properties > Alternate Configuration: null = Automatic private IP address, or { ip, prefix | mask, gateway, dns[] }. */
   function setAlternate(which, cfg) {
+    if (WS.runtime?.hosted) throw new Error('This adapter operation is unavailable in MachineKernel.');
     const a = adapter(which);
     if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
     if (!cfg) { a.altConfig = null; if (a.dhcp) applyDhcp(a); changed(a); return { ok: true }; }
@@ -167,12 +171,22 @@
   const isApipa = ip => /^169\.254\./.test(ip || '');
 
   /* ---------------- configuration (used by ncpa.cpl, New-NetIPAddress, netsh, sconfig) ---------------- */
-  function syncHostNic(a, patch) {
-    if (!WS.runtime || !WS.runtime.hosted || WS.runtime.applyingProjection || !WS.runtime.callMachine) return;
-    WS.runtime.callMachine('machine.configure-nic', {
-      ...(a && a.interfaceId ? { interfaceId: a.interfaceId } : {}),
-      ...patch
-    }).catch(() => {});
+  function configure(a, patch) {
+    try { WS.kvm.machine().net.configureNic(a.interfaceId, patch); }
+    catch (error) { return { ok: false, code: error.code, error: error.message }; }
+    changed(adapter(a.interfaceId));
+    return { ok: true };
+  }
+
+  function machineView() {
+    const nics = WS.kvm.machine()?.net.listNics() || [];
+    return { peers: [], lan: {}, adapters: nics.map((nic, i) => ({
+      interfaceId: nic.id, id: nic.id, name: nic.name, ifIndex: i + 1,
+      mac: nic.macAddress, description: 'Ethernet adapter', enabled: nic.enabled,
+      connected: Boolean(nic.segmentId), dhcp: nic.dhcp, ip: nic.ip, prefix: nic.prefixLength,
+      gateway: nic.gateway, dnsServers: [...nic.dnsServers], dnsDhcp: nic.dhcp && !nic.dnsServers.length,
+      dnsSuffix: nic.searchSuffixes[0] || '', ipv6: false, registerDns: true
+    })) };
   }
 
   /** setStatic(adapter, { ip, prefix | mask, gateway }) -> { ok, error?, warnings[] } */
@@ -182,6 +196,7 @@
     const chk = checkStatic(cfg);
     if (!chk.ok) return chk;
     const { ip, prefix, gateway: gw, warnings } = chk;
+    if (WS.runtime?.hosted) return { ...configure(a, { dhcp: false, ip, prefixLength: prefix, gateway: gw || null }), warnings };
     a.dhcp = false; a.ip = ip; a.prefix = prefix; a.gateway = gw || null;
     a.dhcpServer = a.leaseObtained = a.leaseExpires = null;
     if (a.dnsDhcp) { a.dnsDhcp = false; a.dnsServers = []; }
@@ -191,7 +206,6 @@
       WS.evt.write('System', { id: 4199, source: 'Tcpip', level: 'Error', message: `The system detected an address conflict for IP address ${ip} with the system having network hardware address ${p.mac}. Network operations on this system may be disrupted as a result.` });
     }
     changed(a);
-    syncHostNic(a, { dhcp: false, ip, prefixLength: prefix, gateway: gw || null, dnsServers: a.dnsServers.slice() });
     return { ok: true, warnings };
   }
   /** Validate a static configuration without applying it (IPv4 Properties checks before OK closes it). */
@@ -214,19 +228,19 @@
   function setDhcp(which) {
     const a = adapter(which);
     if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
+    if (WS.runtime?.hosted) return configure(a, { dhcp: true, ip: null, gateway: null });
     a.dhcp = true;
     applyDhcp(a);
     changed(a);
-    syncHostNic(a, { dhcp: true });
     return { ok: true };
   }
   /** servers: array of IPs, or null to get DNS servers from DHCP again (Set-DnsClientServerAddress -ResetServerAddresses). */
   function setDnsServers(which, servers) {
     const a = adapter(which);
     if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
+    if (WS.runtime?.hosted) return configure(a, { dnsServers: servers == null ? [] : [].concat(servers) });
     if (servers == null) {
       a.dnsDhcp = true; a.dnsServers = []; if (a.dhcp) applyDhcp(a); changed(a);
-      syncHostNic(a, { dnsServers: [] });
       return { ok: true };
     }
     const list = [].concat(servers).map(x => String(x).trim()).filter(Boolean);
@@ -234,23 +248,24 @@
     if (bad) return { ok: false, error: `The address ${bad} is not a valid DNS server address.` };
     a.dnsDhcp = false; a.dnsServers = list;
     changed(a);
-    syncHostNic(a, { dnsServers: list.slice() });
     return { ok: true };
   }
   function setEnabled(which, enabled) {
     const a = adapter(which); if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
+    if (WS.runtime?.hosted) return configure(a, { enabled: !!enabled });
     a.enabled = !!enabled; changed(a);
-    syncHostNic(a, { enabled: !!enabled });
     return { ok: true };
   }
   function renameAdapter(which, newName) {
     const a = adapter(which); if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
     newName = String(newName || '').trim();
     if (!newName) return { ok: false, error: 'The connection name cannot be blank.' };
-    if (net().adapters.some(x => x !== a && x.name.toLowerCase() === newName.toLowerCase())) return { ok: false, error: 'Cannot rename this connection. A connection with the name you specified already exists. Specify a different name.' };
+    if (net().adapters.some(x => x.name !== a.name && x.name.toLowerCase() === newName.toLowerCase())) return { ok: false, error: 'Cannot rename this connection. A connection with the name you specified already exists. Specify a different name.' };
+    if (WS.runtime?.hosted) return configure(a, { name: newName });
     a.name = newName; changed(a); return { ok: true };
   }
   function renew(which) {
+    if (WS.runtime?.hosted) throw new Error('This adapter operation is unavailable in MachineKernel.');
     const a = adapter(which);
     if (!a.dhcp) return { ok: false, error: `An error occurred while renewing interface ${a.name} : The DHCP client is not enabled on this adapter.` };
     if (!usable(a)) return { ok: false, error: `No operation can be performed on ${a.name} while it has its media disconnected.` };
@@ -258,6 +273,7 @@
     return isApipa(a.ip) ? { ok: false, error: `An error occurred while renewing interface ${a.name} : unable to contact your DHCP server. Request has timed out.` } : { ok: true };
   }
   function release(which) {
+    if (WS.runtime?.hosted) throw new Error('This adapter operation is unavailable in MachineKernel.');
     const a = adapter(which);
     if (!a.dhcp) return { ok: false, error: `The operation failed as no adapter is in the state permissible for this operation.` };
     a.ip = '0.0.0.0'; a.gateway = null; a.leaseObtained = a.leaseExpires = null; changed(a);
@@ -451,6 +467,7 @@
   /* ---------------- adapters added and removed by other models (Hyper-V's vEthernet adapters) ---------------- */
   /** addAdapter({ name, description, mac, index (position; 0 = the primary), segment, ...config }) -> adapter */
   function addAdapter(o) {
+    if (WS.runtime?.hosted) throw new Error('This adapter operation is unavailable in MachineKernel.');
     const list = net().adapters;
     const ifIndex = o.ifIndex || Math.max(...list.map(x => x.ifIndex)) + 1 + U.randInt(0, 4);
     const a = Object.assign({ name: o.name, ifIndex, description: o.description || 'Hyper-V Virtual Ethernet Adapter', mac: o.mac || U.randomMac(), enabled: true, connected: true, linkSpeed: '10 Gbps',
@@ -463,6 +480,7 @@
     return a;
   }
   function removeAdapter(name) {
+    if (WS.runtime?.hosted) throw new Error('This adapter operation is unavailable in MachineKernel.');
     const list = net().adapters;
     const i = list.findIndex(x => x.name.toLowerCase() === String(name).toLowerCase());
     if (i < 0) return null;
@@ -473,6 +491,7 @@
   /** The IP settings a vEthernet adapter takes over from the physical one (and gives back). */
   const IP_FIELDS = ['dhcp', 'ip', 'prefix', 'gateway', 'dhcpServer', 'leaseObtained', 'leaseExpires', 'dnsDhcp', 'dnsServers', 'dnsSuffix', 'suffixConfigured', 'registerDns', 'altConfig'];
   function moveIpConfig(from, to) {
+    if (WS.runtime?.hosted) throw new Error('This adapter operation is unavailable in MachineKernel.');
     for (const k of IP_FIELDS) { if (k in from) to[k] = Array.isArray(from[k]) ? from[k].slice() : from[k]; else delete to[k]; }
     Object.assign(from, { dhcp: true, ip: null, gateway: null, dhcpServer: null, leaseObtained: null, leaseExpires: null, dnsServers: [] });
     changed(to);
@@ -526,6 +545,7 @@
   };
 
   WS.net = {
+    machineView,
     addAdapter, removeAdapter, moveIpConfig, applyDhcp: a => { applyDhcp(a); changed(a); },
     INTERNET, adapter, adapters: () => net().adapters, status, setStatic, setDhcp, setDnsServers, setEnabled, rename: renameAdapter,
     bindings, setBinding, bound, setDnsClient, setAlternate, usable, checkStatic,

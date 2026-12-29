@@ -676,7 +676,7 @@
     if (!u) return { ok: false, code: 'UserNotFound', error: `User ${name} was not found.` };
     const bad = checkPassword(pw, { sam: u.name, displayName: u.fullName });
     if (bad) return { ok: false, code: 'InvalidPassword', error: bad };
-    if (ieq(u.name, 'Administrator')) { WS.state.system.adminPassword = pw; WS.store.changed('system'); }
+    if (ieq(u.name, 'Administrator')) { WS.sys.update({ adminPassword: pw }); WS.store.changed('system'); }
     else u.password = pw;
     u.passwordLastSet = new Date().toISOString();
     WS.evt.audit(4724, 'User Account Management', "An attempt was made to reset an account's password.", [['Target Account', [['Account Name', u.name], ['Account Domain', WS.sys.name]]]]);

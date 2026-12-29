@@ -538,6 +538,11 @@
     reverseCovers, ptrName
   };
 
+  function engineResult(response) {
+    if (!response?.ok) throw Object.assign(new Error(response?.error?.message || 'DNS request failed.'), { code: response?.error?.code });
+    return response.result;
+  }
+
   /* Hosted DNS client bridge. Standalone DNS continues to use WS.dns above. */
   WS.protocol = Object.assign(WS.protocol || {}, {
     dns: {
@@ -554,7 +559,7 @@
           operation: 'dns.resolve',
           target: { machineId: identity.machineId },
           arguments: { name, type: String(type).toUpperCase(), ...(server ? { server } : {}) }
-        });
+        }).then(engineResult);
       },
       admin(operation, serviceInstanceId, args = {}) {
         if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
@@ -569,7 +574,7 @@
           operation,
           target: { machineId: identity.machineId, ...(serviceInstanceId ? { serviceInstanceId } : {}) },
           arguments: args
-        });
+        }).then(engineResult);
       },
       syncService() {
         const installed = WS.features.isInstalled('DNS');

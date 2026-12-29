@@ -137,7 +137,7 @@
       if (pw1.value !== pw2.value) { err.textContent = 'The passwords don’t match. Try again.'; return; }
       const bad = U.checkPassword(pw1.value, { minLength: 8, message: 'The password doesn’t meet the complexity requirements. Use at least 8 characters with three of: uppercase, lowercase, numbers, symbols.' });
       if (bad) { err.textContent = bad; return; }
-      WS.state.system.adminPassword = pw1.value;
+      WS.sys.update({ adminPassword: pw1.value });
       WS.state.meta.oobeDone = true;
       WS.store.changed('system');
       WS.store.save();

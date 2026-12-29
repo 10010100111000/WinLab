@@ -78,7 +78,9 @@
   async function control(verb, display, fn) {
     const p = WS.ui.progress({ title: 'Service Control', text: `Windows is attempting to ${verb} the following service on Local Computer...\n\n${display}` });
     for (const pct of [20, 55, 85]) { p.set(pct); await U.sleep(180); }
-    const r = fn();
+    let r;
+    try { r = await fn(); }
+    catch (error) { r = { ok: false, error: error.message }; }
     p.set(100); await U.sleep(120);
     p.close();
     return r;

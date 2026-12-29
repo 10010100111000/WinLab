@@ -461,7 +461,7 @@
 
   /* ---------------- bug checks ---------------- */
   function bugcheck(p) {
-    WS.state.system.crash = { code: 0xEF, name: 'CRITICAL_PROCESS_DIED', process: p.image, time: new Date().toISOString() };
+    WS.sys.update({ crash: { code: 0xEF, name: 'CRITICAL_PROCESS_DIED', process: p.image, time: new Date().toISOString() } });
     WS.store.save();
     if (WS.shell && WS.shell.bugcheck) setTimeout(() => WS.shell.bugcheck('CRITICAL_PROCESS_DIED'), 50);
   }
@@ -469,14 +469,14 @@
   function logCrash() {
     const c = WS.state.system.crash;
     if (!c) return;
-    delete WS.state.system.crash;
+    WS.sys.update({ crash: null });
     const t = new Date(c.time);
     const hex = n => '0x' + n.toString(16).padStart(16, '0');
     const p1 = hex(0xffffa50f00000000 + (U.hashStr(c.process || '') % 0xffffff) * 0x80);
     WS.evt.write('System', { id: 41, level: 'Critical', source: 'Microsoft-Windows-Kernel-Power', task: '(63)', message: 'The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly.' });
     WS.evt.write('System', { id: 6008, level: 'Error', source: 'EventLog', message: `The previous system shutdown at ${U.fmtTime(t, true)} on ${U.fmtDate(t)} was unexpected.` });
     WS.evt.write('System', { id: 1001, level: 'Error', source: 'Microsoft-Windows-WER-SystemErrorReporting', message: `The computer has rebooted from a bugcheck.  The bugcheck was: 0x000000ef (${p1}, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000). A dump was saved in: C:\\Windows\\MEMORY.DMP. Report Id: ${U.guid().replace(/[{}]/g, '').toLowerCase()}.` });
-    WS.state.system.unexpectedShutdown = { time: c.time, kind: 'bugcheck', bugcheck: '0x000000ef' };
+    WS.sys.update({ unexpectedShutdown: { time: c.time, kind: 'bugcheck', bugcheck: '0x000000ef' } });
     try { WS.fs.writeFile('C:\\Windows\\MEMORY.DMP', 'PAGEDU64 (Lab Simulator stand-in for a kernel memory dump)', null, { size: 812 * 1048576 }); } catch (e) { /* best effort */ }
     WS.store.changed('system');
   }

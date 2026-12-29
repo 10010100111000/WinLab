@@ -439,9 +439,6 @@
     return { a, conn, name, up: a.enabled && a.connected && WS.net.usable(a) };
   };
   RENDER.network = ctx => {
-    if (WS.runtime?.hosted) return [...sharedAdapters(ctx),
-      card({ title: 'Ethernet', go: () => ctx.go('network-ethernet') }),
-      card({ title: 'Proxy', go: () => ctx.go('network-proxy') })];
     const { a, conn, name, up } = adapterInfo();
     return [
       h('div.st-netbanner', h('span.st-netico', { html: IC.ethernet }), h('div', h('div.st-hero-name', a.name), h('div.st-dim', up ? `${name} \u00b7 ${conn === 'Internet' ? 'Connected' : 'No internet'}` : !a.enabled ? 'Disabled' : 'Not connected')),
@@ -451,7 +448,6 @@
         card({ title: 'Advanced network settings', desc: 'View all network adapters, network reset', icon: 'advanced', go: () => ctx.go('network-advancedsettings') }))];
   };
   RENDER['network-ethernet'] = ctx => {
-    if (WS.runtime?.hosted) return sharedAdapters(ctx);
     const { a, up } = adapterInfo();
     const dc = WS.sys.isDC();
     const cat = WS.fw ? WS.fw.activeProfile() : 'Public';
@@ -476,7 +472,6 @@
 
   /** Edit IP settings: Automatic (DHCP) or Manual with the IPv4 fields; saved through WS.net, as ncpa.cpl and New-NetIPAddress do. */
   function editIp(ctx, o = {}) {
-    if (WS.runtime?.hosted) return Promise.reject(Object.assign(new Error('Hosted IP editing is unavailable.'), { code: 'NotSupported' }));
     const a = WS.net.adapter();
     const mode = select([['dhcp', 'Automatic (DHCP)'], ['manual', 'Manual']], a.dhcp ? 'dhcp' : 'manual', () => paint(), { field: 'ipmode' });
     const f = (label, value, field) => { const i = h('input.st-input', { value: value || '', spellcheck: false }); i.dataset.field = field; return [h('label.st-flabel', label), i]; };
@@ -490,7 +485,13 @@
     return contentDialog({ title: 'Edit IP settings', cls: 'editip', body: [mode, manual, err],
       buttons: [{ label: 'Save', primary: true, value: true, validate: async () => {
         err.textContent = '';
-        if (mode.value === 'dhcp') { WS.net.setDhcp(a.name); WS.net.setDnsServers(a.name, null); return true; }
+        if (mode.value === 'dhcp') {
+          const r = WS.net.setDhcp(a.name);
+          if (!r.ok) { err.textContent = r.error; return false; }
+          const dnsResult = WS.net.setDnsServers(a.name, null);
+          if (!dnsResult.ok) { err.textContent = dnsResult.error; return false; }
+          return true;
+        }
         const chk = WS.net.checkStatic({ ip: ip.value.trim(), mask: mask.value.trim(), gateway: gw.value.trim() });
         if (!chk.ok) { err.textContent = chk.error; return false; }
         const servers = [d1.value.trim(), d2.value.trim()].filter(Boolean);
@@ -499,13 +500,13 @@
         if (chk.warnings.length && (await WS.ui.msgbox({ title: 'Settings', icon: 'warning', message: chk.warnings[0], buttons: ['Yes', 'No'] })) !== 'Yes') return false;
         const r = WS.net.setStatic(a.name, { ip: chk.ip, prefix: chk.prefix, gateway: chk.gateway });
         if (!r.ok) { err.textContent = r.error; return false; }
-        WS.net.setDnsServers(a.name, servers.length ? servers : []);
+        const dnsResult = WS.net.setDnsServers(a.name, servers);
+        if (!dnsResult.ok) { err.textContent = dnsResult.error; return false; }
         return true;
       } }, { label: 'Cancel', value: false }],
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, mode, ip, mask, gw, d1, d2, err, paint }); } }).then(r => { if (ctx) ctx.repaint(); return r; });
   }
   function editDns(ctx, o = {}) {
-    if (WS.runtime?.hosted) return Promise.reject(Object.assign(new Error('Hosted DNS editing is unavailable.'), { code: 'NotSupported' }));
     const a = WS.net.adapter();
     const dns = a.dnsServers || [];
     const mode = select([['dhcp', 'Automatic (DHCP)'], ['manual', 'Manual']], a.dnsDhcp ? 'dhcp' : 'manual', () => paint(), { field: 'dnsmode' });
@@ -525,7 +526,6 @@
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, mode, d1, d2, err }); } }).then(r => { if (ctx) ctx.repaint(); return r; });
   }
   RENDER['network-advancedsettings'] = ctx => {
-    if (WS.runtime?.hosted) return sharedAdapters(ctx, true);
     const a = WS.net.adapter();
     return [h3('Network adapters'),
       expander({ title: a.name, desc: a.description, icon: 'ethernet', open: true, id: 'adapter',

@@ -6,7 +6,7 @@
   'use strict';
   const WS = (window.WS = window.WS || {});
 
-  let activeMachine = null;
+  let activeMachine;
   let unsubMachineEvents = null;
   let persistenceOk = true;
   let snapshotRevision = 0;
@@ -21,7 +21,7 @@
 
   function requireActiveMachine() {
     const kvm = getKvmGlobal();
-    const machine = activeMachine || (kvm ? kvm.getActiveMachine() : null);
+    const machine = activeMachine === undefined ? kvm?.getActiveMachine() : activeMachine;
     if (!machine) {
       throw new Error('No active MachineKernel is attached to the KVM desktop.');
     }
@@ -53,58 +53,41 @@
     return cred ? { username: cred.username, password: cred.password } : null;
   }
 
-  function syncViewFromMachine(machine) {
-    if (!machine || !WS.state) return;
+  const domains = new Set(['system', 'features', 'services', 'network', 'ad']);
+  function desktopState(state) {
+    return structuredClone(Object.fromEntries(Object.keys(state || {})
+      .filter(key => !domains.has(key)).map(key => [key, state[key]])));
+  }
 
-    // 1. Identity view (authoritative source: machine.identity)
-    if (WS.state.system) {
-      WS.state.system.computerName = machine.identity.computerName;
-      WS.state.system.workgroup = machine.identity.workgroup;
-      WS.state.system.domain = machine.identity.domain;
-    }
+  function readonly(value) {
+    if (!value || typeof value !== 'object') return value;
+    const copy = Array.isArray(value) ? value.map(readonly)
+      : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, readonly(item)]));
+    return new Proxy(Object.freeze(copy), {
+      set() { throw new TypeError('Machine state is read-only. Use the MachineKernel adapter.'); },
+      deleteProperty() { throw new TypeError('Machine state is read-only.'); }
+    });
+  }
 
-    // 2. Installed roles view (authoritative source: machine.listRoles())
-    if (WS.state.features) {
-      const installed = new Set(machine.listRoles().map(r => r.toLowerCase()));
-      for (const roleId of installed) {
-        WS.state.features[roleId] = 'Installed';
-      }
+  function bindDesktopState(state) {
+    const views = {
+      system: () => WS.sys.machineView(),
+      features: () => WS.features.machineView(),
+      services: () => WS.svc.machineView(),
+      network: () => WS.net.machineView()
+    };
+    for (const [key, read] of Object.entries(views)) {
+      Object.defineProperty(state, key, {
+        get: () => readonly(read()),
+        set() { throw new TypeError(key + ' is owned by MachineKernel.'); }
+      });
     }
+    return state;
+  }
 
-    // 3. Services view (authoritative source: machine.services.list())
-    if (WS.state.services && WS.state.services.state) {
-      for (const svc of machine.services.list()) {
-        WS.state.services.state[svc.name] = {
-          startup: svc.startupType === 'auto' ? 'Automatic' : svc.startupType === 'disabled' ? 'Disabled' : 'Manual',
-          status: svc.status === 'running' ? 'Running' : 'Stopped',
-          logon: 'LocalSystem',
-          logonIdentity: null
-        };
-      }
-    }
-
-    // 4. Network view (authoritative source: machine.net.listNics())
-    if (WS.state.network && Array.isArray(WS.state.network.nics)) {
-      const nics = machine.net.listNics();
-      WS.state.network.nics = nics.map((nic, idx) => ({
-        id: nic.id,
-        index: idx + 1,
-        name: nic.name,
-        mac: nic.macAddress,
-        enabled: nic.enabled,
-        dhcp: nic.dhcp,
-        ip: nic.ip || '',
-        prefix: nic.prefixLength,
-        gateway: nic.gateway || '',
-        dns: [...nic.dnsServers],
-        searchSuffixes: [...nic.searchSuffixes]
-      }));
-    }
-
-    if (WS.events && typeof WS.events.emit === 'function') {
-      WS.events.emit('change:machine', { machineId: machine.id });
-      WS.events.emit('change:sharedNetwork', { machineId: machine.id });
-    }
+  function notifyMachine(machine) {
+    WS.events?.emit('change:machine', { machineId: machine.id });
+    WS.events?.emit('change:sharedNetwork', { machineId: machine.id });
   }
 
   function attachMachine(machine) {
@@ -125,7 +108,7 @@
     activeMachine = machine || null;
 
     if (activeMachine) {
-      syncViewFromMachine(activeMachine);
+      notifyMachine(activeMachine);
       unsubMachineEvents = activeMachine.events.onAny(topic => {
         if (
           topic === 'identity:changed' ||
@@ -134,7 +117,7 @@
           topic === 'roles:changed' ||
           topic === 'power:changed'
         ) {
-          syncViewFromMachine(activeMachine);
+          notifyMachine(activeMachine);
         }
       });
     }
@@ -169,10 +152,7 @@
       return false;
     }
     try {
-      const durable = structuredClone(state);
-      if ('ad' in durable) {
-        delete durable.ad;
-      }
+      const durable = desktopState(state);
       machine.setExtensionState('desktop.state', durable);
       snapshotRevision += 1;
       if (kvm && kvm.world) {
@@ -268,9 +248,11 @@
   WS.kvm = {
     isActive: isKvmMode,
     world: () => (getKvmGlobal() ? getKvmGlobal().world : null),
-    machine: () => activeMachine || (getKvmGlobal() ? getKvmGlobal().getActiveMachine() : null),
+    machine: () => activeMachine === undefined ? getKvmGlobal()?.getActiveMachine() ?? null : activeMachine,
     attachMachine,
-    syncViewFromMachine,
+    desktopState,
+    bindDesktopState,
+    isMachineDomain: key => domains.has(key),
     callMachine,
     requestEngine
   };

@@ -1876,7 +1876,7 @@
     if (!s) return netErr(io, 'The service name is invalid.', 2185);
     if (start) {
       if (s.status === 'Running') return netErr(io, 'The requested service has already been started.', 2182);
-      const r = WS.svc.start(s.name);
+      const r = await WS.svc.start(s.name);
       if (!r.ok) { io.writeLine(`System error ${r.code === 1058 ? 1058 : 1068} has occurred.\n\n${r.detail || r.error}\n`); return 2; }
       io.writeLine(`The ${s.display} service is starting.`);
       await io.wait(400);
@@ -1892,11 +1892,11 @@
       io.writeLine('');
       const ans = await io.readLine({ prompt: 'Do you want to continue this operation? (Y/N) [N]: ' });
       if (!ans || !/^y/i.test(ans.trim())) return 2;
-      for (const d of deps) { io.writeLine(`The ${d.display} service is stopping.`); WS.svc.stop(d.name, { force: true }); io.writeLine(`The ${d.display} service was stopped successfully.\n`); }
+      for (const d of deps) { io.writeLine(`The ${d.display} service is stopping.`); await WS.svc.stop(d.name, { force: true }); io.writeLine(`The ${d.display} service was stopped successfully.\n`); }
     }
     io.writeLine(`The ${s.display} service is stopping.`);
     await io.wait(400);
-    WS.svc.stop(s.name, { force: true });
+    await WS.svc.stop(s.name, { force: true });
     io.writeLine(`The ${s.display} service was stopped successfully.\n`);
     return 0;
   }
@@ -2242,7 +2242,7 @@
       const s = WS.svc.get(name || '');
       if (!s) return notFound('StartService: OpenService');
       if (s.status === 'Running') { io.writeLine('[SC] StartService FAILED 1056:\n\nAn instance of the service is already running.\n'); return 1056; }
-      const r = WS.svc.start(s.name);
+      const r = await WS.svc.start(s.name);
       if (!r.ok) { io.writeLine(`[SC] StartService FAILED ${r.code === 1058 ? 1058 : 1068}:\n\n${r.detail}\n`); return 1058; }
       io.writeLine(`\nSERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        STATE              : 2  START_PENDING\n                                (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)\n        WIN32_EXIT_CODE    : 0  (0x0)\n        SERVICE_EXIT_CODE  : 0  (0x0)\n        CHECKPOINT         : 0x0\n        WAIT_HINT          : 0x7d0\n        PID                : ${1000 + U.hashStr(s.name) % 4000}\n        FLAGS              :`);
       return 0;
@@ -2253,7 +2253,7 @@
       if (s.status !== 'Running') { io.writeLine('[SC] ControlService FAILED 1062:\n\nThe service has not been started.\n'); return 1062; }
       if (!s.canStop) { io.writeLine('[SC] ControlService FAILED 1052:\n\nThe requested control is not valid for this service.\n'); return 1052; }
       if (WS.svc.dependents(s.name).some(d => d.status === 'Running')) { io.writeLine('[SC] ControlService FAILED 1051:\n\nA stop control has been sent to a service that other running services are dependent on.\n'); return 1051; }
-      WS.svc.stop(s.name);
+      await WS.svc.stop(s.name);
       io.writeLine(`\nSERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        STATE              : 3  STOP_PENDING\n                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)\n        WIN32_EXIT_CODE    : 0  (0x0)\n        SERVICE_EXIT_CODE  : 0  (0x0)\n        CHECKPOINT         : 0x0\n        WAIT_HINT          : 0x0`);
       return 0;
     }

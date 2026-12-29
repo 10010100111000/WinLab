@@ -416,7 +416,9 @@
       const r = w.data.results;
       for (const pct of [12, 30, 48, 66, 82]) { r.bar.style.width = pct + '%'; await U.sleep(260); }
       if (mode === 'add' && ids.includes('Hyper-V') && WS.hv) WS.hv.setInstallOptions({ ...hvOpts });
-      const res = mode === 'add' ? WS.features.install(ids) : WS.features.uninstall(ids);
+      let res;
+      try { res = await (mode === 'add' ? WS.features.install(ids) : WS.features.uninstall(ids)); }
+      catch (error) { res = { ok: false, error: error.message }; }
       r.bar.style.width = '100%';
       const server = WS.sys.fqdn();
       let text, status = 'done';

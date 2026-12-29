@@ -112,7 +112,7 @@
       const c = CATALOG.find(x => x.kb === kb);
       if (!c) continue;
       finish(c);
-      if (c.build) WS.state.system.build = c.build;
+      if (c.build) WS.sys.update({ build: c.build });
     }
     s.pendingRestart = [];
     rt.items = []; rt.status = 'idle';

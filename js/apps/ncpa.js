@@ -353,10 +353,6 @@
     win.body.appendChild(h('div.cp.nc',
       h('div.cp-bar', h('div.cp-crumbs', h('span', 'Control Panel'), h('span.cp-sep', '>'), h('span', 'Network and Internet'), h('span.cp-sep', '>'), h('span', 'Network Connections'))),
       cmd, items, statusBar));
-    if (WS.runtime?.hosted) {
-      attachSharedPanel(win, items, true);
-      return win;
-    }
     const adapter = () => (sel ? N.adapter(sel) : null);
     const menu = a => [
       { label: a.enabled ? 'Disa&ble' : 'E&nable', icon: ICON.shield, action: () => N.setEnabled(a.name, !a.enabled) },
@@ -432,10 +428,6 @@
     nav.append(link('Control Panel Home', () => WS.apps.launch('control')), link('Change adapter settings', () => WS.apps.launch('ncpa')),
       link('Change advanced sharing settings', () => WS.apps.notImplemented('Advanced sharing settings')), link('Media streaming options', () => WS.apps.notImplemented('Media streaming options')),
       h('div.cp-see', 'See also'), link('Internet Options', () => WS.apps.notImplemented('Internet Options')), link('Windows Defender Firewall', () => WS.apps.launch('firewall')));
-    if (WS.runtime?.hosted) {
-      attachSharedPanel(win, main, false);
-      return win;
-    }
     const paint = () => {
       U.clear(main);
       const a = N.adapter();
