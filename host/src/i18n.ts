@@ -1,14 +1,7 @@
 /* Host UI i18n: dictionary keyed by English source text.
-   Default language is Chinese; toggle persists and reloads. */
+   Host UI is fixed Chinese; no language toggle. */
 export type HostLang = 'zh' | 'en';
-const KEY = 'winlab.host.lang';
-export function hostLang(): HostLang {
-  try { return localStorage.getItem(KEY) === 'en' ? 'en' : 'zh'; } catch { return 'zh'; }
-}
-export function toggleHostLang(): void {
-  try { localStorage.setItem(KEY, hostLang() === 'zh' ? 'en' : 'zh'); } catch { /* ignore */ }
-  window.location.reload();
-}
+export function hostLang(): HostLang { return 'zh'; }
 const ZH: Record<string, string> = {
   // chrome
   'Credentials': '凭据', 'Reset': '重置', 'Close': '关闭', 'Cancel': '取消',
