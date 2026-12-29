@@ -4,8 +4,13 @@ import {
   decodeLdapRequest,
   decodeLdapResponse,
   decodeOffsetCookie,
+  encodeAddRequest,
   encodeBindRequest,
   encodeBindResponse,
+  encodeDeleteRequest,
+  encodeModifyRequest,
+  encodeSaslBindRequest,
+  encodeWriteResponse,
   encodeGuidValue,
   encodeOffsetCookie,
   encodeSearchDone,
@@ -124,11 +129,31 @@ describe('LDAPv3 BER wire codec', () => {
     })).toThrow(LdapWireError);
   });
 
-  it('rejects unsupported LDAP authentication and critical controls', () => {
-    const sasl = Uint8Array.from([
-      0x30, 0x0f, 0x02, 0x01, 0x01, 0x60, 0x0a, 0x02, 0x01, 0x03,
-      0x04, 0x00, 0xa3, 0x03, 0x04, 0x01, 0x78
-    ]);
-    expect(() => decodeLdapRequest(sasl)).toThrow(LdapWireError);
+  it('round-trips SASL bind and Add/Modify/Delete write operations', () => {
+    const credentials = Uint8Array.from([0x6e, 0x81, 0x02, 0x03, 0x04]);
+    expect(decodeLdapRequest(encodeSaslBindRequest(31, 'GSSAPI', credentials))).toMatchObject({
+      kind: 'sasl-bind', messageId: 31, mechanism: 'GSSAPI', credentials
+    });
+    expect(decodeLdapResponse(encodeBindResponse(31, 0, '', '', Uint8Array.from([2, 255, 255, 255]))))
+      .toMatchObject({ kind: 'bind', resultCode: 0, serverSaslCreds: Uint8Array.from([2, 255, 255, 255]) });
+
+    const dn = 'CN=carol,CN=Users,DC=corp,DC=example,DC=test';
+    expect(decodeLdapRequest(encodeAddRequest(32, dn, [
+      { type: 'objectClass', values: ['user'] },
+      { type: 'sAMAccountName', values: ['carol'] }
+    ]))).toMatchObject({ kind: 'add', dn, attributes: [
+      { type: 'objectClass', values: ['user'] },
+      { type: 'sAMAccountName', values: ['carol'] }
+    ] });
+    expect(decodeLdapRequest(encodeModifyRequest(33, dn, [
+      { operation: 'replace', attribute: { type: 'description', values: ['x'] } },
+      { operation: 'delete', attribute: { type: 'title', values: [] } }
+    ]))).toMatchObject({ kind: 'modify', dn, changes: [
+      { operation: 'replace', attribute: { type: 'description', values: ['x'] } },
+      { operation: 'delete', attribute: { type: 'title', values: [] } }
+    ] });
+    expect(decodeLdapRequest(encodeDeleteRequest(34, dn))).toMatchObject({ kind: 'delete', dn });
+    expect(decodeLdapResponse(encodeWriteResponse('add', 32, 50, 'denied')))
+      .toMatchObject({ kind: 'add', messageId: 32, resultCode: 50, diagnosticMessage: 'denied' });
   });
 });

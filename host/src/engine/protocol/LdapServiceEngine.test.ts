@@ -394,4 +394,162 @@ describe('LDAP Service Engine', () => {
     });
     expect(unavailable).toMatchObject({ ok: false, error: { code: 'LDAP_SERVER_UNAVAILABLE' } });
   });
+
+  describe('SASL/GSSAPI Kerberos bind, signing and writes', () => {
+    const apReq = btoa('fake-ap-req');
+    let saslLdap: LdapServiceEngine;
+    let adminSid: string;
+
+    beforeEach(async () => {
+      const domain = Object.values(repository.lab.runtimeState.domains)[0];
+      adminSid = domain.domainSid + '-500';
+      await repository.mutateLab(labId, lab => {
+        lab.runtimeState.machineCapabilities[dcMachineId].windowsServices.Kdc = 'running';
+        return { value: true, changed: true };
+      });
+      saslLdap = new LdapServiceEngine(repository as any, network, directory, authentication,
+        () => fixedNow, {
+          kerberosAp: {
+            authenticate: async (_labId, serviceMachineId, spn, payload) => {
+              if (serviceMachineId !== dcMachineId || !spn.startsWith('LDAP/')
+                || new TextDecoder().decode(payload) !== 'fake-ap-req') {
+                return { ok: false as const, error: { code: 'KRB_AP_VERIFICATION_FAILED', message: 'bad ticket' } };
+              }
+              return {
+                ok: true as const,
+                result: {
+                  authenticated: true as const,
+                  serviceMachineId, servicePrincipalName: spn,
+                  clientName: 'Administrator', clientSid: adminSid,
+                  realm: 'CORP.EXAMPLE.TEST', groupSids: [], extraSids: [],
+                  ticketEncryptionType: 18, sessionKeyType: 18, ticketFlags: '',
+                  authTime: '', startTime: '', endTime: '',
+                  authenticatorTime: '', authenticatorMicroseconds: 0,
+                  authenticatorSequenceNumber: 1, gssContextFlags: 0,
+                  mutualAuthentication: false
+                }
+              };
+            }
+          }
+        });
+    });
+
+    it('binds with a verified Kerberos ticket and writes through directory ACLs', async () => {
+      const bound = await saslLdap.bindSasl(labId, dcMachineId, dcRuntimeId, {
+        serverAddress: '192.168.10.10', mechanism: 'GSSAPI', apReq, securityLayer: 'sign'
+      });
+      expect(bound.ok).toBe(true);
+      if (!bound.ok || !bound.result.connection) return;
+      expect(bound.result.response).toMatchObject({
+        authenticated: true, resultCode: 0, principalName: 'Administrator'
+      });
+      expect(bound.result.connection).toMatchObject({
+        authenticationType: 'kerberos', securityLayer: 'sign'
+      });
+      const connection = bound.result.connection;
+      const context = await authentication.getValidatedContext(
+        connection.sessionId, labId, dcMachineId, dcRuntimeId
+      );
+      expect(context?.authenticationType).toBe('kerberos');
+      if (!context) return;
+
+      const dn = 'CN=ldap-carol,CN=Users,DC=corp,DC=example,DC=test';
+      const added = await saslLdap.write(labId, dcMachineId, dcRuntimeId, connection, context, {
+        operation: 'add', dn,
+        attributes: [
+          { type: 'objectClass', values: ['user'] },
+          { type: 'sAMAccountName', values: ['ldap-carol'] },
+          { type: 'description', values: ['created over LDAP'] }
+        ]
+      });
+      expect(added).toMatchObject({ ok: true, result: { resultCode: 0, dn } });
+
+      const modified = await saslLdap.write(labId, dcMachineId, dcRuntimeId, connection, context, {
+        operation: 'modify', dn,
+        changes: [{ operation: 'replace', attribute: { type: 'description', values: ['modified'] } }]
+      });
+      expect(modified).toMatchObject({ ok: true, result: { resultCode: 0 } });
+      const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+        .find(item => Object.values(item.objects).some(o => o.distinguishedName === dn))!;
+      const carol = Object.values(replica.objects).find(o => o.distinguishedName === dn)!;
+      expect(carol.attributes.description?.[0]).toMatchObject({ type: 'string', value: 'modified' });
+
+      const deleted = await saslLdap.write(labId, dcMachineId, dcRuntimeId, connection, context, {
+        operation: 'delete', dn
+      });
+      expect(deleted).toMatchObject({ ok: true, result: { resultCode: 0 } });
+      await saslLdap.unbind(labId, dcMachineId, dcRuntimeId, connection);
+    });
+
+    it('rejects an invalid ticket and an unsigned security layer', async () => {
+      const badTicket = await saslLdap.bindSasl(labId, dcMachineId, dcRuntimeId, {
+        serverAddress: '192.168.10.10', mechanism: 'GSSAPI',
+        apReq: btoa('forged'), securityLayer: 'sign'
+      });
+      expect(badTicket).toMatchObject({
+        ok: true, result: { response: { authenticated: false, resultCode: 49 } }
+      });
+      expect(badTicket.ok && badTicket.result.connection).toBeFalsy();
+
+      const unsigned = await saslLdap.bindSasl(labId, dcMachineId, dcRuntimeId, {
+        serverAddress: '192.168.10.10', mechanism: 'GSSAPI', apReq, securityLayer: 'none'
+      });
+      expect(unsigned).toMatchObject({
+        ok: true, result: { response: { authenticated: false, resultCode: 53 } }
+      });
+      expect(unsigned.ok && unsigned.result.connection).toBeFalsy();
+    });
+
+    it('denies writes for a principal without directory write permission', async () => {
+      const domain = Object.values(repository.lab.runtimeState.domains)[0];
+      const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+        .find(item => item.partitionId === domain.namingContextPartitionId)!;
+      const alice = Object.values(replica.objects).find(item => item.rdnValue === 'ldap-alice')!;
+      const adminBound = await ldap.bind(labId, dcMachineId, dcRuntimeId, {
+        serverAddress: '192.168.10.10',
+        identity: 'CORP\\Administrator',
+        password: 'LDAP-Admin-Password!2026'
+      });
+      expect(adminBound.ok && adminBound.result.connection).toBeTruthy();
+      if (!adminBound.ok || !adminBound.result.connection) return;
+      const set = await authentication.resetPassword(
+        labId, dcMachineId, dcRuntimeId, adminBound.result.connection.sessionId,
+        alice.id, 'Alice-Password!2026',
+        repository.lab.runtimeState.directoryRevision
+      );
+      expect(set.ok).toBe(true);
+      await ldap.unbind(labId, dcMachineId, dcRuntimeId, adminBound.result.connection);
+
+      const bound = await ldap.bind(labId, clientMachineId, clientRuntimeId, {
+        serverAddress: '192.168.10.10',
+        identity: 'CORP\\ldap-alice',
+        password: 'Alice-Password!2026'
+      });
+      expect(bound.ok).toBe(true);
+      if (!bound.ok || !bound.result.connection) return;
+      const connection = bound.result.connection;
+      const context = await authentication.getValidatedContext(
+        connection.sessionId, labId, clientMachineId, clientRuntimeId
+      );
+      expect(context).not.toBeNull();
+      if (!context) return;
+
+      const denied = await ldap.write(labId, clientMachineId, clientRuntimeId, connection, context, {
+        operation: 'add',
+        dn: 'CN=ldap-mallory,CN=Users,DC=corp,DC=example,DC=test',
+        attributes: [
+          { type: 'objectClass', values: ['user'] },
+          { type: 'sAMAccountName', values: ['ldap-mallory'] }
+        ]
+      });
+      expect(denied.ok).toBe(true);
+      if (!denied.ok) return;
+      expect(denied.result.resultCode).toBe(50);
+      const after = Object.values(repository.lab.runtimeState.directoryReplicas)
+        .some(item => Object.values(item.objects)
+          .some(o => o.rdnValue === 'ldap-mallory' && o.lifecycle === 'live'));
+      expect(after).toBe(false);
+      await ldap.unbind(labId, clientMachineId, clientRuntimeId, connection);
+    });
+  });
 });
