@@ -31,10 +31,10 @@
         } else if (k === 'style') {
           if (typeof v === 'string') el.style.cssText += ';' + v; else Object.assign(el.style, v);
         } else if (k === 'html') el.innerHTML = v;
-        else if (k === 'text') el.textContent = v;
+        else if (k === 'text') el.textContent = WS.i18n ? WS.i18n.t(v) : v;
         else if (k === 'dataset') Object.assign(el.dataset, v);
         else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
-        else if (PROP_KEYS.has(k)) { try { el[k] = v; } catch (e) { el.setAttribute(k, v); } }
+        else if (PROP_KEYS.has(k)) { const val = (k === 'title' || k === 'placeholder') && WS.i18n ? WS.i18n.t(v) : v; try { el[k] = val; } catch (e) { el.setAttribute(k, val); } }
         else el.setAttribute(k, v === true ? '' : v);
       }
     }
@@ -47,7 +47,7 @@
       if (c == null || c === false || c === true) continue;
       if (Array.isArray(c)) append(el, c);
       else if (c instanceof Node) el.appendChild(c);
-      else el.appendChild(document.createTextNode(String(c)));
+      else el.appendChild(document.createTextNode(WS.i18n ? WS.i18n.t(String(c)) : String(c)));
     }
     return el;
   }

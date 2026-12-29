@@ -51,7 +51,7 @@
     const frame = {
       shade, box, bar, body, footer, promise,
       isTop: () => shade === layer.lastElementChild,
-      setTitle(t) { titleText.textContent = t; },
+      setTitle(t) { titleText.textContent = WS.i18n ? WS.i18n.t(t) : t; },
       close(value) {
         if (closed) return;
         closed = true;
