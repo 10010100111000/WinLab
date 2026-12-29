@@ -61,27 +61,22 @@
       notify();
     }
   }
-  async function signIn(username, password) {
+  async function signIn(username, password, resumeLogonId) {
     if (authPending) throw error('AuthenticationInProgress', 'A credential or session operation is already in progress.');
     authPending = true;
     ++authEpoch;
     notify();
     try {
-      let membership = null;
+      let membership = null, controller = false;
       try {
         membership = (await request('protocol', 'domain.join.status', {})).result;
       } catch (cause) {
-        // A Domain Controller is not a member Machine. Its own interactive
-        // Directory sign-in uses the local Host authentication service;
-        // only member Machines use DC Locator and remote LDAP Bind.
         if (!cause || cause.code !== 'DOMAIN_JOIN_NOT_SUPPORTED') throw cause;
+        controller = true;
       }
-      if (membership && membership.joined === true && typeof membership.domainDnsName === 'string') {
-        // A joined member's interactive sign-in performs a real modeled
-        // Kerberos AS exchange. LDAP Simple Bind remains available separately
-        // through WS.protocol.ldap.bind and is not used as a Windows logon.
+      if (controller || (membership?.joined === true && typeof membership.domainDnsName === 'string')) {
         const authenticated = (await request('auth', 'kerberos.authenticate', {
-          username, password
+          username, password, ...(resumeLogonId ? { resumeLogonId } : {})
         })).result;
         if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
           throw error('KERBEROS_LOGON_FAILED', 'The Kerberos interactive logon was rejected.');

@@ -311,25 +311,29 @@
       };
       if (!pw.value) { genericFailure(); return; }
 
+      const resuming = WS.session.resume === true && !!WS.session.principalSid && !!WS.session.authenticationId;
+      const resumeLogonId = resuming && WS.session.logonId;
+      const prefix = attemptedName.split('\\')[0].toLowerCase();
+      const explicitLocal = attemptedName.includes('\\') && (prefix === '.' || prefix === WS.sys.name.toLowerCase());
       let identity = null, accountName = attemptedName, accountDomain = system.domain || WS.sys.name;
       try {
-        if (WS.runtime?.hosted && WS.sys.isDC() && WS.directory && WS.directory.available()) {
+        if (!explicitLocal && WS.runtime?.hosted && WS.sys.isDC() && WS.directory && WS.directory.available()) {
           // Hosted DCs authenticate against the Host Directory, not the
           // legacy in-browser AD snapshot (which is intentionally empty).
-          const authenticated = await WS.directory.signIn(attemptedName, pw.value);
+          const authenticated = await WS.directory.signIn(attemptedName, pw.value, resumeLogonId);
           if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
             genericFailure(); return;
           }
-          identity = { principalSid: authenticated.principalSid,
+          identity = { principalSid: authenticated.principalSid, logonId: authenticated.logonId,
             principalName: authenticated.principalName || attemptedName, loginName: attemptedName,
             domain: authenticated.domainDnsName || system.domain,
             tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
             authenticationType: authenticated.authenticationType || 'host-directory',
             accountAuthority: 'domain', logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
           accountName = identity.principalName;
-          accountDomain = WS.directory.domain ? (await WS.directory.domain()).result.netbiosName : system.domain;
+          accountDomain = authenticated.domainNetbiosName || system.domain;
           identity.domainNetbiosName = accountDomain;
-        } else if (WS.sys.isDC() && WS.ad) {
+        } else if (!explicitLocal && WS.sys.isDC() && WS.ad) {
           const verified = WS.ad.verify(attemptedName, pw.value);
           if (!verified.ok) { genericFailure(); return; }
           const user = WS.ad.resolveIdentity(verified.user, 'user');
@@ -367,7 +371,7 @@
             } else {
               let authenticated = null;
               try {
-                authenticated = await WS.directory.signIn(domainUser, pw.value);
+                authenticated = await WS.directory.signIn(domainUser, pw.value, resumeLogonId);
               } catch (cause) {
                 // A verified DC can still be unreachable at the KDC service
                 // boundary. Only transport failures may use cached credentials;
@@ -386,7 +390,7 @@
                 if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
                   genericFailure(); return;
                 }
-                identity = { principalSid: authenticated.principalSid,
+                identity = { principalSid: authenticated.principalSid, logonId: authenticated.logonId,
                   principalName: authenticated.principalName || domainUser,
                   loginName: domainUser,
                   domain: authenticated.domainDnsName || system.domain,
@@ -428,6 +432,9 @@
           accountName = localAccount.name;
           accountDomain = WS.sys.name;
         }
+        if (!resuming && identity.accountAuthority === 'local' && WS.runtime?.hosted) {
+          await WS.directory.signOut();
+        }
       } catch (cause) {
         recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
         msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
@@ -443,7 +450,6 @@
       // Domain group SIDs are cached independently of local group membership.
       // Evaluate local groups now for logon rights, then expand them again when
       // the new local session token is created.
-      const resuming = WS.session.resume === true && !!WS.session.principalSid && !!WS.session.authenticationId;
       if (resuming) {
         const lockedSession = WS.session;
         const unlockIdentity = { ...identity, logonType: WS.sec.LOGON_TYPES.Unlock, logonTypeName: 'Unlock',

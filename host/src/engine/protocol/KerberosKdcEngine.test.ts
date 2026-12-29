@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import shellSource from '../../../../js/shell/shell.js?raw';
+import clientSource from '../../../../js/model/directory-client.js?raw';
+import { handleAuthEngineRequest } from '../../runtime/handlers/authHandler';
+import { LsassSessionEngine } from '../security/LsassSessionEngine';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
@@ -171,6 +175,140 @@ describe('Kerberos KDC AS Exchange', () => {
     const currentReplica = Object.values(repository.lab.runtimeState.directoryReplicas)
       .find(item => item.partitionId === domain.namingContextPartitionId)!;
     admin = currentReplica.objects[admin.id];
+  });
+
+  function desktop(machineId = dcMachineId) {
+    const runtimeId = 'runtime-' + machineId;
+    const scope = { labId, machineId, runtimeId };
+    const cache = new KerberosTicketCache();
+    const locate = vi.fn(async () => ({ ok: true, result: {
+      selected: { domainGuid: domain.domainGuid, address: '192.168.10.10' }
+    } }));
+    const service = new KerberosTicketCacheService(repository as any, { locate } as any, kdc, cache, () => fixedNow);
+    const lsass = new LsassSessionEngine();
+    let sessionId: string | null = null;
+    const requestEngine = async (req: Parameters<typeof handleAuthEngineRequest>[1]) => {
+      if (req.operation === 'domain.join.status') {
+        return repository.lab.runtimeState.machines[machineId].domainMembership
+          ? { ok: true, result: { joined: true, domainDnsName: domain.dnsName } }
+          : { ok: false, error: { code: 'DOMAIN_JOIN_NOT_SUPPORTED' } };
+      }
+      let response: unknown;
+      await handleAuthEngineRequest({
+        identity: scope, repository, authenticationEngine: authentication,
+        kerberosTicketCacheService: service, lsassSessionEngine: lsass,
+        getAuthSessionId: () => sessionId, setAuthSessionId: (id: string | null) => { sessionId = id; },
+        clearLdapConnection: async () => {},
+        sendResponse: (value: unknown) => { response = value; },
+        registerDomainLsassSession: (labId: string, machineId: string, principalSid: string, username: string,
+          logonServer: string, domain: string, _sids: string[], authPackage: 'Kerberos' | 'Negotiate') =>
+          lsass.registerLogonSession({ labId, machineId, username, domain, principalSid, logonServer,
+            authPackage, logonType: 'Interactive' })
+      } as any, req);
+      return response;
+    };
+    const WS: any = { runtime: { hosted: true, status: 'ready', initPayload: scope, requestEngine } };
+    new Function('window', clientSource)({ WS });
+    return { WS, service, locate, tickets: () => cache.list(scope, fixedNow),
+      interactive: () => lsass.listSessions(labId, machineId).filter(item => item.logonType === 'Interactive') };
+  }
+
+  it('logs on to the local DC and unlocks with the same Kerberos session and TGT', async () => {
+    const d = desktop();
+    const acquire = vi.spyOn(d.service, 'acquireTgt');
+    const login = await d.WS.directory.signIn('CORP\\Administrator', adminPassword);
+    expect(d.tickets()).toMatchObject({ principalName: 'Administrator', realm, principalSid: admin.objectSid,
+      tickets: [{ kind: 'TGT', serverName: 'krbtgt/' + realm }] });
+    expect(d.interactive()).toMatchObject([{ authPackage: 'Kerberos', logonId: login.logonId, principalSid: admin.objectSid }]);
+    expect(await d.WS.directory.signIn('Administrator', adminPassword, login.logonId)).toMatchObject({ logonId: login.logonId });
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(d.interactive()).toHaveLength(1);
+    expect(d.locate).not.toHaveBeenCalled();
+  });
+
+  it('supports DC kinit and purges its TGT on a failed desktop logon', async () => {
+    const d = desktop();
+    expect(await d.service.acquireTgt(labId, dcMachineId, dcRuntimeId,
+      { principal: 'Administrator', password: adminPassword })).toMatchObject({ ok: true });
+    expect(d.tickets().tickets).toHaveLength(1);
+    await expect(d.WS.directory.signIn('Administrator', 'incorrect')).rejects.toThrow();
+    expect(d.tickets().tickets).toHaveLength(0);
+    expect(d.interactive()).toHaveLength(0);
+  });
+
+  it('uses the destination domain even when it is not the forest root', async () => {
+    const state = repository.lab.runtimeState;
+    const forest = state.forests[domain.forestId];
+    const childReplica = Object.values(state.directoryReplicas).find(r => r.partitionId === domain.namingContextPartitionId)!;
+    const parent = { ...domain, id: 'parent', dnsName: 'example.test', netbiosName: 'EXAMPLE',
+      domainGuid: crypto.randomUUID(), domainSid: 'S-1-5-21-1-2-3', rootObjectId: 'parentRoot', namingContextPartitionId: 'parentNC' };
+    state.domains.parent = parent;
+    state.directoryPartitions.parentNC = { id: 'parentNC', forestId: forest.id, kind: 'domain',
+      namingContextDn: 'DC=example,DC=test', rootObjectId: parent.rootObjectId, domainId: parent.id };
+    const root = { ...childReplica.objects[domain.rootObjectId], id: parent.rootObjectId, partitionId: 'parentNC',
+      objectSid: parent.domainSid, objectGuid: parent.domainGuid, distinguishedName: 'DC=example,DC=test', rdnValue: 'example' };
+    state.directoryReplicas.parent = { ...childReplica, id: 'parent', partitionId: 'parentNC',
+      objects: { parentRoot: root }, linkedValues: {}, objectReplicationMetadata: {}, attributeReplicationMetadata: {} };
+    state.domains[domain.id].parentDomainId = parent.id;
+    forest.rootDomainId = 'parent';
+    state.domains[domain.id].kind = 'child';
+    const d = desktop();
+    await d.WS.directory.signIn('Administrator@corp.example.test', adminPassword);
+    expect(d.tickets()).toMatchObject({ realm, principalSid: admin.objectSid });
+  });
+
+  it('selects the second DC by its own address and writable replica', async () => {
+    const state = repository.lab.runtimeState;
+    const dc = Object.values(state.domainControllers)[0];
+    const replica = Object.values(state.directoryReplicas).find(r => r.partitionId === domain.namingContextPartitionId)!;
+    state.domainControllers.second = { ...dc, id: 'second', machineId: clientMachineId };
+    state.directoryReplicas.second = { ...structuredClone(replica), id: 'second', domainControllerId: 'second' };
+    Object.assign(state.machineCapabilities[clientMachineId], {
+      installedRoles: ['AD-Domain-Services'], windowsServices: { NTDS: 'running', Kdc: 'running' }
+    });
+    const d = desktop(clientMachineId);
+    await d.WS.directory.signIn('Administrator', adminPassword);
+    expect(d.tickets()).toMatchObject({ realm, principalSid: admin.objectSid });
+    expect(d.locate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Host logon ID in the shell and clears the TGT on local sign-in', async () => {
+    const d = desktop();
+    const { WS } = d;
+    const inputs: Record<string, any> = {};
+    let submit!: () => Promise<void>;
+    Object.assign(WS, {
+      icons: {}, store: { on: vi.fn() }, util: { clear: vi.fn(), sleep: async () => {} },
+      sys: { isDC: () => true, name: 'SERVER01', netbiosDomain: () => 'CORP' },
+      state: { system: { domain: domain.dnsName, computerName: 'SERVER01' }, servermanager: { noAutoStart: true } },
+      session: {}, proc: { onLogon: vi.fn(), explorerRunning: () => false },
+      gpo: { effective: (_: string, key: string) => key === 'DontDisplayLastUserName', policyEnabled: () => false },
+      sec: { LOGON_TYPES: { Interactive: 2 }, authorizeLogonType: () => ({ ok: true }), createLogonSessionId: () => 42 },
+      local: { verify: (user: string) => ({ ok: user === 'Local', user }),
+        user: () => ({ name: 'Local', sid: 'S-1-5-21-1-2-3-501' }), groupsOf: () => [] },
+      h(tag: string, props: any) {
+        if (tag === 'button' && props.title === 'Submit') submit = props.onClick;
+        if (tag === 'input') return inputs[props.type] = { addEventListener: vi.fn(), focus: vi.fn() };
+        return {};
+      }
+    });
+    WS.directory.refreshPolicies = async () => {};
+    const doc = { addEventListener: vi.fn(), getElementById: () => ({ appendChild: vi.fn(), style: {} }) };
+    new Function('window', 'document', 'getComputedStyle', 'setTimeout', shellSource)({ WS }, doc, () => ({}), vi.fn());
+    WS.shell.login();
+    inputs.text.value = 'CORP\\Administrator';
+    inputs.password.value = adminPassword;
+    await submit();
+    expect(WS.session.logonId).toBe(d.interactive()[0].logonId);
+    expect(d.tickets().tickets).toHaveLength(1);
+    const acquire = vi.spyOn(d.service, 'acquireTgt');
+    WS.shell.login();
+    inputs.text.value = '.\\Local';
+    inputs.password.value = 'local-password';
+    await submit();
+    expect(WS.session.accountAuthority).toBe('local');
+    expect(acquire).not.toHaveBeenCalled();
+    expect(d.tickets().tickets).toHaveLength(0);
   });
 
   function asRequest(padata: KerberosPaData[] = [], nonce = 0x12345678, till = new Date(fixedNow + 10 * 60 * 60 * 1000)) {
@@ -1413,6 +1551,11 @@ describe('Kerberos KDC AS Exchange', () => {
 
     repository.lab.runtimeState.machines[clientMachineId].domainMembership!.phase = 'joined';
     repository.lab.runtimeState.machines[clientMachineId].domainMembership!.secureChannelState = 'established';
+    const member = desktop(clientMachineId);
+    await member.WS.directory.signIn('Administrator', adminPassword);
+    expect(member.locate).toHaveBeenCalledOnce();
+    expect(member.tickets()).toMatchObject({ principalSid: admin.objectSid, realm });
+    expect(member.interactive()).toMatchObject([{ authPackage: 'Kerberos' }]);
     const computerTgt = await new KerberosAsClient(kdc, () => fixedNow + 800).requestTgt({
       labId, callerMachineId: clientMachineId, runtimeId: clientRuntimeId,
       serverAddress: '192.168.10.10', realm, principal: machineName + '$', password: firstMachinePassword

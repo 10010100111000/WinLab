@@ -123,21 +123,50 @@ export async function handleAuthEngineRequest(
           return true;
         }
         const identity = ctx.identity;
-        ctx.kerberosTicketCacheService.purge(identity.labId, identity.machineId, identity.runtimeId, {});
-        const ticket = await ctx.kerberosTicketCacheService.acquireTgt(
-          identity.labId, identity.machineId, identity.runtimeId,
-          { principal: args.username, password: args.password }, requestCorrelationId
-        );
-        if (!ticket.ok) {
-          const locked = ticket.error.kerberosErrorCode === 18;
-          const code = ticket.error.code === 'KRB_CACHE_PRINCIPAL_DISABLED' ? 'ACCOUNT_DISABLED'
-            : locked ? 'ACCOUNT_LOCKED' : ticket.error.code;
-          ctx.sendResponse({
-            ok: false, error: { code, message: locked ? 'The account is locked.' : ticket.error.message, retryable: false }
-          });
+        const { labId, machineId, runtimeId } = identity;
+        const locked = args.resumeLogonId
+          ? ctx.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId) : null;
+        if (args.resumeLogonId && (!locked || locked.logonId !== args.resumeLogonId || locked.authPackage !== 'Kerberos')) {
+          ctx.sendResponse({ ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid locked session.', retryable: false } });
           return true;
         }
-        const principalSid = (ticket.result as { principalSid?: string }).principalSid;
+        const cached = locked && ctx.kerberosTicketCacheService.list(labId, machineId, runtimeId, {});
+        let principalSid: string | undefined;
+        if (locked && cached?.ok && (cached.result as { principalSid?: string }).principalSid === locked.principalSid) {
+          // Verify the password against the same authority without replacing the locked session's TGT.
+          const { runtimeState } = await ctx.repository.getLab(labId);
+          const dcId = Object.values(runtimeState.domainControllers).find(dc => dc.machineId === machineId)?.id
+            ?? runtimeState.machines[machineId]?.domainMembership?.domainControllerId;
+          const verified = await ctx.authenticationEngine.authenticate(labId, machineId, runtimeId, args.username, args.password, dcId);
+          if (!verified.ok) {
+            ctx.kerberosTicketCacheService.purge(labId, machineId, runtimeId, {});
+            ctx.sendResponse({ ok: false, error: { code: verified.code, message: verified.message, retryable: false } });
+            return true;
+          }
+          ctx.authenticationEngine.revoke(verified.session.sessionId, labId, machineId, runtimeId);
+          principalSid = verified.session.principalSid;
+        } else {
+          ctx.kerberosTicketCacheService.purge(identity.labId, identity.machineId, identity.runtimeId, {});
+          const ticket = await ctx.kerberosTicketCacheService.acquireTgt(
+            identity.labId, identity.machineId, identity.runtimeId,
+            { principal: args.username, password: args.password }, requestCorrelationId
+          );
+          if (!ticket.ok) {
+            const accountLocked = ticket.error.kerberosErrorCode === 18;
+            const code = ticket.error.code === 'KRB_CACHE_PRINCIPAL_DISABLED' ? 'ACCOUNT_DISABLED'
+              : accountLocked ? 'ACCOUNT_LOCKED' : ticket.error.code;
+            ctx.sendResponse({
+              ok: false, error: { code, message: accountLocked ? 'The account is locked.' : ticket.error.message, retryable: false }
+            });
+            return true;
+          }
+          principalSid = (ticket.result as { principalSid?: string }).principalSid;
+        }
+        if (locked && locked.principalSid !== principalSid) {
+          ctx.kerberosTicketCacheService.purge(labId, machineId, runtimeId, {});
+          ctx.sendResponse({ ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'The locked account does not match.', retryable: false } });
+          return true;
+        }
         if (!principalSid) {
           ctx.kerberosTicketCacheService.purge(identity.labId, identity.machineId, identity.runtimeId, {});
           ctx.sendResponse({
@@ -158,7 +187,7 @@ export async function handleAuthEngineRequest(
         await ctx.clearLdapConnection();
         if (ctx.getAuthSessionId()) ctx.authenticationEngine.revoke(ctx.getAuthSessionId()!, identity.labId, identity.machineId, identity.runtimeId);
         ctx.setAuthSessionId(result.session.sessionId);
-        const lsassSession = await ctx.registerDomainLsassSession(
+        const lsassSession = locked ?? await ctx.registerDomainLsassSession(
           identity.labId,
           identity.machineId,
           result.session.principalSid,

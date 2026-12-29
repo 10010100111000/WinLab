@@ -1,3 +1,4 @@
+import { localKerberosController } from '../directory/session-validation';
 import { z } from 'zod';
 import type { LabRecord } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
@@ -128,12 +129,14 @@ export class KerberosTicketCacheService {
       || !facts || facts.runtimeId !== runtimeId) {
       return fail('KRB_CACHE_RUNTIME_NOT_READY', 'The calling Machine Runtime is not active.');
     }
-    if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established') {
+    const local = localKerberosController(lab, machineId);
+    if (local === null) return fail('KDC_SERVER_UNAVAILABLE', 'The destination is not an active AD DS KDC endpoint.');
+    if (!local && (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established')) {
       return fail('KRB_CACHE_DOMAIN_MEMBERSHIP_REQUIRED',
         'A joined Machine with an established Secure Channel is required to initialize a Kerberos credential cache.');
     }
-    const domain = lab.runtimeState.domains[membership.domainId];
-    const dc = lab.runtimeState.domainControllers[membership.domainControllerId];
+    const domain = lab.runtimeState.domains[local?.domainId ?? membership?.domainId ?? ''];
+    const dc = local ?? lab.runtimeState.domainControllers[membership?.domainControllerId ?? ''];
     if (!domain || !dc || dc.domainId !== domain.id || !domain.domainGuid) {
       return fail('KRB_CACHE_DOMAIN_UNAVAILABLE', 'The joined Domain or its Domain Controller is unavailable.');
     }
@@ -179,14 +182,24 @@ export class KerberosTicketCacheService {
       return fail('KRB_CACHE_PRINCIPAL_DISABLED', 'The requested user account is disabled.');
     }
 
-    const located = await this.locator.locate(labId, machineId, {
-      domainDnsName: domain.dnsName,
-      expectedDomainGuid: domain.domainGuid,
-      service: 'kdc'
-    }, correlationId);
-    if (!located.ok) return fail(located.error.code, located.error.message);
-    if (located.result.selected.domainGuid.toLowerCase() !== domain.domainGuid.toLowerCase()) {
-      return fail('KRB_CACHE_KDC_IDENTITY_MISMATCH', 'The selected KDC does not belong to the joined Domain.');
+    let serverAddress: string;
+    if (local) {
+      const address = Object.values(lab.runtimeState.machineNetworks[machineId]?.interfaces ?? {})
+        .filter(nic => nic.adminState === 'up')
+        .flatMap(nic => nic.addresses).find(item => item.origin === 'static');
+      if (!address) return fail('KDC_SERVER_UNAVAILABLE', 'The local KDC has no active static address.');
+      serverAddress = address.address;
+    } else {
+      const located = await this.locator.locate(labId, machineId, {
+        domainDnsName: domain.dnsName,
+        expectedDomainGuid: domain.domainGuid,
+        service: 'kdc'
+      }, correlationId);
+      if (!located.ok) return fail(located.error.code, located.error.message);
+      if (located.result.selected.domainGuid.toLowerCase() !== domain.domainGuid.toLowerCase()) {
+        return fail('KRB_CACHE_KDC_IDENTITY_MISMATCH', 'The selected KDC does not belong to the joined Domain.');
+      }
+      serverAddress = located.result.selected.address;
     }
 
     const scope: KerberosTicketCacheScope = { labId, machineId, runtimeId };
@@ -195,7 +208,7 @@ export class KerberosTicketCacheService {
       labId,
       callerMachineId: machineId,
       runtimeId,
-      serverAddress: located.result.selected.address,
+      serverAddress,
       realm: domain.dnsName,
       principal: kdcPrincipal,
       password: parsed.data.password
@@ -206,7 +219,7 @@ export class KerberosTicketCacheService {
     try {
       return {
         ok: true,
-        result: this.cache.storeTgt(scope, principalSid, located.result.selected.address, acquired.result, this.now())
+        result: this.cache.storeTgt(scope, principalSid, serverAddress, acquired.result, this.now())
       };
     } catch {
       return fail('KRB_CACHE_STORE_FAILED', 'The validated TGT could not be stored in the Host credential cache.');
