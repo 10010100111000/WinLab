@@ -1,4 +1,4 @@
-import { RuntimeProviderSnapshotSchema, type RuntimeProviderSnapshot } from '../runtime/protocol';
+import { RuntimeProviderSnapshotSchema, type RuntimeProviderSnapshot } from './snapshot-schema';
 import type {
   LabRecord,
   MachineDefinition,

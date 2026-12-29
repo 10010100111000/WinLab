@@ -1,6 +1,6 @@
 import shellSource from '../../../../js/shell/shell.js?raw';
 import clientSource from '../../../../js/model/directory-client.js?raw';
-import { handleAuthEngineRequest } from '../../runtime/handlers/authHandler';
+import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { LsassSessionEngine } from '../security/LsassSessionEngine';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';

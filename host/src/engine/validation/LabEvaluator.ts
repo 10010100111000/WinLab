@@ -1,6 +1,7 @@
 import type { LabRecord } from '../../types';
-import type { RuntimeInspectionSnapshot, RuntimeProviderSnapshot } from '../../runtime/protocol';
+import type { RuntimeInspectionSnapshot, RuntimeProviderSnapshot } from '../../storage/snapshot-schema';
 import type { CheckRule } from '../../labs/schema';
+import type { LabWorld } from '../world/LabWorld';
 import { hostPlugins } from '../plugins/PluginRegistry';
 
 export interface CheckItemResult {
@@ -492,4 +493,202 @@ export async function evaluateCheckRule(
 ): Promise<CheckEvaluationResult> {
   const cache = new Map<string, RuntimeInspectionSnapshot | null>();
   return evalRule(rule, ctx, cache);
+}
+
+/**
+ * Single-runtime stateless evaluator that reads directly from LabWorld / MachineKernel
+ * in memory (zero RPC, zero stale snapshot fallback).
+ */
+export async function evaluateWorldCheckRule(
+  rule: CheckRule,
+  world: LabWorld
+): Promise<CheckEvaluationResult> {
+  switch (rule.type) {
+    case 'none':
+      return { passed: true, items: [] };
+
+    case 'all': {
+      const results = await Promise.all(rule.rules.map(r => evaluateWorldCheckRule(r, world)));
+      return {
+        passed: results.every(r => r.passed),
+        items: results.flatMap(r => r.items)
+      };
+    }
+
+    case 'any': {
+      const results = await Promise.all(rule.rules.map(r => evaluateWorldCheckRule(r, world)));
+      const passed = results.some(r => r.passed);
+      return {
+        passed,
+        items: rule.label
+          ? [{ label: rule.label, passed, detail: passed ? undefined : 'None of the alternative conditions were met.' }]
+          : results.flatMap(r => r.items)
+      };
+    }
+
+    case 'not': {
+      const inner = await evaluateWorldCheckRule(rule.rule, world);
+      return {
+        passed: !inner.passed,
+        items: [{ label: rule.label || 'Negated condition', passed: !inner.passed }]
+      };
+    }
+
+    case 'custom': {
+      const handler = hostPlugins.getWorldCheck(rule.handler, world.capabilities);
+      if (!handler) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `World check handler "${rule.handler}" is unavailable or disabled.` }]
+        };
+      }
+      try {
+        return await handler(structuredClone(rule.parameters), world);
+      } catch (err) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: err instanceof Error ? err.message : String(err) }]
+        };
+      }
+    }
+
+    case 'nicConfig': {
+      const machine = world.getMachine(rule.machine);
+      if (!machine) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" does not exist.` }]
+        };
+      }
+      const nics = machine.net.listNics();
+      const ips = nics.map(n => n.ip).filter((ip): ip is string => Boolean(ip));
+      const dns = nics.flatMap(n => n.dnsServers);
+      const ipOk = !rule.ip || ips.includes(rule.ip);
+      const dnsOk = !rule.dnsIncludes || rule.dnsIncludes.every(d => dns.includes(d));
+      const passed = ipOk && dnsOk;
+      return {
+        passed,
+        items: [
+          {
+            label: rule.label,
+            passed,
+            detail: passed
+              ? undefined
+              : `Observed IPs=[${ips.join(', ')}], DNS=[${dns.join(', ')}] on ${rule.machine}.`
+          }
+        ]
+      };
+    }
+
+    case 'computerName': {
+      const machine = world.getMachine(rule.machine);
+      if (!machine) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" does not exist.` }]
+        };
+      }
+      const actual = machine.identity.computerName;
+      const passed = eqIgnoreCase(actual, rule.equals);
+      return {
+        passed,
+        items: [
+          {
+            label: rule.label,
+            passed,
+            detail: passed ? undefined : `Expected computer name "${rule.equals}", got "${actual}".`
+          }
+        ]
+      };
+    }
+
+    case 'featureInstalled': {
+      const machine = world.getMachine(rule.machine);
+      if (!machine) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" does not exist.` }]
+        };
+      }
+      const canonical = hostPlugins.getRolePlugin(rule.featureId, world.capabilities)?.id ?? rule.featureId;
+      const passed = machine.hasRole(rule.featureId) || machine.hasRole(canonical);
+      return {
+        passed,
+        items: [
+          {
+            label: rule.label,
+            passed,
+            detail: passed
+              ? undefined
+              : `Role/feature "${rule.featureId}" is not installed on ${rule.machine} (installed: [${machine.listRoles().join(', ')}]).`
+          }
+        ]
+      };
+    }
+
+    case 'serviceState': {
+      const machine = world.getMachine(rule.machine);
+      if (!machine) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" does not exist.` }]
+        };
+      }
+      const svc = machine.services.get(rule.serviceName);
+      const expected = rule.status ?? 'running';
+      const passed = Boolean(svc && svc.status === expected);
+      return {
+        passed,
+        items: [
+          {
+            label: rule.label,
+            passed,
+            detail: passed
+              ? undefined
+              : `Service "${rule.serviceName}" on ${rule.machine} is "${svc?.status ?? 'not installed'}" (expected "${expected}").`
+          }
+        ]
+      };
+    }
+
+    case 'windowOpen': {
+      const machine = world.getMachine(rule.machine);
+      if (!machine) {
+        return {
+          passed: false,
+          items: [{ label: rule.label, passed: false, detail: `Machine "${rule.machine}" does not exist.` }]
+        };
+      }
+      const openIds = machine.getVolatile<string[]>('ui.openWindows') ?? [];
+      const passed = openIds.some(id => eqIgnoreCase(id, rule.appId));
+      return {
+        passed,
+        items: [
+          {
+            label: rule.label,
+            passed,
+            detail: passed ? undefined : `Window "${rule.appId}" is not open on ${rule.machine}.`
+          }
+        ]
+      };
+    }
+
+    default: {
+      // Allow capability-registered world check plugins to evaluate domain/DNS rules dynamically
+      const pluginHandler = hostPlugins.getWorldCheck(rule.type, world.capabilities);
+      if (pluginHandler) {
+        return pluginHandler(rule as unknown as Record<string, unknown>, world);
+      }
+      return {
+        passed: false,
+        items: [
+          {
+            label: 'label' in rule && rule.label ? rule.label : rule.type,
+            passed: false,
+            detail: `Check rule "${rule.type}" has no world check plugin registered yet.`
+          }
+        ]
+      };
+    }
+  }
 }

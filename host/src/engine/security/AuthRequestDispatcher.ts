@@ -1,8 +1,48 @@
-import type { RuntimeEngineRequest, RuntimeHandlerContext } from "./RuntimeHandlerContext";
+import type { LabRepository } from '../../storage/LabRepository';
+import type { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
+import type { KerberosTicketCacheService } from '../protocol/KerberosTicketCacheService';
+import type { MachineSamEngine } from '../machine/MachineSamEngine';
+import type { InteractiveLogonEngine } from './InteractiveLogonEngine';
+import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from './LsassSessionEngine';
+
+import type { LdapBoundConnection } from '../protocol/LdapServiceEngine';
+
+export interface AuthEngineRequest {
+  engine: 'network' | 'directory' | 'protocol' | 'auth' | 'security' | 'machine';
+  operation: string;
+  target?: { domainName?: string; domainId?: string; serviceInstanceId?: string; server?: string; machineId?: string };
+  arguments: Record<string, unknown>;
+}
+
+export interface AuthDispatcherContext {
+  readonly identity: { labId: string; machineId: string; runtimeId: string };
+  readonly requestCorrelationId?: string;
+  readonly repository: LabRepository;
+  readonly authenticationEngine: DirectoryAuthenticationEngine;
+  readonly kerberosTicketCacheService: KerberosTicketCacheService;
+  readonly lsassSessionEngine: LsassSessionEngine;
+  readonly machineSamEngine: MachineSamEngine;
+  readonly interactiveLogonEngine: InteractiveLogonEngine;
+  sendResponse(payload: unknown): void;
+  getAuthSessionId(): string | null;
+  setAuthSessionId(id: string | null): void;
+  getLdapConnection(): LdapBoundConnection | null;
+  clearLdapConnection(): Promise<void>;
+  registerDomainLsassSession(
+    labId: string,
+    machineId: string,
+    principalSid: string,
+    principalName: string,
+    domainDnsName: string,
+    domainNetbiosName: string | undefined,
+    tokenSids: string[],
+    authPackage: LsassAuthPackage
+  ): LsassLogonSession;
+}
 
 export async function handleAuthEngineRequest(
-  ctx: RuntimeHandlerContext,
-  req: RuntimeEngineRequest
+  ctx: AuthDispatcherContext,
+  req: AuthEngineRequest
 ): Promise<boolean> {
   const { requestCorrelationId } = ctx;
     if (req.engine === 'auth') {
