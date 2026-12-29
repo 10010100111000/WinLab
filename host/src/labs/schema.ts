@@ -23,7 +23,10 @@ export const LabMachineSpecSchema = z.object({
   osProfileVersion: z.string().min(1).default('winlab-1'),
   roleBadge: z.string().optional(),
   nics: z.array(LabNicSpecSchema).min(1),
-  initialPower: z.enum(['running', 'stopped']).default('stopped')
+  initialPower: z.enum(['running', 'stopped']).default('stopped'),
+  autoLogon: z.boolean().default(true),
+  initialRoles: z.array(z.string().min(1)).default([]),
+  initialServices: z.record(z.string(), z.enum(['running', 'stopped'])).default({})
 });
 
 export const LabSegmentSpecSchema = z.object({

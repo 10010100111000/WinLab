@@ -74,6 +74,7 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
 
   const machineDefinitions: Record<string, MachineDefinition> = {};
   const machineRuntime: Record<string, MachineRuntimeState> = {};
+  const machineCapabilities: LabRecord['runtimeState']['machineCapabilities'] = {};
   const networkInterfaces: Record<string, NetworkInterfaceDefinition> = {};
   const machineNetworks: Record<string, MachineNetworkConfig> = {};
   const networkAttachments: Record<string, NetworkAttachmentDefinition> = {};
@@ -103,6 +104,22 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
       ownershipMode: 'legacy-isolated',
       providerSnapshotRevision: 0
     };
+
+    if (
+      machine.initialPower === 'running'
+      || (machine.initialRoles && machine.initialRoles.length > 0)
+      || (machine.initialServices && Object.keys(machine.initialServices).length > 0)
+    ) {
+      machineCapabilities[machine.id] = {
+        machineId: machine.id,
+        runtimeId: `headless-${slug(machine.id)}`,
+        providerId: 'winlab',
+        revision: 0,
+        capturedAt: now,
+        installedRoles: [...(machine.initialRoles ?? [])],
+        windowsServices: { ...(machine.initialServices ?? {}) }
+      };
+    }
 
     const interfaces: MachineNetworkConfig['interfaces'] = {};
     machine.nics.forEach((nic, nicIdx) => {
@@ -191,7 +208,7 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
       services: {},
       serviceRevision: 0,
       serviceEvents: [],
-      machineCapabilities: {},
+      machineCapabilities,
       forests: {},
       domains: {},
       directoryPartitions: {},

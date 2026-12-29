@@ -2,6 +2,7 @@ import { t, hostLang } from './i18n';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LabRepository } from './storage/LabRepository';
 import { WinLabRuntimeAdapter, type RuntimeAdapterStatus } from './runtime/WinLabRuntimeAdapter';
+import { createLabEngineBundle } from './runtime/LabEngineBundle';
 import {
   getMachineRecord,
   getMachineRecords,
@@ -79,10 +80,21 @@ function loadSavedProgress(labId: string): LabProgressState {
 export default function App() {
   const repository = useMemo(() => new LabRepository(), []);
   const lsassSessionEngine = useMemo(() => new LsassSessionEngine(), []);
+  const engineBundle = useMemo(
+    () => createLabEngineBundle(repository, lsassSessionEngine),
+    [repository, lsassSessionEngine]
+  );
   const runtimeContainer = useRef<HTMLDivElement | null>(null);
   const vmSectionRef = useRef<HTMLElement | null>(null);
   const mainSplitRef = useRef<HTMLElement | null>(null);
   const adapterRef = useRef<WinLabRuntimeAdapter | null>(null);
+  const runtimePoolRef = useRef<Map<string, {
+    adapter: WinLabRuntimeAdapter;
+    hostEl: HTMLDivElement;
+    status: RuntimeAdapterStatus;
+    savedRevision: number;
+  }>>(new Map());
+  const activeMachineIdRef = useRef('');
   const machineTransitionRef = useRef(false);
   const checkTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -261,30 +273,76 @@ export default function App() {
     [repository, lab?.metadata.id]
   );
 
-  // Mount active machine's real Windows desktop iframe
+  useEffect(() => {
+    activeMachineIdRef.current = activeMachineId;
+  }, [activeMachineId]);
+
+  // Teardown all pooled runtimes on unmount
+  useEffect(() => {
+    return () => {
+      const pool = runtimePoolRef.current;
+      for (const entry of pool.values()) {
+        void entry.adapter.unmount({ force: true }).catch(() => {});
+        entry.hostEl.remove();
+      }
+      pool.clear();
+      adapterRef.current = null;
+    };
+  }, []);
+
+  // Keep-Alive Pool: mount active machine on first visit, reuse on subsequent switches
   useEffect(() => {
     if (!lab || !activeMachine || !runtimeContainer.current) return;
+    const pool = runtimePoolRef.current;
+
+    // Toggle visibility of all pooled machine containers
+    for (const [id, entry] of pool.entries()) {
+      entry.hostEl.style.display = id === activeMachine.id ? 'block' : 'none';
+    }
+
+    const existing = pool.get(activeMachine.id);
+    if (existing) {
+      adapterRef.current = existing.adapter;
+      setRuntimeStatus(existing.status);
+      setSavedRevision(existing.savedRevision);
+      setRuntimeError('');
+      return;
+    }
+
     let cancelled = false;
     setRuntimeError('');
     setSavedRevision(0);
+    setRuntimeStatus('mounting');
 
+    const hostEl = document.createElement('div');
+    hostEl.style.cssText = 'width:100%;height:100%;display:block';
+    runtimeContainer.current.appendChild(hostEl);
+
+    const machineId = activeMachine.id;
     const adapter = new WinLabRuntimeAdapter(RUNTIME_URL, repository, {
       onStatus: status => {
-        if (!cancelled) setRuntimeStatus(status);
+        const entry = pool.get(machineId);
+        if (entry) entry.status = status;
+        if (!cancelled && activeMachineIdRef.current === machineId) setRuntimeStatus(status);
       },
-      onLifecycle: event => updateMachinePower(activeMachine.id, event),
+      onLifecycle: event => updateMachinePower(machineId, event),
       onSnapshot: (snapshot: RuntimeProviderSnapshot) => {
-        if (!cancelled) setSavedRevision(snapshot.revision);
+        const entry = pool.get(machineId);
+        if (entry) entry.savedRevision = snapshot.revision;
+        if (!cancelled && activeMachineIdRef.current === machineId) setSavedRevision(snapshot.revision);
       },
       onError: error => {
-        if (!cancelled) markMachineError(activeMachine.id, error);
+        if (!cancelled) markMachineError(machineId, error);
       }
-    }, lsassSessionEngine);
+    }, lsassSessionEngine, engineBundle);
+
+    const poolEntry = { adapter, hostEl, status: 'mounting' as RuntimeAdapterStatus, savedRevision: 0 };
+    pool.set(machineId, poolEntry);
     adapterRef.current = adapter;
 
     void (async () => {
       try {
-        const snapshot = await repository.getSnapshot(lab.metadata.id, activeMachine.id);
+        const snapshot = await repository.getSnapshot(lab.metadata.id, machineId);
         if (cancelled || !runtimeContainer.current) return;
 
         const startupMode =
@@ -298,67 +356,55 @@ export default function App() {
         if (cancelled || !runtimeContainer.current) return;
 
         const machineProvisionSteps = !snapshot
-          ? (spec.setup.machineActions[activeMachine.id] as Array<Record<string, unknown>> | undefined)
+          ? (spec.setup.machineActions[machineId] as Array<Record<string, unknown>> | undefined)
+          : undefined;
+        const machineSpec = spec.topology.machines.find(m => m.id === machineId);
+        const allowAutoLogon = machineSpec?.autoLogon !== false;
+        const presetCred = allowAutoLogon
+          ? spec.credentials.find(c => c.machine.toLowerCase() === activeMachine.displayName.toLowerCase())
           : undefined;
 
-        await adapter.mount(runtimeContainer.current, {
+        await adapter.mount(hostEl, {
           labId: lab.metadata.id,
           machine: activeMachine,
           startupMode,
           providerSnapshot: snapshot,
           provisionSteps: machineProvisionSteps,
           labCapabilities: spec.capabilities,
-          autoLogon: (() => {
-            const preset = spec.credentials.find(
-              c => c.machine.toLowerCase() === activeMachine.displayName.toLowerCase()
-            );
-            return preset ? { username: preset.username, password: preset.password } : undefined;
-          })()
+          autoLogon: presetCred ? { username: presetCred.username, password: presetCred.password } : undefined,
+          locale: hostLang()
         });
       } catch (error) {
         if (!cancelled) {
-          setRuntimeStatus('failed');
-          setRuntimeError(error instanceof Error ? error.message : String(error));
+          poolEntry.status = 'failed';
+          if (activeMachineIdRef.current === machineId) {
+            setRuntimeStatus('failed');
+            setRuntimeError(error instanceof Error ? error.message : String(error));
+          }
         }
       }
     })();
 
     return () => {
       cancelled = true;
-      if (adapterRef.current === adapter) adapterRef.current = null;
-      void adapter.unmount().catch(error => {
-        setRuntimeError(error instanceof Error ? error.message : String(error));
-      });
     };
-  }, [lab?.metadata.id, activeMachineId, resetGeneration, repository, updateMachinePower, markMachineError]);
+  }, [lab?.metadata.id, activeMachineId, resetGeneration, repository, engineBundle, lsassSessionEngine, updateMachinePower, markMachineError]);
 
   const selectMachine = async (machineId: string) => {
     if (!lab || machineId === activeMachineId || switching || machineTransitionRef.current) return;
     const currentMachine = getMachineRecord(lab, activeMachineId);
     if (currentMachine && isTransitioning(currentMachine.powerState)) return;
     setSwitching(true);
-    setRuntimeStatus('switching');
     setRuntimeError('');
 
+    // Flush outgoing machine in the background if dirty, without blocking tab switch
     const currentAdapter = adapterRef.current;
-    try {
-      if (currentAdapter) {
-        if (
-          currentMachine?.powerState === 'running' &&
-          ['ready', 'dirty'].includes(currentAdapter.currentStatus)
-        ) {
-          await currentAdapter.lock();
-        }
-        await currentAdapter.unmount();
-        adapterRef.current = null;
-      }
-      setActiveMachineId(machineId);
-    } catch (error) {
-      setRuntimeStatus('failed');
-      setRuntimeError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSwitching(false);
+    if (currentAdapter && currentAdapter.currentStatus === 'dirty') {
+      void currentAdapter.flush().catch(() => {});
     }
+
+    setActiveMachineId(machineId);
+    setSwitching(false);
   };
 
   const handleMachineAction = async (machine: MachineRecord, action: MachineMenuAction) => {
@@ -542,10 +588,15 @@ export default function App() {
     cancelCheck();
 
     try {
-      if (adapterRef.current) {
-        await adapterRef.current.unmount();
-        adapterRef.current = null;
-      }
+      const pool = runtimePoolRef.current;
+      await Promise.allSettled(
+        [...pool.values()].map(async entry => {
+          await entry.adapter.unmount({ force: true });
+          entry.hostEl.remove();
+        })
+      );
+      pool.clear();
+      adapterRef.current = null;
       const freshLab = await resetLabToSpecBaseline(spec, repository);
       lsassSessionEngine.clearLab(spec.id);
       setCheckResult(null);

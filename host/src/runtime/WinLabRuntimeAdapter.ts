@@ -42,6 +42,7 @@ import { handleAuthEngineRequest } from './handlers/authHandler';
 import { handleSecurityEngineRequest } from './handlers/securityHandler';
 import { handleProtocolEngineRequest } from './handlers/protocolHandler';
 import { handleDirectoryEngineRequest } from './handlers/directoryHandler';
+import { createLabEngineBundle, type LabEngineBundle } from './LabEngineBundle';
 
 const NETLOGON_RPC_PORT = 49160;
 
@@ -62,6 +63,7 @@ export interface RuntimeMountInput {
   provisionSteps?: Array<Record<string, unknown>>;
   labCapabilities?: string[];
   autoLogon?: { username: string; password: string };
+  locale?: 'en' | 'zh';
 }
 
 export interface RuntimeAdapterCallbacks {
@@ -152,41 +154,37 @@ export class WinLabRuntimeAdapter {
   private drsuapiEndpointKey: string | null = null;
   private drsuapiEndpointUnregister: Array<() => void> = [];
 
+  private readonly ownsEngineBundle: boolean;
+
   constructor(
     private readonly runtimeUrl: string,
     private readonly repository: LabRepository,
     private readonly callbacks: RuntimeAdapterCallbacks = {},
-    lsassSessionEngine?: LsassSessionEngine
+    lsassSessionEngine?: LsassSessionEngine,
+    sharedEngines?: LabEngineBundle
   ) {
-    this.secretVault = new SecretVault();
-    this.kerberosKeyVault = new KerberosKeyVault();
-    this.lsassSessionEngine = lsassSessionEngine || new LsassSessionEngine();
-    this.networkEngine = new NetworkEngine(repository);
-    this.directoryEngine = new DirectoryEngine(this.repository, this.secretVault);
-    this.authenticationEngine = new DirectoryAuthenticationEngine(
-      this.repository, this.secretVault, undefined, undefined, this.kerberosKeyVault
-    );
-    this.machineTrustVault = new MachineTrustVault();
-    this.kerberosKdcEngine = new KerberosKdcEngine(
-      repository, this.networkEngine, this.kerberosKeyVault, undefined, undefined, this.machineTrustVault
-    );
-    this.kerberosApEngine = new KerberosApEngine(repository, this.kerberosKeyVault);
-    this.protocolServiceEngine = new ProtocolServiceEngine(repository, this.networkEngine);
-    this.ldapServiceEngine = new LdapServiceEngine(repository, this.networkEngine, this.directoryEngine, this.authenticationEngine, undefined, { kerberosAp: this.kerberosApEngine });
-    this.dcLocatorEngine = new DcLocatorEngine(this.protocolServiceEngine);
-    this.cldapLocator = new CldapDcLocator(this.dcLocatorEngine, new CldapEngine(repository, this.networkEngine));
-    this.rpcEndpointRegistry = new RpcEndpointRegistry();
-    this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcEndpointRegistry);
-    this.domainJoinEngine = new DomainJoinEngine(repository, this.cldapLocator, this.authenticationEngine, this.machineTrustVault);
-    this.kerberosTicketCacheService = new KerberosTicketCacheService(repository, this.cldapLocator, this.kerberosKdcEngine);
-    this.drsuapiClientService = new DrsuapiClientService(this.rpcEngine, this.kerberosTicketCacheService);
-    this.httpServiceEngine = new HttpServiceEngine(
-      repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService
-    );
-    this.smbServiceEngine = new SmbServiceEngine(
-      repository, this.networkEngine, this.kerberosApEngine, this.kerberosTicketCacheService,
-      undefined, undefined, this.directoryEngine
-    );
+    this.ownsEngineBundle = !sharedEngines;
+    const bundle = sharedEngines ?? createLabEngineBundle(repository, lsassSessionEngine);
+    this.secretVault = bundle.secretVault;
+    this.kerberosKeyVault = bundle.kerberosKeyVault;
+    this.lsassSessionEngine = bundle.lsassSessionEngine;
+    this.networkEngine = bundle.networkEngine;
+    this.directoryEngine = bundle.directoryEngine;
+    this.authenticationEngine = bundle.authenticationEngine;
+    this.machineTrustVault = bundle.machineTrustVault;
+    this.kerberosKdcEngine = bundle.kerberosKdcEngine;
+    this.kerberosApEngine = bundle.kerberosApEngine;
+    this.protocolServiceEngine = bundle.protocolServiceEngine;
+    this.ldapServiceEngine = bundle.ldapServiceEngine;
+    this.dcLocatorEngine = bundle.dcLocatorEngine;
+    this.cldapLocator = bundle.cldapLocator;
+    this.rpcEndpointRegistry = bundle.rpcEndpointRegistry;
+    this.rpcEngine = bundle.rpcEngine;
+    this.domainJoinEngine = bundle.domainJoinEngine;
+    this.kerberosTicketCacheService = bundle.kerberosTicketCacheService;
+    this.drsuapiClientService = bundle.drsuapiClientService;
+    this.httpServiceEngine = bundle.httpServiceEngine;
+    this.smbServiceEngine = bundle.smbServiceEngine;
   }
 
   get currentStatus(): RuntimeAdapterStatus {
@@ -247,6 +245,7 @@ export class WinLabRuntimeAdapter {
       ...(input.provisionSteps?.length ? { provisionSteps: input.provisionSteps } : {}),
       ...(input.labCapabilities !== undefined ? { labCapabilities: input.labCapabilities } : {}),
       ...(input.autoLogon ? { autoLogon: input.autoLogon } : {}),
+      ...(input.locale ? { locale: input.locale } : {}),
       capabilities: ['provider-snapshot:v1', 'machine-state:legacy-isolated']
     });
 
@@ -789,12 +788,37 @@ export class WinLabRuntimeAdapter {
     });
   }
 
-  async unmount(): Promise<void> {
+  async updateConfig(config: { locale?: 'en' | 'zh' }): Promise<void> {
+    if (!this.port || !this.runtimeInitialized || this.disposed) return;
+    const requestId = crypto.randomUUID();
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.pending.delete(requestId);
+        reject(new Error('WinLab Runtime config update timed out.'));
+      }, REQUEST_TIMEOUT_MS);
+      this.pending.set(requestId, {
+        resolve: () => resolve(),
+        reject,
+        timer
+      });
+      try {
+        this.send('runtime.config.update', config, requestId);
+      } catch (error) {
+        window.clearTimeout(timer);
+        this.pending.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  async unmount(options?: { force?: boolean }): Promise<void> {
     const iframe = this.iframe;
     if (!iframe) return;
+    const force = Boolean(options?.force);
 
-    // Never remove a live Runtime if its final Host-owned snapshot was not acknowledged.
-    if (this.port && this.runtimeInitialized && !this.disposed) {
+    // Never remove a live Runtime if its final Host-owned snapshot was not acknowledged,
+    // unless force teardown was requested (e.g. lab reset or failed runtime recovery).
+    if (!force && this.port && this.runtimeInitialized && !this.disposed) {
       try {
         await this.requestControl('dispose');
       } catch (error) {
@@ -807,7 +831,7 @@ export class WinLabRuntimeAdapter {
     if (this.identity) this.drsuapiClientService.dispose(
       this.identity.labId, this.identity.machineId, this.identity.runtimeId
     );
-    this.kerberosTicketCacheService.dispose();
+    if (this.ownsEngineBundle) this.kerberosTicketCacheService.dispose();
     for (const unregister of this.drsuapiEndpointUnregister) unregister();
     this.drsuapiEndpointUnregister = [];
     this.drsuapiEndpointKey = null;

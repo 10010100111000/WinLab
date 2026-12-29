@@ -59,6 +59,7 @@ export const RuntimeInitPayloadSchema = z.object({
   provisionSteps: z.array(z.record(z.string(), z.unknown())).optional(),
   labCapabilities: z.array(z.string()).optional(),
   autoLogon: z.object({ username: z.string().min(1), password: z.string() }).optional(),
+  locale: z.enum(['en', 'zh']).optional(),
   capabilities: z.array(z.string())
 });
 

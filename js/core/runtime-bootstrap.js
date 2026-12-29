@@ -326,6 +326,9 @@
         if (initPayload) { sendError(fail('InvalidState', 'Runtime has already been initialized.'), message.requestId); return; }
         try {
           initPayload = validateInit(message.payload);
+          if (initPayload.locale && WS.i18n && typeof WS.i18n.setLang === 'function') {
+            WS.i18n.setLang(initPayload.locale);
+          }
           snapshotRevision = initPayload.providerSnapshot ? initPayload.providerSnapshot.revision : 0;
           if (resolveStart) resolveStart(initPayload);
         } catch (error) {
@@ -349,9 +352,14 @@
       case 'runtime.state.restore':
         handleRestore(message);
         break;
-      case 'runtime.config.update':
-        sendError(fail('CommandNotSupported', 'Runtime configuration updates are not implemented yet.'), message.requestId);
+      case 'runtime.config.update': {
+        const cfg = isObject(message.payload) ? message.payload : {};
+        if ((cfg.locale === 'en' || cfg.locale === 'zh') && WS.i18n && typeof WS.i18n.setLang === 'function') {
+          WS.i18n.setLang(cfg.locale);
+        }
+        send('runtime.ack', { ok: true, operation: 'config.update' }, message.requestId);
         break;
+      }
       default:
         sendError(fail('InvalidMessage', 'Unknown Host message type: ' + message.type), message.requestId);
     }
