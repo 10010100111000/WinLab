@@ -221,6 +221,9 @@
         F.row('Created:', F.value(U.fmtDateTime(st.created)), lw), F.row('Modified:', F.value(U.fmtDateTime(st.modified)), lw), F.sep(),
         F.row('Attributes:', h('span.ex-attrs', F.checkbox('Read-only', st.readOnly, { disabled: true }), F.checkbox('Hidden', st.hidden, { disabled: true })), lw)) }];
       if (dir) tabs.push({ label: 'Sharing', render: () => WS.diskmgmt.sharingTab(path) });
+      if (WS.plugins && typeof WS.plugins.resolveSlotTabs === 'function') {
+        tabs.push(...WS.plugins.resolveSlotTabs('fs.item.properties', { path, stat: st, isDir: dir }));
+      }
       return WS.ui.propertySheet({ title: `${st.name} Properties`, width: 400, tabs });
     }
     /** A mount point's Properties: Type Mounted Volume, and the volume it leads to (its Properties button opens the volume's). */

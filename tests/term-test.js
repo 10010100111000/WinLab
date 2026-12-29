@@ -118,6 +118,38 @@
     await crun('ver', 'Microsoft Windows'); await crun('hostname', 'TERM01');
     await crun('ipconfig /all', '192.168.1.10'); await crun('ping -n 1 127.0.0.1', 'Reply from');
     await crun('nslookup www.lab.test 127.0.0.1', '192.168.1.20'); await crun('whoami', 'administrator');
+    const savedSession = WS.session;
+    const savedRuntime = WS.runtime;
+    try {
+      const adminSid = 'S-1-5-21-1111111111-2222222222-3333333333-500';
+      WS.session = {
+        loggedIn: true, user: 'Administrator', principalName: 'Administrator',
+        principalSid: adminSid,
+        tokenSids: [adminSid, 'S-1-5-32-544', 'S-1-5-32-551'],
+        accountAuthority: 'local', domain: 'TERM01'
+      };
+      WS.session.uac = WS.sec.createUacTokenPair(WS.session);
+      await crun('whoami /priv', 'SeDebugPrivilege');
+      t('whoami /priv reports the current token privilege states',
+        /SeChangeNotifyPrivilege\s+Bypass traverse checking\s+Enabled/.test(cmdc.text())
+          && /SeDebugPrivilege\s+Debug programs\s+Disabled/.test(cmdc.text()));
+
+      WS.runtime = { hosted: true };
+      const domainSid = 'S-1-5-21-1111111111-2222222222-3333333333-1101';
+      WS.session = {
+        loggedIn: true, user: 'jsmith', principalName: 'jsmith',
+        principalSid: domainSid, tokenSids: [domainSid, 'S-1-1-0', 'S-1-5-11'],
+        accountAuthority: 'domain', domain: 'contoso.local', domainNetbiosName: 'CONTOSO'
+      };
+      WS.session.uac = WS.sec.createUacTokenPair(WS.session);
+      await crun('whoami /priv', 'SeChangeNotifyPrivilege');
+      t('Hosted domain whoami /priv reads the captured desktop token',
+        cmd.lastExit === 0 && cmdc.text().includes('SeChangeNotifyPrivilege'));
+    } finally {
+      WS.session = savedSession;
+      WS.runtime = savedRuntime;
+    }
+    await crun('systeminfo', 'Windows Server 2025'); await crun('gpupdate /force', 'completed successfully');
     await crun('systeminfo', 'Windows Server 2025'); await crun('gpupdate /force', 'completed successfully');
     await crun('sc start Spooler', 'START_PENDING'); await crun('sc query Spooler', 'RUNNING'); await crun('net share', 'TerminalLab');
     await crun('cd /d C:\\TerminalLab'); t('CMD working directory', cmd.cwd === ps.cwd);

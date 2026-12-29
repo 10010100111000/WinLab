@@ -76,23 +76,34 @@
   cmdlet({ name: 'Set-Location', module: MGMT, synopsis: 'Sets the current working location to a specified location.',
     params: { Path: { pos: 0, pipe: 'both' }, LiteralPath: {}, PassThru: { type: 'switch' } },
     process(ctx, p) {
-      let target = p.Path == null ? ctx.session.getVar('HOME') : p.Path;
+      let target = p.Path == null ? (p.LiteralPath == null ? ctx.session.getVar('HOME') : p.LiteralPath) : p.Path;
+      const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):(?:\\)?(.*)$/i.exec(String(target));
+      if (registryPath && WS.registry) {
+        const hive = registryPath[1].toUpperCase();
+        const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+        const full = hive + (tail ? '\\' + tail : '');
+        if (!WS.registry.keyExists(full)) ctx.throw({ message: "Cannot find path '" + target + "' because it does not exist.", category: 'ObjectNotFound', target, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        ctx.session.registryLocation = { hive, full };
+        if (p.PassThru) ctx.out(ctx.session.getVar('PWD'));
+        return;
+      }
       if (/^env:\\?$/i.test(target)) ctx.throw({ message: 'The Environment provider is read-only in the lab simulator. Use Get-ChildItem Env: instead.', category: 'NotImplemented', target, exception: 'NotSupportedException', id: 'NotSupported,Microsoft.PowerShell.Commands.SetLocationCommand' });
-      if (/^[a-z]{2,}:/i.test(target)) ctx.throw({ message: `Cannot find drive. A drive with the name '${target.split(':')[0]}' does not exist.`, category: 'ObjectNotFound', target: target.split(':')[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+      if (/^[a-z]{2,}:/i.test(target)) ctx.throw({ message: "Cannot find drive. A drive with the name '" + target.split(':')[0] + "' does not exist.", category: 'ObjectNotFound', target: target.split(':')[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
       const path = resolve(ctx, target);
       const st = WS.fs.stat(path);
       if (!st) {
         if (WS.storage.isCdrom(path[0])) ctx.throw({ message: 'The device is not ready.', category: 'ReadError', target: path, exception: 'IOException', id: 'DriveNotReady,Microsoft.PowerShell.Commands.SetLocationCommand' });
-        if (/^[a-z]:/i.test(path) && !WS.fs.hasDrive(path[0])) ctx.throw({ message: `Cannot find drive. A drive with the name '${path[0]}' does not exist.`, category: 'ObjectNotFound', target: path[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
-        ctx.throw({ message: `Cannot find path '${path}' because it does not exist.`, category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        if (/^[a-z]:/i.test(path) && !WS.fs.hasDrive(path[0])) ctx.throw({ message: "Cannot find drive. A drive with the name '" + path[0] + "' does not exist.", category: 'ObjectNotFound', target: path[0], exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        ctx.throw({ message: "Cannot find path '" + path + "' because it does not exist.", category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
       }
-      if (st.type !== 'dir') ctx.throw({ message: `Cannot find path '${path}' because it does not exist.`, category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+      if (st.type !== 'dir') ctx.throw({ message: "Cannot find path '" + path + "' because it does not exist.", category: 'ObjectNotFound', target: path, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+      ctx.session.registryLocation = null;
       ctx.session.cwd = path.length === 2 ? path + '\\' : path;
       if (p.PassThru) ctx.out(ctx.session.getVar('PWD'));
     } });
   cmdlet({ name: 'Push-Location', module: MGMT, params: { Path: { pos: 0 } },
-    async process(ctx, p) { ctx.session.locStack.push(ctx.session.cwd); if (p.Path) await PS.findCmdlet('Set-Location').process(ctx, { Path: p.Path }); } });
-  cmdlet({ name: 'Pop-Location', module: MGMT, process(ctx) { const l = ctx.session.locStack.pop(); if (l) ctx.session.cwd = l; } });
+    async process(ctx, p) { ctx.session.locStack.push({ cwd: ctx.session.cwd, registryLocation: ctx.session.registryLocation || null }); if (p.Path) await PS.findCmdlet('Set-Location').process(ctx, { Path: p.Path }); } });
+  cmdlet({ name: 'Pop-Location', module: MGMT, process(ctx) { const l = ctx.session.locStack.pop(); if (l) { if (typeof l === 'string') { ctx.session.cwd = l; ctx.session.registryLocation = null; } else { ctx.session.cwd = l.cwd; ctx.session.registryLocation = l.registryLocation || null; } } } });
 
   cmdlet({ name: 'Get-ChildItem', module: MGMT, aliases: [], synopsis: 'Gets the items and child items in one or more specified locations.',
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName'] }, LiteralPath: { type: 'string[]', alias: ['PSPath'] }, Filter: { pos: 1 }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' },
@@ -105,7 +116,7 @@
           Object.keys(env).filter(k => env[k] != null).sort((a, b) => a.localeCompare(b)).forEach(k => ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: env[k], Key: k })));
           continue;
         }
-        if (/^(hklm|hkcu|cert|variable|alias|function|wsman):/i.test(raw)) {
+        if (/^(hklm|hkcu|hku|hkcr|hkcc|cert|variable|alias|function|wsman):/i.test(raw)) {
           if (/^variable:/i.test(raw)) { for (let s = ctx.session.scope; s; s = s.parent) for (const v of s.vars.values()) ctx.out(psobj('System.Management.Automation.PSVariable', { Name: v.name, Value: v.value })); continue; }
           if (/^alias:/i.test(raw)) { for (const [k, v] of Object.entries(PS.aliases)) ctx.out(aliasObj(k, v)); continue; }
           const prov = (PS.providers || {})[raw.split(':')[0].toLowerCase()]; // other files add providers (cert: in ps-cmdlets-iis.js)
@@ -142,6 +153,19 @@
     process(ctx, p) {
       for (const raw of p.Path) {
         if (/^env:/i.test(raw)) { const k = raw.slice(4).replace(/^\\/, ''); const v = ctx.session.getVar('env:' + k); if (v == null) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: v })); continue; }
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
+        if (registryPath && WS.registry) {
+          const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+          const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
+          if (!WS.registry.keyExists(full)) { ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); continue; }
+          ctx.out(psobj('Microsoft.Win32.RegistryKey', {
+            Name: full, PSChildName: tail ? tail.split('\\\\').pop() : registryPath[1].toUpperCase(),
+            PSPath: 'Microsoft.PowerShell.Core\\\\Registry::' + full,
+            PSProvider: 'Microsoft.PowerShell.Core\\\\Registry',
+            SubKeyCount: WS.registry.listSubKeys(full).length, ValueCount: WS.registry.listValues(full).length
+          }, { str: full }));
+          continue;
+        }
         const paths = expandPaths(ctx, raw);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) { const st = WS.fs.stat(path); if (st) ctx.out(itemObj(st)); else fsError(ctx, { code: 'NotFound' }, path); }
@@ -152,6 +176,14 @@
     process(ctx, p) {
       for (const raw of p.Path) {
         if (/^env:/i.test(raw)) { ctx.out(ctx.session.getVar('env:' + raw.slice(4).replace(/^\\/, '')) != null); continue; }
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
+        if (registryPath && WS.registry && !p.IsValid) {
+          const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+          const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
+          const exists = WS.registry.keyExists(full);
+          ctx.out(exists && (!p.PathType || p.PathType === 'Any' || p.PathType === 'Container'));
+          continue;
+        }
         if (p.IsValid) { ctx.out(!/[<>"|?*]/.test(raw.replace(/^[A-Za-z]:/, ''))); continue; }
         const paths = expandPaths(ctx, raw);
         const sts = paths.map(x => WS.fs.stat(x)).filter(Boolean);
@@ -163,6 +195,14 @@
     async process(ctx, p) {
       const bases = p.Path || ['.'];
       for (const b of bases) {
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(b));
+        if (registryPath && WS.registry) {
+          const full = registryPath[1].toUpperCase() + ((registryPath[2] || '').replace(/^\\+|\\+$/g, '') ? '\\' + (registryPath[2] || '').replace(/^\\+|\\+$/g, '') : '');
+          const target = p.Name ? full + '\\' + p.Name : full;
+          if (WS.registry.keyExists(target) && !p.Force) { ctx.error({ message: 'An item with the specified name already exists.', category: 'ResourceExists', target, exception: 'IOException', id: 'RegistryKeyExists,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
+          if (await ctx.confirm('Create Registry Key', target)) { WS.registry.createKey(target); ctx.out(psobj('Microsoft.Win32.RegistryKey', { Name: target, PSChildName: target.split('\\\\').pop(), PSProvider: 'Microsoft.PowerShell.Core\\\\Registry' }, { str: target })); }
+          continue;
+        }
         const path = p.Name ? resolve(ctx, b).replace(/\\$/, '') + '\\' + p.Name : resolve(ctx, b);
         const type = String(p.ItemType || 'File').toLowerCase();
         if (!['file', 'directory', 'folder', 'dir', 'd', 'f'].includes(type) && type !== 'symboliclink') ctx.throw({ message: `The type is not a known type for the file system. Only "file","directory","Junction","HardLink" or "SymbolicLink" can be specified.`, category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Argument,Microsoft.PowerShell.Commands.NewItemCommand' });
@@ -184,6 +224,17 @@
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, alias: ['FullName'] }, Recurse: { type: 'switch' }, Force: { type: 'switch' }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' } },
     async process(ctx, p) {
       for (const raw of p.Path) {
+        const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
+        if (registryPath && WS.registry) {
+          const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
+          const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
+          if (!WS.registry.keyExists(full)) { ctx.error({ message: "Cannot find path '" + raw + "' because it does not exist.", category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand' }); continue; }
+          if (await ctx.confirm('Remove Registry Key', raw)) {
+            try { WS.registry.deleteKey(full, !!p.Recurse); }
+            catch (e) { ctx.error({ message: e.message, category: 'InvalidOperation', target: raw, exception: 'InvalidOperationException', id: 'RegistryKeyHasSubkeys,Microsoft.PowerShell.Commands.RemoveItemCommand' }); }
+          }
+          continue;
+        }
         const paths = expandPaths(ctx, raw);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
@@ -1213,9 +1264,74 @@
       else ctx.warn(`The changes will take effect after you restart the computer ${WS.sys.name}.`);
     } });
   cmdlet({ name: 'Add-Computer', module: MGMT, shouldProcess: true, params: { DomainName: { pos: 0, mandatory: true, alias: ['DN', 'Domain'] }, Credential: { type: 'object' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, OUPath: {} },
-    process(ctx, p) {
-      if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already in that domain.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
-      ctx.throw({ message: `Computer '${WS.sys.name}' failed to join domain '${p.DomainName}' from its current workgroup '${WS.state.system.workgroup}' with following error message: The specified domain either does not exist or could not be contacted.`, category: 'OperationStopped', target: WS.sys.name, exception: 'InvalidOperationException', id: 'FailToJoinDomainFromWorkgroup,Microsoft.PowerShell.Commands.AddComputerCommand' });
+    async process(ctx, p) {
+      if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already a domain controller.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if (p.OUPath) ctx.throw({ message: 'The hosted Domain Join workflow currently places new Computer accounts in the default Computers container; -OUPath is not implemented.', category: 'NotImplemented', target: p.OUPath, exception: 'NotSupportedException', id: 'AddComputerOUPathNotSupported,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if (WS.state.system.domain && WS.state.system.domain.toLowerCase() === String(p.DomainName).toLowerCase()) {
+        ctx.throw({ message: `The computer '${WS.sys.name}' is already joined to domain '${p.DomainName}'.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      }
+      if (!WS.directory || !WS.directory.available()) ctx.throw({ message: 'Domain Join requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      const credential = p.Credential;
+      const username = credential && credential.UserName;
+      const password = credential && credential.Password && credential.Password.value;
+      if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+        ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -Credential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      }
+      try {
+        const preflight = await WS.directory.joinPreflight({ domainDnsName: p.DomainName });
+        const common = { domainDnsName: p.DomainName, expectedDomainGuid: preflight.domainGuid, username, password };
+        const prepared = await WS.directory.prepareJoin({ ...common, expectedRevision: preflight.directoryRevision });
+        const enabled = await WS.directory.enableJoinAccount({ ...common, expectedRevision: prepared.directoryRevision });
+        const joined = await WS.directory.joinDomain({ ...common, expectedRevision: enabled.directoryRevision });
+        const local = WS.sys.setDomainMembership(p.DomainName);
+        if (!local.ok) ctx.throw({ message: local.error, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'SetDomainMembershipFailed,Microsoft.PowerShell.Commands.AddComputerCommand' });
+        ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
+          HasSucceeded: true, ComputerName: WS.sys.name, Domain: p.DomainName,
+          Joined: !!joined.joined, SecureChannelEstablished: !!joined.trustEstablished,
+          RestartRequired: true, ComputerObjectId: joined.computerObjectId || prepared.computerObjectId
+        }));
+        if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
+        else ctx.warn(`The computer ${WS.sys.name} was joined to ${p.DomainName}. Restart is required for the domain membership to take effect.`);
+      } catch (cause) {
+        ctx.throw({ message: cause && cause.message ? cause.message : 'The computer could not join the specified domain.', category: 'OperationStopped', target: WS.sys.name, exception: 'InvalidOperationException', id: 'FailToJoinDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      }
+    } });
+  cmdlet({ name: 'Remove-Computer', module: MGMT, shouldProcess: true, params: { UnjoinDomainCredential: { type: 'object' }, WorkgroupName: { type: 'string', dflt: 'WORKGROUP' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      if (WS.sys.isDC()) ctx.throw({ message: 'A Domain Controller cannot be removed from its own Domain by Remove-Computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'RemoveDomainController,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if (!WS.state.system.domain) ctx.throw({ message: `The computer '${WS.sys.name}' is not joined to a domain.`, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'ComputerNotInDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if (!WS.directory || !WS.directory.available()) ctx.throw({ message: 'Domain Leave requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      const credential = p.UnjoinDomainCredential;
+      const username = credential && credential.UserName;
+      const password = credential && credential.Password && credential.Password.value;
+      if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
+        ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -UnjoinDomainCredential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      }
+      try {
+        const membership = await WS.directory.joinStatus();
+        if (!membership || !membership.joined || !membership.domainId) {
+          ctx.throw({ message: 'The Host does not report an established domain membership for this computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'DomainMembershipNotEstablished,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        }
+        const domainResponse = await WS.directory.domain({ domainId: membership.domainId });
+        const domain = domainResponse && domainResponse.result;
+        if (!domain || !domain.domainGuid || !domain.dnsName) {
+          ctx.throw({ message: 'The joined Domain identity could not be resolved.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DomainIdentityUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        }
+        const result = await WS.directory.leaveDomain({
+          domainDnsName: domain.dnsName, expectedDomainGuid: domain.domainGuid,
+          expectedRevision: domainResponse.directoryRevision, username, password
+        });
+        const local = WS.sys.leaveDomainMembership(p.WorkgroupName);
+        if (!local.ok) ctx.throw({ message: local.error, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'LeaveDomainMembershipFailed,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        if (p.PassThru) ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
+          HasSucceeded: true, ComputerName: WS.sys.name, Workgroup: p.WorkgroupName,
+          ComputerAccountRetained: !!result.computerAccountRetained, RestartRequired: true
+        }));
+        if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
+        else ctx.warn(`The computer ${WS.sys.name} was removed from the domain. Restart is required for the change to take effect.`);
+      } catch (cause) {
+        ctx.throw({ message: cause && cause.message ? cause.message : 'The computer could not leave the domain.', category: 'OperationStopped', target: WS.sys.name, exception: 'InvalidOperationException', id: 'FailToLeaveDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      }
     } });
   const tzObj = t => psobj('System.TimeZoneInfo', { Id: t.id, DisplayName: t.display, StandardName: t.id, DaylightName: t.id.replace('Standard', 'Daylight'), BaseUtcOffset: (t.display.match(/UTC([+-]\d\d:\d\d)?/) || [])[1] || '00:00:00', SupportsDaylightSavingTime: !/^(UTC|.*Arizona|.*Saskatchewan)/.test(t.display) }, { str: t.display });
   view('System.TimeZoneInfo', { list: ['Id', 'DisplayName', 'StandardName', 'DaylightName', 'BaseUtcOffset', 'SupportsDaylightSavingTime'] });
@@ -1241,7 +1357,7 @@
       const info = psobj('Microsoft.PowerShell.Commands.ComputerInfo', {
         WindowsBuildLabEx: '26100.1.amd64fre.ge_release.240331-1435', WindowsCurrentVersion: '6.3', WindowsEditionId: 'ServerDatacenterEval', WindowsInstallationType: 'Server', WindowsInstallDateFromRegistry: new Date(s.installDate),
         WindowsProductName: 'Windows Server 2025 Datacenter Evaluation', WindowsRegisteredOwner: 'Windows User', WindowsSystemRoot: 'C:\\Windows', WindowsVersion: '2009',
-        BiosManufacturer: 'Microsoft Corporation', BiosVersion: 'VRTUAL - 4001628', CsDNSHostName: s.computerName, CsDomain: s.domain || s.workgroup, CsDomainRole: WS.sys.isDC() ? 'PrimaryDomainController' : 'StandaloneServer',
+        BiosManufacturer: 'Microsoft Corporation', BiosVersion: 'VRTUAL - 4001628', CsDNSHostName: s.computerName, CsDomain: s.domain || s.workgroup, CsDomainRole: WS.sys.isDC() ? 'PrimaryDomainController' : (s.domain ? 'MemberServer' : 'StandaloneServer'),
         CsManufacturer: 'Microsoft Corporation', CsModel: 'Virtual Machine', CsName: s.computerName, CsNumberOfLogicalProcessors: 4, CsPartOfDomain: !!s.domain, CsTotalPhysicalMemory: 4294430720, CsWorkgroup: s.workgroup,
         OsName: 'Microsoft Windows Server 2025 Datacenter Evaluation', OsType: 'WINNT', OsVersion: '10.0.26100', OsBuildNumber: '26100', OsArchitecture: '64-bit', OsLanguage: 'en-US', OsLastBootUpTime: new Date(s.lastBoot || new Date()),
         OsProductType: WS.sys.isDC() ? 'DomainController' : 'Server', OsSystemDrive: 'C:', OsWindowsDirectory: 'C:\\Windows', TimeZone: s.timeZone, LogonServer: '\\\\' + s.computerName, HyperVisorPresent: true
@@ -1380,6 +1496,11 @@
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', cimView(['DeviceID', 'Name', 'Caption', 'MaxClockSpeed', 'SocketDesignation', 'Manufacturer']));
   const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {} },
     process(ctx, p) {
+      if (WS.runtime?.hosted && p.ClassName.toLowerCase() === 'win32_useraccount'
+        && (WS.sys.isDC() || p.ComputerName != null)) {
+        ctx.throw({ message: 'Hosted domain or remote Win32_UserAccount queries are not implemented. Use Get-ADUser for Host directory queries.',
+          category: 'NotImplemented', target: p.ClassName, exception: 'NotSupportedException', id: 'DIRECTORY_NOT_SUPPORTED,' + cls });
+      }
       const f = CIM[p.ClassName.toLowerCase()];
       if (!f) {
         if (name === 'Get-WmiObject') ctx.throw({ message: 'Invalid class "' + p.ClassName + '"', category: 'InvalidType', target: '', exception: 'ManagementException', id: 'GetWMIManagementException,Microsoft.PowerShell.Commands.GetWmiObjectCommand' });

@@ -42,6 +42,42 @@
     r = G.setSetting('local', 'computer', 'MinimumPasswordLength', 15);
     t('Minimum password length is limited to 14 unless relaxed', !r.ok && /between 0 and 14/.test(r.error), r);
     G.setSetting('local', 'computer', 'MinimumPasswordLength', null);
+    G.setSetting('local', 'computer', 'SeInteractiveLogonRight', ['*S-1-5-32-544']);
+    t('User Rights Assignment is applied to the local security state', WS.state.security.userRights.SeInteractiveLogonRight?.includes('*S-1-5-32-544'));
+    G.setSetting('local', 'computer', 'SeDenyInteractiveLogonRight', ['*S-1-5-32-544']);
+    t('Deny log on locally overrides the allow right for the local Administrator token', WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']) === false);
+    G.setSetting('local', 'computer', 'SeDenyInteractiveLogonRight', null);
+    t('Removing the deny right restores local Administrator interactive logon', WS.sec.userRightAllows('SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight', ['S-1-5-32-544']) === true);
+    G.setSetting('local', 'computer', 'SeInteractiveLogonRight', null);
+    const auditLog = () => WS.state.events.logs.Security.filter(e => e.id === 4720).length;
+    const auditBefore = auditLog();
+    G.setSetting('local', 'computer', 'AuditAccountManage', 0);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy suppression test.');
+    t('AuditAccountManage=0 suppresses successful account-management auditing', auditLog() === auditBefore);
+    G.setSetting('local', 'computer', 'AuditAccountManage', 1);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy success test.');
+    t('AuditAccountManage success bit records account-management events', auditLog() === auditBefore + 1);
+    G.setSetting('local', 'computer', 'AuditAccountManage', 2);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy failure-only test.');
+    t('AuditAccountManage failure-only does not record successful operations', auditLog() === auditBefore + 1);
+    G.setSetting('local', 'computer', 'AuditAccountManage', null);
+    WS.evt.audit(4720, 'User Account Management', 'Audit policy undefined restores legacy auditing.');
+    t('Not Configured audit policy leaves existing audit behavior unchanged', auditLog() === auditBefore + 2);
+    const privilegeLog = () => WS.state.events.logs.Security.filter(e => e.id === 4673 || e.id === 4674).length;
+    const privilegeBefore = privilegeLog();
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', 1);
+    WS.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    WS.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    t('AuditPrivilegeUse success-only records successful privileged service use', privilegeLog() === privilegeBefore + 1);
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', 2);
+    WS.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    WS.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    t('AuditPrivilegeUse failure-only records failed privileged object use', privilegeLog() === privilegeBefore + 2);
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', 3);
+    WS.evt.auditPrivilegeUse('service', 'success', 'SeDebugPrivilege', 'OpenProcess');
+    WS.evt.auditPrivilegeUse('object', 'failure', 'SeSecurityPrivilege', 'ReadSecurityDescriptor');
+    t('AuditPrivilegeUse success-and-failure records both outcomes', privilegeLog() === privilegeBefore + 4);
+    G.setSetting('local', 'computer', 'AuditPrivilegeUse', null);
 
     /* ---------------- promotion creates the default GPOs ---------------- */
     WS.features.install(['AD-Domain-Services'], { includeManagementTools: true });
@@ -64,6 +100,123 @@
     A.createGroup({ name: 'Sales Staff', parent: 'Sales' });
     A.createUser({ name: 'Jo Smith', sam: 'jsmith', parent: 'Sales/East', password: 'Pa$$w0rd123' });
     A.addMember('Sales Staff', 'jsmith');
+
+    /* ---------------- User Rights Assignment: GPO -> token -> logon decision ---------------- */
+    const policyStaffUser = A.get('jsmith', 'user');
+    const policyAdminUser = A.get('Administrator', 'user');
+    const policyStaffGroup = A.get('Sales Staff', 'group');
+    const policyIdentity = user => ({
+      principalSid: user.sid,
+      tokenSids: [...new Set([
+        user.sid, 'S-1-1-0', 'S-1-5-11',
+        ...A.memberOf(user, true).map(group => group.sid)
+      ])],
+      accountAuthority: 'domain'
+    });
+    const policyStaffIdentity = policyIdentity(policyStaffUser);
+    const policyAdminIdentity = policyIdentity(policyAdminUser);
+    const policySystemIdentity = {
+      principalSid: 'S-1-5-18', tokenSids: ['S-1-5-18'], accountAuthority: 'builtin'
+    };
+    const policyRightKeys = [
+      'SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight',
+      'SeRemoteInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight',
+      'SeServiceLogonRight'
+    ];
+    const policySavedRights = Object.fromEntries(policyRightKeys.map(key => [
+      key, Array.isArray(ddcp.computer[key]) ? ddcp.computer[key].slice() : null
+    ]));
+    const effectiveInteractiveBefore = JSON.stringify(WS.state.security.userRights.SeInteractiveLogonRight || []);
+    G.setSetting(ddcp, 'computer', 'SeInteractiveLogonRight', ['Sales Staff']);
+    t('editing a User Rights Assignment GPO waits for policy processing',
+      JSON.stringify(WS.state.security.userRights.SeInteractiveLogonRight || []) === effectiveInteractiveBefore);
+    G.refresh({ reason: 'manual' });
+    const policyStaffInteractive = WS.sec.authorizeLogonType(policyStaffIdentity, 'Interactive');
+    const policyAdminInteractive = WS.sec.authorizeLogonType(policyAdminIdentity, 'Interactive');
+    t('Allow log on locally matches nested group membership in the logon token',
+      policyStaffInteractive.ok && policyStaffInteractive.tokenSids.includes(policyStaffGroup.sid));
+    t('a configured allow list replaces the previous local-logon allow set',
+      !policyAdminInteractive.ok && policyAdminInteractive.reason === 'not-allowed');
+    G.setSetting(ddcp, 'computer', 'SeDenyInteractiveLogonRight', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const policyStaffDenied = WS.sec.authorizeLogonType(policyStaffIdentity, 'Interactive');
+    t('Deny log on locally overrides an allow granted through group membership',
+      !policyStaffDenied.ok && policyStaffDenied.reason === 'denied'
+        && policyStaffDenied.userRight === 'SeDenyInteractiveLogonRight');
+    G.setSetting(ddcp, 'computer', 'SeDenyInteractiveLogonRight', null);
+    G.setSetting(ddcp, 'computer', 'SeRemoteInteractiveLogonRight', ['Sales Staff']);
+    G.setSetting(ddcp, 'computer', 'SeDenyRemoteInteractiveLogonRight', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const policyStaffRemoteDenied = WS.sec.authorizeLogonType(policyStaffIdentity, 'RemoteInteractive');
+    t('RemoteInteractive logon evaluates its own deny right',
+      !policyStaffRemoteDenied.ok && policyStaffRemoteDenied.userRight === 'SeDenyRemoteInteractiveLogonRight');
+    G.setSetting(ddcp, 'computer', 'SeDenyRemoteInteractiveLogonRight', null);
+    G.refresh({ reason: 'manual' });
+    t('RemoteInteractive logon is granted by its configured allow right',
+      WS.sec.authorizeLogonType(policyStaffIdentity, 'RemoteInteractive').ok);
+    G.setSetting(ddcp, 'computer', 'SeServiceLogonRight', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const policySystemService = WS.sec.authorizeLogonType(policySystemIdentity, 'Service');
+    t('Log on as a service is evaluated independently from interactive logon',
+      !policySystemService.ok && policySystemService.userRight === 'SeServiceLogonRight');
+
+    /* ---------------- Token privileges: User Rights Assignment -> logon token -> UAC ---------------- */
+    const savedDebugPrivilege = Array.isArray(ddcp.computer.SeDebugPrivilege)
+      ? ddcp.computer.SeDebugPrivilege.slice() : null;
+    G.setSetting(ddcp, 'computer', 'SeDebugPrivilege', ['Sales Staff']);
+    G.refresh({ reason: 'manual' });
+    const staffPrivilegeToken = WS.sec.createUacTokenPair(policyStaffIdentity).currentToken;
+    const adminPrivilegeIdentity = {
+      principalSid: policyAdminUser.sid,
+      tokenSids: [policyAdminUser.sid, 'S-1-5-32-544'],
+      accountAuthority: 'domain'
+    };
+    const adminPrivilegeToken = WS.sec.createUacTokenPair(adminPrivilegeIdentity).currentToken;
+    const staffDebugPrivilege = staffPrivilegeToken.privileges.find(item => item.name === 'SeDebugPrivilege');
+    t('User Rights Assignment grants SeDebugPrivilege to the configured nested group',
+      !!staffDebugPrivilege && staffDebugPrivilege.enabled === false);
+    t('replacing the assignment removes SeDebugPrivilege from the previous Administrators group',
+      !adminPrivilegeToken.privileges.some(item => item.name === 'SeDebugPrivilege'));
+    G.setSetting(ddcp, 'computer', 'SeDebugPrivilege', savedDebugPrivilege);
+    G.refresh({ reason: 'manual' });
+
+    const localServiceToken = WS.sec.createUacTokenPair({
+      principalSid: 'S-1-5-19', tokenSids: ['S-1-5-19'], accountAuthority: 'builtin'
+    }).currentToken;
+    const localServicePrivileges = new Map(localServiceToken.privileges.map(item => [item.name, item]));
+    t('Local Service receives SeImpersonatePrivilege and SeAssignPrimaryTokenPrivilege',
+      localServicePrivileges.has('SeImpersonatePrivilege') && localServicePrivileges.has('SeAssignPrimaryTokenPrivilege'));
+    t('SeImpersonatePrivilege is enabled by default while SeAssignPrimaryTokenPrivilege is disabled',
+      localServicePrivileges.get('SeImpersonatePrivilege')?.enabled === true
+        && localServicePrivileges.get('SeAssignPrimaryTokenPrivilege')?.enabled === false);
+
+    const backupOperatorToken = WS.sec.createUacTokenPair({
+      principalSid: 'S-1-5-32-551', tokenSids: ['S-1-5-32-551'], accountAuthority: 'builtin'
+    }).currentToken;
+    const backupOperatorPrivileges = new Map(backupOperatorToken.privileges.map(item => [item.name, item]));
+    t('Backup Operators receive SeBackupPrivilege and SeRestorePrivilege',
+      backupOperatorPrivileges.has('SeBackupPrivilege') && backupOperatorPrivileges.has('SeRestorePrivilege'));
+    t('SeBackupPrivilege and SeRestorePrivilege start disabled',
+      backupOperatorPrivileges.get('SeBackupPrivilege')?.enabled === false
+        && backupOperatorPrivileges.get('SeRestorePrivilege')?.enabled === false);
+
+    const uacAdminIdentity = {
+      principalSid: policyStaffUser.sid,
+      tokenSids: [...policyStaffIdentity.tokenSids, 'S-1-5-32-544'],
+      accountAuthority: 'domain'
+    };
+    const uacPair = WS.sec.createUacTokenPair(uacAdminIdentity);
+    const fullPrivilegeNames = new Set((uacPair.linkedToken?.privileges || []).map(item => item.name));
+    const filteredPrivilegeNames = new Set(uacPair.currentToken.privileges.map(item => item.name));
+    t('UAC creates a filtered current token and a linked full token',
+      uacPair.adminApprovalMode && uacPair.currentToken.denyOnlySids.includes('S-1-5-32-544')
+        && fullPrivilegeNames.has('SeDebugPrivilege') && !filteredPrivilegeNames.has('SeDebugPrivilege'));
+    t('UAC preserves non-administrative privileges in the filtered token',
+      uacPair.currentToken.privileges.some(item => item.name === 'SeChangeNotifyPrivilege' && item.enabled === true));
+
+    for (const key of policyRightKeys) G.setSetting(ddcp, 'computer', key, policySavedRights[key]);
+    G.refresh({ reason: 'manual' });
+
 
     /* ---------------- GPOs and links ---------------- */
     r = G.create('Sales Desktop');

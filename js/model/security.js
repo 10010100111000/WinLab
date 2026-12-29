@@ -52,11 +52,18 @@
         user('Guest', 501, 'Built-in account for guest access to the computer/domain', false, { cannotChange: true }),
         user('WDAGUtilityAccount', 504, 'A user account managed and used by the system for Windows Defender Application Guard scenarios.', false, { neverExpires: false })
       ],
-      groups: LOCAL_GROUPS.map(([name, rid, description, members]) => ({ name, sid: 'S-1-5-32-' + rid, description, members: (members || []).slice(), builtin: true }))
+      groups: LOCAL_GROUPS.map(([name, rid, description, members]) => ({ name, sid: 'S-1-5-32-' + rid, description, members: (members || []).slice(), domainMembers: [], builtin: true }))
     };
+    if (Array.isArray(s.local.groups)) for (const group of s.local.groups) {
+      if (!Array.isArray(group.domainMembers)) group.domainMembers = [];
+    }
   });
+
   WS.store.init('security', s => {
-    s.security = { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10 } };
+    s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
+    s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
+    if (!Number.isSafeInteger(s.security.policy.cachedLogonsCount)) s.security.policy.cachedLogonsCount = 10;
+    if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
   });
 
   const L = () => WS.state.local;
@@ -75,6 +82,536 @@
   function checkPassword(pw, ctx = {}) {
     const p = policy();
     return U.checkPassword(pw, { minLength: p.minLength, complexity: p.complexity, sam: ctx.sam, displayName: ctx.displayName, message: ctx.message });
+  }
+
+  // A DC's BUILTIN alias memberships are not the member machine's local
+  // alias memberships, even when their well-known SID strings are identical.
+  // Keep the Host Directory token intact; derive the member-local token
+  // from the domain principal/groups and this machine's configured memberships.
+  function memberDomainTokenSids(tokenSids = []) {
+    return [...new Set(tokenSids.filter(sid => typeof sid === 'string' && sid
+      && !/^S-1-5-32-\d+$/i.test(sid)))];
+  }
+
+  function memberLogonTokenSids(tokenSids = []) {
+    const domainSids = memberDomainTokenSids(tokenSids);
+    return [...new Set([...domainSids, ...groupsForToken(domainSids).map(group => group.sid)])];
+  }
+
+  const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544';
+  const PRIVILEGE_DESCRIPTIONS = Object.freeze({
+    SeAssignPrimaryTokenPrivilege: 'Replace a process level token',
+    SeAuditPrivilege: 'Generate security audits',
+    SeBackupPrivilege: 'Back up files and directories',
+    SeChangeNotifyPrivilege: 'Bypass traverse checking',
+    SeCreateGlobalPrivilege: 'Create global objects',
+    SeCreatePagefilePrivilege: 'Create a pagefile',
+    SeCreatePermanentPrivilege: 'Create permanent shared objects',
+    SeCreateSymbolicLinkPrivilege: 'Create symbolic links',
+    SeCreateTokenPrivilege: 'Create a token object',
+    SeDebugPrivilege: 'Debug programs',
+    SeDelegateSessionUserImpersonatePrivilege: 'Obtain an impersonation token for another user in the same session',
+    SeEnableDelegationPrivilege: 'Enable computer and user accounts to be trusted for delegation',
+    SeImpersonatePrivilege: 'Impersonate a client after authentication',
+    SeIncreaseBasePriorityPrivilege: 'Increase scheduling priority',
+    SeIncreaseQuotaPrivilege: 'Adjust memory quotas for a process',
+    SeIncreaseWorkingSetPrivilege: 'Increase a process working set',
+    SeLoadDriverPrivilege: 'Load and unload device drivers',
+    SeLockMemoryPrivilege: 'Lock pages in memory',
+    SeMachineAccountPrivilege: 'Add workstations to domain',
+    SeManageVolumePrivilege: 'Perform volume maintenance tasks',
+    SeProfileSingleProcessPrivilege: 'Profile single process',
+    SeRelabelPrivilege: 'Modify an object label',
+    SeRemoteShutdownPrivilege: 'Force shutdown from a remote system',
+    SeRestorePrivilege: 'Restore files and directories',
+    SeSecurityPrivilege: 'Manage auditing and security log',
+    SeShutdownPrivilege: 'Shut down the system',
+    SeSyncAgentPrivilege: 'Synchronize directory service data',
+    SeSystemEnvironmentPrivilege: 'Modify firmware environment values',
+    SeSystemProfilePrivilege: 'Profile system performance',
+    SeSystemtimePrivilege: 'Change the system time',
+    SeTakeOwnershipPrivilege: 'Take ownership of files or other objects',
+    SeTcbPrivilege: 'Act as part of the operating system',
+    SeTimeZonePrivilege: 'Change the time zone',
+    SeTrustedCredManAccessPrivilege: 'Access Credential Manager as a trusted caller',
+    SeUndockPrivilege: 'Remove computer from docking station'
+  });
+  const DEFAULT_PRIVILEGE_ASSIGNMENTS = Object.freeze({
+    SeAssignPrimaryTokenPrivilege: ['S-1-5-19', 'S-1-5-20'],
+    SeAuditPrivilege: ['S-1-5-19', 'S-1-5-20'],
+    SeBackupPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-549'],
+    SeChangeNotifyPrivilege: ['S-1-1-0', 'S-1-5-19', 'S-1-5-20', BUILTIN_ADMINISTRATORS_SID, 'S-1-5-11', 'S-1-5-32-554'],
+    SeCreateGlobalPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-6', 'S-1-5-19', 'S-1-5-20'],
+    SeCreatePagefilePrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeDebugPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeEnableDelegationPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeImpersonatePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-6', 'S-1-5-19', 'S-1-5-20'],
+    SeIncreaseBasePriorityPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeIncreaseQuotaPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-19', 'S-1-5-20'],
+    SeIncreaseWorkingSetPrivilege: ['S-1-5-32-545'],
+    SeLoadDriverPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-550'],
+    SeMachineAccountPrivilege: ['S-1-5-11'],
+    SeProfileSingleProcessPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeRemoteShutdownPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-549'],
+    SeRestorePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-549'],
+    SeSecurityPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeShutdownPrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-549', 'S-1-5-32-550'],
+    SeSystemEnvironmentPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeSystemProfilePrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeSystemtimePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-19', 'S-1-5-32-549'],
+    SeTakeOwnershipPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    SeUndockPrivilege: [BUILTIN_ADMINISTRATORS_SID]
+  });
+  const DEFAULT_ENABLED_PRIVILEGES = new Set([
+    'SeChangeNotifyPrivilege', 'SeCreateGlobalPrivilege', 'SeImpersonatePrivilege'
+  ]);
+  const WELL_KNOWN_PRIVILEGE_SIDS = Object.freeze({
+    everyone: 'S-1-1-0',
+    'nt authority\\authenticated users': 'S-1-5-11',
+    'nt authority\\service': 'S-1-5-6',
+    'nt authority\\local service': 'S-1-5-19',
+    'nt authority\\network service': 'S-1-5-20',
+    'nt authority\\system': 'S-1-5-18',
+    'builtin\\administrators': 'S-1-5-32-544',
+    'builtin\\users': 'S-1-5-32-545',
+    'builtin\\print operators': 'S-1-5-32-550',
+    'builtin\\backup operators': 'S-1-5-32-551',
+    'builtin\\server operators': 'S-1-5-32-549',
+    'builtin\\pre-windows 2000 compatible access': 'S-1-5-32-554'
+  });
+  function normalizePrivilegeSid(value) {
+    const raw = String(value || '').replace(/^\*/, '').trim();
+    if (/^S-1-(?:\d+-)*\d+$/i.test(raw)) return raw.toUpperCase();
+    return WELL_KNOWN_PRIVILEGE_SIDS[raw.toLowerCase()] || '';
+  }
+  /**
+   * Resolve LSA-assigned privileges from the captured logon token and the
+   * computer's effective User Rights Assignment policy. A deny-only group
+   * cannot grant a privilege in a UAC-filtered token.
+   */
+  function resolveTokenPrivileges(tokenSids = [], denyOnlySids = []) {
+    const token = new Set((Array.isArray(tokenSids) ? tokenSids : [])
+      .map(normalizePrivilegeSid).filter(Boolean));
+    for (const sid of Array.isArray(denyOnlySids) ? denyOnlySids : []) {
+      const normalized = normalizePrivilegeSid(sid);
+      if (normalized) token.delete(normalized);
+    }
+    const policy = WS.state.security.userRights || {};
+    const policyNames = Object.keys(policy).filter(name => /^Se[A-Za-z0-9]+Privilege$/i.test(name));
+    const names = [...new Set([...Object.keys(DEFAULT_PRIVILEGE_ASSIGNMENTS), ...policyNames])];
+    return names.sort((a, b) => a.localeCompare(b)).flatMap(name => {
+      const policyKey = policyNames.find(key => key.toLowerCase() === name.toLowerCase());
+      const assigned = policyKey === undefined ? (DEFAULT_PRIVILEGE_ASSIGNMENTS[name] || [])
+        : Array.isArray(policy[policyKey]) ? policy[policyKey] : [];
+      const assignedSids = assigned.map(normalizePrivilegeSid).filter(Boolean);
+      if (!assignedSids.some(sid => token.has(sid))) return [];
+      const enabledByDefault = DEFAULT_ENABLED_PRIVILEGES.has(name);
+      return [{
+        name,
+        description: PRIVILEGE_DESCRIPTIONS[name] || name,
+        enabled: enabledByDefault,
+        enabledByDefault
+      }];
+    });
+  }
+
+  // SECURITY_LOGON_TYPE values from the Windows LSA contract. Account
+  // authority (local SAM vs Domain) is represented separately by accountAuthority.
+  const LOGON_TYPES = Object.freeze({
+    Interactive: 2,
+    Network: 3,
+    Batch: 4,
+    Service: 5,
+    Proxy: 6,
+    Unlock: 7,
+    NetworkCleartext: 8,
+    NewCredentials: 9,
+    RemoteInteractive: 10,
+    CachedInteractive: 11,
+    CachedRemoteInteractive: 12,
+    CachedUnlock: 13
+  });
+  const LOGON_TYPE_POLICIES = Object.freeze({
+    Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    CachedInteractive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    Unlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    CachedUnlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
+    Network: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight' },
+    NetworkCleartext: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight' },
+    Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight' },
+    Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight',
+      defaultAllowedGroups: ['S-1-5-18', 'S-1-5-19', 'S-1-5-20', 'S-1-5-80-0'] },
+    RemoteInteractive: {
+      allow: 'SeRemoteInteractiveLogonRight',
+      deny: 'SeDenyRemoteInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555']
+    },
+    CachedRemoteInteractive: {
+      allow: 'SeRemoteInteractiveLogonRight',
+      deny: 'SeDenyRemoteInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555']
+    }
+  });
+  const LOGON_GROUP_SIDS = Object.freeze({
+    Interactive: ['S-1-5-4'],
+    CachedInteractive: ['S-1-5-4'],
+    Network: ['S-1-5-2'],
+    Batch: ['S-1-5-3'],
+    Service: ['S-1-5-6'],
+    Unlock: ['S-1-5-4'],
+    NetworkCleartext: ['S-1-5-2'],
+    NewCredentials: ['S-1-5-4'],
+    RemoteInteractive: ['S-1-5-14'],
+    CachedRemoteInteractive: ['S-1-5-14'],
+    CachedUnlock: ['S-1-5-4']
+  });
+  function logonTypeName(value) {
+    if (Number.isSafeInteger(value)) {
+      return Object.keys(LOGON_TYPES).find(name => LOGON_TYPES[name] === value) || null;
+    }
+    const normalized = String(value || '').replace(/[-_\s]/g, '').toLowerCase();
+    return Object.keys(LOGON_TYPES).find(name => name.toLowerCase() === normalized) || null;
+  }
+  function effectiveUacBoolean(key, fallback) {
+    const value = WS.gpo && typeof WS.gpo.effective === 'function'
+      ? WS.gpo.effective('computer', key) : undefined;
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number' && Number.isFinite(value)) return value !== 0;
+    if (typeof value === 'string') {
+      if (/^(1|true|enabled)$/i.test(value.trim())) return true;
+      if (/^(0|false|disabled)$/i.test(value.trim())) return false;
+    }
+    if (value && typeof value === 'object' && (value.state === 'Enabled' || value.state === 'Disabled')) {
+      return value.state === 'Enabled';
+    }
+    return fallback;
+  }
+
+  /**
+   * Build the interactive logon token pair used by the desktop session.
+   * The Host-authenticated token remains intact in identity.tokenSids; the
+   * filtered token is a separate local projection used for UAC diagnostics.
+   */
+  function createUacTokenPair(identity = {}) {
+    const principalSid = typeof identity.principalSid === 'string' ? identity.principalSid : '';
+    const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids : [];
+    const seen = new Set();
+    const tokenSids = [];
+    for (const sid of [...supplied, principalSid, 'S-1-1-0', 'S-1-5-4', 'S-1-5-11']) {
+      if (typeof sid !== 'string' || !sid) continue;
+      const key = sid.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); tokenSids.push(sid); }
+    }
+    const isAdministrator = tokenSids.some(sid => sid.toUpperCase() === BUILTIN_ADMINISTRATORS_SID);
+    const isBuiltInAdministrator = /-500$/i.test(principalSid);
+    const suppliedAuthenticationId = identity.authenticationId;
+    const authenticationId = suppliedAuthenticationId
+      && Number.isSafeInteger(suppliedAuthenticationId.lowPart) && suppliedAuthenticationId.lowPart >= 0
+      && Number.isSafeInteger(suppliedAuthenticationId.highPart)
+      ? { lowPart: suppliedAuthenticationId.lowPart >>> 0, highPart: suppliedAuthenticationId.highPart | 0 }
+      : null;
+    const tokenAuthentication = authenticationId ? { authenticationId } : {};
+    const enableLUA = effectiveUacBoolean('EnableLUA', true);
+    const filterAdministratorToken = effectiveUacBoolean('FilterAdministratorToken', false);
+    const adminApprovalMode = isAdministrator && enableLUA
+      && (!isBuiltInAdministrator || filterAdministratorToken);
+    const fullToken = {
+      tokenType: adminApprovalMode ? 'Full' : 'Default',
+      elevationType: adminApprovalMode ? 'Full' : 'Default',
+      tokenSids: tokenSids.slice(),
+      ...tokenAuthentication,
+      denyOnlySids: [],
+      integrityLevel: isAdministrator ? 'High' : 'Medium',
+      isElevated: isAdministrator,
+      privileges: resolveTokenPrivileges(tokenSids)
+    };
+    const currentToken = adminApprovalMode ? {
+      tokenType: 'Limited',
+      elevationType: 'Limited',
+      tokenSids: tokenSids.slice(),
+      ...tokenAuthentication,
+      denyOnlySids: [BUILTIN_ADMINISTRATORS_SID],
+      integrityLevel: 'Medium',
+      isElevated: false,
+      privileges: resolveTokenPrivileges(tokenSids, [BUILTIN_ADMINISTRATORS_SID])
+    } : fullToken;
+    return {
+      enabled: enableLUA,
+      isAdministrator,
+      isBuiltInAdministrator,
+      adminApprovalMode,
+      elevationType: currentToken.elevationType,
+      policy: { enableLUA, filterAdministratorToken },
+      currentToken,
+      linkedToken: adminApprovalMode ? fullToken : null
+    };
+  }
+
+  /**
+   * AdjustTokenPrivileges can enable a privilege already present in a token;
+   * it cannot add a privilege that LSA did not assign at logon.
+   * The caller receives a decision and the token keeps its enabled state.
+   */
+  function adjustTokenPrivilege(token, privilegeName, enable = true) {
+    if (!token || !Array.isArray(token.privileges) || typeof privilegeName !== 'string') {
+      return { ok: false, code: 'InvalidToken', error: 'A captured access token is required.' };
+    }
+    const privilege = token.privileges.find(item => item.name.toLowerCase() === privilegeName.toLowerCase());
+    if (!privilege) return {
+      ok: false, code: 'PrivilegeNotHeld',
+      error: 'The token does not hold the requested privilege.'
+    };
+    privilege.enabled = !!enable;
+    return { ok: true, name: privilege.name, enabled: privilege.enabled };
+  }
+
+  /**
+   * CreateProcessAsUser-style boundary for two already authenticated service
+   * logon sessions. Ordinary same-token process creation is separate.
+   * This checks privilege possession, enabling the assigned privileges
+   * explicitly; neither token identity nor rights are invented here.
+   */
+  function authorizeServicePrimaryToken(caller, target) {
+    const valid = token => token && token.logonTypeName === 'Service'
+      && typeof token.principalSid === 'string' && token.principalSid
+      && token.authenticationId && Number.isSafeInteger(token.authenticationId.lowPart)
+      && Array.isArray(token.privileges);
+    if (!valid(caller) || !valid(target)) {
+      return { ok: false, code: 'InvalidServiceToken', error: 'Two issued service logon tokens are required.' };
+    }
+    const required = ['SeAssignPrimaryTokenPrivilege', 'SeIncreaseQuotaPrivilege'];
+    if (!required.every(name => caller.privileges.some(item => item.name === name))) {
+      return { ok: false, code: 'PrivilegeNotHeld', error: 'The service token lacks a required process creation privilege.' };
+    }
+    for (const name of required) {
+      const change = adjustTokenPrivilege(caller, name, true);
+      if (!change.ok) return change;
+    }
+    return { ok: true, privilegesUsed: required.slice() };
+  }
+
+  const IMPERSONATION_LEVELS = Object.freeze({
+    Anonymous: 0, Identification: 1, Impersonation: 2, Delegation: 3
+  });
+  /**
+   * An authenticated local service client can present its already-issued
+   * primary token. The server never accepts an arbitrary SID as identity.
+   * The resulting impersonation token cannot be used as a primary token.
+   */
+  function createServiceImpersonationToken(server, client, level = 'Impersonation') {
+    if (!Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, level)) {
+      return { ok: false, code: 'InvalidImpersonationLevel' };
+    }
+    const valid = token => token && token.logonTypeName === 'Service'
+      && token.authenticationId && Number.isSafeInteger(token.authenticationId.lowPart)
+      && typeof token.principalSid === 'string' && Array.isArray(token.tokenSids)
+      && Array.isArray(token.privileges);
+    if (!valid(server) || !valid(client)) return { ok: false, code: 'InvalidServiceToken' };
+    if (level === 'Anonymous') return { ok: false, code: 'AnonymousIdentityUnavailable' };
+    if (level === 'Delegation') return { ok: false, code: 'DelegationNotSupported' };
+    if (level === 'Impersonation' && server.principalSid !== client.principalSid) {
+      const privilege = server.privileges.find(p => p.name === 'SeImpersonatePrivilege');
+      if (!privilege || !privilege.enabled) return { ok: false, code: 'PrivilegeNotEnabled' };
+    }
+    return { ok: true, token: {
+      tokenType: 'Impersonation', impersonationLevel: level,
+      principalSid: client.principalSid,
+      tokenSids: client.tokenSids.slice(),
+      authenticationId: { ...client.authenticationId },
+      privileges: client.privileges.map(p => ({ ...p }))
+    } };
+  }
+  function authorizeImpersonatedLocalAccess(token, allowedSids) {
+    if (!token || token.tokenType !== 'Impersonation') return { ok: false, code: 'InvalidImpersonationToken' };
+    if ((IMPERSONATION_LEVELS[token.impersonationLevel] || 0) < IMPERSONATION_LEVELS.Impersonation) {
+      return { ok: false, code: 'BadImpersonationLevel' };
+    }
+    const allowed = Array.isArray(allowedSids) ? allowedSids : [];
+    const present = new Set(token.tokenSids.map(normalizePrivilegeSid));
+    return allowed.some(sid => present.has(normalizePrivilegeSid(sid)))
+      ? { ok: true } : { ok: false, code: 'AccessDenied' };
+  }
+
+  // Each request receives an opaque context handle. The token and active state
+  // stay in a private WeakMap so callback code cannot replace the identity,
+  // reactivate a revoked request, or mutate the token used by access checks.
+  const serviceThreadContexts = new Map();
+  const serviceThreadContextRecords = new WeakMap();
+  function beginServiceThreadImpersonation(serviceName, token) {
+    if (!serviceName || !token || token.tokenType !== 'Impersonation'
+        || !Object.prototype.hasOwnProperty.call(IMPERSONATION_LEVELS, token.impersonationLevel)
+        || typeof token.principalSid !== 'string' || !token.principalSid
+        || !Array.isArray(token.tokenSids) || !Array.isArray(token.privileges)) {
+      return { ok: false, code: 'InvalidImpersonationToken' };
+    }
+    let contexts = serviceThreadContexts.get(serviceName);
+    if (!contexts) {
+      contexts = new Set();
+      serviceThreadContexts.set(serviceName, contexts);
+    }
+    const tokenSnapshot = Object.freeze({
+      tokenType: 'Impersonation',
+      impersonationLevel: token.impersonationLevel,
+      principalSid: token.principalSid,
+      tokenSids: Object.freeze(token.tokenSids.slice()),
+      authenticationId: token.authenticationId ? Object.freeze({ ...token.authenticationId }) : undefined,
+      privileges: Object.freeze(token.privileges.map(privilege => Object.freeze({ ...privilege })))
+    });
+    const context = Object.freeze({ serviceName });
+    serviceThreadContextRecords.set(context, {
+      serviceName, token: tokenSnapshot, active: true
+    });
+    contexts.add(context);
+    return { ok: true, context };
+  }
+  function endServiceThreadImpersonation(context) {
+    const record = context && serviceThreadContextRecords.get(context);
+    if (!record || !record.active) {
+      return { ok: false, code: 'InvalidImpersonationContext' };
+    }
+    const contexts = serviceThreadContexts.get(record.serviceName);
+    if (!contexts || !contexts.has(context)) {
+      record.active = false;
+      return { ok: false, code: 'InvalidImpersonationContext' };
+    }
+    contexts.delete(context);
+    if (contexts.size === 0) serviceThreadContexts.delete(record.serviceName);
+    record.active = false;
+    return { ok: true };
+  }
+  function currentServiceThreadToken(serviceName, context) {
+    const record = context && serviceThreadContextRecords.get(context);
+    const contexts = serviceThreadContexts.get(serviceName);
+    return record && record.active && record.serviceName === serviceName
+      && contexts && contexts.has(context) ? record.token : null;
+  }
+  function clearServiceThreadImpersonation(serviceName) {
+    const contexts = serviceThreadContexts.get(serviceName);
+    if (!contexts) return;
+    for (const context of contexts) {
+      const record = serviceThreadContextRecords.get(context);
+      if (record) record.active = false;
+    }
+    serviceThreadContexts.delete(serviceName);
+  }
+  async function withServiceThreadImpersonation(serviceName, token, action) {
+    const entered = beginServiceThreadImpersonation(serviceName, token);
+    if (!entered.ok) return entered;
+    try {
+      return { ok: true, result: await action(entered.context) };
+    } finally {
+      endServiceThreadImpersonation(entered.context);
+    }
+  }
+
+  // A Windows access token carries an AuthenticationId (LUID) that points
+  // to the logon session created by LSA. It is local to this Runtime boot,
+  // monotonically allocated within the boot, and never persisted as a credential.
+  let logonIdHighPart = null;
+  let nextLogonIdLowPart = 1;
+  function createLogonSessionId() {
+    if (logonIdHighPart === null || nextLogonIdLowPart > 0xffffffff) {
+      const seed = new Uint32Array(1);
+      if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(seed);
+      else seed[0] = Math.floor(Math.random() * 0x100000000);
+      logonIdHighPart = seed[0] | 0;
+      nextLogonIdLowPart = 1;
+    }
+    const id = { lowPart: nextLogonIdLowPart >>> 0, highPart: logonIdHighPart };
+    nextLogonIdLowPart += 1;
+    return id;
+  }
+
+  const CACHE_ITERATIONS = 120000;
+  const CACHE_MAX = 50;
+  const cacheState = () => WS.state.domainLogonCache;
+  const bytesToBase64 = bytes => {
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  };
+  const base64ToBytes = value => Uint8Array.from(atob(value), ch => ch.charCodeAt(0));
+  async function deriveCachedVerifier(password, salt, iterations) {
+    if (!window.crypto || !window.crypto.subtle) throw new Error('Secure credential caching is unavailable in this browser.');
+    const key = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await window.crypto.subtle.deriveBits({
+      name: 'PBKDF2', hash: 'SHA-256', salt, iterations
+    }, key, 256));
+  }
+  function cachedLogonLimit() {
+    // Computer-side Group Policy overrides the local security policy value.
+    // The effective security-template setting is normalized to a number.
+    const managed = WS.gpo && WS.gpo.effective
+      ? WS.gpo.effective('computer', 'CachedLogonsCount') : undefined;
+    const configured = Number(managed !== undefined ? managed : policy().cachedLogonsCount ?? 10);
+    return Number.isFinite(configured) ? Math.max(0, Math.min(CACHE_MAX, Math.trunc(configured))) : 10;
+  }
+  function enforceCachedLogonLimit(limit = cachedLogonLimit()) {
+    const records = cacheState();
+    if (records.length > limit) {
+      WS.state.domainLogonCache = records.slice(0, limit);
+      WS.store.changed('security');
+    }
+    return cacheState();
+  }
+  async function cacheDomainLogon(identity, password) {
+    const count = cachedLogonLimit();
+    enforceCachedLogonLimit(count);
+    if (!count || !identity || identity.accountAuthority !== 'domain' || !identity.domain || !identity.principalSid || !password) {
+      return { ok: true, cached: false };
+    }
+    const salt = window.crypto.getRandomValues(new Uint8Array(16));
+    const verifier = await deriveCachedVerifier(password, salt, CACHE_ITERATIONS);
+    const domainDnsName = String(identity.domain).toLowerCase();
+    const principalName = String(identity.principalName || '').toLowerCase();
+    const loginNames = [...new Set([identity.loginName, identity.principalName].filter(Boolean).map(value => String(value).toLowerCase()))];
+    const record = {
+      domainDnsName, principalName, loginNames, principalSid: identity.principalSid,
+      tokenSids: memberDomainTokenSids(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).slice(0, 256),
+      salt: bytesToBase64(salt), verifier: bytesToBase64(verifier),
+      iterations: CACHE_ITERATIONS, cachedAt: Date.now(), lastUsed: Date.now()
+    };
+    const records = cacheState().filter(item => !(item.domainDnsName === domainDnsName
+      && (item.principalName === principalName || Array.isArray(item.loginNames) && item.loginNames.some(name => loginNames.includes(name)))));
+    records.unshift(record);
+    WS.state.domainLogonCache = records.slice(0, count);
+    WS.store.changed('security');
+    return { ok: true, cached: true };
+  }
+  async function verifyCachedDomainLogon(username, password, domainDnsName) {
+    if (!username || !password || !domainDnsName) return null;
+    const domain = String(domainDnsName).toLowerCase();
+    const name = String(username).toLowerCase();
+    const aliases = new Set([name]);
+    const at = name.lastIndexOf('@');
+    if (at > 0 && name.slice(at + 1) === domain) aliases.add(name.slice(0, at));
+    const records = enforceCachedLogonLimit(cachedLogonLimit());
+    const index = records.findIndex(item => item.domainDnsName === domain
+      && (item.principalName === name || item.principalName && aliases.has(item.principalName)
+        || Array.isArray(item.loginNames) && item.loginNames.some(alias => aliases.has(alias))));
+    const limit = cachedLogonLimit();
+    // CachedLogonsCount applies to existing entries too. Reducing the policy
+    // must not leave older cached identities usable beyond the configured limit.
+    if (!limit || index < 0 || index >= limit) return null;
+    const record = records[index];
+    if (record.iterations !== CACHE_ITERATIONS) return null;
+    try {
+      const actual = await deriveCachedVerifier(password, base64ToBytes(record.salt), record.iterations);
+      const expected = base64ToBytes(record.verifier);
+      if (actual.length !== expected.length) return null;
+      let difference = 0;
+      for (let i = 0; i < actual.length; i++) difference |= actual[i] ^ expected[i];
+      if (difference !== 0) return null;
+      record.lastUsed = Date.now();
+      WS.store.changed('security');
+      return {
+        principalSid: record.principalSid, principalName: record.principalName,
+        domain: record.domainDnsName, tokenSids: memberDomainTokenSids(record.tokenSids),
+        authenticationType: 'cached-interactive', accountAuthority: 'domain',
+        logonType: LOGON_TYPES.CachedInteractive, logonTypeName: 'CachedInteractive',
+        isCachedLogon: true
+      };
+    } catch { return null; }
   }
 
   function createUser(name, opts = {}) {
@@ -213,6 +750,43 @@
     WS.store.changed('local');
     return { ok: true };
   }
+  function addDomainMember(group, sid, principalName) {
+    if (WS.sys.isDC()) return dcError();
+    const g = findGroup(group);
+    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
+    if (!/^S-1-5-21-(?:\d+-){2}\d+-\d+$/i.test(String(sid || '')) || !String(principalName || '').trim()) {
+      return { ok: false, code: 'PrincipalNotFound', error: 'A valid Domain SID and principal name are required.' };
+    }
+    if (!Array.isArray(g.domainMembers)) g.domainMembers = [];
+    if (g.domainMembers.some(item => ieq(item.sid, sid))) {
+      return { ok: false, code: 'MemberExists', error: `${principalName} is already a member of group ${g.name}.` };
+    }
+    g.domainMembers.push({ sid: String(sid), name: String(principalName) });
+    WS.evt.audit(4732, 'Security Group Management', 'A Domain security principal was added to a local security group.',
+      [['Member', [['Account Name', String(principalName)], ['Security ID', String(sid)]]],
+       ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
+    WS.store.changed('local');
+    return { ok: true };
+  }
+  function removeDomainMember(group, sid) {
+    if (WS.sys.isDC()) return dcError();
+    const g = findGroup(group);
+    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
+    if (!Array.isArray(g.domainMembers) || !g.domainMembers.some(item => ieq(item.sid, sid))) {
+      return { ok: false, code: 'MemberNotFound', error: `Domain principal ${sid} was not found in group ${g.name}.` };
+    }
+    g.domainMembers = g.domainMembers.filter(item => !ieq(item.sid, sid));
+    WS.evt.audit(4733, 'Security Group Management', 'A Domain security principal was removed from a local security group.',
+      [['Member', [['Security ID', String(sid)]]], ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
+    WS.store.changed('local');
+    return { ok: true };
+  }
+  function groupsForToken(tokenSids = []) {
+    const token = new Set(tokenSids.map(value => String(value).toLowerCase()));
+    return L().groups.filter(group => Array.isArray(group.domainMembers)
+      && group.domainMembers.some(member => token.has(String(member.sid).toLowerCase())));
+  }
+
   function removeMember(group, member) {
     if (WS.sys.isDC()) return dcError();
     const g = findGroup(group);
@@ -232,10 +806,70 @@
     user: findUser, group: findGroup,
     createUser, deleteUser, renameUser, setUser, setPassword, verify,
     createGroup, setGroup, renameGroup, deleteGroup, addMember, removeMember,
-    groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name)
+    groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name),
+    addDomainMember, removeDomainMember, groupsForToken
   };
   WS.sec = {
-    policy, checkPassword,
+    LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
+    createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
+    adjustTokenPrivilege, authorizeServicePrimaryToken,
+    createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
+    beginServiceThreadImpersonation, endServiceThreadImpersonation,
+    currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,
+    userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
+      const rights = WS.state.security.userRights || {};
+      const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
+      const token = new Set(principalGroups.map(normalize));
+      const denied = rights[denyRight];
+      if (Array.isArray(denied) && denied.some(value => token.has(normalize(value)))) return false;
+      const allowed = Array.isArray(rights[allowRight]) ? rights[allowRight] : defaultAllowedGroups;
+      if (Array.isArray(allowed) && !allowed.some(value => token.has(normalize(value)))) return false;
+      return true;
+    },
+    /**
+     * Apply the user-right boundary for an already authenticated principal.
+     * This does not authenticate credentials or create a logon session.
+     */
+    authorizeLogonType(identity, requestedType) {
+      const typeName = logonTypeName(requestedType);
+      const logonType = typeName ? LOGON_TYPES[typeName] : null;
+      if (!identity || typeof identity.principalSid !== 'string' || !identity.principalSid || !logonType) {
+        return { ok: false, code: 'InvalidLogonIdentity', reason: 'An authenticated principal and supported Windows logon type are required.' };
+      }
+      const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid];
+      const accountSids = identity.accountAuthority === 'domain' && !WS.sys.isDC()
+        ? memberLogonTokenSids(supplied)
+        : [...new Set([identity.principalSid, ...supplied].filter(Boolean))];
+      // LSA adds well-known logon groups to the token according to the
+      // authentication package / logon type. They are not account authority.
+      const tokenSids = [...new Set([
+        ...accountSids, 'S-1-1-0', 'S-1-5-11', ...(LOGON_GROUP_SIDS[typeName] || [])
+      ])];
+      const policy = LOGON_TYPE_POLICIES[typeName];
+      if (!policy) {
+        return { ok: true, code: 'NoUserRightCheck', reason: 'not-applicable',
+          logonType, logonTypeName: typeName, principalSid: identity.principalSid, tokenSids };
+      }
+      const allowed = WS.sec.userRightAllows(
+        policy.allow, policy.deny, tokenSids, policy.defaultAllowedGroups || null
+      );
+      if (!allowed) {
+        const rights = WS.state.security.userRights || {};
+        const denied = Array.isArray(rights[policy.deny])
+          && rights[policy.deny].some(value => tokenSids.some(sid => String(sid).replace(/^[*]/, '').toLowerCase() === String(value).replace(/^[*]/, '').toLowerCase()));
+        return {
+          ok: false, code: denied ? 'LogonTypeDenied' : 'LogonTypeNotAllowed',
+          reason: denied ? 'denied' : 'not-allowed',
+          logonType, logonTypeName: typeName, principalSid: identity.principalSid,
+          tokenSids, userRight: denied ? policy.deny : policy.allow
+        };
+      }
+      return {
+        ok: true, code: 'Allowed', reason: 'allowed',
+        logonType, logonTypeName: typeName, principalSid: identity.principalSid,
+        tokenSids, userRight: policy.allow
+      };
+    },
     setPolicy(props) {
       const p = WS.state.security.policy;
       for (const k of Object.keys(p)) if (k in props) p[k] = typeof p[k] === 'boolean' ? !!props[k] : Math.max(0, +props[k] || 0);

@@ -1,0 +1,96 @@
+name: AD Lab Host Build
+
+on:
+  push:
+    branches:
+      - feat/hosted-runtime-bootstrap
+      - feat/directory-engine-rfc004
+    paths:
+      - ".github/workflows/host-build.yml"
+      - "host/**"
+      - "css/**"
+      - "index.html"
+      - "js/**"
+      - "labs/**"
+      - "tests/**"
+  pull_request:
+    branches:
+      - docs/ad-lab-architecture-baseline
+      - feat/hosted-runtime-bootstrap
+      - main
+    paths:
+      - ".github/workflows/host-build.yml"
+      - "host/**"
+      - "css/**"
+      - "index.html"
+      - "js/**"
+      - "labs/**"
+      - "tests/**"
+
+permissions:
+  contents: read
+
+# Keep only the newest push's run per branch. PRs still have their own ref.
+concurrency:
+  group: ad-lab-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: host/package.json
+      # npm's download cache is restored by setup-node above.
+      - name: Install dependencies
+        working-directory: host
+        run: npm install --no-audit --no-fund
+      - name: Syntax check WinLab Runtime modules
+        run: |
+          node --check js/model/network.js
+          node --check js/model/dns.js
+          node --check js/model/directory-client.js
+          node --check js/model/registry-pol.js
+          node --check js/model/registry.js
+          node --check js/apps/aduc.js
+          node --check js/core/mmc.js
+          node --check js/model/ad.js
+          node --check js/apps/sm-adds-wizard.js
+          node --check js/model/system.js
+          node --check js/core/runtime-bootstrap.js
+          for file in js/core/state.js js/core/labs.js js/shell/shell.js js/model/gpo.js js/apps/gpmc.js js/apps/gpme.js js/term/*.js; do node --check "$file"; done
+      - name: Test Hosted Runtime transport and Directory client
+        run: node --test tests/runtime-bootstrap-test.mjs tests/directory-client-test.mjs tests/registry-pol-test.mjs tests/registry-test.mjs
+      - name: Build Host
+        working-directory: host
+        run: npm run build
+      - name: Check engine boundaries
+        working-directory: host
+        run: npm run check:boundaries
+      - name: Run Host engine and storage unit tests
+        working-directory: host
+        run: npm run test:unit
+      - name: Smoke-check optional Windows KDC comparison harness (no external DC)
+        working-directory: host
+        run: npm run interop:windows-kdc:check
+      # Cache browser binaries (not node_modules) across workflow runs.
+      # Playwright install checks its required browser revision on cache hits.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-pw-chromium-${{ hashFiles('host/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-pw-chromium-
+      - name: Install Playwright Chromium
+        working-directory: host
+        run: npx playwright install --with-deps chromium
+      - name: Run Standalone and Hosted browser integration tests
+        working-directory: host
+        run: npm run test:e2e

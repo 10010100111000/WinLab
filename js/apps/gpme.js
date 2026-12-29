@@ -47,6 +47,202 @@
     return G.display(def, t.get(side, def.key));
   };
 
+  /* Hosted Administrative Templates adapter. The editor keeps a decoded view
+   * of Registry.pol, but Host remains the only persistence authority. */
+  const sameRegName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  function registryTypeFor(value) {
+    if (typeof value === 'number') return 'REG_DWORD';
+    if (typeof value === 'bigint') return 'REG_QWORD';
+    return 'REG_SZ';
+  }
+  function hostedOptionValue(op, raw) {
+    if (op.type === 'number') {
+      const value = Number(raw);
+      if (!Number.isInteger(value) || (op.min != null && value < op.min) || (op.max != null && value > op.max)) {
+        throw new Error('The value of "' + op.label.replace(/:$/, '') + '" must be a whole number within the supported range.');
+      }
+      return value;
+    }
+    if (op.type === 'check') return typeof raw === 'string' ? /^(1|true|yes)$/i.test(raw) : !!raw;
+    if (op.type === 'select') {
+      const choice = (op.choices || []).find(item => String(item.value) === String(raw) || sameRegName(item.label, raw));
+      if (!choice) throw new Error('"' + raw + '" is not a valid choice for "' + op.label.replace(/:$/, '') + '".');
+      return choice.value;
+    }
+    if (op.type === 'list') throw new Error('This policy uses a list-based Registry.pol representation that is not supported by the first Hosted GP Editor release.');
+    return raw == null ? '' : String(raw);
+  }
+  function decodeHostedPolicySettings(side, entries) {
+    const settings = {};
+    for (const def of CAT.settings.filter(item => item.side === side && item.kind === 'policy')) {
+      const reg = CAT.splitReg(def.reg);
+      const primary = entries.find(entry => sameRegName(entry.key, reg.key) && sameRegName(entry.value, reg.value));
+      const listOptions = (def.options || []).filter(op => op.type === 'list');
+      const listEntries = listOptions.length ? entries.filter(entry =>
+        sameRegName(entry.key, reg.key) && /^\d+$/.test(String(entry.value))) : [];
+      if (!primary && !listEntries.length) continue;
+      let state = 'Enabled';
+      if (primary && def.off != null && String(primary.data) === String(def.off)) state = 'Disabled';
+      else if (primary && def.on != null && String(primary.data) !== String(def.on)) continue;
+      const options = {};
+      if (state === 'Enabled') {
+        for (const op of def.options || []) {
+          if (op.type === 'list') {
+            options[op.id] = listEntries
+              .sort((a, b) => Number(a.value) - Number(b.value))
+              .map(entry => String(entry.data));
+            continue;
+          }
+          let raw;
+          if (op.reg && def.on == null) raw = primary.data;
+          else if (op.reg) raw = op.dflt;
+          else {
+            const entry = entries.find(item => sameRegName(item.key, reg.key) && sameRegName(item.value, op.id));
+            raw = entry ? entry.data : op.dflt;
+          }
+          try { options[op.id] = hostedOptionValue(op, raw); }
+          catch (_) { options[op.id] = op.dflt; }
+        }
+      }
+      settings[def.key] = { state, options, comment: '' };
+    }
+    return settings;
+  }
+  function normalizeHostedPolicy(def, input) {
+    if (input == null) return null;
+    if (!input || (input.state !== 'Enabled' && input.state !== 'Disabled')) {
+      throw new Error('Select Not Configured, Enabled or Disabled.');
+    }
+    if (input.state === 'Disabled') {
+      if (def.off == null) throw new Error('This policy has no Disabled value in the current catalog and cannot be persisted safely.');
+      return { state: 'Disabled', options: {}, comment: '' };
+    }
+    const options = {};
+    for (const op of def.options || []) {
+      if (op.type === 'list') throw new Error('This policy uses a list-based Registry.pol representation that is not supported by the first Hosted GP Editor release.');
+      const raw = input.options && Object.prototype.hasOwnProperty.call(input.options, op.id) ? input.options[op.id] : op.dflt;
+      options[op.id] = hostedOptionValue(op, raw);
+    }
+    return { state: 'Enabled', options, comment: '' };
+  }
+  function registryValuesForHostedPolicy(def, value) {
+    if (!value) return [];
+    const reg = CAT.splitReg(def.reg);
+    if (value.state === 'Disabled') {
+      return [{ key: reg.key, value: reg.value, type: registryTypeFor(def.off), data: def.off }];
+    }
+    const primaryOption = (def.options || []).find(op => op.reg);
+    const primaryData = def.on != null ? def.on : primaryOption ? value.options[primaryOption.id] : 1;
+    const entries = [{ key: reg.key, value: reg.value, type: registryTypeFor(primaryData), data: primaryData }];
+    for (const op of def.options || []) {
+      if (op.reg || op.type === 'list') continue;
+      const raw = op.type === 'check' ? (value.options[op.id] ? 1 : 0) : value.options[op.id];
+      entries.push({ key: reg.key, value: op.id, type: registryTypeFor(raw), data: raw });
+    }
+    return entries;
+  }
+  function createHostedPolicyTarget(gpoId, object, reads) {
+    const cache = {};
+    const settings = {};
+    for (const side of ['computer', 'user']) {
+      const response = reads[side];
+      const data = response.result;
+      const bytes = data.exists ? WS.registryPol.fromBase64(data.contentBase64) : WS.registryPol.empty();
+      const entries = WS.registryPol.decode(bytes);
+      cache[side] = {
+        entries, exists: data.exists, contentBase64: data.contentBase64,
+        gpcVersion: data.gpcVersion, gptIniVersion: data.gptIniVersion,
+        fileVersion: data.fileVersion, sysvolReplicaVersion: data.sysvolReplicaVersion
+      };
+      settings[side] = decodeHostedPolicySettings(side, entries);
+    }
+    const displayName = object.attributes.displayName?.find(value => value.type === 'string')?.value || object.rdnValue;
+    const state = { directoryRevision: reads.computer.directoryRevision };
+    const target = {
+      kind: 'hosted',
+      id: gpoId,
+      obj: object,
+      title: 'Group Policy Management Editor',
+      root: displayName + ' [' + (WS.sys.fqdn ? WS.sys.fqdn().toUpperCase() : '') + '] Policy',
+      readOnly: false,
+      get(side, key) { return settings[side] && settings[side][key] ? settings[side][key] : undefined; },
+      async set(side, key, input) {
+        const def = CAT.get(side, key);
+        if (!def || def.kind !== 'policy') return { ok: false, error: 'The selected setting is not a supported Administrative Template policy.' };
+        let normalized;
+        try { normalized = normalizeHostedPolicy(def, input); }
+        catch (cause) { return { ok: false, error: cause.message || 'The policy value is invalid.' }; }
+        const reg = CAT.splitReg(def.reg);
+        const hasListOption = (def.options || []).some(op => op.type === 'list');
+        const ownedNames = new Set([reg.value.toLowerCase(), ...(def.options || [])
+          .filter(op => !op.reg && op.type !== 'list').map(op => String(op.id).toLowerCase())]);
+        const isOwnedEntry = entry => sameRegName(entry.key, reg.key)
+          && (ownedNames.has(String(entry.value).toLowerCase())
+            || (normalized === null && hasListOption && /^\d+$/.test(String(entry.value))));
+        const replacementEntries = registryValuesForHostedPolicy(def, normalized);
+        const nextEntries = [];
+        let replacedAtOriginalPosition = false;
+        for (const entry of cache[side].entries) {
+          if (isOwnedEntry(entry)) {
+            if (!replacedAtOriginalPosition) {
+              nextEntries.push(...replacementEntries);
+              replacedAtOriginalPosition = true;
+            }
+            continue;
+          }
+          nextEntries.push(entry);
+        }
+        if (!replacedAtOriginalPosition) nextEntries.push(...replacementEntries);
+        if (!cache[side].exists && nextEntries.length === 0) {
+          if (normalized) settings[side][key] = normalized; else delete settings[side][key];
+          return { ok: true, changed: false };
+        }
+        let contentBase64;
+        try { contentBase64 = WS.registryPol.toBase64(WS.registryPol.encode(nextEntries)); }
+        catch (cause) { return { ok: false, error: cause.message || 'The Registry.pol data could not be encoded.' }; }
+        if (cache[side].exists && contentBase64 === cache[side].contentBase64) {
+          if (normalized) settings[side][key] = normalized; else delete settings[side][key];
+          return { ok: true, changed: false };
+        }
+        try {
+          const path = side === 'user' ? 'User/Registry.pol' : 'Machine/Registry.pol';
+          const response = await WS.directory.updateGpoPolicy({
+            gpoObjectId: gpoId, category: side, relativePath: path, contentBase64
+          }, state.directoryRevision);
+          const result = response.result;
+          state.directoryRevision = response.directoryRevision;
+          cache[side] = {
+            entries: nextEntries, exists: true, contentBase64,
+            gpcVersion: result.gpcVersion, gptIniVersion: result.gpcVersion,
+            fileVersion: result.gpcVersion, sysvolReplicaVersion: result.sysvolReplicaVersion
+          };
+          const other = side === 'user' ? 'computer' : 'user';
+          cache[other].gpcVersion = result.gpcVersion;
+          cache[other].gptIniVersion = result.gpcVersion;
+          cache[other].sysvolReplicaVersion = result.sysvolReplicaVersion;
+          if (normalized) settings[side][key] = normalized; else delete settings[side][key];
+          const version = target.obj.attributes.versionNumber?.find(value => value.type === 'integer');
+          if (version) version.value = result.gpcVersion;
+          for (const [attribute, value] of [
+            ['gPCUserExtensionNames', result.gPCUserExtensionNames],
+            ['gPCMachineExtensionNames', result.gPCMachineExtensionNames]
+          ]) {
+            if (typeof value === 'string' && value.length) {
+              target.obj.attributes[attribute] = [{ type: 'string', value }];
+            } else {
+              delete target.obj.attributes[attribute];
+            }
+          }
+          if (typeof target.onChanged === 'function') target.onChanged();
+          return { ok: true, changed: true, directoryRevision: response.directoryRevision };
+        } catch (cause) {
+          return { ok: false, error: cause.message || 'The Host rejected the policy update.', code: cause.code };
+        }
+      }
+    };
+    return target;
+  }
+
   /* ---------------------------------------------------------------- setting dialogs */
   /** Administrative Template policy dialog: Not Configured / Enabled / Disabled, Comment, Supported on, Options, Help,
    *  Previous Setting / Next Setting. */
@@ -66,7 +262,8 @@
       const v = t.get(side, def.key);
       state = v ? v.state : 'Not Configured';
       const radios = ['Not Configured', 'Enabled', 'Disabled'].map(s => field(s === 'Not Configured' ? 'notConfigured' : s.toLowerCase(), F.radio('gpme-state', s, state === s, { disabled: !!t.readOnly, onChange: on => { if (on) { state = s; paintOptions(); markDirty(); } } })));
-      comment = field('comment', F.textarea({ value: v ? v.comment || '' : '', rows: 3, readOnly: !!t.readOnly }));
+      const hostedComment = t.kind === 'hosted';
+      comment = field('comment', F.textarea({ value: v ? v.comment || '' : '', rows: 3, readOnly: !!t.readOnly || hostedComment }));
       comment.addEventListener('input', markDirty);
       optEls = {};
       const opts = h('div.gpme-opts');
@@ -87,7 +284,9 @@
       const prev = F.button('Previous Setting', () => go(-1), { disabled: idx <= 0 }), next = F.button('Next Setting', () => go(1), { disabled: idx >= list.length - 1 });
       host.append(
         h('div.gpme-polhead', h('span', { html: ICON.setting }), h('span.gpme-pname', def.name), prev, next),
-        h('div.gpme-top', h('div.gpme-radios', ...radios), h('div.gpme-right', h('div', 'Comment:'), comment, h('div', 'Supported on:'), h('div.gpme-supported', def.supported))),
+        h('div.gpme-top', h('div.gpme-radios', ...radios), h('div.gpme-right', h('div', 'Comment:'), comment,
+          hostedComment ? F.note('Per-policy comments are not stored in Registry.pol and are read-only in Hosted mode.') : null,
+          h('div', 'Supported on:'), h('div.gpme-supported', def.supported))),
         h('div.gpme-bottom', h('div', { style: 'flex:1;display:flex;flex-direction:column' }, h('div.gpme-cap', 'Options:'), opts), h('div', { style: 'flex:1;display:flex;flex-direction:column' }, h('div.gpme-cap', 'Help:'), h('div.gpme-help', def.explain))));
       paintOptions();
       dirty = false; applyBtn.disabled = true;
@@ -102,7 +301,7 @@
     async function apply() {
       if (t.readOnly) return true;
       if (!dirty) return true;
-      const r = t.set(side, def.key, value());
+      const r = await t.set(side, def.key, value());
       if (!r.ok) { await WS.ui.msgbox({ title: def.name, icon: 'error', message: r.error }); return false; }
       applied = true; dirty = false; applyBtn.disabled = true;
       return true;
@@ -236,6 +435,10 @@
   /* ---------------------------------------------------------------- editor console */
   const open = new Map();
   function launch(x, opts = {}) {
+    if (WS.runtime?.hosted && x !== 'local' && !(x && G.isLocal(x))) {
+      WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'warning', message: 'Hosted domain Group Policy management is not implemented yet.' });
+      return null;
+    }
     const t = target(x);
     if (!t) { WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'error', message: 'The Group Policy object could not be found. It may have been deleted.' }); return null; }
     const existing = open.get(t.id);

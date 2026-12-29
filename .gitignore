@@ -5,3 +5,8 @@ Thumbs.db
 
 # developer notes (kept local)
 HANDOFF.md
+
+# build & dependencies
+node_modules/
+host/dist/
+

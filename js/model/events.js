@@ -56,7 +56,7 @@
   const sysTime = d => new Date(d).toISOString().replace(/\.(\d{3})Z$/, '.$1000000Z');
 
   WS.store.init('events', s => {
-    s.events = { nextRecord: 1, logs: { Application: [], Security: [], Setup: [], System: [], 'Windows PowerShell': [] } };
+    s.events = { nextRecord: 1, auditPolicy: {}, logs: { Application: [], Security: [], Setup: [], System: [], 'Windows PowerShell': [] } };
     seed(s);
   });
 
@@ -201,18 +201,58 @@
   /** The signed-in account's domain: the NetBIOS domain on a DC, the computer name for a local account. */
   const accountDomain = () => (WS.sys.isDC() ? WS.sys.netbiosDomain() : WS.sys.name);
   /** Security audit helper: who did it (Subject) plus the event's own fields. */
+  function formatLogonId(id) {
+    if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
+    const high = (id.highPart >>> 0).toString(16).padStart(8, '0');
+    const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
+    return '0x' + high.toUpperCase() + ':0x' + low.toUpperCase();
+  }
   function subjectBlock() {
     const dom = accountDomain();
-    const user = (WS.session && WS.session.user) || 'Administrator';
-    return `Subject:\n\tSecurity ID:\t\t${dom}\\${user}\n\tAccount Name:\t\t${user}\n\tAccount Domain:\t\t${dom}\n\tLogon ID:\t\t0x${(0x3E7 + (WS.state.meta.bootCount || 1) * 4099).toString(16).toUpperCase()}`;
+    const user = (WS.session && WS.session.user) || 'SYSTEM';
+    const sid = WS.session && WS.session.principalSid || 'S-1-5-18';
+    const logonId = formatLogonId(WS.session && WS.session.authenticationId);
+    return `Subject:\n\tSecurity ID:\t\t${sid}\n\tAccount Name:\t\t${user}\n\tAccount Domain:\t\t${dom}\n\tLogon ID:\t\t${logonId}`;
   }
-  function audit(id, task, text, fields) {
+  const AUDIT_ACCOUNT_MANAGEMENT_IDS = new Set([
+    4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
+    4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
+  ]);
+  function audit(id, task, text, fields, outcome) {
+    const configured = WS.state.events.auditPolicy || {};
+    const eventId = Number(id);
+    const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
+      : eventId === 4719 ? 'AuditPolicyChange'
+        : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents'
+          : eventId === 4800 || eventId === 4801 ? 'AuditOtherLogonLogoffEvents'
+            : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
+            : eventId === 4673 || eventId === 4674 ? 'AuditPrivilegeUse'
+              : eventId === 4662 ? 'AuditDSAccess' : null;
+    if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
+      const mode = Number(configured[category]) & 3;
+      const auditOutcome = outcome || (eventId === 4625 ? 'failure' : 'success');
+      const requiredBit = auditOutcome === 'failure' ? 2 : 1;
+      if ((mode & requiredBit) === 0) return null;
+    }
     const body = [text, '', subjectBlock()];
     for (const [title, rows] of fields || []) {
       body.push('', title + ':');
       for (const [k, v] of rows) body.push(`\t${k}:\t\t${v == null || v === '' ? '-' : v}`);
     }
-    return write('Security', { id, source: 'Microsoft-Windows-Security-Auditing', task, message: body.join('\n') });
+    return write('Security', {
+      id, source: 'Microsoft-Windows-Security-Auditing', task,
+      level: (outcome || (eventId === 4625 ? 'failure' : 'success')) === 'failure' ? 'Audit Failure' : 'Audit Success',
+      message: body.join('\n')
+    });
+  }
+
+  // System lifecycle audit records are emitted by the simulated OS lifecycle,
+  // then filtered through the currently effective AuditSystemEvents policy.
+  if (WS.sys && WS.sys.on) {
+    WS.sys.on('boot', () => audit(4608, 'System', 'Windows is starting up.'));
+    WS.sys.on('shutdown', detail => audit(4609, 'System', 'The Windows shutdown process has started.', [
+      ['Shutdown', [['Restart', detail && detail.restart ? 'Yes' : 'No']]]
+    ]));
   }
 
   /* ---- filtering (Event Viewer's Filter Current Log / custom views) ---- */
@@ -276,6 +316,23 @@
     info: name => LOGS[name] || null,
     write,
     audit,
+    auditPrivilegeUse(kind, outcome, privilege, operation, fields) {
+      if (!['service', 'object'].includes(kind) || !['success', 'failure'].includes(outcome)
+        || typeof privilege !== 'string' || !privilege.trim()
+        || typeof operation !== 'string' || !operation.trim()) {
+        throw new TypeError('Privilege audit requires a service/object kind, success/failure outcome, privilege and operation.');
+      }
+      const id = kind === 'service' ? 4673 : 4674;
+      return audit(id, 'Sensitive Privilege Use',
+        kind === 'service'
+          ? 'An attempt was made to perform a privileged system service operation.'
+          : 'An operation was attempted on a privileged object.',
+        [
+          ['Privilege', [['Privilege Name', privilege]]],
+          ['Operation', [['Operation', operation]]],
+          ...(fields || [])
+        ], outcome);
+    },
     list(log, opts = {}) {
       let l = (WS.state.events.logs[log] || []).slice().reverse();
       if (opts.id != null) l = l.filter(e => [].concat(opts.id).includes(e.id));

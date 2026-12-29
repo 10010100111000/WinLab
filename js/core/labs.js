@@ -72,10 +72,16 @@
     return { ok: true };
   }
 
+  function isHosted() { return !!(WS.runtime && WS.runtime.hosted); }
+
   function loadCustom() {
+    if (isHosted()) return [];
     try { return JSON.parse(localStorage.getItem(CUSTOM_KEY) || '[]'); } catch (e) { return []; }
   }
-  function saveCustom(list) { try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(list)); } catch (e) { /* storage full */ } }
+  function saveCustom(list) {
+    if (isHosted()) return;
+    try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(list)); } catch (e) { /* storage full */ }
+  }
   loadCustom().forEach(def => register(def, { custom: true }));
 
   /** Import a JSON lab (string). Replaces a custom lab with the same id. */
@@ -118,6 +124,7 @@
 
   /** Revert the server to the lab's starting point (keeps the Administrator password) and reboot into it. */
   function start(id) {
+    if (WS.runtime?.hosted) return { ok: false, error: 'Standalone Lab Guide exercises cannot replace a Hosted Lab. Use the AD Lab Host to select an exercise.' };
     const lab = labs[id];
     if (!lab) return { ok: false, error: 'Lab not found.' };
     const pw = WS.state.system.adminPassword;
@@ -468,6 +475,20 @@
 
   /* ---------- step snapshots (undo to a step) ---------- */
   const snap = (() => {
+    if (isHosted()) {
+      // Hosted Lab progress and checkpoints belong to the Host, not to a shared iframe origin.
+      return {
+        begin() {},
+        capture() {},
+        clear() {},
+        list: () => [],
+        get: () => null,
+        revert: () => ({ ok: false, error: 'Step snapshots are managed by the AD Lab Host in Hosted mode.' }),
+        get backend() { return 'host-managed'; },
+        ready: () => Promise.resolve(),
+        saved: () => Promise.resolve()
+      };
+    }
     const DB = 'ws2025lab', STORE = 'labSnapshots', LS_KEY = 'ws2025lab.labSnapshots.v1', MAX = 40;
     let set = null;        // { labId, startedAt, list: [{ id, kind: 'start' | 'step', objectives: [id], done: n, created, state }] }
     let backend = 'memory', ready = null;
@@ -523,6 +544,7 @@
       get: id => (current() ? set.list.find(x => x.id === id) || null : null),
       /** Put the server back to a snapshot and restart it. Later snapshots go; the chosen one stays (you can go back to it again). */
       revert(id) {
+        if (WS.runtime?.hosted) return { ok: false, error: 'Hosted Lab restore requires the AD Lab Host.' };
         const target = current() && set.list.find(x => x.id === id);
         if (!target) return { ok: false, error: 'That step snapshot is no longer available.' };
         set.list = set.list.slice(0, set.list.indexOf(target) + 1);

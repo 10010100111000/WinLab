@@ -818,6 +818,10 @@
     else await WS.services.restartSvc(svc);
   }
   function launch(opts = {}) {
+    if (WS.runtime && WS.runtime.hosted) {
+      WS.apps.notImplemented('DNS Manager is not yet connected to the Hosted DNS Service Registry. Use the DnsServer PowerShell cmdlets for zone and record administration.');
+      return null;
+    }
     let advanced = false, mmc;
     const controller = { get mmc() { return mmc; }, get advanced() { return advanced; }, setAdvanced(v) { advanced = !!v; mmc.refresh(); }, locate };
     const zoneId = zn => 'z:' + zn.toLowerCase();

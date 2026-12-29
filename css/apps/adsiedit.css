@@ -1,0 +1,7 @@
+.adsiedit-empty { padding: 24px; max-width: 620px; }
+.adsiedit-empty h3 { margin: 0 0 10px; font-size: 16px; }
+.adsiedit-empty .fnote { margin-bottom: 14px; }
+.adsiedit-props { padding: 10px; }
+.adsiedit-props .listview { height: 330px; min-height: 180px; border: 1px solid #8b929b; margin-top: 12px; }
+.adsiedit-properties .modal-body { min-height: 0; }
+.hosted-adsiedit .mmc-list { min-width: 0; }

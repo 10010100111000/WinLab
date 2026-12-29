@@ -72,7 +72,7 @@
     /** Full DNS name: DC01.contoso.local, or just DC01 in a workgroup. */
     fqdn() { const s = WS.state.system; return s.domain ? `${s.computerName}.${s.domain}` : s.computerName; },
     /** NetBIOS domain name (CONTOSO) or the workgroup. */
-    netbiosDomain() { const s = WS.state.system; return s.domain ? (WS.state.ad && WS.state.ad.netbios) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
+    netbiosDomain() { const s = WS.state.system; return s.domain ? (WS.runtime && WS.runtime.hosted && s.hostedPromotion?.netbiosName) || (WS.state.ad && WS.state.ad.netbios) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
     restartPending: () => WS.state.system.pendingReboot.length > 0,
     requireReboot,
     on(kind, fn) { hooks[kind].push(fn); },
@@ -92,6 +92,29 @@
       if (WS.sys.isDC()) return { ok: false, error: 'The domain membership of a domain controller cannot be changed.' };
       WS.state.system.workgroup = name;
       requireReboot('rename');
+      WS.store.changed('system');
+      return { ok: true, restartRequired: true };
+    },
+    setDomainMembership(domainDnsName) {
+      const domain = String(domainDnsName || '').trim().toLowerCase();
+      if (!domain || domain.length > 253 || !domain.includes('.') || /[^a-z0-9.-]/i.test(domain)) {
+        return { ok: false, error: 'A valid DNS domain name is required.' };
+      }
+      if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot be joined as a member computer.' };
+      const state = WS.state.system;
+      state.domain = domain;
+      state.domainRole = 'MemberServer';
+      requireReboot('domain-membership');
+      WS.store.changed('system');
+      return { ok: true, restartRequired: true };
+    },
+    leaveDomainMembership(workgroupName = 'WORKGROUP') {
+      if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot leave its own Domain.' };
+      const state = WS.state.system;
+      state.domain = null;
+      state.domainRole = 'StandaloneServer';
+      state.workgroup = String(workgroupName || 'WORKGROUP').trim().toUpperCase();
+      requireReboot('domain-membership');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
     },
@@ -129,6 +152,36 @@
       }
       WS.store.changed('system');
       return { ok: true };
+    },
+    /**
+     * Evaluate an already-authenticated identity at the Remote Desktop logon boundary.
+     * This is an authorization decision only; the lab does not implement an RDP transport.
+     */
+    authorizeRemoteDesktopLogon(identity) {
+      if (!identity || typeof identity.principalSid !== 'string' || !identity.principalSid) {
+        return { ok: false, code: 'InvalidIdentity', reason: 'An authenticated principal SID is required.' };
+      }
+      if (!WS.state.system.rdpEnabled) {
+        return { ok: false, code: 'RemoteDesktopDisabled', reason: 'Remote Desktop is disabled on this computer.' };
+      }
+      if (!WS.svc || !WS.svc.isRunning('TermService')) {
+        return { ok: false, code: 'RemoteDesktopServiceUnavailable', reason: 'The Remote Desktop Services service is not running.' };
+      }
+      if (!WS.sec || !WS.sec.authorizeLogonType) {
+        return { ok: false, code: 'LogonAuthorizationUnavailable' };
+      }
+      const decision = WS.sec.authorizeLogonType(identity, 'RemoteInteractive');
+      if (!decision.ok) {
+        return {
+          ok: false, code: 'RemoteInteractiveLogonDenied', reason: decision.reason,
+          userRight: decision.userRight, logonType: decision.logonType,
+          logonTypeName: decision.logonTypeName, tokenSids: decision.tokenSids
+        };
+      }
+      return {
+        ok: true, logonType: decision.logonType, logonTypeName: decision.logonTypeName,
+        principalSid: identity.principalSid, tokenSids: decision.tokenSids
+      };
     },
 
     /** Called by the shell during boot: applies changes that were waiting on a restart, then runs boot hooks. */

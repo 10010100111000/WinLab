@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="css/ui.css">
 <link rel="stylesheet" href="css/shell.css">
 <link rel="stylesheet" href="css/apps/aduc.css">
+<link rel="stylesheet" href="css/apps/adsiedit.css">
 <link rel="stylesheet" href="css/apps/dnsmgmt.css">
 <link rel="stylesheet" href="css/apps/dhcpmgmt.css">
 <link rel="stylesheet" href="css/apps/diskmgmt.css">
@@ -23,7 +24,6 @@
 <link rel="stylesheet" href="css/apps/control.css">
 <link rel="stylesheet" href="css/apps/edge.css">
 <link rel="stylesheet" href="css/apps/inetmgr.css">
-<link rel="stylesheet" href="css/apps/virtmgmt.css">
 <link rel="stylesheet" href="css/apps/terminal.css?v=20261001-selection3">
 </head>
 <body>
@@ -41,6 +41,9 @@
 
 <!-- core -->
 <script src="js/core/util.js"></script>
+<script src="js/core/plugins.js"></script>
+<script src="js/core/runtime-config.js"></script>
+<script src="js/core/runtime-bootstrap.js"></script>
 <script src="js/core/state.js"></script>
 <script src="js/core/icons.js"></script>
 <!-- model -->
@@ -57,7 +60,11 @@
 <script src="js/model/dns.js"></script>
 <script src="js/model/dhcp.js"></script>
 <script src="js/model/ad.js"></script>
+<script src="js/model/directory-client.js"></script>
+<script src="js/model/domain-facade.js"></script>
 <script src="js/model/gpo-catalog.js"></script>
+<script src="js/model/registry-pol.js"></script>
+  <script src="js/model/registry.js"></script>
 <script src="js/model/gpo.js"></script>
 <script src="js/model/gpo-report.js"></script>
 <script src="js/model/gpp.js"></script>
@@ -66,7 +73,6 @@
 <script src="js/model/updates.js"></script>
 <script src="js/model/programs.js"></script>
 <script src="js/model/iis.js"></script>
-<script src="js/model/hyperv.js"></script>
 <!-- lab engine + built-in labs (add new lab scripts here) -->
 <script src="js/core/labs.js"></script>
 <script src="labs/fixtures.js"></script>
@@ -82,7 +88,6 @@
 <script src="labs/lab12-file-server.js"></script>
 <script src="labs/lab13-group-policy.js"></script>
 <script src="labs/lab14-task-manager.js"></script>
-<script src="labs/lab15-hyperv.js"></script>
 <script src="labs/lab16-drive-maps.js"></script>
 <script src="labs/lab17-mount-points.js"></script>
 <script src="labs/lab18-storage-spaces.js"></script>
@@ -106,11 +111,11 @@
 <script src="js/term/natives.js"></script>
 <script src="js/term/cmd.js"></script>
 <script src="js/term/ps-cmdlets-core.js"></script>
+<script src="js/term/ps-registry-provider.js"></script>
 <script src="js/term/ps-cmdlets-net.js"></script>
 <script src="js/term/ps-cmdlets-ad.js"></script>
 <script src="js/term/ps-cmdlets-gp.js"></script>
 <script src="js/term/ps-cmdlets-iis.js"></script>
-<script src="js/term/ps-cmdlets-hv.js"></script>
 <script src="js/term/sconfig.js"></script>
 <!-- apps -->
 <script src="js/apps/servermanager.js"></script>
@@ -123,6 +128,7 @@
 <script src="js/apps/labguide.js"></script>
 <script src="js/apps/services.js"></script>
 <script src="js/apps/aduc.js"></script>
+<script src="js/apps/adsiedit.js"></script>
 <script src="js/apps/aduc-properties.js"></script>
 <script src="js/apps/eventvwr.js"></script>
 <script src="js/apps/dnsmgmt.js"></script>
@@ -144,9 +150,9 @@
 <script src="js/apps/control.js"></script>
 <script src="js/apps/edge.js"></script>
 <script src="js/apps/inetmgr.js"></script>
-<script src="js/apps/virtmgmt.js"></script>
-<script src="js/apps/vmconnect.js"></script>
 <script src="js/apps/terminal.js"></script>
+<!-- plugins -->
+<script src="js/plugins/security-acl-tab.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

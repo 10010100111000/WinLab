@@ -9,6 +9,11 @@
   const WS = window.WS;
   const U = WS.util;
   const natives = {};
+  const hostedDC = () => !!(WS.runtime?.hosted && WS.sys.isDC());
+  const unsupportedDomainTool = (io, command) => {
+    io.writeLine('ERROR: ' + command + ' is not implemented for Hosted domain services. Use the Host Directory tools.');
+    return 1;
+  };
 
   function defineNative(name, run, o = {}) { natives[name.toLowerCase()] = { name, run, ...o }; }
   /** o.feature: the program exists only while that feature is installed (iisreset); o.dir: it lives in a folder that
@@ -98,15 +103,186 @@
     }
     return out;
   }
+  async function hostedIpconfigText(all) {
+    const [interfaceData, routeData] = await Promise.all([
+      WS.net.shared.listInterfaces(),
+      WS.net.shared.listRoutes()
+    ]);
+    const out = ['', 'Windows IP Configuration', ''];
+    if (all) {
+      out.push(dots('Host Name') + WS.sys.name);
+      out.push(dots('Primary Dns Suffix ') + (WS.state.system.domain || ''));
+      out.push(dots('Node Type') + 'Hybrid');
+      out.push(dots('IP Routing Enabled') + 'No');
+      out.push(dots('WINS Proxy Enabled') + 'No');
+    }
+    for (const item of interfaceData.interfaces || []) {
+      const definition = item.definition;
+      const config = item.configuration;
+      const attachment = item.attachment;
+      const connected = !!attachment && attachment.enabled && config.adminState === 'up';
+      const addresses = config.addresses || [];
+      const defaultRoute = (routeData.routes || []).find(route =>
+        route.destination === '0.0.0.0/0'
+        && route.interface.kind === 'machine-nic'
+        && route.interface.interfaceId === definition.id
+      );
+      out.push(`Ethernet adapter ${definition.name}:`, '');
+      if (!connected) {
+        out.push(dots('Media State') + 'Media disconnected', dots('Connection-specific DNS Suffix ') + '', '');
+        continue;
+      }
+      out.push(dots('Connection-specific DNS Suffix ') + (config.searchSuffixes[0] || ''));
+      if (all) {
+        out.push(dots('Description') + 'WinLab Virtual Ethernet Adapter');
+        out.push(dots('Physical Address') + definition.macAddress);
+        out.push(dots('DHCP Enabled') + (config.dhcp.enabled ? 'Yes' : 'No'));
+        out.push(dots('Autoconfiguration Enabled') + 'Yes');
+      }
+      for (const assignment of addresses) {
+        if (assignment.origin !== 'static' && assignment.origin !== 'dhcp') continue;
+        out.push(dots('IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        out.push(dots('Subnet Mask') + U.prefixToMask(assignment.prefixLength));
+      }
+      out.push(dots('Default Gateway') + (defaultRoute ? defaultRoute.nextHop || '' : ''));
+      if (all) {
+        if (config.dnsServers.length) {
+          out.push(dots('DNS Servers') + config.dnsServers[0]);
+          for (const server of config.dnsServers.slice(1)) out.push(' '.repeat(39) + server);
+        }
+        out.push(dots('NetBIOS over Tcpip') + 'Enabled');
+      }
+      out.push('');
+    }
+    return out;
+  }
+
+  defineNative('reg', (argv, io) => {
+    const R = WS.registry;
+    if (!R) { io.writeLine('ERROR: The virtual Registry service is unavailable.'); return 1; }
+    const usage = () => {
+      io.writeLine('\nREG Operation [Parameters]\n\n  query  [KeyName] [/v ValueName | /ve] [/s]\n  add    KeyName [/v ValueName] [/t Type] [/d Data] [/f]\n  delete KeyName [/v ValueName | /ve | /va] [/f]\n');
+      return 1;
+    };
+    const op = String(argv[0] || '').toLowerCase();
+    const args = argv.slice(1);
+    const normalizeFlag = item => String(item).toLowerCase().replace(/^-/, '/');
+    const valueOf = (flag, fallback = null) => {
+      const index = args.findIndex(item => normalizeFlag(item) === flag);
+      return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
+    };
+    const has = flag => args.some(item => normalizeFlag(item) === flag);
+    const key = args.find(item => !item.startsWith('/') && !/^(query|add|delete)$/i.test(item));
+    if (!key || has('/?') || !op) return usage();
+    const typeNames = {
+      reg_none: 'REG_NONE', reg_sz: 'REG_SZ', reg_expand_sz: 'REG_EXPAND_SZ',
+      reg_binary: 'REG_BINARY', reg_dword: 'REG_DWORD',
+      reg_dword_big_endian: 'REG_DWORD_BIG_ENDIAN', reg_multi_sz: 'REG_MULTI_SZ',
+      reg_qword: 'REG_QWORD'
+    };
+    const format = value => {
+      const type = value.type;
+      let data = value.data;
+      if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') data = '0x' + Number(data).toString(16).padStart(8, '0') + ' (' + data + ')';
+      else if (type === 'REG_BINARY') data = (data || []).map(byte => Number(byte).toString(16).padStart(2, '0')).join(',');
+      else if (type === 'REG_MULTI_SZ') data = (data || []).join('\\0');
+      io.writeLine('    ' + (value.name || '(Default)') + '    ' + type + '    ' + data);
+    };
+    try {
+      if (op === 'query') {
+        const valueName = valueOf('/v');
+        const defaultValue = has('/ve');
+        const recursive = has('/s');
+        const visit = path => {
+          const values = R.listValues(path);
+          if (valueName != null || defaultValue) {
+            const wanted = defaultValue ? '' : valueName;
+            const value = values.find(item => item.name.toLowerCase() === wanted.toLowerCase());
+            if (!value) return false;
+            io.writeLine(path);
+            format(value);
+            return true;
+          }
+          io.writeLine(path);
+          if (!values.length) io.writeLine('    (Default)    REG_SZ    (value not set)');
+          else values.forEach(format);
+          if (recursive) for (const child of R.listSubKeys(path)) visit(path.replace(/\\+$/, '') + '\\' + child);
+          return true;
+        };
+        if (!R.keyExists(key)) {
+          io.writeLine('ERROR: The system was unable to find the specified registry key or value.');
+          return 1;
+        }
+        if (!visit(key)) { io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1; }
+        return 0;
+      }
+      if (op === 'add') {
+        const valueName = valueOf('/v', has('/ve') ? '' : null);
+        const type = typeNames[String(valueOf('/t', 'REG_SZ')).toLowerCase()];
+        const raw = valueOf('/d', '');
+        if (!type) { io.writeLine('ERROR: Invalid data type.'); return 1; }
+        if (valueName !== null || has('/ve')) {
+          let data = raw;
+          if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') {
+            const parsed = /^0x[0-9a-f]+$/i.test(raw) ? parseInt(raw.slice(2), 16) : Number(raw);
+            if (!Number.isInteger(parsed) || parsed < 0 || parsed > 0xffffffff) { io.writeLine('ERROR: Invalid DWORD data.'); return 1; }
+            data = parsed;
+          } else if (type === 'REG_QWORD') {
+            const parsed = /^0x[0-9a-f]+$/i.test(raw) ? BigInt(raw).toString() : raw;
+            if (!/^\d+$/.test(parsed)) { io.writeLine('ERROR: Invalid QWORD data.'); return 1; }
+            data = parsed;
+          } else if (type === 'REG_BINARY') {
+            const compact = raw.replace(/[\s,]/g, '');
+            if (compact.length % 2 || !/^[0-9a-f]*$/i.test(compact)) { io.writeLine('ERROR: Invalid binary data.'); return 1; }
+            data = compact.match(/../g)?.map(byte => parseInt(byte, 16)) || [];
+          } else if (type === 'REG_MULTI_SZ') data = raw ? raw.split('\\0') : [];
+          R.createKey(key);
+          R.setValue(key, valueName == null ? '' : valueName, type, data);
+        } else {
+          R.createKey(key);
+        }
+        io.writeLine('The operation completed successfully.');
+        return 0;
+      }
+      if (op === 'delete') {
+        const valueName = valueOf('/v');
+        if (valueName != null || has('/ve')) {
+          const deleted = R.deleteValue(key, has('/ve') ? '' : valueName);
+          if (!deleted) { io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1; }
+        } else if (has('/va')) {
+          const values = R.listValues(key);
+          for (const item of values) R.deleteValue(key, item.name);
+          if (!values.length) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
+        } else {
+          if (!R.deleteKey(key, has('/s'))) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
+        }
+        io.writeLine('The operation completed successfully.');
+        return 0;
+      }
+      return usage();
+    } catch (error) {
+      io.writeLine('ERROR: ' + (error instanceof Error ? error.message : String(error)));
+      return 1;
+    }
+  });
+
   defineNative('ipconfig', async (argv, io) => {
     const a = argv.map(lc);
     const flag = a.find(x => /^[/-]/.test(x));
-    if (!flag || flag === '/all' || flag === '-all') { ipconfigText(flag != null).forEach(l => io.writeLine(l)); return 0; }
+    if (!flag || flag === '/all' || flag === '-all') {
+      const lines = WS.runtime && WS.runtime.hosted ? await hostedIpconfigText(flag != null) : ipconfigText(flag != null);
+      lines.forEach(line => io.writeLine(line));
+      return 0;
+    }
     if (flag === '/?' || flag === '-?') { io.writeLine('\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n                                 /renew [adapter] | /release [adapter] |\n                                 /renew6 [adapter] | /release6 [adapter] |\n                                 /flushdns | /displaydns | /registerdns |\n                                 /showclassid adapter |\n                                 /setclassid adapter [classid] |\n                                 /showclassid6 adapter |\n                                 /setclassid6 adapter [classid] ]\n'); return 0; }
     if (flag === '/flushdns') { io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.'); return 0; }
     if (flag === '/registerdns') { io.writeLine('\nWindows IP Configuration\n\nRegistration of the DNS resource records for all adapters of this computer has been initiated. Any errors will be reported in the Event Viewer in 15 minutes.'); return 0; }
     if (flag === '/displaydns') { io.writeLine('\nWindows IP Configuration\n\n    localhost\n    ----------------------------------------\n    Record Name . . . . . : localhost\n    Record Type . . . . . : 1\n    Time To Live  . . . . : 604800\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : 127.0.0.1\n'); return 0; }
     if (flag === '/release' || flag === '/renew') {
+      if (WS.runtime && WS.runtime.hosted) {
+        io.writeLine('DHCP Client operations are not supported until the DHCP Engine is implemented.');
+        return 1;
+      }
       const ad = WS.net.adapter();
       io.writeLine('\nWindows IP Configuration\n');
       if (flag === '/renew') await io.wait(800);
@@ -134,6 +310,52 @@
       else target = argv[i];
     }
     if (!target) { io.writeLine('IP address must be specified.'); return 1; }
+    if (WS.runtime && WS.runtime.hosted) {
+      if (!U.isValidIp(target)) {
+        io.writeLine(`Ping request could not find host ${target}. DNS resolution is not implemented in Network Engine v1.`);
+        return 1;
+      }
+      io.writeLine('');
+      io.writeLine(`Pinging ${target} with ${size} bytes of data:`);
+      let sent = 0, recv = 0;
+      const times = [];
+      let stopped = false;
+      const limit = forever ? Number.MAX_SAFE_INTEGER : count;
+      for (let i = 0; i < limit; i++) {
+        let reply = null;
+        try {
+          const result = await WS.net.shared.ping(target, 1);
+          reply = result.replies && result.replies[0];
+        } catch (error) {
+          const code = error && error.code;
+          const message = error instanceof Error ? error.message : String(error);
+          io.writeLine(code === 'HostUnreachable'
+            ? `Reply from ${target}: Destination host unreachable.`
+            : code === 'NoRoute' || code === 'InterfaceDown'
+              ? 'PING: transmit failed. General failure.'
+              : message);
+        }
+        sent++;
+        const keepGoing = await io.wait(i === 0 ? 50 : 1000);
+        if (!keepGoing) { stopped = true; sent--; break; }
+        if (reply) {
+          recv++;
+          times.push(reply.timeMs);
+          io.writeLine(`Reply from ${reply.address}: bytes=${size} time${reply.timeMs < 1 ? '<1' : '=' + reply.timeMs}ms TTL=${reply.ttl}`);
+        } else if (!stopped) {
+          io.writeLine('Request timed out.');
+        }
+      }
+      io.writeLine('');
+      io.writeLine(`Ping statistics for ${target}:`);
+      io.writeLine(`    Packets: Sent = ${sent}, Received = ${recv}, Lost = ${sent - recv} (${sent ? Math.round((sent - recv) * 100 / sent) : 0}% loss),`);
+      if (times.length) {
+        io.writeLine('Approximate round trip times in milli-seconds:');
+        io.writeLine(`    Minimum = ${Math.min(...times)}ms, Maximum = ${Math.max(...times)}ms, Average = ${Math.round(times.reduce((a, b) => a + b, 0) / times.length)}ms`);
+      }
+      if (stopped) io.writeLine('Control-C');
+      return times.length ? 0 : 1;
+    }
     const first = WS.net.ping(target, 1);
     if (first.error) { io.writeLine(first.error); return 1; }
     const ip = first.ip;
@@ -220,7 +442,104 @@
     io.writeLine('');
     return 0;
   }
+  async function hostedNslookupQuery(io, name, type, server) {
+    let response;
+    try {
+      response = await WS.protocol.dns.resolve(name, type, server);
+    } catch (cause) {
+      const failure = cause instanceof Error ? cause : new Error(String(cause));
+      io.writeLine('*** ' + (failure.code || 'DNS_SERVER_FAILURE') + ': ' + failure.message);
+      return 1;
+    }
+    io.writeLine('Server:  ' + response.serverMachineId + '\nAddress:  ' + response.serverAddress + '\n');
+    if (response.responseCode === 3) {
+      io.writeLine('*** ' + response.serverAddress + " can't find " + name + ': Non-existent domain\n');
+      return 1;
+    }
+    if (response.responseCode === 5) {
+      io.writeLine('*** ' + response.serverAddress + ' refused the query for ' + name + '\n');
+      return 1;
+    }
+    if (response.responseCode !== 0) {
+      io.writeLine('*** DNS server returned response code ' + response.responseCode + '\n');
+      return 1;
+    }
+    for (const record of response.answers || []) {
+      const data = record.data;
+      const owner = record.name.replace(/\.$/, '');
+      if (record.type === 'A' || record.type === 'AAAA') {
+        io.writeLine('Name:    ' + owner + '\nAddress: ' + data.address);
+      } else if (record.type === 'CNAME') {
+        io.writeLine(owner + '\tcanonical name = ' + data.target);
+      } else if (record.type === 'NS') {
+        io.writeLine(owner + '\tnameserver = ' + data.target);
+      } else if (record.type === 'PTR') {
+        io.writeLine(owner + '\tname = ' + data.target);
+      } else if (record.type === 'MX') {
+        io.writeLine(owner + '\tmail exchanger = ' + data.exchange + ' preference = ' + data.preference);
+      } else if (record.type === 'SRV') {
+        io.writeLine(owner + '\tservice = ' + data.target + ' priority = ' + data.priority + ' weight = ' + data.weight + ' port = ' + data.port);
+      } else if (record.type === 'TXT') {
+        io.writeLine(owner + '\ttext = ' + data.strings.map(value => '"' + value + '"').join(' '));
+      } else if (record.type === 'SOA') {
+        io.writeLine(owner + '\tprimary name server = ' + data.primaryServer + '\n\tresponsible mail addr = ' + data.responsibleParty + '\n\tserial = ' + data.serial);
+      }
+    }
+    io.writeLine('');
+    return 0;
+  }
+
+  async function hostedNslookup(argv, io) {
+    let type = 'A';
+    const rest = [];
+    for (const arg of argv) {
+      const match = arg.match(/^-(?:type|q|querytype)=(\w+)$/i);
+      if (match) type = match[1].toUpperCase();
+      else if (!arg.startsWith('-')) rest.push(arg);
+    }
+    let server = rest[1];
+    if (server && !U.isValidIp(server)) {
+      io.writeLine('The DNS Server parameter must be an IPv4 address.');
+      return 1;
+    }
+    const normalizeName = value => {
+      if (U.isValidIp(value)) return { name: value.split('.').reverse().join('.') + '.in-addr.arpa', type: 'PTR' };
+      return { name: value, type };
+    };
+    if (rest[0]) {
+      const query = normalizeName(rest[0]);
+      return hostedNslookupQuery(io, query.name, query.type, server);
+    }
+
+    io.writeLine('Default Server:  Configured DNS Server\n');
+    for (;;) {
+      const line = await io.readLine({ prompt: '> ' });
+      if (line === null) return 0;
+      const input = line.trim();
+      if (!input) continue;
+      if (/^(exit|quit)$/i.test(input)) return 0;
+      let match;
+      if ((match = input.match(/^set\s+(?:type|q|querytype)=(\w+)$/i))) {
+        type = match[1].toUpperCase();
+        continue;
+      }
+      if ((match = input.match(/^(?:l)?server\s+(\S+)$/i))) {
+        if (!U.isValidIp(match[1])) {
+          io.writeLine('The DNS Server parameter must be an IPv4 address.');
+          continue;
+        }
+        server = match[1];
+        io.writeLine('Default Server:  ' + server + '\n');
+        continue;
+      }
+      const query = normalizeName(input.split(/\s+/)[0]);
+      const result = await hostedNslookupQuery(io, query.name, query.type, server);
+      if (result !== 0) io.writeLine('');
+    }
+  }
+
   defineNative('nslookup', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) return hostedNslookup(argv, io);
     let type = 'A';
     const rest = [];
     for (const a of argv) {
@@ -269,6 +588,10 @@
     return 1;
   }
   defineNative('dnscmd', (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      io.writeLine('dnscmd is not yet connected to the Hosted DNS Service Registry. Use the DnsServer PowerShell cmdlets for zone and record administration.');
+      return 1;
+    }
     const D = WS.dns;
     let args = argv.slice();
     if (args[0] && !/^\//.test(args[0])) args = args.slice(1); // a server name; this is the only DNS server
@@ -362,15 +685,177 @@
   });
 
   /* ================================================================ tracert / arp / getmac / route */
+  async function hostedNetworkInterfaces() {
+    const data = await WS.net.shared.listInterfaces();
+    return (data.interfaces || []).filter(item => item.definition && item.configuration);
+  }
+
+  function hostedInterfaceAddress(item) {
+    const addresses = item.configuration.addresses || [];
+    const primary = addresses.find(address => address.origin === 'static')
+      || addresses.find(address => address.origin === 'dhcp')
+      || addresses[0];
+    return primary ? primary.address : '0.0.0.0';
+  }
+
+  async function hostedRoutePrint(io) {
+    const results = await Promise.all([hostedNetworkInterfaces(), WS.net.shared.listRoutes()]);
+    const interfaces = results[0], routeData = results[1];
+    const byId = new Map(interfaces.map(item => [item.definition.id, item]));
+    io.writeLine('===========================================================================\nInterface List');
+    for (const item of interfaces) {
+      const d = item.definition, c = item.configuration;
+      io.writeLine('  ' + String(c.interfaceIndex).padStart(2) + '...' + d.macAddress.replace(/-/g, ' ').toLowerCase() + ' ......WinLab Virtual Ethernet Adapter (' + d.name + ')');
+    }
+    io.writeLine('  1...........................Software Loopback Interface 1');
+    io.writeLine('===========================================================================\n');
+    io.writeLine('IPv4 Route Table\n===========================================================================\nActive Routes:\nNetwork Destination        Netmask          Gateway       Interface  Metric');
+    const routes = (routeData.routes || []).filter(route => route.interface && route.interface.kind === 'machine-nic');
+    for (const route of routes) {
+      const item = byId.get(route.interface.interfaceId);
+      if (!item) continue;
+      const parts = route.destination.split('/');
+      const prefix = Number(parts[1]);
+      const destination = U.networkOf(parts[0], prefix);
+      const mask = U.prefixToMask(prefix);
+      const gateway = route.nextHop || 'On-link';
+      const local = hostedInterfaceAddress(item);
+      io.writeLine('  ' + destination.padStart(15) + '  ' + mask.padStart(15) + '  ' + gateway.padStart(13) + '  ' + local.padStart(12) + '  ' + String(route.metric).padStart(6));
+    }
+    io.writeLine('===========================================================================\nPersistent Routes:');
+    const persistent = routes.filter(route => route.origin === 'static');
+    if (!persistent.length) io.writeLine('  None');
+    else for (const route of persistent) {
+      const parts = route.destination.split('/');
+      const prefix = Number(parts[1]);
+      io.writeLine('  Network Address          Netmask  Gateway Address  Metric\n  ' + U.networkOf(parts[0], prefix) + '  ' + U.prefixToMask(prefix) + '  ' + (route.nextHop || 'On-link') + '  ' + route.metric);
+    }
+    io.writeLine('');
+  }
+
+  async function hostedRouteCommand(argv, io) {
+    const args = argv.slice();
+    if (args.some(arg => arg === '/?' || arg === '-?')) {
+      io.writeLine('Usage: ROUTE PRINT | ADD destination MASK netmask [gateway] [METRIC metric] [IF interface] | DELETE destination [MASK netmask] [gateway] [IF interface]');
+      io.writeLine('Hosted Network Engine v1 supports IPv4 routes only.');
+      return 0;
+    }
+    if (args.some(arg => /^[-/]6$/i.test(arg))) {
+      io.writeLine('IPv6 routing is not supported by Network Engine v1.');
+      return 1;
+    }
+    const unknownSwitch = args.find(arg => /^[-/]/.test(arg) && !/^[-/](p|4)$/i.test(arg));
+    if (unknownSwitch) {
+      io.writeLine('The route option ' + unknownSwitch + ' is not supported by Hosted Network Engine v1.');
+      return 1;
+    }
+    const opIndex = args.findIndex(arg => /^(print|add|delete)$/i.test(arg));
+    if (opIndex < 0 && args.some(arg => !/^[-/](p|4)$/i.test(arg))) {
+      io.writeLine('Unknown or unsupported route operation. Use ROUTE /? for help.');
+      return 1;
+    }
+    const operation = opIndex < 0 ? 'print' : lc(args[opIndex]);
+    if (operation === 'print') {
+      try { await hostedRoutePrint(io); return 0; }
+      catch (error) { io.writeLine(error instanceof Error ? error.message : String(error)); return 1; }
+    }
+    const rest = args.slice(opIndex + 1).filter(arg => !/^[-/]p$/i.test(arg));
+    const destination = rest[0];
+    if (!U.isValidIp(destination || '')) {
+      io.writeLine('The destination must be a valid IPv4 address.');
+      return 1;
+    }
+    let index = 1, prefix = 32;
+    if (/^mask$/i.test(rest[index] || '')) {
+      prefix = U.maskToPrefix(rest[index + 1] || '');
+      if (prefix < 0) { io.writeLine('The netmask is invalid.'); return 1; }
+      index += 2;
+    }
+    let gateway = null;
+    if (rest[index] && !/^(metric|if)$/i.test(rest[index])) gateway = rest[index++];
+    if (gateway && !/^(on-link|0\.0\.0\.0)$/i.test(gateway) && !U.isValidIp(gateway)) {
+      io.writeLine('The gateway address is invalid.');
+      return 1;
+    }
+    let metric = 256, ifIndex = null;
+    while (index < rest.length) {
+      const option = lc(rest[index++]);
+      if (option === 'metric') {
+        metric = Number(rest[index++]);
+        if (!Number.isInteger(metric) || metric < 0 || metric > 999999) { io.writeLine('The route metric is invalid.'); return 1; }
+      } else if (option === 'if') {
+        ifIndex = Number(rest[index++]);
+        if (!Number.isInteger(ifIndex) || ifIndex < 1) { io.writeLine('The interface index is invalid.'); return 1; }
+      } else {
+        io.writeLine('The parameter ' + option + ' is not supported by Hosted route.');
+        return 1;
+      }
+    }
+    const destinationPrefix = U.networkOf(destination, prefix) + '/' + prefix;
+    try {
+      const interfaces = await hostedNetworkInterfaces();
+      if (operation === 'add') {
+        let selected = ifIndex == null ? null : interfaces.find(item => item.configuration.interfaceIndex === ifIndex);
+        const nextHop = gateway && !/^(on-link|0\.0\.0\.0)$/i.test(gateway) ? gateway : undefined;
+        if (!selected && !nextHop) {
+          const lookup = await WS.net.shared.lookupRoute(destination);
+          selected = interfaces.find(item => item.definition.id === lookup.route.interface.interfaceId) || null;
+        } else if (!selected && nextHop) {
+          const lookup = await WS.net.shared.lookupRoute(nextHop);
+          selected = interfaces.find(item => item.definition.id === lookup.route.interface.interfaceId) || null;
+        }
+        if (!selected) {
+          io.writeLine('A valid interface could not be selected. Specify IF with a local interface index.');
+          return 1;
+        }
+        await WS.net.shared.addRoute({
+          id: WS.util.uid('route'),
+          destination: destinationPrefix,
+          ...(nextHop ? { nextHop } : {}),
+          interface: { kind: 'machine-nic', interfaceId: selected.definition.id },
+          metric
+        });
+        io.writeLine('OK!');
+        return 0;
+      }
+      const routeData = await WS.net.shared.listRoutes();
+      let selectedInterfaceId = null;
+      if (ifIndex != null) {
+        const selected = interfaces.find(item => item.configuration.interfaceIndex === ifIndex);
+        if (!selected) { io.writeLine('The interface index was not found.'); return 1; }
+        selectedInterfaceId = selected.definition.id;
+      }
+      const matches = (routeData.routes || []).filter(route => {
+        const gatewayMatches = !gateway
+          || (/^(on-link|0\.0\.0\.0)$/i.test(gateway) ? !route.nextHop : route.nextHop === gateway);
+        return route.origin === 'static'
+          && route.destination === destinationPrefix
+          && gatewayMatches
+          && (!selectedInterfaceId || route.interface.interfaceId === selectedInterfaceId);
+      });
+      if (!matches.length) { io.writeLine('The route specified was not found.'); return 1; }
+      for (const route of matches) await WS.net.shared.removeRoute(route.id);
+      io.writeLine('OK!');
+      return 0;
+    } catch (error) {
+      io.writeLine(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+
   defineNative('tracert', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      io.writeLine('Traceroute is not supported: Network Engine v1 does not implement TTL expiry, ICMP Time Exceeded or routed forwarding.');
+      return 1;
+    }
     const target = argv.find(a => !/^[-/]/.test(a));
     if (!target) { io.writeLine('\nUsage: tracert [-d] [-h maximum_hops] [-j host-list] [-w timeout]\n               [-R] [-S srcaddr] [-4] [-6] target_name\n'); return 1; }
     const r = WS.net.resolve(target);
-    if (!r.ok) { io.writeLine(`Unable to resolve target system name ${target}.`); return 1; }
-    io.writeLine(`\nTracing route to ${U.isValidIp(target) ? r.ip : `${r.name} [${r.ip}]`}\nover a maximum of 30 hops:\n`);
+    if (!r.ok) { io.writeLine('Unable to resolve target system name ' + target + '.'); return 1; }
+    io.writeLine('\nTracing route to ' + (U.isValidIp(target) ? r.ip : r.name + ' [' + r.ip + ']') + '\nover a maximum of 30 hops:\n');
     const route = WS.net.route(r.ip);
     const gw = WS.net.adapter().gateway;
-    const hop = async (n, ip, base) => { if (!(await io.wait(500))) return false; const t = () => base ? String(base + U.randInt(0, 3)).padStart(4) + ' ms' : '  <1 ms'; io.writeLine(`  ${n}  ${t()}  ${t()}  ${t()}  ${ip}`); return true; };
+    const hop = async (n, ip, base) => { if (!(await io.wait(500))) return false; const t = () => base ? String(base + U.randInt(0, 3)).padStart(4) + ' ms' : '  <1 ms'; io.writeLine('  ' + n + '  ' + t() + '  ' + t() + '  ' + t() + '  ' + ip); return true; };
     if (route === 'local') await hop(1, r.ip, 0);
     else if (route === 'direct') { if (WS.net.ping(r.ip, 1).ok) await hop(1, r.ip, 0); else io.writeLine('  1     *        *        *     Request timed out.'); }
     else if (route === 'routed') {
@@ -378,69 +863,500 @@
       const ok = WS.net.ping(r.ip, 1).ok;
       if (!(await hop(2, '10.0.0.1', 8))) return 0;
       if (ok) await hop(3, r.ip, 13);
-      else for (let n = 3; n <= 5; n++) { if (!(await io.wait(600))) return 0; io.writeLine(`  ${n}     *        *        *     Request timed out.`); }
+      else for (let n = 3; n <= 5; n++) { if (!(await io.wait(600))) return 0; io.writeLine('  ' + n + '     *        *        *     Request timed out.'); }
     } else { io.writeLine('  1  General failure.'); }
     io.writeLine('\nTrace complete.');
     return 0;
   });
-  defineNative('arp', (argv, io) => {
+
+  defineNative('arp', async (argv, io) => {
+    const operation = argv.find(arg => /^[-/][agds]$/i.test(arg));
+    if (!operation) {
+      io.writeLine('\nDisplays and modifies the IP-to-Physical address translation tables used by\naddress resolution protocol (ARP).\n\nARP -s inet_addr eth_addr [if_addr]\nARP -d inet_addr [if_addr]\nARP -a [inet_addr] [-N if_addr] [-v]\n');
+      return 0;
+    }
+    if (WS.runtime && WS.runtime.hosted) {
+      if (/^[-/]s$/i.test(operation)) {
+        io.writeLine('Static ARP entries are not supported by Network Engine v1.');
+        return 1;
+      }
+      const opIndex = argv.indexOf(operation);
+      const nIndex = argv.findIndex(arg => /^[-/]n$/i.test(arg));
+      const localAddress = nIndex >= 0 ? argv[nIndex + 1] : null;
+      const positional = argv.filter((arg, index) =>
+        index !== opIndex && index !== nIndex && index !== nIndex + 1 && !/^[-/]/.test(arg));
+      const target = positional[0] || null;
+      if (target && target !== '*' && !U.isValidIp(target)) {
+        io.writeLine('The IP address is invalid.');
+        return 1;
+      }
+      try {
+        const interfaces = await hostedNetworkInterfaces();
+        const selected = localAddress
+          ? interfaces.filter(item => (item.configuration.addresses || []).some(address => address.address === localAddress))
+          : interfaces;
+        if (localAddress && !selected.length) {
+          io.writeLine('The specified interface address was not found.');
+          return 1;
+        }
+        if (/^[-/]d$/i.test(operation)) {
+          if (!target) { io.writeLine('The ARP entry to delete must be specified.'); return 1; }
+          if (target === '*') {
+            let removed = 0;
+            for (const item of selected) {
+              const result = await WS.net.shared.clearArp(item.definition.id);
+              removed += result.removed || 0;
+            }
+            if (!removed) { io.writeLine('The ARP entry deletion failed: The specified entry was not found.'); return 1; }
+            io.writeLine('OK!');
+            return 0;
+          }
+          let removed = 0;
+          for (const item of selected) {
+            const cache = await WS.net.shared.listArp(item.definition.id);
+            if ((cache.entries || []).some(entry => entry.address === target)) {
+              await WS.net.shared.removeArp(item.definition.id, target);
+              removed++;
+            }
+          }
+          if (!removed) { io.writeLine('The ARP entry deletion failed: The specified entry was not found.'); return 1; }
+          io.writeLine('OK!');
+          return 0;
+        }
+        for (const item of selected) {
+          const local = hostedInterfaceAddress(item);
+          const index = item.configuration.interfaceIndex;
+          const cache = await WS.net.shared.listArp(item.definition.id);
+          const entries = (cache.entries || []).filter(entry => !target || entry.address === target);
+          io.writeLine('\nInterface: ' + local + ' --- 0x' + index.toString(16));
+          io.writeLine('  Internet Address      Physical Address      Type');
+          for (const entry of entries) {
+            io.writeLine('  ' + entry.address.padEnd(22) + entry.macAddress.toLowerCase().padEnd(22) + 'dynamic');
+          }
+        }
+        io.writeLine('');
+        return 0;
+      } catch (error) {
+        io.writeLine(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
     if (!sw(argv, '/a', '/g')) { io.writeLine('\nDisplays and modifies the IP-to-Physical address translation tables used by\naddress resolution protocol (ARP).\n\nARP -s inet_addr eth_addr [if_addr]\nARP -d inet_addr [if_addr]\nARP -a [inet_addr] [-N if_addr] [-v]\n'); return 0; }
     const a = WS.net.adapter();
-    io.writeLine(`\nInterface: ${a.ip} --- 0x${a.ifIndex.toString(16)}`);
+    io.writeLine('\nInterface: ' + a.ip + ' --- 0x' + a.ifIndex.toString(16));
     io.writeLine('  Internet Address      Physical Address      Type');
-    for (const p of WS.state.network.peers.filter(x => U.inSubnet(x.ip, a.ip, a.prefix))) io.writeLine(`  ${p.ip.padEnd(22)}${p.mac.toLowerCase().padEnd(22)}dynamic`);
-    io.writeLine(`  ${U.broadcastOf(a.ip, a.prefix).padEnd(22)}${'ff-ff-ff-ff-ff-ff'.padEnd(22)}static`);
-    io.writeLine(`  ${'224.0.0.22'.padEnd(22)}${'01-00-5e-00-00-16'.padEnd(22)}static`);
-    io.writeLine(`  ${'224.0.0.251'.padEnd(22)}${'01-00-5e-00-00-fb'.padEnd(22)}static`);
+    for (const p of WS.state.network.peers.filter(x => U.inSubnet(x.ip, a.ip, a.prefix))) io.writeLine('  ' + p.ip.padEnd(22) + p.mac.toLowerCase().padEnd(22) + 'dynamic');
+    io.writeLine('  ' + U.broadcastOf(a.ip, a.prefix).padEnd(22) + 'ff-ff-ff-ff-ff-ff'.padEnd(22) + 'static');
+    io.writeLine('  ' + '224.0.0.22'.padEnd(22) + '01-00-5e-00-00-16'.padEnd(22) + 'static');
+    io.writeLine('  ' + '224.0.0.251'.padEnd(22) + '01-00-5e-00-00-fb'.padEnd(22) + 'static');
     io.writeLine('');
     return 0;
   });
-  defineNative('getmac', (argv, io) => {
+
+  defineNative('getmac', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) {
+      try {
+        const interfaces = await hostedNetworkInterfaces();
+        io.writeLine('\nPhysical Address    Transport Name');
+        io.writeLine('=================== ==========================================================');
+        for (const item of interfaces) io.writeLine(item.definition.macAddress + '   WinLab Hosted NIC (' + item.definition.id + ')');
+        return 0;
+      } catch (error) {
+        io.writeLine(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
     const a = WS.net.adapter();
     io.writeLine('\nPhysical Address    Transport Name');
     io.writeLine('=================== ==========================================================');
-    io.writeLine(`${a.mac}   ${a.enabled ? '\\Device\\Tcpip_{3F8A2C61-0C1B-4B67-9C3E-5D0A1E2B7C40}' : 'Disconnected'}`);
+    io.writeLine(a.mac + '   ' + (a.enabled ? '\\Device\\Tcpip_{3F8A2C61-0C1B-4B67-9C3E-5D0A1E2B7C40}' : 'Disconnected'));
     return 0;
   });
-  defineNative('route', (argv, io) => {
+
+  defineNative('route', async (argv, io) => {
+    if (WS.runtime && WS.runtime.hosted) return hostedRouteCommand(argv, io);
     const a = WS.net.adapter();
     io.writeLine('===========================================================================\nInterface List\n  6...' + a.mac.replace(/-/g, ' ').toLowerCase() + ' ......' + a.description + '\n  1...........................Software Loopback Interface 1\n===========================================================================\n');
     io.writeLine('IPv4 Route Table\n===========================================================================\nActive Routes:\nNetwork Destination        Netmask          Gateway       Interface  Metric');
-    if (a.gateway) io.writeLine(`          0.0.0.0          0.0.0.0      ${a.gateway.padStart(11)}   ${a.ip.padStart(12)}    271`);
-    io.writeLine(`        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331`);
-    io.writeLine(`  ${U.networkOf(a.ip, a.prefix).padStart(15)}  ${U.prefixToMask(a.prefix).padStart(15)}         On-link   ${a.ip.padStart(15)}    271`);
+    if (a.gateway) io.writeLine('          0.0.0.0          0.0.0.0      ' + a.gateway.padStart(11) + '   ' + a.ip.padStart(12) + '    271');
+    io.writeLine('        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331');
+    io.writeLine('  ' + U.networkOf(a.ip, a.prefix).padStart(15) + '  ' + U.prefixToMask(a.prefix).padStart(15) + '         On-link   ' + a.ip.padStart(15) + '    271');
     io.writeLine('===========================================================================\nPersistent Routes:\n  None\n');
+    return 0;
+  });
+
+  /* ================================================================ Kerberos ticket cache */
+  const kerberosEtypeName = etype => ({
+    17: 'AES-128-CTS-HMAC-SHA1-96',
+    18: 'AES-256-CTS-HMAC-SHA1-96'
+  }[etype] || 'etype ' + etype);
+  const kerberosUsage = [
+    'KLIST [GET <service/host> | PURGE | SESSIONS]',
+    '',
+    'Displays or manages tickets and logon sessions in the current WinLab Kerberos context.',
+    '  GET       Request and cache a service ticket using the current TGT.',
+    '  PURGE     Remove all tickets from the current Runtime cache.',
+    '  SESSIONS  List active LSASS logon sessions on this machine.',
+    '',
+    'KINIT <sAMAccountName>',
+    '  WinLab training helper (not a built-in Windows command). Acquires a TGT',
+    '  for a joined Domain user. The password is requested securely.'
+  ].join('\n');
+  function kerberosUnavailable(io, command) {
+    if (!WS.runtime?.hosted || !WS.protocol?.kerberos) {
+      io.writeLine('ERROR: ' + command + ' requires the Hosted Kerberos service.');
+      return true;
+    }
+    return false;
+  }
+  function writeKerberosCache(io, cache) {
+    const tickets = cache && Array.isArray(cache.tickets) ? cache.tickets : [];
+    if (!tickets.length) {
+      io.writeLine('Cached Tickets: (0)');
+      return;
+    }
+    io.writeLine('Current Kerberos credential context: ' + cache.principalName + ' @ ' + cache.realm);
+    io.writeLine('Cached Tickets: (' + tickets.length + ')');
+    for (let i = 0; i < tickets.length; i++) {
+      const ticket = tickets[i];
+      io.writeLine('');
+      io.writeLine('#' + i + '> Client: ' + ticket.clientName + ' @ ' + ticket.realm);
+      io.writeLine('     Server: ' + ticket.serverName + ' @ ' + ticket.realm);
+      io.writeLine('KerbTicket Encryption Type: ' + kerberosEtypeName(ticket.encryptionType));
+      io.writeLine('Session Key Type: ' + kerberosEtypeName(ticket.sessionKeyType));
+      io.writeLine('Ticket Flags: ' + ticket.ticketFlags);
+      io.writeLine('Start Time: ' + ticket.startTime);
+      io.writeLine('End Time:   ' + ticket.endTime);
+      if (ticket.renewTill) io.writeLine('Renew Time: ' + ticket.renewTill);
+    }
+  }
+  defineNative('kinit', async (argv, io) => {
+    if (kerberosUnavailable(io, 'kinit')) return 1;
+    if (argv.length === 1 && /^\/?\?$/.test(argv[0])) {
+      io.writeLine(kerberosUsage);
+      return 0;
+    }
+    if (argv.length !== 1 || !argv[0] || /^[-/]/.test(argv[0])) {
+      io.writeLine('Usage: kinit <sAMAccountName>\nType "kinit /?" for help.');
+      return 1;
+    }
+    const principal = argv[0].trim();
+    let password = await io.readLine({ prompt: 'Password for ' + principal + ':', secure: true });
+    if (password == null) return 1;
+    let result;
+    try {
+      result = await WS.protocol.kerberos.kinit(principal, password);
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : 'The KDC request failed.';
+      io.writeLine('kinit: ' + error);
+      password = '';
+      return 1;
+    }
+    password = '';
+    if (!result || !result.principalName || !result.tickets?.some(ticket => ticket.kind === 'TGT')) {
+      io.writeLine('kinit: The KDC did not create a Ticket-Granting Ticket.');
+      return 1;
+    }
+    io.writeLine('A Ticket-Granting Ticket has been acquired for ' + result.principalName + ' @ ' + result.realm + '.');
+    io.writeLine('Use "klist" to display the current ticket cache.');
+    return 0;
+  });
+  defineNative('klist', async (argv, io) => {
+    if (kerberosUnavailable(io, 'klist')) return 1;
+    if (argv.length === 1 && /^\/?\?$/.test(argv[0])) {
+      io.writeLine(kerberosUsage);
+      return 0;
+    }
+    if (!argv.length) {
+      try {
+        writeKerberosCache(io, await WS.protocol.kerberos.listCache());
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'The ticket cache could not be read.'));
+        return 1;
+      }
+    }
+    const action = String(argv[0]).toLowerCase();
+    if (action === 'purge' && argv.length === 1) {
+      try {
+        const result = await WS.protocol.kerberos.purgeCache();
+        io.writeLine('Ticket(s) purged: ' + (result?.purged || 0));
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'The ticket cache could not be purged.'));
+        return 1;
+      }
+    }
+    if (action === 'get' && argv.length === 2) {
+      try {
+        const result = await WS.protocol.kerberos.getServiceTicket(argv[1]);
+        writeKerberosCache(io, result);
+        if (!result?.tickets?.some(ticket => ticket.kind === 'Service'
+          && ticket.serverName.toLowerCase() === argv[1].toLowerCase())) {
+          io.writeLine('ERROR: The requested service ticket was not cached.');
+          return 1;
+        }
+        io.writeLine('A service ticket for ' + argv[1] + ' has been retrieved successfully.');
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'The service ticket could not be retrieved.'));
+        return 1;
+      }
+    }
+    if (action === 'sessions' && argv.length === 1) {
+      if (!WS.protocol?.lsass) {
+        io.writeLine('ERROR: LSASS session enumeration is unavailable.');
+        return 1;
+      }
+      try {
+        const result = await WS.protocol.lsass.listSessions();
+        const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
+        const current = await WS.protocol.lsass.currentSession();
+        io.writeLine('');
+        io.writeLine('Current LogonId is 0:' + (current?.session?.logonId || '0x0'));
+        io.writeLine('Targeted LogonId is 0:0x0');
+        io.writeLine('');
+        io.writeLine(`Logon sessions (${sessions.length}):`);
+        sessions.forEach((s, idx) => {
+          io.writeLine(`[${idx}] Session ${s.sessionId} 0:${s.logonId} ${s.domain}\\${s.username} ${s.authPackage}:${s.logonType}`);
+        });
+        return 0;
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'Unable to query LSASS logon sessions.'));
+        return 1;
+      }
+    }
+    io.writeLine(kerberosUsage);
+    return 1;
+  });
+
+  defineNative('quser', async (argv, io) => {
+    const a = argv.map(lc);
+    if (a.includes('/?') || a.includes('-?')) {
+      io.writeLine('\nDisplay information about users logged on to the system.\n\nQUSER\n');
+      return 0;
+    }
+    let rows = [];
+    if (WS.runtime?.hosted && WS.protocol?.lsass) {
+      try {
+        const res = await WS.protocol.lsass.listSessions();
+        rows = (res?.sessions || [])
+          .filter(s => s.logonId !== '0x3e7' && s.logonType === 'Interactive')
+          .map(s => ({
+            user: s.username,
+            sessionName: s.sessionId === 1 ? 'console' : 'rdp-tcp#' + s.sessionId,
+            id: String(s.sessionId),
+            state: s.state || 'Active',
+            idle: '.',
+            logonTime: new Date(s.logonTime).toLocaleString()
+          }));
+      } catch (cause) {
+        io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : 'Unable to query user sessions.'));
+        return 1;
+      }
+    } else if (WS.session?.loggedIn) {
+      rows = [{
+        user: WS.session.user || 'Administrator',
+        sessionName: 'console',
+        id: '1',
+        state: 'Active',
+        idle: '.',
+        logonTime: WS.session.logonTime ? new Date(WS.session.logonTime).toLocaleString() : ''
+      }];
+    }
+    if (!rows.length) {
+      io.writeLine('No User exists for *');
+      return 1;
+    }
+    io.writeLine(' USERNAME              SESSIONNAME        ID  STATE   IDLE TIME  LOGON TIME');
+    for (const r of rows) {
+      io.writeLine(
+        ('>' + r.user).padEnd(22) + ' ' +
+        r.sessionName.padEnd(18) + ' ' +
+        r.id.padEnd(3) + ' ' +
+        r.state.padEnd(7) + ' ' +
+        r.idle.padEnd(10) + ' ' +
+        r.logonTime
+      );
+    }
     return 0;
   });
 
   /* ================================================================ hostname / whoami / systeminfo */
   defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
-  defineNative('whoami', (argv, io) => {
+  const logonGroupNames = new Map([
+    ['S-1-1-0', 'Everyone'],
+    ['S-1-5-4', 'NT AUTHORITY\\INTERACTIVE'],
+    ['S-1-5-11', 'NT AUTHORITY\\Authenticated Users']
+  ]);
+  defineNative('whoami', async (argv, io) => {
+    const a = argv.map(lc);
+    const identity = WS.session;
+    const writePrivilegeBlock = token => {
+      if (!token || !Array.isArray(token.privileges)) {
+        io.writeLine('ERROR: The current logon token privilege list is unavailable.');
+        return 1;
+      }
+      const rows = token.privileges.map(privilege => [
+        String(privilege.name || ''),
+        String(privilege.description || privilege.name || ''),
+        privilege.enabled === true ? 'Enabled' : 'Disabled'
+      ]);
+      const nameWidth = Math.max('Privilege Name'.length, ...rows.map(row => row[0].length));
+      const descriptionWidth = Math.max('Description'.length, ...rows.map(row => row[1].length));
+      io.writeLine('\nPRIVILEGES INFORMATION\n----------------------\n');
+      io.writeLine('Privilege Name'.padEnd(nameWidth) + ' ' + 'Description'.padEnd(descriptionWidth) + ' State');
+      io.writeLine('='.repeat(nameWidth) + ' ' + '='.repeat(descriptionWidth) + ' ========');
+      for (const [name, description, state] of rows) {
+        io.writeLine(name.padEnd(nameWidth) + ' ' + description.padEnd(descriptionWidth) + ' ' + state);
+      }
+      return 0;
+    };
+    if (a.length === 1 && a[0] === '/logonid') {
+      const id = identity && identity.authenticationId;
+      if (!identity?.loggedIn || !id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) {
+        io.writeLine('ERROR: The current logon session ID is unavailable.');
+        return 1;
+      }
+      const high = (id.highPart >>> 0).toString(16).padStart(8, '0');
+      const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
+      io.writeLine('0x' + high + ':0x' + low);
+      return 0;
+    }
+    const writeHostedUser = (withHeader) => {
+      const authority = identity?.accountAuthority === 'domain' ? identity.domainNetbiosName || identity.domain
+        : identity?.accountAuthority === 'local' ? WS.sys.name : null;
+      if (!identity?.loggedIn || !identity.principalName || !identity.principalSid || !authority) {
+        io.writeLine('ERROR: The current Hosted logon identity is unavailable.');
+        return 1;
+      }
+      const account = (authority + '\\' + identity.principalName).toLowerCase();
+      const sid = identity.principalSid;
+      if (withHeader) {
+        const width = Math.max(account.length, 'User Name'.length);
+        io.writeLine('\nUSER INFORMATION\n----------------\n');
+        io.writeLine('User Name'.padEnd(width) + ' SID');
+        io.writeLine('='.repeat(width) + ' ' + '='.repeat(sid.length));
+        io.writeLine(account.padEnd(width) + ' ' + sid);
+      } else {
+        io.writeLine(account);
+      }
+      return 0;
+    };
+    const writeHostedGroups = async () => {
+      if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
+        io.writeLine('ERROR: The current Hosted logon token is unavailable.');
+        return 1;
+      }
+      // Only the captured token chooses which SIDs to display. Directory reads
+      // below translate those SIDs into names; they never recalculate membership.
+      const token = identity.uac && identity.uac.currentToken || null;
+      const tokenSids = token && Array.isArray(token.tokenSids) ? token.tokenSids : identity.tokenSids;
+      const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== identity.principalSid);
+      const denyOnlySids = new Set(token && Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
+      const domainLogon = identity.accountAuthority === 'domain';
+      const localGroups = new Map(WS.sys.isDC() ? [] : WS.local.groups().map(group => [
+        group.sid, (group.builtin ? 'BUILTIN' : WS.sys.name) + '\\' + group.name
+      ]));
+      const rows = await Promise.all(sids.map(async sid => {
+        let name = logonGroupNames.get(sid) || localGroups.get(sid);
+        if (!name && domainLogon && WS.directory?.findIdentity) {
+          try {
+            const group = await WS.directory.findIdentity(sid, 'group');
+            const groupName = group && (WS.directory.attribute(group, 'sAMAccountName')[0] || group.name);
+            const authority = /^S-1-5-32-\d+$/.test(sid) ? 'BUILTIN' : identity.domainNetbiosName || identity.domain;
+            if (groupName && authority) name = authority + '\\' + groupName;
+          } catch (_) {
+            // Deleted groups and unavailable DCs must not hide captured SIDs.
+          }
+        }
+        return [name || '(unresolved)', sid];
+      }));
+      const integrityLevel = token && token.integrityLevel === 'High' ? 'High' : 'Medium';
+      const integrityName = 'Mandatory Label\\' + integrityLevel + ' Mandatory Level';
+      const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
+      const width = Math.max('Group Name'.length, integrityName.length, ...rows.map(([name]) => name.length));
+      const sidWidth = Math.max(integritySid.length, ...sids.map(sid => sid.length));
+      io.writeLine('\nGROUP INFORMATION\n-----------------\n');
+      io.writeLine('Group Name'.padEnd(width) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
+      io.writeLine('='.repeat(width) + ' ' + '='.repeat(sidWidth) + ' ' + '='.repeat(54));
+      for (const [name, sid] of rows) {
+        const attributes = denyOnlySids.has(sid) ? 'Group used for deny only'
+          : 'Mandatory group, Enabled by default, Enabled group';
+        io.writeLine(name.padEnd(width) + ' ' + sid.padEnd(sidWidth) + ' ' + attributes);
+      }
+      io.writeLine(integrityName.padEnd(width) + ' ' + integritySid.padEnd(sidWidth) + ' Mandatory label');
+      return 0;
+    };
+    const writeHostedPriv = () => {
+      const token = identity && identity.uac && identity.uac.currentToken;
+      if (!identity?.loggedIn || !token || !Array.isArray(token.privileges)) {
+        io.writeLine('ERROR: The current Hosted logon token privilege list is unavailable.');
+        return 1;
+      }
+      return writePrivilegeBlock(token);
+    };
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/priv') {
+      return writeHostedPriv();
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/groups') {
+      return await writeHostedGroups();
+    }
+    if (WS.runtime?.hosted && (!a.length || a.length === 1 && a[0] === '/user')) {
+      return writeHostedUser(a.length > 0);
+    }
+    if (WS.runtime?.hosted && a.length === 1 && a[0] === '/all') {
+      const u = writeHostedUser(true);
+      if (u !== 0) return u;
+      const g = await writeHostedGroups();
+      if (g !== 0) return g;
+      return writeHostedPriv();
+    }
+    if (hostedDC() || (WS.runtime?.hosted && identity?.accountAuthority === 'domain')) {
+      return unsupportedDomainTool(io, 'whoami ' + argv.join(' '));
+    }
     const user = (WS.session && WS.session.user) || 'Administrator';
     const dom = WS.sys.isDC() ? WS.ad.netbios() : WS.sys.name;
-    const a = argv.map(lc);
     const sid = WS.sys.isDC() ? (WS.ad.get(user, 'user') || {}).sid : (WS.local.user(user) || {}).sid;
     if (a.includes('/upn')) { if (!WS.sys.isDC()) { io.writeLine('ERROR: Unable to get User Principal Name (UPN) as the current logged-on user\n       is not a domain user.'); return 1; } io.writeLine(`${user.toLowerCase()}@${WS.ad.domain()}`); return 0; }
     if (a.includes('/fqdn')) { if (!WS.sys.isDC()) { io.writeLine('ERROR: Unable to get Fully Qualified Distinguished Name (FQDN) as the current\n       logged-on user is not a domain user.'); return 1; } io.writeLine(WS.ad.dn(WS.ad.get(user, 'user'))); return 0; }
     const groups = WS.sys.isDC() ? WS.ad.memberOf(WS.ad.get(user, 'user') || '', true).map(g => [`${g.builtin ? 'BUILTIN' : WS.ad.netbios()}\\${g.name}`, g.builtin ? 'Alias' : 'Group', g.sid])
       : WS.local.groupsOf(user).map(g => [`BUILTIN\\${g}`, 'Alias', (WS.local.group(g) || {}).sid]);
     groups.unshift(['Everyone', 'Well-known group', 'S-1-1-0']);
-    groups.push(['NT AUTHORITY\\NETWORK', 'Well-known group', 'S-1-5-2'], ['NT AUTHORITY\\Authenticated Users', 'Well-known group', 'S-1-5-11'], ['NT AUTHORITY\\This Organization', 'Well-known group', 'S-1-5-15'], ['Mandatory Label\\High Mandatory Level', 'Label', 'S-1-16-12288']);
+    groups.push(['NT AUTHORITY\\INTERACTIVE', 'Well-known group', 'S-1-5-4'],
+      ['NT AUTHORITY\\NETWORK', 'Well-known group', 'S-1-5-2'],
+      ['NT AUTHORITY\\Authenticated Users', 'Well-known group', 'S-1-5-11'],
+      ['NT AUTHORITY\\This Organization', 'Well-known group', 'S-1-5-15']);
+    const currentToken = identity && identity.uac && identity.uac.currentToken;
+    const integrityLevel = currentToken && currentToken.integrityLevel === 'High' ? 'High' : 'Medium';
+    const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
+    groups.push(['Mandatory Label\\' + integrityLevel + ' Mandatory Level', 'Label', integritySid]);
     const userBlock = () => { io.writeLine('\nUSER INFORMATION\n----------------\n'); io.writeLine('User Name' + ' '.repeat(Math.max(1, `${dom}\\${user}`.length - 8)) + 'SID'); io.writeLine('='.repeat(`${dom}\\${user}`.length) + ' ' + '='.repeat(String(sid).length)); io.writeLine(`${dom.toLowerCase()}\\${user.toLowerCase()} ${sid}`); };
     const groupBlock = () => {
       io.writeLine('\n\nGROUP INFORMATION\n-----------------\n');
       const w = Math.max(...groups.map(g => g[0].length), 10);
       io.writeLine('Group Name'.padEnd(w) + ' Type             SID          Attributes');
       io.writeLine('='.repeat(w) + ' ================ ============ ===============================================================');
-      for (const g of groups) io.writeLine(`${g[0].padEnd(w)} ${g[1].padEnd(16)} ${String(g[2]).padEnd(12)} Mandatory group, Enabled by default, Enabled group`);
+      const denyOnly = new Set(currentToken && Array.isArray(currentToken.denyOnlySids) ? currentToken.denyOnlySids : []);
+      for (const g of groups) {
+        const attributes = g[1] === 'Label' ? 'Mandatory label'
+          : denyOnly.has(g[2]) ? 'Group used for deny only'
+            : 'Mandatory group, Enabled by default, Enabled group';
+        io.writeLine(`${g[0].padEnd(w)} ${g[1].padEnd(16)} ${String(g[2]).padEnd(12)} ${attributes}`);
+      }
     };
     if (a.includes('/user')) { userBlock(); return 0; }
     if (a.includes('/groups')) { groupBlock(); return 0; }
     if (a.includes('/priv') || a.includes('/all')) {
       if (a.includes('/all')) { userBlock(); groupBlock(); }
-      io.writeLine('\n\nPRIVILEGES INFORMATION\n----------------------\n\nPrivilege Name                            Description                                                        State\n========================================= ================================================================== ========');
-      for (const [p, d] of [['SeShutdownPrivilege', 'Shut down the system'], ['SeChangeNotifyPrivilege', 'Bypass traverse checking'], ['SeIncreaseWorkingSetPrivilege', 'Increase a process working set'], ['SeBackupPrivilege', 'Back up files and directories'], ['SeRestorePrivilege', 'Restore files and directories'], ['SeTakeOwnershipPrivilege', 'Take ownership of files or other objects']]) io.writeLine(`${p.padEnd(41)} ${d.padEnd(66)} ${p === 'SeChangeNotifyPrivilege' ? 'Enabled' : 'Disabled'}`);
-      return 0;
+      const token = currentToken && Array.isArray(currentToken.privileges) ? currentToken
+        : WS.sec && typeof WS.sec.createUacTokenPair === 'function'
+          ? WS.sec.createUacTokenPair({
+            principalSid: sid,
+            tokenSids: [...new Set([sid, ...groups.map(group => group[2])].filter(Boolean))]
+          }).currentToken
+          : null;
+      return writePrivilegeBlock(token);
     }
     io.writeLine(`${dom.toLowerCase()}\\${user.toLowerCase()}`);
     return 0;
@@ -501,6 +1417,7 @@
 
   /* ================================================================ gpupdate / shutdown / tasklist / dcdiag */
   defineNative('gpupdate', async (argv, io) => {
+    if (hostedDC()) return unsupportedDomainTool(io, 'gpupdate');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     if (a.includes('/?')) {
       io.writeLine('Updates multiple Group Policy settings.\n\nGPUPDATE [/Target:{Computer | User}] [/Force] [/Wait:<value>]\n         [/Logoff] [/Boot] [/Sync]\n\nParameters:\n\nValue                     Description\n/Target:{Computer | User} Specifies that only User or only Computer\n                          policy settings are updated. By default,\n                          both User and Computer policy settings are\n                          updated.\n\n/Force                    Reapplies all policy settings. By default,\n                          only policy settings that have changed are\n                          applied.\n\n/Wait:{value}             Sets the number of seconds to wait for policy\n                          processing to finish before returning to the\n                          command prompt. The default value is 600 seconds.\n\n/Logoff                   Causes a logoff after the Group Policy settings\n                          have been updated.\n\n/Boot                     Causes a computer restart after the Group Policy\n                          settings are applied.\n\n/Sync                     Causes the next foreground policy application to\n                          be done synchronously.\n');
@@ -520,6 +1437,7 @@
   /* gpresult: the logged RSoP data (what the last policy processing applied), as /R, /V, /Z, /H or /X */
   const GPRESULT_HELP = '\nGPRESULT [/S system [/U username [/P [password]]]] [/SCOPE scope]\n           [/USER targetusername] [/R | /V | /Z] [(/X | /H) <filename> [/F]]\n\nDescription:\n    This command line tool displays the Resultant Set of Policy (RSoP)\n    information for a target user and computer.\n\nParameter List:\n    /S        system           Specifies the remote system to connect to.\n\n    /U        [domain\\]user    Specifies the user context under which the\n                               command should run.\n                               Can not be used with /X, /H.\n\n    /P        [password]       Specifies the password for the given user\n                               context. Prompts for input if omitted.\n                               Cannot be used with /X, /H.\n\n    /SCOPE    scope            Specifies whether the user or the\n                               computer settings need to be displayed.\n                               Valid values: "USER", "COMPUTER".\n\n    /USER     [domain\\]user    Specifies the user name for which the\n                               RSoP data is to be displayed.\n\n    /X        <filename>       Saves the report in XML format at the\n                               location and with the file name specified\n                               by the <filename> parameter.\n\n    /H        <filename>       Saves the report in HTML format at the\n                               location and with the file name specified by\n                               the <filename> parameter.\n\n    /F                         Forces Gpresult to overwrite the file name\n                               specified in the /X or /H command.\n\n    /R                         Displays RSoP summary data.\n\n    /V                         Specifies that verbose information should\n                               be displayed. Verbose information provides\n                               additional detailed settings that have\n                               been applied with a precedence of 1.\n\n    /Z                         Specifies that the super-verbose\n                               information should be displayed.\n\n    /?                         Displays this help message.\n\n\nExamples:\n    GPRESULT /R\n    GPRESULT /H GPReport.html\n    GPRESULT /USER targetusername /V\n    GPRESULT /S system /USER targetusername /SCOPE COMPUTER /Z\n    GPRESULT /S system /U username /P password /SCOPE USER /V\n';
   defineNative('gpresult', async (argv, io) => {
+    if (hostedDC()) return unsupportedDomainTool(io, 'gpresult');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     if (!a.length || a.includes('/?')) { io.writeLine(GPRESULT_HELP); return a.length ? 0 : 1; }
     const val = flag => { const i = a.indexOf(flag); return i >= 0 ? argv[i + 1] : null; };
@@ -604,6 +1522,7 @@
     return 0;
   });
   defineNative('dcgpofix', async (argv, io) => {
+    if (WS.runtime?.hosted) return unsupportedDomainTool(io, 'dcgpofix');
     const a = argv.map(x => lc(x).replace(/^-/, '/'));
     io.writeLine('\nMicrosoft(R) Windows(R) Operating System Default Group Policy Restore Utility v5.1\nCopyright (C) Microsoft Corporation. 1981-2003\n\nDescription: Recreates the Default Group Policy Objects (GPOs) for a domain\nSyntax: DcGPOFix [/ignoreschema] [/Target: Domain | DC | BOTH]\n');
     if (a.includes('/?')) return 0;
@@ -752,6 +1671,7 @@
     return rc;
   });
   defineNative('dcdiag', async (argv, io) => {
+    if (WS.runtime?.hosted) return unsupportedDomainTool(io, 'dcdiag');
     const name = WS.sys.name;
     io.writeLine('\nDirectory Server Diagnosis\n\nPerforming initial setup:\n   Trying to find home server...');
     await io.wait(400);
@@ -778,7 +1698,46 @@
   const netOk = io => { io.writeLine('The command completed successfully.\n'); return 0; };
   const netErr = (io, text, msg) => { io.writeLine(`${text}\n\nMore help is available by typing NET HELPMSG ${msg}.\n`); return 2; };
   const cols3 = names => { const out = []; for (let i = 0; i < names.length; i += 3) out.push(names.slice(i, i + 3).map((n, j) => (j < 2 ? n.padEnd(25) : n)).join('').replace(/\s+$/, '')); return out; };
-  async function netUser(argv, io) {
+  async function netUser(argv, io, domainFlag = false) {
+    const useHostedDomain = Boolean(WS.runtime?.hosted && (hostedDC() || domainFlag));
+    if (useHostedDomain) {
+      if (!WS.domain) return unsupportedDomainTool(io, 'net user /domain');
+      const args = argv.filter(a => !/^\//.test(a));
+      const flags = argv.filter(a => /^\//.test(a)).map(lc);
+      if (flags.includes('/add') || flags.includes('/delete')) {
+        return unsupportedDomainTool(io, 'net user /domain mutation (use New-ADUser / Remove-ADUser or ADUC)');
+      }
+      try {
+        const info = await WS.domain.getDomainInfo();
+        if (!info) return netErr(io, 'The request will be processed at a domain controller for domain.', 1355);
+        const name = args[0];
+        if (!name) {
+          const users = (await WS.domain.listUsers()).map(u => u.sam);
+          io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+          io.writeLine(`User accounts for \\\\${info.dnsName}\n\n-------------------------------------------------------------------------------`);
+          cols3(users).forEach(l => io.writeLine(l));
+          return netOk(io);
+        }
+        const u = await WS.domain.getUser(name);
+        if (!u) return netErr(io, 'The user name could not be found.', 2221);
+        io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+        const rows = [
+          ['User name', u.sam],
+          ['Full Name', u.displayName || ''],
+          ['Comment', u.description || ''],
+          ['Account active', u.enabled ? 'Yes' : 'No'],
+          ['User Principal Name', u.upn || ''],
+          ['Security ID', u.sid || ''],
+          ['Distinguished Name', u.dn || ''],
+          ['Global Group memberships', u.groups?.length ? u.groups.map(g => '*' + g).join('  ') : '*None']
+        ];
+        for (const [k, v] of rows) io.writeLine((k.padEnd(29) + v).replace(/\s+$/, ''));
+        return netOk(io);
+      } catch (cause) {
+        io.writeLine('System error: ' + (cause instanceof Error ? cause.message : String(cause)));
+        return 2;
+      }
+    }
     const dc = WS.sys.isDC();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
@@ -838,7 +1797,37 @@
     if (a !== b) { io.writeLine('The passwords do not match.\n\nMore help is available by typing NET HELPMSG 2219.\n'); return null; }
     return a;
   }
-  function netGroup(argv, io, localgroup) {
+  async function netGroup(argv, io, localgroup, domainFlag = false) {
+    const useHostedDomain = Boolean(WS.runtime?.hosted && (hostedDC() || domainFlag));
+    if (useHostedDomain) {
+      if (!WS.domain) return unsupportedDomainTool(io, 'net group/localgroup');
+      const args = argv.filter(a => !/^\//.test(a));
+      const flags = argv.filter(a => /^\//.test(a)).map(lc);
+      if (flags.includes('/add') || flags.includes('/delete')) {
+        return unsupportedDomainTool(io, 'net group /domain mutation (use Add-ADGroupMember / Remove-ADGroupMember or ADUC)');
+      }
+      try {
+        const info = await WS.domain.getDomainInfo();
+        if (!info) return netErr(io, 'The request will be processed at a domain controller for domain.', 1355);
+        const name = args[0];
+        if (!name) {
+          const allGroups = await WS.domain.listGroups(localgroup ? { builtinOnly: true } : { excludeBuiltin: true });
+          io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+          io.writeLine(`${localgroup ? 'Aliases' : 'Group Accounts'} for \\\\${info.dnsName}\n\n-------------------------------------------------------------------------------`);
+          allGroups.forEach(g => io.writeLine('*' + g.name));
+          return netOk(io);
+        }
+        const g = await WS.domain.getGroup(name);
+        if (!g) return netErr(io, localgroup ? 'The specified local group does not exist.' : 'The group name could not be found.', localgroup ? 1376 : 2220);
+        io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+        io.writeLine(`${localgroup ? 'Alias name' : 'Group name'}     ${g.name}\nComment        ${g.description || ''}\n\nMembers\n\n-------------------------------------------------------------------------------`);
+        (localgroup ? (g.members || []).map(m => [m]) : cols3(g.members || []).map(l => [l])).forEach(l => io.writeLine(l[0]));
+        return netOk(io);
+      } catch (cause) {
+        io.writeLine('System error: ' + (cause instanceof Error ? cause.message : String(cause)));
+        return 2;
+      }
+    }
     const dc = WS.sys.isDC();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
@@ -941,8 +1930,25 @@
     io.writeLine(`Share name        ${s.name}\nPath              ${s.path}\nRemark            ${s.description}\nMaximum users     No limit\nUsers\nCaching           Manual caching of documents\nPermission        ${s.access.map(a => `${a.account}, ${a.right.toUpperCase()}`).join('\n                  ')}\n`);
     return netOk(io);
   }
-  function netAccounts(argv, io) {
-    const p = WS.sec.policy();
+  async function netAccounts(argv, io, domainFlag = false) {
+    const useHostedDomain = Boolean(WS.runtime?.hosted && (hostedDC() || domainFlag));
+    let p;
+    let role = WS.sys.isDC() ? 'PRIMARY' : 'SERVER';
+    if (useHostedDomain) {
+      if (!WS.domain) return unsupportedDomainTool(io, 'net accounts');
+      try {
+        const info = await WS.domain.getDomainInfo();
+        if (!info) return netErr(io, 'The request will be processed at a domain controller for domain.', 1355);
+        p = await WS.domain.getPasswordPolicy();
+        io.writeLine(`The request will be processed at a domain controller for domain ${info.dnsName}.\n`);
+        role = 'PRIMARY';
+      } catch (cause) {
+        io.writeLine('System error: ' + (cause instanceof Error ? cause.message : String(cause)));
+        return 2;
+      }
+    } else {
+      p = WS.sec.policy();
+    }
     const row = (k, v) => io.writeLine((k + ':').padEnd(54) + v);
     row('Force user logoff how long after time expires?', 'Never');
     row('Minimum password age (days)', p.minAgeDays);
@@ -952,7 +1958,7 @@
     row('Lockout threshold', p.lockoutThreshold || 'Never');
     row('Lockout duration (minutes)', p.lockoutMinutes || 10);
     row('Lockout observation window (minutes)', p.lockoutWindowMinutes || p.lockoutMinutes || 10);
-    row('Computer role', WS.sys.isDC() ? 'PRIMARY' : 'SERVER');
+    row('Computer role', role);
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
@@ -1011,15 +2017,16 @@
   }
   defineNative('net', async (argv, io) => {
     const sub = lc(argv[0] || '');
+    const domainFlag = argv.slice(1).some(a => lc(a) === '/domain');
     const rest = argv.slice(1).filter(a => lc(a) !== '/domain');
     switch (sub) {
-      case 'user': case 'users': return netUser(rest, io);
-      case 'localgroup': return netGroup(rest, io, true);
-      case 'group': return netGroup(rest, io, false);
+      case 'user': case 'users': return netUser(rest, io, domainFlag);
+      case 'localgroup': return netGroup(rest, io, true, domainFlag);
+      case 'group': return netGroup(rest, io, false, domainFlag);
       case 'start': return netStartStop(rest, io, true);
       case 'stop': return netStartStop(rest, io, false);
       case 'share': return netShare(rest, io);
-      case 'accounts': return netAccounts(rest, io);
+      case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
       case 'session': io.writeLine('There are no entries in the list.\n'); return 0;
       case 'view': io.writeLine('System error 6118 has occurred.\n\nThe list of servers for this workgroup is not currently available\n'); return 2;
@@ -1030,6 +2037,146 @@
     }
   });
   natives.net1 = natives.net;
+
+  /* ================================================================ nltest / setspn / netstat */
+  defineNative('nltest', async (argv, io) => {
+    if (!argv.length || argv.some(a => /^\/?\?$/.test(a))) {
+      io.writeLine('Usage: nltest [/dclist:<DomainName>] [/dsgetdc:<DomainName>] [/domain_trusts]');
+      return 0;
+    }
+    if (!WS.domain) { io.writeLine('ERROR: Domain services are unavailable.'); return 1; }
+    try {
+      const info = await WS.domain.getDomainInfo();
+      if (!info) {
+        io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN');
+        return 1;
+      }
+      const dclistArg = argv.find(a => /^\/dclist(?::|$)/i.test(a));
+      if (dclistArg) {
+        const dcs = await WS.domain.listDomainControllers();
+        io.writeLine(`Get list of DCs in domain '${info.dnsName}' from '\\\\${dcs[0]?.name || info.dnsName}'.`);
+        for (const dc of dcs) {
+          const flags = [dc.isPrimary ? '[PDC]' : '', dc.isGc ? '[GC]' : '', '[DS]'].filter(Boolean).join(' ');
+          io.writeLine(`    ${(dc.fqdn || dc.name).padEnd(32)} ${flags} [site: ${dc.site}]`);
+        }
+        io.writeLine('The command completed successfully');
+        return 0;
+      }
+      const dsgetdcArg = argv.find(a => /^\/dsgetdc(?::|$)/i.test(a));
+      if (dsgetdcArg) {
+        const dcs = await WS.domain.listDomainControllers();
+        const dc = dcs[0];
+        if (!dc) { io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN'); return 1; }
+        io.writeLine(`           DC: \\\\${dc.fqdn || dc.name}`);
+        io.writeLine(`      Address: \\\\${dc.ipv4 || '127.0.0.1'}`);
+        io.writeLine(`     Dom Name: ${info.dnsName}`);
+        io.writeLine(`  Forest Name: ${info.forestName}`);
+        io.writeLine(` Dc Site Name: ${dc.site}`);
+        io.writeLine(`        Flags: PDC ${dc.isGc ? 'GC ' : ''}DS LDAP KDC TIMESERV WRITABLE DNS_DC DNS_DOMAIN DNS_FOREST`);
+        io.writeLine('The command completed successfully');
+        return 0;
+      }
+      if (argv.some(a => lc(a) === '/domain_trusts')) {
+        io.writeLine('List of domain trusts:');
+        io.writeLine(`    0: ${info.netbiosName} ${info.dnsName} (NT 5) (Forest Tree Root) (Primary Domain) (Native)`);
+        io.writeLine('The command completed successfully');
+        return 0;
+      }
+      io.writeLine('ERROR: Unsupported nltest option. Supported: /dclist, /dsgetdc, /domain_trusts');
+      return 1;
+    } catch (cause) {
+      io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : String(cause)));
+      return 1;
+    }
+  });
+
+  defineNative('setspn', async (argv, io) => {
+    if (!argv.length || argv.some(a => /^[/-]\?$/.test(a))) {
+      io.writeLine('Usage: setspn [-T <domain>] -Q <SPN> | -L <account>');
+      return 0;
+    }
+    if (!WS.domain) { io.writeLine('ERROR: Domain services are unavailable.'); return 1; }
+    let queryPattern = null;
+    let listAccount = null;
+    for (let i = 0; i < argv.length; i++) {
+      const f = lc(argv[i]);
+      if (f === '-t' || f === '/t') { i++; continue; }
+      if (f === '-q' || f === '/q') { queryPattern = argv[++i] || '*/*'; }
+      else if (f === '-l' || f === '/l') { listAccount = argv[++i] || ''; }
+    }
+    if (!queryPattern && !listAccount) {
+      io.writeLine('Usage: setspn [-T <domain>] -Q <SPN> | -L <account>');
+      return 1;
+    }
+    try {
+      const info = await WS.domain.getDomainInfo();
+      if (!info) { io.writeLine('ERROR: Unable to locate a domain controller.'); return 1; }
+      const entries = await WS.domain.listSpns(listAccount ? { account: listAccount } : { pattern: queryPattern });
+      if (listAccount) {
+        io.writeLine(`Registered ServicePrincipalNames for ${entries[0]?.dn || listAccount}:`);
+        for (const spn of entries[0]?.spns || []) io.writeLine('        ' + spn);
+        return 0;
+      }
+      io.writeLine(`Checking domain ${info.distinguishedName || info.dnsName}`);
+      for (const entry of entries) {
+        io.writeLine(entry.dn || entry.account);
+        for (const spn of entry.spns) io.writeLine('        ' + spn);
+      }
+      io.writeLine('');
+      io.writeLine(entries.length ? `Existing SPN found! (${entries.reduce((n, e) => n + e.spns.length, 0)} SPN(s))` : 'No such SPN found.');
+      return 0;
+    } catch (cause) {
+      io.writeLine('ERROR: ' + (cause instanceof Error ? cause.message : String(cause)));
+      return 1;
+    }
+  });
+
+  defineNative('netstat', (argv, io) => {
+    const flags = argv.join(' ').toLowerCase();
+    if (flags.includes('/?') || flags.includes('-?')) {
+      io.writeLine('\nDisplays protocol statistics and current TCP/IP network connections.\n\nNETSTAT [-a] [-n] [-o]\n');
+      return 0;
+    }
+    const showPid = flags.includes('o');
+    const numeric = flags.includes('n');
+    const procs = WS.proc?.list ? WS.proc.list() : [];
+    const pidForService = svcName => {
+      const hit = procs.find(p => Array.isArray(p.services) && p.services.some(s => lc(s) === lc(svcName)));
+      return hit ? hit.pid : (procs.find(p => p.key === 'lsass')?.pid || 4);
+    };
+    const running = name => WS.svc?.isRunning ? WS.svc.isRunning(name) : false;
+    const SERVICE_PORTS = [
+      { svc: 'DNS', proto: 'TCP', port: 53 },
+      { svc: 'DNS', proto: 'UDP', port: 53 },
+      { svc: 'W3SVC', proto: 'TCP', port: 80 },
+      { svc: 'Kdc', proto: 'TCP', port: 88 },
+      { svc: 'Kdc', proto: 'UDP', port: 88 },
+      { svc: 'RpcSs', proto: 'TCP', port: 135 },
+      { svc: 'NTDS', proto: 'TCP', port: 389 },
+      { svc: 'NTDS', proto: 'UDP', port: 389 },
+      { svc: 'LanmanServer', proto: 'TCP', port: 445 },
+      { svc: 'NTDS', proto: 'TCP', port: 636 },
+      { svc: 'NTDS', proto: 'TCP', port: 3268 },
+      { svc: 'TermService', proto: 'TCP', port: 3389 },
+      { svc: 'WinRM', proto: 'TCP', port: 5985 }
+    ];
+    io.writeLine('\nActive Connections\n');
+    io.writeLine(showPid
+      ? '  Proto  Local Address          Foreign Address        State           PID'
+      : '  Proto  Local Address          Foreign Address        State');
+    const hostAddr = numeric ? '0.0.0.0' : (WS.sys?.name || '0.0.0.0');
+    const foreignAddr = numeric ? '0.0.0.0:0' : `${hostAddr}:0`;
+    for (const item of SERVICE_PORTS) {
+      if (!running(item.svc)) continue;
+      const local = `${hostAddr}:${item.port}`;
+      const state = item.proto === 'TCP' ? 'LISTENING' : '';
+      const pid = showPid ? String(pidForService(item.svc)) : '';
+      io.writeLine(
+        `  ${item.proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
+      );
+    }
+    return 0;
+  });
 
   /* ================================================================ sc */
   const SC_START = { Automatic: '2   AUTO_START', AutomaticDelayedStart: '2   AUTO_START  (DELAYED)', Manual: '3   DEMAND_START', Disabled: '4   DISABLED' };
@@ -1304,6 +2451,10 @@
   }
   async function netshRun(args, io) {
     const ctx = lc(args[0] || '');
+    if ((ctx === 'interface' || ctx === 'int') && WS.runtime && WS.runtime.hosted) {
+      io.writeLine('netsh interface is not supported in Hosted mode yet. Use the migrated NetTCPIP cmdlets for shared Lab network configuration.');
+      return 1;
+    }
     if (ctx === 'interface' || ctx === 'int') return netshInterface(args.slice(1), io);
     if (ctx === 'advfirewall') return netshAdvfirewall(args.slice(1), io);
     if (ctx === 'firewall') { io.writeLine('\nIMPORTANT: Command executed successfully.\nHowever, "netsh firewall" is deprecated;\nuse "netsh advfirewall firewall" instead.\nFor more information on using "netsh advfirewall firewall" commands\ninstead of "netsh firewall", see KB article 947709\nat https://go.microsoft.com/fwlink/?linkid=121488 .\n'); return 0; }
@@ -1750,7 +2901,7 @@ MOUNTVOL drive: /S
   /* ================================================================ launchers */
   const LAUNCH = [
     ['notepad', 'notepad', 'Notepad'], ['servermanager', 'servermanager', 'Server Manager'], ['services.msc', 'services', 'Services'], ['sysdm.cpl', 'sysdm', 'System Properties'],
-    ['timedate.cpl', 'timedate', 'Date and Time'], ['control', 'control', 'Control Panel'], ['ncpa.cpl', 'ncpa', 'Network Connections'], ['dsa.msc', 'dsa', 'Active Directory Users and Computers'],
+    ['timedate.cpl', 'timedate', 'Date and Time'], ['control', 'control', 'Control Panel'], ['ncpa.cpl', 'ncpa', 'Network Connections'], ['dsa.msc', 'dsa', 'Active Directory Users and Computers'], ['adsiedit.msc', 'adsiedit', 'ADSI Edit'],
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],

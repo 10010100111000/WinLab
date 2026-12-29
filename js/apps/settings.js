@@ -233,6 +233,7 @@
 
     win.listen('system', () => { if (['about', 'remotedesktop', 'dateandtime'].includes(page)) ctx.repaint(); paintUser(); });
     win.listen('network', () => { if (page.startsWith('network')) ctx.repaint(); });
+    win.listen('sharedNetwork', () => { if (page.startsWith('network')) ctx.repaint(); });
     win.listen('updates', () => { if (page.startsWith('windowsupdate')) ctx.repaint(); });
     win.listen('programs', () => { if (page === 'appsfeatures') ctx.repaint(); });
     win.listen('gpresult', () => ctx.repaint());
@@ -393,6 +394,44 @@
   }
 
   /* ---------------- Network & internet ---------------- */
+  function sharedAdapterPanel(advanced = false) {
+    const panel = h('div', 'Loading network adapters…');
+    const refresh = async () => {
+      try {
+        const { interfaces } = await WS.net.shared.listInterfaces();
+        const rows = interfaces.map(({ definition, configuration: config }) => {
+          if (!config) return card({ title: definition.name, desc: 'Configuration unavailable' });
+          const enabled = config.adminState === 'up';
+          const addresses = config.addresses.map(item => item.address + '/' + item.prefixLength);
+          const error = h('div.st-err', { role: 'alert' });
+          const toggle = btn(enabled ? 'Disable' : 'Enable', async () => {
+            toggle.disabled = true;
+            error.textContent = '';
+            try {
+              await WS.net.shared.setAdminState(definition.id, enabled ? 'down' : 'up');
+            } catch (cause) {
+              error.textContent = cause.message || String(cause);
+              toggle.disabled = false;
+            }
+          }, { action: enabled ? 'disable' : 'enable' });
+          return h('div', card({ title: definition.name, icon: 'ethernet',
+            desc: [enabled ? 'Enabled' : 'Disabled', 'IP: ' + (addresses.join(', ') || 'None'),
+              'DNS: ' + (config.dnsServers.join(', ') || 'None')].join(' · '),
+            right: advanced ? toggle : null }), error);
+        });
+        panel.replaceChildren(...(rows.length ? rows : ['No network adapters']));
+      } catch (cause) {
+        panel.replaceChildren(h('div.st-err', cause.message || String(cause)), btn('Retry', refresh));
+      }
+    };
+    void refresh();
+    return panel;
+  }
+  function sharedAdapters(ctx, advanced = false) {
+    return [h3('Network adapters'), sharedAdapterPanel(advanced),
+      h('div.st-dim', 'IP and DNS editing is not supported here. Use PowerShell for shared lab adapters.'),
+      ...(advanced ? [] : [card({ title: 'Advanced network settings', go: () => ctx.go('network-advancedsettings') })])];
+  }
   const adapterInfo = () => {
     const a = WS.net.adapter();
     const conn = WS.ncpa ? WS.ncpa.connectivity(a) : 'Internet';
@@ -400,6 +439,9 @@
     return { a, conn, name, up: a.enabled && a.connected && WS.net.usable(a) };
   };
   RENDER.network = ctx => {
+    if (WS.runtime?.hosted) return [...sharedAdapters(ctx),
+      card({ title: 'Ethernet', go: () => ctx.go('network-ethernet') }),
+      card({ title: 'Proxy', go: () => ctx.go('network-proxy') })];
     const { a, conn, name, up } = adapterInfo();
     return [
       h('div.st-netbanner', h('span.st-netico', { html: IC.ethernet }), h('div', h('div.st-hero-name', a.name), h('div.st-dim', up ? `${name} \u00b7 ${conn === 'Internet' ? 'Connected' : 'No internet'}` : !a.enabled ? 'Disabled' : 'Not connected')),
@@ -409,6 +451,7 @@
         card({ title: 'Advanced network settings', desc: 'View all network adapters, network reset', icon: 'advanced', go: () => ctx.go('network-advancedsettings') }))];
   };
   RENDER['network-ethernet'] = ctx => {
+    if (WS.runtime?.hosted) return sharedAdapters(ctx);
     const { a, up } = adapterInfo();
     const dc = WS.sys.isDC();
     const cat = WS.fw ? WS.fw.activeProfile() : 'Public';
@@ -433,6 +476,7 @@
 
   /** Edit IP settings: Automatic (DHCP) or Manual with the IPv4 fields; saved through WS.net, as ncpa.cpl and New-NetIPAddress do. */
   function editIp(ctx, o = {}) {
+    if (WS.runtime?.hosted) return Promise.reject(Object.assign(new Error('Hosted IP editing is unavailable.'), { code: 'NotSupported' }));
     const a = WS.net.adapter();
     const mode = select([['dhcp', 'Automatic (DHCP)'], ['manual', 'Manual']], a.dhcp ? 'dhcp' : 'manual', () => paint(), { field: 'ipmode' });
     const f = (label, value, field) => { const i = h('input.st-input', { value: value || '', spellcheck: false }); i.dataset.field = field; return [h('label.st-flabel', label), i]; };
@@ -461,6 +505,7 @@
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, mode, ip, mask, gw, d1, d2, err, paint }); } }).then(r => { if (ctx) ctx.repaint(); return r; });
   }
   function editDns(ctx, o = {}) {
+    if (WS.runtime?.hosted) return Promise.reject(Object.assign(new Error('Hosted DNS editing is unavailable.'), { code: 'NotSupported' }));
     const a = WS.net.adapter();
     const dns = a.dnsServers || [];
     const mode = select([['dhcp', 'Automatic (DHCP)'], ['manual', 'Manual']], a.dnsDhcp ? 'dhcp' : 'manual', () => paint(), { field: 'dnsmode' });
@@ -480,6 +525,7 @@
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, mode, d1, d2, err }); } }).then(r => { if (ctx) ctx.repaint(); return r; });
   }
   RENDER['network-advancedsettings'] = ctx => {
+    if (WS.runtime?.hosted) return sharedAdapters(ctx, true);
     const a = WS.net.adapter();
     return [h3('Network adapters'),
       expander({ title: a.name, desc: a.description, icon: 'ethernet', open: true, id: 'adapter',
@@ -681,5 +727,5 @@
 
   WS.apps.register({ id: 'settings', name: 'Settings', icon: IC.app, singleton: true, keywords: ['settings', 'ms-settings', 'pc settings', 'dark mode', 'windows update', 'rename', 'personalization', 'time zone'],
     launch, reuse: (w, args) => { if (args.page) w.settings.go(args.page); } });
-  WS.settings = { PAGES, renameDialog, editIp: o => editIp(null, o), editDns: o => editDns(null, o), contentDialog };
+  WS.settings = { PAGES, renameDialog, editIp: o => editIp(null, o), editDns: o => editDns(null, o), contentDialog, sharedAdapterPanel };
 })();

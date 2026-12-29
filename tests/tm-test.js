@@ -76,6 +76,51 @@
     const d1 = P.dump(sm.pid), d2 = P.dump(sm.pid);
     t('memory dumps go to %TEMP% as <name>.DMP, then <name> (2).DMP', d1.ok && d1.path === 'C:\\Users\\Administrator\\AppData\\Local\\Temp\\ServerManager.DMP' && d2.path.endsWith('ServerManager (2).DMP') && WS.fs.stat(d1.path).size > 100e6 && d1.shortPath.includes('ADMINI~1'));
     t('a protected process cannot be dumped', P.dump(one('csrss.exe').pid).code === 'AccessDenied');
+    /* ---------------- process dump access: token privileges and UAC ---------------- */
+    const originalSession = WS.session;
+    const originalRights = WS.state.security.userRights;
+    try {
+      const operatorSid = 'S-1-5-21-111111111-222222222-333333333-1100';
+      const operatorIdentity = {
+        loggedIn: true, user: 'operator', principalName: 'operator',
+        principalSid: operatorSid,
+        tokenSids: [operatorSid], accountAuthority: 'local'
+      };
+      WS.state.security.userRights = { ...originalRights, SeDebugPrivilege: ['*S-1-5-32-544'] };
+      WS.session = { ...operatorIdentity, uac: WS.sec.createUacTokenPair(operatorIdentity) };
+      const servicePid = one('spoolsv.exe').pid;
+      t('cross-account dump is denied without SeDebugPrivilege',
+        P.dump(servicePid).code === 'AccessDenied');
+      t('a token cannot enable a privilege it does not hold',
+        WS.sec.adjustTokenPrivilege(WS.session.uac.currentToken, 'SeDebugPrivilege').code === 'PrivilegeNotHeld');
+
+      const adminIdentity = { ...operatorIdentity, tokenSids: [operatorSid, 'S-1-5-32-544'] };
+      const adminPair = WS.sec.createUacTokenPair(adminIdentity);
+      t('UAC limited token cannot grant itself SeDebugPrivilege',
+        adminPair.adminApprovalMode
+          && WS.sec.adjustTokenPrivilege(adminPair.currentToken, 'SeDebugPrivilege').code === 'PrivilegeNotHeld');
+      WS.session = { ...adminIdentity, uac: adminPair };
+      t('UAC limited desktop process cannot dump another account',
+        P.dump(servicePid).code === 'AccessDenied');
+      WS.session.uac.currentToken = adminPair.linkedToken;
+      const beforePrivilege = adminPair.linkedToken.privileges.find(item => item.name === 'SeDebugPrivilege');
+      t('linked full token initially has SeDebugPrivilege disabled',
+        beforePrivilege?.enabled === false);
+      const privilegedDump = P.dump(servicePid);
+      t('the dump tool enables held SeDebugPrivilege and permits a cross-account dump',
+        privilegedDump.ok && beforePrivilege.enabled === true && !!WS.fs.stat(privilegedDump.path));
+
+      WS.state.security.userRights = { ...originalRights, SeDebugPrivilege: [] };
+      const revokedPair = WS.sec.createUacTokenPair(adminIdentity);
+      WS.session = { ...adminIdentity, uac: { ...revokedPair, currentToken: revokedPair.linkedToken } };
+      t('a new token after revoking SeDebugPrivilege cannot cross account boundaries',
+        P.dump(servicePid).code === 'AccessDenied');
+      t('SeDebugPrivilege does not override protected process restrictions',
+        P.dump(one('csrss.exe').pid).code === 'AccessDenied');
+    } finally {
+      WS.session = originalSession;
+      WS.state.security.userRights = originalRights;
+    }
     // live numbers
     const tot = P.sample();
     t('totals: CPU %, 4 GB memory, threads and handles', tot.cpu >= 0 && tot.cpu < 30 && tot.memory.totalKB === 4193780 && tot.memory.usedKB > 900000 && tot.memory.usedKB < tot.memory.totalKB && tot.threads > 300 && tot.processes === P.list().length - 1);
@@ -87,6 +132,188 @@
     t('after signing in again it does not start', !one('SecurityHealthSystray.exe') && !!one('explorer.exe'));
     P.setStartupEnabled('securityhealth', true);
     t('unknown startup apps are NotFound', P.setStartupEnabled('nope', true).code === 'NotFound');
+
+    /* ---------------- Service logon tokens and primary-token process creation ---------------- */
+    const savedServiceRights = WS.state.security.userRights;
+    try {
+      const existingRights = WS.state.security.userRights;
+      const explicitRights = { ...existingRights,
+        SeAssignPrimaryTokenPrivilege: ['*S-1-5-19'],
+        SeIncreaseQuotaPrivilege: ['*S-1-5-19']
+      };
+      WS.state.security.userRights = explicitRights;
+      WS.svc.define({ name: 'LabSourceSvc', display: 'Lab Source', startup: 'Manual', status: 'Stopped', logon: 'Local Service' });
+      WS.svc.define({ name: 'LabTargetSvc', display: 'Lab Target', startup: 'Manual', status: 'Stopped', logon: 'Network Service' });
+      t('start two services with issued service logon identities',
+        WS.svc.start('LabSourceSvc').ok && WS.svc.start('LabTargetSvc').ok
+          && WS.svc.logonToken('LabSourceSvc')?.logonTypeName === 'Service');
+      const sourceAtLogon = WS.svc.logonToken('LabSourceSvc');
+      t('Local Service token receives assigned creation privileges, initially disabled',
+        sourceAtLogon?.privileges.some(p => p.name === 'SeAssignPrimaryTokenPrivilege' && !p.enabled)
+          && sourceAtLogon?.privileges.some(p => p.name === 'SeIncreaseQuotaPrivilege' && !p.enabled));
+      const sameToken = P.createServiceChild('LabSourceSvc', 'LabChildOwn.exe');
+      t('service creates a child using its own token without extra privileges',
+        sameToken.ok && sameToken.process.principalSid === 'S-1-5-19'
+          && sameToken.privilegesUsed.length === 0);
+      const delegated = P.createServiceChild('LabSourceSvc', 'LabChildOther.exe', 'LabTargetSvc');
+      t('service can create a child with an issued alternate service token after privilege checks',
+        delegated.ok && delegated.process.principalSid === 'S-1-5-20'
+          && delegated.process.logonTypeName === 'Service'
+          && delegated.privilegesUsed.includes('SeAssignPrimaryTokenPrivilege'));
+      t('SCM keeps issued service logon token isolated from returned copies',
+        WS.svc.logonToken('LabSourceSvc').privileges.some(p => p.name === 'SeAssignPrimaryTokenPrivilege' && p.enabled));
+      /* -------- authenticated service client impersonation -------- */
+      const clientImpersonation = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc');
+      t('a service can impersonate an authenticated local service client',
+        clientImpersonation.ok && clientImpersonation.token.tokenType === 'Impersonation'
+          && clientImpersonation.token.principalSid === 'S-1-5-20');
+      t('impersonated client identity is used for local access checks',
+        WS.sec.authorizeImpersonatedLocalAccess(clientImpersonation.token, ['S-1-5-20']).ok
+          && WS.sec.authorizeImpersonatedLocalAccess(clientImpersonation.token, ['S-1-5-19']).code === 'AccessDenied');
+      const identification = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc', 'Identification');
+      t('Identification-level tokens cannot authorize impersonated local access',
+        identification.ok && WS.sec.authorizeImpersonatedLocalAccess(identification.token, ['S-1-5-20']).code === 'BadImpersonationLevel');
+      t('Delegation is not silently treated as local impersonation',
+        WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc', 'Delegation').code === 'DelegationNotSupported');
+      t('an impersonation token is not a primary process creation token',
+        WS.sec.authorizeServicePrimaryToken(clientImpersonation.token, sourceAtLogon).code === 'InvalidServiceToken');
+      const threadResult = await WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          const accepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+          const denied = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-19'], request);
+          const nested = await WS.svc.withClientImpersonation(
+            'LabSourceSvc', 'LabTargetSvc', 'Impersonation',
+            async nestedRequest => WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], nestedRequest));
+          const outerRestored = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+          const opaque = Object.isFrozen(request) && !Object.prototype.hasOwnProperty.call(request, 'token');
+          return accepted.ok && denied.code === 'AccessDenied'
+            && nested.ok && nested.result.ok && outerRestored.ok && opaque;
+        });
+      t('nested request scopes have independent identities and restore the outer request',
+        threadResult.ok && threadResult.result === true);
+      t('a service-name-only access check cannot borrow another request identity',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']).code === 'NotImpersonating');
+      t('thread identity is restored after successful request',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']).code === 'NotImpersonating');
+      let caught = false;
+      let thrownContext = null;
+      try {
+        await WS.svc.withClientImpersonation('LabSourceSvc', 'LabTargetSvc', 'Impersonation',
+          async request => { thrownContext = request; throw new Error('simulated service failure'); });
+      } catch (error) { caught = error.message === 'simulated service failure'; }
+      t('request impersonation is opaque and revoked after a thrown exception',
+        caught && thrownContext && Object.isFrozen(thrownContext)
+          && !Object.prototype.hasOwnProperty.call(thrownContext, 'token')
+          && WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], thrownContext).code === 'NotImpersonating');
+      const identified = await WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Identification',
+        async request => WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request));
+      t('Identification level cannot authorize a local resource access',
+        identified.ok && identified.result.code === 'BadImpersonationLevel');
+      let resumeFirst;
+      let resumeSecond;
+      let enterFirst;
+      let enterSecond;
+      const firstReady = new Promise(resolve => { enterFirst = resolve; });
+      const secondReady = new Promise(resolve => { enterSecond = resolve; });
+      const pendingFirst = WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          enterFirst(request);
+          await new Promise(resolve => { resumeFirst = resolve; });
+          return WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+        });
+      const firstContext = await firstReady;
+      const pendingSecond = WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          enterSecond(request);
+          await new Promise(resolve => { resumeSecond = resolve; });
+          return WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+        });
+      const secondContext = await secondReady;
+      const firstAccepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], firstContext);
+      const secondAccepted = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], secondContext);
+      const noAmbientIdentity = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20']);
+      const wrongService = WS.svc.checkClientLocalAccess('LabTargetSvc', ['S-1-5-20'], firstContext);
+      t('two concurrent requests retain distinct, opaque and independently valid contexts',
+        firstContext !== secondContext && Object.isFrozen(firstContext) && Object.isFrozen(secondContext)
+          && !Object.prototype.hasOwnProperty.call(firstContext, 'token')
+          && !Object.prototype.hasOwnProperty.call(secondContext, 'token')
+          && firstAccepted.ok && secondAccepted.ok
+          && noAmbientIdentity.code === 'NotImpersonating'
+          && wrongService.code === 'NotImpersonating');
+      WS.svc.stop('LabSourceSvc');
+      const firstRevoked = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], firstContext);
+      const secondRevoked = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], secondContext);
+      resumeFirst();
+      resumeSecond();
+      const finishedFirst = await pendingFirst;
+      const finishedSecond = await pendingSecond;
+      t('stopping the service revokes every in-flight request context',
+        firstRevoked.code === 'ServiceNotRunning' && secondRevoked.code === 'ServiceNotRunning'
+          && finishedFirst.result.code === 'ServiceNotRunning'
+          && finishedSecond.result.code === 'ServiceNotRunning');
+      WS.svc.start('LabSourceSvc');
+      t('a stopped service does not reactivate old request contexts after restart',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], firstContext).code === 'NotImpersonating');
+      const active = WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc');
+      const begun = WS.sec.beginServiceThreadImpersonation('LabSourceSvc', active.token);
+      WS.svc.stop('LabSourceSvc');
+      t('stopping a service revokes opaque impersonation contexts',
+        begun.ok && Object.isFrozen(begun.context)
+          && !Object.prototype.hasOwnProperty.call(begun.context, 'token')
+          && WS.sec.currentServiceThreadToken('LabSourceSvc', begun.context) === null
+          && WS.sec.endServiceThreadImpersonation(begun.context).code === 'InvalidImpersonationContext');
+      WS.svc.start('LabSourceSvc');
+      let crashContext;
+      let resumeCrashRequest;
+      let enterCrashRequest;
+      const crashRequestReady = new Promise(resolve => { enterCrashRequest = resolve; });
+      const pendingCrashRequest = WS.svc.withClientImpersonation(
+        'LabSourceSvc', 'LabTargetSvc', 'Impersonation', async request => {
+          crashContext = request;
+          enterCrashRequest();
+          await new Promise(resolve => { resumeCrashRequest = resolve; });
+          return WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], request);
+        });
+      await crashRequestReady;
+      WS.svc.crash('LabSourceSvc');
+      const crashRevoked = WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], crashContext);
+      resumeCrashRequest();
+      const finishedCrashRequest = await pendingCrashRequest;
+      t('service crash revokes in-flight request identity',
+        crashRevoked.code === 'ServiceNotRunning'
+          && finishedCrashRequest.result.code === 'ServiceNotRunning');
+      WS.svc.start('LabSourceSvc');
+      t('service restart cannot revive a context revoked by a crash',
+        WS.svc.checkClientLocalAccess('LabSourceSvc', ['S-1-5-20'], crashContext).code === 'NotImpersonating');
+      const savedImpersonate = WS.state.security.userRights;
+      WS.svc.stop('LabSourceSvc');
+      WS.state.security.userRights = { ...savedImpersonate, SeImpersonatePrivilege: [] };
+      WS.svc.start('LabSourceSvc');
+      t('a new service logon without SeImpersonatePrivilege cannot impersonate another account',
+        WS.svc.impersonateServiceClient('LabSourceSvc', 'LabTargetSvc').code === 'PrivilegeNotEnabled');
+      WS.svc.stop('LabSourceSvc');
+      WS.state.security.userRights = savedImpersonate;
+      WS.svc.start('LabSourceSvc');
+      WS.svc.stop('LabSourceSvc');
+      t('stopping the source service removes the child processes and its session',
+        !WS.svc.logonToken('LabSourceSvc')
+          && !P.byKey('custom:' + sameToken.process.customId)
+          && !P.byKey('custom:' + delegated.process.customId));
+      WS.state.security.userRights = { ...existingRights,
+        SeAssignPrimaryTokenPrivilege: [],
+        SeIncreaseQuotaPrivilege: ['*S-1-5-19']
+      };
+      WS.svc.start('LabSourceSvc');
+      t('a fresh service token after policy revocation cannot launch with another account',
+        P.createServiceChild('LabSourceSvc', 'LabDenied.exe', 'LabTargetSvc').code === 'PrivilegeNotHeld');
+      t('same-token creation remains possible after revocation',
+        P.createServiceChild('LabSourceSvc', 'LabStillOwn.exe').ok);
+      WS.svc.stop('LabSourceSvc'); WS.svc.stop('LabTargetSvc');
+      WS.state.processes.custom = WS.state.processes.custom.filter(item => !item.id.startsWith('service-child-'));
+    } finally {
+      WS.state.security.userRights = savedServiceRights;
+    }
 
     /* ---------------- tasklist / taskkill / sc ---------------- */
     let o = await crun('tasklist');

@@ -16,7 +16,7 @@
   const WS = window.WS, U = WS.util, CAT = WS.gpoCatalog;
 
   WS.store.init('gp', s => {
-    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null }, prefs: {} };
+    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null, users: {} }, prefs: {}, hostedBaseline: null };
   });
 
   const DDP = '{31B2F340-016D-11D2-945F-00C04FB984F9}', DDCP = '{6AC1786C-016F-11D2-945F-00C04fB984F9}';
@@ -24,10 +24,19 @@
   const STATUS_LABEL = { AllSettingsEnabled: 'Enabled', UserSettingsDisabled: 'User configuration settings disabled', ComputerSettingsDisabled: 'Computer configuration settings disabled', AllSettingsDisabled: 'All settings disabled' };
   const LEVELS = ['GpoRead', 'GpoApply', 'GpoEdit', 'GpoEditDeleteModifySecurity', 'GpoCustom'];
   const LEVEL_LABEL = { GpoRead: 'Read', GpoApply: 'Read (from Security Filtering)', GpoEdit: 'Edit settings', GpoEditDeleteModifySecurity: 'Edit settings, delete, modify security', GpoCustom: 'Custom' };
-  const WK = { 'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users', 'S-1-5-9': 'NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS', 'S-1-5-18': 'NT AUTHORITY\\SYSTEM', 'S-1-3-0': 'CREATOR OWNER' };
+  const WK = {
+    'S-1-1-0': 'Everyone',
+    'S-1-5-6': 'NT AUTHORITY\\SERVICE',
+    'S-1-5-9': 'NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS',
+    'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+    'S-1-5-18': 'NT AUTHORITY\\SYSTEM',
+    'S-1-5-19': 'NT AUTHORITY\\LOCAL SERVICE',
+    'S-1-5-20': 'NT AUTHORITY\\NETWORK SERVICE',
+    'S-1-3-0': 'CREATOR OWNER'
+  };
   const ACCOUNT_MAP = { PasswordHistorySize: 'history', MaximumPasswordAge: 'maxAgeDays', MinimumPasswordAge: 'minAgeDays', MinimumPasswordLength: 'minLength', PasswordComplexity: 'complexity', ClearTextPassword: 'reversible', LockoutBadCount: 'lockoutThreshold', LockoutDuration: 'lockoutMinutes', ResetLockoutCount: 'lockoutWindowMinutes' };
 
-  const A = () => WS.state.ad;
+  const A = () => WS.runtime?.hosted ? null : WS.state.ad;
   const ieq = (a, b) => String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase();
   const now = () => new Date().toISOString();
   const fail = (code, error, extra) => Object.assign({ ok: false, code, error }, extra);
@@ -55,7 +64,9 @@
     SeIncreaseBasePriorityPrivilege: ['BUILTIN\\Administrators'], SeLoadDriverPrivilege: ['BUILTIN\\Administrators', 'BUILTIN\\Print Operators'],
     SeBatchLogonRight: ['BUILTIN\\Administrators', 'BUILTIN\\Backup Operators', 'BUILTIN\\Performance Log Users'], SeSecurityPrivilege: ['BUILTIN\\Administrators'],
     SeSystemEnvironmentPrivilege: ['BUILTIN\\Administrators'], SeProfileSingleProcessPrivilege: ['BUILTIN\\Administrators'], SeSystemProfilePrivilege: ['BUILTIN\\Administrators', 'NT SERVICE\\WdiServiceHost'],
-    SeUndockPrivilege: ['BUILTIN\\Administrators'], SeAssignPrimaryTokenPrivilege: ['NT AUTHORITY\\LOCAL SERVICE', 'NT AUTHORITY\\NETWORK SERVICE'],
+    SeUndockPrivilege: ['BUILTIN\\Administrators'],
+    SeImpersonatePrivilege: ['BUILTIN\\Administrators', 'NT AUTHORITY\\SERVICE', 'NT AUTHORITY\\LOCAL SERVICE', 'NT AUTHORITY\\NETWORK SERVICE'],
+    SeAssignPrimaryTokenPrivilege: ['NT AUTHORITY\\LOCAL SERVICE', 'NT AUTHORITY\\NETWORK SERVICE'],
     SeRestorePrivilege: ['BUILTIN\\Administrators', 'BUILTIN\\Backup Operators', 'BUILTIN\\Server Operators'], SeShutdownPrivilege: ['BUILTIN\\Administrators', 'BUILTIN\\Backup Operators', 'BUILTIN\\Server Operators', 'BUILTIN\\Print Operators'],
     SeTakeOwnershipPrivilege: ['BUILTIN\\Administrators'],
     RequireSignOrSeal: true, RequireSecuritySignature: true, EnableSecuritySignature: true, LDAPServerIntegrity: 1
@@ -240,7 +251,16 @@
         return { value: n };
       }
       case 'bool': return { value: typeof v === 'string' ? /^(1|true|enabled|yes)$/i.test(v) : !!v };
-      case 'audit': return { value: typeof v === 'number' ? v & 3 : (/success/i.test(v) ? 1 : 0) | (/failure/i.test(v) ? 2 : 0) };
+      case 'audit': {
+        // GptTmpl.inf serializes Event Audit values as decimal strings ("0".."3"),
+        // while the local editor supplies numbers and older imports may use labels.
+        const text = String(v == null ? '' : v).trim();
+        const numeric = /^\d+$/.test(text) ? Number(text) : null;
+        const value = typeof v === 'number' || numeric !== null
+          ? Number(v) & 3
+          : (/success/i.test(text) ? 1 : 0) | (/failure/i.test(text) ? 2 : 0);
+        return { value };
+      }
       case 'accounts': return { value: (Array.isArray(v) ? v : String(v).split(/[,;]/)).map(x => String(x).trim()).filter(Boolean) };
       case 'text': case 'multitext': return { value: String(v) };
       case 'select': {
@@ -753,7 +773,298 @@
     else WS.evt.write('System', { id: side === 'computer' ? 1500 : 1501, source: GP_SRC, message: `The Group Policy settings for the ${who} were processed successfully. There were no changes detected since the last successful processing of Group Policy.` });
   }
   /** What the client-side extensions do with the computer's resultant settings. */
-  function applyComputer(rs) {
+
+  /* Hosted policy application consumes the Host's resultant policy. It never
+   * reads WS.state.ad or reconstructs GPO links locally. The catalog translates
+   * known ADMX registry values into the same effective-setting shape used by
+   * existing shell / PowerShell policy checks. Unknown values remain visible
+   * in the applied registry projection without being guessed into a setting. */
+  function clonePolicyState(value) {
+    return value == null ? value : JSON.parse(JSON.stringify(value));
+  }
+  function captureHostedComputerBaseline() {
+    const logs = {};
+    for (const name of ['Application', 'Security', 'System']) {
+      const props = WS.evt && WS.evt.logProps ? WS.evt.logProps(name) : null;
+      if (props) logs[name] = { maxKB: props.maxKB, retention: props.retention, retainDays: props.retainDays, enabled: props.enabled };
+    }
+    const services = {};
+    for (const name of ['TermService', 'UmRdpService']) {
+      const item = WS.svc && WS.svc.get(name);
+      if (item) services[name] = { startup: item.startup, status: item.status };
+    }
+    return {
+      securityPolicy: clonePolicyState(WS.state.security && WS.state.security.policy),
+      userRights: clonePolicyState(WS.state.security && WS.state.security.userRights || {}),
+      auditPolicy: clonePolicyState(WS.state.events && WS.state.events.auditPolicy || {}),
+      logs, services,
+      system: { rdpEnabled: !!WS.state.system.rdpEnabled, rdpNla: !!WS.state.system.rdpNla },
+      firewallProfiles: clonePolicyState(WS.state.firewall && WS.state.firewall.profiles),
+      remoteDesktopRules: clonePolicyState((WS.state.firewall && WS.state.firewall.rules || []).filter(rule =>
+        String(rule.group || '').toLowerCase() === 'remote desktop'))
+    };
+  }
+  function restoreHostedComputerBaseline() {
+    const gp = WS.state.gp;
+    if (!gp.hostedBaseline) gp.hostedBaseline = captureHostedComputerBaseline();
+    const baseline = gp.hostedBaseline;
+    if (WS.state.security) {
+      if (baseline.securityPolicy) WS.state.security.policy = clonePolicyState(baseline.securityPolicy);
+      WS.state.security.userRights = clonePolicyState(baseline.userRights || {});
+      WS.store.changed('security');
+    }
+    if (WS.state.events) {
+      WS.state.events.auditPolicy = clonePolicyState(baseline.auditPolicy || {});
+      WS.store.changed('events');
+    }
+    for (const [name, props] of Object.entries(baseline.logs || {})) {
+      if (WS.evt && WS.evt.setLogProps) WS.evt.setLogProps(name, props);
+    }
+    for (const [name, service] of Object.entries(baseline.services || {})) {
+      if (!WS.svc) continue;
+      if (service.startup) WS.svc.setStartup(name, service.startup);
+      if (service.status === 'Running') WS.svc.start(name); else WS.svc.stop(name);
+    }
+    if (WS.sys && WS.sys.setRemoteDesktop) WS.sys.setRemoteDesktop(baseline.system.rdpEnabled, baseline.system.rdpNla);
+    if (baseline.firewallProfiles && WS.state.firewall) {
+      WS.state.firewall.profiles = clonePolicyState(baseline.firewallProfiles);
+      const savedRules = new Map((baseline.remoteDesktopRules || []).map(rule => [rule.name, rule]));
+      WS.state.firewall.rules = (WS.state.firewall.rules || []).map(rule =>
+        savedRules.has(rule.name) ? clonePolicyState(savedRules.get(rule.name)) : rule);
+      WS.store.changed('firewall');
+    }
+  }
+
+  const REGISTRY_POLICY_TYPES = {
+    1: 'REG_SZ', 2: 'REG_EXPAND_SZ', 3: 'REG_BINARY', 4: 'REG_DWORD',
+    5: 'REG_DWORD_BIG_ENDIAN', 7: 'REG_MULTI_SZ', 11: 'REG_QWORD'
+  };
+  function applyHostedRegistryPolicy(side, previousEntries, previousDeletedEntries, nextEntries, nextDeletedEntries, previousUserSid, userSid) {
+    if (!WS.registry) throw new Error('The virtual Windows Registry engine is not loaded.');
+    const gp = WS.state.gp;
+    gp.hostedRegistryBaseline = gp.hostedRegistryBaseline || { computer: {}, user: {} };
+    const baseline = gp.hostedRegistryBaseline[side] || (gp.hostedRegistryBaseline[side] = {});
+    const hiveFor = sid => side === 'computer' ? 'HKLM' : sid ? 'HKU\\' + sid : 'HKCU';
+    const pathOf = (entry, sid) => hiveFor(sid) + '\\' + entry.key;
+    const idOf = (entry, sid) => (side === 'user' ? String(sid || 'HKCU').toLowerCase() + '\\u0000' : '')
+      + String(entry.key).toLowerCase() + '\\u0000' + String(entry.valueName).toLowerCase();
+    const previousManaged = [...previousEntries, ...previousDeletedEntries];
+    const nextDeleted = [];
+    const nextDeletedIds = new Set();
+    const addDeleted = entry => {
+      const normalized = { key: entry.key, valueName: entry.valueName };
+      const id = idOf(normalized, userSid);
+      if (!nextDeletedIds.has(id)) {
+        nextDeletedIds.add(id);
+        nextDeleted.push(normalized);
+      }
+    };
+
+    // Restore the old resultant set before taking a new baseline. This is
+    // essential when a value changes from Set to Delete, or the user SID changes.
+    for (const entry of previousManaged) {
+      const id = idOf(entry, previousUserSid);
+      if (Object.prototype.hasOwnProperty.call(baseline, id)) {
+        WS.registry.restoreValue(pathOf(entry, previousUserSid), entry.valueName, baseline[id]);
+      }
+    }
+
+    // Expand delete-all directives against the virtual key after restoring the
+    // previous policy. Keep the expanded names so a later refresh can restore them.
+    for (const directive of nextDeletedEntries) {
+      if (directive.deleteAll === true || directive.valueName === '*') {
+        const keyPath = pathOf(directive, userSid);
+        for (const value of WS.registry.listValues(keyPath)) addDeleted({ key: directive.key, valueName: value.name });
+      } else {
+        addDeleted(directive);
+      }
+    }
+
+    const nextManaged = [...nextEntries, ...nextDeleted];
+    const nextIds = new Set(nextManaged.map(entry => idOf(entry, userSid)));
+
+    // Capture original values before either deletion or policy writes. A null
+    // baseline means the value did not exist and must remain absent on revoke.
+    for (const entry of nextManaged) {
+      const id = idOf(entry, userSid);
+      if (!Object.prototype.hasOwnProperty.call(baseline, id)) {
+        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName);
+      }
+    }
+
+    for (const entry of nextDeleted) {
+      WS.registry.deleteValue(pathOf(entry, userSid), entry.valueName);
+    }
+    for (const entry of nextEntries) {
+      const type = REGISTRY_POLICY_TYPES[entry.type];
+      if (!type) throw new TypeError('The resultant Registry.pol contains an unsupported registry type.');
+      WS.registry.setValue(pathOf(entry, userSid), entry.valueName, type, entry.data);
+    }
+
+    const previousIds = new Set(previousManaged.map(entry => idOf(entry, previousUserSid)));
+    for (const id of previousIds) if (!nextIds.has(id)) delete baseline[id];
+    WS.store.changed('registry', 'gp');
+    return nextDeleted;
+  }
+
+  function ensureHostedUserRecords(applied = WS.state.gp.applied) {
+    applied.users = applied.users || {};
+    // Migrate the previous single-user Hosted snapshot without losing its
+    // rollback baseline or its applied RSOP details.
+    const legacy = applied.user;
+    if (legacy && typeof legacy.userSid === 'string' && legacy.userSid
+      && !Object.prototype.hasOwnProperty.call(applied.users, legacy.userSid)) {
+      applied.users[legacy.userSid] = legacy;
+    }
+    return applied.users;
+  }
+
+  function applyHostedResultantPolicy(side, result, userSid = null) {
+    if (!WS.runtime?.hosted) throw new Error('Hosted resultant policy is only available in Hosted mode.');
+    if (!['computer', 'user'].includes(side) || !result || result.category !== side
+      || typeof result.targetObjectId !== 'string' || !Array.isArray(result.resultantPolicy)
+      || !Array.isArray(result.resultantSecurityTemplate)
+      || !Array.isArray(result.appliedGpos) || !Array.isArray(result.ignoredGpos)) {
+      throw new TypeError('The Host returned an invalid resultant Group Policy document.');
+    }
+    const equal = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+    const registry = result.resultantPolicy.map(entry => ({
+      key: entry.key, value: entry.valueName, valueName: entry.valueName, type: entry.type, data: entry.data,
+      winningGpoId: entry.winningGpoId, winningGpoName: entry.winningGpoName
+    }));
+    const settings = {};
+    for (const def of CAT.settings.filter(item => item.side === side && item.kind === 'policy' && item.reg)) {
+      let spec;
+      try { spec = CAT.splitReg(def.reg); } catch (_) { continue; }
+      const value = result.resultantPolicy.find(entry =>
+        equal(entry.key, spec.key) && equal(entry.valueName, spec.value));
+      if (!value) continue;
+      const raw = value.data;
+      let policyValue;
+      if (def.on != null && equal(raw, def.on)) {
+        policyValue = { state: 'Enabled', options: {} };
+      } else if (def.off != null && equal(raw, def.off)) {
+        policyValue = { state: 'Disabled', options: {} };
+      } else {
+        const optionDefs = (def.options || []).filter(option => option.reg === true || (typeof option.reg === 'string' && equal(option.reg, spec.value)));
+        const options = {};
+        if (optionDefs.length === 1) options[optionDefs[0].id] = raw;
+        policyValue = { state: 'Enabled', options };
+      }
+      // Match rsopSide()/snapshot() shape: effective() and policyOption()
+      // deliberately read the nested .value member.
+      settings[def.key] = {
+        value: policyValue,
+        gpo: value.winningGpoId,
+        gpoName: value.winningGpoName
+      };
+    }
+    for (const def of CAT.settings.filter(item => item.side === side && item.inf && item.kind !== 'policy')) {
+      const [section, name] = def.inf;
+      let entry;
+      let rawValue;
+      if (section === 'Registry Values') {
+        // GptTmpl.inf stores registry settings as MACHINE\\<key>\\<value>=<REG_TYPE>,<data>.
+        // The catalog's Registry Values name is a setting key, so resolve it through
+        // the same registry path table used by the SYSVOL writer.
+        const registryPath = REG_PATH[def.key];
+        if (!registryPath) continue;
+        const fullKey = registryPath[2] ? registryPath[0] : registryPath[0] + '\\' + def.key;
+        const expectedName = 'MACHINE\\' + fullKey;
+        entry = result.resultantSecurityTemplate.find(item =>
+          equal(item.section, section) && equal(item.name, expectedName));
+        if (!entry) continue;
+        const separator = entry.value.indexOf(',');
+        if (separator < 1) continue;
+        const registryType = Number(entry.value.slice(0, separator));
+        const registryData = entry.value.slice(separator + 1);
+        if (![1, 2, 3, 4, 7].includes(registryType)) continue;
+        rawValue = registryType === 4 ? Number(registryData) : registryData;
+        if (registryType === 4 && !Number.isSafeInteger(rawValue)) continue;
+      } else {
+        entry = result.resultantSecurityTemplate.find(item =>
+          equal(item.section, section) && equal(item.name, name));
+        if (!entry) continue;
+        rawValue = entry.value;
+        if ((def.kind === 'text' || def.kind === 'multitext') && rawValue.length >= 2
+          && rawValue.startsWith('"') && rawValue.endsWith('"')) {
+          rawValue = rawValue.slice(1, -1).replace(/""/g, '"');
+        }
+      }
+      const normalized = normalize(def, rawValue);
+      if (normalized.error) continue;
+      settings[def.key] = {
+        value: normalized.value,
+        gpo: entry.winningGpoId,
+        gpoName: entry.winningGpoName
+      };
+    }
+    const applied = result.appliedGpos.map(item => ({
+      id: item.gpoObjectId, name: item.displayName,
+      som: item.scopeDistinguishedName || item.scopeObjectId || '',
+      scopeObjectId: item.scopeObjectId || null,
+      linkOrder: item.linkOrder ?? null,
+      applicationOrder: item.applicationOrder ?? null,
+      enforced: !!item.enforced
+    }));
+    const filtered = result.ignoredGpos.map(item => ({
+      id: item.gpoObjectId, name: item.displayName || item.gpoObjectId,
+      som: item.scopeDistinguishedName || item.scopeObjectId || '',
+      scopeObjectId: item.scopeObjectId || null,
+      reason: item.reason
+    }));
+    const deletedValues = Array.isArray(result.deletedValues) ? result.deletedValues : [];
+    const signature = JSON.stringify({
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry, deletedValues
+    });
+    const appliedState = WS.state.gp.applied;
+    ensureHostedUserRecords(appliedState);
+    const userKey = side === 'user' ? String(userSid || '') : null;
+    if (side === 'user' && !userKey) {
+      throw new Error('User Group Policy cannot be applied without an authenticated target user SID.');
+    }
+    const current = side === 'user' ? (appliedState.users[userKey] || null) : appliedState[side];
+    const previousRegistry = current && Array.isArray(current.registry) ? current.registry : [];
+    const previousDeletedRegistry = current && Array.isArray(current.registryDeleted) ? current.registryDeleted : [];
+    const previousUserSid = current && current.userSid || null;
+    const changedNow = !current || current.sig !== signature;
+    if (side === 'computer' && changedNow) {
+      restoreHostedComputerBaseline();
+      applyComputer({ settings }, true);
+    }
+    const deletedRegistry = changedNow
+      ? applyHostedRegistryPolicy(side, previousRegistry, previousDeletedRegistry, registry,
+        Array.isArray(result.deletedValues) ? result.deletedValues : [], previousUserSid, userSid)
+      : previousDeletedRegistry;
+    const appliedRecord = {
+      time: now(), sig: signature, dn: null, name: result.targetObjectId,
+      targetObjectId: result.targetObjectId, applied, filtered, settings, registry,
+      registryDeleted: deletedRegistry, userSid, groups: []
+    };
+    if (side === 'user') {
+      appliedState.users[userKey] = appliedRecord;
+      appliedState.user = appliedRecord;
+    } else {
+      appliedState.computer = appliedRecord;
+    }
+    WS.store.changed('gp', 'gpresult');
+    return {
+      ok: true, changed: changedNow, side, targetObjectId: result.targetObjectId,
+      applied: applied.length, filtered: filtered.length,
+      configuredSettings: Object.keys(settings).length,
+      registryValues: registry.length
+    };
+  }
+  function activateHostedUserPolicy(userSid = null) {
+    const applied = WS.state.gp.applied;
+    const users = ensureHostedUserRecords(applied);
+    const key = typeof userSid === 'string' && userSid ? userSid : null;
+    applied.user = key ? (users[key] || null) : null;
+    WS.store.changed('gpresult');
+    return applied.user;
+  }
+
+  function applyComputer(rs, preserveUnspecified = false) {
     const S = k => (rs.settings[k] ? rs.settings[k].value : undefined);
     // account policies: domain-linked GPOs on a DC, the local policy on a workgroup server
     if (WS.sys.isDC() && A()) {
@@ -761,10 +1072,47 @@
       const p = A().policy;
       for (const [k, v] of Object.entries(acct)) p[ACCOUNT_MAP[k]] = v;
       WS.store.changed('ad');
-    } else if (!A()) {
+    } else if (!WS.sys.isDC() && !WS.state.system.domain) {
+      // Domain password/account policy belongs to the AD domain, not a member
+      // workstation's local SAM. Only a standalone machine applies this set locally.
       const p = WS.state.security.policy;
       for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) p[f] = S(k);
       WS.store.changed('security');
+    }
+    const userRights = preserveUnspecified
+      ? clonePolicyState(WS.state.security.userRights || {}) : {};
+    for (const [key, setting] of Object.entries(rs.settings)) {
+      const definition = CAT.get('computer', key);
+      if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
+        && Array.isArray(setting.value)) {
+        // Privilege Rights stores account names in the editor model but the
+        // applied LSA policy is SID-based. Resolve names at processing time so
+        // nested group membership is evaluated against the token's actual SIDs.
+        userRights[key] = setting.value.map(value => {
+          const raw = String(value || '').replace(/^\*/, '');
+          const resolved = resolvePrincipal(raw);
+          return resolved ? '*' + resolved.sid : String(value);
+        });
+      }
+    }
+    WS.state.security.userRights = userRights;
+    WS.store.changed('security');
+    const previousAuditPolicy = clonePolicyState(WS.state.events.auditPolicy || {});
+    const auditPolicy = preserveUnspecified
+      ? clonePolicyState(WS.state.events.auditPolicy || {}) : {};
+    for (const [key, setting] of Object.entries(rs.settings)) {
+      const definition = CAT.get('computer', key);
+      if (definition && definition.kind === 'audit' && definition.inf?.[0] === 'Event Audit') {
+        auditPolicy[key] = Number(setting.value) & 3;
+      }
+    }
+    WS.state.events.auditPolicy = auditPolicy;
+    WS.store.changed('events');
+    if (JSON.stringify(previousAuditPolicy) !== JSON.stringify(auditPolicy)
+      && Object.prototype.hasOwnProperty.call(auditPolicy, 'AuditPolicyChange')) {
+      WS.evt.audit(4719, 'Audit Policy Change', 'The system audit policy was changed.', [
+        ['Audit Policy', Object.entries(auditPolicy).map(([name, value]) => [name, value])]
+      ]);
     }
     // event logs
     for (const log of ['Application', 'Security', 'System']) {
@@ -847,14 +1195,28 @@
 
   /* background refresh: every 5 minutes on a DC (or the GPO's interval); 90 minutes elsewhere */
   setInterval(() => {
-    if (!WS.session || !WS.session.loggedIn || !WS.state.gp) return;
+    if (!WS.state.gp || !WS.runtime?.hosted && (!WS.session || !WS.session.loggedIn)) return;
     if (policyEnabled('computer', 'DisableBkGndGroupPolicy')) return;
     const a = WS.state.gp.applied.computer;
     const dcMin = policyOption('computer', 'GroupPolicyRefreshTimeDC', 'GroupPolicyRefreshTimeDC');
     const minutes = WS.sys.isDC() ? (dcMin != null ? dcMin : 5) : (policyOption('computer', 'GroupPolicyRefreshTime', 'GroupPolicyRefreshTime') || 90);
-    if (!a || Date.now() - new Date(a.time).getTime() >= Math.max(1, minutes) * 60000) refresh({ reason: 'background' });
+    if (a && Date.now() - new Date(a.time).getTime() < Math.max(1, minutes) * 60000) return;
+    if (WS.runtime?.hosted) {
+      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: WS.session?.loggedIn ? 'both' : 'computer' })
+        .catch(error => console.error('Hosted Group Policy background refresh failed', error));
+      return;
+    }
+    refresh({ reason: 'background' });
   }, 60000);
-  WS.sys.on('boot', () => { try { refresh({ target: 'computer', reason: 'boot' }); } catch (e) { console.error('Group Policy processing failed at boot', e); } });
+  WS.sys.on('boot', () => {
+    if (WS.runtime?.hosted) {
+      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'computer' })
+        .catch(error => console.error('Hosted computer Group Policy processing failed at boot', error));
+      return;
+    }
+    try { refresh({ target: 'computer', reason: 'boot' }); }
+    catch (error) { console.error('Group Policy processing failed at boot', error); }
+  });
 
   /* ---------------------------------------------------------------- SYSVOL */
   function policiesRoot() {
@@ -1035,7 +1397,7 @@
     permissions, filtering, setPermission, principal, resolvePrincipal, tokenSids,
     wmiFilters, wmiFilter, createWmiFilter, setWmiFilterProps, removeWmiFilter, setGpoWmiFilter, evalWql, wmiPass,
     starters, starter, createStarterFolder, createStarter, removeStarter, setStarterSetting,
-    rsop, loggedRsop, refresh, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
+    rsop, loggedRsop, refresh, applyHostedResultantPolicy, activateHostedUserPolicy, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
     applied: side => (WS.state.gp.applied || {})[side] || null,
     gpoDir, policiesRoot, backup, backups, restore, importSettings, restoreDefaults,
     statusLabel: s => STATUS_LABEL[s] || s

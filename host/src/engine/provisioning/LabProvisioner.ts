@@ -1,0 +1,240 @@
+import type {
+  LabRecord,
+  MachineDefinition,
+  MachineNetworkConfig,
+  MachineRuntimeState,
+  NetworkAttachmentDefinition,
+  NetworkInterfaceDefinition,
+  NetworkSegmentDefinition,
+  SubnetDefinition
+} from '../../types';
+import type { LabPackageSpec } from '../../labs/schema';
+import type { LabRepository } from '../../storage/LabRepository';
+import { hostPlugins } from '../plugins/PluginRegistry';
+import type { HostProvisionAction } from '../../labs/schema';
+
+function configureNic(
+  networks: LabRecord['runtimeState']['machineNetworks'],
+  action: Extract<HostProvisionAction, { action: 'network.configureNic' }>
+) {
+  const nic = Object.values(networks[action.machineId]?.interfaces ?? {})[0];
+  if (!nic) throw new Error('Provision target NIC is unavailable: ' + action.machineId);
+  nic.addresses = [{ address: action.ip, prefixLength: action.prefixLength, origin: 'static' }];
+  nic.dhcp = { enabled: false, state: 'disabled' };
+  nic.dnsServers = [...action.dns];
+}
+
+function slug(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80) || 'machine';
+}
+
+function macFor(index: number): string {
+  const value = Math.max(1, index) >>> 0;
+  return (
+    '02-AD-00-' +
+    [(value >>> 16) & 255, (value >>> 8) & 255, value & 255]
+      .map(part => part.toString(16).padStart(2, '0'))
+      .join('-')
+      .toUpperCase()
+  );
+}
+
+/**
+ * Builds a schemaVersion 5 LabRecord dynamically from any declarative LabPackageSpec.
+ * Supports 1..N machines of any MachineKind (windows-server, windows-workstation, linux-host)
+ * and multiple network segments.
+ */
+export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
+  if (spec.setup.hostActions.some(action => action.action === 'custom')) {
+    throw new Error('Custom Provision actions require prepareLabRecordFromSpec.');
+  }
+  const now = Date.now();
+  const labId = spec.id;
+
+  const segments: Record<string, NetworkSegmentDefinition> = {};
+  const subnets: Record<string, SubnetDefinition> = {};
+  for (const seg of spec.topology.segments) {
+    segments[seg.id] = {
+      id: seg.id,
+      labId,
+      name: seg.name,
+      kind: 'ethernet',
+      mtu: 1500,
+      description: `${seg.name} (${seg.cidr})`
+    };
+    const subnetId = `subnet-${slug(seg.id)}`;
+    subnets[subnetId] = {
+      id: subnetId,
+      labId,
+      cidr: seg.cidr,
+      addressFamily: 'ipv4',
+      description: `${seg.name} IPv4 subnet`
+    };
+  }
+
+  const machineDefinitions: Record<string, MachineDefinition> = {};
+  const machineRuntime: Record<string, MachineRuntimeState> = {};
+  const networkInterfaces: Record<string, NetworkInterfaceDefinition> = {};
+  const machineNetworks: Record<string, MachineNetworkConfig> = {};
+  const networkAttachments: Record<string, NetworkAttachmentDefinition> = {};
+  const nodes: Record<string, { x: number; y: number }> = {};
+
+  let macIndex = 1;
+  spec.topology.machines.forEach((machine, mIdx) => {
+    machineDefinitions[machine.id] = {
+      id: machine.id,
+      labId,
+      displayName: machine.displayName,
+      kind: machine.kind,
+      osProfileId: machine.osProfileId,
+      osProfileVersion: machine.osProfileVersion,
+      hardware: {
+        vcpu: machine.kind === 'windows-workstation' ? 2 : 2,
+        memoryMB: machine.kind === 'linux-host' ? 2048 : 4096
+      },
+      tags: machine.roleBadge ? [machine.roleBadge] : []
+    };
+
+    machineRuntime[machine.id] = {
+      machineId: machine.id,
+      revision: 0,
+      powerState: machine.initialPower,
+      bootState: machine.initialPower === 'running' ? 'ready' : 'off',
+      ownershipMode: 'legacy-isolated',
+      providerSnapshotRevision: 0
+    };
+
+    const interfaces: MachineNetworkConfig['interfaces'] = {};
+    machine.nics.forEach((nic, nicIdx) => {
+      const nicId = nicIdx === 0 ? `nic-${slug(machine.id)}` : `nic-${slug(machine.id)}-${nicIdx + 1}`;
+      const attachmentId = nicIdx === 0 ? `attachment-${slug(machine.id)}` : `attachment-${slug(machine.id)}-${nicIdx + 1}`;
+
+      networkInterfaces[nicId] = {
+        id: nicId,
+        labId,
+        machineId: machine.id,
+        name: nic.name || 'Ethernet',
+        macAddress: macFor(macIndex++),
+        adapterType: 'ethernet',
+        enabledByDefault: true
+      };
+
+      interfaces[nicId] = {
+        interfaceId: nicId,
+        interfaceIndex: nicIdx + 1,
+        adminState: 'up',
+        addresses: nic.ip
+          ? [{ address: nic.ip, prefixLength: nic.prefixLength ?? 24, origin: 'static' }]
+          : [],
+        dhcp: {
+          enabled: !nic.ip,
+          state: nic.ip ? 'disabled' : 'discovering'
+        },
+        dnsServers: [...(nic.dns ?? [])],
+        searchSuffixes: spec.domain ? [spec.domain] : []
+      };
+
+      networkAttachments[attachmentId] = {
+        id: attachmentId,
+        labId,
+        endpoint: { kind: 'machine-nic', interfaceId: nicId },
+        segmentId: nic.segmentId,
+        enabled: true
+      };
+    });
+
+    machineNetworks[machine.id] = {
+      interfaces,
+      routes: [],
+      arpCache: []
+    };
+
+    nodes[machine.id] = { x: 160 + mIdx * 240, y: 180 };
+  });
+
+  // Apply host-level network actions defined in setup.hostActions
+  for (const action of spec.setup.hostActions) {
+    if (action.action === 'network.configureNic') {
+      configureNic(machineNetworks, action);
+    }
+  }
+
+  return {
+    format: 'ad-lab',
+    schemaVersion: 5,
+    metadata: {
+      id: labId,
+      name: spec.title,
+      createdAt: now,
+      updatedAt: now,
+      blueprintRevision: 1,
+      runtimeRevision: 0,
+      layoutRevision: 1,
+      tags: ['winlab', spec.difficulty]
+    },
+    blueprint: {
+      labId,
+      machines: machineDefinitions,
+      networkInterfaces,
+      networkSegments: segments,
+      subnets,
+      networkDevices: {},
+      networkAttachments,
+      networkLinks: {}
+    },
+    runtimeState: {
+      machines: machineRuntime,
+      machineNetworks,
+      networkDevices: {},
+      networkRevision: 0,
+      networkEvents: [],
+      services: {},
+      serviceRevision: 0,
+      serviceEvents: [],
+      machineCapabilities: {},
+      forests: {},
+      domains: {},
+      directoryPartitions: {},
+      domainControllers: {},
+      directoryReplicas: {},
+      sysvolReplicas: {},
+      directoryRevision: 0,
+      directoryEvents: [],
+      directoryEventSequence: 0,
+      clock: { mode: 'realtime', simulatedNow: now, speed: 1, paused: false }
+    },
+    layout: {
+      nodes,
+      viewport: { x: 0, y: 0, zoom: 1 }
+    }
+  };
+}
+
+/**
+ * Resets a lab cleanly back to the fresh baseline generated from its LabPackageSpec,
+ * removing all persisted per-machine snapshots so machines re-run their setup actions.
+ */
+export async function resetLabToSpecBaseline(
+  spec: LabPackageSpec,
+  repository: LabRepository
+): Promise<LabRecord> {
+  return repository.resetLab(await prepareLabRecordFromSpec(spec));
+}
+
+/** Run extensions against an unpublished draft before committing the complete baseline. */
+export async function prepareLabRecordFromSpec(spec: LabPackageSpec): Promise<LabRecord> {
+  await hostPlugins.loadCapabilities(spec.capabilities);
+  const lab = buildLabRecordFromSpec({ ...spec, setup: { ...spec.setup, hostActions: [] } });
+  for (const action of spec.setup.hostActions) {
+    if (action.action === 'custom') {
+      const enabled = spec.capabilities.some(id => id.toLowerCase() === action.capability.toLowerCase());
+      const handler = enabled ? hostPlugins.getProvisionHandler(action.handler, [action.capability]) : undefined;
+      if (!handler) throw new Error('Provision capability or handler is unavailable: ' + action.handler);
+      await handler(structuredClone(action.parameters), lab);
+    } else {
+      configureNic(lab.runtimeState.machineNetworks, action);
+    }
+  }
+  if (lab.metadata.id !== spec.id) throw new Error('Provision handler changed the Lab identity.');
+  return lab;
+}

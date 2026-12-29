@@ -86,6 +86,9 @@
   /** Install-WindowsFeature. Returns { ok, success, restartNeeded: 'No'|'Yes', exitCode, featureResult: [nodes], error } */
   function install(ids, opts = {}) {
     const p = plan(ids, opts);
+    if ([...p.all].some(id => id === 'Hyper-V' || id.startsWith('Hyper-V-') || id.startsWith('RSAT-Hyper-V'))) {
+      return { ok: false, error: 'NotSupported: Hyper-V simulation is outside the scope of this lab platform.' };
+    }
     if (p.missing.length) return { ok: false, error: `ArgumentNotValid: The role, role service, or feature name is not valid: '${p.missing.join("', '")}'. The name was not found.` };
     if (!p.toInstall.length) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };
     const nodes = p.toInstall.map(id => C.get(id));
@@ -98,6 +101,7 @@
     if (needsReboot) WS.sys.requireReboot('features');
     WS.store.changed('features');
     for (const n of nodes) if (!n.reboot) fire('install', n.id);
+    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
     WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: 'The Windows Modules Installer service entered the running state.' });
     if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
     return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: nodes };
@@ -135,6 +139,7 @@
     st().postTasks = st().postTasks.filter(t => !set.has(t.feature));
     if (needsReboot) WS.sys.requireReboot('features');
     WS.store.changed('features');
+    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
     if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
     return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: [...set].map(id => C.get(id)) };
   }
@@ -147,6 +152,7 @@
       else { delete st().installed[id]; fire('uninstall', id); }
     }
     WS.store.changed('features');
+    if (WS.runtime && WS.runtime.hosted && WS.runtime.publishMachineFacts) WS.runtime.publishMachineFacts();
   });
 
   WS.features = {

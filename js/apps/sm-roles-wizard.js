@@ -179,7 +179,19 @@
     }
     async function toggleAdd(n, on) {
       if (!on) { [n, ...descendants(n)].forEach(x => sel.delete(x.id)); refreshAll(); return; }
-      if (n.staticIp && WS.net.adapter().dhcp) {
+      let dynamic = false;
+      if (n.staticIp) {
+        try {
+          dynamic = WS.runtime?.hosted
+            ? (await WS.net.shared.listInterfaces()).interfaces.some(item => item.configuration.dhcp.enabled)
+            : WS.net.adapter().dhcp;
+        } catch {
+          refreshAll();
+          await WS.ui.msgbox({ title, icon: 'warning', message: 'Unable to verify the lab network configuration. Try again.' });
+          return;
+        }
+      }
+      if (dynamic) {
         const r = await WS.ui.msgbox({ title, icon: 'warning', width: 470, message: 'Validation Results',
           detail: `This computer has dynamically assigned IP addresses. For reliable ${n.name} operation, you should use only static IP addresses.`, buttons: ['Continue', 'Cancel'] });
         if (r !== 'Continue') return;
@@ -320,8 +332,13 @@
         render: w => {
           w.data.rPool = F().radio('ssel', 'Select a server from the server pool', true);
           w.data.rVhd = F().radio('ssel', 'Select a virtual hard disk', false);
+          let ip = WS.runtime?.hosted ? 'Loading…' : WS.net.primaryIp() || '';
           const lv = WS.ui.listView({ columns: [{ key: 'name', label: 'Name', width: 200 }, { key: 'ip', label: 'IP Address', width: 150 }, { key: 'os', label: 'Operating System', width: 300 }],
-            rows: () => [{ id: 'local', name: WS.sys.fqdn(), ip: WS.net.primaryIp() || '', os: 'Microsoft Windows Server 2025 Datacenter Evaluation' }], multi: false });
+            rows: () => [{ id: 'local', name: WS.sys.fqdn(), ip, os: 'Microsoft Windows Server 2025 Datacenter Evaluation' }], multi: false });
+          if (WS.runtime?.hosted) WS.net.shared.addressSummary().then(
+            value => { ip = value || '—'; },
+            () => { ip = 'Unavailable'; }
+          ).then(() => { if (lv.el.isConnected) lv.refresh(); });
           lv.el.style.height = '150px'; lv.el.style.border = '1px solid #ababab';
           setTimeout(() => lv.select('local'), 0);
           return h('div.wz-text', h('p', `Select a server or a virtual hard disk on which to ${mode === 'add' ? 'install' : 'remove'} roles and features.`), w.data.rPool, w.data.rVhd,
@@ -334,7 +351,7 @@
         id: 'roles', nav: 'Server Roles', title: mode === 'add' ? 'Select server roles' : 'Remove server roles',
         render: () => {
           descEl = h('div.wz-desc', C.roots.role[0].desc);
-          rolesTree = featureTree(C.roots.role, model(showDesc));
+          rolesTree = featureTree(C.roots.role.filter(role => role.id !== 'Hyper-V'), model(showDesc));
           return h('div.wz-cols', h('div', h('div.wz-coltitle', mode === 'add' ? 'Select one or more roles to install on the selected server.' : 'To remove one or more installed roles from the selected server, clear their check boxes.'), h('div', 'Roles'), rolesTree.el),
             h('div', h('div.wz-coltitle', 'Description'), descEl));
         },

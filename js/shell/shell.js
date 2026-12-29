@@ -32,7 +32,7 @@
   const gpOn = (side, key) => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   const RESTRICTED = 'This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator.';
   const CPL_APPS = new Set(['control', 'sysdm', 'timedate', 'ncpa', 'firewall', 'appwiz', 'netcenter', 'settings']);
-  const MMC_APPS = new Set(['services', 'dsa', 'dnsmgmt', 'dhcpmgmt', 'eventvwr', 'compmgmt', 'diskmgmt', 'gpmc', 'gpme', 'gpedit', 'wf', 'lusrmgr', 'fsmgmt', 'devmgmt']);
+  const MMC_APPS = new Set(['services', 'dsa', 'dnsmgmt', 'dhcpmgmt', 'eventvwr', 'compmgmt', 'diskmgmt', 'gpmc', 'gpme', 'gpedit', 'wf', 'lusrmgr', 'fsmgmt', 'devmgmt', 'adsiedit']);
   const EXE = { notepad: 'notepad.exe', explorer: 'explorer.exe', terminal: 'windowsterminal.exe', powershell: 'powershell.exe', cmd: 'cmd.exe', servermanager: 'servermanager.exe', taskmgr: 'taskmgr.exe', regedit: 'regedit.exe', edge: 'msedge.exe', settings: 'systemsettings.exe', control: 'control.exe' };
   /** [title, message] when user policy blocks an app (Prohibit access to Control Panel, Remove Task Manager, Don't run specified Windows applications...). */
   function restricted(id) {
@@ -66,20 +66,44 @@
 
   /* ---------------- overlays ---------------- */
   const overlays = () => document.getElementById('overlays');
+  let lockGo = null, cleanupLock = null;
+  function disposeLock() { if (cleanupLock) cleanupLock(); }
   function showOverlay(cls, ...children) {
+    disposeLock();
     U.clear(overlays());
     const el = h('div.overlay.' + cls, ...children);
     overlays().appendChild(el);
     return el;
   }
-  function clearOverlay() { U.clear(overlays()); }
+  function clearOverlay() { disposeLock(); U.clear(overlays()); }
 
   function wallpaperStyle() { return getComputedStyle(document.getElementById('wallpaper')).background; }
   const now = () => (WS.sys.now ? WS.sys.now() : new Date());
+  function formatLogonId(id) {
+    if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
+    return '0x' + (id.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
+      + ':0x' + (id.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
+  }
+
+  function publishRuntimeLifecycle(machinePowerState, bootState, reason) {
+    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.publishLifecycle)) return;
+    try {
+      WS.runtime.publishLifecycle({
+        runtimeStatus: 'ready',
+        machinePowerState,
+        bootState,
+        reason: reason || undefined,
+        stateRevision: WS.runtime.snapshotRevision
+      });
+    } catch (error) {
+      if (WS.runtime.reportError) WS.runtime.reportError(error);
+    }
+  }
 
   /* ---------------- boot sequence ---------------- */
   async function boot(statusText) {
     closeFlyouts();
+    publishRuntimeLifecycle('starting', 'booting', 'boot-started');
     WS.wm.closeAll();
     document.getElementById('taskbar').style.display = 'none';
     const status = h('div.status', statusText || '');
@@ -88,10 +112,22 @@
       h('div.spinner', h('i'), h('i'), h('i'), h('i'), h('i')),
       status);
     await U.sleep(statusText ? 1800 : 2200);
-    WS.session.resume = false;
+    // A reboot destroys the prior LSA logon session. A later sign-in is
+    // a new logon, not an unlock of the pre-reboot desktop.
+    WS.session = { loggedIn: false, user: null, domain: null, logonTime: null, resume: false };
     WS.sys.onBoot();
     if (WS.wu) WS.wu.reset();
     if (WS.personal) WS.personal.apply();
+    if (WS.runtime && WS.runtime.hosted) {
+      const saved = await WS.store.save();
+      if (saved === false) {
+        throw new Error('The Host could not persist the Machine after boot.');
+      }
+      // Lifecycle restoration in the Host uses this fresh post-boot service
+      // snapshot, never the service facts captured before shutdown.
+      await WS.runtime.publishMachineFactsAndWait();
+      publishRuntimeLifecycle('running', 'ready', 'boot-complete');
+    }
     if (!WS.state.meta.oobeDone) return oobe();
     lock();
   }
@@ -124,10 +160,11 @@
   }
 
   /* Lock screen: Ctrl+Alt+Del can't be captured by a browser, so any key/click, Ctrl+Alt+End or the host bar's Ctrl+Alt+Delete unlocks. */
-  let lockGo = null;
   function lock() {
+    disposeLock();
     closeFlyouts();
     WS.session.loggedIn = false;
+    publishRuntimeLifecycle('running', 'ready', 'locked');
     document.getElementById('taskbar').style.display = 'none';
     const time = h('div.time'), date = h('div.date');
     const tick = () => { const d = now(); time.textContent = U.fmtTime(d).replace(/ [AP]M$/, ''); date.textContent = U.fmtLongDate(d).replace(/, \d{4}$/, ''); };
@@ -139,12 +176,24 @@
     const el = showOverlay('lock', h('div.bg', { style: { background: wallpaperStyle() } }), time, date,
       noCad ? h('div.hint', 'Click or press any key to sign in.') : h('div.hint', 'Press Ctrl+Alt+Delete to unlock.', h('small', '(In the browser: click, press any key, or use Ctrl+Alt+End)')));
     const go = e => {
-      if (e && e.type === 'keydown' && ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return; // wait for the full Ctrl+Alt+End chord
-      clearInterval(timer); document.removeEventListener('keydown', go); lockGo = null; legalNotice();
+      if (lockGo !== go) return; // Never react to a replaced lock overlay.
+      if (e && e.type === 'keydown' && ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+      disposeLock();
+      legalNotice();
     };
     lockGo = go;
     el.addEventListener('click', go);
-    setTimeout(() => { if (lockGo === go) document.addEventListener('keydown', go); }, 300);
+    const activationTimer = setTimeout(() => {
+      if (lockGo === go) document.addEventListener('keydown', go);
+    }, 300);
+    cleanupLock = () => {
+      clearInterval(timer);
+      clearTimeout(activationTimer);
+      document.removeEventListener('keydown', go);
+      el.removeEventListener('click', go);
+      lockGo = null;
+      cleanupLock = null;
+    };
   }
 
   /** Interactive logon: Message title/text for users attempting to log on - shown after Ctrl+Alt+Del, before the sign-in screen. */
@@ -160,53 +209,364 @@
   }
 
   function login() {
-    const pw = h('input', { type: 'password', placeholder: 'Password' });
+    // This is the simulated Windows sign-in UI. Keep browser password managers
+    // from injecting web credentials into local or domain logon prompts.
+    const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
     const msg = h('div.msg');
-    const user = WS.state.system.domain ? `${WS.state.system.domain.split('.')[0].toUpperCase()}\\Administrator` : 'Administrator';
-    // Interactive logon: Don't display last signed-in -> an empty user name box instead of the last user's tile
+    const system = WS.state.system;
+    const isMember = !!system.domain && !WS.sys.isDC();
+    const hostedMember = isMember && WS.runtime?.hosted;
+    // The DNS name is a valid fallback qualifier, unlike its first label.
+    const domainAuthority = system.domain && (hostedMember ? system.domain
+      : isMember ? system.domain.split('.')[0].toUpperCase() : WS.sys.netbiosDomain());
+    const defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
     const hideLast = gpComp('DontDisplayLastUserName') === true;
-    const name = hideLast ? h('input', { type: 'text', placeholder: 'User name', spellcheck: false }) : null;
+    // A member computer must allow both DOMAIN\user and .\local-user logons.
+    const name = isMember || hideLast ? h('input', {
+      type: 'text', placeholder: 'User name', spellcheck: false, autocomplete: 'off',
+      value: isMember ? defaultUser : ''
+    }) : null;
+    // The Host knows the member's joined domain even if its simulated DC is
+    // offline. Do not replace input the learner has already started editing.
+    let editedName = false;
+    if (name) {
+      // Focusing the field is the start of an explicit user edit. The
+      // asynchronous NetBIOS lookup must not replace its value between a
+      // browser's select-all and text insertion during username entry.
+      name.addEventListener('focus', () => { editedName = true; });
+      name.addEventListener('input', () => { editedName = true; });
+    }
+    const memberNetbios = hostedMember && WS.directory?.available()
+      ? WS.directory.joinStatus().then(status => {
+        // Join status is intentionally available before user authentication.
+        // Do not query the protected Directory Engine to resolve the logon
+        // authority while the sign-in screen has no Directory session.
+        const netbiosName = status?.domainNetbiosName;
+        if (!status?.joined || status.domainDnsName?.toLowerCase() !== system.domain?.toLowerCase()
+          || typeof netbiosName !== 'string' || !netbiosName) return null;
+        if (name?.isConnected && !editedName && name.value === defaultUser) {
+          name.value = netbiosName + '\\Administrator';
+        }
+        return netbiosName.toLowerCase();
+      }).catch(() => null)
+      : Promise.resolve(null);
     const submit = async () => {
-      if (name) {
-        const n = name.value.trim().toLowerCase(), d = WS.state.system.domain ? WS.state.system.domain.split('.')[0].toLowerCase() : null;
-        const okName = n === 'administrator' || (d && (n === `${d}\\administrator` || n === `administrator@${WS.state.system.domain.toLowerCase()}`)) || n === `${WS.state.system.computerName.toLowerCase()}\\administrator` || n === '.\\administrator';
-        if (!okName || pw.value !== WS.state.system.adminPassword) { msg.textContent = 'The user name or password is incorrect. Try again.'; pw.value = ''; pw.focus(); return; }
+      const attemptedName = name ? name.value.trim() : defaultUser;
+      const recordLogon = (id, account, accountDomain, identity = null, failureReason = null) => {
+        if (!WS.evt || !WS.evt.audit) return null;
+        const type = identity && Number.isSafeInteger(identity.logonType)
+          ? identity.logonType : WS.sec.LOGON_TYPES.Interactive;
+        const typeName = identity && identity.logonTypeName || ({
+          2: 'Interactive', 3: 'Network', 4: 'Batch', 5: 'Service', 6: 'Proxy',
+          7: 'Unlock', 8: 'NetworkCleartext', 9: 'NewCredentials', 10: 'RemoteInteractive',
+          11: 'CachedInteractive', 12: 'CachedRemoteInteractive', 13: 'CachedUnlock'
+        })[type] || 'Unknown';
+        const authType = identity && identity.authenticationType || '';
+        const authPackage = authType === 'kerberos' ? 'Kerberos'
+          : authType === 'local' || authType === 'cached-interactive' ? 'MSV1_0'
+            : authType ? 'Negotiate' : '-';
+        const authProcess = type === WS.sec.LOGON_TYPES.Interactive || type === WS.sec.LOGON_TYPES.CachedInteractive
+          ? 'User32' : typeName;
+        const logonId = formatLogonId(identity && identity.authenticationId);
+        const fields = [
+          ['Logon Information', [
+            ['Logon Type', type + ' (' + typeName + ')'],
+            ['Account Authority', identity && identity.accountAuthority || '-'],
+            ['Logon ID', logonId]
+          ]],
+          [id === 4624 ? 'New Logon' : 'Account For Which Logon Failed', [
+            ['Security ID', identity && identity.principalSid || 'S-1-0-0'],
+            ['Account Name', account || 'Administrator'],
+            ['Account Domain', identity && (identity.domainNetbiosName || identity.domain) || accountDomain || system.domain || WS.sys.name]
+          ]],
+          ['Process Information', [
+            ['Process Name', 'C:\\Windows\\System32\\winlogon.exe']
+          ]],
+          ['Network Information', [
+            ['Workstation Name', WS.sys.name],
+            ['Source Network Address', '-'],
+            ['Source Port', '-']
+          ]],
+          ['Detailed Authentication Information', [
+            ['Logon Process', authProcess],
+            ['Authentication Package', authPackage],
+            ['Transited Services', '-'],
+            ['Package Name (NTLM only)', '-'],
+            ['Key Length', '0']
+          ]]
+        ];
+        if (failureReason) fields.push(['Failure Information', [
+          ['Failure Reason', failureReason],
+          ['Status', failureReason === 'The requested logon type is not granted.' ? '0xC000015B' : '0xC000006D'],
+          ['Sub Status', '0x00000000']
+        ]]);
+        return WS.evt.audit(id, 'Logon',
+          id === 4624 ? 'An account was successfully logged on.' : 'An account failed to log on.',
+          fields, id === 4625 ? 'failure' : 'success');
+      };
+      const genericFailure = () => {
+        recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, 'Unknown account or invalid credentials.');
+        msg.textContent = 'The user name or password is incorrect. Try again.';
+        pw.value = ''; pw.focus();
+      };
+      if (!pw.value) { genericFailure(); return; }
+
+      let identity = null, accountName = attemptedName, accountDomain = system.domain || WS.sys.name;
+      try {
+        if (WS.runtime?.hosted && WS.sys.isDC() && WS.directory && WS.directory.available()) {
+          // Hosted DCs authenticate against the Host Directory, not the
+          // legacy in-browser AD snapshot (which is intentionally empty).
+          const authenticated = await WS.directory.signIn(attemptedName, pw.value);
+          if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
+            genericFailure(); return;
+          }
+          identity = { principalSid: authenticated.principalSid,
+            principalName: authenticated.principalName || attemptedName, loginName: attemptedName,
+            domain: authenticated.domainDnsName || system.domain,
+            tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
+            authenticationType: authenticated.authenticationType || 'host-directory',
+            accountAuthority: 'domain', logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
+          accountName = identity.principalName;
+          accountDomain = WS.directory.domain ? (await WS.directory.domain()).result.netbiosName : system.domain;
+          identity.domainNetbiosName = accountDomain;
+        } else if (WS.sys.isDC() && WS.ad) {
+          const verified = WS.ad.verify(attemptedName, pw.value);
+          if (!verified.ok) { genericFailure(); return; }
+          const user = WS.ad.resolveIdentity(verified.user, 'user');
+          const tokenSids = user ? [user.sid, ...WS.ad.memberOf(user, true).map(group => group.sid)].filter(Boolean) : [];
+          identity = { principalSid: user && user.sid || null, principalName: verified.user,
+            tokenSids, authenticationType: 'domain-interactive', accountAuthority: 'domain',
+            logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
+          accountName = verified.user;
+          accountDomain = WS.ad.netbios();
+        } else if (isMember) {
+          const raw = attemptedName || defaultUser;
+          const domainDns = system.domain.toLowerCase();
+          let domainUser = null, localUser = null;
+          if (raw.includes('@')) {
+            const at = raw.lastIndexOf('@');
+            if (raw.slice(at + 1).toLowerCase() === domainDns) domainUser = raw;
+            else if (at < 1) { genericFailure(); return; }
+            else { genericFailure(); return; }
+          } else if (raw.includes('\\')) {
+            const split = raw.indexOf('\\'), prefix = raw.slice(0, split).toLowerCase(), user = raw.slice(split + 1);
+            if (prefix === '.' || prefix === WS.sys.name.toLowerCase()) localUser = user;
+            else if (prefix === domainDns || prefix === (hostedMember ? await memberNetbios
+              : system.domain.split('.')[0].toLowerCase())) domainUser = user;
+            else { genericFailure(); return; }
+          } else domainUser = raw;
+          if (domainUser) {
+            const offline = async () => WS.sec && WS.sec.verifyCachedDomainLogon
+              ? WS.sec.verifyCachedDomainLogon(domainUser, pw.value, system.domain) : null;
+            if (!WS.directory || !WS.directory.available()) {
+              identity = await offline();
+              if (!identity) {
+                msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                pw.value = ''; pw.focus(); return;
+              }
+            } else {
+              let authenticated = null;
+              try {
+                authenticated = await WS.directory.signIn(domainUser, pw.value);
+              } catch (cause) {
+                // A verified DC can still be unreachable at the KDC service
+                // boundary. Only transport failures may use cached credentials;
+                // KDC pre-authentication / account errors must remain online denials.
+                const offlineCodes = new Set(['DC_LOCATOR_NO_VERIFIED_CANDIDATE', 'DOMAIN_CONTROLLER_UNAVAILABLE',
+                  'LDAP_SERVER_UNAVAILABLE', 'NETWORK_UNREACHABLE', 'DNS_NO_RECORDS',
+                  'KDC_TRANSPORT_FAILURE', 'KRB_CLIENT_TRANSPORT_FAILED']);
+                if (!cause || !offlineCodes.has(cause.code)) throw cause;
+                identity = await offline();
+                if (!identity) {
+                  msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                  pw.value = ''; pw.focus(); return;
+                }
+              }
+              if (!identity) {
+                if (!authenticated || authenticated.authenticated !== true || !authenticated.principalSid) {
+                  genericFailure(); return;
+                }
+                identity = { principalSid: authenticated.principalSid,
+                  principalName: authenticated.principalName || domainUser,
+                  loginName: domainUser,
+                  domain: authenticated.domainDnsName || system.domain,
+                  domainNetbiosName: authenticated.domainNetbiosName,
+                  tokenSids: Array.isArray(authenticated.tokenSids) ? authenticated.tokenSids.slice() : [],
+                  authenticationType: authenticated.authenticationType || 'ldap-simple-bind',
+                  accountAuthority: 'domain', logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive',
+                  serverAddress: authenticated.serverAddress,
+                  serverMachineId: authenticated.serverMachineId };
+              }
+            }
+            accountName = identity.principalName;
+            accountDomain = system.domain;
+          } else {
+            const verified = WS.local && WS.local.verify(localUser, pw.value);
+            if (!verified || !verified.ok) { genericFailure(); return; }
+            const localAccount = WS.local.user(verified.user);
+            if (!localAccount) { genericFailure(); return; }
+            identity = { principalSid: localAccount.sid, principalName: localAccount.name,
+              tokenSids: [localAccount.sid, ...WS.local.groupsOf(localAccount.name)
+                .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
+              authenticationType: 'local', accountAuthority: 'local',
+              logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
+            accountName = localAccount.name;
+            accountDomain = WS.sys.name;
+          }
+        } else {
+          const raw = attemptedName || 'Administrator';
+          const localName = raw.includes('\\') ? raw.slice(raw.indexOf('\\') + 1) : raw;
+          const verified = WS.local && WS.local.verify(localName, pw.value);
+          if (!verified || !verified.ok) { genericFailure(); return; }
+          const localAccount = WS.local.user(verified.user);
+          if (!localAccount) { genericFailure(); return; }
+          identity = { principalSid: localAccount.sid, principalName: localAccount.name,
+            tokenSids: [localAccount.sid, ...WS.local.groupsOf(localAccount.name)
+              .map(groupName => WS.local.group(groupName)).filter(Boolean).map(group => group.sid)],
+            authenticationType: 'local', accountAuthority: 'local',
+            logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
+          accountName = localAccount.name;
+          accountDomain = WS.sys.name;
+        }
+      } catch (cause) {
+        recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
+        msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
+          ? 'The Domain Controller is unavailable. Check the network connection and try again.'
+          : cause && cause.code === 'ACCOUNT_LOCKED'
+            ? 'The account is locked. Contact your network administrator.'
+            : cause && cause.code === 'ACCOUNT_DISABLED'
+              ? 'The account is disabled. Contact your network administrator.'
+              : 'The user name or password is incorrect. Try again.';
+        pw.value = ''; pw.focus(); return;
       }
-      if (pw.value !== WS.state.system.adminPassword) { msg.textContent = 'The user name or password is incorrect. Try again.'; pw.value = ''; pw.focus(); return; }
-      msg.textContent = 'Welcome';
-      await U.sleep(900);
+
+      // Domain group SIDs are cached independently of local group membership.
+      // Evaluate local groups now for logon rights, then expand them again when
+      // the new local session token is created.
+      const resuming = WS.session.resume === true && !!WS.session.principalSid && !!WS.session.authenticationId;
+      if (resuming) {
+        const lockedSession = WS.session;
+        const unlockIdentity = { ...identity, logonType: WS.sec.LOGON_TYPES.Unlock, logonTypeName: 'Unlock',
+          authenticationId: lockedSession.authenticationId };
+        if (!lockedSession.principalSid || identity.principalSid !== lockedSession.principalSid) {
+          recordLogon(4625, accountName, accountDomain, unlockIdentity,
+            'The credentials do not match the locked logon session.');
+          if (identity.accountAuthority === 'domain' && WS.directory && WS.directory.available()) {
+            await WS.directory.signOut().catch(() => null);
+          }
+          msg.textContent = 'These credentials do not match the account that locked this session.';
+          pw.value = ''; pw.focus(); return;
+        }
+        if (WS.evt && WS.evt.audit) WS.evt.audit(4801, 'Other Logon/Logoff Events',
+          'The workstation was unlocked.', [[
+            'Logon Information', [
+              ['Account Name', lockedSession.principalName || lockedSession.user],
+              ['Account Domain', lockedSession.domain],
+              ['Security ID', lockedSession.principalSid],
+              ['Logon ID', formatLogonId(lockedSession.authenticationId)],
+              ['Logon Type', '7 (Unlock)']
+            ]
+          ]]);
+        msg.textContent = 'Welcome';
+        await U.sleep(500);
+        resumeSession();
+        return;
+      }
+      const logonAuthorization = WS.sec.authorizeLogonType(identity, identity.logonType || WS.sec.LOGON_TYPES.Interactive);
+      if (!logonAuthorization.ok) {
+        recordLogon(4625, accountName, accountDomain, identity,
+          'The requested logon type is not granted.');
+        msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
+        pw.value = ''; pw.focus(); return;
+      }
+      identity.authenticationId = WS.sec.createLogonSessionId();
+      if (identity && identity.accountAuthority === 'domain' && !identity.isCachedLogon && !WS.sys.isDC()
+        && WS.sec && WS.sec.cacheDomainLogon) {
+        try { await WS.sec.cacheDomainLogon(identity, pw.value); }
+        catch (cause) { console.warn('Unable to update cached domain logon credentials', cause); }
+      }
+      recordLogon(4624, accountName, accountDomain, identity);
+      msg.textContent = identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome';
+      await U.sleep(500);
       if (WS.session.resume) { resumeSession(); return; }
-      startSession('Administrator');
-      // after an unexpected shutdown, the first administrator to sign in is asked why (Shutdown Event Tracker)
+      startSession(accountName, identity);
       if (WS.state.system.unexpectedShutdown && WS.shell.unexpectedShutdownTracker) setTimeout(() => WS.shell.unexpectedShutdownTracker(), 600);
     };
     pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
     if (name) name.addEventListener('keydown', e => { if (e.key === 'Enter') pw.focus(); });
     showOverlay('login',
       h('div.bg', { style: { background: wallpaperStyle(), zIndex: -1, filter: 'blur(20px)' } }),
-      h('div.avatar', { html: I.user }), name ? h('div.pw.user', name) : h('div.name', user),
+      h('div.avatar', { html: I.user }), name ? h('div.pw.user', name) : h('div.name', defaultUser),
       h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
       msg,
       h('div.reset', { onClick: resetLab }, 'Forgot the password? Reset the lab'));
-    setTimeout(() => (name || pw).focus(), 50);
+    // Hosted members resolve the NetBIOS authority asynchronously. Focus
+    // the password first so that lookup can finish before username editing;
+    // focusing the username then freezes the displayed value for that edit.
+    setTimeout(() => (hostedMember ? pw : name || pw).focus(), 50);
   }
 
   async function resetLab() {
+    if (WS.runtime?.hosted) {
+      await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Hosted Lab recovery is managed by the AD Lab Host. The Machine cannot reset the shared directory.' });
+      return;
+    }
     const r = await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Reset the entire lab to a fresh install?', detail: 'All changes, including the Administrator password, will be lost.', buttons: ['Reset', 'Cancel'] });
     if (r !== 'Reset') return;
     WS.store.reset();
     location.reload();
   }
 
-  function startSession(user) {
-    WS.session = { loggedIn: true, user, domain: WS.state.system.domain || WS.state.system.computerName, logonTime: new Date().toISOString() };
+  function startSession(user, identity = null) {
+    const sessionIdentity = identity ? { ...identity } : null;
+    if (sessionIdentity && sessionIdentity.accountAuthority === 'domain' && !WS.sys.isDC()) {
+      sessionIdentity.tokenSids = WS.sec.memberLogonTokenSids(
+        Array.isArray(sessionIdentity.tokenSids) ? sessionIdentity.tokenSids : [sessionIdentity.principalSid]);
+    }
+    WS.session = { loggedIn: true, user,
+      domain: sessionIdentity && sessionIdentity.accountAuthority === 'local' ? WS.state.system.computerName
+        : sessionIdentity && sessionIdentity.domain || WS.state.system.domain || WS.state.system.computerName,
+      logonTime: new Date().toISOString(), ...(sessionIdentity || {}),
+      // LSA creates a new AuthenticationId for each successful logon. A
+      // lock/unlock resumes this session and therefore does not call startSession.
+      authenticationId: sessionIdentity && sessionIdentity.authenticationId
+        || (WS.sec?.createLogonSessionId ? WS.sec.createLogonSessionId() : null) };
+    if (WS.sec && typeof WS.sec.createUacTokenPair === 'function') {
+      WS.session.uac = WS.sec.createUacTokenPair(WS.session);
+    }
     clearOverlay();
     if (WS.personal) WS.personal.apply();
     if (WS.proc) WS.proc.onLogon();
     const shellUp = !WS.proc || WS.proc.explorerRunning();
     document.getElementById('taskbar').style.display = shellUp ? '' : 'none';
-    // user policy is processed at sign-in (the computer's at boot)
-    if (WS.gpo) { try { WS.gpo.refresh({ target: 'user', reason: 'logon' }); } catch (e) { console.error('Group Policy processing failed at sign-in', e); } }
+    // User policy is processed at sign-in. Hosted mode must ask the Host
+    // Directory for the authenticated principal; it must never consult a local AD snapshot.
+    if (WS.runtime?.hosted) {
+      if (WS.protocol?.lsass && !WS.session.logonId) {
+        const localSid = WS.session.principalSid
+          || (WS.sec?.localUserSid ? WS.sec.localUserSid(user) : null)
+          || 'S-1-5-21-0-0-0-500';
+        const isAdmin = String(user || '').toLowerCase() === 'administrator'
+          || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
+            s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));
+        WS.protocol.lsass.registerSession({
+          username: user,
+          domain: WS.session.domain || WS.state.system.computerName,
+          principalSid: localSid,
+          logonType: 'Interactive',
+          authPackage: WS.session.authenticationType === 'kerberos' ? 'Kerberos' : 'NTLM',
+          logonServer: WS.state.system.computerName,
+          isAdmin
+        }).then(res => {
+          if (res?.session?.logonId) WS.session.logonId = res.session.logonId;
+        }).catch(() => {});
+      }
+      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
+        .catch(error => console.error('Hosted user Group Policy processing failed at sign-in', error));
+    } else if (WS.gpo) {
+      try { WS.gpo.refresh({ target: 'user', reason: 'logon' }); }
+      catch (error) { console.error('Group Policy processing failed at sign-in', error); }
+    }
     if (shellUp) { renderDesktop(); renderTaskbar(); }
     // Server Manager opens at sign-in, as on a real server (unless its Properties or Group Policy say not to)
     if (!(WS.state.servermanager && WS.state.servermanager.noAutoStart) && !gpOn('computer', 'DoNotOpenAtLogon')) WS.apps.launch('servermanager');
@@ -649,6 +1009,16 @@
   /** Lock keeps the session (windows stay open behind the lock screen), as on Windows. */
   function lockSession() {
     closeFlyouts();
+    if (WS.session && WS.session.loggedIn && WS.evt && WS.evt.audit) {
+      WS.evt.audit(4800, 'Other Logon/Logoff Events', 'The workstation was locked.', [[
+        'Logon Information', [
+          ['Account Name', WS.session.principalName || WS.session.user],
+          ['Account Domain', WS.session.domain],
+          ['Security ID', WS.session.principalSid],
+          ['Logon ID', formatLogonId(WS.session.authenticationId)]
+        ]
+      ]]);
+    }
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
     lock();
@@ -660,6 +1030,13 @@
   async function shutdown(restart, reason) {
     closeFlyouts();
     WS.sys.onShutdown(restart, reason);
+    if (WS.runtime && WS.runtime.hosted) {
+      const saved = await WS.store.save();
+      if (saved === false) {
+        throw new Error('The Host could not persist the Machine before shutdown.');
+      }
+    }
+    publishRuntimeLifecycle('stopping', restart ? 'restarting' : 'off', restart ? 'restart-requested' : 'shutdown-requested');
     WS.wm.closeAll();
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
@@ -670,6 +1047,7 @@
   }
   function poweredOff() {
     WS.session.loggedIn = false;
+    publishRuntimeLifecycle('stopped', 'off', 'powered-off');
     document.getElementById('taskbar').style.display = 'none';
     showOverlay('boot.off', h('div.status', { style: 'margin:0;color:#aaa' }, 'The virtual machine is turned off.'),
       h('button.btn', { onClick: () => boot() }, 'Start'));

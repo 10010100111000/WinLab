@@ -211,10 +211,19 @@
       const raw = s.path || WS.svc.pathOf(s.name);
       const exe = raw.replace(/^"/, '').replace(/".*$/, '').replace(/ -.*$/, '').replace(/ \/.*$/, '');
       const image = exe.replace(/^.*\\/, '');
-      const user = s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase();
+      const serviceToken = WS.svc.logonToken ? WS.svc.logonToken(s.name) : null;
+      const user = serviceToken
+        ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
+        : (s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase());
+      const tokenFields = serviceToken ? {
+        tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
+        logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
+        principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority
+      } : {};
       if (/^svchost\.exe$/i.test(image)) {
         const [cpu, mem] = SVCHOST_USE[s.name] || [0, 1400 + U.hashStr(s.name) % 2600];
-        add('svc:' + s.name, { image: 'svchost.exe', path: SYS32 + 'svchost.exe', description: 'Host Process for Windows Services', user, cpuBase: cpu, memBase: mem, threads: 4 + U.hashStr(s.name) % 12,
+        add('svc:' + s.name, { image: 'svchost.exe', path: SYS32 + 'svchost.exe', description: 'Host Process for Windows Services', user,
+          ...tokenFields, session: 0, cpuBase: cpu, memBase: mem, threads: 4 + U.hashStr(s.name) % 12,
           handles: 120 + U.hashStr(s.name) % 600, services: [s.name], parentKey: 'services', cmdLine: raw, critical: s.name === 'DcomLaunch' || s.name === 'RpcSs',
           defaultPriority: 'Normal' });
         continue;
@@ -224,7 +233,8 @@
       const own = OWN[image] || [s.display, 0, 4000, ''];
       const existing = out.find(p => p.key === 'own:' + image);
       if (existing) { existing.services.push(s.name); continue; }
-      const p = add('own:' + image, { image, path: exe, description: own[0], user, cpuBase: own[1], memBase: own[2], threads: 8 + U.hashStr(image) % 20, handles: 200 + U.hashStr(image) % 900,
+      const p = add('own:' + image, { image, path: exe, description: own[0], user, ...tokenFields, session: 0,
+        cpuBase: own[1], memBase: own[2], threads: 8 + U.hashStr(image) % 20, handles: 200 + U.hashStr(image) % 900,
         services: [s.name], parentKey: 'services', protected: own[3].includes('p'), cmdLine: raw, kind: 'background' });
       if (p && image === 'MsMpEng.exe') { // Defender's helpers run while the antivirus service does
         add('nissrv', { image: 'NisSrv.exe', description: 'Microsoft Network Realtime Inspection Service', user: 'LOCAL SERVICE', memBase: 3600, threads: 6, parentKey: 'services', protected: true, kind: 'background' });
@@ -235,15 +245,23 @@
     for (const c of custom()) {
       const w = c.startWith || 'boot';
       let key = 'custom:' + c.id;
+      const serviceToken = w.startsWith('service:') && WS.svc.logonToken
+        ? WS.svc.logonToken(c.processTokenService || w.slice(8)) : null;
       if (w.startsWith('service:')) { if (!WS.svc.isRunning(w.slice(8))) continue; }
       else if (w === 'logon' || w.startsWith('startup:')) {
         if (!rt.active) continue;
         if (w.startsWith('startup:')) { const e = startupList().find(x => x.id === w.slice(8)); if (!e || !e.enabledAtLogon) continue; }
         key += ':' + rt.logon;
       }
-      const user = c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
+      const user = serviceToken
+        ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
+        : c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
       add(key, { image: c.image, path: c.path || 'C:\\Program Files\\' + c.image, description: c.description || c.image.replace(/\.exe$/i, ''), company: c.company || '', version: c.version,
-        user, session: /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1, kind: c.kind || 'background', cpuBase: c.cpu || 0, memBase: c.mem || 4000, leakKBps: c.leakKBps || 0,
+        user, session: serviceToken ? 0 : /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1,
+        ...(serviceToken ? { tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
+          logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
+          principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority } : {}),
+        kind: c.kind || 'background', cpuBase: c.cpu || 0, memBase: c.mem || 4000, leakKBps: c.leakKBps || 0,
         disk: c.disk || 0, net: c.net || 0, threads: c.threads || 8, handles: c.handles || 240, status: c.status || 'Running', services: w.startsWith('service:') ? [w.slice(8)] : [],
         parentKey: w.startsWith('service:') ? 'services' : w === 'boot' ? 'services' : 'explorer', cmdLine: c.cmdLine || `"${c.path || c.image}"`, customId: c.id });
     }
@@ -498,10 +516,44 @@
   const canEfficiency = p => p.kind !== 'windows' && !p.protected && !p.critical && p.status !== 'Suspended' && p.key !== 'idle' && p.appId !== 'taskmgr';
 
   /* ---------------- memory dumps (Create memory dump file) ---------------- */
+  /**
+   * This slice models the access boundary for a full user-mode memory dump:
+   * same-account access is allowed; a different account requires an enabled
+   * SeDebugPrivilege in the caller's captured process token. Protected processes
+   * remain denied independently of SeDebugPrivilege.
+   *
+   * The dump tool enables an assigned-but-disabled privilege before use,
+   * as Windows tools can do with AdjustTokenPrivileges. This never grants
+   * privileges absent from the captured logon token.
+   */
+  function authorizeDumpAccess(p) {
+    const session = WS.session;
+    if (!session || !session.loggedIn || !session.uac || !session.uac.currentToken) {
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    }
+    const owner = String(p.user || '').replace(/^.*\\/, '').toLowerCase();
+    const principal = String(session.principalName || session.user || '').replace(/^.*\\/, '').toLowerCase();
+    const sameAccount = !!principal && owner === principal && p.session !== 0;
+    if (sameAccount) return { ok: true, privilegeUsed: null };
+    const decision = WS.sec && typeof WS.sec.adjustTokenPrivilege === 'function'
+      ? WS.sec.adjustTokenPrivilege(session.uac.currentToken, 'SeDebugPrivilege', true)
+      : { ok: false, code: 'PrivilegeNotHeld' };
+    if (!decision.ok) {
+      if (WS.evt && WS.evt.auditPrivilegeUse) WS.evt.auditPrivilegeUse('object', 'failure',
+        'SeDebugPrivilege', 'CreateProcessDump', [['Target Process', [['PID', String(p.pid)], ['Image', p.image]]]]);
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    }
+    if (WS.evt && WS.evt.auditPrivilegeUse) WS.evt.auditPrivilegeUse('object', 'success',
+      'SeDebugPrivilege', 'CreateProcessDump', [['Target Process', [['PID', String(p.pid)], ['Image', p.image]]]]);
+    return { ok: true, privilegeUsed: 'SeDebugPrivilege' };
+  }
+
   function dump(pid) {
     const p = get(pid);
     if (!p) return { ok: false, code: 'NotFound', error: `Cannot find a process with the process identifier ${pid}.` };
     if (p.protected || p.key === 'system') return denied(p);
+    const access = authorizeDumpAccess(p);
+    if (!access.ok) return { ...access, process: p };
     const dir = `C:\\Users\\${sessionUser()}\\AppData\\Local\\Temp`;
     WS.fs.ensureDir(dir);
     let path = `${dir}\\${p.name}.DMP`;
@@ -538,6 +590,34 @@
     return { ok: true };
   }
 
+  /**
+   * Create a simulated child process tied to a running service. To create
+   * it with another service's primary token, SCM must have issued both
+   * service logon tokens and the caller must pass privilege checks.
+   */
+  function createServiceChild(serviceName, image, targetServiceName = serviceName) {
+    const source = WS.svc.find(serviceName);
+    const target = WS.svc.find(targetServiceName);
+    if (!source || !target) return { ok: false, code: 'ServiceNotFound' };
+    const executable = String(image || '').trim();
+    if (!/^[\w.-]+\.exe$/i.test(executable)) {
+      return { ok: false, code: 'InvalidImage', error: 'A simple executable image name is required.' };
+    }
+    const permission = WS.svc.authorizeProcessAsUser(source.name, target.name);
+    if (!permission.ok) return permission;
+    const sequence = (rt.nextChildId = (rt.nextChildId || 0) + 1);
+    const id = 'service-child-' + sequence;
+    const child = {
+      id, image: executable, kind: 'background',
+      description: 'Service-created process', startWith: 'service:' + source.name,
+      processTokenService: target.name
+    };
+    WS.state.processes.custom.push(child);
+    WS.store.changed('processes');
+    const created = byKey('custom:' + id);
+    return { ok: !!created, process: created, privilegesUsed: permission.privilegesUsed };
+  }
+
   /* ---------------- sessions ---------------- */
   /** Sign-in: session processes and enabled startup apps start (locking and unlocking keeps the session). */
   function onLogon() {
@@ -555,7 +635,7 @@
 
   WS.proc = {
     list, get, find, byKey, kill, live, sample, totals, setPriority, setAffinity, setEfficiency, canEfficiency, dump, pidFor,
-    startupApps, setStartupEnabled, addStartup, addCustom, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
+    startupApps, setStartupEnabled, addStartup, addCustom, createServiceChild, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
     sessionActive: () => rt.active, accountDomain, PRIORITIES, NCPU, TOTAL_KB,
     /** addSource(fn): fn(add) adds derived processes on every list(); add(key, props) as in list(). isDead(key): ended and not re-created. */
     addSource: fn => sources.push(fn), isDead: key => rt.dead.has(key),
