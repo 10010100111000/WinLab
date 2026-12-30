@@ -22,7 +22,7 @@
   const inner = svg => svg.replace(/^<svg[^>]*>|<\/svg>$/g, '');
   const DOWN = '<circle cx="12" cy="12" r="3.6" fill="#fff"/><circle cx="12" cy="12" r="3" fill="#c42b1c"/><path d="M12 10.3v3.2M10.6 12.2l1.4 1.4 1.4-1.4" stroke="#fff" stroke-width="1" fill="none"/>';
   const ICON = {
-    app: s16('<rect x="1.5" y="3" width="13" height="10" rx="1.2" fill="#6b7785"/><rect x="2.6" y="4.2" width="10.8" height="3.4" fill="#fff"/><rect x="2.6" y="4.2" width="3" height="3.4" fill="#13238f"/><rect x="5.6" y="4.2" width="5.4" height="3.4" fill="#2f7fd8"/><rect x="11" y="4.2" width="2.4" height="3.4" fill="#1b1b1b"/><circle cx="12.2" cy="10.7" r=".8" fill="#4cff8a"/><path d="M3 10.7h6" stroke="#aab4bf"/>'),
+    app: I.diskmgmt,
     disk: I.disk, diskDown: s16(inner(I.disk) + DOWN), cdrom: I.cdrom, vol: I.drive, volSys: I.driveSystem
   };
 

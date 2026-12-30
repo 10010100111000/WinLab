@@ -84,7 +84,7 @@ function createSandbox() {
       { protocol: 'tcp', port: 88, serviceName: 'Kdc' },
       { protocol: 'tcp', port: 389, serviceName: 'NTDS' }
     ] } }) },
-    sys: { name: 'DC01', isDC: () => true },
+    sys: { name: 'DC01', isDC: () => true, view: () => ({ domain: 'contoso.local' }) },
     state: { system: { computerName: 'DC01', domain: 'contoso.local', build: 26100, installDate: '2026-01-01' } },
     session: { loggedIn: true, user: 'Administrator', domain: 'CONTOSO' },
     svc: {
@@ -127,13 +127,22 @@ function createSandbox() {
         }
       }),
       forest: async () => ({ result: { rootDomainDnsName: 'contoso.local' } }),
-      controllers: async () => ({
-        result: {
-          controllers: [
-            { id: 'dc-1', hostName: 'DC01', dnsHostName: 'dc01.contoso.local', siteName: 'Default-First-Site-Name', isGlobalCatalog: true, ipv4Address: '10.10.1.10', isPdcEmulator: true }
-          ]
+      domains: async () => ({ result: [{ id: 'dom-1', dnsName: 'contoso.local', netbiosName: 'CONTOSO' }] }),
+      controllers: async ({ domainId }) => {
+        assert.equal(domainId, 'dom-1');
+        return { result: [{
+          id: 'dc-1', hostName: 'DC01', dnsHostName: 'dc01.contoso.local', domainDnsName: 'contoso.local',
+          siteName: 'Default-First-Site-Name', isGlobalCatalog: true, ipv4Address: '10.10.1.10',
+          isPdcEmulator: true, promotionState: 'active'
+        }] };
+      },
+      locateController: async ({ domainDnsName }) => {
+        if (domainDnsName !== 'contoso.local') {
+          throw Object.assign(new Error('No verified DC for ' + domainDnsName), { code: 'DC_LOCATOR_NO_VERIFIED_CANDIDATE' });
         }
-      }),
+        return { selected: { dnsHostName: 'dc01.contoso.local', address: '10.10.1.10', dnsDomainName: domainDnsName,
+          dnsForestName: 'contoso.local', dcSiteName: 'Default-First-Site-Name', flags: 29 } };
+      },
       searchAll: async ({ filter }) => {
         if (filter?.op === 'present' && filter.attribute === 'servicePrincipalName') {
           return { objects: mockUsers.filter(u => (u.attributes.servicePrincipalName || []).length > 0) };
@@ -145,7 +154,7 @@ function createSandbox() {
         const list = type === 'group' ? mockGroups : mockUsers;
         return list.find(o => o.rdnValue.toLowerCase() === identity.toLowerCase()) || null;
       },
-      memberOf: async () => ({ result: { groups: [mockGroups[0]] } }),
+      memberOf: async () => ({ result: { groups: [{ group: mockGroups[0], membershipTypes: ['direct'] }] } }),
       members: async (id, recursive) => {
         assert.equal(recursive, false);
         assert.ok(mockGroups.some(group => group.id === id));
@@ -201,6 +210,16 @@ const nltest = await runNative(ctx, 'nltest', ['/dclist:contoso.local']);
 assert.equal(nltest.code, 0);
 assert.match(nltest.text, /dc01\.contoso\.local/);
 assert.match(nltest.text, /\[PDC\]/);
+
+const discovery = await runNative(ctx, 'nltest', ['/dsgetdc:contoso.local']);
+assert.equal(discovery.code, 0);
+assert.match(discovery.text, /dc01\.contoso\.local/);
+assert.match(discovery.text, /10\.10\.1\.10/);
+
+const failedDiscovery = await runNative(ctx, 'nltest', ['/dsgetdc:missing.local']);
+assert.equal(failedDiscovery.code, 1);
+assert.match(failedDiscovery.text, /No verified DC for missing\.local/);
+assert.doesNotMatch(failedDiscovery.text, /dc01\.contoso\.local/);
 
 // 5. setspn -Q */*
 const setspn = await runNative(ctx, 'setspn', ['-Q', '*/*']);

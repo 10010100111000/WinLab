@@ -223,7 +223,7 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
             eqIgnoreCase(obj.rdnAttribute, 'ou') && eqIgnoreCase(obj.rdnValue, linkedOu)
           ).map(obj => obj.id));
           if (Object.values(replica.linkedValues ?? {}).some(link =>
-            link.kind === 'gpo-link' && link.timeDeleted === undefined && !link.deactivatedByDeletionOf?.length &&
+            link.kind === 'gpo-link' && !link.timeDeleted && !link.deactivatedByDeletionOf?.length &&
             scopeIds.has(link.sourceObjectId) &&
             gpoIds.has(link.targetObjectId)
           )) {

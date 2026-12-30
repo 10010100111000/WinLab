@@ -1681,39 +1681,39 @@
     }
     if (!WS.domain) { io.writeLine('ERROR: Domain services are unavailable.'); return 1; }
     try {
-      const info = await WS.domain.getDomainInfo();
-      if (!info) {
-        io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN');
-        return 1;
-      }
       const dclistArg = argv.find(a => /^\/dclist(?::|$)/i.test(a));
       if (dclistArg) {
-        const dcs = await WS.domain.listDomainControllers();
-        io.writeLine(`Get list of DCs in domain '${info.dnsName}' from '\\\\${dcs[0]?.name || info.dnsName}'.`);
+        const dcs = await WS.domain.listDomainControllers(dclistArg.split(':')[1]);
+        if (!dcs.length) {
+          io.writeLine('ERROR: No domain controllers are registered for this domain.');
+          return 1;
+        }
+        io.writeLine(`Get list of DCs in domain '${dcs[0].domainDnsName}'.`);
         for (const dc of dcs) {
-          const flags = [dc.isPrimary ? '[PDC]' : '', dc.isGc ? '[GC]' : '', '[DS]'].filter(Boolean).join(' ');
-          io.writeLine(`    ${(dc.fqdn || dc.name).padEnd(32)} ${flags} [site: ${dc.site}]`);
+          if (!dc.dnsHostName) throw new Error('Directory server object is missing for domain controller ' + dc.id);
+          const flags = [dc.isPdcEmulator ? '[PDC]' : '', dc.isGlobalCatalog ? '[GC]' : '',
+            dc.promotionState === 'active' ? '[DS]' : `[${dc.promotionState}]`].filter(Boolean).join(' ');
+          io.writeLine(`    ${dc.dnsHostName.padEnd(32)} ${flags}${dc.siteName ? ` [site: ${dc.siteName}]` : ''}`);
         }
         io.writeLine('The command completed successfully');
         return 0;
       }
       const dsgetdcArg = argv.find(a => /^\/dsgetdc(?::|$)/i.test(a));
       if (dsgetdcArg) {
-        const domainName = dsgetdcArg.includes(':') ? dsgetdcArg.split(':')[1] : info.dnsName;
-        const disc = WS.directory?.discoverControllers ? await WS.directory.discoverControllers(domainName) : null;
-        const dc = disc?.ok && disc.result?.controller ? disc.result.controller : (await WS.domain.listDomainControllers())[0];
-        if (!dc) { io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN'); return 1; }
-        const flags = Array.isArray(dc.flags) ? dc.flags.join(' ') : [dc.isPrimary ? 'PDC' : '', dc.isGc ? 'GC' : '', 'DS'].filter(Boolean).join(' ');
-        io.writeLine(`           DC: \\\\${dc.fqdn || dc.name}`);
-        io.writeLine(`      Address: \\\\${dc.ipv4 || dc.address || ''}`);
-        io.writeLine(`     Dom Name: ${dc.domainDnsName || info.dnsName}`);
-        io.writeLine(`  Forest Name: ${dc.forestDnsName || info.forestName}`);
-        io.writeLine(` Dc Site Name: ${dc.site || dc.dcSiteName || ''}`);
+        const dc = await WS.domain.locateDomainController(dsgetdcArg.split(':')[1]);
+        const netlogonFlags = { PDC: 1, GC: 4, LDAP: 8, DS: 16, KDC: 32, TIMESERV: 64, CLOSEST: 128, WRITABLE: 256 };
+        const flags = Object.keys(netlogonFlags).filter(name => dc.flags & netlogonFlags[name]).join(' ');
+        io.writeLine(`           DC: \\\\${dc.dnsHostName}`);
+        io.writeLine(`      Address: \\\\${dc.address}`);
+        io.writeLine(`     Dom Name: ${dc.dnsDomainName}`);
+        io.writeLine(`  Forest Name: ${dc.dnsForestName}`);
+        io.writeLine(` Dc Site Name: ${dc.dcSiteName}`);
         io.writeLine(`        Flags: ${flags}`);
         io.writeLine('The command completed successfully');
         return 0;
       }
       if (argv.some(a => lc(a) === '/domain_trusts')) {
+        const info = await WS.domain.getDomainInfo();
         io.writeLine('List of domain trusts:');
         io.writeLine(`    0: ${info.netbiosName} ${info.dnsName} (NT 5) (Forest Tree Root) (Primary Domain) (Native)`);
         io.writeLine('The command completed successfully');

@@ -13,7 +13,7 @@
   const gpOn = (side, key) => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   const s20 = b => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2">${b}</svg>`;
   const IC = {
-    app: '<svg viewBox="0 0 32 32"><path d="M16 3l2.2 3.4 4-.8 1 4 3.8 1.6-1.6 3.8 2 3.5-3.6 2.1-.3 4.1-4-.3L16 29l-2.6-3.1-4 .3-.3-4.1L5.5 20l2-3.5L5.9 12.7l3.8-1.6 1-4 4 .8z" fill="#5b6b7d"/><circle cx="16" cy="16" r="5" fill="#fff"/><circle cx="16" cy="16" r="2.6" fill="#2f7fd8"/></svg>',
+    app: I.settings,
     system: s20('<rect x="2.5" y="3.5" width="15" height="10" rx="1"/><path d="M7 17h6M10 13.5V17"/>'),
     bluetooth: s20('<path d="M6 6.5l8 7-4 3.5V3l4 3.5-8 7"/>'),
     network: s20('<path d="M10 17a7 7 0 0 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c2 2.2 2.8 4.5 2.8 7s-.8 4.8-2.8 7c-2-2.2-2.8-4.5-2.8-7S8 5.2 10 3z"/>'),

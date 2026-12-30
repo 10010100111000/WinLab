@@ -11,7 +11,7 @@
   const gpOn = (side, key) => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   const s32 = b => `<svg viewBox="0 0 32 32">${b}</svg>`;
   const ICON = {
-    app: s32('<rect x="3" y="5" width="26" height="20" rx="2" fill="#fff" stroke="#5b6b7d" stroke-width="1.5"/><rect x="6" y="9" width="8" height="6" rx="1" fill="#2f7fd8"/><rect x="18" y="9" width="8" height="6" rx="1" fill="#2fb34b"/><rect x="6" y="17" width="8" height="5" rx="1" fill="#e3a21a"/><rect x="18" y="17" width="8" height="5" rx="1" fill="#c42b1c"/>'),
+    app: I.control,
     system: s32('<path d="M16 3l11 4v8c0 7-5 12-11 14C10 27 5 22 5 15V7z" fill="#2f7fd8"/><path d="M16 3v26c6-2 11-7 11-14V7z" fill="#1f5fae"/><path d="M11 16l4 4 7-8" fill="none" stroke="#fff" stroke-width="2.4"/>'),
     network: s32('<circle cx="16" cy="16" r="12" fill="#4ea5ef"/><path d="M4 16h24M16 4c4 4 5 8 5 12s-1 8-5 12c-4-4-5-8-5-12s1-8 5-12z" fill="none" stroke="#fff" stroke-width="1.5"/>'),
     hardware: s32('<rect x="4" y="9" width="24" height="15" rx="2" fill="#5b6b7d"/><rect x="8" y="5" width="16" height="6" rx="1" fill="#9aa6b3"/><circle cx="24" cy="20" r="1.6" fill="#2fb34b"/>'),

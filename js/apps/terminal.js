@@ -72,5 +72,5 @@
     ['terminal', 'Windows Terminal', 'ps', ['terminal', 'wt', 'console']],
     ['powershell', 'Windows PowerShell', 'ps', ['powershell', 'ps', 'console', 'sconfig']],
     ['cmd', 'Command Prompt', 'cmd', ['cmd', 'command', 'console']]
-  ]) WS.apps.register({ id, name, icon: WS.icons.powershell, keywords, launch: args => launch({ ...args, profile: id === 'terminal' ? args.profile : profile }) });
+  ]) WS.apps.register({ id, name, icon: id === 'cmd' ? WS.icons.cmd : WS.icons.powershell, keywords, launch: args => launch({ ...args, profile: id === 'terminal' ? args.profile : profile }) });
 })();

@@ -187,7 +187,7 @@ export function projectLabToBloodHoundGraph(
       if (!objectsById.has(obj.id)) objectsById.set(obj.id, obj);
     }
     for (const link of Object.values(replica.linkedValues)) {
-      if (link.timeDeleted != null || (link.deactivatedByDeletionOf && link.deactivatedByDeletionOf.length > 0)) {
+      if (link.timeDeleted || (link.deactivatedByDeletionOf && link.deactivatedByDeletionOf.length > 0)) {
         continue;
       }
       if (link.kind !== 'member' && link.kind !== 'gpo-link') continue;

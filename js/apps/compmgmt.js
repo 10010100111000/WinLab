@@ -15,7 +15,7 @@
   const s16 = b => `<svg viewBox="0 0 16 16">${b}</svg>`;
   const inner = svg => svg.replace(/^<svg[^>]*>|<\/svg>$/g, '');
   const ICON = {
-    app: s16(inner(I.computer) + '<circle cx="12.3" cy="11.8" r="3.2" fill="#fff"/><circle cx="12.3" cy="11.8" r="2.6" fill="#8a97a6"/><circle cx="12.3" cy="11.8" r="1" fill="#fff"/><path d="M12.3 8.6v1.1M12.3 13.9v1.1M9.1 11.8h1.1M14.4 11.8h1.1" stroke="#8a97a6" stroke-width="1.1"/>'),
+    app: I.compmgmt,
     tools: s16('<path d="M3 13l6.5-6.5M10 2.5a3 3 0 0 0 3.5 3.5l-1.2 1.2-2.8-.2-.2-2.8z" fill="#8a97a6" stroke="#5b6b7d" stroke-width="1"/><path d="M2.3 12.2l1.5 1.5" stroke="#c98a00" stroke-width="2.4" stroke-linecap="round"/>'),
     storage: I.disk, apps: I.services, task: I.task,
     perf: s16('<rect x="1.5" y="2.5" width="13" height="10" rx="1" fill="#fff" stroke="#6b7c8f"/><path d="M3 10l2.5-3 2 2 3-4 2.5 3" fill="none" stroke="#0f7b0f" stroke-width="1.3"/>'),

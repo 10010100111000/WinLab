@@ -98,11 +98,8 @@
     const obj = await WS.directory.findIdentity(identity, 'user');
     if (!obj) return null;
     const user = mapUser(obj);
-    let groups = [];
-    const res = await WS.directory.memberOf(obj.id, false);
-    const list = Array.isArray(res?.result?.groups) ? res.result.groups
-      : Array.isArray(res?.result) ? res.result : [];
-    groups = list.map(g => String(attrOne(g, 'sAMAccountName', g.rdnValue || g.name || g.distinguishedName || '')));
+    const { result: { groups: rows } } = await WS.directory.memberOf(obj.id);
+    const groups = rows.map(({ group }) => String(attrOne(group, 'sAMAccountName', group.rdnValue)));
     return { ...user, groups };
   }
 
@@ -134,19 +131,24 @@
     return { ...group, members };
   }
 
-  async function listDomainControllers() {
-    const res = await WS.directory.controllers();
-    const list = Array.isArray(res?.result?.controllers) ? res.result.controllers
-      : Array.isArray(res?.result) ? res.result : [];
-    return list.map(dc => ({
-      id: dc.id,
-      name: dc.hostName || dc.computerName || dc.dnsHostName?.split('.')[0] || dc.id,
-      fqdn: dc.dnsHostName || dc.hostName || '',
-      site: dc.siteName || 'Default-First-Site-Name',
-      isGc: Boolean(dc.isGlobalCatalog),
-      ipv4: dc.ipv4Address || dc.address || '',
-      isPrimary: Boolean(dc.isPdcEmulator || dc.fsmoRoles?.includes?.('PdcEmulator'))
-    }));
+  function requireDomainName(name) {
+    const requested = (name ?? WS.sys.view().domain)?.trim();
+    if (!requested) throw Object.assign(new Error('Specify a domain or join this computer to a domain.'), { code: 'DIRECTORY_NOT_FOUND' });
+    return requested;
+  }
+
+  async function listDomainControllers(name) {
+    const requested = requireDomainName(name).replace(/\.$/, '').toLowerCase();
+    const { result: domains } = await WS.directory.domains();
+    const domain = domains.find(item => item.dnsName.toLowerCase() === requested || item.netbiosName.toLowerCase() === requested);
+    if (!domain) throw Object.assign(new Error('Domain not found: ' + requested), { code: 'DIRECTORY_NOT_FOUND' });
+    const { result: controllers } = await WS.directory.controllers({ domainId: domain.id });
+    return controllers;
+  }
+
+  async function locateDomainController(name) {
+    const { selected } = await WS.directory.locateController({ domainDnsName: requireDomainName(name) });
+    return selected;
   }
 
   async function listSpns(options = {}) {
@@ -236,7 +238,7 @@
     getUser,
     listGroups,
     getGroup,
-    listDomainControllers,
+    listDomainControllers, locateDomainController,
     listSpns,
     getPasswordPolicy,
     joinDomain,

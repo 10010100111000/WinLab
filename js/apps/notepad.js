@@ -6,7 +6,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util, F = WS.ui.f;
-  const ICON = '<svg viewBox="0 0 16 16"><rect x="2.5" y="1.5" width="11" height="13" rx="1" fill="#fff" stroke="#3a7bd5"/><path d="M2.5 4h11" stroke="#3a7bd5" stroke-width="1.6"/><path d="M4.5 7h7M4.5 9h7M4.5 11h5" stroke="#8a97a6"/></svg>';
+  const ICON = WS.icons.notepad;
   const FILTERS = [{ label: 'Text Documents (*.txt)', ext: ['.txt'] }, { label: 'All Files (*.*)', ext: ['*'] }];
 
   function launch(args = {}) {

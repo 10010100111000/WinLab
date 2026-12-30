@@ -1,6 +1,6 @@
 /* MMC frame: the Microsoft Management Console shell every .msc tool reuses.
  *
- * WS.mmc.create({ app, title, icon, width, height, maximized, nodes, select, topics, actionsPane: 'more' | 'full', treeWidth (px),
+ * WS.mmc.create({ app, title, icon, width, height, maximized, nodes, select, topics, actionsPane: 'more' | 'full', treeWidth (px), actionsWidth (px),
  *                 fileMenu(mmc), viewMenu(mmc), onClose })  -> mmc
  *   nodes: array or () => array of scope (console tree) nodes:
  *     { id, label, icon, iconOpen, children, hasChildren, expanded, description,
@@ -54,7 +54,7 @@
     const descBar = h('div.mmc-desc');
     const resultBody = h('div.mmc-rbody');
     const resultTabs = h('div.mmc-rtabs');
-    const actionsPane = h('div.mmc-actions');
+    const actionsPane = h('div.mmc-actions', o.actionsWidth ? { style: { width: o.actionsWidth + 'px' } } : null);
     const status = h('div.mmc-status');
     const split1 = h('div.mmc-split'), split2 = h('div.mmc-split');
     resultPane.appendChild(descBar); resultPane.appendChild(resultBody); resultPane.appendChild(resultTabs);

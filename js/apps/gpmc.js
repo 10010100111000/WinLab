@@ -7,6 +7,34 @@
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons, F = WS.ui.f, G = WS.gpo;
   const TITLE = 'Group Policy Management';
+  /* Scoped presentation fixes for this console window only (MMC density,
+     light-blue selection, real checkbox, tab/action-pane overflow). */
+  if (!document.getElementById('gpmc-scoped-style')) {
+    const style = document.createElement('style');
+    style.id = 'gpmc-scoped-style';
+    style.textContent = [
+      '.gpmc-domain-window{color-scheme:light}',
+      '.gpmc-domain-window .mmc{font-size:12px;line-height:1.3}',
+      '.gpmc-domain-window .tv-row{height:19px;min-width:0}',
+      '.gpmc-domain-window .lv-row{height:20px}',
+      '.gpmc-domain-window .tv-row.sel,.gpmc-domain-window .lv-row.sel{background:#cce8ff;border-color:#99d1ff}',
+      '.gpmc-domain-window .gpmc-head{padding:6px 10px 4px;font-size:15px}',
+      '.gpmc-domain-window .gpmc-tabs{overflow-x:auto;overflow-y:hidden;flex-wrap:nowrap;scrollbar-width:thin;padding:0 6px}',
+      '.gpmc-domain-window .gpmc-tab{flex:none;white-space:nowrap;padding:3px 9px}',
+      '.gpmc-domain-window .gpmc-tabbody{padding:8px 10px}',
+      '.gpmc-domain-window .gpmc-list .lv-hc.fill{display:none}',
+      '.gpmc-domain-window .act-item{height:auto;min-height:22px}',
+      '.gpmc-domain-window .act-lbl,.gpmc-domain-window .act-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.gpmc-domain-window .chk{gap:5px;margin:3px 0}',
+      '.gpmc-domain-window .chk input[type=checkbox]{appearance:none;-webkit-appearance:none;width:13px;height:13px;flex:none;margin:0;border:1px solid #6b6b6b;border-radius:2px;background:#fff;cursor:default}',
+      '.gpmc-domain-window .chk input[type=checkbox]:checked{background-color:#0067c0;border-color:#0067c0;background-image:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 10 10%27%3E%3Cpath d=%27M1.5 5.5L4 8L8.5 2%27 fill=%27none%27 stroke=%27white%27 stroke-width=%271.8%27/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:10px}',
+      '.gpmc-domain-window .gpmc-namecell{display:flex;align-items:center;gap:5px;min-width:0}',
+      '.gpmc-domain-window .gpmc-namecell svg{width:16px;height:16px;flex:none}',
+      '.gpmc-domain-window .gpmc-namecell span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.gpmc-domain-window .gpmc-delbtns{display:flex;gap:6px;margin:8px 0 2px}'
+    ].join('\n');
+    document.head.appendChild(style);
+  }
   const ICON = { gpmc: I.gpmc, gpo: I.gpo };
   const field = (name, control) => {
     const el = control.input || control;
@@ -60,6 +88,8 @@
     show(0);
     return { el: root, refresh: () => { const i = current; current = -1; show(i); } };
   }
+
+  const nameCell = (icon, text) => h('span.gpmc-namecell', h('span', { html: icon }), h('span', text));
 
   async function launch(opts = {}) {
     const D = WS.directory;
@@ -287,20 +317,40 @@
             return ({ 'S-1-5-11': 'Authenticated Users', 'S-1-1-0': 'Everyone', 'S-1-5-18': 'SYSTEM',
               'S-1-5-32-544': 'Administrators', 'S-1-3-0': 'CREATOR OWNER' })[sid] || sid;
           };
+          const permissionOf = ace => {
+            let mask = ace.accessMask >>> 0;
+            if (mask & 0x10000000) mask |= 0x000f01ff;              // GenericAll
+            if (mask & 0x80000000) mask |= 0x00020094;              // GenericRead
+            if (mask & 0x40000000) mask |= 0x00020028;              // GenericWrite
+            const write = mask & 0x0000006b;                        // create/delete child, self, write property, delete tree
+            const modifySecurity = mask & 0x000d0000;               // delete, write DACL, write owner
+            const read = mask & 0x00020094;                         // read control, list children/object, read property
+            if (write && modifySecurity) return 'Edit settings, delete, modify security';
+            if (write) return 'Edit settings';
+            if ((mask & 0x00000100) && String(ace.objectTypeGuid || '').replace(/[{}]/g, '').toLowerCase() === 'edacfd8f-ffb3-11d1-b41d-00a0c968f939') return 'Apply Group Policy';
+            if (read && !(mask & ~0x00020194)) return 'Read';
+            return 'Special permissions';
+          };
           const lv = WS.ui.listView({
             columns: [
               { key: 'name', label: 'Name', width: 260 },
               { key: 'type', label: 'Type', width: 90 },
-              { key: 'permission', label: 'Permission', width: 200 }
+              { key: 'permission', label: 'Permission', width: 280 },
+              { key: 'inherited', label: 'Inherited', width: 90 }
             ],
             rows: () => dacl.map((ace, i) => ({ id: i, name: nameOf(ace.trusteeSid),
               type: ace.aceType === 'deny' ? 'Deny' : 'Allow',
-              permission: '0x' + (ace.accessMask >>> 0).toString(16).padStart(8, '0') })),
+              permission: permissionOf(ace), inherited: ace.inherited ? 'Yes' : 'No' })),
             getId: row => row.id, multi: false, emptyText: 'No delegation entries are readable.'
           });
           lv.el.classList.add('gpmc-list');
           U.clear(host);
-          host.append(F.note('The following groups and users have permission for this object:'), lv.el);
+          host.append(F.note('The following groups and users have permission for this object:'), lv.el,
+            h('div.gpmc-delbtns',
+              F.button('Add...', () => {}, { disabled: true }),
+              F.button('Remove', () => {}, { disabled: true }),
+              F.button('Properties', () => {}, { disabled: true })),
+            F.note('Delegation is read-only in the lab simulator; permissions cannot be changed here.'));
         }).catch(cause => {
           if (!host.isConnected) return;
           U.clear(host);
@@ -317,22 +367,22 @@
             const block = F.checkbox('Block Inheritance', blockInheritance(scope), { onChange: () => toggleBlock(scope) });
             const lv = WS.ui.listView({
               columns: [
-                { key: 'order', label: 'Link Order', width: 80, type: 'num' },
-                { key: 'name', label: 'GPO', width: 280, value: row => gpoName(row.entry) },
+                { key: 'order', label: 'Link Order', width: 75, type: 'num' },
+                { key: 'name', label: 'GPO', width: 300, value: row => gpoName(row.entry),
+                  render: row => nameCell(I.gpo, gpoName(row.entry)) },
                 { key: 'enforced', label: 'Enforced', width: 80, value: row => row.enforced ? 'Yes' : 'No' },
                 { key: 'enabled', label: 'Link Enabled', width: 90, value: row => row.enabled ? 'Yes' : 'No' },
                 { key: 'status', label: 'GPO Status', width: 200, value: row => gpoStatus(row.entry) }
               ],
               rows: () => linksForScope(scope.id),
-              getId: row => row.entry.object.id, icon: () => I.gpo, multi: false, sortKey: 'order',
+              getId: row => row.entry.object.id, multi: false, sortKey: 'order',
               emptyText: 'There are no Group Policy Objects linked to this ' + (isDomain(scope) ? 'domain' : 'organizational unit') + '.',
               menu: rows => linkMenu(scope, rows),
               onActivate: row => editGpo(row.entry),
               delete: rows => rows.length && removeLink(scope, rows[0])
             });
             lv.el.classList.add('gpmc-list');
-            return h('div', h('div.gpmc-btns', block), lv.el,
-              F.note('Right-click the ' + (isDomain(scope) ? 'domain' : 'organizational unit') + ' to link an existing GPO.'));
+            return h('div', h('div.gpmc-btns', block), lv.el);
           } },
           { label: 'Group Policy Inheritance', render() {
             const chain = [];
@@ -353,12 +403,12 @@
             const lv = WS.ui.listView({
               columns: [
                 { key: 'precedence', label: 'Precedence', width: 90, type: 'num' },
-                { key: 'name', label: 'GPO', width: 280 },
+                { key: 'name', label: 'GPO', width: 300, render: row => nameCell(I.gpo, row.name) },
                 { key: 'location', label: 'Location', width: 200 },
                 { key: 'enforced', label: 'Enforced', width: 80 },
                 { key: 'enabled', label: 'Link Enabled', width: 90 }
               ],
-              rows: () => rows, getId: row => row.id, icon: () => I.gpo, multi: false, sortKey: 'precedence',
+              rows: () => rows, getId: row => row.id, multi: false, sortKey: 'precedence',
               emptyText: 'No Group Policy Objects apply to this scope.'
             });
             lv.el.classList.add('gpmc-list');
@@ -412,7 +462,7 @@
             row('Unique ID:', '{' + String(entry.object.objectGuid || '').toUpperCase() + '}');
             row('GPO Status:', gpoStatus(entry));
             row('Distinguished name:', entry.object.distinguishedName);
-            return h('div.gpmc-details', kv, F.note('Right-click the GPO to edit, copy, rename, delete or change its status.'));
+            return h('div.gpmc-details', kv);
           } },
           { label: 'Settings', render() {
             const files = entry.sysvolFiles || [];
@@ -477,6 +527,62 @@
       return {};
     } });
 
+    /* Containers with no backing data in the simulator: honest empty lists. */
+    const emptyContainerView = (title, icon, columns, emptyText) => ({
+      render(host) {
+        const lv = WS.ui.listView({ columns, rows: () => [], getId: row => row.id, multi: false, emptyText });
+        lv.el.classList.add('gpmc-list');
+        host.appendChild(h('div.gpmc-pane',
+          h('div.gpmc-head', h('span.gpmc-hicon', { html: icon }), h('span', title)),
+          h('div.gpmc-tabbody', lv.el)));
+        return { refresh: () => lv.refresh() };
+      },
+      status: () => '0 item(s)'
+    });
+
+    const resultsView = {
+      render(host) {
+        const build = () => {
+          U.clear(host);
+          const results = G.loggedRsop();
+          const pane = h('div.gpmc-pane',
+            h('div.gpmc-head', h('span.gpmc-hicon', { html: I.gpResults }), h('span', 'Group Policy Results')));
+          const body = h('div.gpmc-tabbody');
+          pane.appendChild(body);
+          host.appendChild(pane);
+          if (!results.computer && !results.user) {
+            body.appendChild(F.note('No Group Policy processing has completed for this machine or user.'));
+            return;
+          }
+          for (const side of ['computer', 'user']) {
+            const result = results[side];
+            body.appendChild(h('div.gpmc-sec', h('div.gpmc-sh',
+              (side === 'computer' ? 'Computer Configuration' : 'User Configuration') + (result ? ' — ' + result.time : ''))));
+            if (!result) { body.appendChild(F.note('No result.')); continue; }
+            const lv = WS.ui.listView({
+              columns: [
+                { key: 'name', label: 'GPO', width: 300, render: row => nameCell(I.gpo, row.name) },
+                { key: 'state', label: 'State', width: 140 },
+                { key: 'detail', label: 'Detail', width: 320 }
+              ],
+              rows: () => [
+                ...result.applied.map(gpo => ({ id: 'a:' + gpo.name, name: gpo.name, state: 'Applied',
+                  detail: 'Link order ' + gpo.linkOrder + (gpo.enforced ? ', enforced' : '') })),
+                ...result.filtered.map(gpo => ({ id: 'f:' + gpo.name, name: gpo.name, state: 'Not applied', detail: gpo.reason || '' }))
+              ],
+              getId: row => row.id, multi: false, emptyText: 'No Group Policy Objects were processed.'
+            });
+            lv.el.classList.add('gpmc-list');
+            body.appendChild(lv.el);
+          }
+        };
+        build();
+        return { refresh: build };
+      },
+      menu: () => [{ label: 'Group Policy &Results Wizard...', disabled: true }],
+      status: () => 'Last Group Policy processing on this machine'
+    };
+
     /* ---------------- scope tree ---------------- */
     const ouChildren = parentId => state.scopes
       .filter(scope => scope.parentId === parentId && !isDomain(scope))
@@ -501,6 +607,20 @@
               })),
             menu: () => [{ label: '&New', icon: I.newItem, action: create }],
             view: () => containerView
+          }, {
+            id: 'wmi-filters', label: 'WMI Filters', icon: I.wmiFilter,
+            menu: () => [{ label: '&New...', disabled: true }],
+            view: () => emptyContainerView('WMI Filters', I.wmiFilter, [
+              { key: 'name', label: 'Name', width: 300 },
+              { key: 'description', label: 'Description', width: 360 }
+            ], 'There are no WMI filters in this domain.')
+          }, {
+            id: 'starter-gpos', label: 'Starter GPOs', icon: I.starterGpo,
+            menu: () => [{ label: '&New...', disabled: true }],
+            view: () => emptyContainerView('Starter GPOs', I.starterGpo, [
+              { key: 'name', label: 'Name', width: 300 },
+              { key: 'comment', label: 'Comment', width: 360 }
+            ], 'There are no Starter GPOs in this domain.')
           }] : [])
         ],
         menu: () => scopeMenu(scope),
@@ -515,20 +635,37 @@
         menu: () => [{ label: 'Group Policy &Results...', action: showResults }],
         view: () => emptyView('Group Policy Management\n\nExpand the forest to manage Group Policy Objects for ' + dnsName + '.'),
         children: () => [{
-          id: 'forest', label: 'Forest: ' + dnsName, icon: I.domain, expanded: true,
+          id: 'forest', label: 'Forest: ' + dnsName, icon: I.forest, expanded: true,
           view: () => emptyView('Forest: ' + dnsName),
           children: () => [{
             id: 'domains', label: 'Domains', icon: I.folder, expanded: true,
             view: () => emptyView('Domains'),
             children: () => root ? [scopeNode(root)] : []
+          }, {
+            id: 'sites', label: 'Sites', icon: I.sites, expanded: true,
+            view: () => emptyContainerView('Sites', I.sites, [
+              { key: 'name', label: 'Name', width: 300 },
+              { key: 'description', label: 'Description', width: 360 }
+            ], 'No sites are modeled in the lab simulator.')
+          }, {
+            id: 'gp-modeling', label: 'Group Policy Modeling', icon: I.gpModeling,
+            menu: () => [{ label: 'Group Policy &Modeling Wizard...', disabled: true }],
+            view: () => emptyContainerView('Group Policy Modeling', I.gpModeling, [
+              { key: 'name', label: 'Name', width: 300 },
+              { key: 'description', label: 'Description', width: 360 }
+            ], 'There are no Group Policy Modeling queries. Modeling is not available in the lab simulator.')
+          }, {
+            id: 'gp-results', label: 'Group Policy Results', icon: I.gpResults,
+            menu: () => [{ label: 'Group Policy &Results Wizard...', disabled: true }],
+            view: () => resultsView
           }]
         }]
       }];
     };
 
     const mmc = WS.mmc.create({
-      app: 'gpmc', title: TITLE, icon: ICON.gpmc, width: 1080, height: 680,
-      showTree: true, showActions: true, actionsPane: 'full', treeWidth: 300,
+      app: 'gpmc', title: TITLE, icon: ICON.gpmc, width: 1180, height: 700,
+      showTree: true, showActions: true, actionsPane: 'full', treeWidth: 365, actionsWidth: 235,
       nodes, select: 'gpmc-root',
       onRefresh: refresh,
       onClose: () => { closed = true; unsubscribe(); }
