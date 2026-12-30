@@ -145,6 +145,7 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
     //    local SAM logon on the active DC is rejected.
     await machineSamEngine.ensureDefaultSam(labId, 'ws-01');
     await machineSamEngine.setUserPassword(labId, 'ws-01', 'Administrator', 'Local-Admin!2026');
+    await machineSamEngine.setUserEnabled(labId, 'ws-01', 'Administrator', true); // workstation built-in Administrator ships disabled
     const okLocal = await logonEngine.logon(labId, 'ws-01', wsRuntimeId, {
       username: '.\\Administrator',
       password: 'Local-Admin!2026'

@@ -48,7 +48,8 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     const samEngine = new MachineSamEngine(repo as any, secretVault, lsass);
 
     const initial = await samEngine.ensureDefaultSam(labId, 'server-01');
-    expect(initial.users.map(u => u.name)).toEqual(['Administrator', 'Guest']);
+    expect(initial.users.map(u => u.name)).toEqual(['Administrator', 'DefaultAccount', 'Guest', 'WDAGUtilityAccount']);
+    expect(initial.groups).toHaveLength(22); // Windows Server 2025 built-in local groups
     expect(initial.groups.map(g => g.sid)).toEqual(
       expect.arrayContaining(['S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-32-546', 'S-1-5-32-555', 'S-1-5-32-551', 'S-1-5-32-573'])
     );

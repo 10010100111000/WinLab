@@ -16,8 +16,8 @@ describe('UnifiedProvisioner', () => {
     const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
     const res = await provisioner.provision(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
     expect(res.executedSteps).toBe(1); // machine.setIdentity on server-01
-    expect(res.world.requireMachine('server-01').identity.computerName).toBe('SERVER01');
-    expect(res.world.requireMachine('server-01').net.listNics()[0].ip).toBe('192.168.10.10');
+    expect(res.world.requireMachine('ws-01').identity.computerName).toBe('WS01');
+    expect(res.world.requireMachine('ws-01').net.listNics()[0].ip).toBe('192.168.10.10');
     expect(driver.keys()).toEqual([WINDOWS_USERS_GROUPS_LAB.id]);
     expect(res.world.listMachines().every(machine => machine.powerState === 'running')).toBe(true);
     expect(await driver.load(WINDOWS_USERS_GROUPS_LAB.id)).not.toBeNull();

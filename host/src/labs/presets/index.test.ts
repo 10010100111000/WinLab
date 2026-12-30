@@ -34,10 +34,10 @@ describe('lab preset registry', () => {
     }
   });
 
-  it('Lab 01 is a single standalone server with build-time rendered lesson HTML', () => {
+  it('Lab 01 is a single standalone workstation with build-time rendered lesson HTML', () => {
     const lab = buildLabRecordFromSpec(DEFAULT_LAB_PRESET);
     expect(lab.metadata.id).toBe('windows-users-groups');
-    expect(Object.keys(lab.blueprint.machines)).toEqual(['server-01']);
+    expect(Object.keys(lab.blueprint.machines)).toEqual(['ws-01']);
     expect(lab.runtimeState.domains).toEqual({});
     for (const task of DEFAULT_LAB_PRESET.tasks) {
       expect(task.docHtml, task.id).toBeTruthy();

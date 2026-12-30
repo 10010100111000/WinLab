@@ -22,7 +22,7 @@ describe('BloodHound Projector & AttackPathEngine', () => {
     expect(graph.nodes.some(n => n.id.startsWith('preview-'))).toBe(false);
     expect(graph.edges).toEqual([]);
     expect(graph.nodes.filter(n => n.kind === 'Computer')).toHaveLength(1);
-    expect(graph.nodes.some(n => n.label === 'SERVER01')).toBe(true);
+    expect(graph.nodes.some(n => n.label === 'WS01')).toBe(true);
     expect(graph.nodes.every(n => machines.some(m => m.id === n.machineId))).toBe(true);
   });
 

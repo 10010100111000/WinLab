@@ -266,14 +266,14 @@
       const genericFailure = () => {
         revealLogin();
         recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, 'Unknown account or invalid credentials.');
-        msg.textContent = 'The user name or password is incorrect. Try again.';
+        msg.textContent = (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
         pw.value = ''; pw.focus();
       };
       // An empty submit is a UI no-op, not a logon attempt: it must not
       // write a 4625 audit event, dirty the snapshot or bump its revision.
       if (!pw.value) {
         revealLogin();
-        msg.textContent = 'The user name or password is incorrect. Try again.';
+        msg.textContent = (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
         pw.focus();
         return;
       }
@@ -383,7 +383,7 @@
             ? 'The account is locked. Contact your network administrator.'
             : cause && cause.code === 'ACCOUNT_DISABLED'
               ? 'The account is disabled. Contact your network administrator.'
-              : 'The user name or password is incorrect. Try again.';
+              : (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
         pw.value = ''; pw.focus(); return;
       }
 
