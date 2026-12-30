@@ -271,6 +271,12 @@ test('Lab 03: review fixture is seeded only for the windows-filesystem lab', asy
   assert.doesNotMatch(listed, /internal-notes\.txt/);
   const forced = await w.ps(`Get-ChildItem -LiteralPath ${review} -Force | Select-Object Name,Attributes`);
   assert.match(forced, /internal-notes\.txt\s+Hidden, Archive/);
+  // Explorer contract: fs.list hides H/S by default, { hidden: true } returns them flagged,
+  // so View > Show > Hidden items can reveal H-only files while H+S stays hidden.
+  assert.equal(w.WS.fs.list(review).some(x => x.name === 'internal-notes.txt'), false);
+  const notes = w.WS.fs.list(review, null, { hidden: true }).find(x => x.name === 'internal-notes.txt');
+  assert.equal(notes.hidden, true);
+  assert.equal(notes.system, false);
   // Named stream and hard-link pair are real state, readable through the lesson tools.
   assert.match(await w.ps(`Get-Item -LiteralPath ${review}\\summary.txt -Stream *`), /origin/);
   assert.match(await w.ps(`Get-Content -LiteralPath ${review}\\summary.txt -Stream origin`), /seeded training data/);
