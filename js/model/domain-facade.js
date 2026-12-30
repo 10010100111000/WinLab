@@ -192,29 +192,31 @@
     };
   }
 
-  async function joinDomain({ domainName, username, password, ouPath, serverAddress }) {
-    const preflight = await WS.directory.joinPreflight({ domainDnsName: domainName });
-    const prepared = await WS.directory.prepareJoin({
+  async function joinDomain({ domainName, username, password }) {
+    const directory = WS.directory;
+    const preflight = await directory.joinPreflight({ domainDnsName: domainName });
+    const credentials = {
       domainDnsName: domainName,
+      expectedDomainGuid: preflight.domainGuid,
       username,
-      password,
-      ...(ouPath ? { ouPath } : {}),
-      ...(serverAddress ? { serverAddress } : {})
+      password
+    };
+    const prepared = await directory.prepareJoin({
+      ...credentials,
+      expectedRevision: preflight.directoryRevision
     });
-    const computerObjectId = prepared?.result?.computerObjectId;
-    if (computerObjectId) {
-      await WS.directory.enableJoinAccount({ computerObjectId });
-    }
-    const joined = await WS.directory.joinDomain({
-      domainDnsName: domainName,
-      username,
-      password,
-      ...(serverAddress ? { serverAddress } : {})
+    const enabled = await directory.enableJoinAccount({
+      ...credentials,
+      expectedRevision: prepared.directoryRevision
+    });
+    const joined = await directory.joinDomain({
+      ...credentials,
+      expectedRevision: enabled.directoryRevision
     });
     if (WS.sys?.setDomainMembership) {
-      WS.sys.setDomainMembership(domainName, joined?.result);
+      WS.sys.setDomainMembership(domainName, joined);
     }
-    return { preflight: preflight?.result, prepared: prepared?.result, joined: joined?.result };
+    return { preflight, prepared, joined };
   }
 
   async function leaveDomain({ username, password, workgroup = 'WORKGROUP' } = {}) {

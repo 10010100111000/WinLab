@@ -198,4 +198,40 @@ const quser = await runNative(ctx, 'quser', []);
 assert.equal(quser.code, 0);
 assert.match(quser.text, />Administrator/);
 
+// Domain join callers supply credentials; the facade owns concurrency tokens.
+const joinCtx = createSandbox();
+runScript('js/model/domain-facade.js', joinCtx);
+const domainName = 'contoso.local';
+const username = 'CONTOSO\\Administrator';
+const password = 'Fixture-Only!2026';
+const domainGuid = '00112233-4455-6677-8899-aabbccddeeff';
+const preflight = { domainGuid, directoryRevision: 0 };
+const prepared = { computerObjectId: 'obj-ws01', domainGuid, directoryRevision: 4 };
+const enabled = { computerObjectId: 'obj-ws01', domainGuid, directoryRevision: 7 };
+const joined = { computerObjectId: 'obj-ws01', domainGuid, joined: true, secureChannel: 'established' };
+const joinCalls = [];
+for (const [operation, result] of Object.entries({
+  joinPreflight: preflight,
+  prepareJoin: prepared,
+  enableJoinAccount: enabled,
+  joinDomain: joined
+})) {
+  joinCtx.WS.directory[operation] = async args => {
+    joinCalls.push([operation, { ...args }]);
+    return result;
+  };
+}
+joinCtx.WS.sys.setDomainMembership = (...args) => joinCalls.push(['setDomainMembership', ...args]);
+
+const result = await joinCtx.WS.domain.joinDomain({ domainName, username, password });
+const expected = { domainDnsName: domainName, expectedDomainGuid: domainGuid, username, password };
+assert.deepEqual(joinCalls, [
+  ['joinPreflight', { domainDnsName: domainName }],
+  ['prepareJoin', { ...expected, expectedRevision: 0 }],
+  ['enableJoinAccount', { ...expected, expectedRevision: 4 }],
+  ['joinDomain', { ...expected, expectedRevision: 7 }],
+  ['setDomainMembership', domainName, joined]
+]);
+assert.deepEqual({ ...result }, { preflight, prepared, joined });
+
 console.log('domain-facade-test.mjs: all assertions passed');
