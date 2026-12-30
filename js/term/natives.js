@@ -1691,15 +1691,17 @@
       }
       const dsgetdcArg = argv.find(a => /^\/dsgetdc(?::|$)/i.test(a));
       if (dsgetdcArg) {
-        const dcs = await WS.domain.listDomainControllers();
-        const dc = dcs[0];
+        const domainName = dsgetdcArg.includes(':') ? dsgetdcArg.split(':')[1] : info.dnsName;
+        const disc = WS.directory?.discoverControllers ? await WS.directory.discoverControllers(domainName) : null;
+        const dc = disc?.ok && disc.result?.controller ? disc.result.controller : (await WS.domain.listDomainControllers())[0];
         if (!dc) { io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN'); return 1; }
+        const flags = Array.isArray(dc.flags) ? dc.flags.join(' ') : [dc.isPrimary ? 'PDC' : '', dc.isGc ? 'GC' : '', 'DS'].filter(Boolean).join(' ');
         io.writeLine(`           DC: \\\\${dc.fqdn || dc.name}`);
-        io.writeLine(`      Address: \\\\${dc.ipv4 || '127.0.0.1'}`);
-        io.writeLine(`     Dom Name: ${info.dnsName}`);
-        io.writeLine(`  Forest Name: ${info.forestName}`);
-        io.writeLine(` Dc Site Name: ${dc.site}`);
-        io.writeLine(`        Flags: PDC ${dc.isGc ? 'GC ' : ''}DS LDAP KDC TIMESERV WRITABLE DNS_DC DNS_DOMAIN DNS_FOREST`);
+        io.writeLine(`      Address: \\\\${dc.ipv4 || dc.address || ''}`);
+        io.writeLine(`     Dom Name: ${dc.domainDnsName || info.dnsName}`);
+        io.writeLine(`  Forest Name: ${dc.forestDnsName || info.forestName}`);
+        io.writeLine(` Dc Site Name: ${dc.site || dc.dcSiteName || ''}`);
+        io.writeLine(`        Flags: ${flags}`);
         io.writeLine('The command completed successfully');
         return 0;
       }

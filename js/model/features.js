@@ -132,12 +132,6 @@
     return isInstalled(id) ? 'Installed' : 'Available';
   }
 
-  function addPostTask(node) {
-    if (!node.postConfig || !POST_TASKS[node.postConfig]) return;
-    const tasks = st().postTasks;
-    if (!tasks.some(t => t.id === node.postConfig && !t.done)) tasks.push({ id: node.postConfig, feature: node.id, title: POST_TASKS[node.postConfig], done: false, created: new Date().toISOString() });
-  }
-
   /** Install-WindowsFeature. Returns { ok, success, restartNeeded: 'No'|'Yes', exitCode, featureResult: [nodes], error } */
   function install(ids, opts = {}) {
     const p = plan(ids, opts);
