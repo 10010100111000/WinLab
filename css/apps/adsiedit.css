@@ -4,4 +4,4 @@
 .adsiedit-props { padding: 10px; }
 .adsiedit-props .listview { height: 330px; min-height: 180px; border: 1px solid #8b929b; margin-top: 12px; }
 .adsiedit-properties .modal-body { min-height: 0; }
-.hosted-adsiedit .mmc-list { min-width: 0; }
+.adsiedit-window .mmc-list { min-width: 0; }

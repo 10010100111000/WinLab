@@ -157,10 +157,10 @@
     // Mutable: the Host join status (authoritative) may restore membership
     // that the Guest snapshot/projection lost, after this screen renders.
     let isMember = !!system.domain && !WS.sys.isDC();
-    let hostedMember = (isMember);
+    let domainMember = isMember;
     // The DNS name is a valid fallback qualifier, unlike its first label.
-    let domainAuthority = system.domain && (hostedMember ? system.domain
-      : isMember ? system.domain.split('.')[0].toUpperCase() : WS.sys.netbiosDomain());
+    let domainAuthority = system.domain && (domainMember ? system.domain
+      : WS.sys.netbiosDomain());
     let defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
     const logonTo = h('div.logon-to');
     const paintLogonTo = () => {
@@ -202,7 +202,7 @@
         const previousDefault = defaultUser;
         system = WS.sys.view();
         isMember = Boolean(system.domain);
-        hostedMember = true;
+        domainMember = true;
         domainAuthority = netbiosName;
         defaultUser = netbiosName + '\\Administrator';
         otherUser = true;
@@ -325,7 +325,7 @@
           } else if (raw.includes('\\')) {
             const split = raw.indexOf('\\'), prefix = raw.slice(0, split).toLowerCase(), user = raw.slice(split + 1);
             if (prefix === '.' || prefix === WS.sys.name.toLowerCase()) localUser = user;
-            else if (prefix === domainDns || prefix === (hostedMember ? await memberNetbios
+            else if (prefix === domainDns || prefix === (domainMember ? await memberNetbios
               : system.domain.split('.')[0].toLowerCase())) domainUser = user;
             else { genericFailure(); return; }
           } else domainUser = raw;
@@ -486,7 +486,7 @@
         h('div.pw', pw, h('button', { onClick: submit, title: 'Submit' }, '→')),
         msg, other,
         h('div.reset', 'Forgot your password? See Credentials above the lab.'));
-      setTimeout(() => (hostedMember || !otherUser ? pw : name).focus(), 50);
+      setTimeout(() => (domainMember || !otherUser ? pw : name).focus(), 50);
     }
     if (preset && preset.username && typeof preset.password === 'string') {
       // Auto-logon: real sign-in path, no form shown unless it fails.
@@ -498,10 +498,7 @@
   }
 
   async function resetLab() {
-    {
-      await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Hosted Lab recovery is managed by the AD Lab Host. The Machine cannot reset the shared directory.' });
-      return;
-    }
+    await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Lab recovery is managed by the AD Lab Host. The Machine cannot reset the shared directory.' });
   }
 
   function startSession(user, identity = null) {
@@ -526,33 +523,30 @@
     if (WS.proc) WS.proc.onLogon();
     const shellUp = !WS.proc || WS.proc.explorerRunning();
     document.getElementById('taskbar').style.display = shellUp ? '' : 'none';
-    // User policy is processed at sign-in. Hosted mode must ask the Host
-    // Directory for the authenticated principal; it must never consult a local AD snapshot.
-    {
-      if (WS.protocol?.lsass && !WS.session.logonId && WS.session.principalSid) {
-        const localSid = WS.session.principalSid;
-        const isAdmin = String(user || '').toLowerCase() === 'administrator'
-          || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
-            s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));
-        const session = WS.session;
-        WS.protocol.lsass.registerSession({
-          username: user,
-          domain: WS.session.domain || WS.sys.view().computerName,
-          principalSid: localSid,
-          logonType: 'Interactive',
-          authPackage: WS.session.authenticationType === 'kerberos' ? 'Kerberos' : 'NTLM',
-          logonServer: WS.sys.view().computerName,
-          isAdmin
-        }).then(res => {
-          if (res?.session?.logonId) session.logonId = res.session.logonId;
-        }).catch(error => {
-          if (WS.session === session) WS.evt.write('System', { source: 'LSASS', level: 'Error', message: error.message });
-          else WS.runtime.reportError(error);
-        });
-      }
-      if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
-        .catch(error => console.error('Hosted user Group Policy processing failed at sign-in', error));
+    // User policy is processed at sign-in via the authoritative Host Directory.
+    if (WS.protocol?.lsass && !WS.session.logonId && WS.session.principalSid) {
+      const localSid = WS.session.principalSid;
+      const isAdmin = String(user || '').toLowerCase() === 'administrator'
+        || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
+          s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));
+      const session = WS.session;
+      WS.protocol.lsass.registerSession({
+        username: user,
+        domain: WS.session.domain || WS.sys.view().computerName,
+        principalSid: localSid,
+        logonType: 'Interactive',
+        authPackage: WS.session.authenticationType === 'kerberos' ? 'Kerberos' : 'NTLM',
+        logonServer: WS.sys.view().computerName,
+        isAdmin
+      }).then(res => {
+        if (res?.session?.logonId) session.logonId = res.session.logonId;
+      }).catch(error => {
+        if (WS.session === session) WS.evt.write('System', { source: 'LSASS', level: 'Error', message: error.message });
+        else WS.runtime.reportError(error);
+      });
     }
+    if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
+      .catch(error => console.error('User Group Policy processing failed at sign-in', error));
     if (shellUp) { renderDesktop(); renderTaskbar(); }
     // Server Manager opens at sign-in, as on a real server (unless its Properties or Group Policy say not to)
     const kind = WS.runtime?.initPayload?.machineKind;

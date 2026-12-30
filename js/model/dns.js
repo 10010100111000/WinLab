@@ -62,22 +62,37 @@
       },
       removeRecord(serviceInstanceId, zoneId, recordId) {
         return this.admin('dns.record.remove', serviceInstanceId, { zoneId, recordId });
+      },
+      listForwarders(serviceInstanceId) {
+        return this.admin('dns.forwarder.list', serviceInstanceId);
+      },
+      setForwarders(serviceInstanceId, forwarders) {
+        return this.admin('dns.forwarder.set', serviceInstanceId, { forwarders });
+      },
+      listConditionalForwarders(serviceInstanceId) {
+        return this.admin('dns.conditional-forwarder.list', serviceInstanceId);
+      },
+      setConditionalForwarder(serviceInstanceId, domainName, servers) {
+        return this.admin('dns.conditional-forwarder.set', serviceInstanceId, { domainName, servers });
+      },
+      removeConditionalForwarder(serviceInstanceId, domainName) {
+        return this.admin('dns.conditional-forwarder.remove', serviceInstanceId, { domainName });
       }
     }
   });
 
-  function syncHostedDnsService() {
+  function syncDnsService() {
     WS.protocol.dns.syncService().catch(WS.runtime.reportError);
   }
 
   WS.features.on('install', featureId => {
-    if (featureId === 'DNS') syncHostedDnsService();
+    if (featureId === 'DNS') syncDnsService();
   });
   WS.features.on('uninstall', featureId => {
-    if (featureId === 'DNS') syncHostedDnsService();
+    if (featureId === 'DNS') syncDnsService();
   });
   WS.svc.on('status', serviceName => {
-    if (serviceName === 'DNS') syncHostedDnsService();
+    if (serviceName === 'DNS') syncDnsService();
   });
-  WS.sys.on('boot', syncHostedDnsService);
+  WS.sys.on('boot', syncDnsService);
 })();

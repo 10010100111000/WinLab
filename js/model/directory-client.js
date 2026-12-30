@@ -201,7 +201,7 @@
   }
   async function refreshHostedPolicies(options = {}) {
 
-    if (!WS.gpo || typeof WS.gpo.applyHostedResultantPolicy !== 'function') {
+    if (!WS.gpo || typeof WS.gpo.applyResultantPolicy !== 'function') {
       throw error('RuntimeNotReady', 'The Group Policy client-side policy adapter is not loaded.');
     }
     const requested = options.target || 'both';
@@ -249,7 +249,7 @@
           targetObjectId: computer.id, category: 'computer'
         });
         guard();
-        results.computer = WS.gpo.applyHostedResultantPolicy('computer', response.result);
+        results.computer = WS.gpo.applyResultantPolicy('computer', response.result);
       } else {
         results.computer = { ok: false, skipped: true, reason: 'computer-account-not-found' };
       }
@@ -258,7 +258,7 @@
     if (requested !== 'computer') {
       // The active RSOP user view is a projection of the authenticated
       // principal's own persisted policy record, never the previous user's.
-      if (typeof WS.gpo.activateHostedUserPolicy === 'function') WS.gpo.activateHostedUserPolicy(null);
+      if (typeof WS.gpo.activateUserPolicy === 'function') WS.gpo.activateUserPolicy(null);
       const session = await auth('session.get');
       guard();
       if (session && session.authenticated && typeof session.principalSid === 'string') {
@@ -271,7 +271,7 @@
             targetObjectId: user.object.id, category: 'user'
           });
           guard();
-          results.user = WS.gpo.applyHostedResultantPolicy('user', response.result, session.principalSid);
+          results.user = WS.gpo.applyResultantPolicy('user', response.result, session.principalSid);
         }
       } else {
         results.user = { ok: false, skipped: true, reason: 'user-not-authenticated' };
@@ -417,8 +417,8 @@
     getLastSignInError: () => lastSignInError,
     signOut: async () => {
       const result = await auth('logout');
-      if (WS.gpo && typeof WS.gpo.activateHostedUserPolicy === 'function') {
-        WS.gpo.activateHostedUserPolicy(null);
+      if (WS.gpo && typeof WS.gpo.activateUserPolicy === 'function') {
+        WS.gpo.activateUserPolicy(null);
       }
       return result;
     },

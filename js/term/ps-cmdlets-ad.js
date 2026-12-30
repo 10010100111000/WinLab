@@ -806,27 +806,79 @@
     'Remove-DnsServerResourceRecord'
   ]);
   const dnsCmd = def => {
-    {
-      if (HOSTED_DNS_CMDLETS.has(def.name)) return;
-      return cmdlet({
-        name: def.name,
-        module: DNSM,
-        version: '2.0.0.0',
-        cls: def.cls || def.name,
-        synopsis: def.synopsis,
-        params: def.params,
-        shouldProcess: def.shouldProcess,
-        process(ctx) {
-          ctx.throw({
-            message: `${def.name} is not implemented by the DNS Service.`,
-            category: 'NotImplemented',
-            exception: 'NotSupportedException',
-            id: `NotSupported,${def.name}`
-          });
-        }
+    if (HOSTED_DNS_CMDLETS.has(def.name)) return;
+    return cmdlet({
+      name: def.name,
+      module: DNSM,
+      version: '2.0.0.0',
+      cls: def.cls || def.name,
+      synopsis: def.synopsis,
+      params: def.params,
+      shouldProcess: def.shouldProcess,
+      impact: def.impact,
+      process: def.process || (ctx => {
+        ctx.throw({
+          message: `${def.name} is not implemented by the DNS Service.`,
+          category: 'NotImplemented',
+          exception: 'NotSupportedException',
+          id: `NotSupported,${def.name}`
+        });
+      })
+    });
+  };
+  const dnsErr = (ctx, error, target) => ctx.throw({
+    message: error && error.message ? error.message : String(error),
+    category: 'NotSpecified',
+    target: target || WS.sys.name,
+    exception: 'CimException',
+    id: `${(error && error.code) || 'DNS_ERROR'},${ctx.name}`
+  });
+  async function dnsService(ctx) {
+    let services;
+    try { services = await WS.protocol.dns.listServices(); }
+    catch (error) { dnsErr(ctx, error, 'DnsServer'); }
+    const service = (services || []).find(item => item.serviceType === 'dns');
+    if (!service) {
+      ctx.throw({
+        message: 'The DNS Server role has no registered Protocol Service Instance on this Machine.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVER_NOT_CONFIGURED,' + ctx.name
       });
     }
-  };
+    if (service.status !== 'running') {
+      ctx.throw({
+        message: 'The DNS Server service is not running.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVICE_STOPPED,' + ctx.name
+      });
+    }
+    return service;
+  }
+  const forwarderObj = (ips, useRootHint = true) => psobj(
+    'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerForwarder',
+    {
+      UseRootHint: useRootHint,
+      'Timeout(s)': 3,
+      EnableReordering: true,
+      IPAddress: [...ips],
+      ReorderedIPAddress: [...ips]
+    }
+  );
+  const cfZoneObj = (name, servers) => psobj(
+    'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerConditionalForwarderZone',
+    {
+      ZoneName: name,
+      ZoneType: 'Forwarder',
+      IsAutoCreated: false,
+      IsDsIntegrated: false,
+      IsReverseLookupZone: false,
+      IsSigned: false,
+      MasterServers: [...servers]
+    },
+    { str: name }
+  );
   const ZONE_TABLE = { table: { columns: [{ label: 'ZoneName', width: 32, value: 'ZoneName' }, { label: 'ZoneType', width: 10, value: 'ZoneType' }, { label: 'IsAutoCreated', width: 13, value: 'IsAutoCreated' }, { label: 'IsDsIntegrated', width: 14, value: 'IsDsIntegrated' }, { label: 'IsReverseLookupZone', width: 19, value: 'IsReverseLookupZone' }, { label: 'IsSigned', value: 'IsSigned' }] } };
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerPrimaryZone', ZONE_TABLE);
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerConditionalForwarderZone', ZONE_TABLE);
@@ -836,8 +888,27 @@
   dnsCmd({ name: 'Remove-DnsServerZone', shouldProcess: true, impact: 'High', params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, Force: { type: 'switch' }, PassThru: { type: 'switch' } } });
   dnsCmd({ name: 'Set-DnsServerPrimaryZone', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, DynamicUpdate: { type: 'enum', values: ['None', 'Secure', 'NonsecureAndSecure'] }, PassThru: { type: 'switch' } } });
   dnsCmd({ name: 'Add-DnsServerConditionalForwarderZone', shouldProcess: true, synopsis: 'Adds a conditional forwarder to a DNS server.',
-    params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]', pos: 1, mandatory: true }, ReplicationScope: { type: 'enum', values: ['Forest', 'Domain', 'Legacy', 'Custom'] }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' }, ComputerName: {} } });
-  dnsCmd({ name: 'Set-DnsServerConditionalForwarderZone', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]' }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' } } });
+    params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]', pos: 1, mandatory: true }, ReplicationScope: { type: 'enum', values: ['Forest', 'Domain', 'Legacy', 'Custom'] }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' }, ComputerName: {} },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!(await ctx.confirm('Add', p.Name))) return;
+      try {
+        const result = await WS.protocol.dns.setConditionalForwarder(service.id, p.Name, p.MasterServers);
+        if (p.PassThru) ctx.out(cfZoneObj(result.domainName || p.Name, result.servers || p.MasterServers));
+      } catch (error) { dnsErr(ctx, error, p.Name); }
+    } });
+  dnsCmd({ name: 'Set-DnsServerConditionalForwarderZone', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]' }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!p.MasterServers || !p.MasterServers.length) {
+        ctx.throw({ message: 'Specify -MasterServers to update a conditional forwarder zone.', category: 'InvalidArgument', target: p.Name, exception: 'ArgumentException', id: 'InvalidArgument,' + ctx.name });
+      }
+      if (!(await ctx.confirm('Set', p.Name))) return;
+      try {
+        const result = await WS.protocol.dns.setConditionalForwarder(service.id, p.Name, p.MasterServers);
+        if (p.PassThru) ctx.out(cfZoneObj(result.domainName || p.Name, result.servers || p.MasterServers));
+      } catch (error) { dnsErr(ctx, error, p.Name); }
+    } });
   const TYPE_NUM = { A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33 };
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerResourceRecord', { table: { columns: [{ label: 'HostName', width: 25, value: 'HostName' }, { label: 'RecordType', width: 10, value: 'RecordType' }, { label: 'Type', width: 10, value: 'Type' }, { label: 'Timestamp', width: 20, value: 'Timestamp' }, { label: 'TimeToLive', width: 15, value: 'TimeToLive' }, { label: 'RecordData', value: 'RecordData' }] } });
   dnsCmd({ name: 'Get-DnsServerResourceRecord', synopsis: 'Gets resource records from a specified DNS zone.', params: { ZoneName: { pos: 0, mandatory: true }, Name: { pos: 1 }, RRType: { type: 'enum', values: Object.keys(TYPE_NUM) } } });
@@ -849,10 +920,46 @@
   dnsCmd({ name: 'Add-DnsServerResourceRecord', shouldProcess: true, params: { ...rrBase, A: { type: 'switch' }, CName: { type: 'switch' }, Ptr: { type: 'switch' }, MX: { type: 'switch' }, Txt: { type: 'switch' }, IPv4Address: {}, HostNameAlias: {}, PtrDomainName: {}, MailExchange: {}, Preference: { type: 'int' }, DescriptiveText: {}, CreatePtr: { type: 'switch' } } });
   dnsCmd({ name: 'Remove-DnsServerResourceRecord', shouldProcess: true, impact: 'High', params: { ZoneName: { pos: 0, mandatory: true }, Name: { pos: 1 }, RRType: { type: 'enum', values: Object.keys(TYPE_NUM), pos: 2 }, RecordData: { type: 'string[]' }, Force: { type: 'switch' } } });
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerForwarder', { list: ['UseRootHint', 'Timeout(s)', 'EnableReordering', 'IPAddress', 'ReorderedIPAddress'] });
-  dnsCmd({ name: 'Get-DnsServerForwarder' });
-  dnsCmd({ name: 'Set-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0 }, UseRootHint: { type: 'bool' }, PassThru: { type: 'switch' } } });
-  dnsCmd({ name: 'Add-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, PassThru: { type: 'switch' } } });
-  dnsCmd({ name: 'Remove-DnsServerForwarder', shouldProcess: true, impact: 'High', params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, Force: { type: 'switch' } } });
+  dnsCmd({ name: 'Get-DnsServerForwarder',
+    async process(ctx) {
+      const service = await dnsService(ctx);
+      try {
+        const list = await WS.protocol.dns.listForwarders(service.id);
+        ctx.out(forwarderObj(list || []));
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
+  dnsCmd({ name: 'Set-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0 }, UseRootHint: { type: 'bool' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!(await ctx.confirm('Set', 'forwarders'))) return;
+      try {
+        const ips = p.IPAddress != null ? p.IPAddress : await WS.protocol.dns.listForwarders(service.id);
+        const result = await WS.protocol.dns.setForwarders(service.id, ips);
+        if (p.PassThru) ctx.out(forwarderObj(result.forwarders || ips, p.UseRootHint !== false));
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
+  dnsCmd({ name: 'Add-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!(await ctx.confirm('Add', p.IPAddress.join(', ')))) return;
+      try {
+        const current = await WS.protocol.dns.listForwarders(service.id);
+        const next = [...new Set([...(current || []), ...p.IPAddress])];
+        const result = await WS.protocol.dns.setForwarders(service.id, next);
+        if (p.PassThru) ctx.out(forwarderObj(result.forwarders || next));
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
+  dnsCmd({ name: 'Remove-DnsServerForwarder', shouldProcess: true, impact: 'High', params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!p.Force && !(await ctx.confirm('Remove', p.IPAddress.join(', '), { impact: 'High' }))) return;
+      try {
+        const current = await WS.protocol.dns.listForwarders(service.id);
+        const removeSet = new Set(p.IPAddress);
+        const next = (current || []).filter(ip => !removeSet.has(ip));
+        await WS.protocol.dns.setForwarders(service.id, next);
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
   dnsCmd({ name: 'Clear-DnsServerCache', shouldProcess: true, params: { Force: { type: 'switch' } } });
 
   /* ================================================================ DhcpServer */
@@ -931,8 +1038,8 @@
       if (!(await ctx.confirm('Set', sid || 'server options'))) return;
       if (p.DnsServer && !p.Force) {
         for (const d of p.DnsServer) {
-          try { await WS.protocol.dns.resolve(p.DnsDomain || WS.sys.fqdn(), 'A', d); }
-          catch (error) { return dhcpErr(ctx, error.message, 87); }
+          const v = await WS.dhcp.validateDnsServer(d);
+          if (!v.ok) return dhcpErr(ctx, v.error, 87);
         }
       }
       const sets = [[3, p.Router], [6, p.DnsServer], [15, p.DnsDomain], [44, p.WinsServer]];

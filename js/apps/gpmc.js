@@ -74,7 +74,7 @@
     ], rows, getId: row => row.id, icon: () => ICON.gpo, onSelect: selected => {
       state.selected = selected[0] || null;
     } });
-    const status = h('div.gpmc-hosted-status', 'Connecting to Host Directory…');
+    const status = h('div.gpmc-domain-status', 'Connecting to Host Directory…');
     const refresh = async () => {
       if (closed || state.busy) return;
       state.busy = true;
@@ -242,7 +242,7 @@
       const selected = selectedGpo();
       if (selected) return WS.gpme.openDirectoryGpo(selected.id, { onChanged: refresh });
     };
-    const toolbar = h('div.gpmc-hosted-toolbar',
+    const toolbar = h('div.gpmc-domain-toolbar',
       F.button('New GPO', create), F.button('Edit GPO', editSelected), F.button('Copy GPO', copySelected), F.button('Rename GPO', renameSelected),
       F.button('Link Existing', linkSelected),
       F.button('Link Enabled', () => changeLink(true)),
@@ -251,10 +251,10 @@
       F.button('Toggle User Config', () => changeGpoStatus('user')),
       F.button('Toggle Computer Config', () => changeGpoStatus('computer')),
       F.button('Delete GPO', deleteSelected), F.button('Policy Results', showResults), F.button('Refresh', refresh));
-    const content = h('div.gpmc-hosted',
-      h('div.gpmc-hosted-body',
-        h('div.gpmc-hosted-domain', h('b', 'Active Domain: '), status),
-        h('div.gpmc-hosted-scope', F.row('Target scope:', scopeSelect, { labelWidth: 100 })),
+    const content = h('div.gpmc-domain',
+      h('div.gpmc-domain-body',
+        h('div.gpmc-domain-domain', h('b', 'Active Domain: '), status),
+        h('div.gpmc-domain-scope', F.row('Target scope:', scopeSelect, { labelWidth: 100 })),
         toolbar, lv.el,
         F.note('All displayed GPOs and operations are read from and written to the Host Directory and SYSVOL. ')));
     const rootView = {
@@ -266,12 +266,12 @@
     const mmc = WS.mmc.create({
       app: 'gpmc', title: TITLE, icon: ICON.gpmc, width: 980, height: 640,
       showTree: false, showActions: false,
-      nodes: [{ id: 'gpmc-hosted-root', label: TITLE, icon: ICON.gpmc, view: rootView }],
-      select: 'gpmc-hosted-root',
+      nodes: [{ id: 'gpmc-domain-root', label: TITLE, icon: ICON.gpmc, view: rootView }],
+      select: 'gpmc-domain-root',
       onRefresh: refresh,
       onClose: () => { closed = true; unsubscribe(); }
     });
-    mmc.win.body.classList.add('gpmc-hosted-window');
+    mmc.win.body.classList.add('gpmc-domain-window');
     unsubscribe = D.subscribe(() => { if (!closed && mmc.win.el.isConnected) refresh(); });
     await refresh();
     if (opts.onCreate) opts.onCreate({ hosted: true, frame: mmc.win, mmc, refresh });

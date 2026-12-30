@@ -518,7 +518,7 @@
     { label: 'TimeToLive', value: 'TimeToLive' }
   ] } });
 
-  async function hostedDnsServer(ctx) {
+  async function dnsServer(ctx) {
 
     let services;
     try {
@@ -546,7 +546,7 @@
     return service;
   }
 
-  async function hostedDnsZone(ctx, service, zoneName) {
+  async function dnsZone(ctx, service, zoneName) {
     let zones;
     try {
       zones = await WS.protocol.dns.listZones(service.id);
@@ -634,7 +634,7 @@
   cmdlet({ name: 'Get-DnsServerZone', module: 'DnsServer', synopsis: 'Gets zones hosted by the local DNS Server.',
     params: { Name: { type: 'string[]', pos: 0 } },
     async process(ctx, p) {
-      const service = await hostedDnsServer(ctx);
+      const service = await dnsServer(ctx);
       let zones;
       try { zones = await WS.protocol.dns.listZones(service.id); }
       catch (error) { throwSharedError(ctx, error, 'DnsServerZone'); }
@@ -649,7 +649,7 @@
     shouldProcess: true,
     params: { Name: { type: 'string', mandatory: true }, ZoneFile: { type: 'string' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      const service = await hostedDnsServer(ctx);
+      const service = await dnsServer(ctx);
       if (!(await ctx.confirm('Create', 'DNS primary zone ' + p.Name))) return;
       try {
         const zone = await WS.protocol.dns.createZone(service.id, p.Name, p.ZoneFile);
@@ -667,8 +667,8 @@
     shouldProcess: true,
     params: { Name: { type: 'string', mandatory: true }, Force: { type: 'switch' } },
     async process(ctx, p) {
-      const service = await hostedDnsServer(ctx);
-      const zone = await hostedDnsZone(ctx, service, p.Name);
+      const service = await dnsServer(ctx);
+      const zone = await dnsZone(ctx, service, p.Name);
       if (!p.Force && !(await ctx.confirm('Remove', 'DNS zone ' + zone.name))) return;
       try { await WS.protocol.dns.deleteZone(service.id, zone.id); }
       catch (error) { throwSharedError(ctx, error, 'DnsServerZone'); }
@@ -681,8 +681,8 @@
       RRType: { type: 'enum', values: ['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA'] }
     },
     async process(ctx, p) {
-      const service = await hostedDnsServer(ctx);
-      const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+      const service = await dnsServer(ctx);
+      const zone = await dnsZone(ctx, service, p.ZoneName);
       let records;
       try {
         records = await WS.protocol.dns.listRecords(service.id, zone.id, {
@@ -694,8 +694,8 @@
     } });
 
   async function addHostedDnsRecord(ctx, p, type, data) {
-    const service = await hostedDnsServer(ctx);
-    const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+    const service = await dnsServer(ctx);
+    const zone = await dnsZone(ctx, service, p.ZoneName);
     if (!(await ctx.confirm('Create', type + ' record ' + p.Name + ' in ' + zone.name))) return null;
     try {
       return await WS.protocol.dns.addRecord(service.id, zone.id, {
@@ -754,8 +754,8 @@
     shouldProcess: true,
     params: { ZoneName: { type: 'string', mandatory: true }, Name: { type: 'string', mandatory: true }, RRType: { type: 'enum', values: ['A', 'AAAA', 'CNAME', 'NS', 'PTR', 'MX', 'SRV', 'TXT', 'SOA'] }, RecordId: { type: 'string' }, Force: { type: 'switch' } },
     async process(ctx, p) {
-      const service = await hostedDnsServer(ctx);
-      const zone = await hostedDnsZone(ctx, service, p.ZoneName);
+      const service = await dnsServer(ctx);
+      const zone = await dnsZone(ctx, service, p.ZoneName);
       let records;
       try {
         records = p.RecordId

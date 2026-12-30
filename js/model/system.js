@@ -59,7 +59,7 @@
     if (!m) return { computerName: '', workgroup: '', domain: null, pendingReboot: [] };
     const options = m.getExtensionState('os.settings') || {};
     return { ...defaults(), ...structuredClone(options), ...m.identity,
-      domainRole: options.hostedPromotion?.dnsName === m.identity.domain ? 'PrimaryDomainController'
+      domainRole: options.dcPromotion?.dnsName === m.identity.domain ? 'PrimaryDomainController'
         : m.identity.domain ? 'MemberServer' : 'StandaloneServer' };
   }
 
@@ -91,7 +91,7 @@
     /** Full DNS name: DC01.contoso.local, or just DC01 in a workgroup. */
     fqdn() { const s = view(); return s.domain ? `${s.computerName}.${s.domain}` : s.computerName; },
     /** NetBIOS domain name (CONTOSO) or the workgroup. */
-    netbiosDomain() { const s = view(); return s.domain ? (((s.hostedPromotion?.netbiosName))) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
+    netbiosDomain() { const s = view(); return s.domain ? (((s.dcPromotion?.netbiosName))) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
     restartPending: () => view().pendingReboot.length > 0,
     requireReboot,
     on(kind, fn) { hooks[kind].push(fn); },

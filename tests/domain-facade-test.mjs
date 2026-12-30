@@ -68,7 +68,7 @@ function createSandbox() {
       fmtTime: () => '00:00:00',
       prefixToMask: () => '255.255.255.0'
     },
-    runtime: { hosted: true },
+    runtime: {},
     sys: { name: 'DC01', isDC: () => true },
     state: { system: { computerName: 'DC01', domain: 'contoso.local', build: 26100, installDate: '2026-01-01' } },
     session: { loggedIn: true, user: 'Administrator', domain: 'CONTOSO' },
@@ -99,7 +99,6 @@ function createSandbox() {
       }
     },
     directory: {
-      hosted: () => true,
       structuralClass: obj => (obj.objectClasses.includes('group') ? 'group' : 'user'),
       attribute: (obj, name) => (obj.attributes[name] || []).map(v => v.value),
       domain: async () => ({
