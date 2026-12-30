@@ -247,12 +247,13 @@ describe('Kerberos KDC AS Exchange', () => {
     const { WS } = d;
     Object.assign(WS.runtime, {
       start: async () => ({}),
-      autoLogon: { username: 'Administrator', password: adminPassword },
       reportError: vi.fn()
     });
+    const inputs: Record<string, any> = {};
+    let submit!: () => Promise<void>;
     Object.assign(WS, {
       kvm: { machine: () => ({ identity: { domain: domain.dnsName, computerName: 'SERVER01' } }) },
-      icons: {},
+      icons: {}, ui: { bindContextMenu: vi.fn(), contextMenu: vi.fn() },
       store: { init: vi.fn(), load: vi.fn(), on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }), machineDomain: () => ({ drives: {} }) },
       features: { on: vi.fn() },
       sam: { available: () => false },
@@ -262,7 +263,11 @@ describe('Kerberos KDC AS Exchange', () => {
       session: {},
       proc: { onLogon: vi.fn(), explorerRunning: () => false },
       gpo: { effective: () => undefined, policyEnabled: () => false },
-      h: () => ({})
+      h(tag: string, props: any) {
+        if (tag === 'button' && props?.title === 'Submit') submit = props.onClick;
+        if (tag === 'input') return inputs[props.type] = { addEventListener: vi.fn(), focus: vi.fn(), style: {} };
+        return { style: {}, addEventListener: vi.fn() };
+      }
     });
     WS.directory.refreshPolicies = async () => {};
     const node = { append: vi.fn(), appendChild: vi.fn(), style: {}, addEventListener: vi.fn(), classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() }, querySelector: () => node, querySelectorAll: () => [] };
@@ -274,6 +279,14 @@ describe('Kerberos KDC AS Exchange', () => {
     new Function('window', 'document', mainSource)(win, doc);
     await WS.startDesktop();
 
+    // No auto-logon: boot stops at the sign-in screen until the user
+    // interactively enters credentials.
+    expect(WS.runtime.reportError).not.toHaveBeenCalled();
+    expect(WS.session.loggedIn).not.toBe(true);
+    expect(d.interactive()).toHaveLength(0);
+    inputs.text.value = 'CORP\\Administrator';
+    inputs.password.value = adminPassword;
+    await submit();
     expect(WS.runtime.reportError).not.toHaveBeenCalled();
     expect(WS.session).toMatchObject({
       accountAuthority: 'domain', domain: domain.dnsName, domainNetbiosName: domain.netbiosName,
@@ -373,7 +386,7 @@ describe('Kerberos KDC AS Exchange', () => {
     const inputs: Record<string, any> = {};
     let submit!: () => Promise<void>;
     Object.assign(WS, {
-      kvm: {}, icons: {}, store: { on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }) }, util: { clear: vi.fn(), sleep: async () => {} },
+      kvm: {}, icons: {}, ui: { bindContextMenu: vi.fn(), contextMenu: vi.fn() }, store: { on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }) }, util: { clear: vi.fn(), sleep: async () => {} },
       sys: { isDC: () => true, name: 'SERVER01', netbiosDomain: () => 'CORP',
         view: () => ({ domain: domain.dnsName, computerName: 'SERVER01' }) },
       session: {}, proc: { onLogon: vi.fn(), explorerRunning: () => false },
@@ -395,6 +408,7 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(WS.session.logonId).toBe(d.interactive()[0].logonId);
     expect(d.tickets().tickets).toHaveLength(1);
     const acquire = vi.spyOn(d.service, 'acquireTgt');
+    await WS.directory.signOut();
     WS.shell.login();
     inputs.text.value = '.\\Local';
     inputs.password.value = 'local-password';

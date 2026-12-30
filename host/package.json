@@ -11,10 +11,13 @@
     "test:unit": "vitest run src",
     "check:boundaries": "node scripts/check-engine-boundaries.mjs",
     "interop:windows-kdc": "node scripts/windows-kdc-interop.mjs",
-    "interop:windows-kdc:check": "node scripts/windows-kdc-interop.mjs --check"
+    "interop:windows-kdc:check": "node scripts/windows-kdc-interop.mjs --check",
+    "prebuild": "node scripts/build-lab-docs.mjs",
+    "predev": "node scripts/build-lab-docs.mjs"
   },
   "dependencies": {
     "cytoscape": "^3.35.1",
+    "github-markdown-css": "^5.9.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zod": "^4.1.0"
@@ -26,7 +29,14 @@
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^5.0.0",
     "fake-indexeddb": "^6.2.4",
+    "highlight.js": "^11.13.0",
+    "rehype-highlight": "^7.0.2",
+    "rehype-stringify": "^10.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
     "typescript": "^5.9.2",
+    "unified": "^11.0.6",
     "vite": "^7.1.0",
     "vitest": "^3.2.4"
   }

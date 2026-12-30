@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { ADD_SECOND_DC_LAB } from '../src/labs/presets/add-second-dc';
+import { WINDOWS_USERS_GROUPS_LAB } from '../src/labs/presets/windows-users-groups';
 
 test('an aborted reset reconnects the previous runtime', async ({ page }) => {
   await page.goto('/');
@@ -33,13 +33,13 @@ test('reset persists the declared baseline across reload', async ({ page }) => {
     lab.metadata.name = 'Before reset';
     await repo.saveLab(lab);
     await repo.close();
-  }, ADD_SECOND_DC_LAB.id);
+  }, WINDOWS_USERS_GROUPS_LAB.id);
   await page.reload();
   const name = page.locator('.brand-name');
   await expect(name).toHaveText('Before reset');
   await reset.click();
   await page.getByRole('dialog').getByRole('button', { name: 'Reset lab' }).click();
-  await expect(name).toHaveText(ADD_SECOND_DC_LAB.title);
+  await expect(name).toHaveText(WINDOWS_USERS_GROUPS_LAB.title);
   await page.reload();
-  await expect(name).toHaveText(ADD_SECOND_DC_LAB.title);
+  await expect(name).toHaveText(WINDOWS_USERS_GROUPS_LAB.title);
 });

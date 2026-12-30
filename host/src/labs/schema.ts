@@ -193,6 +193,8 @@ export const LabTaskSpecSchema = z.object({
   challengeBody: z.string().min(1).optional(),
   code: z.string().optional(),
   hint: z.string().optional(),
+  /** Lesson HTML rendered at build time from docs/labs/*.md (see scripts/build-lab-docs.mjs). */
+  docHtml: z.string().optional(),
   check: CheckRuleSchema
 });
 

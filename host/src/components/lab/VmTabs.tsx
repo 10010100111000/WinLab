@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { MachineRecord } from '../../types';
 import { ChevronDownIcon, FullscreenIcon, KeyboardIcon } from './icons';
 
-export type MachineMenuAction = 'lock' | 'restart' | 'clipboard' | 'stop';
+export type MachineMenuAction = 'lock' | 'restart' | 'stop';
 
 interface VmTabsProps {
   machines: MachineRecord[];
@@ -172,15 +172,6 @@ export function VmTabs({
             }}
           >
             {t('Restart')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMenuState(null);
-              onMachineAction(menuMachine, 'clipboard');
-            }}
-          >
-            {t('Clipboard')}
           </button>
           <button
             type="button"

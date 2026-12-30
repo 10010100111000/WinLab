@@ -1,4 +1,5 @@
 import { AGDLP_CHECK, checkAgdlp } from '../validation/AgdlpCheck';
+import { LOCAL_SAM_CHECK, checkLocalSam } from '../validation/LocalSamCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -456,6 +457,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   }
 
   if (!registry.getCheckHandler(AGDLP_CHECK)) registry.registerCheckHandler(AGDLP_CHECK, checkAgdlp, 'ad');
+  if (!registry.getCheckHandler(LOCAL_SAM_CHECK)) registry.registerCheckHandler(LOCAL_SAM_CHECK, checkLocalSam, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

@@ -850,6 +850,14 @@ code {
   color: #e8e8e8;
 }
 
+.lab-doc.markdown-body {
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.lab-doc.markdown-body table { display: table; width: 100%; }
+.lab-doc.markdown-body pre { white-space: pre-wrap; word-break: break-word; }
+
 .hint-card {
   background: var(--card-2);
   border: 1px solid var(--border-2);

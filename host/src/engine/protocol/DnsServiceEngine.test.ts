@@ -100,6 +100,7 @@ describe('Protocol Service Engine DNS v1', () => {
     expect(result.result).toMatchObject({
       serverAddress: '192.168.10.11',
       serverMachineId: 'server-02',
+      serverName: repository.lab.blueprint.machines['server-02'].displayName,
       question: { name: 'www.example.test.', type: 'A' },
       responseCode: 0,
       authoritative: true,

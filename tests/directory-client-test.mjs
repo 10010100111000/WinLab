@@ -545,3 +545,47 @@ test('Hosted Invoke-GPUpdate rejects unsupported scheduled and remote execution 
   await assert.rejects(command.process(ctx, { AsJob: true }), { category: 'NotImplemented' });
   await assert.rejects(command.process(ctx, { Computer: 'OTHER01' }), { category: 'OperationTimeout' });
 });
+
+test('ADUC reads a consistent domain and subtree when another machine advances the revision', async () => {
+  let revision = 1;
+  const { client, requests } = createClient(({ operation }) => {
+    if (operation === 'domain.get') return { ok: true, directoryRevision: revision, result: { namingContextPartitionId: 'dc' } };
+    revision = 2;
+    return page(0, 1, ['alice'], null, revision);
+  });
+  const view = await client.readDomainView();
+  assert.equal(view.directoryRevision, 2);
+  assert.equal(view.objects[0].id, 'alice');
+  assert.deepEqual(requests.map(r => r.request.operation), ['domain.get', 'object.search', 'domain.get', 'object.search']);
+});
+
+test('user creation sets the password before enabling and publishes one completed change', async () => {
+  const { client, requests } = createClient(({ operation }) => {
+    if (operation === 'object.create') return { ok: true, directoryRevision: 8, result: { id: 'alice' } };
+    if (operation === 'password.reset') return { ok: true, result: { configured: true, userObjectId: 'alice' } };
+    if (operation === 'object.get') return { ok: true, directoryRevision: 9, result: {
+      id: 'alice', attributes: { userAccountControl: [{ type: 'integer', value: 514 }] }
+    } };
+    return { ok: true, directoryRevision: 10, result: { id: 'alice' } };
+  });
+  let changes = 0;
+  client.subscribe(() => changes++);
+  const result = await client.createUser({ partitionId: 'dc', rdnValue: 'alice' }, 7, { password: 'Fixture!2026', enabled: true });
+  assert.equal(result.directoryRevision, 10);
+  assert.equal(changes, 1);
+  const calls = requests.map(r => r.request);
+  assert.deepEqual(calls.map(r => r.operation), ['object.create', 'password.reset', 'object.get', 'object.update']);
+  assert.deepEqual(calls.map(r => r.arguments.expectedRevision), [7, 8, undefined, 9]);
+  assert.equal(calls[0].arguments.attributes.userAccountControl[0].value, 514);
+  assert.equal(calls[3].arguments.attributes.userAccountControl[0].value, 512);
+  assert.deepEqual(calls.filter(r => r.arguments.password).map(r => r.engine), ['auth']);
+});
+
+test('a rejected password leaves the new account disabled without replaying create', async () => {
+  const { client, requests } = createClient(({ operation }) => operation === 'object.create'
+    ? { ok: true, directoryRevision: 8, result: { id: 'alice' } }
+    : { ok: false, error: { code: 'PASSWORD_POLICY_VIOLATION', message: 'Password too short.' } });
+  await assert.rejects(client.createUser({ rdnValue: 'alice' }, 7, { password: 'x', enabled: true }),
+    { code: 'PASSWORD_POLICY_VIOLATION', createdObjectId: 'alice' });
+  assert.deepEqual(requests.map(r => r.request.operation), ['object.create', 'password.reset']);
+});

@@ -397,10 +397,7 @@
         : type === 'group' || type === 'computer' ? ['Description', 'SamAccountName'] : ['Description'];
       requireAdParams(p, ['Name', 'Path', 'PassThru', ...direct,
         ...(type === 'group' ? ['GroupScope', 'GroupCategory'] : []),
-        ...(type === 'user' || type === 'computer' ? ['Enabled'] : [])]);
-      if (type === 'user' && p.Enabled === true) {
-        throw adError('Create the User disabled, set its password with Set-ADAccountPassword -Reset, then enable the account.');
-      }
+        ...(type === 'user' ? ['Enabled', 'AccountPassword'] : type === 'computer' ? ['Enabled'] : [])]);
       const attributes = adWriteAttributes(p, direct);
       const objectName = text(p.Name);
       if (!objectName.trim()) throw adError('The object Name is required.', 'DIRECTORY_SCHEMA_VIOLATION');
@@ -408,7 +405,6 @@
         const sam = p.SamAccountName != null ? text(p.SamAccountName) : type === 'computer' ? objectName + '$' : objectName;
         attributes.sAMAccountName = string(sam);
       }
-      if (type === 'user') attributes.userAccountControl = integer(514);
       if (type === 'computer') attributes.userAccountControl = integer(p.Enabled === false ? 4098 : 4096);
       if (type === 'group') {
         const scope = ({ Global: 2, DomainLocal: 4, Universal: 8 })[p.GroupScope];
@@ -420,7 +416,10 @@
         : type === 'organizationalUnit' ? root
           : await read({ distinguishedName: 'CN=' + (type === 'computer' ? 'Computers' : 'Users') + ',' + root.distinguishedName });
       if (!(await confirm('New', (type === 'organizationalUnit' ? 'OU=' : 'CN=') + objectName + ',' + parent.distinguishedName))) return;
-      pass(await D.create({ partitionId, parentObjectId: parent.id, objectClass: type, rdnValue: objectName, attributes }, revision), type);
+      const args = { partitionId, parentObjectId: parent.id, objectClass: type, rdnValue: objectName, attributes };
+      pass(type === 'user'
+        ? await D.createUser(args, revision, { password: p.AccountPassword?.value, enabled: p.Enabled === true })
+        : await D.create(args, revision), type);
       return;
     }
     if (AD_SET_TYPES[name]) {

@@ -33,7 +33,7 @@
     }
     function add(kind = 'ps') {
       if (closed) return;
-      const title = kind === 'cmd' ? 'Administrator: Command Prompt' : 'Administrator: Windows PowerShell';
+      const title = WS.term.profileTitle(kind);
       const io = new WS.term.Console({ scheme: kind });
       const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io }) : new WS.ps.Session({ console: io });
       const tab = { title, kind, key: WS.util.uid('tab'), console: io, session, page: h('div.term-page', { role: 'tabpanel' }, io.el) };

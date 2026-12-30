@@ -61,7 +61,7 @@
       finally { busy = false; }
     };
     frame.footer.append(h('button.btn.primary', { onClick: submit }, o.okLabel || 'OK'), h('button.btn', { onClick: () => frame.close(null) }, 'Cancel'));
-    frame.onEnter = e => { if (!(e && e.target && e.target.tagName === 'TEXTAREA')) submit(); };
+    if (!o.explicitConfirm) frame.onEnter = e => { if (!(e && e.target && e.target.tagName === 'TEXTAREA')) submit(); };
     frame.onEscape = () => frame.close(null);
     if (o.onCreate) o.onCreate(frame);
     WS.ui.focusFirst(frame);
@@ -224,14 +224,14 @@
         return;
       }
       const pick = field('gpo', F.select(candidates.map(entry => ({ value: entry.object.id, label: gpoName(entry) })), candidates[0].object.id, { width: 330 }));
-      const result = await formDialog({ title: 'Select GPO', width: 430,
+      pick.size = Math.min(10, Math.max(4, candidates.length));
+      pick.style.height = 'auto';
+      const selectedId = await formDialog({ title: 'Select GPO', width: 430, explicitConfirm: true,
         content: h('div', F.note('Look in: ' + state.domain.dnsName), F.stack('Group Policy Objects:', pick)),
-        submit: async () => {
-          const domain = await D.domain();
-          return D.mutateGpoLink({ action: 'link', scopeObjectId: scope.id, gpoObjectId: pick.value,
-            expectedRevision: domain.directoryRevision }, domain.directoryRevision);
-        } });
-      if (result) await refresh();
+        submit: () => pick.value || false });
+      if (!selectedId || closed) return;
+      await mutate(revision => D.mutateGpoLink({ action: 'link', scopeObjectId: scope.id,
+        gpoObjectId: selectedId, expectedRevision: revision }, revision));
     };
     const createAndLink = async scope => {
       const name = field('name', F.text({ value: 'New Group Policy Object', width: 330 }));
@@ -412,7 +412,7 @@
             let precedence = 0;
             for (const item of [...chain].reverse()) {
               for (const row of linksForScope(item.id)) {
-                rows.push({ id: item.id + ':' + row.entry.object.id, precedence: ++precedence,
+                rows.push({ id: item.id + ':' + row.entry.object.id, entry: row.entry, precedence: ++precedence,
                   name: gpoName(row.entry), location: scopeName(item),
                   enforced: row.enforced ? 'Yes' : 'No', enabled: row.enabled ? 'Yes' : 'No' });
               }
@@ -427,6 +427,7 @@
                 { key: 'enabled', label: 'Link Enabled', width: 90 }
               ],
               rows: () => rows, getId: row => row.id, multi: false, sortKey: 'precedence',
+              menu: rows => rows.length ? gpoMenu(rows[0].entry) : scopeMenu(scope),
               emptyText: 'No Group Policy Objects apply to this scope.'
             });
             lv.el.classList.add('gpmc-list');
@@ -460,6 +461,12 @@
                 path: link.sourceObject.distinguishedName
               })),
               getId: row => row.id, icon: () => I.ou, multi: false,
+              menu: rows => {
+                if (!rows.length) return gpoMenu(entry);
+                const scope = state.byId.get(rows[0].id);
+                const link = linksForScope(rows[0].id).find(row => row.entry.object.id === entry.object.id);
+                return scope && link ? linkMenu(scope, [link]) : gpoMenu(entry);
+              },
               emptyText: 'This GPO is not linked to any domain or organizational unit.'
             });
             lv.el.classList.add('gpmc-list');

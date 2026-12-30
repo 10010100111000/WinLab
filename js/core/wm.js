@@ -1,7 +1,7 @@
 /* Window manager: create / drag / resize / minimize / maximize / snap / close / focus.
  * WS.wm.create({app, title, icon(svg string), width, height, x, y, resizable, englishOnly}) -> win
- * englishOnly windows (management tools) keep an English title/body even
- * when the guest language is Chinese; see js/core/i18n.js.
+ * englishOnly is retained for windows that must stay English; management
+ * tools follow the guest language (see js/core/i18n.js).
  * win.body is the content element. WS.wm.on('change', fn) fires for taskbar updates.
  * Snapping: win.snap is { x, y, w, h } (fractions of the desktop) while snapped; wm.snap(win, rect) / wm.unsnap(win).
  * WS.snap (js/core/snap.js) supplies the drag preview, snap layouts, Snap Assist and the Win+arrow keys. */
@@ -36,9 +36,8 @@
       const y = opts.y != null ? opts.y : Math.max(10, (H - height) / 2 - 40 + (cascade % 6) * 28);
       cascade++;
 
-      // A "not built yet" stub spawned from an English-only tool inherits
-      // the scope; other windows never inherit (Server Manager launching
-      // Settings/Explorer must stay bilingual).
+      // A "not built yet" stub spawned from an English-only window
+      // inherits the scope; other windows never inherit.
       const englishOnly = !!opts.englishOnly ||
         (opts.app === 'stub' && !!(wm.active && wm.active.englishOnly));
       const titleEl = h('div.win-title',

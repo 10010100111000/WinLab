@@ -351,7 +351,7 @@
       io.writeLine('*** ' + (failure.code || 'DNS_SERVER_FAILURE') + ': ' + failure.message);
       return 1;
     }
-    io.writeLine('Server:  ' + response.serverMachineId + '\nAddress:  ' + response.serverAddress + '\n');
+    io.writeLine('Server:  ' + (response.serverName || 'UnKnown') + '\nAddress:  ' + response.serverAddress + '\n');
     if (response.responseCode === 3) {
       io.writeLine('*** ' + response.serverAddress + " can't find " + name + ': Non-existent domain\n');
       return 1;
@@ -1124,8 +1124,13 @@
         let failed = false;
         for (const side of ['computer', 'user'].filter(side => tgt === 'both' || tgt === side)) {
           const policy = result[side];
-          if (policy?.ok) io.writeLine(side + ' policy applied. GPOs applied: ' + policy.applied + '.');
-          else { failed = true; io.writeLine(side + ' policy was not applied: ' + (policy?.reason || result.reason || 'No result returned.')); }
+          const label = side === 'computer' ? 'Computer' : 'User';
+          if (policy?.ok) io.writeLine(label + ' Policy update has completed successfully.');
+          else {
+            failed = true;
+            io.writeLine(label + ' policy could not be updated successfully. The following errors were encountered:');
+            io.writeLine(policy?.reason || result.reason || 'No result returned.');
+          }
         }
         return failed ? 1 : 0;
       } catch (error) {

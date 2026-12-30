@@ -41,7 +41,7 @@
   function create(o) {
     // Every MMC console is an English-only tool window (see i18n.js):
     // ADUC/GPMC/DNS/DHCP/Event Viewer/... stay English in a Chinese guest.
-    const win = WS.wm.create({ app: o.app, title: o.title, icon: o.icon || I.mmc, width: o.width || 980, height: o.height || 640, maximized: o.maximized, englishOnly: true });
+    const win = WS.wm.create({ app: o.app, title: o.title, icon: o.icon || I.mmc, width: o.width || 980, height: o.height || 640, maximized: o.maximized });
     const opts = { tree: o.showTree !== false, actions: o.showActions !== false, toolbar: true, status: true, menus: true, snapinToolbars: true, descBar: false };
     let current = null, view = null, list = null, custom = null, focusPane = 'scope';
     let extendedMode = true, previewHeight = 0;

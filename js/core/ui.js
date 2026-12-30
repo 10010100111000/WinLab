@@ -83,7 +83,7 @@
       if (!frame.isTop() || openMenus.length) return; // only the top-most dialog handles keys
       if (frame.onKey && frame.onKey(e) === false) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); frame.onEscape ? frame.onEscape() : frame.close(closeValue); }
-      else if (e.key === 'Enter' && frame.onEnter && !['TEXTAREA', 'BUTTON'].includes(e.target.tagName) && !e.target.isContentEditable && !e.target.closest('.lv, .tv')) {
+      else if (e.key === 'Enter' && frame.onEnter && !['TEXTAREA', 'BUTTON', 'SELECT'].includes(e.target.tagName) && !e.target.isContentEditable && !e.target.closest('.lv, .tv')) {
         e.preventDefault(); e.stopPropagation(); frame.onEnter();
       }
     }
@@ -272,6 +272,27 @@
     return entry;
   }
 
+  // Handle the secondary button before the browser can move focus or
+  // discard a terminal selection. Keep contextmenu for keyboard and touch.
+  function bindContextMenu(target, open) {
+    const handle = e => {
+      if (e.defaultPrevented) return;
+      if (e.type === 'pointerdown' && e.button !== 2) return;
+      if (open(e) === false) return;
+      e.preventDefault();
+      if (e.type === 'contextmenu') e.stopPropagation();
+    };
+    target.addEventListener('pointerdown', handle);
+    target.addEventListener('contextmenu', handle);
+  }
+
+  // The popup can become the target of the same gesture's native event.
+  document.addEventListener('contextmenu', e => {
+    if (e.button !== 2 || !openMenus.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
   /** Right-click menu at a point. opts.onClose(reason) fires when it goes away. */
   function contextMenu(x, y, items, opts = {}) {
     closeAllMenus('replaced');
@@ -452,7 +473,7 @@
 
   WS.ui = {
     modal, dialog, msgbox, inputBox, progress, focusFirst, dialogLayer,
-    contextMenu, popupMenu, closeMenu: () => closeAllMenus('api'), menuBar, toolbar, mnemonicLabel, plain,
+    bindContextMenu, contextMenu, popupMenu, closeMenu: () => closeAllMenus('api'), menuBar, toolbar, mnemonicLabel, plain,
     f, icons: ICONS, menusOpen: () => openMenus.length > 0
   };
 })();

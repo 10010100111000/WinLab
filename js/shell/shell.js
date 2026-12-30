@@ -66,7 +66,6 @@
 
   /* ---------------- overlays ---------------- */
   const overlays = () => document.getElementById('overlays');
-  let autoLogonPending = false;
   function showOverlay(cls, ...children) {
     U.clear(overlays());
     const el = h('div.overlay.' + cls, ...children);
@@ -106,22 +105,11 @@
       await WS.runtime.publishMachineFactsAndWait();
 
     }
-    autoLogonPending = true;
     lock();
   }
 
-  /* Lock screen: Ctrl+Alt+Del can't be captured by a browser, so any key/click, Ctrl+Alt+End or the host bar's Ctrl+Alt+Delete unlocks. */
   function lock() {
-    // Hosted labs skip lock + sign-in whenever the page loads or the
-    // machine starts (first boot, restart, locked-state recovery after a
-    // refresh): auto-logon with the preset credentials through the real
-    // sign-in path. Only a manual lock/sign-out from inside the desktop
-    // shows the normal sign-in page; those paths clear autoLogonPending.
-    {
-      const preset = autoLogonPending ? WS.runtime.autoLogon : null;
-      autoLogonPending = false;
-      return login(preset || undefined);
-    }
+    return login();
   }
 
   /** Interactive logon: Message title/text for users attempting to log on - shown after Ctrl+Alt+Del, before the sign-in screen. */
@@ -148,7 +136,7 @@
       logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
   }
 
-  function login(preset) {
+  function login() {
     // This is the simulated Windows sign-in UI. Keep browser password managers
     // from injecting web credentials into local or domain logon prompts.
     const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'new-password' });
@@ -206,8 +194,7 @@
         domainAuthority = netbiosName;
         defaultUser = netbiosName + '\\Administrator';
         otherUser = true;
-        if (!editedName && !hideLast && (name.value === previousDefault || name.value === 'Administrator'
-          || name.value.toLowerCase() === (preset?.username || '').toLowerCase())) {
+        if (!editedName && !hideLast && (name.value === previousDefault || name.value === 'Administrator')) {
           name.value = defaultUser;
         }
         paintLogonTo();
@@ -297,7 +284,8 @@
       const explicitLocal = attemptedName.includes('\\') && (prefix === '.' || prefix === WS.sys.name.toLowerCase());
       let identity = null, accountName = attemptedName, accountDomain = system.domain || WS.sys.name;
       try {
-        if (((!explicitLocal) && WS.sys.isDC()) && WS.directory.available()) {
+        if (WS.sys.isDC()) {
+          if (explicitLocal || !WS.directory.available()) { genericFailure(); return; }
           // Hosted DCs authenticate against the Host Directory, not the
           // legacy in-browser AD snapshot (which is intentionally empty).
           const authenticated = await WS.directory.signIn(attemptedName, pw.value, resumeLogonId);
@@ -488,13 +476,7 @@
         h('div.reset', 'Forgot your password? See Credentials above the lab.'));
       setTimeout(() => (domainMember || !otherUser ? pw : name).focus(), 50);
     }
-    if (preset && preset.username && typeof preset.password === 'string') {
-      // Auto-logon: real sign-in path, no form shown unless it fails.
-      name.value = preset.username;
-      pw.value = preset.password;
-      showOverlay('boot', h('div.status', 'Signing in…'));
-      submit();
-    } else revealLogin();
+    revealLogin();
   }
 
   async function resetLab() {
@@ -549,8 +531,7 @@
       .catch(error => console.error('User Group Policy processing failed at sign-in', error));
     if (shellUp) { renderDesktop(); renderTaskbar(); }
     // Server Manager opens at sign-in, as on a real server (unless its Properties or Group Policy say not to)
-    const kind = WS.runtime?.initPayload?.machineKind;
-    if ((!kind || kind === 'windows-server') && !WS.store.desktopPreferences('servermanager')?.noAutoStart
+    if (serverDesktop() && !WS.store.desktopPreferences('servermanager')?.noAutoStart
       && !gpOn('computer', 'DoNotOpenAtLogon')) WS.apps.launch('servermanager');
   }
 
@@ -599,8 +580,7 @@
         if (file && e.key === 'F2') { e.preventDefault(); renameIcon(el, file); }
         if (file && e.key === 'Delete') { e.preventDefault(); deleteFile(file); }
       });
-      el.addEventListener('contextmenu', e => {
-        e.preventDefault(); e.stopPropagation();
+      WS.ui.bindContextMenu(el, e => {
         select();
         WS.ui.contextMenu(e.clientX, e.clientY, [{ label: '&Open', default: true, action: open }, ...extra()]);
       });
@@ -699,7 +679,12 @@
   WS.store.on('change:fs', () => { if (WS.session && WS.session.loggedIn && !document.querySelector('.desk-rename')) renderDesktop(); });
 
   /* ---------------- taskbar ---------------- */
-  const PINNED = ['servermanager', 'explorer', 'powershell'];
+  function serverDesktop() {
+    const kind = WS.runtime.initPayload.machineKind;
+    return !kind || kind === 'windows-server';
+  }
+  const pinnedApps = apps => serverDesktop() ? ['servermanager', ...apps] : apps;
+  const PINNED = pinnedApps(['explorer', 'powershell']);
   let clockTimer = null;
 
   function renderTaskbar() {
@@ -851,7 +836,7 @@
     return `<svg viewBox="0 0 21 21" fill="#fff" shape-rendering="crispEdges">${cells}</svg>`;
   }
 
-  /* Desktop right-click menu; the browser's own menu is suppressed everywhere except text fields. */
+  /* Desktop background menu. */
   function desktopMenu(x, y) {
     const p = WS.personal ? WS.personal.get().desktop : { iconSize: 'medium', sortBy: 'name', showIcons: true, autoArrange: true };
     const setDesk = patch => WS.personal && WS.personal.set({ desktop: patch });
@@ -877,10 +862,8 @@
       { label: 'Open in Terminal', action: () => WS.apps.launch('powershell') }
     ]);
   }
-  document.addEventListener('contextmenu', e => {
-    if (e.target.closest('input, textarea')) return;
-    e.preventDefault();
-    if (!WS.session.loggedIn || !e.target.closest('#desktop') || e.target.closest('.win')) return;
+  WS.ui.bindContextMenu(document.getElementById('desktop'), e => {
+    if (!WS.session.loggedIn || e.target.closest('.win, input, textarea, [contenteditable]')) return false;
     desktopMenu(e.clientX, e.clientY);
   });
 
@@ -931,7 +914,7 @@
     if (fly && fly.firstChild && !fly.contains(e.target) && !e.target.closest('#taskbar') && !e.target.closest('.menu.ctx')) closeFlyouts();
   });
 
-  const START_PINNED = ['servermanager', 'explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr'];
+  const START_PINNED = pinnedApps(['explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr']);
   function toggleStart() {
     const fly = document.getElementById('flyouts');
     if (fly.querySelector('.start-menu')) return closeFlyouts();
@@ -1002,7 +985,6 @@
 
   /** Lock keeps the session (windows stay open behind the lock screen), as on Windows. */
   function lockSession() {
-    autoLogonPending = false;
     closeFlyouts();
     if (WS.session && WS.session.loggedIn && WS.evt && WS.evt.audit) {
       WS.evt.audit(4800, 'Other Logon/Logoff Events', 'The workstation was locked.', [[
@@ -1025,7 +1007,6 @@
       await WS.ui.msgbox({ title: 'Sign out', message: error.message, icon: 'error' });
       return;
     }
-    autoLogonPending = false;
     WS.wm.closeAll();
     WS.proc?.onLogoff();
     WS.netuse?.onLogoff();
