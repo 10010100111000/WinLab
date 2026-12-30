@@ -670,7 +670,7 @@
     'Hyper-V': [['VIRT-HVRHTTPL-In-TCP-NoScope', 'Hyper-V Replica HTTP Listener (TCP-In)', 'Hyper-V Replica HTTP', 'Inbound', 'TCP', '80', false]],
     'FS-FileServer': []
   };
-  /** Added by the AD DS promotion (see ad.js). */
+  /** Added by the AD DS promotion plugin. */
   const ADDS_RULES = [
     ['ADDS-LDAP-TCP-In', 'Active Directory Domain Controller - LDAP (TCP-In)', 'Active Directory Domain Services', 'Inbound', 'TCP', '389', true],
     ['ADDS-LDAP-UDP-In', 'Active Directory Domain Controller - LDAP (UDP-In)', 'Active Directory Domain Services', 'Inbound', 'UDP', '389', true],

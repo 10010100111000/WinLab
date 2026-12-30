@@ -422,6 +422,7 @@
       }
       return result;
     },
+    prepareForestAdministrator: (password, expectedRevision) => auth('password.prepare-forest-administrator', revisionArgs({ password }, expectedRevision)),
     initializeAdministrator: (password, expectedRevision) => auth('password.set', revisionArgs({ password }, expectedRevision)),
     resetPassword: (userObjectId, password, expectedRevision) => auth('password.reset', revisionArgs({ userObjectId, password }, expectedRevision)),
     changePassword: (oldPassword, password, expectedRevision) => auth('password.change', revisionArgs({ oldPassword, password }, expectedRevision)),

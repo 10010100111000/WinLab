@@ -164,8 +164,17 @@
       }));
   }
 
+  const machinePlugins = new Map();
+  function registerMachinePlugin(id, api) {
+    if (machinePlugins.has(id)) throw new Error('Machine plugin already registered: ' + id);
+    machinePlugins.set(id, Object.freeze(api));
+    return api;
+  }
+
   WS.plugins = {
     configure,
+    registerMachinePlugin,
+    getMachinePlugin: id => machinePlugins.get(id),
     hasCapability,
     registerCmdlet,
     flushQueuedCmdlets,

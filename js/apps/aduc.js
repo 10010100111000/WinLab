@@ -203,17 +203,77 @@
       const mutable = ['user', 'computer', 'group', 'organizationalUnit', 'container'].includes(type(o));
       const inputs = mutable ? fields.map(f => ({ ...f, input: field(f.name, F.text({ value: f.values[0] || '' })) })) : [];
       const info = Object.entries(o.attributes || {}).map(([name, values]) => name + ': ' + values.map(v => String(v.value)).join('; '));
-      await edit(o, ctx, {
-        title: o.rdnValue + ' Properties', width: 580,
-        content: h('div', F.row('Name:', F.value(o.rdnValue)), F.row('Object class:', F.value(type(o))),
+      // Members / Member Of tabs, like the real ADUC property sheet. Data
+      // comes from the same directory membership queries as the menu items.
+      const memberRows = async direction => {
+        try {
+          const response = await (direction === 'members' ? D.members(o.id) : D.memberOf(o.id));
+          const rows = (direction === 'members' ? response.result.members : response.result.groups)
+            .map(row => direction === 'members' ? row.object : row.group);
+          return rows.map(item => ({ id: item.id, name: item.rdnValue,
+            folder: item.distinguishedName.split(',').slice(1).join(',') }));
+        } catch (_) {
+          // Fall back to the member/memberOf attributes in the projection.
+          const dns = val(o, direction === 'members' ? 'member' : 'memberOf');
+          return dns.map((dn, i) => ({ id: i, name: String(dn).split(',')[0].replace(/^CN=/i, ''),
+            folder: String(dn).split(',').slice(1).join(',') }));
+        }
+      };
+      const membershipTab = (label, direction) => ({
+        label,
+        render() {
+          const host = h('div', F.note('Loading…'));
+          memberRows(direction).then(rows => {
+            if (!host.isConnected) return;
+            const lv = WS.ui.listView({
+              columns: [
+                { key: 'name', label: 'Name', width: 240 },
+                { key: 'folder', label: 'Active Directory Domain Services Folder', width: 320 }
+              ],
+              rows: () => rows, getId: row => row.id, icon: () => direction === 'members' ? I.adUser : I.adGroup,
+              multi: false, emptyText: direction === 'members' ? 'This group has no members.' : 'This object is not a member of any group.'
+            });
+            lv.el.classList.add('aduc-members');
+            U.clear(host);
+            host.append(F.note(direction === 'members' ? 'Members:' : 'Member of:'), lv.el,
+              h('div.aduc-buttons',
+                F.button(direction === 'members' ? 'Add…' : 'Add…', () => membership(o, direction)),
+                F.button('Remove', () => membership(o, direction))));
+          });
+          return host;
+        }
+      });
+      const tabs = [
+        { label: 'General', render: () => h('div',
+          h('div.ps-headline', h('span', { html: rowIcon(o) }), h('b', o.rdnValue)),
+          F.row('Name:', F.value(o.rdnValue)), F.row('Object class:', F.value(type(o))),
           F.row('Distinguished name:', F.value(o.distinguishedName)), F.row('Object GUID:', F.value(o.objectGuid)),
           o.objectSid ? F.row('SID:', F.value(o.objectSid)) : null,
           type(o) === 'domainDNS' && ctx.state.domain.functionalLevel
             ? F.row('Domain functional level:', F.value(ctx.state.domain.functionalLevel)) : null,
           account(o) ? F.row('Account status:', F.value(enabled === undefined ? 'Not readable' : enabled ? 'Enabled' : 'Disabled')) : null,
           ...inputs.map(f => F.row(f.label + ':', f.input)), F.sep(),
-          F.note('Readable attributes (Host projection):'), F.textarea({ value: info.join('\n'), rows: 8, readOnly: true }),
-          F.button('Security…', () => security(o))),
+          F.button('Security…', () => security(o))) },
+        type(o) === 'group' ? membershipTab('Members', 'members') : null,
+        principal(o) ? membershipTab('Member Of', 'memberOf') : null,
+        { label: 'Attribute Editor', render: () => h('div',
+          F.note('Readable attributes (Host projection):'),
+          F.textarea({ value: info.join('\n'), rows: 12, readOnly: true })) }
+      ].filter(Boolean);
+      const tabBar = h('div.ps-tabs'), tabBody = h('div.ps-pages');
+      let activeTab = -1;
+      const showTab = i => {
+        if (i === activeTab) return;
+        activeTab = i;
+        [...tabBar.children].forEach((b, j) => b.classList.toggle('sel', j === i));
+        U.clear(tabBody);
+        tabBody.appendChild(tabs[i].render());
+      };
+      tabs.forEach((t, i) => tabBar.appendChild(h('div.ps-tab', { onClick: () => showTab(i) }, t.label)));
+      showTab(0);
+      await edit(o, ctx, {
+        title: o.rdnValue + ' Properties', width: 620,
+        content: h('div', tabBar, tabBody),
         submit: revision => {
           const changes = {};
           for (const f of inputs) if (f.input.value !== (f.values[0] || '')) changes[f.name] = f.input.value ? str(f.input.value) : [];
@@ -648,8 +708,8 @@
         }
       }
     }
-    mmc = WS.mmc.create({ app: 'dsa', title, icon: I.adRoot, width: 1080, height: 680,
-      select: rootId, nodes: () => [{ id: rootId, label: title, icon: I.adRoot, expanded: true,
+    mmc = WS.mmc.create({ app: 'dsa', title, icon: I.aduc, width: 1080, height: 680,
+      select: rootId, nodes: () => [{ id: rootId, label: title, icon: I.aduc, expanded: true,
         children: () => snapshot && get(snapshot.domain.rootObjectId) ? [node(get(snapshot.domain.rootObjectId))] : [],
         view: rootView, menu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }] }],
       fileMenu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }],
@@ -665,5 +725,5 @@
   }
 
   WS.aduc = { launch };
-  WS.apps.register({ id: 'dsa', name: title, icon: I.adRoot, launch, keywords: ['aduc', 'dsa.msc', 'users', 'groups'] });
+  WS.apps.register({ id: 'dsa', name: title, icon: I.aduc, launch, keywords: ['aduc', 'dsa.msc', 'users', 'groups'] });
 })();

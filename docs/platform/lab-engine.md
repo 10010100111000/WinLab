@@ -65,7 +65,7 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 
 复用现有 `js/apps/`、`js/term/` 的 Windows 工具 UI，改造集中在 `js/model/` 适配器层：
 
-1. **接口签名不动，底层换芯**：保留 `WS.sys`、`WS.features`、`WS.svc`、`WS.net`、`WS.domain`、`WS.dns`、`WS.fs`、`WS.reg`、`WS.events` 的对外函数签名，内部改为直接委托给 `LabWorld.getActiveMachine()`。
+1. **接口签名不动，底层换芯**：保留 `WS.sys`、`WS.features`、`WS.svc`、`WS.net`、`WS.domain`、`WS.dns`、`WS.fs`、`WS.reg`、`WS.events` 的对外函数签名，桌面适配器使用创建桌面时绑定的 `MachineKernel` 和该机的 `LabServices.clientFor(machine)`。切换显示的机器不改变已发起操作的目标。
 2. **明确同步与异步边界**：
    - **纯内存状态读写**（服务启停、NIC/IP/路由、主机名、角色、FS/注册表/日志）：**同步更新内存 + 入队异步落盘**，立刻返回结果或直接 `throw Error`。彻底消除“先改本地再异步同步”和吞错。
    - **加密与跨机协议**（Kerberos WebCrypto、域加入、跨机 LDAP/DNS/SMB、SAM 密码哈希）：保持显式 `async/await`。
@@ -81,3 +81,35 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - `host/src/engine/` 禁止依赖 React、DOM 或任何 UI 代码。
 - `engine/directory/` 保持纯函数规则层（`DirectoryDomain`、`DirectoryObjects`、`DirectoryQuery`、`DirectoryGroups`、`DirectoryGpo`、`DirectoryReplication`、`DirectoryResult`）与核心/领域服务层单向解耦。
 - `engine/world/` 与 `engine/machine/` 定义微内核与插件生命周期，不硬编码具体协议实现；DNS/AD/Kerberos/SMB/HTTP 均通过插件装配。
+
+---
+
+## 7. 首台域控提升的数据与 API 契约
+
+本节定义新建林的契约。绑定机器的 [AD 提升插件](../../js/plugins/ad-promotion.js) 复用目录、认证、服务及网络引擎。GUI 和 PowerShell 调用同一个插件实例。
+
+| 提升涉及的数据 | 权威位置与写入责任 | 读取方式 |
+| --- | --- | --- |
+| 林、域、DC、目录分区、FSMO | 目录引擎维护 `LabRuntimeState` 的 `forests`、`domains`、`domainControllers`、`directoryPartitions`。首次建林分配五个角色 | `WS.directory.forest()`、`domain()`、`controllers()`；检查器读取同一目录记录 |
+| 域 Administrator、计算机账号、组与成员关系 | 目录引擎在目标 DC 的 `directoryReplicas` 中创建对象及成员链接。域 Administrator 使用域 SID 加 RID 500；Domain Admins 等组关系保存在目录中 | ADUC、`net group /domain`、DC 上的 `net localgroup` 和 `Get-ADGroupMember` 读取目录；已知组 ID 时用 `WS.directory.members(groupId)` |
+| 本机 SAM、域账号密码与 DSRM | `MachineSamEngine` 管本机账号。提升采用授权的本机 Administrator 凭据初始化域账号，由现有密码/Kerberos 引擎写入凭据库；DSRM 使用独立凭据。进入活动 DC 状态后常规本机 SAM 登录失败 | 本机账号工具读 SAM，域账号工具读目录；凭据仅由认证引擎使用，查询 API 不返回密码或密钥 |
+| 主机域名、主 DNS 后缀、机器角色 | `MachineKernel.identity.domain` 提供机器的主后缀；目录的 DC 记录提供 DC 角色，域记录提供 NetBIOS 名。机器设置只保存必要的提升关联和阶段 | 系统属性、Server Manager、`ipconfig` 走绑定该机的 `WS.sys.view()` 和网络适配器；工作组 NIC 的搜索后缀不从实验目标域预填 |
+| 服务、监听端口、DNS、SYSVOL、NETLOGON | `MachineKernel` 服务管理器持有实际运行状态并管理端口；DNS 引擎写入区域和记录；目录的 `sysvolReplicas` 持有策略内容，机器的 SMB 共享注册记录提供共享 | Server Manager 和 `Get-Service` 读服务管理器；`netstat` 读端口表；DNS、LDAP、SMB 的远程读走协议。共享存在和服务可达分别检查 |
+| 桌面登录、访问令牌和票据 | 重启结束旧会话。登录引擎用域账号重新认证，由目录成员关系生成令牌，LSASS 会话和 Kerberos 票据保留在运行时内存 | `whoami` 和 `whoami /groups` 显示当前登录身份与已签发令牌；ADUC 复用已验证的目录会话。组成员实时查询和令牌快照是两种读法 |
+
+### 提升公共接口
+
+建议将该能力注册为 AD 插件，暴露在绑定目标机器的客户端上。GUI 向导和 `Install-ADDSForest` 只做参数、交互和结果呈现。
+
+- `preflight(options) → { errors, warnings }`：只读检查机器角色、网卡、DNS 选择、域名、NetBIOS 和当前登录权限。
+- `promoteForest(options, credentialInput) → PromotionStatus`：同一机器只允许一个进行中的提升。阶段和内部目录 ID、revision 由引擎管理。凭据仅随需要的一次请求提供，阶段记录只保存凭据引用。
+- `promotionStatus() → PromotionStatus`：给出 `phase`、`domainId`、`dcId`、`restartRequired` 以及失败时的 `{ code, step, retryable }`；读取不触发写入或重启。
+- `resumePromotion(operationId, credentialInput?) → PromotionStatus`：从最近已完成的步骤恢复。重试复用已创建的林、域、DC 和账号；初始账号凭据已设置时不覆盖。需要重新授权或提供凭据时返回可识别的错误。
+
+### 完成和验收
+
+内部按目录准备、凭据与服务准备、DNS/共享配置、待重启、启动就绪记录进度。现有底层操作的先后依赖由插件处理。任何必须提前激活的内部组件，都不能让公共提升状态提前报告完成。持久化由 `PersistenceQueue` 完成；跨目录、密钥库和服务的操作使用可恢复步骤，失败后返回具体失败阶段。
+
+提升完成意味着机器和服务已达到目标配置；域登录是否成功单独由认证结果决定。实验预设自动登录只在能验证域凭据时进入桌面，否则停在域登录页。切换查看机器不启动提升、重启或重新登录。
+
+首域回归通过同一实际场景检查提升前、待重启和重启后。用同一个域账号分别核对 ADUC、`net group`、`Get-ADGroupMember` 与 `whoami /groups` 的语义，再在 DNS 注册等步骤注入失败并恢复，检查没有重复林、DC 或成员链接，且既有域凭据未被覆盖。

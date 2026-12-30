@@ -44,7 +44,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/model/spaces.js',
   'js/model/dns.js',
   'js/model/dhcp.js',
-  'js/model/ad.js',
+  'js/plugins/ad-promotion.js',
   'js/model/directory-client.js',
   'js/model/domain-facade.js',
   'js/model/gpo-catalog.js',

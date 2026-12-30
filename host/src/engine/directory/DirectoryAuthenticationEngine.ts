@@ -375,6 +375,14 @@ export class DirectoryAuthenticationEngine {
       password, expectedRevision, correlationId);
   }
 
+  async prepareForestAdministrator(
+    labId: string, callerMachineId: string, runtimeId: string, password: string, expectedRevision: number,
+    correlationId: string = crypto.randomUUID()
+  ): Promise<DirectoryPasswordProvisionResult> {
+    return this.writePassword('bootstrap', labId, callerMachineId, runtimeId, undefined,
+      password, expectedRevision, correlationId, undefined, undefined, true);
+  }
+
   async resetPassword(
     labId: string, callerMachineId: string, runtimeId: string, sessionId: string,
     userObjectId: string, password: string, expectedRevision: number,
@@ -396,7 +404,7 @@ export class DirectoryAuthenticationEngine {
   private async writePassword(
     operation: PasswordOperation, labId: string, callerMachineId: string, runtimeId: string,
     userObjectId: string | undefined, password: string, expectedRevision: number, correlationId: string,
-    sessionId?: string, oldPassword?: string
+    sessionId?: string, oldPassword?: string, preparingForest = false
   ): Promise<DirectoryPasswordProvisionResult> {
     if (typeof password !== 'string' || password.length < 1 || password.length > 1024) {
       return { ok: false, code: 'PASSWORD_POLICY_VIOLATION', message: 'The password must contain between 1 and 1024 characters.' };
@@ -406,7 +414,9 @@ export class DirectoryAuthenticationEngine {
         return { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The Directory changed since the caller loaded it.' };
       }
       const dc = Object.values(lab.runtimeState.domainControllers).find(item =>
-        item.machineId === callerMachineId && item.promotionState === 'active' && item.ntdsServiceState === 'running');
+        item.machineId === callerMachineId && (preparingForest
+          ? item.promotionState === 'provisioning'
+          : item.promotionState === 'active' && item.ntdsServiceState === 'running'));
       const machine = lab.runtimeState.machines[callerMachineId];
       const facts = lab.runtimeState.machineCapabilities[callerMachineId];
       if (!dc || machine?.powerState !== 'running' || machine.bootState !== 'ready'
@@ -420,6 +430,11 @@ export class DirectoryAuthenticationEngine {
       if (!domain || !replica) {
         return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The writable Domain Replica does not exist.' };
       }
+      if (preparingForest && (domain.kind !== 'forest-root'
+        || lab.runtimeState.forests[domain.forestId]?.rootDomainId !== domain.id
+        || domain.ridAllocation.ridMasterDcId !== dc.id)) {
+        return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Only the first DC can prepare the forest Administrator.' };
+      }
       const context = sessionId ? this.getContext(sessionId, labId, callerMachineId, runtimeId) : null;
       if (operation !== 'bootstrap' && (!context || !isDirectoryAuthContextCurrent(lab, context, callerMachineId, runtimeId, this.now()))) {
         return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'A current authenticated Host session is required.' };
@@ -431,7 +446,7 @@ export class DirectoryAuthenticationEngine {
         return { ok: false, code: 'DIRECTORY_NOT_FOUND', message: 'The target User does not exist in this Domain.' };
       }
       if (operation === 'bootstrap') {
-        if (user.objectSid !== domain.domainSid + '-500' || user.credentialRef) {
+        if (user.objectSid !== domain.domainSid + '-500' || (user.credentialRef && !preparingForest)) {
           return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Unauthenticated provisioning is limited to initial Administrator setup.' };
         }
       } else if (operation === 'reset') {
@@ -465,6 +480,17 @@ export class DirectoryAuthenticationEngine {
       if (!validated.ok) return validated;
       initial = validated;
       previousRef = initial.user.credentialRef;
+      if (preparingForest && previousRef) {
+        if (!await this.secretVault.verify(labId, previousRef, password)) {
+          return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'The existing forest Administrator credential will not be overwritten.' };
+        }
+        const latest = validate(await this.repository.getLab(labId));
+        if (!latest.ok) return latest;
+        if (latest.user.credentialRef?.id !== previousRef.id) {
+          return { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The credential changed during verification.' };
+        }
+        return { ok: true, result: { userObjectId: latest.user.id, credentialRef: previousRef } };
+      }
       if (operation === 'change' && (!previousRef || typeof oldPassword !== 'string'
         || oldPassword.length > 1024 || !await this.secretVault.verify(labId, previousRef, oldPassword))) {
         return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The current password is incorrect.' };
@@ -528,7 +554,7 @@ export class DirectoryAuthenticationEngine {
         const target = validate(lab);
         if (!target.ok) return { value: target, changed: false };
         const { dc, replica, user } = target;
-        if (user.credentialRef?.id !== previousRef?.id) {
+        if ((preparingForest && user.credentialRef) || user.credentialRef?.id !== previousRef?.id) {
           return { value: { ok: false, code: 'DIRECTORY_REVISION_CONFLICT', message: 'The credential changed before commit.' }, changed: false };
         }
         user.credentialRef = secretRef;
