@@ -94,7 +94,7 @@ loopback                 127
   };
   const F = (name, sizeOrText, attrs) => {
     const node = { type: 'file', name, attrs: (attrs || '') + ((attrs || '').includes('A') ? '' : 'A') };
-    if (typeof sizeOrText === 'string') node.content = sizeOrText; else node.size = sizeOrText || 0;
+    if (typeof sizeOrText === 'string') node.content = sizeOrText; else { node.size = sizeOrText || 0; node.seedKey = `${name}:${node.size}`; }
     return node;
   };
   const profile = name => D(name,
@@ -168,6 +168,17 @@ loopback                 127
     const files = {};
     const c = defaultC();
     if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
+    // Preset local accounts (labadmin, alice, ...) have real profile
+    // folders under C:\Users, matching USERPROFILE from first sign-in.
+    const users = c.children.users;
+    const machineName = WS.context && WS.context.machine
+      && ((WS.context.machine.identity && WS.context.machine.identity.computerName) || WS.context.machine.id);
+    for (const cred of (WS.context && WS.context.credentials) || []) {
+      if (machineName && cred.machine && cred.machine.toLowerCase() !== String(machineName).toLowerCase()) continue;
+      const name = String(cred.username || '').trim();
+      if (!name || /^(administrator|default|public|guest|defaultaccount|wdagutilityaccount)$/i.test(name)) continue;
+      if (!users.children[name.toLowerCase()]) users.children[name.toLowerCase()] = profile(name);
+    }
     s.fs = { drives: { C: c }, files };
   });
   /** The shared file-record table (hard links); created lazily for state saved before it existed. */
@@ -564,14 +575,35 @@ loopback                 127
     touch(w.node);
     changed();
   }
-  /** The real bytes of a stream (UTF-8, matching Length). A stand-in file that carries only a size (system
-   *  binaries) has no modelled bytes: that is an explicit error, never invented content. */
+  /** Deterministic bytes for a seeded stand-in file that carries only a size (system binaries):
+   *  a xorshift stream seeded by the file's seed key (its seeded name + size, preserved by copy),
+   *  so Length, Format-Hex and Get-FileHash all describe the same real bytes on every read, a copy
+   *  hashes identically to its source, and different seeded files hash differently. Executables
+   *  carry the MZ header. The hash is the real SHA256 of these bytes, never a patterned stand-in. */
+  function seededBytes(node) {
+    const size = node.size || 0;
+    const key = node.seedKey || `${node.name || ''}:${size}`;
+    let state = U.hashStr(key) || 0x9e3779b9;
+    const out = new Uint8Array(size);
+    for (let i = 0; i < size; i++) {
+      state ^= state << 13; state ^= state >>> 17; state ^= state << 5; state >>>= 0;
+      out[i] = (state >>> 24) & 0xff;
+    }
+    if (size >= 2 && /\.(exe|dll|sys|ocx|cpl|scr)$/i.test(node.name || '')) { out[0] = 0x4d; out[1] = 0x5a; }
+    return out;
+  }
+  /** The real bytes of a stream (UTF-8 for text content, matching Length; seeded bytes for
+   *  size-only stand-in files). */
   function readBytes(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
-    if (!sn.named && w.node.content == null && w.node.size) throw new FsError('NotSupported', `The contents of '${fmt(w.p)}' are not modelled in the lab simulator.`, fmt(w.p));
+    if (!sn.named && w.node.content == null && w.node.size) {
+      requireAccess(w.node, 'read', w.p);
+      w.node.accessed = new Date().toISOString();
+      return seededBytes(w.entry && w.entry.fileId ? { ...w.node, name: w.entry.name } : w.node);
+    }
     return new TextEncoder().encode(readFile(path, cwd, opts));
   }
   /** writeFile(path, text, cwd, { append, noClobber, size, stream }) - the parent folder must exist. Writing a
@@ -811,7 +843,22 @@ loopback                 127
   function moveDrive(from, to) { const d = WS.store.machineDomain('fs').drives; d[to] = d[from]; delete d[from]; changed(); }
   function removeDrive(letter) { delete WS.store.machineDomain('fs').drives[letter]; changed(); }
 
+  /** Create C:\Users\<name> profile folder if missing (first sign-in of a
+   *  local account created after provisioning, or a save from before
+   *  preset profiles were seeded). Returns the profile path. */
+  function ensureProfile(name) {
+    const clean = String(name || '').trim().split('\\').pop();
+    if (!clean || /^(default|public)$/i.test(clean)) return null;
+    let users;
+    try { users = walk('C:\\Users').node; } catch (e) { return null; }
+    if (!users || users.type !== 'dir') return null;
+    const key = clean.toLowerCase();
+    if (!users.children[key]) { users.children[key] = profile(clean); changed(); }
+    return 'C:\\Users\\' + users.children[key].name;
+  }
+
   WS.fs = {
+    ensureProfile,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction,
@@ -820,7 +867,13 @@ loopback                 127
       const w = walk(path, cwd);
       if (!w.node) throw notFound(w.p, true);
       if (w.node.type === 'dir') throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
-      return w.entry && w.entry.fileId ? hardlinkPaths(w.entry.fileId) : [full(path, cwd)];
+      const self = full(path, cwd);
+      if (!w.entry || !w.entry.fileId) return [self];
+      const paths = hardlinkPaths(w.entry.fileId);
+      // Symmetric from every name, and a file whose other names are gone
+      // (or outside the scanned trees) still lists itself, as fsutil does.
+      if (!paths.some(p => p.toLowerCase() === self.toLowerCase())) paths.push(self);
+      return paths.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
     },
     du: (path, cwd) => { const w = walk(path, cwd); return w.node && !w.broken ? sizeOf(w.entry && w.entry.junction ? w.entry : w.node) : 0; },
     /** Recursive { files, folders, size } for Properties: metadata counts,

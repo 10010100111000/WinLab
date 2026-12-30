@@ -3,7 +3,8 @@
  * folders and drives, whose Advanced Sharing... is the Shared Folders dialog). Drive Properties are Disk Management's.
  *   WS.apps.launch('explorer', { path }) -> win; win.explorer = { path(), go(path), up(), back(), select(names), newFolder(),
  *     newTextFile(), rename(name, newName), remove(names), properties(name?), items() }
- * Not built: copy/cut/paste and drag and drop, Recycle Bin (Delete is permanent and asks first), the ribbon's View options,
+ * View > Show toggles hidden items and file name extensions (WS.personal.explorerView, Windows defaults off).
+ * Not built: copy/cut/paste and drag and drop, Recycle Bin (Delete is permanent and asks first), other ribbon View options,
  * previews, compressed folders, and NTFS permissions (no Security tab). */
 (function () {
   'use strict';
@@ -28,6 +29,14 @@
   const title = p => (p === PC || p === BIN ? p : /^[A-Z]:\\$/i.test(p) ? label(p[0].toUpperCase()) : /^\\\\[^\\]+\\[^\\]+$/.test(p) ? `${p.split('\\').pop()} (${p.split('\\').slice(0, 3).join('\\')})` : p.replace(/\\$/, '').split('\\').pop());
   const norm = p => (/^this pc$/i.test(p) ? PC : /^recycle bin$/i.test(p) ? BIN : WS.fs.full(p).replace(/^([A-Z]:)$/i, '$1\\'));
   const join = (dir, name) => (dir.endsWith('\\') ? dir : dir + '\\') + name;
+  const viewOpts = () => (WS.personal && WS.personal.explorerView ? WS.personal.explorerView() : { showHidden: false, showExtensions: false });
+  /** Hidden items shows H items; protected operating-system files (H+S) stay hidden, as in Windows. */
+  const visible = x => !x.hidden || (viewOpts().showHidden && !x.system);
+  const displayName = r => {
+    if (viewOpts().showExtensions || r.type === 'dir') return r.name;
+    const dot = r.name.lastIndexOf('.');
+    return dot > 0 ? r.name.slice(0, dot) : r.name;
+  };
 
   const NETICON = '<svg viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="7" rx="1" fill="#e8ecf1" stroke="#7a8696"/><rect x="3" y="5" width="6" height="1.6" fill="#7a8696"/><path d="M8 10v2.5M3 13.5h10" stroke="#4a8a2a" stroke-width="1.4"/></svg>';
   const NETICON_X = NETICON.replace('</svg>', '<circle cx="12" cy="12" r="3.3" fill="#d13438"/><path d="M10.6 10.6l2.8 2.8M13.4 10.6l-2.8 2.8" stroke="#fff" stroke-width="1.2"/></svg>');
@@ -45,7 +54,7 @@
       onSelect: n => { if (n.id !== cur) go(n.id); } });
     function folderNode(path, text, icon) {
       return { id: path, label: text, icon: icon || I.folder, hasChildren: !WS.storage.isCdrom(path[0]),
-        children: () => { try { return WS.fs.list(path).filter(x => x.type === 'dir' && !x.hidden).sort((a, b) => a.name.localeCompare(b.name)).map(x => folderNode(join(path, x.name), x.name)); } catch (e) { return []; } } };
+        children: () => { try { return WS.fs.list(path).filter(x => x.type === 'dir' && visible(x)).sort((a, b) => a.name.localeCompare(b.name)).map(x => folderNode(join(path, x.name), x.name)); } catch (e) { return []; } } };
     }
     win.body.appendChild(h('div.ex', h('div.ex-top', bBack, bFwd, bUp, addr, search), cmd, h('div.ex-body', h('div.ex-tree', tree.el), main), status));
 
@@ -100,7 +109,7 @@
     function items() {
       if (cur === PC) return [];
       if (cur === BIN) return WS.fs.recycleBin().filter(x => !filter || x.name.toLowerCase().includes(filter));
-      try { return WS.fs.list(cur).filter(x => !x.hidden && (!filter || x.name.toLowerCase().includes(filter))); } catch (e) { return []; }
+      try { return WS.fs.list(cur).filter(x => visible(x) && (!filter || x.name.toLowerCase().includes(filter))); } catch (e) { return []; }
     }
     const selected = () => (list ? list.selected() : []);
     const unique = base => { let n = base, i = 2; const ext = base.includes('.') ? base.slice(base.lastIndexOf('.')) : ''; const stem = ext ? base.slice(0, -ext.length) : base; while (WS.fs.exists(join(cur, n))) n = `${stem} (${i++})${ext}`; return n; };
@@ -293,7 +302,13 @@
       } else cmd.append(b('New ▾', e => WS.ui.popupMenu(e.currentTarget, () => bgMenu()[0].items()), inFolder),
         b('Cut', () => setClip(rows.map(r => r.name), true), inFolder && rows.length > 0), b('Copy', () => setClip(rows.map(r => r.name), false), inFolder && rows.length > 0), b('Paste', () => paste(), inFolder && !!clip),
         b('Rename', () => rows[0] && rename(rows[0].name), inFolder && rows.length === 1), b('Delete', () => remove(rows.map(r => r.name)), inFolder && rows.length > 0),
-        b('Properties', () => (rows.length === 1 ? properties(rows[0].name) : properties()), inFolder || rows.length > 0));
+        b('Properties', () => (rows.length === 1 ? properties(rows[0].name) : properties()), inFolder || rows.length > 0),
+        b('View ▾', e => WS.ui.popupMenu(e.currentTarget, () => [{ label: '&Show', items: () => [
+          { label: 'File name extensions', checked: viewOpts().showExtensions,
+            action: () => { WS.personal.set({ explorer: { showExtensions: !viewOpts().showExtensions } }); render(); } },
+          { label: 'Hidden items', checked: viewOpts().showHidden,
+            action: () => { WS.personal.set({ explorer: { showHidden: !viewOpts().showHidden } }); render(); } }
+        ] }])));
       bBack.disabled = !back.length; bFwd.disabled = !fwd.length; bUp.disabled = cur === PC || cur === BIN;
       const n = cur === PC ? drives().length + netDrives().length : list ? list.rows().length : 0;
       status.textContent = `${n} item${n === 1 ? '' : 's'}${rows.length ? `    ${rows.length} item${rows.length === 1 ? '' : 's'} selected` : ''}`;
@@ -326,9 +341,9 @@
         const inBin = cur === BIN;
         const typeOf = r => (r.junction ? 'Mounted Volume' : r.type === 'dir' ? 'File folder' : WS.ui.fileTypeName(r.name, false));
         list = WS.ui.listView({
-          columns: inBin ? [{ key: 'name', label: 'Name', width: 240 }, { key: 'origin', label: 'Original Location', width: 220 }, { key: 'deleted', label: 'Date Deleted', width: 150, type: 'date', render: r => U.fmtDateTime(r.deleted) },
+          columns: inBin ? [{ key: 'name', label: 'Name', width: 240, render: r => displayName(r) }, { key: 'origin', label: 'Original Location', width: 220 }, { key: 'deleted', label: 'Date Deleted', width: 150, type: 'date', render: r => U.fmtDateTime(r.deleted) },
             { key: 'size', label: 'Size', width: 80, align: 'right', type: 'num', render: r => kb(r.size) }, { key: 'kind', label: 'Item type', width: 130, value: typeOf }]
-            : [{ key: 'name', label: 'Name', width: 280, sort: (a, b, ra, rb) => (ra.type === rb.type ? a.localeCompare(b) : ra.type === 'dir' ? -1 : 1) }, { key: 'modified', label: 'Date modified', width: 150, type: 'date', render: r => U.fmtDateTime(r.modified) },
+            : [{ key: 'name', label: 'Name', width: 280, render: r => displayName(r), sort: (a, b, ra, rb) => (ra.type === rb.type ? a.localeCompare(b) : ra.type === 'dir' ? -1 : 1) }, { key: 'modified', label: 'Date modified', width: 150, type: 'date', render: r => U.fmtDateTime(r.modified) },
               { key: 'kind', label: 'Type', width: 150, value: typeOf }, { key: 'size', label: 'Size', width: 90, align: 'right', type: 'num', render: r => (r.type === 'dir' ? '' : kb(r.size)) }],
           rows: items, getId: r => (inBin ? r.id : r.name), icon: r => (r.junction ? I.drive : r.type === 'dir' ? I.folder : I.file), multi: true, sortKey: inBin ? 'deleted' : 'name', sortDir: inBin ? -1 : 1,
           emptyText: filter ? 'No items match your search.' : inBin ? 'The Recycle Bin is empty.' : 'This folder is empty.',
@@ -370,7 +385,8 @@
     win.listen('netuse', () => { tree.refresh(); if (cur === PC) render(); });
     win.explorer = { path: () => cur, go, up, back: goBack, select: names => list && list.select([].concat(names)), newFolder, newTextFile, rename, startRename, remove, properties,
       copy: names => setClip([].concat(names), false), cut: names => setClip([].concat(names), true), paste, drop, restore, emptyBin, clip: () => clip, tree: () => tree,
-      items: () => (cur === PC ? drives().map(label) : list ? list.rows().map(r => r.name) : []) };
+      items: () => (cur === PC ? drives().map(label) : list ? list.rows().map(r => r.name) : []),
+      view: viewOpts, setView: patch => { WS.personal.set({ explorer: patch }); render(); } };
     if (args.path) go(args.path); else render();
     return win;
   }

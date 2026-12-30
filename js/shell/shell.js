@@ -501,6 +501,7 @@
       WS.session.uac = WS.sec.createUacTokenPair(WS.session);
     }
     clearOverlay();
+    if (WS.fs && WS.fs.ensureProfile) WS.fs.ensureProfile(user);
     if (WS.personal) WS.personal.apply();
     if (WS.proc) WS.proc.onLogon();
     const shellUp = !WS.proc || WS.proc.explorerRunning();
@@ -757,7 +758,7 @@
         if (wins.length) btn.appendChild(h('span.ind'));
         btn.addEventListener('click', () => {
           if (!wins.length) return WS.apps.launch(id);
-          const w = wins[0];
+          const w = wins[wins.length - 1];
           if (WS.wm.active === w && !w.minimized) w.minimize(); else w.restore();
         });
         appsEl.appendChild(btn);

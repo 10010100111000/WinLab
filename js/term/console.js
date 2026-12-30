@@ -33,6 +33,7 @@
     constructor(o = {}) {
       this.scheme = SCHEMES[o.scheme] || SCHEMES.ps;
       this.el = h('div.term', { style: { background: this.scheme.bg, color: this.scheme.fg } });
+      this.el.setAttribute('data-i18n-exclude', '');
       this.progressEl = h('div.term-progress', { style: { display: 'none' } });
       this.out = h('div.term-out');
       this.lineEl = h('div.term-line');
@@ -109,7 +110,7 @@
     text() { return this.out.textContent; }
     cols() {
       if (!this._cw) {
-        const probe = h('span', { style: 'visibility:hidden;position:absolute;white-space:pre' }, 'MMMMMMMMMM');
+        const probe = document.createElement('span'); probe.style.cssText = 'visibility:hidden;position:absolute;white-space:pre'; probe.textContent = 'MMMMMMMMMM';
         this.out.appendChild(probe);
         this._cw = probe.getBoundingClientRect().width / 10 || 8;
         probe.remove();
@@ -152,14 +153,17 @@
       WS.util.clear(this.lineEl);
       if (!r || r.key) return;
       const o = r.o;
-      if (o.prompt) this.lineEl.appendChild(h('span', o.promptStyle ? { style: { color: COLORS[o.promptStyle.fg] || o.promptStyle.fg } } : null, o.prompt));
+      if (o.prompt) { const sp = document.createElement('span'); sp.textContent = o.prompt;
+        if (o.promptStyle) sp.style.color = COLORS[o.promptStyle.fg] || o.promptStyle.fg; this.lineEl.appendChild(sp); }
       const shown = o.secure ? '*'.repeat(r.buf.length) : r.buf;
       const segs = !o.secure && o.highlight ? o.highlight(shown) : [{ text: shown }];
       // split the coloured segments around the cursor
       let pos = 0;
       for (const s of segs) {
         const start = pos, end = pos + s.text.length;
-        const add = (t, cls) => { if (!t && !cls) return; const sp = h('span' + (cls ? '.' + cls : ''), t); if (s.fg) sp.style.color = COLORS[s.fg] || s.fg; this.lineEl.appendChild(sp); };
+        const add = (t, cls) => { if (!t && !cls) return; const sp = document.createElement('span');
+          if (cls) sp.className = cls; sp.textContent = t || '';
+          if (s.fg) sp.style.color = COLORS[s.fg] || s.fg; this.lineEl.appendChild(sp); };
         if (r.cur >= start && r.cur < end) {
           add(s.text.slice(0, r.cur - start));
           add(s.text[r.cur - start] === '\n' ? ' ' : s.text[r.cur - start], 'term-cur');
@@ -168,7 +172,7 @@
         } else add(s.text);
         pos = end;
       }
-      if (r.cur >= shown.length) this.lineEl.appendChild(h('span.term-cur', ' '));
+      if (r.cur >= shown.length) { const sp = document.createElement('span'); sp.className = 'term-cur'; sp.textContent = ' '; this.lineEl.appendChild(sp); }
       this.scrollDown();
     }
     finishLine(value, echo) {

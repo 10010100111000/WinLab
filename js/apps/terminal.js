@@ -4,7 +4,7 @@
   const WS = window.WS, h = WS.h;
   const tr = s => (WS.i18n ? WS.i18n.t(s) : s);
   function launch(args = {}) {
-    const win = WS.wm.create({ app: 'terminal', title: 'Windows Terminal', icon: WS.icons.powershell, width: 1000, height: 620 });
+    const win = WS.wm.create({ app: args.appId || 'terminal', title: 'Windows Terminal', icon: WS.icons.powershell, width: 1000, height: 620 });
     win.el.classList.add('terminal-window');
     const tabs = [], strip = h('div.term-tabs', { role: 'tablist', 'aria-label': tr('Terminal profiles') });
     const pages = h('div.term-pages');
@@ -74,5 +74,5 @@
     ['terminal', 'Windows Terminal', 'ps', ['terminal', 'wt', 'console']],
     ['powershell', 'Windows PowerShell', 'ps', ['powershell', 'ps', 'console', 'sconfig']],
     ['cmd', 'Command Prompt', 'cmd', ['cmd', 'command', 'console']]
-  ]) WS.apps.register({ id, name, icon: id === 'cmd' ? WS.icons.cmd : WS.icons.powershell, keywords, launch: args => launch({ ...args, profile: id === 'terminal' ? args.profile : profile }) });
+  ]) WS.apps.register({ id, name, icon: id === 'cmd' ? WS.icons.cmd : WS.icons.powershell, keywords, launch: args => launch({ ...args, appId: id, profile: id === 'terminal' ? args.profile : profile }) });
 })();
