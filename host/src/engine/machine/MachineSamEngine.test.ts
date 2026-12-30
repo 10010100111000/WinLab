@@ -108,6 +108,27 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     expect(afterDelete.users.find(u => u.name === 'ops')).toBeUndefined();
   });
 
+  it('keeps built-in Administrator disabled on a workstation, enabled on a server', async () => {
+    const repo = new MemoryLabRepository();
+    // Workstation by kind alone (profile string absent/legacy) must still
+    // seed the workstation SAM: Administrator disabled, 21 groups.
+    repo.lab.blueprint.machines['server-01'].kind = 'windows-workstation';
+    repo.lab.blueprint.machines['server-01'].osProfileId = 'legacy-profile';
+    const samEngine = new MachineSamEngine(
+      repo as any, new SecretVault(new MemorySecretVaultStorage(), globalThis.crypto, () => 1_800_000_000_000),
+      new LsassSessionEngine()
+    );
+    const workstation = await samEngine.ensureDefaultSam(labId, 'server-01', { username: 'labadmin', password: 'Password123!' });
+    expect(workstation.users.find(u => u.name === 'Administrator')).toMatchObject({ enabled: false });
+    expect(workstation.users.find(u => u.name === 'Guest')).toMatchObject({ enabled: false, fullName: '' });
+    expect(workstation.users.find(u => u.name === 'labadmin')).toMatchObject({ enabled: true });
+    expect(workstation.groups).toHaveLength(21);
+
+    const server = await samEngine.ensureDefaultSam(labId, 'server-02');
+    expect(server.users.find(u => u.name === 'Administrator')).toMatchObject({ enabled: true });
+    expect(server.groups).toHaveLength(22);
+  });
+
   it('rejects local SAM interactive logon on an active Domain Controller', async () => {
     const now = 1_800_000_000_000;
     const repo = new MemoryLabRepository();

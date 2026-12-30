@@ -921,8 +921,18 @@
   defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
   const logonGroupNames = new Map([
     ['S-1-1-0', 'Everyone'],
+    ['S-1-2-0', 'LOCAL'],
+    ['S-1-2-1', 'CONSOLE LOGON'],
+    ['S-1-5-2', 'NT AUTHORITY\\NETWORK'],
+    ['S-1-5-3', 'NT AUTHORITY\\BATCH'],
     ['S-1-5-4', 'NT AUTHORITY\\INTERACTIVE'],
-    ['S-1-5-11', 'NT AUTHORITY\\Authenticated Users']
+    ['S-1-5-6', 'NT AUTHORITY\\SERVICE'],
+    ['S-1-5-11', 'NT AUTHORITY\\Authenticated Users'],
+    ['S-1-5-14', 'NT AUTHORITY\\REMOTE INTERACTIVE LOGON'],
+    ['S-1-5-15', 'NT AUTHORITY\\This Organization'],
+    ['S-1-5-113', 'NT AUTHORITY\\Local account'],
+    ['S-1-5-114', 'NT AUTHORITY\\Local account and member of Administrators group'],
+    ['S-1-5-64-10', 'NT AUTHORITY\\NTLM Authentication']
   ]);
   defineNative('whoami', async (argv, io) => {
     const a = argv.map(lc);
@@ -1011,16 +1021,19 @@
       const integrityName = 'Mandatory Label\\' + integrityLevel + ' Mandatory Level';
       const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
       const width = Math.max('Group Name'.length, integrityName.length, ...rows.map(([name]) => name.length));
-      const sidWidth = Math.max(integritySid.length, ...sids.map(sid => sid.length));
+      const sidWidth = Math.max('SID'.length, integritySid.length, ...sids.map(sid => sid.length));
+      const typeOf = (name, sid) => logonGroupNames.has(sid) ? 'Well-known group'
+        : /^BUILTIN\\/.test(name) || localGroups.has(sid) ? 'Alias' : 'Group';
       io.writeLine('\nGROUP INFORMATION\n-----------------\n');
-      io.writeLine('Group Name'.padEnd(width) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
-      io.writeLine('='.repeat(width) + ' ' + '='.repeat(sidWidth) + ' ' + '='.repeat(54));
+      io.writeLine('Group Name'.padEnd(width) + ' Type'.padEnd(17) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
+      io.writeLine('='.repeat(width) + ' ' + '='.repeat(16) + ' ' + '='.repeat(sidWidth) + ' ' + '='.repeat(54));
       for (const [name, sid] of rows) {
         const attributes = denyOnlySids.has(sid) ? 'Group used for deny only'
           : 'Mandatory group, Enabled by default, Enabled group';
-        io.writeLine(name.padEnd(width) + ' ' + sid.padEnd(sidWidth) + ' ' + attributes);
+        io.writeLine(name.padEnd(width) + ' ' + typeOf(name, sid).padEnd(16) + ' ' + sid.padEnd(sidWidth) + ' ' + attributes);
       }
-      io.writeLine(integrityName.padEnd(width) + ' ' + integritySid.padEnd(sidWidth) + ' Mandatory label');
+      // Real whoami leaves the mandatory label's Attributes column blank.
+      io.writeLine(integrityName.padEnd(width) + ' ' + 'Label'.padEnd(16) + ' ' + integritySid);
       return 0;
     };
     const writeHostedPriv = () => {

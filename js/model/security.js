@@ -232,9 +232,29 @@
   function createUacTokenPair(identity = {}) {
     const principalSid = typeof identity.principalSid === 'string' ? identity.principalSid : '';
     const supplied = Array.isArray(identity.tokenSids) ? identity.tokenSids : [];
+    const isLocalAccount = identity.accountAuthority === 'local';
+    const suppliedAdmin = supplied.some(sid => typeof sid === 'string'
+      && sid.toUpperCase() === BUILTIN_ADMINISTRATORS_SID);
+    // Logon SIDs LSA adds to an interactive token, in the order whoami
+    // /groups lists them on Windows 11: Everyone, the local-admin marker,
+    // account groups, then INTERACTIVE / CONSOLE LOGON / Authenticated
+    // Users / This Organization / Local account / LOCAL / NTLM
+    // Authentication. Local-account SIDs (113/114) only appear for a local
+    // SAM logon; 114 additionally requires Administrators membership and is
+    // deny-only in the filtered token, like Administrators itself.
+    const ordered = [
+      'S-1-1-0',
+      ...(isLocalAccount && suppliedAdmin ? ['S-1-5-114'] : []),
+      ...supplied,
+      principalSid,
+      'S-1-5-4', 'S-1-2-1', 'S-1-5-11', 'S-1-5-15',
+      ...(isLocalAccount ? ['S-1-5-113'] : []),
+      'S-1-2-0',
+      ...(isLocalAccount ? ['S-1-5-64-10'] : [])
+    ];
     const seen = new Set();
     const tokenSids = [];
-    for (const sid of [...supplied, principalSid, 'S-1-1-0', 'S-1-5-4', 'S-1-5-11']) {
+    for (const sid of ordered) {
       if (typeof sid !== 'string' || !sid) continue;
       const key = sid.toLowerCase();
       if (!seen.has(key)) { seen.add(key); tokenSids.push(sid); }
@@ -267,10 +287,10 @@
       elevationType: 'Limited',
       tokenSids: tokenSids.slice(),
       ...tokenAuthentication,
-      denyOnlySids: [BUILTIN_ADMINISTRATORS_SID],
+      denyOnlySids: tokenSids.filter(sid => [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-114'].includes(sid.toUpperCase())),
       integrityLevel: 'Medium',
       isElevated: false,
-      privileges: resolveTokenPrivileges(tokenSids, [BUILTIN_ADMINISTRATORS_SID])
+      privileges: resolveTokenPrivileges(tokenSids, [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-114'])
     } : fullToken;
     return {
       enabled: enableLUA,

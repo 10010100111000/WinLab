@@ -3065,7 +3065,20 @@
     if (!el || el.nodeType !== 1) return false;
     if (SKIP_TAGS.has(el.tagName)) return true;
     if (el.getAttribute && el.getAttribute('contenteditable') === 'true') return true;
-    if (el.classList && el.classList.contains('term-out')) return true;
+    if (el.classList && (el.classList.contains('term-out')
+      || el.classList.contains('term-line')
+      || el.classList.contains('term-progress'))) return true;
+    return false;
+  }
+  // Bound nodes carry no scope at build time (h() runs before attachment),
+  // so a node that landed in a terminal must be reverted, not translated,
+  // when the language refreshes. Command output is data, not UI chrome.
+  function inSkippedScope(node) {
+    let el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    while (el) {
+      if (isSkipped(el)) return true;
+      el = el.parentElement;
+    }
     return false;
   }
 
@@ -3109,7 +3122,7 @@
           const key = boundTextByNode.get(child);
           if (key != null && child.nodeValue !== key) child.nodeValue = key;
         } else if (child.nodeType === 1) {
-          walk(child, excluded || child.hasAttribute(EXCLUDE_ATTR));
+          walk(child, excluded || (child.hasAttribute && child.hasAttribute(EXCLUDE_ATTR)));
         }
       }
       if (node.nodeType !== 1 || !excluded) return;
@@ -3187,12 +3200,12 @@
     for (const entry of boundText) {
       const node = entry.ref.deref();
       if (!node || node.isConnected === false) { boundText.delete(entry); continue; }
-      node.nodeValue = isExcluded(node) ? entry.key : t(entry.key);
+      node.nodeValue = isExcluded(node) || inSkippedScope(node) ? entry.key : t(entry.key);
     }
     for (const entry of boundAttr) {
       const el = entry.ref.deref();
       if (!el || el.isConnected === false) { boundAttr.delete(entry); continue; }
-      el[entry.attr] = isExcluded(el) ? entry.key : t(entry.key);
+      el[entry.attr] = isExcluded(el) || inSkippedScope(el) ? entry.key : t(entry.key);
     }
     if (!scope.querySelectorAll) return;
     scope.querySelectorAll('[data-i18n]').forEach(el => {
@@ -3217,7 +3230,7 @@
           const next = translateRendered(child.nodeValue);
           if (next != null && next !== child.nodeValue) child.nodeValue = next;
         } else if (child.nodeType === 1 && !isSkipped(child)) {
-          const childExcluded = excluded || child.hasAttribute(EXCLUDE_ATTR);
+          const childExcluded = excluded || (child.hasAttribute && child.hasAttribute(EXCLUDE_ATTR));
           for (const attr of ['title', 'placeholder', 'aria-label']) {
             const cur = attr === 'aria-label'
               ? (child.getAttribute && child.getAttribute(attr)) : child[attr];
