@@ -332,7 +332,7 @@ icacls C:\WinLab-SID /grant '*S-1-5-32-545:(OI)(CI)RX'
 
 ## 独立练习：排查一次文件访问失败
 
-管理员发现新员工 alice 无法访问前任 alice 的资料。有人认为是密码不正确，也有人认为是文件 ACL 出错。请在当前实验机中提交一份简短的调查记录：
+管理员发现新员工 alice 无法访问前任 alice 的资料。有人认为是密码不正确，也有人认为是文件 ACL 出错。请在当前实验机中提交一份简短的调查记录，写入管理员个人目录的 `C:\Users\labadmin\investigation.txt`（不要写入实验目录 `C:\WinLab-SID`：该目录只授予 Administrators 组与 Users 组读取权限，未提升的管理员令牌中 Administrators 组为仅拒绝（deny-only），写入会被拒绝，这是真实 Windows 行为）：
 
 1. 使用当前普通用户窗口确认完整身份和 SID。
 2. 查询本地账户状态和当前令牌中的组 SID。

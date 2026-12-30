@@ -125,7 +125,7 @@
         const sink = !last || toFile ? (t => { partial += t; const p = partial.split('\n'); partial = p.pop(); captured.push(...p.map(x => x.replace(/\r$/, ''))); }) : (t => this.write(t));
         let errorText = '';
         const errSink = redirs.errNull ? (() => {}) : redirs.errToOut ? sink : redirs.err ? (t => { errorText += t; }) : (t => this.write(t));
-        if (redirs.inFile) { try { input = WS.fs.readFile(this.full(redirs.inFile)).split(/\r?\n/); } catch (e) { this.writeLine('The system cannot find the file specified.'); this.lastExit = 1; return; } }
+        if (redirs.inFile) { try { input = WS.fs.readFile(this.full(redirs.inFile)).split(/\r?\n/); } catch (e) { this.writeLine(e.code === 'AccessDenied' ? 'Access is denied.' : 'The system cannot find the file specified.'); this.lastExit = 1; return; } }
         this.lastExit = await this.runCommand(cmd, { write: sink, error: errSink, input });
         if (redirs.err) {
           try { WS.fs.writeFile(this.full(redirs.err.path), errorText, null, { append: redirs.err.append }); }
@@ -415,7 +415,7 @@
         const p = this.full(a);
         if (WS.fs.isDir(p)) { o.line('Access is denied.'); return 1; }
         try { const t = WS.fs.readFile(p); o.out(t.endsWith('\n') ? t.replace(/\r\n/g, '\n') : t.replace(/\r\n/g, '\n') + '\n'); }
-        catch (e) { o.line('The system cannot find the file specified.'); return 1; }
+        catch (e) { return fsErr(o, e, true); }
       }
       return 0;
     },

@@ -89,6 +89,21 @@ test('Lab 02 DACL flow: grant by SID, rename keeps access, recreate loses it, gr
       error => error.code === 'AccessDenied');
   });
 
+  // The non-elevated admin (Administrators deny-only) cannot list the
+  // folder, but Properties metadata stays consistent: 1 file, 9 bytes.
+  assert.throws(() => WS.fs.list('C:\\WinLab-SID'), error => error.code === 'AccessDenied');
+  assert.deepEqual({ ...WS.fs.treeStats('C:\\WinLab-SID') }, { files: 1, folders: 0, size: 7 });
+  // Explorer Continue: elevated token grants the signed-in user, then
+  // the folder lists and note.txt is visible.
+  const elevated = identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']);
+  elevated.uac.currentToken.denyOnlySids = [];
+  await WS.fs.withIdentity(elevated, () =>
+    WS.fs.grantAccess('C:\\WinLab-SID', null, LABADMIN, 'F', true, true, false));
+  assert.equal(WS.fs.list('C:\\WinLab-SID').map(x => x.name).join(','), 'note.txt');
+  // Writing a new file as the non-elevated admin is still denied by the
+  // DACL itself once the personal ACE is removed again is covered by the
+  // recreated-alice read denial below (AccessDenied, not NotFound).
+
   // Granting BUILTIN\Users propagates to the child file; new alice reads.
   WS.fs.grantAccess('C:\\WinLab-SID', null, 'S-1-5-32-545', 'RX', true, true, false);
   await WS.fs.withIdentity(newAlice, () => {

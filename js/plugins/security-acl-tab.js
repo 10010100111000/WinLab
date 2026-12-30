@@ -11,7 +11,7 @@
 
   function renderSecurityView(config) {
     const h = WS.util.h;
-    const F = WS.ui && WS.ui.form;
+    const F = WS.ui && WS.ui.f;
     if (!h || !F) return document.createElement('div');
     const lw = { labelWidth: 115 };
     const rows = [];

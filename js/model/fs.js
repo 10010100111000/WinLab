@@ -539,6 +539,16 @@ loopback                 127
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, du: (path, cwd) => { const w = walk(path, cwd); return w.node ? sizeOf(w.node) : 0; },
+    /** Recursive { files, folders, size } for Properties: metadata counts,
+     * consistent with du() even when the DACL denies listing the folder. */
+    treeStats: (path, cwd) => {
+      const w = walk(path, cwd);
+      if (!w.node) return { files: 0, folders: 0, size: 0 };
+      let files = 0, folders = 0;
+      const count = node => { for (const c of Object.values(node.children || {})) { if (c.type === 'dir') { folders++; count(c); } else files++; } };
+      if (w.node.type === 'dir') count(w.node);
+      return { files, folders, size: sizeOf(w.node) };
+    },
     withIdentity, currentIdentity, accessAllowed,
     /** { path, owner, protected, aces } for icacls / Get-Acl / Explorer Security tab. */
     getSecurity: (path, cwd) => { const r = securityOf(path, cwd); return { path: r.path, ...r.security }; },

@@ -154,6 +154,38 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     }
   });
 
+  it('preset labadmin/alice/bob authenticate with the published passwords (runas path)', async () => {
+    const repo = new MemoryLabRepository();
+    repo.lab.blueprint.machines['server-01'].kind = 'windows-workstation';
+    repo.lab.blueprint.machines['server-01'].osProfileId = 'windows-11-workstation';
+    const vaultStorage = new MemorySecretVaultStorage();
+    const samEngine = new MachineSamEngine(
+      repo as any, new SecretVault(vaultStorage, globalThis.crypto, () => 1_800_000_000_000),
+      new LsassSessionEngine()
+    );
+    const seed = () => samEngine.ensureDefaultSam(labId, 'server-01',
+      { username: 'labadmin', password: 'Password123!' },
+      [{ username: 'alice', password: 'WinLab2026!' }, { username: 'bob', password: 'WinLab2026!' }]);
+    await seed();
+    for (const [name, password] of [['labadmin', 'Password123!'], ['alice', 'WinLab2026!'], ['bob', 'WinLab2026!']] as const) {
+      const logon = await samEngine.authenticateLocal(labId, 'server-01', name, password);
+      expect(logon.ok, `${name} logon`).toBe(true);
+    }
+    // Vault cleared (lab reset) while the SAM survives: re-seeding repairs
+    // the dangling verifiers instead of leaving 1326 with correct passwords.
+    vaultStorage.records.clear();
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'alice', 'WinLab2026!')).ok).toBe(false);
+    await seed();
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'alice', 'WinLab2026!')).ok).toBe(true);
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'labadmin', 'Password123!')).ok).toBe(true);
+    // A learner-renamed account is not resurrected by re-seeding.
+    await samEngine.renameUser(labId, 'server-01', 'alice', 'anna');
+    await seed();
+    const sam = await samEngine.getProjection(labId, 'server-01');
+    expect(sam.users.find(u => u.name === 'alice')).toBeUndefined();
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'anna', 'WinLab2026!')).ok).toBe(true);
+  });
+
   it('rejects local SAM interactive logon on an active Domain Controller', async () => {
     const now = 1_800_000_000_000;
     const repo = new MemoryLabRepository();

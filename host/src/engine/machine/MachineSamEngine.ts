@@ -282,7 +282,42 @@ export class MachineSamEngine {
     extraUsers: Array<{ username: string; password: string }> = []
   ): Promise<LocalSamProjection> {
     const existing = (await this.repository.getLab(labId)).runtimeState.machines[machineId]?.localSam;
-    if (existing) return projectSam(machineId, existing);
+    const presetUsers = [...(credential ? [credential] : []), ...extraUsers];
+    // A SAM materialised before seeding (built-ins only, no preset user)
+    // is not progress: fall through and seed into it.
+    const unseeded = !!existing && existing.nextRid <= 1002
+      && !presetUsers.some(u => findUserEntry(existing, u.username));
+    if (existing && !unseeded) {
+      // Repair preset accounts whose password verifier is gone (a reset
+      // clears the vault; a restored SAM can outlive it, and runas/logon
+      // then fail 1326 with the correct preset password). Accounts the
+      // learner renamed or deleted are left alone, and a password the
+      // learner changed has a live verifier, so it is never reset here.
+      const repairs: Array<{ name: string; ref: NonNullable<Awaited<ReturnType<MachineSamEngine['storePassword']>>> }> = [];
+      for (const preset of presetUsers) {
+        const user = findUserEntry(existing, preset.username)?.[1];
+        if (!user) continue;
+        if (user.credentialRef && await this.secretVault.has(labId, user.credentialRef, machineId)) continue;
+        const ref = await this.storePassword(labId, machineId, preset.password);
+        if (ref) repairs.push({ name: preset.username, ref });
+      }
+      if (!repairs.length) return projectSam(machineId, existing);
+      const projection = await this.repository.mutateLab(labId, lab => {
+        const sam = lab.runtimeState.machines[machineId]?.localSam;
+        if (!sam) throw new Error(`Machine not found in Lab: ${machineId}`);
+        for (const repair of repairs) {
+          const user = findUserEntry(sam, repair.name)?.[1];
+          if (user) {
+            user.credentialRef = repair.ref;
+            user.passwordLastSet = new Date().toISOString();
+          }
+        }
+        lab.runtimeState.machines[machineId].revision += 1;
+        lab.metadata.runtimeRevision += 1;
+        return { value: projectSam(machineId, sam), changed: true };
+      });
+      return projection;
+    }
 
     const name = credential ? validateName(credential.username) : undefined;
     const credentialRef = await this.storePassword(labId, machineId, credential?.password);
@@ -294,10 +329,10 @@ export class MachineSamEngine {
       const { projection, seeded } = await this.repository.mutateLab(labId, lab => {
         const runtime = lab.runtimeState.machines[machineId];
         if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-        if (runtime.localSam) {
+        if (runtime.localSam && !unseeded) {
           return { value: { projection: projectSam(machineId, runtime.localSam), seeded: false }, changed: false };
         }
-        const sam = buildDefaultSam(machineId, isWorkstation(lab, machineId));
+        const sam = runtime.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId));
         if (name) {
           const user = findUserEntry(sam, name)?.[1] ?? insertUser(sam, machineId, name, {});
           // A workstation preset credential is the OOBE-created admin, never

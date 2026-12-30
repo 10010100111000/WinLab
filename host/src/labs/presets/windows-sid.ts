@@ -121,7 +121,7 @@ export const WINDOWS_SID_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'exercise-access-failure', title: '独立练习：排查一次文件访问失败', targetMachine: machineId,
       docHtml: LAB02_DOC_SECTIONS['独立练习：排查一次文件访问失败'],
-      body: '新员工 alice 无法访问前任 alice 的资料，有人认为是密码不正确，也有人认为是文件 ACL 出错。请提交简短调查记录：用当前普通用户窗口确认完整身份和 SID；查询本地帐户状态和当前令牌中的组 SID；用管理员窗口检查实验目录 ACL，找到旧帐户 SID；解释 Task 8 访问失败与 Task 9 访问成功的区别；提出更合适的授权方式——为指定业务组授权，而不是向所有普通用户授权。验收依据是实际帐户 SID、ACL 与访问结果。',
+      body: '新员工 alice 无法访问前任 alice 的资料，有人认为是密码不正确，也有人认为是文件 ACL 出错。请提交简短调查记录，写入 C:\\Users\\labadmin\\investigation.txt（不要写入实验目录 C:\\WinLab-SID：未提升的管理员令牌中 Administrators 组为仅拒绝，写入会被拒绝，这是真实行为）：用当前普通用户窗口确认完整身份和 SID；查询本地帐户状态和当前令牌中的组 SID；用管理员窗口检查实验目录 ACL，找到旧帐户 SID；解释 Task 8 访问失败与 Task 9 访问成功的区别；提出更合适的授权方式——为指定业务组授权，而不是向所有普通用户授权。验收依据是实际帐户 SID、ACL 与访问结果。',
       code: 'whoami /user\nwhoami /groups\nicacls C:\\WinLab-SID',
       check: sidLab('users-group-grant', 'C:\\WinLab-SID 的 ACL 已授予内置 Users 组（S-1-5-32-545）读取权限，新 alice 可经组 SID 访问')
     }
