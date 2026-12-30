@@ -462,8 +462,6 @@ export default function App() {
   }
 
   const activeIndex = machines.findIndex(m => m.id === activeMachineId);
-  const disableMachineSwitch =
-    activeKernel?.powerState === 'booting' || activeKernel?.powerState === 'stopping';
 
   const dynamicCredentials = machines.map(machine => {
     const preset = spec.credentials.find(
@@ -508,7 +506,6 @@ export default function App() {
           <VmTabs
             machines={machines}
             activeMachineId={activeMachineId}
-            disabled={disableMachineSwitch}
             canLockActive={activeKernel?.powerState === 'running'}
             onSelectMachine={machineId => void selectMachine(machineId)}
             onMachineAction={(machine, action) => void handleMachineAction(machine, action)}
