@@ -1,0 +1,349 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+/* Lab 01-04 automated regression: local dev server (playwright.config
+ * webServer), real GUI login/terminal/task-panel, assertions on command
+ * output and on the lab checker advancing (the checker reads real engine
+ * state: SAM, DACL, filesystem).
+ *
+ * Expected values follow real Windows behaviour per Microsoft docs:
+ * - whoami prints <computer>\<user>; whoami /user prints the account SID
+ *   (S-1-5-21-<machine>-<RID> for local accounts). [whoami]
+ * - Well-known SIDs: BUILTIN\Administrators S-1-5-32-544, BUILTIN\Users
+ *   S-1-5-32-545, NT AUTHORITY\SYSTEM S-1-5-18, Administrator RID 500,
+ *   Guest RID 501. [Well-known security identifiers]
+ * - Renaming a local account keeps its SID; delete+recreate gets a new
+ *   RID. [Rename-LocalUser / New-LocalUser]
+ * - icacls shows inherited ACEs as (I), rights F/M/RX/R/W and
+ *   (OI)(CI) inheritance flags; /deny adds a (DENY) ACE. [icacls]
+ * - Get-Acl exposes Owner / AreAccessRulesProtected / Sddl (O:/G:/D:).
+ *   [Get-Acl]
+ * - attrib +h hides from Get-ChildItem without -Force; +r is read-only.
+ *   [attrib]
+ * - Hard links share one file record: editing one name changes the
+ *   other; fsutil hardlink list shows every name. [fsutil hardlink]
+ * - Alternate data streams are addressed with -Stream. [Get-Item]
+ */
+
+const ADMIN_PW = 'Password123!';
+let markerSeq = 0;
+
+async function openLab(page: Page, labId: string) {
+  page.setDefaultTimeout(15_000); // fail fast with a snapshot, not a hang
+  await page.goto('/?lab=' + labId);
+  const login = page.locator('#overlays .overlay.login');
+  await expect(login).toBeVisible({ timeout: 60_000 });
+  await login.getByPlaceholder('Password', { exact: true }).fill(ADMIN_PW);
+  await login.getByTitle('Submit').click();
+  await expect(login).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('#taskbar')).toBeVisible();
+  await expect(page.locator('.task-title')).toBeVisible();
+}
+
+function term(page: Page): Locator {
+  return page.locator('.term-page:visible').last();
+}
+
+async function openPowerShell(page: Page) {
+  await page.getByRole('button', { name: 'Windows PowerShell' }).click();
+  await expect(term(page)).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+}
+
+/** Run one PowerShell line in the front terminal; wait for a unique
+ * completion marker so assertions read finished output, not a race. */
+async function run(page: Page, line: string): Promise<string> {
+  const marker = 'DONE' + (++markerSeq) + 'X';
+  const t = term(page);
+  const kbd = t.locator('.term-kbd');
+  // Split the marker in the typed line so the echo of the command itself
+  // does not satisfy the wait before output is produced.
+  await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+  await kbd.press('Enter');
+  await expect(t).toContainText(marker, { timeout: 30_000 });
+  return t.innerText();
+}
+
+async function elevate(page: Page) {
+  const before = await page.locator('.term-page:visible').count();
+  const kbd = term(page).locator('.term-kbd');
+  await kbd.fill('Start-Process powershell -Verb RunAs');
+  await kbd.press('Enter');
+  // UAC consent dialog (secure desktop) must appear; approve it.
+  const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeVisible({ timeout: 30_000 });
+  await yes.click();
+  await expect.poll(() => page.locator('.term-page:visible').count(),
+    { timeout: 30_000 }).toBeGreaterThan(before);
+  await expect(term(page)).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  const out = await run(page, 'whoami /groups | Select-String Administrators');
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).not.toContain('deny only');
+}
+
+/** Click Check; the checker reads real engine state. Assert advance. */
+async function check(page: Page, next: string | RegExp) {
+  await page.locator('.primary-btn').click();
+  if (next === 'complete') {
+    await expect(page.locator('.complete')).toBeVisible({ timeout: 30_000 });
+  } else {
+    await expect(page.locator('.task-title')).toContainText(next, { timeout: 30_000 });
+  }
+}
+
+test.describe.configure({ mode: 'serial' });
+
+test('Lab 01 users and groups', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-users-groups');
+  await openPowerShell(page);
+
+  // Task 1: identity
+  let out = await run(page, 'hostname; whoami');
+  expect(out).toContain('WS01');
+  expect(out).toContain('ws01\\labadmin');
+  await check(page, 'Task 2');
+
+  // Task 2: enumerate + lusrmgr GUI (checker: window open)
+  out = await run(page, 'net user');
+  expect(out).toContain('Administrator');
+  expect(out).toContain('Guest');
+  expect(out).toContain('labadmin');
+  await run(page, 'lusrmgr.msc');
+  const lusrmgr = page.locator('.win:visible').filter({ hasText: /Local Users and Groups|本地用户和组/ }).last();
+  await expect(lusrmgr).toBeVisible({ timeout: 30_000 });
+  await check(page, 'Task 3');
+
+  // Task 3-5: account properties, groups, members
+  out = await run(page, 'net user Administrator');
+  expect(out).toMatch(/Account active\s+No/);
+  out = await run(page, 'net localgroup');
+  expect(out).toContain('Administrators');
+  expect(out).toContain('Users');
+  out = await run(page, 'net localgroup Administrators');
+  expect(out).toContain('labadmin');
+  await check(page, 'Task 4');
+  await check(page, 'Task 5');
+  await check(page, 'Task 6');
+
+  // Task 6-9: alice lifecycle in Research (mutations need elevation)
+  await elevate(page);
+  out = await run(page, 'net user alice WinLab2026! /add; net user alice');
+  expect(out).toMatch(/Account active\s+Yes/);
+  await check(page, 'Task 7');
+  out = await run(page, 'net localgroup Research /add; net localgroup Research alice /add; net localgroup Research');
+  expect(out).toContain('alice');
+  await check(page, 'Task 8');
+  out = await run(page, 'net user alice /active:no; net user alice');
+  expect(out).toMatch(/Account active\s+No/);
+  await check(page, 'Task 9');
+  out = await run(page, 'net user alice /active:yes; net user alice');
+  expect(out).toMatch(/Account active\s+Yes/);
+  await check(page, 'Task 10');
+
+  // Task 10: token groups (filtered token: Administrators deny-only
+  // in the non-elevated shell; assert SID present either way)
+  out = await run(page, 'whoami /groups');
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).toContain('S-1-2-1'); // CONSOLE LOGON
+  await check(page, 'Task 11');
+
+  // Task 11-13: bob exercise
+  out = await run(page, 'net user bob WinLab2026! /add; net localgroup Research bob /add; net localgroup Research');
+  expect(out).toContain('bob');
+  await check(page, 'Task 12');
+  await run(page, 'net user bob /active:no');
+  await check(page, 'Task 13');
+  await run(page, 'net user bob /active:yes');
+  await check(page, 'complete');
+});
+
+test('Lab 02 SID', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-sid');
+  await openPowerShell(page);
+
+  let out = await run(page, 'whoami /user');
+  expect(out).toMatch(/ws01\\labadmin\s+S-1-5-21-[\d-]+-1002/);
+  await check(page, 'Task 2');
+  await check(page, 'Task 3');
+  out = await run(page, 'Get-LocalUser | Select-Object Name, Enabled, SID | Format-Table -AutoSize | Out-String -Width 200');
+  expect(out).toMatch(/alice\s+True\s+S-1-5-21-[\d-]+-1003/);
+  expect(out).toMatch(/bob\s+True\s+S-1-5-21-[\d-]+-1004/);
+  await check(page, 'Task 4');
+  out = await run(page, "Get-LocalGroup | Select-Object Name, SID | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toMatch(/Administrators\s+S-1-5-32-544/);
+  expect(out).toMatch(/Users\s+S-1-5-32-545/);
+  await check(page, 'Task 5');
+
+  await elevate(page);
+  // Task 5: rename keeps SID
+  out = await run(page, '$oldSid = (Get-LocalUser -Name alice).SID.Value; Rename-LocalUser -Name alice -NewName anna; $newSid = (Get-LocalUser -Name anna).SID.Value; $oldSid -eq $newSid; $newSid');
+  expect(out).toContain('True');
+  expect(out).toMatch(/-1003/);
+  await check(page, 'Task 6');
+
+  // Task 6: ACL stores SID
+  out = await run(page, "New-Item -ItemType Directory -Path C:\\WinLab-SID -Force | Out-Null; Set-Content -Path C:\\WinLab-SID\\note.txt -Value 'SID lab'; $sid = (Get-LocalUser -Name anna).SID.Value; icacls C:\\WinLab-SID /inheritance:r; icacls C:\\WinLab-SID /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' \"*$sid`:(OI)(CI)RX\"; icacls C:\\WinLab-SID\\note.txt /reset; icacls C:\\WinLab-SID");
+  expect(out).toContain('BUILTIN\\Administrators:(OI)(CI)(F)');
+  expect(out).toContain('NT AUTHORITY\\SYSTEM:(OI)(CI)(F)');
+  expect(out).toMatch(/WS01\\anna:\(OI\)\(CI\)\(RX\)/);
+  await check(page, 'Task 7');
+
+  // Task 7: rename back, ACL still points at same SID
+  out = await run(page, 'Rename-LocalUser -Name anna -NewName alice; icacls C:\\WinLab-SID');
+  expect(out).toMatch(/WS01\\alice:\(OI\)\(CI\)\(RX\)/);
+  await check(page, 'Task 8');
+
+  // Task 8: delete + recreate same name -> new SID, old ACE orphaned
+  out = await run(page, "$before = (Get-LocalUser -Name alice).SID.Value; Remove-LocalUser -Name alice; $pw = ConvertTo-SecureString 'WinLab2026!' -AsPlainText -Force; New-LocalUser -Name alice -Password $pw | Out-Null; $after = (Get-LocalUser -Name alice).SID.Value; $before -eq $after; $after; icacls C:\\WinLab-SID");
+  expect(out).toContain('False');
+  expect(out).toMatch(/-1005/);
+  expect(out).toMatch(/\(OI\)\(CI\)\(RX\)/); // orphan ACE still listed (unresolved SID)
+  await check(page, 'Task 9');
+
+  // Task 9 + exercise: grant Users group SID
+  out = await run(page, "icacls C:\\WinLab-SID /grant '*S-1-5-32-545:(OI)(CI)RX'; icacls C:\\WinLab-SID");
+  expect(out).toContain('BUILTIN\\Users:(OI)(CI)(RX)');
+  await check(page, 'Task 10');
+  await check(page, '独立练习');
+  await check(page, 'complete');
+});
+
+test('Lab 03 filesystem', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-filesystem');
+  await openPowerShell(page);
+
+  let out = await run(page, 'Get-Volume -DriveLetter C | Format-List DriveLetter,FileSystemType | Out-String');
+  expect(out).toContain('NTFS');
+  await check(page, 'Task 2');
+
+  out = await run(page, "Set-Location -LiteralPath C:\\WinLab\\Filesystem; New-Item -ItemType Directory -Path reports -Force | Out-Null; Set-Content -LiteralPath .\\reports\\note.txt -Value 'training note'; Get-Content -LiteralPath .\\reports\\note.txt");
+  expect(out).toContain('training note');
+  await check(page, 'Task 3');
+
+  out = await run(page, "Set-Content -LiteralPath '.\\reports\\draft[1].txt' -Value 'draft'; Get-Content -LiteralPath '.\\reports\\draft[1].txt'; (Get-ChildItem -LiteralPath .\\reports -File).Name -join ','");
+  expect(out).toContain('draft[1].txt');
+  await check(page, 'Task 4');
+
+  out = await run(page, "Set-Content -LiteralPath .\\reports\\invoice.pdf.txt -Value 'plain text'; Rename-Item -LiteralPath .\\reports\\invoice.pdf.txt -NewName invoice.pdf -Force; Get-Content -LiteralPath .\\reports\\invoice.pdf");
+  expect(out).toContain('plain text');
+  await check(page, 'Task 5');
+
+  out = await run(page, "Set-Content -LiteralPath .\\reports\\hidden.txt -Value 'visible to inspection'; attrib +h .\\reports\\hidden.txt; (Get-ChildItem -LiteralPath .\\reports -File).Name -join ','; (Get-ChildItem -LiteralPath .\\reports -Force -File).Name -join ','");
+  const lines = out.split('\n').filter(l => l.includes('hidden.txt') || l.includes('note.txt'));
+  expect(lines.some(l => l.includes('note.txt') && !l.includes('hidden.txt'))).toBeTruthy();
+  expect(lines.some(l => l.includes('hidden.txt'))).toBeTruthy();
+  await run(page, 'attrib -h .\\reports\\hidden.txt');
+  await check(page, 'Task 6');
+
+  out = await run(page, "Copy-Item -LiteralPath .\\reports\\note.txt -Destination .\\reports\\copy.txt -Force; (Get-FileHash -LiteralPath .\\reports\\note.txt -Algorithm SHA256).Hash; (Get-FileHash -LiteralPath .\\reports\\copy.txt -Algorithm SHA256).Hash");
+  const hashes = out.match(/[0-9A-F]{64}/g) || [];
+  expect(hashes.length).toBeGreaterThanOrEqual(2);
+  expect(hashes[0]).toBe(hashes[1]);
+  expect(hashes[0]).not.toMatch(/^(.)\1+$/); // not a fake patterned hash
+  await check(page, 'Task 7');
+
+  out = await run(page, "Set-Content -LiteralPath .\\reports\\streams.txt -Value 'main content'; Set-Content -LiteralPath .\\reports\\streams.txt -Stream training -Value 'extra metadata'; Get-Content -LiteralPath .\\reports\\streams.txt -Stream training; Remove-Item -LiteralPath .\\reports\\streams.txt -Stream training; Get-Content -LiteralPath .\\reports\\streams.txt");
+  expect(out).toContain('extra metadata');
+  expect(out).toContain('main content');
+  await check(page, 'Task 8');
+
+  out = await run(page, "Set-Content -LiteralPath .\\reports\\original.txt -Value 'original'; New-Item -ItemType HardLink -Path .\\reports\\alias.txt -Target .\\reports\\original.txt -Force | Out-Null; Add-Content -LiteralPath .\\reports\\alias.txt -Value 'changed through alias'; Get-Content -LiteralPath .\\reports\\original.txt; fsutil hardlink list C:\\WinLab\\Filesystem\\reports\\original.txt; New-Item -ItemType Directory -Path .\\archive -Force | Out-Null; New-Item -ItemType Junction -Path .\\archive-view -Target C:\\WinLab\\Filesystem\\archive -Force | Out-Null; (Get-Item -LiteralPath .\\archive-view).LinkType");
+  expect(out).toContain('changed through alias');
+  expect(out).toContain('original.txt');
+  expect(out).toContain('alias.txt');
+  expect(out).toContain('Junction');
+  await check(page, 'Task 9');
+
+  out = await run(page, '$env:SystemRoot; $env:USERPROFILE');
+  expect(out).toContain('C:\\Windows');
+  expect(out).toContain('C:\\Users\\labadmin');
+  await check(page, 'Task 10');
+
+  out = await run(page, "Set-Content -LiteralPath C:\\WinLab\\Filesystem\\review\\investigation.txt -Value 'reviewed: hashes and attributes recorded'; Get-ChildItem -LiteralPath C:\\WinLab\\Filesystem\\review -Force -File | Select-Object -ExpandProperty Name");
+  expect(out).toContain('investigation.txt');
+  await check(page, 'complete');
+});
+
+test('Lab 04 file access permissions', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-access');
+  await openPowerShell(page);
+
+  // Task 1-2: observe preset DACL
+  let out = await run(page, "Get-Content -LiteralPath 'C:\\WinLab\\Research\\note.txt'; icacls C:\\WinLab\\Research\\note.txt");
+  expect(out).toContain('Research draft');
+  expect(out).toContain('BUILTIN\\Users:(I)(RX)');
+  await check(page, 'Task 2');
+  out = await run(page, "$acl = Get-Acl -LiteralPath 'C:\\WinLab\\Research\\note.txt'; $acl.Owner; $acl.AreAccessRulesProtected");
+  expect(out).toContain('BUILTIN\\Administrators');
+  expect(out).toContain('False');
+  await check(page, 'Task 3');
+
+  // GUI: Explorer -> note.txt Properties -> Security -> Advanced
+  // (regression: Advanced button must open the dialog)
+  await run(page, 'explorer');
+  const explorer = page.locator('.win:visible').filter({ hasText: 'This PC' }).last();
+  await expect(explorer).toBeVisible({ timeout: 30_000 });
+  const address = explorer.getByRole('textbox', { name: 'address' });
+  await address.fill('C:\\WinLab\\Research');
+  await address.press('Enter');
+  await expect(explorer.getByText('Text Document').first()).toBeVisible({ timeout: 30_000 });
+  await explorer.getByText('note', { exact: true }).last().click({ button: 'right' });
+  await page.getByText(/^(Properties|属性)$/).last().click();
+  const props = page.locator('.dlg:visible, .win:visible').filter({ hasText: /Security|安全/ }).last();
+  await expect(props).toBeVisible({ timeout: 30_000 });
+  await props.getByText(/^(Security|安全)$/).first().click();
+  await expect(props.getByText(/Group or user names|组或用户名/)).toBeVisible({ timeout: 30_000 });
+  await props.getByRole('button', { name: /^(Advanced|高级)$/ }).click();
+  const advanced = page.locator('.dlg:visible').filter({ hasText: /Advanced Security Settings|高级安全设置/ }).last();
+  await expect(advanced).toBeVisible({ timeout: 30_000 });
+  await expect(advanced.getByText(/^(Permissions|权限)$/).first()).toBeVisible();
+  await expect(advanced.getByText(/^(Auditing|审核)$/).first()).toBeVisible();
+  await expect(advanced.getByText(/^(Effective Access|有效访问)$/).first()).toBeVisible();
+  await expect(advanced.getByText(/Owner|所有者/).first()).toBeVisible();
+  await advanced.getByRole('button', { name: /^(Cancel|取消)$/ }).click();
+  await expect(advanced).toHaveCount(0);
+  await props.getByRole('button', { name: /^(Cancel|取消|OK|确定)$/ }).last().click();
+
+  // Task 3: department permissions (elevated icacls; quoted for PS)
+  await page.getByRole('button', { name: 'Windows PowerShell' }).click();
+  await elevate(page);
+  out = await run(page, "icacls C:\\WinLab\\Research /grant 'ResearchReaders:(OI)(CI)RX'; icacls C:\\WinLab\\Research /grant 'ResearchEditors:(OI)(CI)M'; icacls C:\\WinLab\\Research /remove:g *S-1-5-32-545; icacls C:\\WinLab\\Research\\note.txt");
+  expect(out).toMatch(/ResearchReaders:\(I\)\(RX\)/);
+  expect(out).toMatch(/ResearchEditors:\(I\)\(M\)/);
+  expect(out).not.toContain('BUILTIN\\Users');
+  await check(page, 'Task 4');
+
+  // Task 4: modify is not full control
+  out = await run(page, "New-Item -Path 'C:\\WinLab\\Research\\alice-test.txt' -ItemType File -Force | Out-Null; Remove-Item -LiteralPath 'C:\\WinLab\\Research\\alice-test.txt'; (Get-Acl -LiteralPath 'C:\\WinLab\\Research\\note.txt').Owner");
+  expect(out).toContain('BUILTIN\\Administrators');
+  await check(page, 'Task 5');
+
+  // Task 5: inheritance; check BEFORE removing charlie
+  out = await run(page, "New-Item -ItemType Directory -Path C:\\WinLab\\Research\\Archive -Force | Out-Null; Set-Content -LiteralPath C:\\WinLab\\Research\\Archive\\old.txt -Value 'old research'; icacls C:\\WinLab\\Research\\Archive /inheritance:d; icacls C:\\WinLab\\Research /grant 'charlie:(OI)(CI)RX'; icacls C:\\WinLab\\Research\\note.txt; icacls C:\\WinLab\\Research\\Archive\\old.txt");
+  expect(out).toMatch(/charlie:\(I\)\(RX\)/);
+  await check(page, 'Task 6');
+  await run(page, 'icacls C:\\WinLab\\Research /remove:g charlie');
+
+  // Task 6: allow + deny; check BEFORE cleanup
+  out = await run(page, 'Add-LocalGroupMember -Group ResearchEditors -Member bob; icacls C:\\WinLab\\Research\\note.txt /deny bob:W; icacls C:\\WinLab\\Research\\note.txt');
+  expect(out).toMatch(/bob:\(DENY\)\(W\)/);
+  await check(page, 'Task 7');
+
+  // Task 7: cleanup + owner
+  out = await run(page, "icacls C:\\WinLab\\Research\\note.txt /remove:d bob; Remove-LocalGroupMember -Group ResearchEditors -Member bob; (Get-Acl -LiteralPath 'C:\\WinLab\\Research\\note.txt').Owner; icacls C:\\WinLab\\Research\\note.txt");
+  expect(out).toContain('BUILTIN\\Administrators');
+  expect(out).not.toContain('DENY');
+  await check(page, 'Task 8');
+
+  // Task 8: SDDL
+  out = await run(page, "(Get-Acl -LiteralPath 'C:\\WinLab\\Research\\note.txt').Sddl");
+  expect(out).toMatch(/O:S-1-5-32-544G:[^D]*D:/);
+  await check(page, 'Task 9');
+
+  // Task 9: review investigation
+  out = await run(page, "icacls C:\\WinLab\\Review\\draft.txt; Add-Content -LiteralPath 'C:\\WinLab\\Review\\draft.txt' -Value 'review-test'; Get-Content -LiteralPath 'C:\\WinLab\\Review\\draft.txt'");
+  expect(out).toContain('review-test');
+  await check(page, 'complete');
+});

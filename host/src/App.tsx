@@ -325,6 +325,8 @@ export default function App() {
         });
         setHintOpen(false);
         showToast(t('Task verified!'));
+        const doneCount = new Set([...currentProgress.done, currentProgress.idx]).size;
+        if (doneCount >= spec.tasks.length) setTaskView('complete');
       }
     } catch (err) {
       setCheckResult({

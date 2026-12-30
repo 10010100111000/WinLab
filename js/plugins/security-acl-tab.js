@@ -623,87 +623,85 @@
       }
 
       const body = h()('div.acl');
-      const renderBody = () => {
+      let applyBtn = null;
+      const syncApply = () => { if (applyBtn) applyBtn.disabled = !dirty; };
+      const render = () => {
         body.replaceChildren();
-        body.appendChild(h()('div.acl-label', 'Group or user names:'));
-        const list = h()('div.acl-list');
-        for (const e of work.values())
-          list.appendChild(principalItem(e.sid,
-            WS.fs.sidName(e.sid) + (e.inheritedOnly ? ' (inherited)' : ''), {
-              selected: e.sid === current,
-              dim: e.inheritedOnly,
-              onClick: () => { current = e.sid; renderBody(); }
-            }));
-        body.appendChild(list);
-        const addBtn = F.button('Add...', async () => {
-          const name = await WS.ui.inputBox({ title: 'Select Users or Groups',
-            prompt: 'Enter the object name to select:' });
-          if (!name) return;
-          await WS.sam.refresh();
-          const sid = WS.sam.principalSid(name.replace(/^BUILTIN\\/i, ''));
-          if (!sid) {
-            await WS.ui.msgbox({ title: 'Select Users or Groups', icon: 'error',
-              message: `An object named "${name}" cannot be found.` });
-            return;
-          }
-          const e = entryFor(sid);
-          e.inheritedOnly = false;
-          if (!e.allow && !e.deny) e.allow = 'RX';
-          current = sid;
-          renderBody();
-        });
-        const removeBtn = F.button('Remove', () => {
-          const e = work.get(String(current).toLowerCase());
-          if (!e || e.inheritedOnly) return;
-          work.delete(String(current).toLowerCase());
-          current = [...work.values()][0]?.sid;
-          renderBody();
-        });
-        body.appendChild(h()('div.acl-btnrow', addBtn, removeBtn));
-        const e = work.get(String(current).toLowerCase());
-        if (e) {
-          body.appendChild(h()('div.acl-label',
-            `Permissions for ${WS.fs.sidName(e.sid)}`));
-          body.appendChild(permGrid((key, type) => {
-            const explicit = coverOf(e[type]).includes(key);
-            const inherited = coverOf(type === 'deny' ? e.inheritedDeny : e.inheritedAllow).includes(key);
-            const box = F.checkbox('', explicit || inherited,
-              { disabled: e.inheritedOnly || (inherited && !explicit) });
-            box.input.addEventListener('change', () => {
-              e[type] = box.checked ? key : null;
-              renderBody();
-            });
-            return box;
-          }));
-          if (e.inheritedOnly)
-            body.appendChild(F.note('This permission is inherited from the parent object. To change it, edit the parent or disable inheritance in Advanced.'));
+        body.appendChild(F.row('Name:', F.value(ctx.path), { labelWidth: 60 }));
+        body.appendChild(F.row('Owner:', h()('span',
+          principalItem(state.owner, WS.fs.sidName(state.owner)),
+          F.link('Change', async () => {
+            const sid = await pickPrincipal();
+            if (sid) { state.owner = sid; markDirty(); }
+          })), { labelWidth: 60 }));
+        if (isDir) {
+          const replace = F.checkbox('Replace owner on subcontainers and objects', state.replaceOwner);
+          replace.classList.add('acl-owner-replace');
+          replace.input.addEventListener('change', () => {
+            state.replaceOwner = replace.checked;
+            dirty = true; syncApply();
+          });
+          body.appendChild(replace);
         }
+        const tabs = h()('div.acl-tabs');
+        for (const [id, label] of [['permissions', 'Permissions'],
+          ['auditing', 'Auditing'], ['effective', 'Effective Access']]) {
+          const tab = h()('div.acl-tab' + (state.tab === id ? '.sel' : ''), label);
+          tab.addEventListener('click', () => { state.tab = id; render(); });
+          tabs.appendChild(tab);
+        }
+        body.appendChild(tabs);
+        body.appendChild(state.tab === 'permissions' ? entriesPage('dacl')
+          : state.tab === 'auditing' ? entriesPage('sacl') : effectivePage());
+        syncApply();
       };
-      renderBody();
-      const result = await WS.ui.dialog({
-        title: `Permissions for ${ctx.path.split('\\').pop()}`, content: body, width: 460,
-        className: 'w32-dlg',
-        buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }]
-      });
-      if (result !== 'OK') return;
-      try {
-        await WS.fs.withIdentity(identity, () => {
-          const before = load();
-          const explicitSids = new Set(before.aces.filter(a => !a.inherited).map(a => a.sid.toLowerCase()));
-          for (const sidKey of explicitSids) {
-            const e = work.get(sidKey);
-            if (!e || e.inheritedOnly) WS.fs.removeAccess(ctx.path, null, sidKey, null);
-          }
-          for (const e of work.values()) {
-            if (e.inheritedOnly) continue;
-            WS.fs.removeAccess(ctx.path, null, e.sid, null);
-            if (e.allow) WS.fs.grantAccess(ctx.path, null, e.sid, e.allow, e.oi, e.ci, false);
-            if (e.deny) WS.fs.denyAccess(ctx.path, null, e.sid, e.deny, e.oi, e.ci, false);
-          }
+      const commit = async () => {
+        if (!dirty) return true;
+        const identity = await elevatedIdentity();
+        if (!identity) return false;
+        try {
+          await WS.fs.withIdentity(identity, () => {
+            WS.fs.setSecurity(ctx.path, null, {
+              owner: state.owner, protected: state.protected, aces: state.dacl,
+              saclProtected: state.saclProtected, sacl: state.sacl
+            });
+            if (state.replaceChildPerms) WS.fs.replaceChildEntries(ctx.path, null, 'dacl');
+            if (state.replaceChildAudit) WS.fs.replaceChildEntries(ctx.path, null, 'sacl');
+            if (state.replaceOwner) WS.fs.setOwnerRecursive(ctx.path, null, state.owner);
+          });
+        } catch (err) {
+          await WS.ui.msgbox({ title: 'Windows Security', icon: 'error',
+            message: err.code === 'AccessDenied' ? 'Access is denied.' : err.message });
+          return false;
+        }
+        dirty = false;
+        const fresh = load();
+        if (!fresh.error) {
+          state.dacl = clone(fresh.aces);
+          state.inheritedDacl = clone(fresh.aces.filter(a => a.inherited));
+          state.sacl = clone(fresh.sacl);
+          state.inheritedSacl = clone((fresh.sacl || []).filter(a => a.inherited));
+          state.owner = fresh.owner;
+          state.protected = !!fresh.protected;
+          state.saclProtected = !!fresh.saclProtected;
+        }
+        return true;
+      };
+      render();
+      for (;;) {
+        const result = await WS.ui.dialog({
+          title: `Advanced Security Settings for ${name}`, content: body, width: 620,
+          className: 'w32-dlg',
+          buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true },
+            { label: 'Apply', disabled: !dirty }],
+          onCreate: frame => { applyBtn = frame.buttons[2]; syncApply(); }
         });
-      } catch (err) {
-        await WS.ui.msgbox({ title: 'Windows Security', icon: 'error',
-          message: err.code === 'AccessDenied' ? 'Access is denied.' : err.message });
+        if (result === 'Apply') {
+          if (await commit()) render();
+          continue;
+        }
+        if (result === 'OK') await commit();
+        break;
       }
       refresh();
     }
