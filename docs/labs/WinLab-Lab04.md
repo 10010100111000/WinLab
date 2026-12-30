@@ -10,7 +10,7 @@ Windows 通过访问控制实现这一要求。你将亲自配置权限、切换
 
 ## 实验环境
 
-使用独立的 Windows 11 Pro 或 Windows Server 2025 桌面实验机，C: 为 NTFS。预置普通本地用户 alice、bob、charlie，另有独立管理员账户 LabAdmin；三名普通用户不属于 Administrators。预置本地安全组 ResearchReaders（Bob 为成员）、ResearchEditors（Alice 为成员）。用户密码由实验环境提供，不使用真实业务凭据。
+使用独立工作站 WS01（Windows 11 Pro），C: 为 NTFS。预置普通本地用户 alice、bob、charlie，另有本地管理员账户 labadmin；三名普通用户不属于 Administrators。预置本地安全组 ResearchReaders（bob 为成员）、ResearchEditors（alice 为成员）。各账户密码见实验面板的“凭据”，不使用真实业务凭据。labadmin 登录后是 UAC 过滤令牌：需要管理员权限时，用 `Start-Process powershell -Verb RunAs` 打开提升的 PowerShell，或在安全页点 Edit 后同意 UAC 提示。
 
 管理员预置 C:\WinLab\Research\note.txt，内容为 `Research draft`。Research 目录禁用来自父目录的继承，DACL 仅保留 SYSTEM 和 Administrators 完全控制，以及三名学员用户所属 Users 组的读取和执行权限（应用到此文件夹、子文件夹和文件）。目录及文件所有者为 Administrators。父目录允许三名用户遍历。实验中逐步替换这条 Users 权限。所有操作限定于该实验目录，不修改系统目录。每个 Task 接续前一 Task，独立练习另有初始状态。
 
@@ -41,7 +41,7 @@ Windows 的权限不是一个简单的“可访问/不可访问”开关。读�
 
 ## Task 2：在图形界面中认识安全描述符
 
-切换至 LabAdmin，使用提升的管理员会话。右键 note.txt → 属性 → 安全。选择 Users，查看下方权限列表。再单击“高级”，打开“高级安全设置”。
+切换至 labadmin。右键 note.txt → 属性 → 安全。选择 Users，查看下方权限列表。再单击“高级”，打开“高级安全设置”。修改权限需要提升：安全页点 Edit 时同意 UAC，或先用 `Start-Process powershell -Verb RunAs` 打开提升的 PowerShell 再运行 icacls。
 
 注意四类信息：所有者、主体、访问权限、继承来源。主体可以是用户、组或其他安全主体，并不局限于一个具体的人。
 

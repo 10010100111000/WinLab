@@ -571,9 +571,71 @@
     } catch { return null; }
   }
 
+  /**
+   * UAC elevation for one process/action. An administrator in Admin
+   * Approval Mode consents and gets an identity carrying the linked
+   * (full) token; the desktop session itself stays filtered. A
+   * standard user must supply an administrator's credentials, verified
+   * through the real logon engine, and the elevated identity is that
+   * administrator. Returns null when elevation is refused/cancelled.
+   */
+  async function requestElevation(appName) {
+    const session = WS.session;
+    if (!session || !session.principalSid) return null;
+    const current = session.uac && session.uac.currentToken;
+    if (current && current.isElevated) return session;
+    const linked = session.uac && session.uac.linkedToken;
+    if (linked) {
+      const answer = await WS.ui.msgbox({
+        title: 'User Account Control', icon: 'warning',
+        message: `Do you want to allow this app to make changes to your device?\n\n${appName || 'Windows'}`,
+        buttons: ['Yes', 'No']
+      });
+      if (answer !== 'Yes') return null;
+      return { ...session, uac: { ...session.uac, currentToken: linked, elevationType: 'Full' } };
+    }
+    const username = await WS.ui.inputBox({
+      title: 'User Account Control',
+      prompt: `To continue, enter an admin user name and password.\n\n${appName || 'Windows'}\n\nUser name:`
+    });
+    if (!username) return null;
+    const password = await WS.ui.inputBox({
+      title: 'User Account Control', prompt: `Password for ${username}:`, password: true
+    });
+    if (password == null) return null;
+    let response;
+    try {
+      response = await WS.runtime.requestEngine({
+        engine: 'auth', operation: 'interactive.logon',
+        arguments: { username: '.\\' + username.split('\\').pop(), password }
+      });
+    } catch (e) { response = { ok: false }; }
+    if (!response.ok) {
+      await WS.ui.msgbox({ title: 'User Account Control', icon: 'error',
+        message: 'The user name or password is incorrect.' });
+      return null;
+    }
+    const { principal } = response.result;
+    const identity = {
+      loggedIn: true, principalSid: principal.sid,
+      principalName: principal.username || principal.name,
+      tokenSids: principal.tokenSids, accountAuthority: 'local',
+      user: principal.username || principal.name, domain: null
+    };
+    identity.uac = createUacTokenPair(identity);
+    if (!identity.uac.isAdministrator) {
+      await WS.ui.msgbox({ title: 'User Account Control', icon: 'error',
+        message: 'The requested operation requires elevation.' });
+      return null;
+    }
+    if (identity.uac.linkedToken)
+      identity.uac = { ...identity.uac, currentToken: identity.uac.linkedToken, elevationType: 'Full' };
+    return identity;
+  }
+
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
-    createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
+    createLogonSessionId, createUacTokenPair, requestElevation, tokenPrivileges: resolveTokenPrivileges,
     adjustTokenPrivilege, authorizeServicePrimaryToken,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,

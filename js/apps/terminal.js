@@ -34,7 +34,7 @@
     }
     function add(kind = 'ps') {
       if (closed) return;
-      const title = WS.term.profileTitle(kind);
+      const title = WS.term.profileTitle(kind, args.identity);
       const io = new WS.term.Console({ scheme: kind });
       const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io, identity: args.identity })
         : new WS.ps.Session({ console: io, identity: args.identity });

@@ -391,9 +391,10 @@
   }
 
   WS.term = WS.term || {};
-  WS.term.profileTitle = kind => {
+  WS.term.profileTitle = (kind, identity) => {
     const title = kind === 'cmd' ? 'Command Prompt' : 'Windows PowerShell';
-    return WS.session?.uac?.currentToken?.isElevated ? 'Administrator: ' + title : title;
+    const token = (identity || WS.session)?.uac?.currentToken;
+    return token?.isElevated ? 'Administrator: ' + title : title;
   };
   WS.term.Console = Console;
   WS.term.TextConsole = TextConsole;

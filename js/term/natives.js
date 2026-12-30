@@ -1071,28 +1071,44 @@
     const path = args.find(a => !a.startsWith('/'));
     if (!path) { io.writeLine('Invalid parameter.'); return 1; }
     const opts = args.filter(a => a.startsWith('/')).map(lc);
-    const grants = [];
+    const grants = [], denies = [], removes = [];
     for (let i = 0; i < args.length; i++) {
-      if (lc(args[i]).startsWith('/grant')) {
-        const replace = lc(args[i]) === '/grant:r';
-        for (let j = i + 1; j < args.length && !args[j].startsWith('/'); j++) grants.push({ spec: args[j], replace });
-      }
+      const opt = lc(args[i]);
+      const collect = list => {
+        for (let j = i + 1; j < args.length && !args[j].startsWith('/'); j++)
+          list.push({ spec: args[j], replace: opt.endsWith(':r'), kind: opt.endsWith(':g') ? 'allow' : opt.endsWith(':d') ? 'deny' : null });
+      };
+      if (opt.startsWith('/grant')) collect(grants);
+      else if (opt.startsWith('/deny')) collect(denies);
+      else if (opt.startsWith('/remove')) collect(removes);
     }
+    const resolveSid = async name => {
+      if (name.startsWith('*')) return name.slice(1);
+      await WS.sam.refresh();
+      return WS.sam.principalSid(name.replace(/^BUILTIN\\/i, ''));
+    };
     const full = WS.fs.full(path, io.cwd);
     try {
-      if (opts.includes('/inheritance:r')) WS.fs.removeInheritance(path, io.cwd);
-      for (const { spec, replace } of grants) {
-        const m = spec.match(/^(\*?[^:]+):(\((?:OI|CI|IO|NP)\))*\(?([A-Za-z]+)\)?$/);
-        if (!m) { io.writeLine(`${spec}: The parameter is incorrect.`); return 1; }
-        let sid = m[1];
-        if (sid.startsWith('*')) sid = sid.slice(1);
-        else {
-          await WS.sam.refresh();
-          sid = WS.sam.principalSid(sid.replace(/^BUILTIN\\/i, ''));
+      if (opts.includes('/inheritance:r')) WS.fs.setInheritance(path, io.cwd, 'disable-remove');
+      if (opts.includes('/inheritance:d')) WS.fs.setInheritance(path, io.cwd, 'disable-convert');
+      if (opts.includes('/inheritance:e')) WS.fs.setInheritance(path, io.cwd, 'enable');
+      for (const { list, apply } of [
+        { list: grants, apply: WS.fs.grantAccess },
+        { list: denies, apply: WS.fs.denyAccess }
+      ]) {
+        for (const { spec, replace } of list) {
+          const m = spec.match(/^(\*?[^:]+):(\((?:OI|CI|IO|NP)\))*\(?([A-Za-z]+)\)?$/);
+          if (!m || !/^(F|M|RX|R|W)$/i.test(m[3])) { io.writeLine(`${spec}: The parameter is incorrect.`); return 1; }
+          const sid = await resolveSid(m[1]);
           if (!sid) { io.writeLine(`${m[1]}: No mapping between account names and security IDs was done.`); return 1; }
+          const flags = spec.slice(spec.indexOf(':'));
+          apply(path, io.cwd, sid, m[3].toUpperCase(), /\(OI\)/.test(flags), /\(CI\)/.test(flags), replace);
         }
-        const flags = spec.slice(spec.indexOf(':'));
-        WS.fs.grantAccess(path, io.cwd, sid, m[3].toUpperCase(), /\(OI\)/.test(flags), /\(CI\)/.test(flags), replace);
+      }
+      for (const { spec, kind } of removes) {
+        const sid = await resolveSid(spec);
+        if (!sid) { io.writeLine(`${spec}: No mapping between account names and security IDs was done.`); return 1; }
+        WS.fs.removeAccess(path, io.cwd, sid, kind);
       }
       if (opts.includes('/reset')) WS.fs.resetSecurity(path, io.cwd);
     } catch (e) {

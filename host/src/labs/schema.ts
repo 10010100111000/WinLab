@@ -46,6 +46,14 @@ export const LabCredentialSpecSchema = z.object({
   administrator: z.boolean().optional()
 });
 
+/** Preset local SAM group seeded with the machine (members by username). */
+export const LabLocalGroupSpecSchema = z.object({
+  machine: z.string().min(1),
+  name: z.string().min(1),
+  description: z.string().optional(),
+  members: z.array(z.string().min(1)).default([])
+});
+
 export const UnifiedProvisionStepSchema = z.object({
   action: z.string().min(1),
   machineId: z.string().min(1).optional(),
@@ -215,6 +223,7 @@ export const LabPackageSpecSchema = z.object({
     machines: z.array(LabMachineSpecSchema).min(1)
   }),
   credentials: z.array(LabCredentialSpecSchema),
+  localGroups: z.array(LabLocalGroupSpecSchema).default([]),
   setup: z.object({
     steps: z.array(UnifiedProvisionStepSchema).default([])
   }),

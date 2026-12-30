@@ -19,7 +19,8 @@ const hostDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const docs = [
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab01.md'), out: 'lab01Doc.ts', exportName: 'LAB01_DOC_SECTIONS' },
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab02.md'), out: 'lab02Doc.ts', exportName: 'LAB02_DOC_SECTIONS' },
-  { source: resolve(hostDir, '../docs/labs/WinLab-Lab03.md'), out: 'lab03Doc.ts', exportName: 'LAB03_DOC_SECTIONS' }
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab03.md'), out: 'lab03Doc.ts', exportName: 'LAB03_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab04.md'), out: 'lab04Doc.ts', exportName: 'LAB04_DOC_SECTIONS' }
 ];
 
 const processor = unified()
@@ -44,7 +45,7 @@ function splitSections(markdown) {
       flush();
       heading = match[1].trim();
       // The developer appendix is not learner-facing content.
-      if (heading.startsWith('教学实施附录')) heading = '__appendix__';
+      if (heading.startsWith('教学实施附录') || heading.startsWith('开发者附录')) heading = '__appendix__';
       continue;
     }
     if (heading !== '__appendix__') lines.push(line);

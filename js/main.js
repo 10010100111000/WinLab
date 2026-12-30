@@ -33,6 +33,7 @@
         WS.runtime.reportError(error);
       }
       if (WS.sam.available()) await WS.sam.refresh();
+      if (WS.fs && typeof WS.fs.ensureLabFixtures === 'function') WS.fs.ensureLabFixtures();
       if (WS.sys && typeof WS.sys.onBoot === 'function') {
         WS.sys.onBoot();
       }

@@ -124,8 +124,8 @@
   }
 
   /** One-line text prompt. validate(value) may return an error string to keep the box open. */
-  async function inputBox({ title, prompt, value = '', validate, width = 380, okLabel = 'OK' }) {
-    const input = h('input.inp', { type: 'text', value, style: 'width:100%' });
+  async function inputBox({ title, prompt, value = '', validate, width = 380, okLabel = 'OK', password = false }) {
+    const input = h('input.inp', { type: password ? 'password' : 'text', value, style: 'width:100%' });
     const content = h('div.w32', h('div', { style: 'margin-bottom:6px' }, prompt), input);
     for (;;) {
       setTimeout(() => input.select(), 40);

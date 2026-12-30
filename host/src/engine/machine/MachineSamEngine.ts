@@ -248,6 +248,36 @@ function insertUser(sam: LocalSamState, machineId: MachineId, name: string, prop
   return user;
 }
 
+export interface PresetLocalGroup {
+  name: string;
+  description?: string;
+  members?: string[];
+}
+
+/** Seed preset local groups (Lab 04 ResearchReaders/ResearchEditors).
+ *  Only a group that does not exist yet is created, with its preset
+ *  members resolved by username; an existing group is left exactly as
+ *  the learner left it (membership edits are lab progress, never
+ *  repaired back). Returns true when a group was created. */
+function seedPresetGroups(sam: LocalSamState, machineId: MachineId, groups: PresetLocalGroup[]): boolean {
+  let created = false;
+  for (const preset of groups) {
+    const name = validateName(preset.name);
+    if (findGroupEntry(sam, name) || findUserEntry(sam, name)) continue;
+    const memberSids = (preset.members ?? [])
+      .map(member => findUserEntry(sam, member)?.[1].sid)
+      .filter((sid): sid is string => !!sid);
+    const rid = sam.nextRid++;
+    sam.groups[name.toLowerCase()] = {
+      id: `sam-group-${machineId}-${rid}`, sid: `${sam.machineSid}-${rid}`,
+      name, description: preset.description ?? '', builtIn: false,
+      members: [...new Set(memberSids)]
+    };
+    created = true;
+  }
+  return created;
+}
+
 function resolveMemberSid(sam: LocalSamState, member: string): string {
   const localUser = findUserEntry(sam, member)?.[1];
   if (localUser) return localUser.sid;
@@ -279,7 +309,8 @@ export class MachineSamEngine {
     labId: string,
     machineId: MachineId,
     credential?: { username: string; password: string },
-    extraUsers: Array<{ username: string; password: string }> = []
+    extraUsers: Array<{ username: string; password: string }> = [],
+    presetGroups: PresetLocalGroup[] = []
   ): Promise<LocalSamProjection> {
     const existing = (await this.repository.getLab(labId)).runtimeState.machines[machineId]?.localSam;
     const presetUsers = [...(credential ? [credential] : []), ...extraUsers];
@@ -301,10 +332,12 @@ export class MachineSamEngine {
         const ref = await this.storePassword(labId, machineId, preset.password);
         if (ref) repairs.push({ name: preset.username, ref });
       }
-      if (!repairs.length) return projectSam(machineId, existing);
+      const missingGroups = presetGroups.some(g => !findGroupEntry(existing, g.name));
+      if (!repairs.length && !missingGroups) return projectSam(machineId, existing);
       const projection = await this.repository.mutateLab(labId, lab => {
         const sam = lab.runtimeState.machines[machineId]?.localSam;
         if (!sam) throw new Error(`Machine not found in Lab: ${machineId}`);
+        seedPresetGroups(sam, machineId, presetGroups);
         for (const repair of repairs) {
           const user = findUserEntry(sam, repair.name)?.[1];
           if (user) {
@@ -355,6 +388,7 @@ export class MachineSamEngine {
             user.passwordLastSet = new Date().toISOString();
           }
         }
+        seedPresetGroups(sam, machineId, presetGroups);
         runtime.localSam = sam;
         runtime.revision += 1;
         lab.metadata.runtimeRevision += 1;
