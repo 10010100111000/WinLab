@@ -63,6 +63,12 @@ const MachineRuntimeBaseSchema = z.object({
       sid: z.string().regex(/^S-1-\d+(?:-\d+)+$/),
       enabled: z.boolean(),
       passwordNeverExpires: z.boolean(),
+      mustChange: z.boolean().optional(),
+      cannotChange: z.boolean().optional(),
+      profilePath: z.string().optional(),
+      logonScript: z.string().optional(),
+      homeDirectory: z.string().optional(),
+      passwordLastSet: z.string().optional(),
       credentialRef: z.object({
         id,
         purpose: z.literal('local-user-password'),
@@ -75,7 +81,8 @@ const MachineRuntimeBaseSchema = z.object({
       description: z.string().max(256).optional(),
       sid: z.string().regex(/^S-1-\d+(?:-\d+)+$/),
       builtIn: z.boolean(),
-      members: z.array(z.string().min(1).max(128))
+      members: z.array(z.string().min(1).max(128)),
+      memberNames: z.record(z.string(), z.string().max(256)).optional()
     }))
   }).optional(),
   machineId: id,

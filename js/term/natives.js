@@ -948,7 +948,7 @@
       const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== identity.principalSid);
       const denyOnlySids = new Set(token && Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
       const domainLogon = identity.accountAuthority === 'domain';
-      const localGroups = new Map(WS.sys.isDC() ? [] : WS.local.groups().map(group => [
+      const localGroups = new Map(WS.sys.isDC() ? [] : WS.sam.groups().map(group => [
         group.sid, (group.builtin ? 'BUILTIN' : WS.sys.name) + '\\' + group.name
       ]));
       const rows = await Promise.all(sids.map(async sid => {
@@ -1315,47 +1315,52 @@
         return 2;
       }
     }
+    await WS.sam.refresh();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
     const name = args[0];
     if (!name) {
-      const users = WS.local.users().map(u => u.name);
+      const users = WS.sam.users().map(u => u.name);
       io.writeLine(`\nUser accounts for \\\\${WS.sys.name}\n\n-------------------------------------------------------------------------------`);
       cols3(users.sort((a, b) => a.localeCompare(b))).forEach(l => io.writeLine(l));
       return netOk(io);
     }
-    const u = WS.local.user(name);
+    const u = WS.sam.user(name);
+    const active = flags.find(f => f.startsWith('/active:'));
+    if (active && !/^\/active:(yes|no)$/.test(active)) return netErr(io, 'Invalid /active value.', 87);
     if (flags.includes('/add')) {
       let pw = args[1];
       if (pw === '*') pw = await askPassword(io);
       if (pw == null) return 2;
-      const r = WS.local.createUser(name, { password: pw || '' });
-      if (!r.ok) return r.code === 'SamExists' || r.code === 'UserExists' || r.code === 'Exists' ? netErr(io, 'The account already exists.', 2224) : netErr(io, 'The password does not meet the password policy requirements. Check the minimum password length, password complexity and password history requirements.', 2245);
+      const r = await WS.sam.createUser(name, { password: pw, enabled: active !== '/active:no' });
+      if (!r.ok) return netErr(io, r.error, ['UserExists', 'GroupExists'].includes(r.code) ? 2224 : r.code === 'InvalidPassword' ? 2245 : 87);
       return netOk(io);
     }
     if (!u) return netErr(io, 'The user name could not be found.', 2221);
-    if (flags.includes('/delete')) { const r = WS.local.deleteUser(u.name); return r.ok ? netOk(io) : netErr(io, 'Access is denied.', 2123); }
-    const active = flags.find(f => f.startsWith('/active:'));
-    if (active) { const on = /yes$/.test(active); const r = WS.local.setUser(u.name, { enabled: on }); if (!r.ok) return netErr(io, r.error, 2245); }
+    if (flags.includes('/delete')) { const r = await WS.sam.deleteUser(u.sid); return r.ok ? netOk(io) : netErr(io, 'Access is denied.', 2123); }
     if (args[1]) {
       let pw = args[1];
       if (pw === '*') pw = await askPassword(io);
       if (pw == null) return 2;
-      const r = WS.local.setPassword(u.name, pw);
-      if (!r.ok) return netErr(io, 'The password does not meet the password policy requirements. Check the minimum password length, password complexity and password history requirements.', 2245);
+      const r = await WS.sam.setPassword(u.sid, pw);
+      if (!r.ok) return netErr(io, r.error, r.code === 'InvalidPassword' ? 2245 : 5);
+    }
+    if (active) {
+      const result = await WS.sam.setUser(u.sid, { enabled: active.endsWith(':yes') });
+      if (!result.ok) return netErr(io, result.error, 5);
     }
     if (active || args[1]) return netOk(io);
     // details
     const sam = u.name;
-    const groups = WS.local.groupsOf(u.name).map(n => ({ name: n, builtin: true }));
+    const groups = WS.sam.groupsOf(u.name).map(n => ({ name: n, builtin: true }));
     const local = groups.filter(g => g.builtin).map(g => '*' + g.name);
     const global = groups.filter(g => !g.builtin).map(g => '*' + g.name);
-    const set = u.pwdLastSet || u.passwordLastSet || WS.sys.view().installDate;
+    const set = u.passwordLastSet;
     const lines = [
       ['User name', sam], ['Full Name', u.displayName || u.fullName || ''], ['Comment', u.description || ''], ["User's comment", ''], ['Country/region code', '000 (System Default)'],
       ['Account active', u.enabled ? 'Yes' : 'No'], ['Account expires', 'Never'], null,
-      ['Password last set', set ? PSDate(set) : 'Never'], ['Password expires', u.neverExpires ? 'Never' : PSDate(new Date(new Date(set).getTime() + 42 * 864e5))], ['Password changeable', set ? PSDate(set) : 'Never'],
-      ['Password required', 'Yes'], ['User may change password', u.cannotChange ? 'No' : 'Yes'], null,
+      ['Password last set', set ? PSDate(set) : 'Never'], ['Password expires', !set || u.neverExpires ? 'Never' : PSDate(new Date(new Date(set).getTime() + 42 * 864e5))], ['Password changeable', set ? PSDate(set) : 'Never'],
+      ['Password required', u.hasPassword ? 'Yes' : 'No'], ['User may change password', u.cannotChange ? 'No' : 'Yes'], null,
       ['Workstations allowed', 'All'], ['Logon script', u.scriptPath || ''], ['User profile', u.profilePath || ''], ['Home directory', u.homeDirectory || ''], ['Last logon', u.lastLogon ? PSDate(u.lastLogon) : 'Never'], null,
       ['Logon hours allowed', 'All'], null,
       ['Local Group Memberships', local.length ? local.join('  ') : '*None'], ['Global Group memberships', global.length ? global.join('  ') : '*None']
@@ -1403,27 +1408,28 @@
         return 2;
       }
     }
+    await WS.sam.refresh();
     const args = argv.filter(a => !/^\//.test(a));
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
     const name = args[0];
     if (!localgroup) { io.writeLine('This command can be used only on a Windows Domain Controller.\n\nMore help is available by typing NET HELPMSG 3515.\n'); return 2; }
     if (!name) {
-      const groups = WS.local.groups().map(g => g.name);
+      const groups = WS.sam.groups().map(g => g.name);
       io.writeLine(`\n${localgroup ? 'Aliases' : 'Group Accounts'} for \\\\${WS.sys.name}\n\n-------------------------------------------------------------------------------`);
       groups.sort((a, b) => a.localeCompare(b)).forEach(g => io.writeLine('*' + g));
       return netOk(io);
     }
-    const g = WS.local.group(name);
+    const g = WS.sam.group(name);
     if (flags.includes('/add') && args.length === 1) {
       if (g) return netErr(io, localgroup ? 'The specified local group already exists.' : 'The group already exists.', localgroup ? 1379 : 2223);
-      const r = WS.local.createGroup(name);
+      const r = await WS.sam.createGroup(name);
       return r.ok ? netOk(io) : netErr(io, r.error, 2223);
     }
     if (!g) return netErr(io, localgroup ? 'The specified local group does not exist.' : 'The group name could not be found.', localgroup ? 1376 : 2220);
-    if (flags.includes('/delete') && args.length === 1) { const r = WS.local.deleteGroup(g.name); return r.ok ? netOk(io) : netErr(io, 'Access is denied.', 5); }
+    if (flags.includes('/delete') && args.length === 1) { const r = await WS.sam.deleteGroup(g.sid); return r.ok ? netOk(io) : netErr(io, 'Access is denied.', 5); }
     if (args.length > 1 && (flags.includes('/add') || flags.includes('/delete'))) {
       for (const m of args.slice(1)) {
-        const r = (flags.includes('/add') ? WS.local.addMember(g.name, m) : WS.local.removeMember(g.name, m));
+        const r = await WS.sam[flags.includes('/add') ? 'addMember' : 'removeMember'](g.sid, m);
         if (!r.ok) {
           if (r.code === 'AlreadyMember' || r.code === 'MemberExists') { io.writeLine('System error 1378 has occurred.\n\nThe specified account name is already a member of the group.\n'); return 2; }
           if (r.code === 'NotFound' || r.code === 'PrincipalNotFound') return netErr(io, `There is no such global user or group: ${m}.`, 3783);
@@ -1432,7 +1438,7 @@
       }
       return netOk(io);
     }
-    const members = g.members;
+    const members = [...g.members, ...g.domainMembers.map(member => member.name)];
     io.writeLine(`${localgroup ? 'Alias name' : 'Group name'}     ${g.name}\nComment        ${g.description || ''}\n\nMembers\n\n-------------------------------------------------------------------------------`);
     (localgroup ? members.map(m => [m]) : cols3(members).map(l => [l])).forEach(l => io.writeLine(l[0]));
     return netOk(io);

@@ -71,8 +71,8 @@
       }
     } else {
       for (const [name, description] of groups) {
-        if (WS.local.group(name)) continue;
-        const result = WS.local.createGroup(name, description);
+        if (WS.sam.group(name)) continue;
+        const result = await WS.sam.createGroup(name, description);
         if (!result.ok) throw Object.assign(new Error(result.error), { code: result.code });
       }
     }

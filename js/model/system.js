@@ -49,7 +49,6 @@
       rdpEnabled: false,
       rdpNla: true,
       remoteMgmt: true,
-      adminPassword: null,
       installDate,
       pendingReboot: []
   });

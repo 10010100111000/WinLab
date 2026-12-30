@@ -38,6 +38,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/model/services.js',
   'js/model/network.js',
   'js/model/security.js',
+  'js/model/sam.js',
   'js/model/fs.js',
   'js/model/storage.js',
   'js/model/spaces.js',

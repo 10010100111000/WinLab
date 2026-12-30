@@ -45,7 +45,7 @@
     const name = query.replace(/^[^\\]+\\/, '');
     const entry = Object.entries(WK).find(([sid, account]) => ieq(sid, query) || ieq(account, query) || ieq(account.replace(/^.*\\/, ''), query));
     if (entry) return { sid: entry[0] };
-    const local = WS.local.user(name) || WS.local.group(name);
+    const local = WS.sam.user(name) || WS.sam.group(name);
     return local?.sid ? { sid: local.sid } : null;
   }
 

@@ -109,7 +109,7 @@
     const a = String(account || ''), name = a.split('\\').pop();
     if (WELL_KNOWN[a.toUpperCase()]) return WELL_KNOWN[a.toUpperCase()];
     try {
-      const u = ((WS.store.machineDomain('local') || {}).users || []).find(x => x.name.toLowerCase() === name.toLowerCase());
+      const u = WS.sam.user(name);
       if (u && u.sid) return u.sid;
     } catch (e) { /* fall back to the name */ }
     return a;

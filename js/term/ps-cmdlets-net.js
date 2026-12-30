@@ -1106,8 +1106,8 @@
 
   /* ================================================================ local accounts */
   const LA = 'Microsoft.PowerShell.LocalAccounts';
-  const dcCheck = ctx => { if (!WS.local.available()) ctx.throw({ message: 'This command cannot be run on a domain controller. Use the ActiveDirectory module cmdlets (for example Get-ADUser) instead.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: `InvalidOperation,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` }); };
-  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: true, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: u.sid, PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
+  const dcCheck = async ctx => { if (!WS.sam.available()) ctx.throw({ message: 'This command cannot be run on a domain controller. Use the ActiveDirectory module cmdlets (for example Get-ADUser) instead.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: `InvalidOperation,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` }); await WS.sam.refresh(); };
+  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: u.hasPassword, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: u.sid, PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
   const groupObj = g => psobj('Microsoft.PowerShell.Commands.LocalGroup', { Description: g.description, Name: g.name, SID: g.sid, PrincipalSource: 'Local', ObjectClass: 'Group' }, { str: g.name });
   view('Microsoft.PowerShell.Commands.LocalUser', { table: { columns: [{ label: 'Name', width: 18, value: 'Name' }, { label: 'Enabled', width: 7, value: 'Enabled' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalGroup', { table: { columns: [{ label: 'Name', width: 35, value: 'Name' }, { label: 'Description', value: 'Description' }] } });
@@ -1119,10 +1119,10 @@
     ctx.error({ message: msg, category, target, targetType: 'String', exception, id: `${id},Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` });
   };
   cmdlet({ name: 'Get-LocalUser', module: LA, version: '1.0.0.0', synopsis: 'Gets local user accounts.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' }, SID: { type: 'string[]' } },
-    process(ctx, p) {
-      dcCheck(ctx);
-      for (const n of p.Name || ['*']) {
-        const hits = WS.local.users().filter(u => wild(n, u.name));
+    async process(ctx, p) {
+      await dcCheck(ctx);
+      for (const n of p.Name || p.SID || ['*']) {
+        const hits = WS.sam.users().filter(u => wild(n, p.SID && !p.Name ? u.sid : u.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n);
         hits.forEach(u => ctx.out(userObj(u)));
       }
@@ -1130,89 +1130,74 @@
   cmdlet({ name: 'New-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, synopsis: 'Creates a local user account.',
     params: { Name: { pos: 0, mandatory: true, pipe: 'name' }, Password: { type: 'securestring', mandatory: true, set: 'Password' }, NoPassword: { type: 'switch', set: 'NoPassword' }, FullName: {}, Description: {}, AccountNeverExpires: { type: 'switch' }, PasswordNeverExpires: { type: 'switch' }, UserMayNotChangePassword: { type: 'switch' }, Disabled: { type: 'switch' } },
     async process(ctx, p) {
-      dcCheck(ctx);
+      await dcCheck(ctx);
       if (!(await ctx.confirm('Create local user', p.Name))) return;
-      const r = WS.local.createUser(p.Name, { password: p.NoPassword ? null : p.Password ? p.Password.value : null, noPassword: !!p.NoPassword, fullName: p.FullName, description: p.Description, neverExpires: p.PasswordNeverExpires, cannotChange: p.UserMayNotChangePassword, enabled: !p.Disabled });
+      const r = await WS.sam.createUser(p.Name, { password: p.NoPassword ? null : p.Password ? p.Password.value : null, noPassword: !!p.NoPassword, fullName: p.FullName, description: p.Description, neverExpires: p.PasswordNeverExpires, cannotChange: p.UserMayNotChangePassword, enabled: !p.Disabled });
       if (!r.ok) return laErr(ctx, r, p.Name);
       ctx.out(userObj(r.user));
     } });
-  const userTarget = (ctx, p) => { const n = p.Name || (p.InputObject && getProp(p.InputObject, 'Name')); const u = WS.local.user(n || ''); if (!u) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n); return u; };
+  const userTarget = (ctx, p) => { const n = p.Name || (p.InputObject && getProp(p.InputObject, 'Name')); const u = WS.sam.user(n || ''); if (!u) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n); return u; };
   const localUserParams = { Name: { pos: 0, pipe: 'name' }, InputObject: { type: 'object', pipe: 'value', accepts: v => PS.typeName(v) === 'Microsoft.PowerShell.Commands.LocalUser' } };
   cmdlet({ name: 'Remove-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: localUserParams,
-    async process(ctx, p) { dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Remove local user', u.name))) { const r = WS.local.deleteUser(u.name); if (!r.ok) laErr(ctx, r, u.name); } } });
+    async process(ctx, p) { await dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Remove local user', u.name))) { const r = await WS.sam.deleteUser(u.sid); if (!r.ok) laErr(ctx, r, u.name); } } });
   cmdlet({ name: 'Rename-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: { ...localUserParams, NewName: { pos: 1, mandatory: true } },
-    async process(ctx, p) { dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Rename local user', u.name))) { const r = WS.local.renameUser(u.name, p.NewName); if (!r.ok) laErr(ctx, r, p.NewName); } } });
+    async process(ctx, p) { await dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Rename local user', u.name))) { const r = await WS.sam.renameUser(u.sid, p.NewName); if (!r.ok) laErr(ctx, r, p.NewName); } } });
   cmdlet({ name: 'Set-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: { ...localUserParams, Password: { type: 'securestring' }, Description: {}, FullName: {}, PasswordNeverExpires: { type: 'bool' }, UserMayChangePassword: { type: 'bool' }, AccountNeverExpires: { type: 'switch' } },
     async process(ctx, p) {
-      dcCheck(ctx);
+      await dcCheck(ctx);
       const u = userTarget(ctx, p);
       if (!u || !(await ctx.confirm('Modify local user', u.name))) return;
-      if (p.Password) { const r = WS.local.setPassword(u.name, p.Password.value); if (!r.ok) return laErr(ctx, r, u.name); }
+      if (p.Password) { const r = await WS.sam.setPassword(u.sid, p.Password.value); if (!r.ok) return laErr(ctx, r, u.name); }
       const props = {};
       if (p.Description != null) props.description = p.Description;
       if (p.FullName != null) props.fullName = p.FullName;
       if (p.PasswordNeverExpires != null) props.neverExpires = p.PasswordNeverExpires;
       if (p.UserMayChangePassword != null) props.cannotChange = !p.UserMayChangePassword;
-      WS.local.setUser(u.name, props);
+      if (Object.keys(props).length) {
+        const result = await WS.sam.setUser(u.sid, props);
+        if (!result.ok) laErr(ctx, result, u.name);
+      }
     } });
   for (const [verb, on] of [['Enable', true], ['Disable', false]]) {
     cmdlet({ name: `${verb}-LocalUser`, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { type: 'string[]', pos: 0, pipe: 'name' }, InputObject: localUserParams.InputObject },
-      async process(ctx, p) { dcCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) WS.local.setUser(u.name, { enabled: on }); } } });
+      async process(ctx, p) { await dcCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) { const result = await WS.sam.setUser(u.sid, { enabled: on }); if (!result.ok) laErr(ctx, result, u.name); } } } });
   }
   cmdlet({ name: 'Get-LocalGroup', module: LA, version: '1.0.0.0', synopsis: 'Gets the local security groups.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' } },
-    process(ctx, p) {
-      dcCheck(ctx);
+    async process(ctx, p) {
+      await dcCheck(ctx);
       for (const n of p.Name || ['*']) {
-        const hits = WS.local.groups().filter(g => wild(n, g.name));
+        const hits = WS.sam.groups().filter(g => wild(n, g.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'GroupNotFound', error: `Group ${n} was not found.` }, n);
         hits.forEach(g => ctx.out(groupObj(g)));
       }
     } });
   cmdlet({ name: 'New-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true }, Description: {} },
-    async process(ctx, p) { dcCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = WS.local.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
+    async process(ctx, p) { await dcCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = await WS.sam.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
   cmdlet({ name: 'Remove-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true } },
-    async process(ctx, p) { dcCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = WS.local.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
+    async process(ctx, p) { await dcCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = await WS.sam.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
   const memberCmd = (name, add) => cmdlet({ name, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { type: 'object[]', pos: 1, mandatory: true, pipe: 'value' } },
     async process(ctx, p) {
-      dcCheck(ctx);
-      const g = WS.local.group(toStr(getProp(p.Group, 'Name') || p.Group));
+      await dcCheck(ctx);
+      const g = WS.sam.group(toStr(getProp(p.Group, 'Name') || p.Group));
       if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
       for (const m of p.Member) {
         const n = toStr(getProp(m, 'Name') || m);
         if (!(await ctx.confirm(add ? 'Add member' : 'Remove member', `${n} ${add ? 'to' : 'from'} ${g.name}`))) continue;
-        let r;
-        const separator = String.fromCharCode(92);
-        const domainQualified = n.includes(separator) && !n.toLowerCase().startsWith('nt authority' + separator);
-        if (((domainQualified))) {
-          const domain = (await WS.directory.domain()).result;
-          const identity = n.slice(n.lastIndexOf(separator) + 1);
-          const principal = await WS.directory.findIdentity(identity, null, domain.namingContextPartitionId);
-          if (!principal || !['user', 'group', 'computer'].includes(WS.directory.structuralClass(principal)) || !principal.objectSid) {
-            r = { ok: false, code: 'PrincipalNotFound', error: `Principal ${n} was not found in the Domain.` };
-          } else {
-            const sam = WS.directory.attribute(principal, 'sAMAccountName')[0] || principal.rdnValue;
-            const display = domain.netbiosName + separator + sam;
-            r = add
-              ? WS.local.addDomainMember(g.name, principal.objectSid, display)
-              : WS.local.removeDomainMember(g.name, principal.objectSid);
-          }
-        } else {
-          r = add ? WS.local.addMember(g.name, n) : WS.local.removeMember(g.name, n);
-        }
+        const r = await WS.sam[add ? 'addMember' : 'removeMember'](g.sid, n);
         if (!r.ok) laErr(ctx, r.code === 'MemberExists' ? { code: 'MemberExists', error: `${n} is already a member of group ${g.name}.` } : r.code === 'PrincipalNotFound' ? { code: 'PrincipalNotFound', error: `Principal ${n} was not found.` } : r, r.code === 'PrincipalNotFound' ? n : g.name);
       }
     } });
   memberCmd('Add-LocalGroupMember', true);
   memberCmd('Remove-LocalGroupMember', false);
   cmdlet({ name: 'Get-LocalGroupMember', module: LA, version: '1.0.0.0', params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { pos: 1 } },
-    process(ctx, p) {
-      dcCheck(ctx);
-      const g = WS.local.group(toStr(p.Group));
+    async process(ctx, p) {
+      await dcCheck(ctx);
+      const g = WS.sam.group(toStr(p.Group));
       if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
       for (const m of g.members) {
         if (p.Member && !wild(p.Member, m)) continue;
-        const isGroup = !!WS.local.group(m) || /^NT AUTHORITY\\/i.test(m);
-        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: (WS.local.user(m) || WS.local.group(m) || {}).sid || 'S-1-5-11' }, { str: m }));
+        const isGroup = !!WS.sam.group(m) || /^NT AUTHORITY\\/i.test(m);
+        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: WS.sam.principalSid(m) }, { str: m }));
       }
       for (const member of g.domainMembers || []) {
         if (p.Member && !wild(p.Member, member.name)) continue;
@@ -1551,7 +1536,7 @@
     const n = String(a).replace(/^(BUILTIN|NT AUTHORITY|[^\\]+)\\/i, '');
     if (principals.some(x => x.toLowerCase() === n.toLowerCase())) return true;
     if (WS.sys.isDC() || (/\\/.test(a) && WS.sys.view().domain)) return !!(await WS.directory.findIdentity(a));
-    return !!WS.local.user(n) || !!WS.local.group(n);
+    return !!WS.sam.user(n) || !!WS.sam.group(n);
   }
   const shareObj = s => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { Name: s.name, ScopeName: '*', Path: s.path, Description: s.description, CurrentUsers: 0, ShareState: 'Online', FolderEnumerationMode: s.folderEnumerationMode || 'Unrestricted', CachingMode: s.cachingMode || 'Manual', ConcurrentUserLimit: s.concurrentUserLimit || 0, EncryptData: !!s.encryptData, Special: !!s.special }, { str: s.name });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { table: { columns: [{ label: 'Name', width: 6, value: 'Name' }, { label: 'ScopeName', width: 9, value: 'ScopeName' }, { label: 'Path', width: 33, value: 'Path' }, { label: 'Description', value: 'Description' }] } });

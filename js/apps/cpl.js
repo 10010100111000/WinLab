@@ -269,9 +269,11 @@
     }
     async function refreshMembers() {
       if (!dc) {
-        rows = (WS.local.group(groupName)?.members || []).map(name => ({
+        await WS.sam.refresh();
+        const group = WS.sam.group(groupName);
+        rows = (group?.members || []).map(name => ({
           id: name, label: name.includes('\\') ? name : WS.sys.name + '\\' + name
-        }));
+        })).concat((group?.domainMembers || []).map(member => ({ id: member.sid, label: member.name })));
         return;
       }
       const { object } = await domainGroup();
@@ -292,7 +294,7 @@
             const { object, directoryRevision } = await domainGroup();
             await D[add ? 'addMember' : 'removeMember'](object.id, pick.id, directoryRevision);
           } else {
-            const result = WS.local[add ? 'addMember' : 'removeMember'](groupName, add ? pick.name : pick.id);
+            const result = await WS.sam[add ? 'addMember' : 'removeMember'](groupName, add ? pick.name : pick.id);
             if (!result.ok) throw new Error(result.error);
           }
         }

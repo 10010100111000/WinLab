@@ -3,16 +3,7 @@ import type { LabRepository } from '../../storage/LabRepository';
 import type { SecretVault } from '../../storage/SecretVault';
 import type { LsassLogonSession, LsassSessionEngine } from '../security/LsassSessionEngine';
 
-export interface LocalSamUserView {
-  id: string;
-  name: string;
-  fullName?: string;
-  description?: string;
-  sid: string;
-  enabled: boolean;
-  passwordNeverExpires: boolean;
-  hasPassword: boolean;
-}
+export type LocalSamUserView = Omit<LocalSamUserRecord, 'credentialRef'> & { hasPassword: boolean };
 
 export interface LocalSamProjection {
   machineId: string;
@@ -21,13 +12,17 @@ export interface LocalSamProjection {
   groups: LocalSamGroupRecord[];
 }
 
-export interface CreateLocalUserInput {
+export type LocalUserProperties = Partial<Pick<LocalSamUserRecord,
+  'fullName' | 'description' | 'enabled' | 'passwordNeverExpires' | 'mustChange' | 'cannotChange'
+  | 'profilePath' | 'logonScript' | 'homeDirectory'>>;
+
+export interface CreateLocalUserInput extends LocalUserProperties {
   name: string;
   password?: string;
-  fullName?: string;
-  description?: string;
-  enabled?: boolean;
-  passwordNeverExpires?: boolean;
+}
+
+export class LocalSamError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
 }
 
 export type LocalLogonResult =
@@ -132,16 +127,8 @@ function buildDefaultSam(machineId: string): LocalSamState {
 }
 
 function projectUser(user: LocalSamUserRecord): LocalSamUserView {
-  return {
-    id: user.id,
-    name: user.name,
-    ...(user.fullName ? { fullName: user.fullName } : {}),
-    ...(user.description ? { description: user.description } : {}),
-    sid: user.sid,
-    enabled: user.enabled,
-    passwordNeverExpires: user.passwordNeverExpires,
-    hasPassword: Boolean(user.credentialRef)
-  };
+  const { credentialRef, ...properties } = user;
+  return { ...properties, hasPassword: Boolean(credentialRef) };
 }
 
 function projectSam(machineId: string, sam: LocalSamState): LocalSamProjection {
@@ -150,7 +137,7 @@ function projectSam(machineId: string, sam: LocalSamState): LocalSamProjection {
     machineSid: sam.machineSid,
     users: Object.values(sam.users).map(projectUser).sort((a, b) => a.name.localeCompare(b.name)),
     groups: Object.values(sam.groups)
-      .map(g => ({ ...g, members: [...g.members] }))
+      .map(g => ({ ...g, members: [...g.members], memberNames: { ...g.memberNames } }))
       .sort((a, b) => a.name.localeCompare(b.name))
   };
 }
@@ -175,6 +162,59 @@ function isActiveDomainController(lab: LabRecord, machineId: MachineId): boolean
   );
 }
 
+function validateName(raw: string): string {
+  const name = raw.trim();
+  if (name.toLowerCase() === '__proto__' || !VALID_USERNAME_RE.test(name) || /^[.]+$/.test(name) || name.includes('@')) {
+    throw new LocalSamError('InvalidArgument', `Invalid local account name: "${raw}".`);
+  }
+  return name;
+}
+
+function requireUser(sam: LocalSamState, name: string) {
+  const entry = findUserEntry(sam, name);
+  if (!entry) throw new LocalSamError('UserNotFound', `Local user "${name}" was not found.`);
+  return entry;
+}
+
+function requireGroup(sam: LocalSamState, name: string) {
+  const entry = findGroupEntry(sam, name);
+  if (!entry) throw new LocalSamError('GroupNotFound', `Local group "${name}" was not found.`);
+  return entry;
+}
+
+function checkNameAvailable(sam: LocalSamState, name: string, existingSid?: string): void {
+  const user = findUserEntry(sam, name)?.[1];
+  const group = findGroupEntry(sam, name)?.[1];
+  if (user && user.sid !== existingSid) throw new LocalSamError('UserExists', `Local user "${name}" already exists.`);
+  if (group && group.sid !== existingSid) throw new LocalSamError('GroupExists', `Local group "${name}" already exists.`);
+}
+
+function insertUser(sam: LocalSamState, machineId: MachineId, name: string, properties: LocalUserProperties): LocalSamUserRecord {
+  const rid = sam.nextRid++;
+  const user = {
+    ...properties, enabled: properties.enabled ?? true, passwordNeverExpires: properties.passwordNeverExpires ?? true,
+    name, sid: `${sam.machineSid}-${rid}`, id: `sam-user-${machineId}-${rid}`
+  };
+  sam.users[name.toLowerCase()] = user;
+  findGroupEntry(sam, 'S-1-5-32-545')?.[1].members.push(user.sid);
+  return user;
+}
+
+function resolveMemberSid(sam: LocalSamState, member: string): string {
+  const localUser = findUserEntry(sam, member)?.[1];
+  if (localUser) return localUser.sid;
+  const sid = member.trim().toUpperCase();
+  if (/^S-1-\d+(?:-\d+)+$/.test(sid) && !sid.startsWith(sam.machineSid + '-')) return sid;
+  throw new LocalSamError('PrincipalNotFound', `Principal "${member}" was not found.`);
+}
+
+function removePrincipalFromGroups(sam: LocalSamState, sid: string): void {
+  for (const group of Object.values(sam.groups)) {
+    group.members = group.members.filter(member => member !== sid);
+    if (group.memberNames) delete group.memberNames[sid];
+  }
+}
+
 /**
  * Authoritative Host Local SAM engine.
  * Stores local users, local groups, and PBKDF2 password verifiers (in SecretVault),
@@ -187,190 +227,193 @@ export class MachineSamEngine {
     private readonly lsassSessionEngine: LsassSessionEngine
   ) {}
 
-  async ensureDefaultSam(labId: string, machineId: MachineId): Promise<LocalSamProjection> {
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      if (!runtime.localSam) {
-        runtime.localSam = buildDefaultSam(machineId);
+  async ensureDefaultSam(
+    labId: string,
+    machineId: MachineId,
+    credential?: { username: string; password: string }
+  ): Promise<LocalSamProjection> {
+    const existing = (await this.repository.getLab(labId)).runtimeState.machines[machineId]?.localSam;
+    if (existing) return projectSam(machineId, existing);
+
+    const name = credential ? validateName(credential.username) : undefined;
+    const credentialRef = await this.storePassword(labId, machineId, credential?.password);
+    try {
+      const { projection, seeded } = await this.repository.mutateLab(labId, lab => {
+        const runtime = lab.runtimeState.machines[machineId];
+        if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
+        if (runtime.localSam) {
+          return { value: { projection: projectSam(machineId, runtime.localSam), seeded: false }, changed: false };
+        }
+        const sam = buildDefaultSam(machineId);
+        if (name) {
+          const user = findUserEntry(sam, name)?.[1] ?? insertUser(sam, machineId, name, {});
+          if (credentialRef) {
+            user.credentialRef = credentialRef;
+            user.passwordLastSet = new Date().toISOString();
+          }
+        }
+        runtime.localSam = sam;
         runtime.revision += 1;
         lab.metadata.runtimeRevision += 1;
-        return { value: projectSam(machineId, runtime.localSam), changed: true };
-      }
-      return { value: projectSam(machineId, runtime.localSam), changed: false };
-    });
+        return { value: { projection: projectSam(machineId, sam), seeded: true }, changed: true };
+      });
+      if (!seeded && credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+      return projection;
+    } catch (error) {
+      if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+      throw error;
+    }
   }
 
   async getProjection(labId: string, machineId: MachineId): Promise<LocalSamProjection> {
     const lab = await this.repository.getLab(labId);
     const runtime = lab.runtimeState.machines[machineId];
     if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-    const sam = runtime.localSam ?? buildDefaultSam(machineId);
-    return projectSam(machineId, sam);
+    return projectSam(machineId, runtime.localSam ?? buildDefaultSam(machineId));
   }
 
-  async createUser(
-    labId: string,
-    machineId: MachineId,
-    input: CreateLocalUserInput
-  ): Promise<LocalSamProjection> {
-    const name = input.name.trim();
-    if (!name || !VALID_USERNAME_RE.test(name)) {
-      throw new Error(`Invalid local username: "${input.name}".`);
+  private mutate(labId: string, machineId: MachineId, change: (sam: LocalSamState) => void): Promise<LocalSamProjection> {
+    return this.repository.mutateLab(labId, lab => {
+      const runtime = lab.runtimeState.machines[machineId];
+      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
+      if (isActiveDomainController(lab, machineId)) {
+        throw new LocalSamError('LOCAL_SAM_UNAVAILABLE_ON_DC', 'Local SAM is not available on a domain controller.');
+      }
+      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
+      change(sam);
+      runtime.revision += 1;
+      lab.metadata.runtimeRevision += 1;
+      return { value: projectSam(machineId, sam), changed: true };
+    });
+  }
+
+  private storePassword(labId: string, machineId: MachineId, password?: string) {
+    return password ? this.secretVault.create(labId, 'local-user-password', password, machineId) : undefined;
+  }
+
+  async createUser(labId: string, machineId: MachineId, input: CreateLocalUserInput): Promise<LocalSamProjection> {
+    const name = validateName(input.name);
+    const { name: _name, password, ...properties } = input;
+    const credentialRef = await this.storePassword(labId, machineId, password);
+    try {
+      return await this.mutate(labId, machineId, sam => {
+        checkNameAvailable(sam, name);
+        const user = insertUser(sam, machineId, name, properties);
+        if (credentialRef) {
+          user.credentialRef = credentialRef;
+          user.passwordLastSet = new Date().toISOString();
+        }
+      });
+    } catch (error) {
+      if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+      throw error;
     }
-    const key = name.toLowerCase();
-    const credentialRef = input.password && input.password.length > 0
-      ? await this.secretVault.create(labId, 'local-user-password', input.password, machineId)
-      : undefined;
+  }
 
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
-      if (findUserEntry(sam, name)) {
-        throw new Error(`Local user "${name}" already exists.`);
-      }
-      const rid = sam.nextRid++;
-      const sid = `${sam.machineSid}-${rid}`;
-      sam.users[key] = {
-        id: `sam-user-${machineId}-${rid}`,
-        name,
-        ...(input.fullName ? { fullName: input.fullName } : {}),
-        ...(input.description ? { description: input.description } : {}),
-        sid,
-        enabled: input.enabled !== false,
-        passwordNeverExpires: input.passwordNeverExpires !== false,
-        ...(credentialRef ? { credentialRef } : {})
-      };
-      // New local users automatically join the built-in Users group (S-1-5-32-545)
-      const usersGroup = sam.groups.users;
-      if (usersGroup && !usersGroup.members.includes(sid)) {
-        usersGroup.members.push(sid);
-      }
-      runtime.revision += 1;
-      lab.metadata.runtimeRevision += 1;
-      return { value: projectSam(machineId, sam), changed: true };
+  async setUserPassword(labId: string, machineId: MachineId, username: string, password: string): Promise<LocalSamProjection> {
+    const credentialRef = await this.storePassword(labId, machineId, password);
+    try {
+      return await this.mutate(labId, machineId, sam => {
+        const [, user] = requireUser(sam, username);
+        if (credentialRef) user.credentialRef = credentialRef;
+        else delete user.credentialRef;
+        user.passwordLastSet = new Date().toISOString();
+        user.mustChange = false;
+      });
+    } catch (error) {
+      if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+      throw error;
+    }
+  }
+
+  updateUser(labId: string, machineId: MachineId, username: string, properties: LocalUserProperties) {
+    const patch = Object.fromEntries(Object.entries(properties).filter(([, value]) => value !== undefined));
+    return this.mutate(labId, machineId, sam => { Object.assign(requireUser(sam, username)[1], patch); });
+  }
+
+  setUserEnabled(labId: string, machineId: MachineId, username: string, enabled: boolean) {
+    return this.updateUser(labId, machineId, username, { enabled });
+  }
+
+  renameUser(labId: string, machineId: MachineId, username: string, newName: string) {
+    const name = validateName(newName);
+    return this.mutate(labId, machineId, sam => {
+      const [key, user] = requireUser(sam, username);
+      checkNameAvailable(sam, name, user.sid);
+      delete sam.users[key];
+      user.name = name;
+      sam.users[name.toLowerCase()] = user;
     });
   }
 
-  async setUserPassword(
-    labId: string,
-    machineId: MachineId,
-    username: string,
-    password: string
-  ): Promise<LocalSamProjection> {
-    const credentialRef = password.length > 0
-      ? await this.secretVault.create(labId, 'local-user-password', password, machineId)
-      : undefined;
-
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
-      const entry = findUserEntry(sam, username);
-      if (!entry) throw new Error(`Local user "${username}" was not found.`);
-      const [, user] = entry;
-      if (credentialRef) user.credentialRef = credentialRef;
-      else delete user.credentialRef;
-      runtime.revision += 1;
-      lab.metadata.runtimeRevision += 1;
-      return { value: projectSam(machineId, sam), changed: true };
-    });
-  }
-
-  async setUserEnabled(
-    labId: string,
-    machineId: MachineId,
-    username: string,
-    enabled: boolean
-  ): Promise<LocalSamProjection> {
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
-      const entry = findUserEntry(sam, username);
-      if (!entry) throw new Error(`Local user "${username}" was not found.`);
-      entry[1].enabled = Boolean(enabled);
-      runtime.revision += 1;
-      lab.metadata.runtimeRevision += 1;
-      return { value: projectSam(machineId, sam), changed: true };
-    });
-  }
-
-  async deleteUser(
-    labId: string,
-    machineId: MachineId,
-    username: string
-  ): Promise<LocalSamProjection> {
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
-      const entry = findUserEntry(sam, username);
-      if (!entry) throw new Error(`Local user "${username}" was not found.`);
-      const [key, user] = entry;
+  deleteUser(labId: string, machineId: MachineId, username: string) {
+    return this.mutate(labId, machineId, sam => {
+      const [key, user] = requireUser(sam, username);
       if (user.sid.endsWith('-500') || user.sid.endsWith('-501')) {
-        throw new Error(`Built-in account "${user.name}" cannot be deleted.`);
+        throw new LocalSamError('AccessDenied', `Built-in account "${user.name}" cannot be deleted.`);
       }
       delete sam.users[key];
-      for (const group of Object.values(sam.groups)) {
-        group.members = group.members.filter(m => m.toLowerCase() !== user.sid.toLowerCase());
-      }
-      runtime.revision += 1;
-      lab.metadata.runtimeRevision += 1;
-      return { value: projectSam(machineId, sam), changed: true };
+      removePrincipalFromGroups(sam, user.sid);
     });
   }
 
-  async addGroupMember(
-    labId: string,
-    machineId: MachineId,
-    groupNameOrSid: string,
-    memberSidOrUsername: string
-  ): Promise<LocalSamProjection> {
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
-      const groupEntry = findGroupEntry(sam, groupNameOrSid);
-      if (!groupEntry) throw new Error(`Local group "${groupNameOrSid}" was not found.`);
-      const [, group] = groupEntry;
-      const localUser = findUserEntry(sam, memberSidOrUsername);
-      const memberSid = localUser ? localUser[1].sid : memberSidOrUsername.trim();
-      if (!memberSid) throw new Error('Member SID or username is required.');
-      if (!group.members.some(m => m.toLowerCase() === memberSid.toLowerCase())) {
-        group.members.push(memberSid);
-        runtime.revision += 1;
-        lab.metadata.runtimeRevision += 1;
-        return { value: projectSam(machineId, sam), changed: true };
-      }
-      return { value: projectSam(machineId, sam), changed: false };
+  createGroup(labId: string, machineId: MachineId, groupName: string, description: string, members: string[] = []) {
+    const name = validateName(groupName);
+    return this.mutate(labId, machineId, sam => {
+      checkNameAvailable(sam, name);
+      const memberSids = members.map(member => resolveMemberSid(sam, member));
+      const rid = sam.nextRid++;
+      sam.groups[name.toLowerCase()] = {
+        id: `sam-group-${machineId}-${rid}`, sid: `${sam.machineSid}-${rid}`,
+        name, description, builtIn: false, members: [...new Set(memberSids)]
+      };
     });
   }
 
-  async removeGroupMember(
-    labId: string,
-    machineId: MachineId,
-    groupNameOrSid: string,
-    memberSidOrUsername: string
-  ): Promise<LocalSamProjection> {
-    return this.repository.mutateLab(labId, lab => {
-      const runtime = lab.runtimeState.machines[machineId];
-      if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId));
-      const groupEntry = findGroupEntry(sam, groupNameOrSid);
-      if (!groupEntry) throw new Error(`Local group "${groupNameOrSid}" was not found.`);
-      const [, group] = groupEntry;
-      const localUser = findUserEntry(sam, memberSidOrUsername);
-      const targetSid = (localUser ? localUser[1].sid : memberSidOrUsername.trim()).toLowerCase();
-      const next = group.members.filter(m => m.toLowerCase() !== targetSid);
-      if (next.length !== group.members.length) {
-        group.members = next;
-        runtime.revision += 1;
-        lab.metadata.runtimeRevision += 1;
-        return { value: projectSam(machineId, sam), changed: true };
+  updateGroup(labId: string, machineId: MachineId, groupName: string, description: string) {
+    return this.mutate(labId, machineId, sam => { requireGroup(sam, groupName)[1].description = description; });
+  }
+
+  renameGroup(labId: string, machineId: MachineId, groupName: string, newName: string) {
+    const name = validateName(newName);
+    return this.mutate(labId, machineId, sam => {
+      const [key, group] = requireGroup(sam, groupName);
+      if (group.builtIn) throw new LocalSamError('AccessDenied', 'A built-in group cannot be renamed.');
+      checkNameAvailable(sam, name, group.sid);
+      delete sam.groups[key];
+      group.name = name;
+      sam.groups[name.toLowerCase()] = group;
+    });
+  }
+
+  deleteGroup(labId: string, machineId: MachineId, groupName: string) {
+    return this.mutate(labId, machineId, sam => {
+      const [key, group] = requireGroup(sam, groupName);
+      if (group.builtIn) throw new LocalSamError('AccessDenied', 'A built-in group cannot be deleted.');
+      delete sam.groups[key];
+      removePrincipalFromGroups(sam, group.sid);
+    });
+  }
+
+  addGroupMember(labId: string, machineId: MachineId, groupName: string, member: string, displayName?: string) {
+    return this.mutate(labId, machineId, sam => {
+      const [, group] = requireGroup(sam, groupName);
+      const sid = resolveMemberSid(sam, member);
+      if (group.members.includes(sid)) {
+        throw new LocalSamError('MemberExists', `"${member}" is already a member of "${group.name}".`);
       }
-      return { value: projectSam(machineId, sam), changed: false };
+      group.members.push(sid);
+      if (displayName) (group.memberNames ??= {})[sid] = displayName;
+    });
+  }
+
+  removeGroupMember(labId: string, machineId: MachineId, groupName: string, member: string) {
+    return this.mutate(labId, machineId, sam => {
+      const [, group] = requireGroup(sam, groupName);
+      const sid = resolveMemberSid(sam, member);
+      if (!group.members.includes(sid)) throw new LocalSamError('MemberNotFound', `"${member}" is not a member of "${group.name}".`);
+      group.members = group.members.filter(item => item !== sid);
+      if (group.memberNames) delete group.memberNames[sid];
     });
   }
 
@@ -401,12 +444,12 @@ export class MachineSamEngine {
       };
     }
 
-    const sam = runtime.localSam ?? buildDefaultSam(machineId);
+    let sam = runtime.localSam ?? buildDefaultSam(machineId);
     const entry = findUserEntry(sam, username);
     if (!entry) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     }
-    const [, user] = entry;
+    let [, user] = entry;
     if (!user.enabled) {
       return { ok: false, code: 'ACCOUNT_DISABLED', message: 'Your account has been disabled. Please see your system administrator.' };
     }
@@ -419,6 +462,20 @@ export class MachineSamEngine {
     } else if (password.length > 0) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     }
+
+    const latest = await this.repository.getLab(labId);
+    if (isActiveDomainController(latest, machineId)) {
+      return { ok: false, code: 'LOCAL_SAM_UNAVAILABLE_ON_DC', message: 'Local SAM is not available on a domain controller.' };
+    }
+    sam = latest.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId);
+    const current = findUserEntry(sam, user.sid)?.[1];
+    if (!current || current.credentialRef?.id !== user.credentialRef?.id) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    }
+    if (!current.enabled) {
+      return { ok: false, code: 'ACCOUNT_DISABLED', message: 'Your account has been disabled.' };
+    }
+    user = current;
 
     const groupSids = Object.values(sam.groups)
       .filter(g => g.members.some(m => m.toLowerCase() === user.sid.toLowerCase()))

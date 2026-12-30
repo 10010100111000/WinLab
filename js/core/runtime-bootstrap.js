@@ -6,9 +6,9 @@
 
   let persistenceOk = true;
   let snapshotRevision = 0;
-  const pluginDomains = new Set(['fs', 'registry', 'events', 'dhcp', 'security', 'local', 'firewall', 'domainLogonCache', 'smb', 'netuse',
+  const pluginDomains = new Set(['fs', 'registry', 'events', 'dhcp', 'security', 'firewall', 'domainLogonCache', 'smb', 'netuse',
     'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates']);
-  const machineDomains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', ...pluginDomains]);
+  const machineDomains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', 'local', ...pluginDomains]);
 
   const desktopKeys = new Set(['eventvwr', 'servermanager', 'taskmgr']);
   function desktopState(state) {

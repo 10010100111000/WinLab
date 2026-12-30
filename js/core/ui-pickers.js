@@ -56,8 +56,8 @@
       out.push(...directory.filter(object => types.includes(object.type)));
     } else {
       const pc = WS.sys.name;
-      if (types.includes('user')) for (const u of WS.local.users()) out.push({ type: 'user', name: u.name, sam: u.name, description: u.description, folder: pc, display: `${pc}\\${u.name}`, principal: `${pc}\\${u.name}`, source: 'local', obj: u, keys: [u.name, u.fullName].filter(Boolean) });
-      if (types.includes('group')) for (const g of WS.local.groups()) out.push({ type: 'group', name: g.name, sam: g.name, description: g.description, folder: pc, display: `${pc}\\${g.name}`, principal: `${pc}\\${g.name}`, source: 'local', obj: g, keys: [g.name] });
+      if (types.includes('user')) for (const u of WS.sam.users()) out.push({ type: 'user', name: u.name, sam: u.name, description: u.description, folder: pc, display: `${pc}\\${u.name}`, principal: `${pc}\\${u.name}`, source: 'local', obj: u, keys: [u.name, u.fullName].filter(Boolean) });
+      if (types.includes('group')) for (const g of WS.sam.groups()) out.push({ type: 'group', name: g.name, sam: g.name, description: g.description, folder: pc, display: `${pc}\\${g.name}`, principal: `${pc}\\${g.name}`, source: 'local', obj: g, keys: [g.name] });
     }
     if (types.includes('principal')) for (const p of PRINCIPALS) out.push({ type: 'principal', name: p, sam: p, description: '', folder: '', display: p, principal: p, source: 'builtin', obj: null, keys: [p] });
     return out;

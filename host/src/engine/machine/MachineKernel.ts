@@ -374,7 +374,13 @@ export class MachineKernel {
     this.services.importPersistentState(snapshot.services);
     this.persistentExtensions.clear();
     for (const [key, val] of Object.entries(snapshot.extensions)) {
-      this.persistentExtensions.set(key, structuredClone(val));
+      // MachineSamEngine owns local accounts, including persisted credentials.
+      if (key === 'os.local') continue;
+      const value = structuredClone(val);
+      if (key === 'os.settings' && value && typeof value === 'object' && 'adminPassword' in value) {
+        delete value.adminPassword;
+      }
+      this.persistentExtensions.set(key, value);
     }
   }
 

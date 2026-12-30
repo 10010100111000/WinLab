@@ -86,9 +86,17 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     expect(adminLogon.principal.isAdmin).toBe(true);
     expect(adminLogon.principal.tokenSids).toContain('S-1-5-32-544');
 
+    // Reopening a lab cannot restore the preset password over a saved SAM account.
+    await samEngine.setUserPassword(labId, 'server-01', 'ops', 'ChangedOps!2026');
+    await samEngine.ensureDefaultSam(labId, 'server-01', { username: 'ops', password: 'OpsUser!2026' });
+    expect(await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026'))
+      .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
+    expect(await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'ChangedOps!2026'))
+      .toMatchObject({ ok: true });
+
     // Disabling account blocks logon
     await samEngine.setUserEnabled(labId, 'server-01', 'ops', false);
-    const disabledLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026');
+    const disabledLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'ChangedOps!2026');
     expect(disabledLogon).toMatchObject({ ok: false, code: 'ACCOUNT_DISABLED' });
 
     // Built-in accounts cannot be deleted; custom accounts can be deleted cleanly

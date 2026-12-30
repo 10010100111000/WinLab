@@ -72,7 +72,7 @@
           }
         } else if (item === '2') {
           if (report(WS.sys.rename(await read('Enter new computer name: '))) && await restart()) return 0;
-        } else if (item === '3') report(WS.local.addMember('Administrators', await read('Enter account name: ')));
+        } else if (item === '3') report(await WS.sam.addMember('Administrators', await read('Enter account name: ')));
         else if (item === '4') {
           io.writeLine('\n  1) Enable remote management\n  2) Disable remote management\n  3) Configure server response to ping');
           const opt = await read('Select an option (Enter to return): ');

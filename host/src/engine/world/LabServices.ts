@@ -173,24 +173,11 @@ export class LabServices {
 
     // Seed real local SAM accounts and password verifiers into SecretVault for each machine
     for (const machineSpec of spec.topology.machines) {
-      await this.machineSamEngine.ensureDefaultSam(spec.id, machineSpec.id);
-      const cred = spec.credentials.find(
-        c =>
-          c.machine.toLowerCase() === machineSpec.displayName.toLowerCase() ||
-          c.machine.toLowerCase() === machineSpec.id.toLowerCase()
+      const credential = spec.credentials.find(c =>
+        !/[\\@]/.test(c.username) &&
+        [machineSpec.displayName, machineSpec.id].some(name => name.toLowerCase() === c.machine.toLowerCase())
       );
-      if (cred && cred.password) {
-        try {
-          await this.machineSamEngine.setUserPassword(spec.id, machineSpec.id, cred.username, cred.password);
-        } catch {
-          // If the user doesn't exist yet (custom local user), create it cleanly
-          await this.machineSamEngine.createUser(spec.id, machineSpec.id, {
-            name: cred.username,
-            password: cred.password,
-            enabled: true
-          });
-        }
-      }
+      await this.machineSamEngine.ensureDefaultSam(spec.id, machineSpec.id, credential);
     }
   }
 

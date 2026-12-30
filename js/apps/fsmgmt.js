@@ -60,7 +60,7 @@
   const isGroupName = n => {
     const s = n.replace(/^.*\\/, '');
     if (/^(Everyone|Authenticated Users|INTERACTIVE|NETWORK|SYSTEM|CREATOR OWNER|ANONYMOUS LOGON|Administrators|Users|Guests|Backup Operators)$/i.test(s)) return true;
-    return !!WS.local.group(s);
+    return !!WS.sam.group(s);
   };
   /** How the permission list names a principal: "Everyone", "Administrators (DC01\Administrators)", "Sales Staff (CONTOSO\Sales Staff)". */
   function display(acct) {

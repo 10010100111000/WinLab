@@ -40,7 +40,7 @@
     if (qualifier != null && qualifier !== '.' && qualifier.toLowerCase() !== machineName.toLowerCase()) {
       throw new Error('The qualified interactive identity is not a local account. Resolve its domain SID from the Windows logon token before using HKCU.');
     }
-    const local = WS.local && typeof WS.local.user === 'function' ? WS.local.user(localName) : null;
+    const local = WS.sam && typeof WS.sam.user === 'function' ? WS.sam.user(localName) : null;
     if (local && typeof local.sid === 'string' && SID_PATTERN.test(local.sid)) return local.sid;
     throw new Error('Cannot resolve the current interactive user SID for HKCU. The active Windows session must provide a valid user SID or a resolvable local account.');
   }

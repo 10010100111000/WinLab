@@ -76,6 +76,12 @@ export interface LocalSamUserRecord {
   sid: string;
   enabled: boolean;
   passwordNeverExpires: boolean;
+  mustChange?: boolean;
+  cannotChange?: boolean;
+  profilePath?: string;
+  logonScript?: string;
+  homeDirectory?: string;
+  passwordLastSet?: string;
   credentialRef?: SecretRef;
 }
 
@@ -86,6 +92,7 @@ export interface LocalSamGroupRecord {
   sid: string;
   builtIn: boolean;
   members: string[];
+  memberNames?: Record<string, string>;
 }
 
 export interface LocalSamState {

@@ -1,4 +1,4 @@
-/* Local Users and Groups (lusrmgr.msc): Users and Groups over WS.local, the same model New-LocalUser, net user and
+/* Local Users and Groups (lusrmgr.msc): Users and Groups over WS.sam, the same model New-LocalUser, net user and
  * net localgroup use. On a domain controller the snap-in only shows the message Windows shows there.
  *   WS.lusrmgr.snapin({ label }) -> { node }   'lu-root' > Users 'lu-users' | Groups 'lu-groups'
  *   WS.lusrmgr.launch() -> win
@@ -9,7 +9,7 @@
  * Dialogs take opts.onCreate with the live frame / sheet; controls carry data-field names for tests. */
 (function () {
   'use strict';
-  const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons, F = WS.ui.f, L = WS.local;
+  const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons, F = WS.ui.f, L = WS.sam;
   const TITLE = 'Local Users and Groups';
   const DC_TEXT = 'This computer is a domain controller. This snap-in cannot be used on a domain controller. Domain accounts are managed with the Active Directory Users and Computers snap-in.';
   const MEMBERSHIP_NOTE = "Changes to a user's group membership are not effective until the next time the user logs on.";
@@ -20,7 +20,7 @@
     folder: I.folder, user: I.adUser, userOff: I.adUserDisabled, group: I.adGroup
   };
   const field = (name, control) => { const input = control.input || control; input.dataset.field = name; input.setAttribute('aria-label', name); return control; };
-  const err = (r, title = TITLE) => WS.ui.msgbox({ title, icon: 'error', message: typeof r === 'string' ? r : r.error, detail: r.detail });
+  const err = (r, title = TITLE) => WS.ui.msgbox({ title, icon: 'error', message: typeof r === 'string' ? r : r.error || r.message, detail: r.detail });
   const SEP = { separator: true };
   const lw = { labelWidth: 110 };
 
@@ -75,10 +75,10 @@
       F.row('User name:', f.name, lw), F.row('Full name:', f.full, lw), F.row('Description:', f.desc, lw), F.sep(),
       F.row('Password:', f.pw, lw), F.row('Confirm password:', f.pw2, lw), box);
     return createDialog({ title: 'New User', width: 420, content, onCreate: opts.onCreate,
-      create: () => {
+      create: async () => {
         if (f.pw.value !== f.pw2.value) return 'The passwords typed do not match.';
         const v = checks.values();
-        const r = L.createUser(f.name.value, { fullName: f.full.value, description: f.desc.value, password: f.pw.value, mustChange: v.mustChange, cannotChange: v.cannotChange, neverExpires: v.neverExpires, enabled: v.enabled });
+        const r = await L.createUser(f.name.value, { fullName: f.full.value, description: f.desc.value, password: f.pw.value, mustChange: v.mustChange, cannotChange: v.cannotChange, neverExpires: v.neverExpires, enabled: v.enabled });
         if (!r.ok) return r.code === 'UserExists' ? `The user ${f.name.value.trim()} already exists.` : r;
         return true;
       },
@@ -102,7 +102,7 @@
       h('p.lu-p', 'If you click Cancel, the password will not be changed and no data will be lost.')));
     const ok = async () => {
       if (pw.value !== pw2.value) { await err('The passwords typed do not match.', 'Local Users and Groups'); return; }
-      const r = L.setPassword(u.name, pw.value);
+      const r = await L.setPassword(u.sid, pw.value);
       if (!r.ok) { await err(r, 'Local Users and Groups'); return; }
       frame.close(true);
       await WS.ui.msgbox({ title: 'Local Users and Groups', icon: 'info', message: 'The password has been set.' });
@@ -135,16 +135,17 @@
       add: names => { for (const n of [].concat(names)) if (!items.some(x => x.toLowerCase() === n.toLowerCase())) items.push(n); paint(); o.onChange(); } };
   }
   /** Apply a membership draft through the model, group by group. */
-  function applyMembership(before, after, fnAdd, fnRemove) {
+  async function applyMembership(before, after, fnAdd, fnRemove) {
     const low = a => a.map(x => x.toLowerCase());
-    for (const n of after) if (!low(before).includes(n.toLowerCase())) { const r = fnAdd(n); if (!r.ok) return r; }
-    for (const n of before) if (!low(after).includes(n.toLowerCase())) { const r = fnRemove(n); if (!r.ok) return r; }
+    for (const n of after) if (!low(before).includes(n.toLowerCase())) { const r = await fnAdd(n); if (!r.ok) return r; }
+    for (const n of before) if (!low(after).includes(n.toLowerCase())) { const r = await fnRemove(n); if (!r.ok) return r; }
     return null;
   }
   function userProperties(name, opts = {}) {
     const u = L.user(name);
     if (!u) return Promise.resolve(false);
     let g = null, checks = null, mem = null, prof = null;
+    let membership = L.groupsOf(u.sid);
     const tabs = [
       { label: 'General', render: () => {
         g = { full: field('fullName', F.text({ value: u.fullName })), desc: field('description', F.text({ value: u.description })) };
@@ -155,19 +156,24 @@
       apply: () => {
         const v = checks.values();
         if (v.mustChange && v.neverExpires) return 'You have selected Password never expires. The user will not be required to change the password at next logon.';
-        return L.setUser(u.name, { fullName: g.full.value, description: g.desc.value, ...v });
+        return L.setUser(u.sid, { fullName: g.full.value, description: g.desc.value, ...v });
       } },
       { label: 'Member Of', render: sh => {
-        mem = memberList(L.groupsOf(u.name), { key: 'memberof', types: ['group'], pickTitle: 'Select Groups', icon: () => ICON.group, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
+        mem = memberList(membership, { key: 'memberof', types: ['group'], pickTitle: 'Select Groups', icon: () => ICON.group, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
         return h('div', h('div', 'Member of:'), mem.el, h('p.lu-note', MEMBERSHIP_NOTE));
       },
-      apply: () => applyMembership(L.groupsOf(u.name), mem.items(), gn => L.addMember(gn, u.name), gn => L.removeMember(gn, u.name)) },
+      apply: async () => {
+        const next = mem.items();
+        const result = await applyMembership(membership, next, gn => L.addMember(gn, u.sid), gn => L.removeMember(gn, u.sid));
+        if (!result) membership = next;
+        return result;
+      } },
       { label: 'Profile', render: () => {
         prof = { path: field('profilePath', F.text({ value: u.profilePath || '' })), script: field('logonScript', F.text({ value: u.logonScript || '' })), home: field('homeDirectory', F.text({ value: u.homeDirectory || '' })) };
         return h('div', F.group('User profile', F.row('Profile path:', prof.path, { labelWidth: 90 }), F.row('Logon script:', prof.script, { labelWidth: 90 })),
           F.group('Home folder', F.row('Local path:', prof.home, { labelWidth: 90 })));
       },
-      apply: () => L.setUser(u.name, { profilePath: prof.path.value, logonScript: prof.script.value, homeDirectory: prof.home.value }) }
+      apply: () => L.setUser(u.sid, { profilePath: prof.path.value, logonScript: prof.script.value, homeDirectory: prof.home.value }) }
     ];
     return WS.ui.propertySheet({ title: `${u.name} Properties`, width: 410, errorTitle: TITLE, tabs, initialTab: opts.tab === 'Member Of' ? 1 : 0, onCreate: sh => { if (opts.onCreate) opts.onCreate(sh, () => mem); } });
   }
@@ -178,7 +184,7 @@
     const a = await WS.ui.msgbox({ title: TITLE, icon: 'warning', buttons: ['Yes', 'No'],
       message: `Each user account has a unique identifier in addition to their user name. Deleting a user account deletes this identifier and it cannot be restored, even if you create an account with an identical name. This can prevent the user from accessing resources they currently have permission to access.\n\nAre you sure you want to delete ${what}?` });
     if (a !== 'Yes') return false;
-    for (const n of names) { const r = L.deleteUser(n); if (!r.ok) { await err(`The following error occurred while attempting to delete the user ${n}:\n\n${r.error}`); return false; } }
+    for (const n of names) { const r = await L.deleteUser(n); if (!r.ok) { await err(`The following error occurred while attempting to delete the user ${n}:\n\n${r.error}`); return false; } }
     return true;
   }
 
@@ -191,11 +197,8 @@
     const holder = h('div', mem.el);
     const content = h('div', F.row('Group name:', name, lw), F.row('Description:', desc, lw), h('div', 'Members:'), holder);
     return createDialog({ title: 'New Group', width: 420, content, onCreate: f => { f.members = () => mem; if (opts.onCreate) opts.onCreate(f); },
-      create: () => {
-        const r = L.createGroup(name.value, desc.value);
-        if (!r.ok) return r;
-        for (const m of mem.items()) { const a = L.addMember(r.group.name, m); if (!a.ok) return a; }
-        return true;
+      create: async () => {
+        return L.createGroup(name.value, desc.value, mem.items());
       },
       reset: () => { name.value = ''; desc.value = ''; U.clear(holder); mem = memberList([], { key: 'members', types: ['user'], pickTitle: 'Select Users', icon: memberIcon, label: n => n, onChange: () => {}, onPicker: opts.onPicker }); holder.appendChild(mem.el); name.focus(); } });
   }
@@ -203,10 +206,11 @@
     const gr = L.group(name);
     if (!gr) return Promise.resolve(false);
     let desc = null, mem = null, domainBox = null, selectedDomainSid = null;
+    let membership = gr.members;
     const paintDomainMembers = () => {
       if (!domainBox) return;
       U.clear(domainBox);
-      for (const item of gr.domainMembers || []) {
+      for (const item of L.group(gr.sid)?.domainMembers || []) {
         domainBox.appendChild(h('div.lu-mem' + (selectedDomainSid === item.sid ? '.sel' : ''), {
           dataset: { sid: item.sid }, onPointerdown: () => { selectedDomainSid = item.sid; paintDomainMembers(); }
         }, h('span.lu-mic', { html: ICON.group }), h('span', item.name)));
@@ -221,22 +225,15 @@
       const input = await WS.ui.inputBox({ title: 'Add Domain Principal', prompt: 'Enter a Domain user or security group:', value: defaultName });
       if (!input) return;
       try {
-        const domain = (await WS.directory.domain()).result;
-        const identity = String(input).slice(String(input).lastIndexOf(String.fromCharCode(92)) + 1);
-        const object = await WS.directory.findIdentity(identity, null, domain.namingContextPartitionId);
-        if (!object || !['user', 'group', 'computer'].includes(WS.directory.structuralClass(object)) || !object.objectSid) {
-          await err('The Domain user or security group could not be found.');
-          return;
-        }
-        const sam = WS.directory.attribute(object, 'sAMAccountName')[0] || object.rdnValue;
-        const result = L.addDomainMember(gr.name, object.objectSid, domain.netbiosName + String.fromCharCode(92) + sam);
+        const qualified = input.includes('\\') ? input : WS.sys.netbiosDomain() + '\\' + input;
+        const result = await L.addMember(gr.sid, qualified);
         if (!result.ok) { await err(result); return; }
         paintDomainMembers();
-      } catch (cause) { await err(cause.message || String(cause)); }
+      } catch (cause) { await err(cause); }
     };
     const removeDomainPrincipal = async () => {
       if (!selectedDomainSid) return;
-      const result = L.removeDomainMember(gr.name, selectedDomainSid);
+      const result = await L.removeDomainMember(gr.sid, selectedDomainSid);
       if (!result.ok) { await err(result); return; }
       selectedDomainSid = null;
       paintDomainMembers();
@@ -244,7 +241,7 @@
     return WS.ui.propertySheet({ title: `${gr.name} Properties`, width: 430, errorTitle: TITLE, onCreate: sh => { if (opts.onCreate) opts.onCreate(sh, () => mem); },
       tabs: [{ label: 'General', render: sh => {
         desc = field('description', F.text({ value: gr.description, readOnly: false }));
-        mem = memberList(gr.members, { key: 'members', types: ['user'], pickTitle: 'Select Users', icon: memberIcon, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
+        mem = memberList(membership, { key: 'members', types: ['user'], pickTitle: 'Select Users', icon: memberIcon, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
         domainBox = h('div.lu-members', { style: 'min-height:42px' });
         paintDomainMembers();
         return h('div', h('div.lu-head', h('span.lu-hic', { html: ICON.group }), h('span', gr.name)), F.sep(),
@@ -255,9 +252,17 @@
             F.button('Remove', removeDomainPrincipal)),
           h('p.lu-note', MEMBERSHIP_NOTE));
       },
-      apply: () => {
-        if (desc.value !== gr.description) { const r = L.setGroup(gr.name, { description: desc.value }); if (!r.ok) return r; }
-        return applyMembership(L.group(gr.name).members, mem.items(), m => L.addMember(gr.name, m), m => L.removeMember(gr.name, m));
+      apply: async () => {
+        const current = L.group(gr.sid);
+        if (!current) return 'The selected group no longer exists.';
+        if (desc.value !== gr.description) {
+          const result = await L.setGroup(gr.sid, { description: desc.value });
+          if (!result.ok) return result;
+        }
+        const next = mem.items();
+        const result = await applyMembership(membership, next, m => L.addMember(gr.sid, m), m => L.removeMember(gr.sid, m));
+        if (!result) membership = next;
+        return result;
       } }] });
   }
   async function deleteGroups(names) {
@@ -267,13 +272,13 @@
     const a = await WS.ui.msgbox({ title: TITLE, icon: 'warning', buttons: ['Yes', 'No'],
       message: `Each group has a unique identifier in addition to its group name. Deleting a group deletes this identifier and it cannot be restored, even if you create a group with an identical name. This can prevent group members from accessing resources they currently have permission to access.\n\nAre you sure you want to delete ${what}?` });
     if (a !== 'Yes') return false;
-    for (const n of names) { const r = L.deleteGroup(n); if (!r.ok) { await err(r); return false; } }
+    for (const n of names) { const r = await L.deleteGroup(n); if (!r.ok) { await err(r); return false; } }
     return true;
   }
   async function rename(kind, name) {
     const v = await WS.ui.inputBox({ title: 'Rename', prompt: `Type a new name for ${name}:`, value: name });
     if (v == null || v === name) return false;
-    const r = kind === 'user' ? L.renameUser(name, v) : L.renameGroup(name, v);
+    const r = await (kind === 'user' ? L.renameUser(name, v) : L.renameGroup(name, v));
     if (!r.ok) { await err(r); return false; }
     return true;
   }
@@ -292,7 +297,9 @@
         return [{ label: 'Set &Password...', disabled: !one, action: () => setPassword(rows[0].name) },
           SEP, { label: 'All Tas&ks', items: () => [{ label: 'Set &Password...', disabled: !one, action: () => setPassword(rows[0].name) }] },
           SEP, { label: '&Delete', action: () => deleteUsers(rows.map(r => r.name)) }, { label: 'Rena&me', disabled: !one, action: () => rename('user', rows[0].name) },
-          SEP, { label: 'Re&fresh', action: () => mmc.refresh() }];
+          SEP, { label: 'Re&fresh', action: async () => {
+            try { await L.refresh(); mmc.refresh(); } catch (error) { await err(error); }
+          } }];
       },
       properties: u => userProperties(u.name), delete: rows => deleteUsers(rows.map(r => r.name)), rename: u => rename('user', u.name), itemLabel: u => u.name
     };
@@ -305,7 +312,9 @@
         return [{ label: 'Add to &Group...', disabled: !one, action: () => groupProperties(rows[0].name) },
           SEP, { label: 'All Tas&ks', items: () => [{ label: 'Add to &Group...', disabled: !one, action: () => groupProperties(rows[0].name) }] },
           SEP, { label: '&Delete', action: () => deleteGroups(rows.map(r => r.name)) }, { label: 'Rena&me', disabled: !one, action: () => rename('group', rows[0].name) },
-          SEP, { label: 'Re&fresh', action: () => mmc.refresh() }];
+          SEP, { label: 'Re&fresh', action: async () => {
+            try { await L.refresh(); mmc.refresh(); } catch (error) { await err(error); }
+          } }];
       },
       properties: g => groupProperties(g.name), delete: rows => deleteGroups(rows.map(r => r.name)), rename: g => rename('group', g.name), itemLabel: g => g.name
     };
