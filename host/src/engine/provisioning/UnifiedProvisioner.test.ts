@@ -3,7 +3,7 @@ import { createPluginRegistry } from '../plugins/PluginRegistry';
 import { registerBuiltinPlugins, type FirewallRule } from '../plugins/builtinPlugins';
 import { InMemoryPersistenceDriver } from '../world/PersistenceQueue';
 import { LabWorld, type WorldPersistentSnapshot } from '../world/LabWorld';
-import { baselineKeyFor, reattachRolePlugins, UnifiedProvisioner } from './UnifiedProvisioner';
+import { baselineKeyFor, reattachRolePlugins, specHashFor, UnifiedProvisioner } from './UnifiedProvisioner';
 import { FIRST_DOMAIN_LAB } from '../../labs/presets/first-domain';
 import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
 import { LabPackageSpecSchema } from '../../labs/schema';
@@ -170,6 +170,75 @@ describe('UnifiedProvisioner', () => {
     await expect(provisioner.provision(brokenSpec, { persistenceDriver: driver })).rejects.toThrow(/NotSupported/);
     expect((await driver.load('broken-lab'))?.name).toBe('Existing Good Snapshot');
     expect(await driver.load(baselineKeyFor('broken-lab'))).toBeNull();
+  });
+
+  it('rebuilds a legacy baseline without specHash instead of restoring stale pre-reset state', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+    const provisioner = new UnifiedProvisioner(registry);
+    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const { world, baselineSnapshot } = await provisioner.provision(FIRST_DOMAIN_LAB, {
+      persistenceDriver: driver
+    });
+    expect(baselineSnapshot.specHash).toBe(specHashFor(FIRST_DOMAIN_LAB));
+
+    // Simulate a baseline baked by an older build (no specHash) in which the
+    // learner had already promoted a DC and created Staff/alice/Staff Policy:
+    // resetting must not resurrect any of it (tasks 10-13 must not pre-pass).
+    const stale = structuredClone(baselineSnapshot);
+    delete (stale as { specHash?: string }).specHash;
+    const staleServer = stale.machines['server-01'] as unknown as {
+      identity: { domain: string | null };
+      installedRoles: string[];
+      extensions: Record<string, unknown>;
+    };
+    staleServer.identity.domain = 'contoso.local';
+    staleServer.installedRoles = ['ad-ds', 'dns'];
+    staleServer.extensions['legacy.directory'] = ['Staff', 'alice', 'Staff Policy'];
+    await driver.save(baselineKeyFor(FIRST_DOMAIN_LAB.id), stale);
+    await driver.save(FIRST_DOMAIN_LAB.id, stale);
+
+    const reset = await provisioner.resetToBaseline(world, FIRST_DOMAIN_LAB, driver);
+    const server = world.requireMachine('server-01');
+    expect(server.identity.domain).toBeNull();
+    expect(server.listRoles()).toEqual([]);
+    expect(server.getExtensionState('legacy.directory')).toBeUndefined();
+    expect(reset.specHash).toBe(specHashFor(FIRST_DOMAIN_LAB));
+    expect((await driver.load(baselineKeyFor(FIRST_DOMAIN_LAB.id)))?.specHash)
+      .toBe(specHashFor(FIRST_DOMAIN_LAB));
+    expect((await driver.load(FIRST_DOMAIN_LAB.id))?.machines['server-01'].identity.domain)
+      .toBeNull();
+  });
+
+  it('rebuilds the baseline when the spec changed since it was provisioned', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+    const provisioner = new UnifiedProvisioner(registry);
+    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
+
+    const changedSpec = {
+      ...FIRST_DOMAIN_LAB,
+      setup: {
+        ...FIRST_DOMAIN_LAB.setup,
+        steps: FIRST_DOMAIN_LAB.setup.steps.map(step =>
+          step.machineId === 'server-01'
+            ? { ...step, parameters: { ...step.parameters, computerName: 'DC01' } }
+            : step
+        )
+      }
+    };
+    expect(specHashFor(changedSpec)).not.toBe(specHashFor(FIRST_DOMAIN_LAB));
+
+    await provisioner.resetToBaseline(world, changedSpec, driver);
+    expect(world.requireMachine('server-01').identity.computerName).toBe('DC01');
+    expect((await driver.load(baselineKeyFor(FIRST_DOMAIN_LAB.id)))?.specHash)
+      .toBe(specHashFor(changedSpec));
+
+    // Same-spec reset reuses the rebuilt baseline without another rebuild:
+    // tampering only the active snapshot still resets to DC01.
+    await provisioner.resetToBaseline(world, changedSpec, driver);
+    expect(world.requireMachine('server-01').identity.computerName).toBe('DC01');
   });
 
   it('restores snapshots containing non-plugin feature IDs (fileandstorage-services, rsat-ad-tools) without throwing', async () => {

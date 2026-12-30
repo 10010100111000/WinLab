@@ -22,6 +22,85 @@ export function directoryDnsRecordKey(record: DnsResourceRecord): string {
     Object.entries(record.data).sort(([a], [b]) => a.localeCompare(b))]);
 }
 
+// Windows dynamic DNS registration (DHCP Client / Netlogon) publishes the
+// member's A record with a 20-minute TTL and refreshes it at join/boot.
+const MEMBER_A_TTL = 1200;
+
+function memberIpv4Addresses(lab: LabRecord, machineId: string): string[] {
+  const network = lab.runtimeState.machineNetworks[machineId];
+  if (!network) return [];
+  return [...new Set(Object.values(network.interfaces)
+    .filter(nic => nic.adminState === 'up')
+    .flatMap(nic => nic.addresses
+      .filter(address => isIpv4Address(address.address))
+      .map(address => address.address)))].sort();
+}
+
+/** Desired dynamic A records for every joined member of the Domain. */
+export function joinedMemberARecords(
+  lab: LabRecord, domain: { id: string }, excludeOwners: ReadonlySet<string> = new Set()
+): DnsResourceRecord[] {
+  const records: DnsResourceRecord[] = [];
+  for (const [machineId, machine] of Object.entries(lab.runtimeState.machines)) {
+    const membership = machine.domainMembership;
+    if (!membership || membership.phase !== 'joined'
+      || membership.secureChannelState !== 'established'
+      || membership.domainId !== domain.id || !membership.computerName) continue;
+    const ownerName = membership.computerName.toLowerCase();
+    if (excludeOwners.has(ownerName)) continue;
+    for (const address of memberIpv4Addresses(lab, machineId)) {
+      records.push({ id: '', ownerName, ttl: MEMBER_A_TTL, type: 'A', data: { address } });
+    }
+  }
+  return records.sort((a, b) => a.ownerName.localeCompare(b.ownerName)
+    || (a.type === 'A' ? a.data.address : '').localeCompare(b.type === 'A' ? b.data.address : ''));
+}
+
+/**
+ * Dynamic-update equivalent for one member: upsert its A record into every
+ * writable DomainDnsZones replica when joined, remove it when no longer
+ * joined. No-op until the AD-integrated zone exists; dc.dns.register then
+ * reconciles the same desired member records via joinedMemberARecords.
+ */
+export function syncMemberDnsRegistration(
+  lab: LabRecord, domain: { id: string; dnsName: string }, machineId: string, ownerNameHint?: string
+): boolean {
+  const membership = lab.runtimeState.machines[machineId]?.domainMembership;
+  const ownerName = (ownerNameHint || membership?.computerName || '').toLowerCase();
+  if (!ownerName) return false;
+  const joined = !!membership && membership.phase === 'joined'
+    && membership.secureChannelState === 'established' && membership.domainId === domain.id;
+  const addresses = joined ? memberIpv4Addresses(lab, machineId) : [];
+  const partition = Object.values(lab.runtimeState.directoryPartitions).find(item =>
+    item.kind === 'application' && item.domainId === domain.id
+    && item.namingContextDn.toLowerCase().startsWith('dc=domaindnszones,'));
+  if (!partition) return false;
+  let changed = false;
+  for (const replica of Object.values(lab.runtimeState.directoryReplicas)) {
+    if (replica.partitionId !== partition.id || replica.mode !== 'writable') continue;
+    const zone = Object.values(replica.dnsZones || {}).find(item =>
+      item.name.toLowerCase().replace(/\.$/, '') === domain.dnsName.toLowerCase());
+    if (!zone) continue;
+    const existing = zone.records.filter(record => record.ownerName === ownerName && record.type === 'A');
+    const existingAddresses = existing.map(record => record.type === 'A' ? record.data.address : '').sort();
+    if (existingAddresses.length === addresses.length
+      && existingAddresses.every((address, index) => address === addresses[index])
+      && existing.every(record => record.ttl === MEMBER_A_TTL)) continue;
+    const reusable = new Map(existing.map(record => [record.type === 'A' ? record.data.address : '', record.id]));
+    zone.records = [
+      ...zone.records.filter(record => !(record.ownerName === ownerName && record.type === 'A')),
+      ...addresses.map(address => ({
+        id: reusable.get(address) || makeId('dns-record'),
+        ownerName, ttl: MEMBER_A_TTL, type: 'A' as const, data: { address }
+      }))
+    ];
+    zone.serial = zone.serial === 0xffffffff ? 1 : zone.serial + 1;
+    replica.revision += 1;
+    changed = true;
+  }
+  return changed;
+}
+
 // First-DC registration is a system-owned provisioning operation. Callers
 // cannot supply records, partition IDs, hostnames, addresses or trustee SIDs.
 // DNS records are typed replica payloads, not serialized LDAP dnsRecord
@@ -148,6 +227,10 @@ export function registerDirectoryDns(
     });
     if (!forestScope) {
       addA('@', [...new Set(dcContexts.flatMap(context => context.addresses))]);
+      // Joined members' dynamic A registrations are part of the desired
+      // zone state, so DC re-registration reconciles instead of deleting them.
+      output.push(...joinedMemberARecords(lab, domain,
+        new Set(dcContexts.map(context => context.hostname))));
       output.push({ id: '', ownerName: '_msdcs', ttl: 3600, type: 'NS', data: { target: primaryContext.fqdn } });
       for (const context of dcContexts) {
         addA(context.hostname, context.addresses);

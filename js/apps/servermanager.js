@@ -99,7 +99,7 @@
 
   /* ---------------------------------------------------------------- the window */
   function launch(args = {}) {
-    const win = WS.wm.create({ app: 'servermanager', title: 'Server Manager', icon: I.servermanager, width: 1180, height: 720, maximized: window.innerWidth < 1300 });
+    const win = WS.wm.create({ app: 'servermanager', title: 'Server Manager', icon: I.servermanager, width: 1180, height: 720, maximized: window.innerWidth < 1300, englishOnly: true });
     let page = args.page || 'dashboard', lastFss = 'servers';
     const crumb = h('div.sm-crumb');
     const nav = h('div.sm-nav');
@@ -437,8 +437,18 @@
     ['Windows PowerShell (x86)', 'powershell'], ['Windows PowerShell ISE', 'ise'], ['Windows PowerShell ISE (x86)', 'ise'],
     ['Windows Server Backup', 'wbadmin', 'Windows-Server-Backup']
   ];
+  /* Icons for tools with no registered app (registered ones use their own
+     app icon, so the menu matches Start/taskbar). Keys are WS.icons names. */
+  const TOOL_ICONS = {
+    dsac: I.aduc, domain: I.domain, dssite: I.sites, comexp: I.mmc, dfrgui: I.diskmgmt,
+    cleanmgr: I.recycle, iscsicpl: I.disk, azure: I.server, odbc32: I.gear, odbc64: I.gear,
+    perfmon: I.taskmgr, recovery: I.shield, regedit: I.gear, resmon: I.taskmgr,
+    msconfig: I.gear, msinfo32: I.computer, taskschd: I.task, mdsched: I.gear,
+    ise: I.powershell, wbadmin: I.disk
+  };
   const toolsMenu = () => TOOLS.filter(([, , feature]) => !feature || WS.features.isInstalled(feature))
-    .map(([label, id]) => ({ label, action: () => (WS.apps.get(id) ? WS.apps.launch(id) : WS.apps.notImplemented(label)) }));
+    .map(([label, id]) => ({ label, icon: (WS.apps.get(id) || {}).icon || TOOL_ICONS[id] || I.mmc,
+      action: () => (WS.apps.get(id) ? WS.apps.launch(id) : WS.apps.notImplemented(label)) }));
 
   const FLAG = '<svg viewBox="0 0 20 20"><path d="M5 2v16" stroke="#3b3b3b" stroke-width="1.6"/><path d="M5.8 3h10l-2.5 3.5L15.8 10h-10z" fill="#e9e9e9" stroke="#3b3b3b" stroke-width="1.1"/></svg>';
 

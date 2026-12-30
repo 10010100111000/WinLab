@@ -278,21 +278,14 @@ export default function App() {
     return () => { disposed = true; clearInterval(timer); };
   }, [topoOpen, labServices, world]);
 
-  const selectMachine = useCallback(
-    async (machineId: string) => {
-      if (!world) return;
-      try {
-        world.setActiveMachine(machineId);
-        const target = world.requireMachine(machineId);
-        if (target.powerState === 'stopped') {
-          await target.boot();
-        }
-      } catch (err) {
-        setRuntimeError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [world]
-  );
+  const selectMachine = useCallback((machineId: string) => {
+    if (!world) return;
+    try {
+      world.setActiveMachine(machineId);
+    } catch (err) {
+      setRuntimeError(err instanceof Error ? err.message : String(err));
+    }
+  }, [world]);
 
   const handlePowerOn = useCallback(
     async (machineId: string) => {

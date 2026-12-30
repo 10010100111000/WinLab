@@ -623,8 +623,21 @@
       }
     }
     const s = WS.sys.view();
+    /* The watermark names this machine's OS, so it follows the machine
+       kind / OS profile, not just s.edition: the system model's default
+       edition is the Server one for every machine, which put "Windows
+       Server 2025 Datacenter Evaluation" on the WS01 workstation. An
+       edition that agrees with the machine kind is used as-is (a preset
+       may set a client edition explicitly); a contradicting one is not. */
+    const machine = WS.kvm && WS.kvm.machine ? WS.kvm.machine() : null;
+    const kind = (machine && machine.kind) || (WS.runtime && WS.runtime.initPayload && WS.runtime.initPayload.machineKind);
+    const profile = machine && machine.osProfileId;
+    const workstation = kind === 'windows-workstation' || /workstation|windows-11|windows-10/.test(profile || '');
+    const edition = workstation
+      ? (s.edition && !/server/i.test(s.edition) ? s.edition : 'Windows 11 Pro')
+      : (s.edition || 'Windows Server 2025 Datacenter Evaluation');
     document.getElementById('watermark').innerHTML =
-      `${U.esc(s.edition)}<br>Windows License valid for 180 days<br>Build ${U.esc(s.build)}.ge_release (Lab Simulator)`;
+      `${U.esc(edition)}<br>Windows License valid for 180 days<br>Build ${U.esc(s.build)}.ge_release (Lab Simulator)`;
     if (WS.personal) WS.personal.apply();
   }
 

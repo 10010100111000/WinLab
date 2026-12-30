@@ -39,7 +39,9 @@
   }
 
   function create(o) {
-    const win = WS.wm.create({ app: o.app, title: o.title, icon: o.icon || I.mmc, width: o.width || 980, height: o.height || 640, maximized: o.maximized });
+    // Every MMC console is an English-only tool window (see i18n.js):
+    // ADUC/GPMC/DNS/DHCP/Event Viewer/... stay English in a Chinese guest.
+    const win = WS.wm.create({ app: o.app, title: o.title, icon: o.icon || I.mmc, width: o.width || 980, height: o.height || 640, maximized: o.maximized, englishOnly: true });
     const opts = { tree: o.showTree !== false, actions: o.showActions !== false, toolbar: true, status: true, menus: true, snapinToolbars: true, descBar: false };
     let current = null, view = null, list = null, custom = null, focusPane = 'scope';
     let extendedMode = true, previewHeight = 0;
@@ -243,7 +245,12 @@
           h('span.act-title', title), h('span.act-tog', isOpen ? '▲' : '▼')));
         if (isOpen) for (const it of items) {
           if (it.separator) continue;
-          const row = h('div.act-item' + (it.disabled ? '.disabled' : ''), h('span.act-ic', { html: it.icon || '' }), h('span.act-lbl', WS.ui.plain(it.label)), it.items ? h('span.act-more', { html: I.chevronRight }) : null);
+          /* Checked items (e.g. GPMC Block Inheritance) show the same
+             check mark the context menu shows, instead of dropping the
+             state and leaving the pane disagreeing with the menu. */
+          const checked = typeof it.checked === 'function' ? it.checked() : it.checked;
+          const mark = checked ? (it.radio ? I.dot : I.check) : (it.icon || '');
+          const row = h('div.act-item' + (it.disabled ? '.disabled' : ''), h('span.act-ic', { html: mark }), h('span.act-lbl', WS.ui.plain(it.label)), it.items ? h('span.act-more', { html: I.chevronRight }) : null);
           row.addEventListener('click', () => {
             if (it.disabled) return;
             if (it.items) { const r = row.getBoundingClientRect(); WS.ui.contextMenu(r.left, r.bottom, typeof it.items === 'function' ? it.items() : it.items); }

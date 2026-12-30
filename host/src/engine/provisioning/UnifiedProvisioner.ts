@@ -44,6 +44,41 @@ export function baselineKeyFor(labId: string): string {
   return `${labId}:baseline`;
 }
 
+function stableStringify(value: unknown): string {
+  if (typeof value === 'function') return JSON.stringify(`fn:${value.toString()}`);
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(',')}}`;
+}
+
+function cyrb53(text: string, seed: number): number {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/**
+ * Deterministic fingerprint of a LabPackageSpec (topology, setup steps/run,
+ * capabilities, tasks, credentials). Stamped into provisioned snapshots so a
+ * baseline written by an older build/spec is detected and rebuilt on reset
+ * instead of silently restoring stale machine/directory-era state.
+ * Not a security hash: it only gates baseline reuse.
+ */
+export function specHashFor(spec: LabPackageSpec): string {
+  const text = stableStringify(spec);
+  return `${cyrb53(text, 0).toString(16)}-${cyrb53(text, 1).toString(16)}`;
+}
+
 /**
  * Re-attaches live RolePlugins (services, port handlers, network hooks) onto every MachineKernel
  * after restoring a WorldPersistentSnapshot from IndexedDB (which only stores durable IDs/config).
@@ -100,6 +135,7 @@ export class UnifiedProvisioner {
       id: spec.id,
       name: spec.title,
       capabilities: spec.capabilities,
+      specHash: specHashFor(spec),
       persistenceDriver: driver,
       persistenceOptions: options.persistenceOptions
     });
@@ -243,7 +279,12 @@ export class UnifiedProvisioner {
     options: { bootAll?: boolean } = {}
   ): Promise<WorldPersistentSnapshot> {
     let baseline = await driver.load(baselineKeyFor(spec.id));
-    if (!baseline) {
+    // A baseline is only reusable for the exact spec that produced it.
+    // Legacy baselines (no specHash) and baselines from a changed spec are
+    // rebuilt from the current spec, which also overwrites the stored
+    // baseline/active snapshots; restoring them would resurrect whatever
+    // state the old build had baked in.
+    if (!baseline || baseline.id !== spec.id || baseline.specHash !== specHashFor(spec)) {
       const rebuilt = await this.provision(spec, {
         persistenceDriver: driver,
         bootAll: options.bootAll

@@ -1,5 +1,7 @@
 /* Window manager: create / drag / resize / minimize / maximize / snap / close / focus.
- * WS.wm.create({app, title, icon(svg string), width, height, x, y, resizable}) -> win
+ * WS.wm.create({app, title, icon(svg string), width, height, x, y, resizable, englishOnly}) -> win
+ * englishOnly windows (management tools) keep an English title/body even
+ * when the guest language is Chinese; see js/core/i18n.js.
  * win.body is the content element. WS.wm.on('change', fn) fires for taskbar updates.
  * Snapping: win.snap is { x, y, w, h } (fractions of the desktop) while snapped; wm.snap(win, rect) / wm.unsnap(win).
  * WS.snap (js/core/snap.js) supplies the drag preview, snap layouts, Snap Assist and the Win+arrow keys. */
@@ -34,8 +36,14 @@
       const y = opts.y != null ? opts.y : Math.max(10, (H - height) / 2 - 40 + (cascade % 6) * 28);
       cascade++;
 
+      // A "not built yet" stub spawned from an English-only tool inherits
+      // the scope; other windows never inherit (Server Manager launching
+      // Settings/Explorer must stay bilingual).
+      const englishOnly = !!opts.englishOnly ||
+        (opts.app === 'stub' && !!(wm.active && wm.active.englishOnly));
       const titleEl = h('div.win-title',
-        WS.i18n ? (WS.i18n.translateRendered(opts.title || '') ?? (opts.title || '')) : (opts.title || ''));
+        englishOnly || !WS.i18n ? (opts.title || '')
+          : (WS.i18n.translateRendered(opts.title || '') ?? (opts.title || '')));
       const btnMin = h('button.min', { html: GLYPH.min, title: 'Minimize' });
       const btnMax = h('button.max', { html: GLYPH.max, title: 'Maximize' });
       const btnClose = h('button.close', { html: GLYPH.close, title: 'Close' });
@@ -47,11 +55,11 @@
       if (opts.resizable !== false) ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].forEach(d => el.appendChild(h('div.rz.' + d, { dataset: { dir: d } })));
 
       const win = {
-        id: WS.util.uid('win'), app: opts.app || 'app', title: opts.title || '', icon: opts.icon || '',
+        id: WS.util.uid('win'), app: opts.app || 'app', title: opts.title || '', icon: opts.icon || '', englishOnly,
         el, body, bar, btnMax, resizable: opts.resizable !== false, minimized: false, maximized: false, snap: null, prev: null, closeHandlers: [],
         setTitle(t) {
           win.title = t;
-          const rendered = WS.i18n ? (WS.i18n.translateRendered(t) ?? t) : t;
+          const rendered = englishOnly || !WS.i18n ? t : (WS.i18n.translateRendered(t) ?? t);
           titleEl.textContent = rendered;
           wm.emit();
         },
@@ -86,6 +94,9 @@
       makeResizable(win);
       if (WS.snap && win.resizable) WS.snap.attach(win);
 
+      // Mark before attaching so the title/caption buttons never paint
+      // translated; later content is caught by the i18n observer.
+      if (englishOnly && WS.i18n && WS.i18n.markEnglishOnly) WS.i18n.markEnglishOnly(el);
       layer.appendChild(el);
       wm.windows.push(win);
       if (opts.maximized) win.toggleMax();

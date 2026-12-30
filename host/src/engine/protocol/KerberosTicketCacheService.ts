@@ -265,6 +265,33 @@ export class KerberosTicketCacheService {
   }
 
   /**
+   * SSPI-style on-demand service ticket acquisition: Windows does not require
+   * a manual `klist get` before gpupdate/SMB/LDAP can authenticate. When the
+   * logon TGT is cached but the service ticket is not, run the real TGS
+   * exchange against the KDC and cache the result, exactly as the Kerberos
+   * SSP does on first use of an SPN. Without a TGT this fails closed with
+   * the TGT-required error instead of fabricating a ticket.
+   */
+  private async ensureServiceTicket(
+    labId: string,
+    machineId: string,
+    runtimeId: string,
+    servicePrincipalName: string
+  ): Promise<Result<NonNullable<ReturnType<KerberosTicketCache['getServiceTicket']>>>> {
+    const scope: KerberosTicketCacheScope = { labId, machineId, runtimeId };
+    const cached = this.cache.getServiceTicket(scope, servicePrincipalName, this.now());
+    if (cached) return { ok: true, result: cached };
+    const acquired = await this.getServiceTicket(labId, machineId, runtimeId, { servicePrincipalName });
+    if (!acquired.ok) return acquired;
+    const ticket = this.cache.getServiceTicket(scope, servicePrincipalName, this.now());
+    if (!ticket) {
+      return fail('KRB_CACHE_SERVICE_TICKET_REQUIRED',
+        'No valid service ticket is cached for this SPN. Run klist get first.');
+    }
+    return { ok: true, result: ticket };
+  }
+
+  /**
    * Create the one-use Kerberos GSS AP-REQ used by connection-oriented RPC.
    * This differs from the HTTP Negotiate profile: RPC requires mutual
    * authentication and negotiates GSS integrity/confidentiality at bind time.
@@ -281,15 +308,9 @@ export class KerberosTicketCacheService {
     }
 
     const servicePrincipalName = parsed.data.servicePrincipalName;
-    const ticket = this.cache.getServiceTicket(
-      { labId, machineId, runtimeId },
-      servicePrincipalName,
-      this.now()
-    );
-    if (!ticket) {
-      return fail('KRB_CACHE_SERVICE_TICKET_REQUIRED',
-        'No valid service ticket is cached for this SPN. Run klist get first.');
-    }
+    const ensured = await this.ensureServiceTicket(labId, machineId, runtimeId, servicePrincipalName);
+    if (!ensured.ok) return ensured;
+    const ticket = ensured.result;
 
     const now = this.now();
     const expectedKeyLength = ticket.sessionKey.etype === 17 ? 16
@@ -375,13 +396,10 @@ export class KerberosTicketCacheService {
   ): Promise<Result<KerberosSpnegoClientToken>> {
     const parsed = ServiceTicketRequestSchema.safeParse(request);
     if (!parsed.success) return fail('KRB_CACHE_INVALID_REQUEST', 'A service principal name in service/host form is required.');
-    const scope: KerberosTicketCacheScope = { labId, machineId, runtimeId };
     const servicePrincipalName = parsed.data.servicePrincipalName;
-    const ticket = this.cache.getServiceTicket(scope, servicePrincipalName, this.now());
-    if (!ticket) {
-      return fail('KRB_CACHE_SERVICE_TICKET_REQUIRED',
-        'No valid service ticket is cached for this SPN. Run klist get first.');
-    }
+    const ensured = await this.ensureServiceTicket(labId, machineId, runtimeId, servicePrincipalName);
+    if (!ensured.ok) return ensured;
+    const ticket = ensured.result;
     if (ticket.servicePrincipalName.toLowerCase() !== servicePrincipalName.toLowerCase()
       || ticket.endTime.getTime() <= this.now()
       || ticket.startTime.getTime() > this.now() + 5 * 60 * 1000

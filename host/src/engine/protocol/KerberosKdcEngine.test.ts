@@ -305,6 +305,32 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(d.interactive()).toHaveLength(0);
   });
 
+  it('acquires ldap and cifs service tickets on demand after a real logon, without klist get', async () => {
+    const d = desktop();
+    await d.WS.directory.signIn('CORP\\Administrator', adminPassword);
+    expect(d.tickets().tickets.map(ticket => ticket.serverName)).toEqual(['krbtgt/' + realm]);
+    const replica = Object.values(repository.lab.runtimeState.directoryReplicas)
+      .find(item => item.partitionId === domain.namingContextPartitionId)!;
+    const dcAccount = Object.values(replica.objects).find(item =>
+      item.objectClasses.includes('computer')
+      && item.attributes.servicePrincipalName?.some(value =>
+        value.type === 'string' && value.value.toLowerCase().startsWith('ldap/')))!;
+    const fqdn = dcAccount.attributes.dNSHostName!.find(value => value.type === 'string')!.value as string;
+    // gpupdate/SYSVOL path: SPNEGO token creation must run TGS on demand
+    // instead of demanding a manually cached service ticket.
+    const ldapToken = await d.service.createSpnegoToken(
+      labId, dcMachineId, dcRuntimeId, { servicePrincipalName: 'ldap/' + fqdn });
+    if (!ldapToken.ok) throw new Error(ldapToken.error.code + ': ' + ldapToken.error.message);
+    expect(ldapToken.result.servicePrincipalName.toLowerCase()).toBe('ldap/' + fqdn.toLowerCase());
+    // klist get path for the same DC computer-account SPNs.
+    const cifs = await d.service.getServiceTicket(
+      labId, dcMachineId, dcRuntimeId, { servicePrincipalName: 'cifs/' + fqdn });
+    if (!cifs.ok) throw new Error(cifs.error.code + ': ' + cifs.error.message);
+    expect(d.tickets().tickets.map(ticket => ticket.serverName.toLowerCase())).toEqual(expect.arrayContaining([
+      'krbtgt/' + realm.toLowerCase(), 'ldap/' + fqdn.toLowerCase(), 'cifs/' + fqdn.toLowerCase()
+    ]));
+  });
+
   it('uses the destination domain even when it is not the forest root', async () => {
     const state = repository.lab.runtimeState;
     const forest = state.forests[domain.forestId];

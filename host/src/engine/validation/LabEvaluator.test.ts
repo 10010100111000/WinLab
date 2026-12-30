@@ -132,6 +132,36 @@ describe('LabProvisioner + LabEvaluator', () => {
     expect((await evaluateCheckRule(open, context)).passed).toBe(true);
   });
 
+  it('fails the domain-join check while the member restart is pending, passes after it', async () => {
+    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const state = lab.runtimeState as any;
+    state.domains = { 'domain-1': { id: 'domain-1', dnsName: 'contoso.local', namingContextPartitionId: 'nc-1' } };
+    state.directoryReplicas = { 'replica-1': { id: 'replica-1', partitionId: 'nc-1', objects: {
+      'computer-1': { id: 'computer-1', lifecycle: 'live', objectClasses: ['top', 'person', 'organizationalPerson', 'user', 'computer'],
+        distinguishedName: 'CN=WS01,CN=Computers,DC=contoso,DC=local',
+        attributes: { name: [{ type: 'string', value: 'WS01' }] } }
+    } } };
+    state.machines['ws-01'] = { domainMembership: { kind: 'account-provisioned', phase: 'account-enabled',
+      secureChannelState: 'not-established', domainId: 'domain-1', domainControllerId: 'dc-1',
+      computerObjectId: 'computer-1', computerName: 'WS01', preparedAt: 0 } };
+    const world = new LabWorld({ id: 'validation-join' });
+    const machine = world.createMachine({ id: 'ws-01', kind: 'windows-workstation', osProfileId: 'windows-11-workstation', computerName: 'WS01' });
+    const rule = { type: 'adObject', domainName: 'contoso.local', objectType: 'computer', name: 'WS01',
+      joinedMachine: 'ws-01', label: 'WS01 joined contoso.local' } as const;
+    // Account prepared/enabled but secure channel not established: no pass.
+    expect((await evaluateCheckRule(rule, { lab, world })).passed).toBe(false);
+    // Join completed, restart still pending on the guest: still no pass.
+    state.machines['ws-01'].domainMembership.phase = 'joined';
+    state.machines['ws-01'].domainMembership.secureChannelState = 'established';
+    machine.setExtensionState('os.settings', { pendingReboot: ['domain-membership'] });
+    const pending = await evaluateCheckRule(rule, { lab, world });
+    expect(pending.passed).toBe(false);
+    expect(pending.items[0].detail).toContain('not restarted yet');
+    // Restart completed (guest clears the pending reboot): pass.
+    machine.setExtensionState('os.settings', { pendingReboot: [] });
+    expect((await evaluateCheckRule(rule, { lab, world })).passed).toBe(true);
+  });
+
   it('reports missing domain cleanly for adForest and adDomainController checks', async () => {
     const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
     const result = await evaluateCheckRule(

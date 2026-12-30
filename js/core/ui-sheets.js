@@ -111,7 +111,10 @@
     const root = h('div.wz.' + (steps ? 'classic.steps' : style));
     let host;
     if (o.asWindow) {
-      const win = WS.wm.create({ app: o.app || 'wizard', title: o.title, icon: o.icon || WS.icons.mmc, width: o.width || 800, height: o.height || 570 });
+      // Server-style wizards are Server Manager tools; a wizard window
+      // opened from an English-only tool inherits that scope too.
+      const win = WS.wm.create({ app: o.app || 'wizard', title: o.title, icon: o.icon || WS.icons.mmc, width: o.width || 800, height: o.height || 570,
+        englishOnly: server || !!(WS.wm.active && WS.wm.active.englishOnly) });
       win.body.appendChild(root);
       win.onClose(() => finishPromise(false));
       root.tabIndex = -1;

@@ -90,11 +90,15 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .tb-clock { text-align: right; font-size: 12px; line-height: 16px; }
 
 /* ---------- start menu ---------- */
-.start-menu { position: absolute; left: 12px; bottom: calc(var(--taskbar-h) + 12px); width: 640px; max-width: calc(100vw - 24px); height: 640px; max-height: calc(100vh - var(--taskbar-h) - 24px); background: var(--flyout-bg); backdrop-filter: blur(40px) saturate(1.4); border: 1px solid rgba(0,0,0,.12); border-radius: 8px; box-shadow: var(--shadow); display: flex; flex-direction: column; z-index: 9500; animation: startIn .16s ease-out; }
+/* Height/width caps are percentages of #screen (the containing block), not
+   100vh/100vw: in the KVM pane the guest screen is shorter than the browser
+   viewport, so a viewport-based cap let the menu grow past the top of the
+   guest screen and clipped the search row. The app grid scrolls inside. */
+.start-menu { position: absolute; left: 12px; bottom: calc(var(--taskbar-h) + 12px); width: 640px; max-width: calc(100% - 24px); height: min(640px, calc(100% - var(--taskbar-h) - 24px)); max-height: calc(100% - var(--taskbar-h) - 24px); background: var(--flyout-bg); backdrop-filter: blur(40px) saturate(1.4); border: 1px solid rgba(0,0,0,.12); border-radius: 8px; box-shadow: var(--shadow); display: flex; flex-direction: column; z-index: 9500; animation: startIn .16s ease-out; }
 @keyframes startIn { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
-.start-search { margin: 28px 32px 16px; height: 36px; border-radius: 18px; border: 1px solid rgba(0,0,0,.1); background: var(--surface-2); display: flex; align-items: center; gap: 10px; padding: 0 14px; }
-.start-search input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 14px; }
-.start-section { padding: 0 32px; flex: 1; overflow: auto; }
+.start-search { margin: 28px 32px 16px; height: 36px; flex: none; border-radius: 18px; border: 1px solid rgba(0,0,0,.1); background: var(--surface-2); display: flex; align-items: center; gap: 10px; padding: 0 14px; }
+.start-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 14px; }
+.start-section { padding: 0 32px; flex: 1; min-height: 0; overflow-y: auto; }
 .start-section h3 { font-size: 14px; font-weight: 600; margin: 8px 0 12px 12px; }
 .start-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
 .start-app { height: 84px; border-radius: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; font-size: 12px; text-align: center; padding: 4px; }

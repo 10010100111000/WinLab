@@ -90,7 +90,12 @@ function inspectTarget(lab: LabRecord, machineId: string, runtimeId: string, sel
   const caller = checkCaller(lab, machineId, runtimeId, machineName);
   if (!caller.ok) return caller;
   const state = lab.runtimeState;
-  if (state.machines[machineId].domainMembership) return fail('DOMAIN_JOIN_ALREADY_PREPARED', 'Machine already has a pending domain account.');
+  const existingMembership = state.machines[machineId].domainMembership;
+  if (existingMembership) {
+    return existingMembership.phase === 'joined' && existingMembership.secureChannelState === 'established'
+      ? fail('DOMAIN_JOIN_ALREADY_JOINED', 'Machine is already joined to the domain. Restart the machine to complete the domain join if a restart is pending.')
+      : fail('DOMAIN_JOIN_ALREADY_PREPARED', 'Machine already has a pending domain account. Restart the machine to complete the domain join.');
+  }
   if ((selected.flags & mask) !== mask) return fail('DOMAIN_JOIN_DC_CAPABILITY', 'The selected DC must advertise DS, LDAP, writable and KDC capabilities.');
   const domains = Object.values(state.domains).filter(d =>
     d.domainGuid.toLowerCase() === selected.domainGuid.toLowerCase() && d.dnsName.toLowerCase() === selected.dnsDomainName.toLowerCase());

@@ -14,6 +14,7 @@ import {
   addLinkedValue, addObject, appendDirectoryEvent,
   recordDirectoryAttributeReplicationChange, recordObjectReplicationChange, synchronizeDirectoryUsn
 } from "./DirectoryCore";
+import { syncMemberDnsRegistration } from "./DirectoryDnsRegistrationService";
 
 // Internal transaction helper. Caller is responsible for revalidating the
 // selected DC, credentials, revisions and CreateChild permission.
@@ -163,7 +164,10 @@ export function disableDomainJoinMachineAccount(
   metadata.originatingUsn = usn;
   metadata.localUsn = usn;
   delete account.machineTrustRef;
+  const departedComputerName = membership.computerName;
   delete machine.domainMembership;
+  // Withdraw the member's dynamic A registration on domain leave.
+  syncMemberDnsRegistration(lab, domain, machineId, departedComputerName);
   replica.highestCommittedUsn = usn;
   replica.revision += 1;
   synchronizeDirectoryUsn(lab, dc.id, allocator);
@@ -337,6 +341,9 @@ export function markDomainJoinSecureChannelEstablished(
     return failure('DIRECTORY_REVISION_CONFLICT','The membership lifecycle is not ready to establish its secure channel.');
   membership.phase='joined';
   membership.secureChannelState='established';
+  // Dynamic DNS registration: publish the member A record in the
+  // AD-integrated zone now that the secure channel is established.
+  syncMemberDnsRegistration(lab,domain,machineId);
   machine.revision+=1;
   lab.runtimeState.directoryRevision+=1;
   lab.metadata.runtimeRevision+=1;

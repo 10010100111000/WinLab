@@ -31,12 +31,26 @@
     return el;
   }
 
+  /** True when a dialog/menu being opened belongs to an English-only tool:
+   * the anchor sits in one, the active window is one, or the top dialog
+   * already is one (nested msgbox from a property sheet, ...). Dialogs
+   * live on #dialogs, outside the tool window, so they cannot inherit
+   * the scope from the DOM tree alone. */
+  function englishContext(anchor) {
+    if (anchor && anchor.closest && anchor.closest('[data-i18n-exclude]')) return true;
+    if (WS.wm && WS.wm.active && WS.wm.active.englishOnly) return true;
+    const layer = document.getElementById('dialogs');
+    const top = layer && layer.lastElementChild;
+    return !!(top && top.hasAttribute && top.hasAttribute('data-i18n-exclude'));
+  }
+
   /* ---------------------------------------------------------------- modal frame */
   /** A draggable modal window on the #dialogs layer. Enter/Escape call frame.onEnter / frame.onEscape. */
-  function modal({ title, icon, width = 420, height, className, closeValue = null }) {
+  function modal({ title, icon, width = 420, height, className, closeValue = null, englishOnly }) {
     let resolve;
     const promise = new Promise(r => { resolve = r; });
     const layer = dialogLayer();
+    const english = englishOnly != null ? !!englishOnly : englishContext();
     const shade = h('div.dlg-shade');
     const body = h('div.dlg-body');
     const footer = h('div.dlg-buttons');
@@ -45,13 +59,16 @@
     const bar = h('div.dlg-title', icon ? h('span.dlg-ticon', { html: icon }) : null, titleText, xBtn);
     const box = h('div.dlg' + (className ? '.' + className.split(' ').join('.') : ''), { style: { width: width + 'px', height: height ? height + 'px' : null } }, bar, body, footer);
     shade.appendChild(box);
+    // Mark before attaching (title/Close were pre-translated by h());
+    // caller content appended afterwards is caught by the i18n observer.
+    if (english && WS.i18n && WS.i18n.markEnglishOnly) WS.i18n.markEnglishOnly(shade);
     layer.appendChild(shade);
     dragBy(box, bar);
     let closed = false;
     const frame = {
       shade, box, bar, body, footer, promise,
       isTop: () => shade === layer.lastElementChild,
-      setTitle(t) { titleText.textContent = WS.i18n ? WS.i18n.t(t) : t; },
+      setTitle(t) { titleText.textContent = english || !WS.i18n ? t : WS.i18n.t(t); },
       close(value) {
         if (closed) return;
         closed = true;
@@ -214,7 +231,7 @@
     if (!sub.length) return;
     closeLevel(entry.level + 1);
     const r = entry.rows[i].getBoundingClientRect();
-    const m = showMenu(sub, r.right - 2, r.top - 5, entry.level + 1, { flipX: r.left });
+    const m = showMenu(sub, r.right - 2, r.top - 5, entry.level + 1, { flipX: r.left, englishOnly: entry.englishOnly });
     if (keyboard) moveIndex(m, 1);
   }
   function activate(entry, i, mouse) {
@@ -236,6 +253,11 @@
   }
   function showMenu(items, x, y, level, opt = {}) {
     const entry = buildMenu(items, level);
+    entry.englishOnly = !!opt.englishOnly;
+    // Menu labels are built per character and never matched the
+    // dictionary, but mark the scope anyway so chrome attributes and
+    // any future whole-label rendering stay English with the tool.
+    if (entry.englishOnly && WS.i18n && WS.i18n.markEnglishOnly) WS.i18n.markEnglishOnly(entry.el);
     dialogLayer().appendChild(entry.el);
     const W = window.innerWidth, H = window.innerHeight;
     const bounds = document.body.getBoundingClientRect();
@@ -256,7 +278,7 @@
     const list = resolveItems(items);
     if (!list.length) return null;
     menuRoot = { onClose: opts.onClose };
-    const m = showMenu(list, x, y, 0);
+    const m = showMenu(list, x, y, 0, { englishOnly: englishContext() });
     if (opts.keyboard) moveIndex(m, 1);
     return m.el;
   }
@@ -267,7 +289,7 @@
     const list = resolveItems(items);
     if (!list.length) return null;
     menuRoot = { onClose: opts.onClose, bar: opts.bar };
-    const m = showMenu(list, r.left, r.bottom, 0, { anchorTop: r.top });
+    const m = showMenu(list, r.left, r.bottom, 0, { anchorTop: r.top, englishOnly: englishContext(anchor) });
     if (opts.keyboard) moveIndex(m, 1);
     return m.el;
   }
