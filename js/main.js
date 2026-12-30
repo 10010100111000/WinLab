@@ -95,7 +95,7 @@
   const params = new URLSearchParams(location.search);
   if (params.get('quick') === '1') {
     if (!WS.state.meta.oobeDone) {
-      WS.state.system.adminPassword = 'P@ssw0rd!';
+      WS.sys.update({ adminPassword: 'P@ssw0rd!' });
       WS.state.meta.oobeDone = true;
     }
     WS.sys.onBoot();

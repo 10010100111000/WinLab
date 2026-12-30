@@ -21,7 +21,8 @@
   });
 
   /* Lab-defined services live in services.custom[] (see define()); they behave like catalog entries. */
-  const custom = () => (WS.state && WS.state.services && WS.state.services.custom) || [];
+  const standalone = () => WS.store.standaloneDomain('services');
+  const custom = () => standalone()?.custom || [];
   const all = () => BUILTIN.concat(custom());
   const cat = name => { const n = String(name).toLowerCase(); return byName[n] || custom().find(c => c.name.toLowerCase() === n) || null; };
 
@@ -72,7 +73,7 @@
     const c = cat(name);
     if (!c) return null;
     if (WS.runtime?.hosted) return machineView().state[c.name] || { startup: c.startup, status: 'Stopped', logon: c.logon };
-    const all = WS.state.services.state;
+    const all = standalone().state;
     const state = all[c.name] = all[c.name] || { startup: c.startup, status: c.status, logon: c.logon, logonIdentity: null };
     if (state.logon === undefined) state.logon = c.logon;
     if (state.logonIdentity === undefined) state.logonIdentity = null;
@@ -337,12 +338,14 @@
   });
   /* A newly installed role's services appear with their default startup type and start. */
   WS.features.on('install', id => {
+    if (WS.runtime?.hosted) return;
     for (const c of BUILTIN) if (c.feature === id) {
-      WS.state.services.state[c.name] = { startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: null };
+      standalone().state[c.name] = { startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: null };
       if (baseType(c.startup) !== 'Disabled' && c.status === 'Running') start(c.name);
     }
   });
   WS.features.on('uninstall', id => {
+    if (WS.runtime?.hosted) return;
     for (const c of BUILTIN) if (c.feature === id) {
       WS.sec.clearServiceThreadImpersonation(c.name);
       serviceLogonSessions.delete(c.name);
@@ -377,11 +380,11 @@
     for (const fn of statusHooks) { try { fn(c.name, 'Stopped'); } catch (e) { console.error(e); } }
     WS.store.changed('services');
     if (restart) {
-      const boot = WS.state.meta.bootCount;
+      const boot = WS.store.standaloneDomain('meta')?.bootCount;
       setTimeout(() => {
         const cur = find(c.name);
         // nothing happens if the server restarted, or someone stopped/disabled the service meanwhile
-        if (!cur || WS.state.meta.bootCount !== boot || st(c.name).status === 'Running' || st(c.name).startup === 'Disabled' || !failures[c.name]) return;
+        if (!cur || WS.store.standaloneDomain('meta')?.bootCount !== boot || st(c.name).status === 'Running' || st(c.name).startup === 'Disabled' || !failures[c.name]) return;
         start(c.name);
       }, rec.ms * WS.svc.timeScale);
     }
@@ -391,13 +394,13 @@
   /** Add (or replace) a lab-defined service: { name, display, startup, status, logon, desc, path, recovery, restartMs, depends }. */
   function define(def) {
     if (WS.runtime?.hosted) return { ok: false, error: 'This service operation is unavailable in MachineKernel.' };
-    const list = WS.state.services.custom = WS.state.services.custom || [];
+    const list = standalone().custom ??= [];
     const c = Object.assign({ startup: 'Automatic', status: 'Running', logon: 'Local System', desc: '', feature: null }, def);
     const i = list.findIndex(x => x.name.toLowerCase() === c.name.toLowerCase());
     if (i >= 0) list[i] = c; else list.push(c);
     WS.sec.clearServiceThreadImpersonation(c.name);
     serviceLogonSessions.delete(c.name);
-    const state = WS.state.services.state[c.name] = {
+    const state = standalone().state[c.name] = {
       startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: c.logonIdentity || null
     };
     if (c.status === 'Running' && baseType(c.startup) !== 'Disabled') {
@@ -489,7 +492,7 @@
       if (!c) return notFound(name);
       WS.sec.clearServiceThreadImpersonation(c.name);
       serviceLogonSessions.delete(c.name);
-      WS.state.services.state[c.name] = {
+      standalone().state[c.name] = {
         startup: c.startup, status: 'Stopped', logon: c.logon, logonIdentity: null
       };
       return c.status === 'Running' ? start(c.name) : { ok: true, changed: true };

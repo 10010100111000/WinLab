@@ -34,11 +34,20 @@
     return s;
   }
 
-  function machineDomain(key) {
-    if (!isHosted()) return WS.state[key];
+  function standaloneDomain(key) {
+    return isHosted() ? undefined : WS.state?.[key];
+  }
+
+  function pluginMachine(key) {
+    if (!WS.kvm.isPluginDomain(key)) throw new Error(key + ' requires its hosted adapter.');
     const machine = WS.kvm.machine();
     if (!machine) throw new Error('No active machine.');
-    return machine.getOrCreatePluginState('os.' + key, () => {
+    return machine;
+  }
+
+  function machineDomain(key) {
+    if (!isHosted()) return standaloneDomain(key);
+    return pluginMachine(key).getOrCreatePluginState('os.' + key, () => {
       const state = {};
       initializers.find(entry => entry.key === key)?.fn(state);
       return Object.hasOwn(state, key) ? state[key] : (key === 'domainLogonCache' ? [] : {});
@@ -47,7 +56,7 @@
 
   function setMachineDomain(key, value) {
     if (!isHosted()) WS.state[key] = value;
-    else WS.kvm.machine().setExtensionState('os.' + key, value);
+    else pluginMachine(key).setExtensionState('os.' + key, value);
   }
 
   // Boot-scoped plugin state belongs to the active MachineKernel and is never serialized.
@@ -194,7 +203,7 @@
 
   WS.store = {
     on, off, emit, init, createDefault, ensure, load, save: saveNow, changed, reset,
-    machineDomain, setMachineDomain, machineRuntime, exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
+    standaloneDomain, machineDomain, setMachineDomain, machineRuntime, exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
     get persistenceOk() { return isHosted() && WS.runtime ? WS.runtime.persistenceOk : persistenceOk; }
   };
 

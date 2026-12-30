@@ -16,7 +16,7 @@
 
   const D = () => {
     if (WS.runtime?.hosted) throw new Error('Use the DNS protocol client for hosted DNS state.');
-    return WS.state.dns;
+    return WS.store.standaloneDomain('dns');
   };
   const CF = () => D().conditionalForwarders || (D().conditionalForwarders = []);
   const REPLICATION = ['Forest', 'Domain', 'Legacy'];

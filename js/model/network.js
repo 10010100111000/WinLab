@@ -46,7 +46,7 @@
     applyDhcp(s.network.adapters[0], s.network);
   });
 
-  const net = () => WS.runtime?.hosted ? machineView() : WS.store.machineDomain('network');
+  const net = () => WS.runtime?.hosted ? machineView() : WS.store.standaloneDomain('network');
   const hooks = [];
   function changed(a) { WS.store.changed('network'); for (const fn of hooks) { try { fn(a); } catch (e) { console.error(e); } } }
 

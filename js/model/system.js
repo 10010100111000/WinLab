@@ -65,10 +65,10 @@
         : m.identity.domain ? 'MemberServer' : 'StandaloneServer' };
   }
 
-  const view = () => WS.runtime?.hosted ? machineView() : WS.state.system;
+  const view = () => WS.runtime?.hosted ? machineView() : WS.store.standaloneDomain('system');
 
   function update(patch) {
-    if (!WS.runtime?.hosted) Object.assign(WS.state.system, patch);
+    if (!WS.runtime?.hosted) Object.assign(WS.store.standaloneDomain('system'), patch);
     else {
       const m = machine();
       if (!m) throw new Error('No active machine.');
@@ -215,7 +215,8 @@
       const oldName = sys.computerName;
       if (!WS.runtime?.hosted && sys.pendingComputerName) { sys.computerName = sys.pendingComputerName; sys.pendingComputerName = null; }
       update({ pendingReboot: [], lastBoot: new Date().toISOString(), installDate: sys.installDate || new Date().toISOString() });
-      WS.state.meta.bootCount = (WS.state.meta.bootCount || 0) + 1;
+      const standaloneMeta = WS.store.standaloneDomain('meta');
+      if (standaloneMeta) standaloneMeta.bootCount = (standaloneMeta.bootCount || 0) + 1;
       runHooks('boot', { renamedFrom: oldName !== sys.computerName ? oldName : null });
       WS.store.changed('system');
     },

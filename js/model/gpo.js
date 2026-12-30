@@ -36,7 +36,7 @@
   };
   const ACCOUNT_MAP = { PasswordHistorySize: 'history', MaximumPasswordAge: 'maxAgeDays', MinimumPasswordAge: 'minAgeDays', MinimumPasswordLength: 'minLength', PasswordComplexity: 'complexity', ClearTextPassword: 'reversible', LockoutBadCount: 'lockoutThreshold', LockoutDuration: 'lockoutMinutes', ResetLockoutCount: 'lockoutWindowMinutes' };
 
-  const A = () => WS.runtime?.hosted ? null : WS.state.ad;
+  const A = () => WS.store.standaloneDomain('ad') ?? null;
   const ieq = (a, b) => String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase();
   const now = () => new Date().toISOString();
   const fail = (code, error, extra) => Object.assign({ ok: false, code, error }, extra);
@@ -775,7 +775,7 @@
   /** What the client-side extensions do with the computer's resultant settings. */
 
   /* Hosted policy application consumes the Host's resultant policy. It never
-   * reads WS.state.ad or reconstructs GPO links locally. The catalog translates
+   * reads a local directory or reconstructs GPO links. The catalog translates
    * known ADMX registry values into the same effective-setting shape used by
    * existing shell / PowerShell policy checks. Unknown values remain visible
    * in the applied registry projection without being guessed into a setting. */

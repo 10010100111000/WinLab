@@ -30,7 +30,7 @@
     for (const fn of hooks[kind]) { try { fn(id, C.get(id)); } catch (e) { console.error('feature ' + kind + ' hook failed', id, e); } }
   }
 
-  const st = () => WS.runtime?.hosted ? machineView() : WS.state.features;
+  const st = () => WS.runtime?.hosted ? machineView() : WS.store.standaloneDomain('features');
   const roleId = id => window.__WINLAB_KVM__?.registry.getRolePlugin(id)?.id || id;
   const isInstalled = id => WS.runtime?.hosted ? !!WS.kvm.machine()?.hasRole(roleId(id)) : !!st().installed[id];
   function machineView() {

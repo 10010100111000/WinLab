@@ -19,7 +19,7 @@
   WS.store.init('ad', s => { s.ad = null; });
 
   // Host owns directory records; legacy callers must not access a local AD copy.
-  const A = () => WS.runtime?.hosted ? null : WS.state.ad;
+  const A = () => WS.store.standaloneDomain('ad') ?? null;
   const objs = () => A()?.objects || [];
   const ieq = (a, b) => String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase();
   const now = () => new Date().toISOString();
@@ -97,7 +97,7 @@
   }
   const defaultNetbios = domain => String(domain).split('.')[0].toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 15);
 
-  const hosted = () => !!(WS.directory && WS.directory.hosted());
+  const hosted = () => !!WS.runtime?.hosted;
   const promotionPending = () => hosted() && WS.sys.view().hostedPromotion?.status === 'pending';
   let hostedPromotionBusy = false;
 
@@ -288,9 +288,9 @@
     const domainMode = LEVELS[String(o.domainMode || o.forestMode || 'Win2025').toLowerCase()].replace('Forest', 'Domain');
     if (domainMode.replace('Domain', '') < forestMode.replace('Forest', '')) return { ok: false, error: 'The domain functional level cannot be lower than the forest functional level.' };
 
-    const sys = WS.state.system;
+    const sys = WS.sys.view();
     const domainSid = `S-1-5-21-${U.randInt(1e9, 4e9)}-${U.randInt(1e9, 4e9)}-${U.randInt(1e9, 4e9)}`;
-    WS.state.ad = {
+    WS.store.setMachineDomain('ad', {
       domain, netbios, domainSid, domainGuid: U.guid(), dsaGuid: U.guid(), forestMode, domainMode,
       created: now(), nextRid: 1103, dsrmPassword: o.safeModePassword,
       policy: { minLength: 7, complexity: true, maxAgeDays: 42, minAgeDays: 1, history: 24, lockoutThreshold: 0, lockoutMinutes: 10, lockoutWindowMinutes: 10, reversible: false },
@@ -299,16 +299,14 @@
         { id: '{6AC1786C-016F-11D2-945F-00C04fB984F9}', name: 'Default Domain Controllers Policy', links: [], status: 'Enabled', created: now(), modified: now() }
       ],
       objects: []
-    };
+    });
     buildDefaults(sys.computerName);
     const ad = A();
     ad.gpos[0].links = [dn(domainObj())];
     ad.gpos[1].links = [dn(get('Domain Controllers', 'organizationalUnit'))];
 
     // the server becomes the forest root DC
-    sys.domain = domain;
-    sys.workgroup = null;
-    sys.domainRole = 'PrimaryDomainController';
+    WS.sys.update({ domain, workgroup: null, domainRole: 'PrimaryDomainController' });
     WS.store.machineDomain('firewall').networkCategory = 'DomainAuthenticated';
 
     // DNS: install the role, create the AD-integrated zones, point the DNS client at itself, keep old servers as forwarders
@@ -317,7 +315,7 @@
     if (o.installDns !== false) {
       WS.features.install(['DNS'], { includeManagementTools: true });
       const old = a.dnsServers.filter(x => x !== '127.0.0.1' && x !== ip);
-      if (old.length && !WS.state.dns.forwarders.length) WS.state.dns.forwarders = old;
+      if (old.length && !WS.dns.forwarders().length) WS.dns.setForwarders(old);
       WS.dns.createAdZones(domain, sys.computerName, ip, { dsa: ad.dsaGuid, domain: ad.domainGuid });
       if (!a.dnsServers.includes(ip) && !a.dnsServers.includes('127.0.0.1')) { a.dnsDhcp = false; a.dnsServers = ['127.0.0.1']; }
       WS.store.changed('network');
@@ -519,7 +517,7 @@
     const u = resolveIdentity(identity, 'user'); if (!u) return notFound(identity);
     const bad = checkPw(pw, u);
     if (bad) return fail({ code: 'PasswordPolicy', error: bad });
-    if (u.rid === 500) WS.state.system.adminPassword = pw;
+    if (u.rid === 500) WS.sys.update({ adminPassword: pw });
     u.password = pw; u.mustChange = !!opts.mustChange; u.pwdLastSet = u.mustChange ? null : now(); u.modified = now();
     if (opts.unlock) { u.lockedOut = false; u.badPwdCount = 0; }
     auditUser(4724, "An attempt was made to reset an account's password.", u);
@@ -551,7 +549,7 @@
     const u = resolveIdentity(raw.replace(/^[^\\]+\\/, ''), 'user');
     if (!u) return generic;
     if (u.lockedOut) return { ok: false, error: 'The referenced account is currently locked out and may not be logged on to.' };
-    const real = u.rid === 500 ? WS.state.system.adminPassword : u.password;
+    const real = u.rid === 500 ? WS.sys.view().adminPassword : u.password;
     if (real !== pw) {
       u.badPwdCount = (u.badPwdCount || 0) + 1;
       const t = A().policy.lockoutThreshold;

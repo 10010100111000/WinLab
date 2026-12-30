@@ -97,8 +97,10 @@
 
   /** Push the preferences onto the page (theme attributes, accent, wallpaper). Safe to call any time. */
   function apply() {
-    if (typeof document === 'undefined' || !WS.state || (WS.runtime?.hosted && !WS.kvm.machine())) return;
-    const p = P(), root = document.documentElement;
+    if (typeof document === 'undefined' || (WS.runtime?.hosted && !WS.kvm.machine())) return;
+    const p = P();
+    if (!p) return;
+    const root = document.documentElement;
     root.dataset.theme = p.mode;
     root.dataset.appsTheme = p.appMode;
     root.dataset.taskbarAlign = p.taskbarAlign;

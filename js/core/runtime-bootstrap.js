@@ -58,8 +58,10 @@
     'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates'];
   const domains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', ...pluginDomains]);
   function desktopState(state) {
-    return structuredClone(Object.fromEntries(Object.keys(state || {})
+    const desktop = structuredClone(Object.fromEntries(Object.keys(state || {})
       .filter(key => !domains.has(key)).map(key => [key, state[key]])));
+    if (desktop.meta) delete desktop.meta.bootCount;
+    return desktop;
   }
 
   function readonly(value) {

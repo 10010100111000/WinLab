@@ -13,7 +13,7 @@
       for (const warning of r.warnings || []) io.writeLine('WARNING: ' + warning);
       return r.ok;
     };
-    const save = (key, value) => { WS.state.system[key] = value; WS.store.changed('system'); };
+    const save = (key, value) => WS.sys.update({ [key]: value });
     const restart = async () => {
       if (/^y(es)?$/i.test(await read('Restart now? (Y/N): '))) {
         io.session.exited = true;
