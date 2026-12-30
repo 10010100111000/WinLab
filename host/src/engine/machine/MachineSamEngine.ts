@@ -94,11 +94,16 @@ const BUILTIN_GROUPS: BuiltinGroupSpec[] = [
   { name: 'Users', rid: 545, description: 'Users are prevented from making accidental or intentional system-wide changes and can run most applications', workstation: true, server: true },
 ];
 
-function osProfileOf(lab: LabRecord, machineId: MachineId): string | undefined {
-  return lab.blueprint.machines[machineId]?.osProfileId;
+// Workstation detection must not rely on the OS profile string alone: a
+// migrated/older blueprint may carry kind without osProfileId, and treating
+// that as a server would enable the built-in Administrator and seed the
+// server group set on a workstation.
+function isWorkstation(lab: LabRecord, machineId: MachineId): boolean {
+  const def = lab.blueprint.machines[machineId];
+  return def?.osProfileId === 'windows-11-workstation' || def?.kind === 'windows-workstation';
 }
 
-function buildDefaultSam(machineId: string, osProfileId?: string): LocalSamState {
+function buildDefaultSam(machineId: string, workstation = false): LocalSamState {
   const machineSid = deterministicMachineSid(machineId);
   const adminSid = `${machineSid}-500`;
   const guestSid = `${machineSid}-501`;
@@ -108,14 +113,14 @@ function buildDefaultSam(machineId: string, osProfileId?: string): LocalSamState
     users: Object.fromEntries([
       // Built-in accounts (RID 500/501/503/504). Workstation: all disabled
       // (OOBE creates a separate admin). Server: Administrator enabled.
-      { name: 'Administrator', rid: 500, description: 'Built-in account for administering the computer/domain', enabled: osProfileId !== 'windows-11-workstation' },
+      { name: 'Administrator', rid: 500, description: 'Built-in account for administering the computer/domain', enabled: !workstation },
       { name: 'Guest', rid: 501, description: 'Built-in account for guest access to the computer/domain', enabled: false },
       { name: 'DefaultAccount', rid: 503, description: 'A user account managed by the system.', enabled: false },
       { name: 'WDAGUtilityAccount', rid: 504, description: 'A user account managed and used by the system for Windows Defender Application Guard scenarios.', enabled: false }
     ].map(u => [u.name.toLowerCase(), {
       id: `sam-user-${machineId}-${u.rid}`,
       name: u.name,
-      fullName: u.name,
+      fullName: u.rid === 501 ? '' : u.name,
       description: u.description,
       sid: `${machineSid}-${u.rid}`,
       enabled: u.enabled,
@@ -123,7 +128,7 @@ function buildDefaultSam(machineId: string, osProfileId?: string): LocalSamState
     }])),
     groups: Object.fromEntries(
       BUILTIN_GROUPS
-        .filter(g => (osProfileId === 'windows-11-workstation' ? g.workstation : g.server))
+        .filter(g => (workstation ? g.workstation : g.server))
         .map(g => {
           const sid = g.rid === null ? `${machineSid}-1001` : `S-1-5-32-${g.rid}`;
           return [g.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), {
@@ -139,9 +144,35 @@ function buildDefaultSam(machineId: string, osProfileId?: string): LocalSamState
   };
 }
 
+// Built-in descriptions are canonical English SAM data. The guest GUI
+// translates them at render time; command output (net user / net localgroup)
+// must show the stored English text. Saves written before that separation
+// may hold the zh-CN rendering instead, so projection maps those exact
+// renderings back to the canonical text for built-in accounts/groups only.
+// A description the user actually edited to other text passes through.
+const ZH_BUILTIN_DESCRIPTIONS: Record<string, string> = {
+  '管理计算机(域)的内置帐户': 'Built-in account for administering the computer/domain',
+  '供来宾访问计算机或访问域的内置帐户': 'Built-in account for guest access to the computer/domain',
+  '管理员对计算机/域有不受限制的完全访问权': 'Administrators have complete and unrestricted access to the computer/domain',
+  '用户无法进行有意或无意的全系统更改': 'Users are prevented from making accidental or intentional system-wide changes',
+  '按默认值，来宾跟用户组成员有同等访问权，但来宾帐户的限制更多': 'Guests have the same access as members of the Users group by default, except for the Guest account which is further restricted',
+  '默认情况下，来宾对计算机的访问权限与 Users 组成员相同，但来宾帐户的限制更多': 'Guests have the same access as members of the Users group by default, except for the Guest account which is further restricted',
+  '此组中的成员被授予远程登录的权限': 'Members in this group are granted the right to logon remotely',
+  '备份操作员为了备份或还原文件可替代安全限制': 'Backup Operators can override security restrictions for the sole purpose of backing up or restoring files',
+  '此组中的成员可以读取本地计算机上的事件日志': 'Members of this group can read event logs from local machine'
+};
+const canonicalDescription = (description?: string) =>
+  description && ZH_BUILTIN_DESCRIPTIONS[description] ? ZH_BUILTIN_DESCRIPTIONS[description] : description;
+
 function projectUser(user: LocalSamUserRecord): LocalSamUserView {
   const { credentialRef, ...properties } = user;
-  return { ...properties, hasPassword: Boolean(credentialRef) };
+  const builtIn = /-(500|501|503|504)$/.test(user.sid);
+  return {
+    ...properties,
+    ...(builtIn ? { description: canonicalDescription(properties.description) } : {}),
+    ...(user.sid.endsWith('-501') && properties.fullName === '来宾' ? { fullName: '' } : {}),
+    hasPassword: Boolean(credentialRef)
+  };
 }
 
 function projectSam(machineId: string, sam: LocalSamState): LocalSamProjection {
@@ -150,7 +181,11 @@ function projectSam(machineId: string, sam: LocalSamState): LocalSamProjection {
     machineSid: sam.machineSid,
     users: Object.values(sam.users).map(projectUser).sort((a, b) => a.name.localeCompare(b.name)),
     groups: Object.values(sam.groups)
-      .map(g => ({ ...g, members: [...g.members], memberNames: { ...g.memberNames } }))
+      .map(g => ({
+        ...g,
+        ...(g.builtIn ? { description: canonicalDescription(g.description) ?? g.description } : {}),
+        members: [...g.members], memberNames: { ...g.memberNames }
+      }))
       .sort((a, b) => a.name.localeCompare(b.name))
   };
 }
@@ -257,10 +292,12 @@ export class MachineSamEngine {
         if (runtime.localSam) {
           return { value: { projection: projectSam(machineId, runtime.localSam), seeded: false }, changed: false };
         }
-        const sam = buildDefaultSam(machineId, osProfileOf(lab, machineId));
+        const sam = buildDefaultSam(machineId, isWorkstation(lab, machineId));
         if (name) {
           const user = findUserEntry(sam, name)?.[1] ?? insertUser(sam, machineId, name, {});
-          user.enabled = true;
+          // A workstation preset credential is the OOBE-created admin, never
+          // a reason to enable the built-in Administrator (RID 500).
+          if (!(isWorkstation(lab, machineId) && user.sid.endsWith('-500'))) user.enabled = true;
           const admins = findGroupEntry(sam, 'S-1-5-32-544')?.[1];
           if (admins && !admins.members.includes(user.sid)) admins.members.push(user.sid);
           if (credentialRef) {
@@ -284,7 +321,7 @@ export class MachineSamEngine {
   async verifyPromotionAdministrator(labId: string, machineId: MachineId, principalSid: string, password: string): Promise<boolean> {
     const lab = await this.repository.getLab(labId);
     if (isActiveDomainController(lab, machineId)) return false;
-    const user = findUserEntry(lab.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId, osProfileOf(lab, machineId)), principalSid)?.[1];
+    const user = findUserEntry(lab.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId)), principalSid)?.[1];
     return !!user?.enabled && /-500$/.test(user.sid) && !!user.credentialRef
       && await this.secretVault.verify(labId, user.credentialRef, password, machineId);
   }
@@ -293,7 +330,7 @@ export class MachineSamEngine {
     const lab = await this.repository.getLab(labId);
     const runtime = lab.runtimeState.machines[machineId];
     if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-    return projectSam(machineId, runtime.localSam ?? buildDefaultSam(machineId, osProfileOf(lab, machineId)));
+    return projectSam(machineId, runtime.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId)));
   }
 
   private mutate(labId: string, machineId: MachineId, change: (sam: LocalSamState) => void): Promise<LocalSamProjection> {
@@ -303,7 +340,7 @@ export class MachineSamEngine {
       if (isActiveDomainController(lab, machineId)) {
         throw new LocalSamError('LOCAL_SAM_UNAVAILABLE_ON_DC', 'Local SAM is not available on a domain controller.');
       }
-      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId, osProfileOf(lab, machineId)));
+      const sam = runtime.localSam ?? (runtime.localSam = buildDefaultSam(machineId, isWorkstation(lab, machineId)));
       change(sam);
       runtime.revision += 1;
       lab.metadata.runtimeRevision += 1;
@@ -468,7 +505,7 @@ export class MachineSamEngine {
       };
     }
 
-    let sam = runtime.localSam ?? buildDefaultSam(machineId, osProfileOf(lab, machineId));
+    let sam = runtime.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId));
     const entry = findUserEntry(sam, username);
     if (!entry) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
@@ -491,7 +528,7 @@ export class MachineSamEngine {
     if (isActiveDomainController(latest, machineId)) {
       return { ok: false, code: 'LOCAL_SAM_UNAVAILABLE_ON_DC', message: 'Local SAM is not available on a domain controller.' };
     }
-    sam = latest.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId, osProfileOf(latest, machineId));
+    sam = latest.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId, isWorkstation(latest, machineId));
     const current = findUserEntry(sam, user.sid)?.[1];
     if (!current || current.credentialRef?.id !== user.credentialRef?.id) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
