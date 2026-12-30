@@ -86,7 +86,7 @@
   async function boot(statusText) {
     closeFlyouts();
 
-    WS.wm.closeAll();
+    teardownSession();
     document.getElementById('taskbar').style.display = 'none';
     showOverlay('boot', h('div.status', statusText || 'Starting…'));
     // A reboot destroys the prior LSA logon session. A later sign-in is
@@ -483,8 +483,25 @@
     await WS.ui.msgbox({ title: 'Reset lab', icon: 'warning', message: 'Lab recovery is managed by the AD Lab Host. The Machine cannot reset the shared directory.' });
   }
 
+  /** Tear down everything that belongs to a logon session: windows (with
+   *  their terminal input, history and Explorer views), open dialogs and
+   *  the Explorer clipboard. Nothing of one account may surface in the
+   *  next account's session. */
+  function teardownSession() {
+    closeFlyouts();
+    WS.wm.closeAll();
+    const dialogs = document.getElementById('dialogs');
+    if (dialogs) dialogs.replaceChildren();
+    if (WS.explorer && WS.explorer.clearClipboard) WS.explorer.clearClipboard();
+  }
+
   function startSession(user, identity = null) {
     const sessionIdentity = identity ? { ...identity } : null;
+    // A different account signing in gets a clean desktop, even if the
+    // previous session was only locked or its windows were left open.
+    const prevSid = WS.session && WS.session.principalSid;
+    const nextSid = sessionIdentity && sessionIdentity.principalSid;
+    if (prevSid && nextSid && prevSid.toLowerCase() !== nextSid.toLowerCase()) teardownSession();
     if (sessionIdentity && sessionIdentity.accountAuthority === 'domain' && !WS.sys.isDC()) {
       sessionIdentity.tokenSids = WS.sec.memberLogonTokenSids(
         Array.isArray(sessionIdentity.tokenSids) ? sessionIdentity.tokenSids : [sessionIdentity.principalSid]);
@@ -547,11 +564,13 @@
   }
 
   /* ---------------- desktop ---------------- */
-  const DESKTOP = 'C:\\Users\\Administrator\\Desktop';
+  /** The signed-in user's own Desktop folder; another account's desktop
+   *  files never show in this session. */
+  const desktopPath = () => `C:\\Users\\${(WS.session && (WS.session.principalName || WS.session.user)) || 'Administrator'}\\Desktop`;
   const TEXT_FILE = /\.(txt|log|ini|ps1|bat|cmd|csv|xml|json|md|cfg|inf)$/i;
   function desktopFiles() {
     let list = [];
-    try { list = WS.fs.list(DESKTOP); } catch (e) { list = []; }
+    try { list = WS.fs.list(desktopPath()); } catch (e) { list = []; }
     const by = WS.personal ? WS.personal.get().desktop.sortBy : 'name';
     const cmp = { name: () => 0, size: (a, b) => a.size - b.size, type: (a, b) => (a.type === b.type ? a.extension.localeCompare(b.extension) : a.type === 'dir' ? -1 : 1), modified: (a, b) => new Date(a.modified) - new Date(b.modified) }[by] || (() => 0);
     return list.slice().sort((a, b) => cmp(a, b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
@@ -599,7 +618,7 @@
           { label: 'Rena&me', action: () => renameIcon(icons.querySelector(`.desk-icon[data-name="${CSS.escape(f.name)}"]`), f) },
           { label: '&Delete', action: () => deleteFile(f) },
           { separator: true },
-          { label: 'P&roperties', action: () => WS.apps.launch('explorer', { path: DESKTOP }) }
+          { label: 'P&roperties', action: () => WS.apps.launch('explorer', { path: desktopPath() }) }
         ], f);
       }
     }
@@ -637,7 +656,7 @@
       const n = input.value.trim();
       if (keep && n && n !== f.name) {
         if (/[\\/:*?"<>|]/.test(n)) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: 'A file name can\u2019t contain any of the following characters:\n\\ / : * ? " < > |' }); }
-        else if (WS.fs.exists(DESKTOP + '\\' + n)) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: `There is already a ${f.type === 'dir' ? 'folder' : 'file'} with the same name in this location.` }); }
+        else if (WS.fs.exists(desktopPath() + '\\' + n)) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: `There is already a ${f.type === 'dir' ? 'folder' : 'file'} with the same name in this location.` }); }
         else { try { WS.fs.rename(f.path, n); } catch (e) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: e.message }); } }
       }
       renderDesktop();
@@ -652,14 +671,14 @@
   }
   /** New > Folder / Text Document on the desktop: "New folder", "New folder (2)"..., then rename in place. */
   function desktopNew(kind) {
-    try { WS.fs.mkdir(DESKTOP, null, { existOk: true }); } catch (e) { /* profile folder always exists */ }
+    try { WS.fs.mkdir(desktopPath(), null, { existOk: true }); } catch (e) { /* profile folder always exists */ }
     const base = kind === 'dir' ? 'New folder' : 'New Text Document', ext = kind === 'dir' ? '' : '.txt';
     let name = base + ext;
-    for (let i = 2; WS.fs.exists(DESKTOP + '\\' + name); i++) name = `${base} (${i})${ext}`;
-    try { if (kind === 'dir') WS.fs.mkdir(DESKTOP + '\\' + name); else WS.fs.writeFile(DESKTOP + '\\' + name, ''); } catch (e) { WS.ui.msgbox({ title: 'Desktop', icon: 'error', message: e.message }); return null; }
+    for (let i = 2; WS.fs.exists(desktopPath() + '\\' + name); i++) name = `${base} (${i})${ext}`;
+    try { if (kind === 'dir') WS.fs.mkdir(desktopPath() + '\\' + name); else WS.fs.writeFile(desktopPath() + '\\' + name, ''); } catch (e) { WS.ui.msgbox({ title: 'Desktop', icon: 'error', message: e.message }); return null; }
     renderDesktop();
     const el = document.querySelector(`#desktop-icons .desk-icon[data-name="${CSS.escape(name)}"]`);
-    if (el) renameIcon(el, WS.fs.stat(DESKTOP + '\\' + name));
+    if (el) renameIcon(el, WS.fs.stat(desktopPath() + '\\' + name));
     return name;
   }
 
@@ -809,7 +828,7 @@
   /* ---------------- bug check (a critical process was ended) ---------------- */
   async function bugcheck(stopCode) {
     closeFlyouts();
-    WS.wm.closeAll();
+    teardownSession();
     WS.session.loggedIn = false;
     if (WS.proc) WS.proc.onLogoff();
     document.getElementById('taskbar').style.display = 'none';
@@ -1010,7 +1029,7 @@
       await WS.ui.msgbox({ title: 'Sign out', message: error.message, icon: 'error' });
       return;
     }
-    WS.wm.closeAll();
+    teardownSession();
     WS.proc?.onLogoff();
     WS.netuse?.onLogoff();
     WS.session = { loggedIn: false, user: null, domain: null, logonTime: null };
@@ -1025,7 +1044,7 @@
     WS.store.commitPreferences();
     if (WS.directory?.available()) await WS.directory.signOut();
 
-    WS.wm.closeAll();
+    teardownSession();
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
     showOverlay('boot', h('div.status', restart ? 'Restarting…' : 'Shutting down…'));
@@ -1037,5 +1056,5 @@
   WS.kvm.sendCtrlAltDel = () => WS.session.loggedIn ? WS.shell.secureScreen() : login();
   WS.shell = { boot, lock, login, legalNotice, powerItems, restricted, startSession, signOut, lockSession, restart: () => shutdown(true), shutdown: () => shutdown(false), shutdownNow: shutdown, requestShutdown,
     closeFlyouts, resetLab, explorerEnded, explorerStarted, bugcheck, bugcheckDelay: 1500, renderDesktop, renderTaskbar, refreshTray, showDesktop, desktopNew, desktopMenu, toggleStart,
-    showOverlay, clearOverlay, DESKTOP, gpOn };
+    showOverlay, clearOverlay, desktopPath, gpOn };
 })();

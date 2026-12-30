@@ -392,6 +392,9 @@
     return win;
   }
 
-  WS.explorer = { launch };
+  // The clipboard belongs to the logon session: signing out (or another
+  // account signing in) must not leave one user's copied files pasteable
+  // in the next session.
+  WS.explorer = { launch, clearClipboard: () => { clip = null; } };
   WS.apps.register({ id: 'explorer', name: 'File Explorer', icon: I.explorer, launch, keywords: ['explorer', 'file explorer', 'files', 'folders', 'this pc'] });
 })();
