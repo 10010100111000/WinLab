@@ -65,6 +65,45 @@ export async function reattachRolePlugins(
   }
 }
 
+/**
+ * Returns why a persisted configuration cannot be reopened under the current
+ * preset, or null when it matches. Presets evolve between deployments (machine
+ * IDs, kinds, OS profiles, segments); a save from an older preset must be
+ * rebuilt from the spec instead of bricking the lab on an error page.
+ */
+export function savedConfigIncompatibility(
+  saved: WorldConfiguration,
+  spec: LabPackageSpec
+): string | null {
+  if (saved.schemaVersion !== 1) return `schemaVersion ${String(saved.schemaVersion)}`;
+  if (saved.id !== spec.id) return `lab id "${saved.id}"`;
+  const savedMachines = saved.machines ?? {};
+  const specMachines = spec.topology.machines;
+  const savedIds = Object.keys(savedMachines).sort();
+  const specIds = specMachines.map(m => m.id).sort();
+  if (savedIds.join('\n') !== specIds.join('\n')) {
+    return `machines [${savedIds.join(', ')}] != preset [${specIds.join(', ')}]`;
+  }
+  for (const machineSpec of specMachines) {
+    const savedMachine = savedMachines[machineSpec.id];
+    if (!savedMachine || savedMachine.id !== machineSpec.id) {
+      return `machine "${machineSpec.id}" record mismatch`;
+    }
+    if (savedMachine.kind !== machineSpec.kind) {
+      return `machine "${machineSpec.id}" kind "${savedMachine.kind}" != preset "${machineSpec.kind}"`;
+    }
+    if (savedMachine.osProfileId !== machineSpec.osProfileId) {
+      return `machine "${machineSpec.id}" osProfile "${savedMachine.osProfileId}" != preset "${machineSpec.osProfileId}"`;
+    }
+  }
+  const savedSegments = (saved.segments ?? []).map(s => s.id).sort();
+  const specSegments = spec.topology.segments.map(s => s.id).sort();
+  if (savedSegments.join('\n') !== specSegments.join('\n')) {
+    return `segments [${savedSegments.join(', ')}] != preset [${specSegments.join(', ')}]`;
+  }
+  return null;
+}
+
 export class UnifiedProvisioner {
   private readonly registry: HostPluginRegistry;
 
@@ -75,9 +114,24 @@ export class UnifiedProvisioner {
   async open(spec: LabPackageSpec, options: UnifiedProvisionOptions): Promise<LabWorld> {
     const saved = await options.persistenceDriver?.load(spec.id);
     if (!saved) return (await this.provision(spec, options)).world;
+    const incompatibility = savedConfigIncompatibility(saved, spec);
+    if (incompatibility) {
+      console.warn(
+        `WinLab: discarding incompatible saved lab "${spec.id}" (${incompatibility}); rebuilding from preset.`
+      );
+      return (await this.provision(spec, options)).world;
+    }
     await this.registry.loadCapabilities(spec.capabilities);
     const world = new LabWorld({ ...options, id: spec.id, name: spec.title, capabilities: spec.capabilities, deferPersistence: true });
-    world.loadConfiguration(saved);
+    try {
+      world.loadConfiguration(saved);
+    } catch (error) {
+      console.warn(
+        `WinLab: saved lab "${spec.id}" failed to load (${error instanceof Error ? error.message : String(error)}); rebuilding from preset.`
+      );
+      await world.dispose();
+      return (await this.provision(spec, options)).world;
+    }
     await reattachRolePlugins(world, this.registry);
     await this.startMachines(world, spec, options);
     world.enablePersistence();
