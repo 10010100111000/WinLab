@@ -423,7 +423,9 @@ loopback                 127
 
   /* ---------------- NTFS security descriptors ----------------
    * node.security = { owner: sid, protected: bool, aces: [{ sid, type: 'allow'|'deny',
-   * rights: 'F'|'M'|'RX'|'R'|'W', oi, ci, inherited }] }. Nodes from the default
+   * rights: 'F'|'M'|'RX'|'R'|'W', oi, ci, io, inherited }],
+   * saclProtected: bool, sacl: [{ sid, type: 'success'|'failure', rights, oi, ci, io,
+   * inherited }] }. Nodes from the default
    * tree carry no descriptor and are unrestricted (their real ACLs are not
    * modelled); every node created at runtime gets one by inheritance, and
    * icacls edits it. Access checks run against the current identity: the
@@ -473,6 +475,7 @@ loopback                 127
       (a.inherited ? 1 : 0) - (b.inherited ? 1 : 0)
       || (a.type === 'deny' ? 0 : 1) - (b.type === 'deny' ? 0 : 1));
     for (const ace of ordered) {
+      if (ace.io) continue; // (IO) inherit-only: applies to children, not this object
       if (!(RIGHTS_COVER[ace.rights] || []).includes(right)) continue;
       const sid = ace.sid.toLowerCase();
       if (ace.type === 'deny' && token.all.has(sid)) return false;
@@ -494,11 +497,13 @@ loopback                 127
   function inheritSecurity(parent, isDir) {
     const creator = (currentIdentity() && currentIdentity().principalSid) || 'S-1-5-18';
     const source = parent && parent.security ? parent.security.aces : defaultAces();
-    const aces = source
+    const inherit = list => (list || [])
       .filter(ace => (isDir ? ace.ci : ace.oi))
       .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
         oi: isDir ? !!ace.oi : false, ci: isDir ? !!ace.ci : false, inherited: true }));
-    return { owner: creator, protected: false, aces };
+    const saclSource = parent && parent.security ? parent.security.sacl : [];
+    return { owner: creator, protected: false, aces: inherit(source),
+      saclProtected: false, sacl: inherit(saclSource) };
   }
   function securityOf(path, cwd) {
     const w = walk(path, cwd);
@@ -509,9 +514,13 @@ loopback                 127
   }
   const SDDL_RIGHTS = { F: 'FA', M: '0x1301bf', RX: '0x1200a9', R: '0x120089', W: '0x100116' };
   function sddlOf(security) {
+    const flags = ace => `${ace.oi ? 'OI' : ''}${ace.ci ? 'CI' : ''}${ace.io ? 'IO' : ''}${ace.inherited ? 'ID' : ''}`;
     const aces = (security.aces || []).map(ace =>
-      `(${ace.type === 'deny' ? 'D' : 'A'};${ace.oi ? 'OI' : ''}${ace.ci ? 'CI' : ''}${ace.inherited ? 'ID' : ''};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
-    return `O:${security.owner || 'S-1-5-32-544'}D:${security.protected ? 'P' : ''}${aces}`;
+      `(${ace.type === 'deny' ? 'D' : 'A'};${flags(ace)};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
+    const sacl = (security.sacl || []).map(ace =>
+      `(AU;${flags(ace)}${ace.type === 'failure' ? 'FA' : 'SA'};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
+    return `O:${security.owner || 'S-1-5-32-544'}G:${security.group || 'S-1-5-32-544'}D:${security.protected ? 'P' : ''}${aces}`
+      + (sacl || security.saclProtected ? `S:${security.saclProtected ? 'P' : ''}${sacl}` : '');
   }
   const WELL_KNOWN_NAMES = {
     'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
@@ -536,12 +545,15 @@ loopback                 127
     if (node.type !== 'dir' || !node.security) return;
     for (const entry of Object.values(node.children)) {
       const child = deref(entry); // a hard link's descriptor lives on the shared record
-      if (!child.security || child.security.protected) continue;
-      const inherited = node.security.aces
+      if (!child.security) continue;
+      const inherit = list => (list || [])
         .filter(ace => (entry.type === 'dir' ? ace.ci : ace.oi))
         .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
           oi: entry.type === 'dir' ? !!ace.oi : false, ci: entry.type === 'dir' ? !!ace.ci : false, inherited: true }));
-      child.security.aces = [...child.security.aces.filter(ace => !ace.inherited), ...inherited];
+      if (!child.security.protected)
+        child.security.aces = [...child.security.aces.filter(ace => !ace.inherited), ...inherit(node.security.aces)];
+      if (!child.security.saclProtected)
+        child.security.sacl = [...(child.security.sacl || []).filter(ace => !ace.inherited), ...inherit(node.security.sacl)];
       if (!entry.junction) propagateInheritance(child);
     }
   }
@@ -1012,7 +1024,7 @@ loopback                 127
       node.security.aces = node.security.aces.filter(ace => !ace.inherited);
     }),
     /** icacls /grant[:r] *SID:(OI)(CI)RX — replace or add an allow ACE. */
-    grantAccess: (path, cwd, sid, rights, oi, ci, replace) => modifySecurity(path, cwd, node => {
+    grantAccess: (path, cwd, sid, rights, oi, ci, replace, io) => modifySecurity(path, cwd, node => {
       if (replace) node.security.aces = node.security.aces.filter(ace =>
         !(ace.type === 'allow' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
       // /grant without :r merges into an existing explicit allow ACE
@@ -1020,19 +1032,19 @@ loopback                 127
       // wins, a narrower grant changes nothing.
       const existing = !replace && node.security.aces.find(ace =>
         ace.type === 'allow' && !ace.inherited && ace.sid.toLowerCase() === sid.toLowerCase()
-        && !!ace.oi === !!oi && !!ace.ci === !!ci);
+        && !!ace.oi === !!oi && !!ace.ci === !!ci && !!ace.io === !!io);
       if (existing) {
         const cover = r => RIGHTS_COVER[r] || [];
         if (cover(rights).every(r => cover(existing.rights).includes(r))) return;
         if (cover(existing.rights).every(r => cover(rights).includes(r))) { existing.rights = rights; return; }
       }
-      node.security.aces.push({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, inherited: false });
+      node.security.aces.push({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, io: !!io, inherited: false });
     }),
     /** icacls /deny[:r] *SID:(OI)(CI)W — add or replace a deny ACE. */
-    denyAccess: (path, cwd, sid, rights, oi, ci, replace) => modifySecurity(path, cwd, node => {
+    denyAccess: (path, cwd, sid, rights, oi, ci, replace, io) => modifySecurity(path, cwd, node => {
       if (replace) node.security.aces = node.security.aces.filter(ace =>
         !(ace.type === 'deny' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
-      node.security.aces.push({ sid, type: 'deny', rights, oi: !!oi, ci: !!ci, inherited: false });
+      node.security.aces.push({ sid, type: 'deny', rights, oi: !!oi, ci: !!ci, io: !!io, inherited: false });
     }),
     /** icacls /remove[:g|:d] principal — drop explicit ACEs for a SID
      *  (kind 'allow' | 'deny' | null for both). Inherited ACEs cannot be
@@ -1063,7 +1075,51 @@ loopback                 127
     /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
     resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {
       const fresh = inheritSecurity(w.parent, node.type === 'dir');
-      node.security = { owner: node.security.owner || fresh.owner, protected: false, aces: fresh.aces };
+      node.security = { ...node.security, owner: node.security.owner || fresh.owner, protected: false, aces: fresh.aces };
+    }),
+    /** Advanced Security Settings commit: replace owner, explicit DACL
+     *  and SACL entries and both inheritance switches in one WRITE_DAC
+     *  operation. Inherited entries are recomputed from the parent when
+     *  inheritance is on, exactly as the dialog's OK/Apply does. */
+    setSecurity: (path, cwd, next) => modifySecurity(path, cwd, (node, w) => {
+      const isDir = node.type === 'dir';
+      const fresh = inheritSecurity(w.parent, isDir);
+      const explicit = list => (list || []).filter(ace => !ace.inherited)
+        .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
+          oi: isDir ? !!ace.oi : false, ci: isDir ? !!ace.ci : false, io: isDir ? !!ace.io : false, inherited: false }));
+      node.security = {
+        owner: next.owner || node.security.owner,
+        protected: !!next.protected,
+        aces: [...explicit(next.aces), ...(next.protected ? [] : fresh.aces)],
+        saclProtected: !!next.saclProtected,
+        sacl: [...explicit(next.sacl), ...(next.saclProtected ? [] : fresh.sacl)]
+      };
+    }),
+    /** "Replace all child object permission/auditing entries..." —
+     *  every descendant drops its explicit entries and protection and
+     *  re-inherits from this object. kind: 'dacl' | 'sacl'. */
+    replaceChildEntries: (path, cwd, kind) => modifySecurity(path, cwd, node => {
+      const walkChildren = parent => {
+        if (parent.type !== 'dir') return;
+        for (const entry of Object.values(parent.children)) {
+          const child = deref(entry);
+          if (child.security) {
+            if (kind === 'sacl') { child.security.saclProtected = false; child.security.sacl = (child.security.sacl || []).filter(a => a.inherited); }
+            else { child.security.protected = false; child.security.aces = child.security.aces.filter(a => a.inherited); }
+          }
+          if (!entry.junction) walkChildren(child);
+        }
+      };
+      walkChildren(node);
+    }),
+    /** Owner tab "Replace owner on subcontainers and objects". */
+    setOwnerRecursive: (path, cwd, sid) => modifySecurity(path, cwd, node => {
+      const apply = n => {
+        if (n.security) n.security.owner = sid;
+        if (n.type === 'dir') for (const entry of Object.values(n.children))
+          if (!entry.junction) apply(deref(entry));
+      };
+      apply(node);
     }),
     drives: () => Object.keys(WS.store.machineDomain('fs').drives).sort(),
     /** A local volume or a mapped network drive (cd, Set-Location, Explorer). */

@@ -119,7 +119,7 @@ export const WINDOWS_ACCESS_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'review-investigation', title: 'Task 9：独立调查', targetMachine: machineId,
       docHtml: LAB04_DOC_SECTIONS['Task 9：独立调查'],
-      body: '实验环境另行预置 C:\\WinLab\\Review，其中包含 public.txt、draft.txt、archive\\old.txt。管理员拥有所有文件，SYSTEM 和 Administrators 保留完全控制。bob 对 public.txt 可读、draft.txt 可修改；archive 禁用继承且仅允许管理员和 SYSTEM。Review 目录本身允许 bob 列出目录，但不向文件传播该权限。以 bob 登录，不提前查看配置答案，使用资源管理器、whoami、icacls、Get-Acl 和无破坏性的读取操作调查三份文件。写入测试只允许在 draft.txt 中追加 review-test，不要删除任何文件。记录每份文件的实际读取结果、写入权限判断、对应 ACE 与是否继承，并说明为什么能列出目录不等于能读取目录中的每个文件。',
+      body: '实验环境另行预置 C:\\WinLab\\Review，其中包含 public.txt、draft.txt、archive\\old.txt，三份文件的安全描述符各不相同，具体配置不在正文中给出。以 bob 登录，使用资源管理器、whoami、icacls、Get-Acl 和无破坏性的读取操作调查三份文件。写入测试只允许在 draft.txt 中追加 review-test，不要删除任何文件。记录每份文件的实际读取结果、写入权限判断、对应 ACE 与是否继承，并说明为什么能列出目录不等于能读取目录中的每个文件。',
       code: "whoami\nicacls C:\\WinLab\\Review\nicacls C:\\WinLab\\Review\\public.txt\nicacls C:\\WinLab\\Review\\draft.txt\nGet-Content -LiteralPath 'C:\\WinLab\\Review\\public.txt'\nAdd-Content -LiteralPath 'C:\\WinLab\\Review\\draft.txt' -Value 'review-test'",
       check: accessLab('review-investigation', 'Review 调查完成：draft.txt 已追加 review-test，预置 DACL 未被破坏，Task 5/6 临时授权已清理')
     }

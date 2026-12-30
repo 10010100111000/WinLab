@@ -58,6 +58,24 @@
   view('System.Management.Automation.PathInfo', { table: { columns: [{ label: 'Path', value: 'Path' }] } });
   view('System.Collections.DictionaryEntry', { table: { columns: [{ label: 'Name', width: 30, value: 'Name' }, { label: 'Value', value: 'Value' }] } });
 
+  // FullyQualifiedErrorId prefix for an access-denied error names the
+  // cmdlet that failed (RemoveItem... only for Remove-Item).
+  function unauthorizedId(ctx) {
+    return {
+      'Get-Content': 'GetContentReaderUnauthorizedAccessError',
+      'Set-Content': 'GetContentWriterUnauthorizedAccessError',
+      'Add-Content': 'GetContentWriterUnauthorizedAccessError',
+      'Clear-Content': 'GetContentWriterUnauthorizedAccessError',
+      'Remove-Item': 'RemoveItemUnauthorizedAccessError',
+      'Get-ChildItem': 'GetChildItemUnauthorizedAccessError',
+      'Get-Item': 'GetItemUnauthorizedAccessError',
+      'New-Item': 'NewItemUnauthorizedAccessError',
+      'Copy-Item': 'CopyItemUnauthorizedAccessError',
+      'Move-Item': 'MoveItemUnauthorizedAccessError',
+      'Rename-Item': 'RenameItemUnauthorizedAccessError',
+      'Set-Item': 'SetItemUnauthorizedAccessError'
+    }[ctx.name] || 'UnauthorizedAccessError';
+  }
   function fsError(ctx, e, path, o = {}) {
     const map = {
       NotFound: ['ObjectNotFound', 'ItemNotFoundException', 'PathNotFound', `Cannot find path '${path}' because it does not exist.`],
@@ -65,7 +83,7 @@
       NoDrive: ['ObjectNotFound', 'DriveNotFoundException', 'DriveNotFound', e.message],
       NotReady: ['ReadError', 'IOException', 'GetChildItemIOError', 'The device is not ready.'],
       Exists: ['ResourceExists', 'IOException', 'DirectoryExist', e.message],
-      AccessDenied: ['PermissionDenied', 'UnauthorizedAccessException', 'RemoveItemUnauthorizedAccessError', `Access to the path '${path}' is denied.`],
+      AccessDenied: ['PermissionDenied', 'UnauthorizedAccessException', unauthorizedId(ctx), `Access to the path '${path}' is denied.`],
       NotEmpty: ['WriteError', 'IOException', 'DirectoryNotEmpty', `The directory is not empty.`],
       InvalidName: ['InvalidArgument', 'ArgumentException', 'InvalidName', 'Illegal characters in path.'],
       StreamNotFound: ['ObjectNotFound', 'ItemNotFoundException', 'StreamNotFound', e.message],
@@ -73,7 +91,7 @@
       NotSupported: ['NotImplemented', 'NotSupportedException', 'NotSupported', e.message],
       ReparseLoop: ['InvalidOperation', 'IOException', 'ReparsePointLoop', e.message],
       NotADirectory: ['InvalidArgument', 'ArgumentException', 'NotADirectory', e.message],
-      IsADirectory: ['PermissionDenied', 'UnauthorizedAccessException', 'GetContentReaderUnauthorizedAccessError', `Access to the path '${path}' is denied.`]
+      IsADirectory: ['PermissionDenied', 'UnauthorizedAccessException', unauthorizedId(ctx), `Access to the path '${path}' is denied.`]
     };
     const [category, exception, id, message] = map[e.code] || ['NotSpecified', 'Exception', 'Error', e.message];
     const rec = { message, category, target: path, targetType: 'String', exception, id: `${o.id || id},${ctx.def.cls}` };
@@ -346,7 +364,7 @@
           IdentityReference: WS.fs.sidName(ace.sid),
           IsInherited: !!ace.inherited,
           InheritanceFlags: [ace.ci ? 'ContainerInherit' : null, ace.oi ? 'ObjectInherit' : null].filter(Boolean).join(', ') || 'None',
-          PropagationFlags: 'None'
+          PropagationFlags: ace.io ? 'InheritOnly' : 'None'
         }, { str: WS.fs.sidName(ace.sid) }));
         ctx.out(psobj('System.Security.AccessControl.DirectorySecurity', {
           Path: 'Microsoft.PowerShell.Core\\FileSystem::' + security.path,

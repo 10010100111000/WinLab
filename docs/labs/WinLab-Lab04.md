@@ -133,7 +133,7 @@ icacls C:\WinLab\Research\Archive\old.txt
 
 在 Archive 的高级安全设置中选择“禁用继承”，然后选择“将继承的权限转换为此对象的显式权限”。观察权限仍存在，但继承来源发生变化。保留 SYSTEM 和 Administrators 权限。
 
-在 Research 上临时添加 Charlie 的读取和执行权限，应用到此文件夹、子文件夹和文件。比较 note.txt 和 Archive\old.txt。前者应获得新继承项，后者不应通过受保护的 Archive 获得这条新权限。以 Charlie 实际读取两份文件验证。实验结束后移除 Research 上临时添加的 Charlie ACE。
+在 Research 上临时添加 Charlie 的读取和执行权限，应用到此文件夹、子文件夹和文件。比较 note.txt 和 Archive\old.txt。前者应获得新继承项，后者不应通过受保护的 Archive 获得这条新权限。以 Charlie 实际读取两份文件验证。**先单击任务面板的“检查”确认这一状态，再移除 Research 上临时添加的 Charlie ACE**；检查读取的是清理前的临时授权状态，提前移除会使检查失败。
 
 禁用继承时的另一个选项是删除所有继承权限。这可能导致对象失去原有访问规则，不能与转换为显式权限混为一谈。
 
@@ -153,7 +153,7 @@ whoami /groups
 
 访问检查针对请求的具体权限位进行。系统按 DACL 中 ACE 的顺序处理匹配主体；典型规范顺序为显式拒绝、显式允许，再按继承层次处理继承项。不能简单记成任何拒绝都永远覆盖任何允许：ACE 顺序、请求权限及已满足的权限位都重要。
 
-实验结束，管理员删除 Bob 的显式拒绝 ACE，将 Bob 从 ResearchEditors 移除；Bob 注销重新登录，恢复只读状态。
+**先单击任务面板的“检查”确认这一状态，再清理**：管理员删除 Bob 的显式拒绝 ACE，将 Bob 从 ResearchEditors 移除；Bob 注销重新登录，恢复只读状态。检查读取的是清理前的临时状态，提前清理会使检查失败。
 
 **练习：** 为什么拒绝写入不应导致读取也失败？为什么改变组成员关系后需要刷新登录会话？
 
@@ -187,7 +187,7 @@ SDDL 是安全描述符的字符串表示。常见字段 `O:` 表示所有者，
 
 ## Task 9：独立调查
 
-实验环境另行预置 C:\WinLab\Review，其中包含 public.txt、draft.txt、archive\old.txt。管理员拥有所有文件，SYSTEM 和 Administrators 保留完全控制。Bob 对 public.txt 可读、draft.txt 可修改；archive 禁用继承且仅允许管理员和 SYSTEM。Review 目录本身允许 Bob 遍历及列出目录，但不向文件传播该权限。
+实验环境另行预置 C:\WinLab\Review，其中包含 public.txt、draft.txt、archive\old.txt。三份文件的安全描述符各不相同，具体配置不在正文中给出，需要自行调查。
 
 以 Bob 登录，不提前查看配置答案。使用文件资源管理器、whoami、icacls、Get-Acl 和无破坏性的读取操作，调查三份文件。写入测试只允许在 draft.txt 中追加 `review-test`，不要删除任何文件。
 

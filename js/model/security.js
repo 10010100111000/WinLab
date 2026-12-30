@@ -591,7 +591,12 @@
     const frame = WS.ui.modal({ title: 'User Account Control', width: 452,
       className: 'uac-dlg', closeValue: false });
     const userIn = h('input.inp', { placeholder: 'User name', spellcheck: false, autocomplete: 'off' });
-    const passIn = h('input.inp', { type: 'password', placeholder: 'Password', autocomplete: 'off' });
+    // A real password box, as the secure desktop draws it (h() would
+    // turn it into masked text; build the element directly).
+    const passIn = document.createElement('input');
+    passIn.className = 'inp'; passIn.type = 'password';
+    passIn.placeholder = WS.i18n ? WS.i18n.t('Password') : 'Password';
+    passIn.autocomplete = 'off'; passIn.spellcheck = false;
     const error = h('div.uac-error');
     frame.body.appendChild(h('div',
       h('div.uac-q', 'Do you want to allow this app to make changes to your device?'),
