@@ -410,7 +410,7 @@ test('Hosted policy refresh resolves the logged-on user and joined computer, the
   const applied = [];
   const extras = {
     sys: { name: 'MEMBER01' },
-    gpo: { applyHostedResultantPolicy(side, result) {
+    gpo: { applyResultantPolicy(side, result) {
       applied.push({ side, result });
       return { ok: true, side, applied: result.appliedGpos.length, configuredSettings: result.resultantPolicy.length };
     } }
