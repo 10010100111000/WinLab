@@ -54,7 +54,7 @@
       onSelect: n => { if (n.id !== cur) go(n.id); } });
     function folderNode(path, text, icon) {
       return { id: path, label: text, icon: icon || I.folder, hasChildren: !WS.storage.isCdrom(path[0]),
-        children: () => { try { return WS.fs.list(path).filter(x => x.type === 'dir' && visible(x)).sort((a, b) => a.name.localeCompare(b.name)).map(x => folderNode(join(path, x.name), x.name)); } catch (e) { return []; } } };
+        children: () => { try { return WS.fs.list(path, null, { hidden: true }).filter(x => x.type === 'dir' && visible(x)).sort((a, b) => a.name.localeCompare(b.name)).map(x => folderNode(join(path, x.name), x.name)); } catch (e) { return []; } } };
     }
     win.body.appendChild(h('div.ex', h('div.ex-top', bBack, bFwd, bUp, addr, search), cmd, h('div.ex-body', h('div.ex-tree', tree.el), main), status));
 
@@ -109,7 +109,8 @@
     function items() {
       if (cur === PC) return [];
       if (cur === BIN) return WS.fs.recycleBin().filter(x => !filter || x.name.toLowerCase().includes(filter));
-      try { return WS.fs.list(cur).filter(x => visible(x) && (!filter || x.name.toLowerCase().includes(filter))); } catch (e) { return []; }
+      // fs.list hides H/S items by default (cmd/PS semantics); Explorer asks for all and lets visible() apply the View > Show setting.
+      try { return WS.fs.list(cur, null, { hidden: true }).filter(x => visible(x) && (!filter || x.name.toLowerCase().includes(filter))); } catch (e) { return []; }
     }
     const selected = () => (list ? list.selected() : []);
     const unique = base => { let n = base, i = 2; const ext = base.includes('.') ? base.slice(base.lastIndexOf('.')) : ''; const stem = ext ? base.slice(0, -ext.length) : base; while (WS.fs.exists(join(cur, n))) n = `${stem} (${i++})${ext}`; return n; };
