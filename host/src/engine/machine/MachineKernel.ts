@@ -41,11 +41,11 @@ export interface MachineInitOptions {
 }
 
 /**
- * Strictly persistent snapshot of a single Machine (saved to IndexedDB).
+ * Durable configuration of a single Machine (saved to IndexedDB).
  * Volatile RAM state (powerState, port bindings, running service status,
  * ARP/DNS caches, LSASS sessions, Kerberos tickets, UI window state) is NEVER included.
  */
-export interface MachinePersistentSnapshot {
+export interface MachineConfiguration {
   readonly id: string;
   readonly displayName: string;
   readonly kind: MachineKind;
@@ -99,6 +99,7 @@ export class MachineKernel {
   private readonly persistentExtensions = new Map<string, unknown>();
 
   // Volatile RAM state (wiped on shutdown)
+  private bootCount = 0;
   private currentPowerState: MachinePowerState = 'stopped';
   private readonly volatileState = new Map<string, unknown>();
 
@@ -121,6 +122,8 @@ export class MachineKernel {
     this.net = new MachineNetworkStack(this.id, this.events);
     this.services = new ServiceManager(this.id, this.ports, this.events);
   }
+
+  get bootId(): number { return this.bootCount; }
 
   get powerState(): MachinePowerState {
     return this.currentPowerState;
@@ -176,23 +179,25 @@ export class MachineKernel {
     this.transitionPower('booting');
     try {
       await this.services.startAutoServices();
+      this.bootCount += 1;
       this.transitionPower('running');
     } catch (err) {
-      // Roll back to stopped if boot fails
-      await this.services.stopAllServices();
-      this.ports.clear();
-      this.net.clearVolatileState();
-      this.volatileState.clear();
-      this.transitionPower('stopped');
+      await this.stopServices();
       throw err;
     }
   }
 
   async shutdown(): Promise<void> {
     if (this.currentPowerState === 'stopped') return;
-    if (this.currentPowerState === 'stopping') return;
+    if (this.currentPowerState !== 'running') {
+      throw new Error(`Machine "${this.id}" is currently "${this.currentPowerState}".`);
+    }
 
     this.transitionPower('stopping');
+    await this.stopServices();
+  }
+
+  private async stopServices(): Promise<void> {
     try {
       await this.services.stopAllServices();
     } finally {
@@ -337,9 +342,9 @@ export class MachineKernel {
     this.events.emit('persisted:dirty', { machineId: this.id, domain: 'extensions' });
   }
 
-  // --- Persistence Snapshot Export & Hydration ---
+  // --- Durable configuration ---
 
-  exportPersistentSnapshot(): MachinePersistentSnapshot {
+  exportConfiguration(): MachineConfiguration {
     const extensions: Record<string, unknown> = {};
     for (const [key, val] of this.persistentExtensions.entries()) {
       extensions[key] = structuredClone(val);
@@ -357,23 +362,23 @@ export class MachineKernel {
     };
   }
 
-  hydratePersistentSnapshot(snapshot: MachinePersistentSnapshot): void {
-    if (snapshot.id !== this.id) {
-      throw new Error(`Snapshot machine id "${snapshot.id}" does not match "${this.id}".`);
+  loadConfiguration(config: MachineConfiguration): void {
+    if (config.id !== this.id) {
+      throw new Error(`Configuration machine id "${config.id}" does not match "${this.id}".`);
     }
     this.identityState = {
-      computerName: normalizeComputerName(snapshot.identity.computerName),
-      workgroup: normalizeWorkgroup(snapshot.identity.workgroup),
-      domain: snapshot.identity.domain
+      computerName: normalizeComputerName(config.identity.computerName),
+      workgroup: normalizeWorkgroup(config.identity.workgroup),
+      domain: config.identity.domain
     };
     this.installedRoleIds.clear();
-    for (const roleId of snapshot.installedRoles) {
+    for (const roleId of config.installedRoles) {
       this.installedRoleIds.add(roleId.trim().toLowerCase());
     }
-    this.net.importPersistentState(snapshot.network);
-    this.services.importPersistentState(snapshot.services);
+    this.net.importPersistentState(config.network);
+    this.services.importPersistentState(config.services);
     this.persistentExtensions.clear();
-    for (const [key, val] of Object.entries(snapshot.extensions)) {
+    for (const [key, val] of Object.entries(config.extensions)) {
       // MachineSamEngine owns local accounts, including persisted credentials.
       if (key === 'os.local') continue;
       const value = structuredClone(val);

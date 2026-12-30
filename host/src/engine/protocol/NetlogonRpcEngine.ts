@@ -20,7 +20,7 @@ import { NETLOGON_INTERFACE, NETLOGON_OPNUM, NTSTATUS, decodeReqChallenge, encod
 
 export const NETLOGON_RPC_PORT = 49160;
 
-type Reader = Pick<LabRepository, 'getLab'|'mutateLab'|'getSnapshot'>;
+type Reader = Pick<LabRepository, 'getLab'|'mutateLab'>;
 type Vault = Pick<MachineTrustVault, 'withPassword'|'rotatePair'|'deletePair'>;
 export interface NetlogonBinding {
   labId: string;
@@ -288,8 +288,8 @@ export function createNetlogonRpcEndpoint(
 // Endpoint mapper, service auto-start and real TCP listening are deferred.
 export async function registerDirectoryNetlogonEndpoint(registry: RpcEndpointRegistry, repository: Reader,
   vault: Vault, binding: NetlogonBinding, now: () => number = () => Date.now(),
-  passwordSet2Handler?: PasswordSet2Handler,
-  liveComputerName?: (machineId: string) => string | undefined): Promise<() => void> {
+  passwordSet2Handler: PasswordSet2Handler | undefined,
+  liveComputerName: (machineId: string) => string | undefined): Promise<() => void> {
   const pinned = { ...binding };
   if (!Number.isInteger(pinned.port) || pinned.port < 49152 || pinned.port > 65535) throw new Error('Expected dynamic Netlogon RPC port.');
   const initial = await repository.getLab(pinned.labId);
@@ -345,16 +345,7 @@ export async function registerDirectoryNetlogonEndpoint(registry: RpcEndpointReg
       ctx.path.destinationInterfaceId !== pinned.interfaceId || ctx.path.destinationAddress !== pinned.address ||
       ctx.path.destinationPort !== pinned.port || machineId === pinned.machineId || !ready(lab, machineId) ||
       member?.adminState !== 'up' || !member.addresses.some(a => a.address === ctx.path.sourceAddress)) return null;
-    let rawName: unknown;
-    if (liveComputerName) {
-      rawName = liveComputerName(machineId);
-    } else {
-      const snapshot = await repository.getSnapshot(pinned.labId, machineId).catch(() => null);
-      if (!snapshot || snapshot.machineId !== machineId) return null;
-      const system = snapshot.data.system;
-      rawName = system && typeof system === 'object' && !Array.isArray(system)
-        ? (system as Record<string, unknown>).computerName : undefined;
-    }
+    const rawName = liveComputerName(machineId);
     if (typeof rawName !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(rawName.trim())
       || /^\d+$/.test(rawName.trim())) return null;
     return { labId: pinned.labId, domainId: dc.domainId, domainControllerId: dc.id, machineId,

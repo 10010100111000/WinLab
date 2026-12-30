@@ -31,16 +31,6 @@ class DraftLabRepository {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found: ' + labId);
     return structuredClone(this.lab);
   }
-  async getSnapshot(labId: string, machineId: string) {
-    if (labId !== this.lab.metadata.id) throw new Error('Lab not found: ' + labId);
-    const machine = this.lab.blueprint.machines[machineId];
-    if (!machine) return null;
-    return {
-      machineId, providerId: 'winlab' as const, schemaVersion: 1 as const, revision: 1,
-      capturedAt: Date.now(),
-      data: { meta: {}, system: { computerName: machine.displayName } }
-    };
-  }
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found: ' + labId);
     const draft = structuredClone(this.lab);
@@ -136,7 +126,7 @@ export class LabSetupContext {
       new DcLocatorEngine(this.dnsServiceEngine),
       new CldapEngine(repo, this.networkEngine));
     this.domainJoinEngine = new DomainJoinEngine(
-      repo, locator, this.authenticationEngine, this.machineTrustVault, now);
+      repo, locator, this.authenticationEngine, this.machineTrustVault, now, id => this.lab.blueprint.machines[id]?.displayName);
     this.kerberosKdcEngine = new KerberosKdcEngine(
       repo, this.networkEngine, kerberosKeyVault, now, undefined, this.machineTrustVault);
     this.rpcEngine = new RpcEngine(this.networkEngine, this.rpcRegistry);
@@ -252,7 +242,7 @@ export class LabSetupContext {
       this.rpcRegistry, this.repository as unknown as LabRepository, this.machineTrustVault, {
         labId: this.labId, domainControllerId: dc.id, machineId: options.dcMachineId,
         interfaceId: nic.interfaceId, address, port: NETLOGON_RPC_PORT
-      }, this.now);
+      }, this.now, undefined, id => this.lab.blueprint.machines[id]?.displayName);
     try {
       unwrap(await this.domainJoinEngine.join(
         this.rpcEngine, NETLOGON_RPC_PORT, this.labId, machineId, runtimeId, {

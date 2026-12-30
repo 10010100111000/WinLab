@@ -211,7 +211,7 @@ describe('MachineNetworkStack', () => {
 });
 
 describe('MachineKernel', () => {
-  it('mounts role plugins, boots auto services, wipes RAM volatile state on shutdown, and preserves persistent snapshot', async () => {
+  it('mounts role plugins, boots auto services, wipes RAM volatile state on shutdown, and preserves durable configuration', async () => {
     const machine = new MachineKernel({
       id: 'dc01',
       kind: 'windows-server',
@@ -255,11 +255,11 @@ describe('MachineKernel', () => {
     });
     machine.setExtensionState('dns.zones', ['contoso.local']);
 
-    const snap = machine.exportPersistentSnapshot();
+    const snap = machine.exportConfiguration();
     expect(snap.installedRoles).toEqual(['dns']);
     expect(snap.services['dns']).toEqual({ startupType: 'auto' });
     expect(snap.extensions['dns.zones']).toEqual(['contoso.local']);
-    // Volatile state must never appear in persistent snapshot
+    // Volatile state must never appear in durable configuration
     expect('powerState' in snap).toBe(false);
 
     await machine.shutdown();

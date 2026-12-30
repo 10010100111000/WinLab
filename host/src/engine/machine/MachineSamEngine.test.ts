@@ -28,7 +28,6 @@ class MemoryLabRepository {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     return structuredClone(this.lab);
   }
-  async getSnapshot() { return null; }
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     const draft = structuredClone(this.lab);

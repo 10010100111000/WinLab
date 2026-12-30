@@ -122,7 +122,6 @@ export interface MachineRuntimeStateBase {
 
 export interface LegacyIsolatedMachineRuntimeState extends MachineRuntimeStateBase {
   ownershipMode: 'legacy-isolated';
-  providerSnapshotRevision: number;
 }
 
 export interface CanonicalMachineRuntimeState extends MachineRuntimeStateBase {
@@ -145,7 +144,6 @@ export interface MachineRecord extends MachineDefinition {
   bootState: OsBootState;
   ownershipMode: MachineOwnershipMode;
   revision: number;
-  providerSnapshotRevision: number;
 }
 
 export interface NetworkInterfaceDefinition {
@@ -751,7 +749,6 @@ export function getMachineRecord(lab: LabRecord, machineId: MachineId): MachineR
     bootState: runtime.bootState,
     ownershipMode: runtime.ownershipMode,
     revision: runtime.revision,
-    providerSnapshotRevision: runtime.ownershipMode === 'legacy-isolated' ? runtime.providerSnapshotRevision : 0
   };
 }
 

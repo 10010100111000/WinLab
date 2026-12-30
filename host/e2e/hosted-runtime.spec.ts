@@ -208,11 +208,6 @@ test('two WinLab Server runtimes keep independent state across switch and reload
       return [ws.state.meta.oobeDone, ws.sys.name];
     })).toEqual([true, name]);
   }
-  async function saveActiveMachine() {
-    await page.locator('.machine-tab.active [aria-label^="Machine actions"]').click();
-    await page.getByRole('button', { name: 'Take snapshot' }).click();
-    await expect(page.locator('.toast.show')).toContainText('Saved snapshot for');
-  }
   await expectProvisioned(runtime, 'SERVER01');
   const hostedUserRights = await runtime.evaluate(() => {
     const ws = (window as typeof window & { WS: any }).WS;
@@ -439,7 +434,6 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   });
   await renameAndRestart(runtime, 'DC01');
   await expectNoLegacySharedStorage(runtime);
-  await saveActiveMachine();
   await expectPersistedPowerState(page, 'server-01', 'running');
 
   // Switch to SERVER02. It must receive a fresh default OS state, not SERVER01's snapshot.
@@ -448,11 +442,10 @@ test('two WinLab Server runtimes keep independent state across switch and reload
   await expectProvisioned(runtime, 'SERVER02');
   await renameAndRestart(runtime, 'WS01');
   await expectNoLegacySharedStorage(runtime);
-  await saveActiveMachine();
   await expectPersistedPowerState(page, 'server-02', 'running');
 
   // Active Machine is transient Lab Session state; reload selects the first Machine by default.
-  // Both Machine Provider Snapshots and the canonical Lab Network must survive the reload.
+  // Machine settings and the lab network must survive the reload.
   await page.reload();
   runtime = await getRuntimeFrame(page, 'server-01');
   await expect(runtime.locator('#overlays .overlay.lock')).toBeVisible();

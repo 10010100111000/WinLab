@@ -60,16 +60,6 @@ class MemoryLabRepository {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     return structuredClone(this.lab);
   }
-  async getSnapshot(labId: string, machineId: string) {
-    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
-    const machine = this.lab.blueprint.machines[machineId];
-    if (!machine) return null;
-    return {
-      machineId, providerId: 'winlab' as const, schemaVersion: 1 as const, revision: 1,
-      capturedAt: 1_800_000_000_000,
-      data: { meta: {}, system: { computerName: machineId === 'server-01' ? 'MEMBER01' : machine.displayName } }
-    };
-  }
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     const draft = structuredClone(this.lab);
@@ -802,7 +792,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const trustVault = new MachineTrustVault(new IndexedDbMachineTrustStorage(new IDBFactory()));
     const join = new DomainJoinEngine(repository as unknown as LabRepository,
       new CldapDcLocator(new DcLocatorEngine(protocol), new CldapEngine(repository as unknown as LabRepository, network)),
-      auth, trustVault, () => now);
+      auth, trustVault, () => now, () => 'MEMBER01');
     const preflight = () => join.preflight(labId, 'server-01', clientRuntimeId, { domainDnsName: domain.dnsName });
     const status = () => join.status(labId, 'server-01', clientRuntimeId, {});
     expect(await status()).toMatchObject({ ok: true, result: { kind: 'workgroup', joined: false } });
@@ -865,7 +855,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     const registry=new RpcEndpointRegistry();
     const unregister=await registerDirectoryNetlogonEndpoint(registry,repository as unknown as LabRepository,trustVault,{
       labId,domainControllerId:dc.id,machineId:'server-02',interfaceId:'nic-server-02',address:'192.168.10.11',port:49160
-    },()=>now);
+    },()=>now,undefined,()=>'MEMBER01');
     const rpc=new RpcEngine(network,registry);
     let nrpcSequence=0;
     const nrpc=()=>negotiateNetlogonRpc(rpc,trustVault,scope,pending.machineTrustRef!,{
@@ -906,7 +896,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     // Use the already-validated CLDAP result so the concurrent writes race
     // at the Lab transaction boundary, not on independent DNS/ARP side effects.
     const stableJoin=new DomainJoinEngine(repository as unknown as LabRepository,
-      {locate:async()=>({ok:true,result:{selected}})} as any,auth,trustVault,()=>now);
+      {locate:async()=>({ok:true,result:{selected}})} as any,auth,trustVault,()=>now,()=>'MEMBER01');
     const concurrentEnable=await Promise.all([
       stableJoin.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-a'),
       stableJoin.enableAccount(labId,'server-01',clientRuntimeId,enableArgs,'corr-enable-concurrent-b')

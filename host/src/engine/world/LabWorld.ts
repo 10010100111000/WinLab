@@ -1,7 +1,7 @@
 import {
   MachineKernel,
   type MachineInitOptions,
-  type MachinePersistentSnapshot
+  type MachineConfiguration
 } from '../machine/MachineKernel';
 import {
   InMemoryPersistenceDriver,
@@ -11,20 +11,13 @@ import {
 } from './PersistenceQueue';
 import { VirtualNetwork, type NetworkSegmentSpec } from './VirtualNetwork';
 
-export interface WorldPersistentSnapshot {
+export interface WorldConfiguration {
   readonly schemaVersion: 1;
   readonly id: string;
   readonly name: string;
-  /**
-   * Hash of the LabPackageSpec this snapshot was provisioned from
-   * (see specHashFor in UnifiedProvisioner). Absent on snapshots written
-   * by older builds; a baseline whose hash is absent or differs from the
-   * current spec must be rebuilt instead of restored.
-   */
-  readonly specHash?: string;
   readonly capabilities: string[];
   readonly segments: NetworkSegmentSpec[];
-  readonly machines: Record<string, MachinePersistentSnapshot>;
+  readonly machines: Record<string, MachineConfiguration>;
   readonly updatedAt: number;
 }
 
@@ -53,8 +46,8 @@ export interface LabWorldOptions {
   readonly id: string;
   readonly name?: string;
   readonly capabilities?: readonly string[];
-  readonly specHash?: string;
-  readonly persistenceDriver?: PersistenceDriver<WorldPersistentSnapshot>;
+  readonly deferPersistence?: boolean;
+  readonly persistenceDriver?: PersistenceDriver<WorldConfiguration>;
   readonly persistenceOptions?: PersistenceQueueOptions;
 }
 
@@ -68,15 +61,14 @@ export class LabWorld {
   readonly id: string;
   readonly name: string;
   readonly network: VirtualNetwork;
-  readonly persistence: PersistenceQueue<WorldPersistentSnapshot>;
+  readonly persistence: PersistenceQueue<WorldConfiguration>;
 
-  private specHashValue: string | undefined;
   private readonly capabilitiesSet: Set<string>;
   private readonly machines = new Map<string, MachineKernel>();
   private readonly machineUnsubscribers = new Map<string, () => void>();
   private readonly listeners = new Map<LabWorldEventTopic, Set<LabWorldEventListener<LabWorldEventTopic>>>();
   private currentActiveMachineId: string | null = null;
-  private isHydrating = false;
+  private persistenceEnabled: boolean;
 
   constructor(options: LabWorldOptions) {
     if (!options.id.trim()) {
@@ -84,17 +76,13 @@ export class LabWorld {
     }
     this.id = options.id;
     this.name = options.name ?? options.id;
-    this.specHashValue = options.specHash;
+    this.persistenceEnabled = !options.deferPersistence;
     this.capabilitiesSet = new Set((options.capabilities ?? []).map(c => c.trim().toLowerCase()));
     this.network = new VirtualNetwork();
-    this.persistence = new PersistenceQueue<WorldPersistentSnapshot>(
-      options.persistenceDriver ?? new InMemoryPersistenceDriver<WorldPersistentSnapshot>(),
+    this.persistence = new PersistenceQueue<WorldConfiguration>(
+      options.persistenceDriver ?? new InMemoryPersistenceDriver<WorldConfiguration>(),
       options.persistenceOptions
     );
-  }
-
-  get specHash(): string | undefined {
-    return this.specHashValue;
   }
 
   get capabilities(): readonly string[] {
@@ -116,9 +104,7 @@ export class LabWorld {
     this.network.attachMachine(machine);
 
     const offDirty = machine.events.on('persisted:dirty', () => {
-      if (!this.isHydrating) {
-        this.schedulePersistence();
-      }
+      this.schedulePersistence();
     });
     this.machineUnsubscribers.set(machine.id, offDirty);
 
@@ -127,9 +113,7 @@ export class LabWorld {
     }
 
     this.emit('machine:added', { worldId: this.id, machineId: machine.id });
-    if (!this.isHydrating) {
-      this.schedulePersistence();
-    }
+    this.schedulePersistence();
     return machine;
   }
 
@@ -164,9 +148,7 @@ export class LabWorld {
     }
 
     this.emit('machine:removed', { worldId: this.id, machineId });
-    if (!this.isHydrating) {
-      this.schedulePersistence();
-    }
+    this.schedulePersistence();
     return true;
   }
 
@@ -209,18 +191,17 @@ export class LabWorld {
     }
   }
 
-  // --- Persistence Snapshot Export & Hydration ---
+  // --- Durable configuration ---
 
-  exportPersistentSnapshot(): WorldPersistentSnapshot {
-    const machines: Record<string, MachinePersistentSnapshot> = {};
+  exportConfiguration(): WorldConfiguration {
+    const machines: Record<string, MachineConfiguration> = {};
     for (const [id, machine] of this.machines.entries()) {
-      machines[id] = machine.exportPersistentSnapshot();
+      machines[id] = machine.exportConfiguration();
     }
     return {
       schemaVersion: 1,
       id: this.id,
       name: this.name,
-      ...(this.specHashValue !== undefined ? { specHash: this.specHashValue } : {}),
       capabilities: [...this.capabilitiesSet],
       segments: this.network.listSegments(),
       machines,
@@ -228,50 +209,36 @@ export class LabWorld {
     };
   }
 
-  /**
-   * Restores durable configuration from a WorldPersistentSnapshot into RAM.
-   * All restored machines start in 'stopped' state (RAM volatile state is fresh);
-   * call machine.boot() or world.bootAll() to bring them online.
-   */
-  async restoreFromSnapshot(snapshot: WorldPersistentSnapshot): Promise<void> {
-    if (snapshot.id !== this.id) {
-      throw new Error(`Snapshot world id "${snapshot.id}" does not match "${this.id}".`);
-    }
+  enablePersistence(): void {
+    this.persistenceEnabled = true;
+  }
+
+  async dispose(): Promise<void> {
+    this.persistenceEnabled = false;
     this.persistence.cancelAll();
-    this.specHashValue = snapshot.specHash;
-    this.isHydrating = true;
-    try {
-      // Shut down and clear existing machines
-      for (const machineId of [...this.machines.keys()]) {
-        await this.removeMachine(machineId);
-      }
-      for (const seg of this.network.listSegments()) {
-        this.network.removeSegment(seg.id);
-      }
+    await this.shutdownAll();
+    this.listeners.clear();
+  }
 
-      this.capabilitiesSet.clear();
-      for (const cap of snapshot.capabilities) {
-        this.capabilitiesSet.add(cap.trim().toLowerCase());
-      }
+  loadConfiguration(config: WorldConfiguration): void {
+    if (config.id !== this.id || this.machines.size || this.network.listSegments().length) {
+      throw new Error('Saved configuration requires a new world with the same lab ID.');
+    }
+    for (const seg of config.segments) {
+      this.network.addSegment(seg);
+    }
 
-      for (const seg of snapshot.segments) {
-        this.network.addSegment(seg);
-      }
-
-      for (const machineSnap of Object.values(snapshot.machines)) {
-        const machine = this.createMachine({
-          id: machineSnap.id,
-          displayName: machineSnap.displayName,
-          kind: machineSnap.kind,
-          osProfileId: machineSnap.osProfileId,
-          computerName: machineSnap.identity.computerName,
-          workgroup: machineSnap.identity.workgroup,
-          domain: machineSnap.identity.domain
-        });
-        machine.hydratePersistentSnapshot(machineSnap);
-      }
-    } finally {
-      this.isHydrating = false;
+    for (const machineConfig of Object.values(config.machines)) {
+      const machine = this.createMachine({
+        id: machineConfig.id,
+        displayName: machineConfig.displayName,
+        kind: machineConfig.kind,
+        osProfileId: machineConfig.osProfileId,
+        computerName: machineConfig.identity.computerName,
+        workgroup: machineConfig.identity.workgroup,
+        domain: machineConfig.identity.domain
+      });
+      machine.loadConfiguration(machineConfig);
     }
   }
 
@@ -296,7 +263,8 @@ export class LabWorld {
   }
 
   private schedulePersistence(): void {
-    this.persistence.schedule(this.id, () => this.exportPersistentSnapshot());
+    if (!this.persistenceEnabled) return;
+    this.persistence.schedule(this.id, () => this.exportConfiguration());
   }
 
   private emit<K extends LabWorldEventTopic>(topic: K, payload: LabWorldEventMap[K]): void {

@@ -40,7 +40,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
             dns: ['127.0.0.1']
           }
         ],
-        initialPower: 'stopped'
+        initialPower: 'running'
       },
       {
         id: 'ws-01',
@@ -58,7 +58,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
             dns: ['192.168.10.10']
           }
         ],
-        initialPower: 'stopped'
+        initialPower: 'running'
       }
     ]
   },

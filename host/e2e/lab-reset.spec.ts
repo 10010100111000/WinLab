@@ -8,7 +8,7 @@ test('an aborted reset reconnects the previous runtime', async ({ page }) => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, ...args) {
       const request = put.call(this, value, ...args);
-      if (this.name === 'labs-v2' && this.transaction.objectStoreNames.contains('snapshots')) {
+      if (this.name === 'labs-v2' && value.metadata?.generation > 0) {
         IDBObjectStore.prototype.put = put;
         request.onsuccess = () => this.transaction.abort();
       }

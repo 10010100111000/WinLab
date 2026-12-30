@@ -1,4 +1,4 @@
-import { RuntimeProviderSnapshotSchema, type RuntimeProviderSnapshot } from './snapshot-schema';
+import { IndexedDbConnection } from './IndexedDbConnection';
 import type {
   LabRecord,
   MachineDefinition,
@@ -9,16 +9,8 @@ import type {
 import { LabRecordSchema } from './lab-schema';
 
 const DB_NAME = 'adlab-host-v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const DEFAULT_LAB_ID = 'ad-lab-default';
-
-interface SnapshotRecord {
-  key: string;
-  labId: string;
-  machineId: string;
-  snapshot: RuntimeProviderSnapshot;
-  updatedAt: number;
-}
 
 interface MutationResult<T> {
   value: T;
@@ -94,7 +86,6 @@ function buildLab(
     osProfileVersion: string;
     powerState: 'stopped' | 'running' | 'starting' | 'stopping' | 'error';
     ownershipMode: 'legacy-isolated' | 'canonical';
-    providerSnapshotRevision?: number;
   }>
 ): LabRecord {
   const now = Date.now();
@@ -151,7 +142,6 @@ function buildLab(
         powerState: machine.powerState,
         bootState,
         ownershipMode: 'legacy-isolated',
-        providerSnapshotRevision: machine.providerSnapshotRevision || 0
       };
     }
     networkInterfaces[nicId] = {
@@ -377,60 +367,25 @@ export function migrateLabRecord(raw: unknown): { value: unknown; changed: boole
 }
 
 export class LabRepository {
-  private dbPromise: Promise<IDBDatabase> | null = null;
+  private readonly database = new IndexedDbConnection(DB_NAME, DB_VERSION, db => {
+    // Retain the v1 store for legacy lab migration.
+    if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'id' });
+    if (!db.objectStoreNames.contains('labs-v2')) db.createObjectStore('labs-v2', { keyPath: 'metadata.id' });
+    if (db.objectStoreNames.contains('snapshots')) db.deleteObjectStore('snapshots');
+  });
   private readonly runtimeProjections = new Map<string, (lab: LabRecord) => void>();
 
   setRuntimeProjection(labId: string, project: (lab: LabRecord) => void): void {
     this.runtimeProjections.set(labId, project);
   }
 
-  async close(): Promise<void> {
-    if (this.dbPromise) {
-      const db = await this.dbPromise.catch(() => null);
-      db?.close();
-    }
-    this.dbPromise = null;
-  }
-
-  private openDb(): Promise<IDBDatabase> {
-    if (this.dbPromise) return this.dbPromise;
-    const promise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        // Keep the v1 "labs" store intact for migration. Lab Packages remain in the metadata.id-keyed labs-v2 store.
-        if (!db.objectStoreNames.contains('labs')) db.createObjectStore('labs', { keyPath: 'id' });
-        if (!db.objectStoreNames.contains('labs-v2')) db.createObjectStore('labs-v2', { keyPath: 'metadata.id' });
-        if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'key' });
-      };
-      request.onsuccess = () => {
-        const db = request.result;
-        db.onclose = () => {
-          if (this.dbPromise === promise) this.dbPromise = null;
-        };
-        db.onversionchange = () => {
-          db.close();
-          if (this.dbPromise === promise) this.dbPromise = null;
-        };
-        resolve(db);
-      };
-      request.onerror = () => {
-        if (this.dbPromise === promise) this.dbPromise = null;
-        reject(request.error || new Error('Could not open AD Lab IndexedDB.'));
-      };
-      request.onblocked = () => {
-        if (this.dbPromise === promise) this.dbPromise = null;
-        reject(new Error('AD Lab IndexedDB upgrade is blocked by another open tab.'));
-      };
-    });
-    this.dbPromise = promise;
-    return promise;
+  close(): Promise<void> {
+    return this.database.close();
   }
 
   async loadOrCreateDefault(): Promise<LabRecord> {
-    const db = await this.openDb();
+    const transaction = await this.database.transaction(['labs', 'labs-v2'], 'readwrite');
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction(['labs', 'labs-v2'], 'readwrite');
       const currentStore = transaction.objectStore('labs-v2');
       const legacyStore = transaction.objectStore('labs');
       const request = currentStore.get(DEFAULT_LAB_ID);
@@ -477,9 +432,8 @@ export class LabRepository {
   }
 
   async getLab(labId: string): Promise<LabRecord> {
-    const db = await this.openDb();
+    const transaction = await this.database.transaction('labs-v2', 'readwrite');
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('labs-v2', 'readwrite');
       const store = transaction.objectStore('labs-v2');
       const request = store.get(labId);
       let result: LabRecord | null = null;
@@ -522,9 +476,8 @@ export class LabRepository {
    */
   async saveLab(lab: LabRecord): Promise<boolean> {
     const parsed = LabRecordSchema.parse(lab);
-    const db = await this.openDb();
+    const transaction = await this.database.transaction('labs-v2', 'readwrite');
     return new Promise<boolean>((resolve, reject) => {
-      const transaction = db.transaction('labs-v2', 'readwrite');
       const store = transaction.objectStore('labs-v2');
       const request = store.get(parsed.metadata.id);
       let written = false;
@@ -549,9 +502,8 @@ export class LabRepository {
   }
 
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => MutationResult<T>): Promise<T> {
-    const db = await this.openDb();
+    const transaction = await this.database.transaction('labs-v2', 'readwrite');
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction('labs-v2', 'readwrite');
       const store = transaction.objectStore('labs-v2');
       const request = store.get(labId);
       let output: T | undefined;
@@ -581,124 +533,21 @@ export class LabRepository {
     });
   }
 
-  async getSnapshot(labId: string, machineId: string): Promise<RuntimeProviderSnapshot | null> {
-    const db = await this.openDb();
-    const key = labId + ':' + machineId;
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction('snapshots', 'readonly');
-      const request = transaction.objectStore('snapshots').get(key);
-      request.onsuccess = () => {
-        const record = request.result as SnapshotRecord | undefined;
-        if (!record) {
-          resolve(null);
-          return;
-        }
-        const parsed = RuntimeProviderSnapshotSchema.safeParse(record.snapshot);
-        if (!parsed.success) {
-          reject(new Error(record.snapshot?.data?.ad != null
-            ? 'Stored Machine snapshot contains a standalone AD directory. Hosted migration is not supported; the stored snapshot has been preserved.'
-            : 'Stored Runtime Provider Snapshot failed schema validation.'));
-          return;
-        }
-        resolve(parsed.data);
-      };
-      request.onerror = () => reject(request.error || new Error('Could not read the Machine snapshot.'));
-    });
-  }
-
-  async saveSnapshot(labId: string, snapshotInput: RuntimeProviderSnapshot): Promise<void> {
-    const snapshot = RuntimeProviderSnapshotSchema.parse(snapshotInput);
-    const db = await this.openDb();
-    const key = labId + ':' + snapshot.machineId;
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('snapshots', 'readwrite');
-      const store = transaction.objectStore('snapshots');
-      const request = store.get(key);
-
-      request.onsuccess = () => {
-        const current = request.result as SnapshotRecord | undefined;
-        if (current && current.snapshot.revision > snapshot.revision) return;
-        if (current && current.snapshot.revision === snapshot.revision) {
-          if (JSON.stringify(current.snapshot) !== JSON.stringify(snapshot)) {
-            transaction.abort();
-            reject(new Error('Conflicting Runtime snapshots use the same revision.'));
-          }
-          return;
-        }
-        const record: SnapshotRecord = {
-          key,
-          labId,
-          machineId: snapshot.machineId,
-          snapshot,
-          updatedAt: Date.now()
-        };
-        store.put(record);
-      };
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error || new Error('Could not persist the Machine snapshot.'));
-      transaction.onabort = () => reject(transaction.error || new Error('Machine snapshot transaction was aborted.'));
-    });
-  }
-
-  async deleteSnapshotsForLab(labId: string): Promise<void> {
-    await this.clearLabSnapshots(labId);
-  }
-
   async resetLab(lab: LabRecord): Promise<LabRecord> {
-    const baseline = LabRecordSchema.parse(lab);
-    baseline.metadata.updatedAt = Date.now();
-    await this.clearLabSnapshots(baseline.metadata.id, baseline);
-    return baseline;
-  }
-
-  private async clearLabSnapshots(labId: string, baseline?: LabRecord): Promise<void> {
-    const db = await this.openDb();
-    await new Promise<void>((resolve, reject) => {
-      const stores = baseline ? ['snapshots', 'labs-v2'] : ['snapshots'];
-      const transaction = db.transaction(stores, 'readwrite');
-      const store = transaction.objectStore('snapshots');
-
-      const deleteSnapshotsThenCommitBaseline = () => {
-        const request = store.openCursor();
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) {
-            // Commit the replacement and all deletions together, including on write failure.
-            if (baseline) transaction.objectStore('labs-v2').put(baseline);
-            return;
-          }
-          const record = cursor.value as SnapshotRecord;
-          if (record && record.labId === labId) {
-            cursor.delete();
-          }
-          cursor.continue();
-        };
-        request.onerror = () => {
-          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
-        };
+    const fresh = LabRecordSchema.parse(lab);
+    fresh.metadata.updatedAt = Date.now();
+    const transaction = await this.database.transaction('labs-v2', 'readwrite');
+    return new Promise((resolve, reject) => {
+      const store = transaction.objectStore('labs-v2');
+      const request = store.get(fresh.metadata.id);
+      request.onsuccess = () => {
+        // Reject later writes from the previous lab instance.
+        const current = request.result as LabRecord | undefined;
+        fresh.metadata.generation = Math.max(current?.metadata?.generation ?? 0, fresh.metadata.generation ?? 0) + 1;
+        store.put(fresh);
       };
-
-      if (baseline) {
-        // Advance the reset epoch past whatever is currently stored, in the
-        // same transaction that replaces the record. Any whole-record copy
-        // read before this reset carries a lower generation and saveLab
-        // will drop it instead of resurrecting pre-reset state.
-        const currentRequest = transaction.objectStore('labs-v2').get(labId);
-        currentRequest.onsuccess = () => {
-          const current = currentRequest.result as LabRecord | undefined;
-          baseline.metadata.generation =
-            Math.max(current?.metadata?.generation ?? 0, baseline.metadata.generation ?? 0) + 1;
-          deleteSnapshotsThenCommitBaseline();
-        };
-        currentRequest.onerror = () => {
-          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
-        };
-      } else {
-        deleteSnapshotsThenCommitBaseline();
-      }
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error || new Error('Could not delete Machine snapshots.'));
-      transaction.onabort = () => reject(transaction.error || new Error('Delete snapshots transaction was aborted.'));
+      transaction.oncomplete = () => resolve(fresh);
+      transaction.onabort = () => reject(transaction.error ?? new Error('Lab reset aborted.'));
     });
   }
 }

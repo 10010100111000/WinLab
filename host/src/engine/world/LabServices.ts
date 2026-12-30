@@ -188,11 +188,11 @@ export class LabServices {
     await this.readyPromise;
   }
 
-  async clearVaultsForLab(labId: string): Promise<void> {
+  static async clearVaultsForLab(labId: string, current: LabServices | null): Promise<void> {
     await Promise.all([
-      this.secretVault.clearLab(labId),
-      this.kerberosKeyVault.clearLab(labId),
-      this.machineTrustVault.clearLab(labId)
+      (current?.secretVault ?? new SecretVault()).clearLab(labId),
+      (current?.kerberosKeyVault ?? new KerberosKeyVault()).clearLab(labId),
+      (current?.machineTrustVault ?? new MachineTrustVault()).clearLab(labId)
     ]);
   }
 
