@@ -51,7 +51,7 @@
     'Recycle Bin': '回收站', 'This PC': '此电脑', 'File Explorer': '文件资源管理器',
     'Task Manager': '任务管理器', 'Control Panel': '控制面板', 'Windows PowerShell': 'Windows PowerShell',
     'Command Prompt': '命令提示符', 'Notepad': '记事本', 'Registry Editor': '注册表编辑器',
-    'View': '查看', 'Sort by': '排序方式', 'Group by': '分组依据', 'Refresh desktop': '刷新',
+    'View': '查看', 'Show': '显示', 'File name extensions': '文件扩展名', 'Hidden items': '隐藏的项目', 'Sort by': '排序方式', 'Group by': '分组依据', 'Refresh desktop': '刷新',
     'Display settings': '显示设置', 'Personalize': '个性化', 'Open in Terminal': '在终端中打开',
     'Show more options': '显示更多选项', 'Pinned': '已固定', 'Recommended': '推荐的项目',
     'All apps': '所有应用', 'Power': '电源', 'Notifications': '通知', 'Quick settings': '快速设置',
@@ -3065,8 +3065,10 @@
     if (!el || el.nodeType !== 1) return false;
     if (SKIP_TAGS.has(el.tagName)) return true;
     if (el.getAttribute && el.getAttribute('contenteditable') === 'true') return true;
-    if (el.classList && (el.classList.contains('term-out')
+    if (el.classList && (el.classList.contains('term')
+      || el.classList.contains('term-out')
       || el.classList.contains('term-line')
+      || el.classList.contains('term-scroll')
       || el.classList.contains('term-progress'))) return true;
     return false;
   }
@@ -3086,7 +3088,7 @@
   const EXCLUDE_ATTR = 'data-i18n-exclude';
   function isExcluded(node) {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
-    return !!(el && el.closest && el.closest('[' + EXCLUDE_ATTR + ']'));
+    return !!(el && el.closest && el.closest('[' + EXCLUDE_ATTR + ']')) || inSkippedScope(node);
   }
 
   // Revert chrome attributes (title/placeholder/aria-label) that were
@@ -3210,15 +3212,15 @@
     if (!scope.querySelectorAll) return;
     scope.querySelectorAll('[data-i18n]').forEach(el => {
       const key = el.getAttribute('data-i18n');
-      if (key != null && !el.children.length) el.textContent = isExcluded(el) ? key : t(key);
+      if (key != null && !el.children.length) el.textContent = isExcluded(el) || inSkippedScope(el) ? key : t(key);
     });
     scope.querySelectorAll('[data-i18n-title]').forEach(el => {
       const key = el.getAttribute('data-i18n-title');
-      if (key != null) el.title = isExcluded(el) ? key : t(key);
+      if (key != null) el.title = isExcluded(el) || inSkippedScope(el) ? key : t(key);
     });
     scope.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
       const key = el.getAttribute('data-i18n-placeholder');
-      if (key != null) el.placeholder = isExcluded(el) ? key : t(key);
+      if (key != null) el.placeholder = isExcluded(el) || inSkippedScope(el) ? key : t(key);
     });
     // Fallback for unbound rendered UI text (direct textContent/innerHTML).
     // Inside an English-only scope the text is left exactly as written

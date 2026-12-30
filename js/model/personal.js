@@ -35,7 +35,8 @@
       taskbarAlign: 'left', taskbarSearch: 'box',
       background: { kind: 'picture', picture: 'img0', color: '#0063b1' },
       desktop: { showIcons: true, iconSize: 'medium', sortBy: 'name', autoArrange: true },
-      notifications: true, dnd: false, runMru: [], snap: { ...SNAP_DEFAULTS }
+      notifications: true, dnd: false, runMru: [], snap: { ...SNAP_DEFAULTS },
+      explorer: { showHidden: false, showExtensions: false }
     };
   });
 
@@ -74,6 +75,7 @@
     }
     if (patch.power) p.power = { ...power(), ...patch.power };
     if (patch.snap) p.snap = { ...snap(), ...patch.snap };
+    if (patch.explorer) p.explorer = { ...explorerView(), ...patch.explorer };
     for (const k of ['mode', 'appMode', 'accent', 'accentOnTaskbar', 'transparency', 'taskbarAlign', 'taskbarSearch', 'notifications', 'dnd']) if (patch[k] !== undefined) p[k] = patch[k];
     if (p.mode === 'light') p.accentOnTaskbar = false; // only available in dark mode, as on Windows
     WS.store.changed('personal');
@@ -121,6 +123,8 @@
 
   /** Snap preferences (older saved states have none: they get the defaults). */
   const power = () => ({ ...POWER_DEFAULTS, ...P().power });
+  /** Explorer View > Show options (HKCU Explorer\Advanced Hidden / HideFileExt; older saves get the Windows defaults). */
+  const explorerView = () => ({ showHidden: false, showExtensions: false, ...(P().explorer || {}) });
   const snap = () => ({ ...SNAP_DEFAULTS, ...(P().snap || {}) });
 
   /** The Run box remembers what was typed, newest first (HKCU\...\Explorer\RunMRU keeps 26). */
@@ -134,5 +138,5 @@
 
   WS.store.on('change:personal', apply);
   WS.store.on('change:gpresult', apply);
-  WS.personal = { PICTURES, COLORS, DEFAULT_ACCENT, SNAP_DEFAULTS, get: () => P(), set, snap, power, managed, policyWallpaper, background, backgroundCss, apply, shade, addRun };
+  WS.personal = { PICTURES, COLORS, DEFAULT_ACCENT, SNAP_DEFAULTS, get: () => P(), set, snap, power, explorerView, managed, policyWallpaper, background, backgroundCss, apply, shade, addRun };
 })();

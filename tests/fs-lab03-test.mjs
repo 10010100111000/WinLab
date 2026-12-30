@@ -127,8 +127,15 @@ test('Lab 03: attributes, timestamps, copy and real hashes', async () => {
     /DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F/);
   assert.match(await w.ps('Get-FileHash -LiteralPath .\\reports\\abc.txt -Algorithm SHA384'),
     /CB00753F45A35E8BB5A03D699AC65007272C32AB0EDED1631A8B605A43FF5BED8086072BA1E7CC2358BAECA134C825A7/);
-  // A stand-in system binary has no modelled bytes: explicit error, never an invented hash.
-  assert.match(await w.ps('Get-FileHash -LiteralPath C:\\Windows\\System32\\cmd.exe'), /not modelled/);
+  // A seeded stand-in binary hashes its real seeded bytes: stable across
+  // reads, identical for a copy, different for another binary, MZ header.
+  const cmdHash = (await w.ps('Get-FileHash -LiteralPath C:\\Windows\\System32\\cmd.exe')).match(/[0-9A-F]{64}/)[0];
+  assert.equal((await w.ps('Get-FileHash -LiteralPath C:\\Windows\\System32\\cmd.exe')).match(/[0-9A-F]{64}/)[0], cmdHash);
+  await w.ps('Copy-Item -LiteralPath C:\\Windows\\System32\\cmd.exe -Destination .\\reports\\cmd-copy.exe');
+  assert.equal((await w.ps('Get-FileHash -LiteralPath .\\reports\\cmd-copy.exe')).match(/[0-9A-F]{64}/)[0], cmdHash);
+  assert.notEqual((await w.ps('Get-FileHash -LiteralPath C:\\Windows\\System32\\notepad.exe')).match(/[0-9A-F]{64}/)[0], cmdHash);
+  assert.equal(w.WS.fs.readBytes('C:\\Windows\\System32\\cmd.exe').length, w.WS.fs.stat('C:\\Windows\\System32\\cmd.exe').size);
+  assert.match(await w.ps('Format-Hex -LiteralPath C:\\Windows\\System32\\cmd.exe | Select-Object -First 1'), /4D 5A/);
 });
 
 test('Lab 03: alternate data streams', async () => {
@@ -167,6 +174,11 @@ test('Lab 03: hard links share one file record; junctions resolve without loopin
   const listed = await w.ps('fsutil hardlink list C:\\WinLab\\Filesystem\\reports\\original.txt');
   assert.match(listed, /reports\\alias\.txt/);
   assert.match(listed, /reports\\original\.txt/);
+  // Symmetric from either name; a single-link file lists itself.
+  assert.equal(await w.ps('fsutil hardlink list C:\\WinLab\\Filesystem\\reports\\alias.txt'), listed);
+  await w.ps("Set-Content -LiteralPath .\\reports\\single.txt -Value 'one'");
+  assert.match(await w.ps('fsutil hardlink list C:\\WinLab\\Filesystem\\reports\\single.txt'),
+    /C:\\WinLab\\Filesystem\\reports\\single\.txt/);
   // Attributes and streams are on the shared record, visible through either name.
   await w.ps("Set-Content -LiteralPath .\\reports\\alias.txt -Stream training -Value 'via alias'");
   assert.match(await w.ps('Get-Content -LiteralPath .\\reports\\original.txt -Stream training'), /via alias/);
@@ -271,4 +283,16 @@ test('Lab 03: review fixture is seeded only for the windows-filesystem lab', asy
   // A fresh machine (lab reset) re-seeds the fixture.
   const reset = loadWorld(null, 'windows-filesystem');
   assert.equal(reset.WS.fs.exists(`${review}\\internal-notes.txt`), true);
+});
+
+test('Lab 03: preset account profile folder matches USERPROFILE', async () => {
+  const w = loadWorld();
+  assert.equal(w.WS.fs.exists('C:\\Users\\labadmin'), false);
+  assert.equal(w.WS.fs.ensureProfile('labadmin'), 'C:\\Users\\labadmin');
+  assert.equal(w.WS.fs.isDir('C:\\Users\\labadmin\\Desktop'), true);
+  assert.equal(w.WS.fs.isDir('C:\\Users\\labadmin\\AppData\\Roaming'), true);
+  // Idempotent, and files in the profile survive a repeat sign-in.
+  w.WS.fs.writeFile('C:\\Users\\labadmin\\note.txt', 'keep');
+  w.WS.fs.ensureProfile('labadmin');
+  assert.equal(w.WS.fs.readFile('C:\\Users\\labadmin\\note.txt'), 'keep');
 });
