@@ -335,10 +335,6 @@ svg {
   transition: none;
 }
 
-.app-shell.dragging-divider iframe.runtime-frame {
-  pointer-events: none;
-}
-
 .divider {
   width: 4px;
   flex: none;
@@ -626,14 +622,6 @@ svg {
   height: 100%;
   position: relative;
   display: flex;
-}
-
-.runtime-container iframe.runtime-frame {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
-  background: #07090c;
 }
 
 .runtime-error-banner {

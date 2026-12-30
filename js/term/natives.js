@@ -279,12 +279,18 @@
     }
     if (!target) { io.writeLine('IP address must be specified.'); return 1; }
     {
+      let destIp = target;
       if (!U.isValidIp(target)) {
-        io.writeLine(`Ping request could not find host ${target}. DNS resolution is not implemented in Network Engine v1.`);
-        return 1;
+        const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
+        const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
+        if (!addr) {
+          io.writeLine(`Ping request could not find host ${target}. Please check the name and try again.`);
+          return 1;
+        }
+        destIp = addr;
       }
       io.writeLine('');
-      io.writeLine(`Pinging ${target} with ${size} bytes of data:`);
+      io.writeLine(`Pinging ${target}${destIp !== target ? ` [${destIp}]` : ''} with ${size} bytes of data:`);
       let sent = 0, recv = 0;
       const times = [];
       let stopped = false;
@@ -292,7 +298,7 @@
       for (let i = 0; i < limit; i++) {
         let reply = null;
         try {
-          const result = await WS.net.shared.ping(target, 1);
+          const result = await WS.net.shared.ping(destIp, 1);
           reply = result.replies && result.replies[0];
         } catch (error) {
           const code = error && error.code;

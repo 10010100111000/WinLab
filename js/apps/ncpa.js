@@ -311,7 +311,6 @@
         let r = d.dhcp ? N.setDhcp(a.name) : N.setStatic(a.name, { ip: d.ip, mask: d.mask, gateway: d.gateway });
         if (r.ok) r = d.dnsAuto && d.dhcp ? N.setDnsServers(a.name, null) : N.setDnsServers(a.name, d.dns);
         if (r.ok) r = N.setDnsClient(a.name, { suffix: d.suffix, register: d.register });
-        if (r.ok && d.dhcp) r = N.setAlternate(a.name, d.alt ? { ip: d.alt.ip, mask: d.alt.mask, gateway: d.alt.gateway, dns: d.alt.dns } : null);
         if (!r.ok) { await err(r.error); return false; }
         if (d.validate) await diagnose(a.name);
       }

@@ -99,6 +99,52 @@ export class VirtualNetwork {
   }
 
   /**
+   * Sends an ICMP Echo request from one Machine to a destination IP.
+   * Respects powerState, LPM routing, and outbound/inbound firewall hooks.
+   */
+  sendIcmpEcho(fromMachineId: string, dstIp: string): PortDispatchResult {
+    const sender = this.machines.get(fromMachineId);
+    if (!sender) {
+      return { accepted: false, code: 'HOST_UNREACHABLE', error: `Source machine "${fromMachineId}" is not attached to VirtualNetwork.` };
+    }
+    if (sender.powerState !== 'running') {
+      return { accepted: false, code: 'MACHINE_OFF', error: `Source machine "${fromMachineId}" is not running (state: ${sender.powerState}).` };
+    }
+    const route = sender.net.resolveRoute(dstIp);
+    if (!route) {
+      return { accepted: false, code: 'NO_ROUTE', error: `No route to host ${dstIp} from machine "${fromMachineId}".` };
+    }
+    const target = (route.kind === 'loopback' || route.kind === 'local')
+      ? sender
+      : this.findDestination(dstIp, route.kind, route.segmentId, route.nextHopIp)?.machine;
+    if (!target) {
+      return { accepted: false, code: 'HOST_UNREACHABLE', error: `Destination host ${dstIp} is unreachable from "${fromMachineId}".` };
+    }
+    if (target.powerState !== 'running') {
+      return { accepted: false, code: 'MACHINE_OFF', error: `Destination machine "${target.id}" is not running (state: ${target.powerState}).` };
+    }
+    const packet: PortPacket = {
+      protocol: 'udp',
+      srcMachineId: sender.id,
+      srcIp: route.srcIp,
+      srcPort: 0,
+      dstMachineId: target.id,
+      dstIp,
+      dstPort: 0,
+      payload: { icmp: 'echo' }
+    };
+    const outDecision = sender.net.evaluateOutbound(packet);
+    if (!outDecision.allowed) {
+      return { accepted: false, code: 'FIREWALL_BLOCKED', error: outDecision.reason ?? 'Blocked by outbound firewall hook.' };
+    }
+    const inDecision = target.net.evaluateInbound(packet);
+    if (!inDecision.allowed) {
+      return { accepted: false, code: 'FIREWALL_BLOCKED', error: inDecision.reason ?? 'Blocked by inbound firewall hook.' };
+    }
+    return { accepted: true, response: { targetMachineId: target.id, address: dstIp, ttl: 128, timeMs: 1 } };
+  }
+
+  /**
    * Sends a TCP/UDP packet from one Machine to a destination IP:port.
    */
   async send(

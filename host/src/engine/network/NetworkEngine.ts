@@ -391,7 +391,8 @@ function deliverTransportOperation(
   lab: LabRecord,
   request: HostUdpDeliveryRequest,
   now: number,
-  transport: 'udp' | 'tcp'
+  transport: 'udp' | 'tcp',
+  allowNextHop = false
 ): OperationOutcome {
   const machineId = request.sourceMachineId;
   const destination = request.destinationAddress;
@@ -418,7 +419,7 @@ function deliverTransportOperation(
       ? fail('InterfaceDown', 'The only matching connected route belongs to an administratively down NIC.', { destination })
       : fail('NoRoute', 'No route matches the transport destination IPv4 address.', { destination });
   }
-  if (route.nextHop) {
+  if (route.nextHop && !allowNextHop) {
     return fail('CommandNotSupported', 'Host on-link transport v1 does not forward through a Router or static next hop.', { routeId: route.id, nextHop: route.nextHop });
   }
   if (route.interface.kind !== 'machine-nic') {
@@ -443,6 +444,23 @@ function deliverTransportOperation(
   const segmentId = getSegmentId(lab, interfaceId);
   if (!segmentId) {
     return fail('HostUnreachable', 'The transport egress NIC is not attached to an active L2 Segment.', { interfaceId });
+  }
+
+  if (route.nextHop && allowNextHop) {
+    const path = {
+      sourceMachineId: machineId,
+      sourceInterfaceId: interfaceId,
+      sourceAddress: sourceAddress.address,
+      sourcePort: request.sourcePort,
+      destinationMachineId: '',
+      destinationInterfaceId: '',
+      destinationAddress: destination,
+      destinationPort: request.destinationPort,
+      segmentId,
+      payloadLength: request.payload.byteLength
+    };
+    addEvent(lab, machineId, transport === 'udp' ? 'network.udp.datagram.delivered' : 'network.tcp.pdu.delivered', path, now, request.correlationId);
+    return success(path, true);
   }
 
   const targets = getActiveEndpoints(lab, segmentId, destination);
@@ -844,7 +862,8 @@ export class NetworkEngine {
           lab,
           parsed.data,
           lab.runtimeState.clock.mode === 'manual' ? lab.runtimeState.clock.simulatedNow : this.now(),
-          transport
+          transport,
+          !!this.virtualNetwork
         );
         if (outcome.changed) {
           lab.runtimeState.networkRevision += 1;
@@ -862,9 +881,15 @@ export class NetworkEngine {
         const path = delivery.result;
         const packet = await this.virtualNetwork.send(path.sourceMachineId, path.destinationAddress, transport,
           path.destinationPort, parsed.data.payload,
-          { srcPort: path.sourcePort, response, receive, serviceName, expectedPeer: {
-            sourceIp: path.sourceAddress, destinationMachineId: path.destinationMachineId
-          } });
+          {
+            srcPort: path.sourcePort,
+            response,
+            receive,
+            serviceName,
+            ...(path.destinationMachineId
+              ? { expectedPeer: { sourceIp: path.sourceAddress, destinationMachineId: path.destinationMachineId } }
+              : {})
+          });
         if (!packet.accepted) return { ok: false, networkRevision: delivery.networkRevision,
           error: { code: packet.code ?? 'HOST_UNREACHABLE', message: packet.error ?? 'Network delivery rejected.' } };
       }
@@ -913,6 +938,63 @@ export class NetworkEngine {
           code: 'InvalidReference',
           message: 'A Runtime may issue Network Engine commands only for its bound Machine.',
           details: { callerMachineId, targetMachineId: parsed.data.target.machineId }
+        },
+        networkRevision: 0
+      };
+    }
+
+    if (parsed.data.operation === 'tcp.probe') {
+      if (!this.virtualNetwork) {
+        return {
+          ok: false,
+          error: { code: 'CommandNotSupported', message: 'TCP probe requires an attached VirtualNetwork.' },
+          networkRevision: 0
+        };
+      }
+      const { destination, port } = parsed.data.arguments;
+      const packet = await this.virtualNetwork.send(callerMachineId, destination, 'tcp', port, { probe: true });
+      const accepted = packet.accepted;
+      return {
+        ok: true,
+        result: {
+          destinationAddress: destination,
+          destinationPort: port,
+          tcpTestSucceeded: accepted,
+          code: accepted ? undefined : (packet.code ?? 'HOST_UNREACHABLE'),
+          message: accepted ? undefined : (packet.error ?? 'TCP probe rejected.')
+        },
+        networkRevision: 0
+      };
+    }
+
+    if (parsed.data.operation === 'icmp.echo' && this.virtualNetwork) {
+      const { destination, count = 4 } = parsed.data.arguments;
+      const replies: Array<{ sequence: number; timeMs: number; ttl: number; address: string }> = [];
+      let lastError: { code: string; message: string } | undefined;
+      for (let sequence = 1; sequence <= count; sequence++) {
+        const packet = this.virtualNetwork.sendIcmpEcho(callerMachineId, destination);
+        if (packet.accepted) {
+          replies.push({ sequence, timeMs: 1, ttl: 128, address: destination });
+        } else {
+          lastError = { code: packet.code ?? 'HOST_UNREACHABLE', message: packet.error ?? 'ICMP Echo failed.' };
+        }
+      }
+      if (!replies.length && lastError) {
+        return {
+          ok: false,
+          error: { code: lastError.code as NetworkEngineError['code'], message: lastError.message },
+          networkRevision: 0
+        };
+      }
+      return {
+        ok: true,
+        result: {
+          sourceMachineId: callerMachineId,
+          destinationAddress: destination,
+          sent: count,
+          received: replies.length,
+          lossPercent: Math.round(((count - replies.length) / count) * 100),
+          replies
         },
         networkRevision: 0
       };
