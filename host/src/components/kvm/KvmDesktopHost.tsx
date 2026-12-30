@@ -4,7 +4,7 @@ import type { HostPluginRegistry } from '../../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../../engine/world/LabWorld';
 import type { LabServices } from '../../engine/world/LabServices';
 import type { LabCredentialSpec } from '../../labs/schema';
-import { mountMachineDesktop } from '../../kvm/KvmDesktopBridge';
+import { mountMachineDesktop, type DesktopStartupPhase } from '../../kvm/KvmDesktopBridge';
 
 export interface KvmDesktopHostProps {
   world: LabWorld;
@@ -19,23 +19,34 @@ export interface KvmDesktopHostProps {
 function MachineDesktop({ machine, visible, world, registry, labServices, credentials, onError }:
   Omit<KvmDesktopHostProps, 'activeMachine' | 'onPowerOn'> & { machine: MachineKernel; visible: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const [powerState, setPowerState] = useState(machine.powerState);
-  const [bootGeneration, setBootGeneration] = useState(0);
+  const powerState = machine.powerState;
+  const [powerRevision, setPowerRevision] = useState(0);
+  const [startupPhase, setStartupPhase] = useState<DesktopStartupPhase>('loading');
 
   useEffect(() => machine.events.on('power:changed', ({ to: current }) => {
-    setPowerState(current);
-    if (current === 'running') {
-      setBootGeneration(n => n + 1);
-    }
+    if (current !== 'running') setStartupPhase('loading');
+    setPowerRevision(n => n + 1);
   }), [machine]);
   useEffect(() => {
     if (powerState !== 'running' || !host.current) return;
-    return mountMachineDesktop(host.current, { world, machine, registry, labServices, credentials, reportError: onError });
-  }, [powerState, bootGeneration, world, machine, registry, labServices, credentials, onError]);
+    setStartupPhase('loading');
+    return mountMachineDesktop(host.current, {
+      world, machine, registry, labServices, credentials, reportError: onError, onStartupPhase: setStartupPhase
+    });
+  }, [powerState, powerRevision, world, machine, registry, labServices, credentials, onError]);
 
   const shown = visible && powerState === 'running';
-  return <div ref={host} inert={!shown} aria-hidden={!shown}
-    className="kvm-screen-host" style={{ position: 'absolute', inset: 0, visibility: shown ? 'visible' : 'hidden' }} />;
+  const starting = startupPhase === 'loading' || startupPhase === 'starting';
+  return <>
+    <div ref={host} inert={!shown || starting} aria-hidden={!shown || starting}
+      className="kvm-screen-host" style={{ position: 'absolute', inset: 0, visibility: shown ? 'visible' : 'hidden' }} />
+    {shown && starting && (
+      <div className="loading-screen kvm-power-overlay" role="status">
+        <div className="loading-mark">{machine.identity.computerName}</div>
+        <div>{startupPhase === 'loading' ? '正在加载桌面…' : '正在初始化桌面和登录会话…'}</div>
+      </div>
+    )}
+  </>;
 }
 
 export function KvmDesktopHost({ activeMachine, onPowerOn, ...desktop }: KvmDesktopHostProps) {

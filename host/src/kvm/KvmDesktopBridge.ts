@@ -17,6 +17,8 @@ interface DesktopApplication {
   kvm?: DesktopControls;
 }
 
+export type DesktopStartupPhase = 'loading' | 'starting' | 'ready' | 'failed';
+
 interface DesktopOptions {
   world: LabWorld;
   machine: MachineKernel;
@@ -24,6 +26,7 @@ interface DesktopOptions {
   labServices: LabServices;
   credentials: readonly LabCredentialSpec[];
   reportError: (message: string) => void;
+  onStartupPhase: (phase: DesktopStartupPhase) => void;
 }
 
 function scopedBrowser(root: HTMLElement, shadow: ShadowRoot, signal: AbortSignal) {
@@ -109,8 +112,27 @@ const desktopMarkup = `
     <div id="taskbar"></div><div id="flyouts"></div><div id="overlays"></div>
   </div>`;
 
+function afterDesktopPaint(): Promise<void> {
+  return new Promise(resolve => {
+    // A task queued from the frame callback runs after the pending paint.
+    // Hidden tabs may suspend frame callbacks entirely.
+    if (document.hidden) {
+      window.setTimeout(resolve, 0);
+      return;
+    }
+    const fallback = window.setTimeout(() => {
+      window.cancelAnimationFrame(frame);
+      resolve();
+    }, 100);
+    const frame = window.requestAnimationFrame(() => {
+      window.clearTimeout(fallback);
+      window.setTimeout(resolve, 0);
+    });
+  });
+}
+
 export function mountMachineDesktop(container: HTMLElement, options: DesktopOptions): () => void {
-  const { world, machine, registry, labServices, credentials, reportError } = options;
+  const { world, machine, registry, labServices, credentials, reportError, onStartupPhase } = options;
   const abort = new AbortController();
   const { signal } = abort;
   const shadow = container.shadowRoot ?? container.attachShadow({ mode: 'open' });
@@ -125,8 +147,14 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
   };
 
   void (async () => {
+    const loadingStarted = performance.now();
     const [assets] = await Promise.all([import('virtual:winlab-desktop'), labServices.ensureReady()]);
     if (signal.aborted) return;
+    performance.measure('winlab:desktop-assets:' + machine.id, { start: loadingStarted });
+    onStartupPhase('starting');
+    await afterDesktopPaint();
+    if (signal.aborted) return;
+    const desktopStarted = performance.now();
     const style = document.createElement('style');
     style.textContent = assets.styleText;
     const root = document.createElement('div');
@@ -135,11 +163,25 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
     root.innerHTML = desktopMarkup;
     shadow.replaceChildren(style, root);
     const browser = scopedBrowser(root, shadow, signal);
-    assets.initialize({ ...browser, window: browser.window(app) });
+    const scripts = assets.initialize({ ...browser, window: browser.window(app) });
+    let batchStarted = performance.now();
+    while (!scripts.next().done) {
+      if (signal.aborted) return;
+      if (performance.now() - batchStarted >= 8) {
+        await afterDesktopPaint();
+        if (signal.aborted) return;
+        batchStarted = performance.now();
+      }
+    }
     await app.startDesktop?.();
-    if (!signal.aborted && app.kvm) machine.setVolatile('ui.desktopControls', app.kvm);
+    if (signal.aborted) return;
+    performance.measure('winlab:desktop-startup:' + machine.id, { start: desktopStarted });
+    if (app.kvm) machine.setVolatile('ui.desktopControls', app.kvm);
+    onStartupPhase('ready');
   })().catch(error => {
-    if (!signal.aborted) report(error);
+    if (signal.aborted) return;
+    onStartupPhase('failed');
+    report(error);
   });
 
   return () => {

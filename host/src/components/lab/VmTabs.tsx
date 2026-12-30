@@ -8,7 +8,6 @@ export type MachineMenuAction = 'lock' | 'restart' | 'clipboard' | 'stop';
 interface VmTabsProps {
   machines: MachineRecord[];
   activeMachineId: string;
-  disabled: boolean;
   canLockActive: boolean;
   onSelectMachine: (machineId: string) => void;
   onMachineAction: (machine: MachineRecord, action: MachineMenuAction) => void;
@@ -35,7 +34,6 @@ function powerStateText(state: MachineRecord['powerState']): string {
 export function VmTabs({
   machines,
   activeMachineId,
-  disabled,
   canLockActive,
   onSelectMachine,
   onMachineAction,
@@ -100,7 +98,6 @@ export function VmTabs({
               role="tab"
               aria-selected={isActive}
               className={`machine-tab${isActive ? ' active' : ''}${compactTabs ? ' compact' : ''}`}
-              disabled={disabled}
               onClick={() => {
                 setMenuState(null);
                 onSelectMachine(machine.id);

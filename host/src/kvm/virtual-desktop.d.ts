@@ -7,5 +7,5 @@ declare module 'virtual:winlab-desktop' {
     clearTimeout: Window['clearTimeout'];
     setInterval: Window['setInterval'];
     clearInterval: Window['clearInterval'];
-  }): void;
+  }): Generator<void, void, unknown>;
 }
