@@ -1141,8 +1141,15 @@
   /* ================================================================ local accounts */
   const LA = 'Microsoft.PowerShell.LocalAccounts';
   const dcCheck = async ctx => { if (!WS.sam.available()) ctx.throw({ message: 'This command cannot be run on a domain controller. Use the ActiveDirectory module cmdlets (for example Get-ADUser) instead.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: `InvalidOperation,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` }); await WS.sam.refresh(); };
-  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: u.hasPassword, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: u.sid, PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
-  const groupObj = g => psobj('Microsoft.PowerShell.Commands.LocalGroup', { Description: g.description, Name: g.name, SID: g.sid, PrincipalSource: 'Local', ObjectClass: 'Group' }, { str: g.name });
+  // System.Security.Principal.SecurityIdentifier: .Value is the string form,
+  // .AccountDomainSid the account-domain part (null for well-known SIDs).
+  const sidObj = sid => {
+    const m = String(sid).match(/^(S-1-5-21-\d+-\d+-\d+)-\d+$/i);
+    return psobj('System.Security.Principal.SecurityIdentifier',
+      { Value: sid, AccountDomainSid: m ? sidObj(m[1]) : null }, { str: sid });
+  };
+  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: u.hasPassword, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: sidObj(u.sid), PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
+  const groupObj = g => psobj('Microsoft.PowerShell.Commands.LocalGroup', { Description: g.description, Name: g.name, SID: sidObj(g.sid), PrincipalSource: 'Local', ObjectClass: 'Group' }, { str: g.name });
   view('Microsoft.PowerShell.Commands.LocalUser', { table: { columns: [{ label: 'Name', width: 18, value: 'Name' }, { label: 'Enabled', width: 7, value: 'Enabled' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalGroup', { table: { columns: [{ label: 'Name', width: 35, value: 'Name' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalPrincipal', { table: { columns: [{ label: 'ObjectClass', width: 11, value: 'ObjectClass' }, { label: 'Name', width: 29, value: 'Name' }, { label: 'PrincipalSource', value: 'PrincipalSource' }] } });
@@ -1231,12 +1238,12 @@
       for (const m of g.members) {
         if (p.Member && !wild(p.Member, m)) continue;
         const isGroup = !!WS.sam.group(m) || /^NT AUTHORITY\\/i.test(m);
-        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: WS.sam.principalSid(m) }, { str: m }));
+        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: sidObj(WS.sam.principalSid(m)) }, { str: m }));
       }
       for (const member of g.domainMembers || []) {
         if (p.Member && !wild(p.Member, member.name)) continue;
         ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', {
-          ObjectClass: 'Group', Name: member.name, PrincipalSource: 'ActiveDirectory', SID: member.sid
+          ObjectClass: 'Group', Name: member.name, PrincipalSource: 'ActiveDirectory', SID: sidObj(member.sid)
         }, { str: member.name }));
       }
     } });

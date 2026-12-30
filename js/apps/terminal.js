@@ -36,7 +36,8 @@
       if (closed) return;
       const title = WS.term.profileTitle(kind);
       const io = new WS.term.Console({ scheme: kind });
-      const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io }) : new WS.ps.Session({ console: io });
+      const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io, identity: args.identity })
+        : new WS.ps.Session({ console: io, identity: args.identity });
       const tab = { title, kind, key: WS.util.uid('tab'), console: io, session, page: h('div.term-page', { role: 'tabpanel' }, io.el) };
       tab.button = h('button.term-tab', { role: 'tab', onClick: () => select(tab) }, h('span.term-profile', kind === 'cmd' ? '>_' : 'PS'), kind === 'cmd' ? 'Command Prompt' : 'Windows PowerShell');
       tab.header = h('div.term-tab-wrap', tab.button, h('button.term-tab-close', { title: 'Close tab', 'aria-label': tr('Close tab'), onClick: () => remove(tab) }, '×'));

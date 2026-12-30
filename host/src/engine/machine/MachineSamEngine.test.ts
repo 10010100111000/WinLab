@@ -129,6 +129,31 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     expect(server.groups).toHaveLength(22);
   });
 
+  it('seeds preset ordinary users enabled in Users only, after the preset admin RID', async () => {
+    const repo = new MemoryLabRepository();
+    repo.lab.blueprint.machines['server-01'].kind = 'windows-workstation';
+    repo.lab.blueprint.machines['server-01'].osProfileId = 'windows-11-workstation';
+    const samEngine = new MachineSamEngine(
+      repo as any, new SecretVault(new MemorySecretVaultStorage(), globalThis.crypto, () => 1_800_000_000_000),
+      new LsassSessionEngine()
+    );
+    const sam = await samEngine.ensureDefaultSam(labId, 'server-01',
+      { username: 'labadmin', password: 'Password123!' },
+      [{ username: 'alice', password: 'WinLab2026!' }, { username: 'bob', password: 'WinLab2026!' }]);
+    const rid = (name: string) => Number(sam.users.find(u => u.name === name)!.sid.split('-').pop());
+    expect(rid('labadmin')).toBe(1002);
+    expect(rid('alice')).toBe(1003);
+    expect(rid('bob')).toBe(1004);
+    const admins = sam.groups.find(g => g.sid === 'S-1-5-32-544')!;
+    const users = sam.groups.find(g => g.sid === 'S-1-5-32-545')!;
+    for (const name of ['alice', 'bob']) {
+      const user = sam.users.find(u => u.name === name)!;
+      expect(user.enabled).toBe(true);
+      expect(users.members).toContain(user.sid);
+      expect(admins.members).not.toContain(user.sid);
+    }
+  });
+
   it('rejects local SAM interactive logon on an active Domain Controller', async () => {
     const now = 1_800_000_000_000;
     const repo = new MemoryLabRepository();

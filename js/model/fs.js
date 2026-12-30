@@ -247,6 +247,126 @@ loopback                 127
       junction: node.mount && WS.storage && WS.storage.mountTargetPath ? WS.storage.mountTargetPath(node.mount) : null };
   }
 
+  /* ---------------- NTFS security descriptors ----------------
+   * node.security = { owner: sid, protected: bool, aces: [{ sid, type: 'allow'|'deny',
+   * rights: 'F'|'M'|'RX'|'R'|'W', oi, ci, inherited }] }. Nodes from the default
+   * tree carry no descriptor and are unrestricted (their real ACLs are not
+   * modelled); every node created at runtime gets one by inheritance, and
+   * icacls edits it. Access checks run against the current identity: the
+   * desktop session by default, or a runas identity inside withIdentity(). */
+  let identityOverride = null;
+  const currentIdentity = () => identityOverride || WS.session || null;
+  async function withIdentity(identity, fn) {
+    const previous = identityOverride;
+    identityOverride = identity || null;
+    try { return await fn(); } finally { identityOverride = previous; }
+  }
+  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete'], M: ['read', 'write', 'execute', 'delete'],
+    RX: ['read', 'execute'], R: ['read'], W: ['write'] };
+  function tokenOf(identity) {
+    const token = identity && identity.uac && identity.uac.currentToken;
+    const sids = (token && token.tokenSids) || (identity && identity.tokenSids)
+      || (identity && identity.principalSid ? [identity.principalSid] : []);
+    const denyOnly = new Set(((token && token.denyOnlySids) || []).map(s => s.toLowerCase()));
+    return { enabled: new Set(sids.map(s => s.toLowerCase()).filter(s => !denyOnly.has(s))),
+      denyOnly, all: new Set(sids.map(s => s.toLowerCase())) };
+  }
+  /** Real access check: deny ACEs match enabled and deny-only SIDs, allow
+   * ACEs only enabled ones; the owner always holds READ_CONTROL/WRITE_DAC. */
+  function accessAllowed(node, right, identity) {
+    const sec = node && node.security;
+    if (!sec) return true;
+    const id = identity || currentIdentity();
+    if (!id || !id.principalSid) return true;
+    if ((right === 'readControl' || right === 'writeDac')
+      && sec.owner && sec.owner.toLowerCase() === id.principalSid.toLowerCase()) return true;
+    const token = tokenOf(id);
+    let allowed = false;
+    for (const ace of sec.aces || []) {
+      if (!(RIGHTS_COVER[ace.rights] || []).includes(right)) continue;
+      const sid = ace.sid.toLowerCase();
+      if (ace.type === 'deny' && token.all.has(sid)) return false;
+      if (ace.type === 'allow' && token.enabled.has(sid)) allowed = true;
+    }
+    if (allowed) return true;
+    // Administrators enabled in the token (elevated) can always read the DACL.
+    if ((right === 'readControl' || right === 'writeDac') && token.enabled.has('s-1-5-32-544')) return true;
+    return false;
+  }
+  function requireAccess(node, right, p) {
+    if (!accessAllowed(node, right)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
+  }
+  const defaultAces = () => [
+    { sid: 'S-1-5-32-544', type: 'allow', rights: 'F', oi: true, ci: true, inherited: true },
+    { sid: 'S-1-5-18', type: 'allow', rights: 'F', oi: true, ci: true, inherited: true },
+    { sid: 'S-1-5-32-545', type: 'allow', rights: 'RX', oi: true, ci: true, inherited: true },
+    { sid: 'S-1-5-11', type: 'allow', rights: 'M', oi: true, ci: true, inherited: true }
+  ];
+  function inheritSecurity(parent, isDir) {
+    const creator = (currentIdentity() && currentIdentity().principalSid) || 'S-1-5-18';
+    const source = parent && parent.security ? parent.security.aces : defaultAces();
+    const aces = source
+      .filter(ace => (isDir ? ace.ci : ace.oi))
+      .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
+        oi: isDir ? !!ace.oi : false, ci: isDir ? !!ace.ci : false, inherited: true }));
+    return { owner: creator, protected: false, aces };
+  }
+  function securityOf(path, cwd) {
+    const w = walk(path, cwd);
+    if (!w.node) throw notFound(w.p, true);
+    if (w.node.security) return { node: w.node, security: w.node.security, path: full(path, cwd) };
+    return { node: w.node, path: full(path, cwd),
+      security: { owner: 'S-1-5-32-544', protected: false, aces: defaultAces() } };
+  }
+  const SDDL_RIGHTS = { F: 'FA', M: '0x1301bf', RX: '0x1200a9', R: '0x120089', W: '0x100116' };
+  function sddlOf(security) {
+    const aces = (security.aces || []).map(ace =>
+      `(${ace.type === 'deny' ? 'D' : 'A'};${ace.oi ? 'OI' : ''}${ace.ci ? 'CI' : ''}${ace.inherited ? 'ID' : ''};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
+    return `D:${security.protected ? 'P' : ''}${aces}`;
+  }
+  const WELL_KNOWN_NAMES = {
+    'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+    'S-1-5-18': 'NT AUTHORITY\\SYSTEM', 'S-1-5-19': 'NT AUTHORITY\\LOCAL SERVICE',
+    'S-1-5-20': 'NT AUTHORITY\\NETWORK SERVICE', 'S-1-5-32-544': 'BUILTIN\\Administrators',
+    'S-1-5-32-545': 'BUILTIN\\Users', 'S-1-5-32-546': 'BUILTIN\\Guests'
+  };
+  /** SID -> display name; an unresolvable SID (deleted account) stays numeric, as icacls shows it. */
+  function sidName(sid) {
+    if (WELL_KNOWN_NAMES[sid]) return WELL_KNOWN_NAMES[sid];
+    if (WS.sam) {
+      const user = WS.sam.users().find(u => u.sid.toLowerCase() === sid.toLowerCase());
+      if (user) return `${WS.sys.name}\\${user.name}`;
+      const group = WS.sam.groups().find(g => g.sid.toLowerCase() === sid.toLowerCase());
+      if (group) return `${group.builtin ? 'BUILTIN' : WS.sys.name}\\${group.name}`;
+    }
+    return sid;
+  }
+  /** Push inheritable ACEs down: unprotected children replace their
+   * inherited ACEs with the parent's inheritable ones, recursively. */
+  function propagateInheritance(node) {
+    if (node.type !== 'dir' || !node.security) return;
+    for (const child of Object.values(node.children)) {
+      if (!child.security || child.security.protected) continue;
+      const inherited = node.security.aces
+        .filter(ace => (child.type === 'dir' ? ace.ci : ace.oi))
+        .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
+          oi: child.type === 'dir' ? !!ace.oi : false, ci: child.type === 'dir' ? !!ace.ci : false, inherited: true }));
+      child.security.aces = [...child.security.aces.filter(ace => !ace.inherited), ...inherited];
+      propagateInheritance(child);
+    }
+  }
+  /** icacls mutations. Each requires WRITE_DAC on the object. */
+  function modifySecurity(path, cwd, change) {
+    const w = walk(path, cwd);
+    if (!w.node) throw notFound(w.p, true);
+    if (!w.node.security) w.node.security = securityOf(path, cwd).security;
+    requireAccess(w.node, 'writeDac', w.p);
+    change(w.node, w);
+    propagateInheritance(w.node);
+    changed();
+    return w.node.security;
+  }
+
   function stat(path, cwd) {
     try { const w = walk(path, cwd); return w.node ? info(w.entry || w.node, full(path, cwd)) : null; }
     catch (e) { if (e instanceof FsError) return null; throw e; }
@@ -254,6 +374,7 @@ loopback                 127
   function list(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p);
+    requireAccess(w.node, 'read', w.p);
     if (w.node.type !== 'dir') return [info(w.node, fmt(w.p))];
     const base = full(path, cwd).replace(/\\$/, '');
     return Object.values(w.node.children)
@@ -271,7 +392,9 @@ loopback                 127
       let next = node.children[seg.toLowerCase()];
       if (!next) {
         checkName(seg);
-        next = node.children[seg.toLowerCase()] = { type: 'dir', name: seg, children: {}, created: new Date().toISOString() };
+        requireAccess(node, 'write', { drive: p.drive, parts: p.parts.slice(0, i) });
+        next = node.children[seg.toLowerCase()] = { type: 'dir', name: seg, children: {}, created: new Date().toISOString(),
+          security: inheritSecurity(node, true) };
         touch(node); created = true;
       } else if (next.type !== 'dir') throw new FsError('Exists', `An item with the specified name ${fmt({ drive: p.drive, parts: p.parts.slice(0, i + 1) })} already exists.`, fmt(p));
       node = enter(next, { drive: p.drive, parts: p.parts.slice(0, i + 1) });
@@ -284,6 +407,7 @@ loopback                 127
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    requireAccess(w.node, 'read', w.p);
     return w.node.content != null ? w.node.content : '';
   }
   /** writeFile(path, text, cwd, { append, noClobber, size }) - the parent folder must exist. */
@@ -293,11 +417,14 @@ loopback                 127
     if (w.node && w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     if (w.node && opts.noClobber) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    if (w.node) requireAccess(w.node, 'write', w.p);
     let node = w.node;
     if (!node) {
       const name = w.p.parts[w.p.parts.length - 1];
       checkName(name);
-      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', created: new Date().toISOString() };
+      requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
+      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', created: new Date().toISOString(),
+        security: inheritSecurity(w.parent, false) };
       touch(w.parent);
     }
     node.content = opts.append ? (node.content != null ? node.content : '') + text : String(text);
@@ -412,6 +539,27 @@ loopback                 127
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, du: (path, cwd) => { const w = walk(path, cwd); return w.node ? sizeOf(w.node) : 0; },
+    withIdentity, currentIdentity, accessAllowed,
+    /** { path, owner, protected, aces } for icacls / Get-Acl / Explorer Security tab. */
+    getSecurity: (path, cwd) => { const r = securityOf(path, cwd); return { path: r.path, ...r.security }; },
+    sddl: (path, cwd) => sddlOf(securityOf(path, cwd).security),
+    sidName,
+    /** icacls /inheritance:r — protect the DACL and drop inherited ACEs. */
+    removeInheritance: (path, cwd) => modifySecurity(path, cwd, node => {
+      node.security.protected = true;
+      node.security.aces = node.security.aces.filter(ace => !ace.inherited);
+    }),
+    /** icacls /grant[:r] *SID:(OI)(CI)RX — replace or add an allow ACE. */
+    grantAccess: (path, cwd, sid, rights, oi, ci, replace) => modifySecurity(path, cwd, node => {
+      if (replace) node.security.aces = node.security.aces.filter(ace =>
+        !(ace.type === 'allow' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
+      node.security.aces.push({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, inherited: false });
+    }),
+    /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
+    resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {
+      const fresh = inheritSecurity(w.parent, node.type === 'dir');
+      node.security = { owner: node.security.owner || fresh.owner, protected: false, aces: fresh.aces };
+    }),
     drives: () => Object.keys(WS.store.machineDomain('fs').drives).sort(),
     /** A local volume or a mapped network drive (cd, Set-Location, Explorer). */
     hasDrive: l => !!WS.store.machineDomain('fs').drives[String(l).toUpperCase()] || !!mappedDrive(String(l).toUpperCase()),

@@ -17,7 +17,8 @@ import rehypeStringify from 'rehype-stringify';
 
 const hostDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const docs = [
-  { source: resolve(hostDir, '../docs/labs/WinLab-Lab01.md'), out: 'lab01Doc.ts', exportName: 'LAB01_DOC_SECTIONS' }
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab01.md'), out: 'lab01Doc.ts', exportName: 'LAB01_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab02.md'), out: 'lab02Doc.ts', exportName: 'LAB02_DOC_SECTIONS' }
 ];
 
 const processor = unified()

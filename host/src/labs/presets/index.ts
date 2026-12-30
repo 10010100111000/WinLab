@@ -1,5 +1,6 @@
 import type { LabPackageSpec } from '../schema';
 import { WINDOWS_USERS_GROUPS_LAB } from './windows-users-groups';
+import { WINDOWS_SID_LAB } from './windows-sid';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -8,7 +9,8 @@ import { WINDOWS_USERS_GROUPS_LAB } from './windows-users-groups';
  * lives in docs/labs/*.md and is rendered to HTML at build time.
  */
 export const LAB_PRESETS: readonly LabPackageSpec[] = [
-  WINDOWS_USERS_GROUPS_LAB
+  WINDOWS_USERS_GROUPS_LAB,
+  WINDOWS_SID_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;
