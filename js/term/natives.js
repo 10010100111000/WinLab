@@ -392,10 +392,19 @@
   async function hostedNslookup(argv, io) {
     let type = 'A';
     const rest = [];
-    for (const arg of argv) {
-      const match = arg.match(/^-(?:type|q|querytype)=(\w+)$/i);
-      if (match) type = match[1].toUpperCase();
-      else if (!arg.startsWith('-')) rest.push(arg);
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i];
+      // -type=SRV / -q=SRV / -type:SRV, plus the PowerShell argument-mode
+      // split of "-type=SRV" into ["-type", "=SRV"], plus "-type SRV".
+      const match = arg.match(/^-(?:type|q|querytype)[=:](\w+)$/i);
+      if (match) { type = match[1].toUpperCase(); continue; }
+      if (/^-(?:type|q|querytype)$/i.test(arg)) {
+        const next = argv[i + 1];
+        const value = next && next.match(/^=([A-Za-z]+)$/)
+          || next && /^(?:A|AAAA|SRV|MX|NS|SOA|PTR|CNAME|TXT|ANY)$/i.test(next) && [null, next];
+        if (value) { type = value[1].toUpperCase(); i++; continue; }
+      }
+      if (!arg.startsWith('-')) rest.push(arg);
     }
     let server = rest[1];
     if (server && !U.isValidIp(server)) {
@@ -2100,10 +2109,24 @@
 
   /* ================================================================ text filters for pipes */
   defineNative('findstr', (argv, io) => {
-    const flags = argv.filter(a => /^\/\w/.test(a)).map(lc);
-    const terms = argv.filter(a => !/^\/\w/.test(a));
+    // PowerShell argument mode splits /C:"Domain Admins" at the space;
+    // rejoin the quoted literal before parsing flags.
+    const joined = [];
+    let pending = null;
+    for (const arg of argv) {
+      if (pending !== null) {
+        pending += ' ' + arg;
+        if (/["']$/.test(arg)) { joined.push(pending); pending = null; }
+        continue;
+      }
+      if (/^\/c:["'][^"']*$/i.test(arg)) { pending = arg; continue; }
+      joined.push(arg);
+    }
+    if (pending !== null) joined.push(pending);
+    const flags = joined.filter(a => /^\/\w/.test(a)).map(lc);
+    const terms = joined.filter(a => !/^\/\w/.test(a));
     const ci = flags.includes('/i');
-    const lit = (flags.find(f => f.startsWith('/c:')) || '').slice(3).replace(/^"|"$/g, '');
+    const lit = (joined.find(f => /^\/c:/i.test(f)) || '').slice(3).replace(/^["']|["']$/g, '');
     const words = lit ? [lit] : (terms[0] || '').replace(/^"|"$/g, '').split(/\s+/).filter(Boolean);
     const lines = io.input || [];
     let hit = 0;

@@ -501,6 +501,7 @@ const LabRecordBaseSchema = z.object({
     blueprintRevision: z.number().int().nonnegative(),
     runtimeRevision: z.number().int().nonnegative(),
     layoutRevision: z.number().int().nonnegative(),
+    generation: z.number().int().nonnegative().optional(),
     tags: z.array(z.string().max(64))
   }),
   blueprint: z.object({

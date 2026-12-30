@@ -162,6 +162,19 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
         return { passed: false, items: [{ label: rule.label, passed: false,
           detail: `${rule.joinedMachine} has no established domain membership in ${rule.domainName}.` }] };
       }
+      // A completed join still needs the member restart before the new
+      // membership takes effect on the machine (the guest records this as a
+      // pending 'domain-membership' reboot). The check must not pass while
+      // that restart is outstanding, even though the secure channel exists.
+      if (rule.joinedMachine && ctx.world) {
+        const settings = ctx.world.getMachine(rule.joinedMachine)
+          ?.getExtensionState<{ pendingReboot?: unknown }>('os.settings');
+        const pending = Array.isArray(settings?.pendingReboot) ? settings.pendingReboot : [];
+        if (pending.includes('domain-membership')) {
+          return { passed: false, items: [{ label: rule.label, passed: false,
+            detail: `${rule.joinedMachine} joined ${rule.domainName} but has not restarted yet; restart it to complete the domain join.` }] };
+        }
+      }
       const wantedClass = rule.objectType === 'ou' ? 'organizationalUnit' : rule.objectType;
       let found = false;
       for (const replica of replicas) {

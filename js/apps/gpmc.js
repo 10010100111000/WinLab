@@ -112,7 +112,15 @@
     };
     const isDomain = scope => (scope.objectClasses || []).some(name => name.toLowerCase() === 'domaindns');
     const scopeName = scope => isDomain(scope) ? state.domain.dnsName : (scope.rdnValue || scope.distinguishedName);
-    const blockInheritance = scope => ((D.attribute(scope, 'gPOptions')[0] ?? 0) & 1) !== 0;
+    /* Single source of truth for Block Inheritance: refresh() replaces
+       state.objects with fresh directory reads, but the tree node, the
+       result-pane tab and the Actions pane keep closures over the scope
+       object they were built with. Always resolve the scope by id against
+       the latest read before reading gPOptions, so the tree label, the
+       checkbox and the menu check mark cannot disagree (or toggle from a
+       stale value and never turn back off). */
+    const freshScope = scope => state.byId.get(scope.id) || scope;
+    const blockInheritance = scope => ((D.attribute(freshScope(scope), 'gPOptions')[0] ?? 0) & 1) !== 0;
     const entryById = id => state.inventory.find(entry => entry.object.id === id) || null;
     const linksForScope = scopeId => state.inventory.flatMap(entry =>
       entry.links.filter(link => link.sourceObject.id === scopeId)
@@ -250,8 +258,12 @@
       await mutate(revision => D.mutateGpoLink({ action: 'unlink', scopeObjectId: scope.id,
         gpoObjectId: row.entry.object.id, expectedRevision: revision }, revision));
     };
-    const toggleBlock = scope => mutate(revision =>
-      D.setGpoBlockInheritance(scope.id, !blockInheritance(scope), revision));
+    /* desired is the state the user just asked for (checkbox value, or the
+       negation of the freshly-read state for the menu item); the write is
+       followed by action()'s refresh, which re-reads gPOptions and
+       re-renders tree, checkbox and Actions pane from that one read. */
+    const toggleBlock = (scope, desired) => mutate(revision =>
+      D.setGpoBlockInheritance(scope.id, desired ?? !blockInheritance(scope), revision));
     const showResults = () => {
       const results = G.loggedRsop();
       if (!results.computer && !results.user) {
@@ -364,7 +376,13 @@
       render(host) {
         const pane = tabPane(scopeName(scope), isDomain(scope) ? I.domain : I.ou, [
           { label: 'Linked Group Policy Objects', render() {
-            const block = F.checkbox('Block Inheritance', blockInheritance(scope), { onChange: () => toggleBlock(scope) });
+            const block = F.checkbox('Block Inheritance', blockInheritance(scope), { onChange: checked => {
+              /* No optimistic flip: put the box back to the directory
+                 state until the write + refresh re-render it, so a busy
+                 or failed write cannot leave it showing the opposite. */
+              block.checked = blockInheritance(scope);
+              toggleBlock(scope, checked);
+            } });
             const lv = WS.ui.listView({
               columns: [
                 { key: 'order', label: 'Link Order', width: 75, type: 'num' },

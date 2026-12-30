@@ -584,7 +584,7 @@
       if (p.Variable) ctx.session.setVar(p.Variable, unwrap(ctx.state.items.slice()));
       if (p.FilePath) { const lines = PS.formatOut(ctx.state.items, 120); WS.fs.writeFile(resolve(ctx, p.FilePath), lines.join('\r\n') + '\r\n', null, { append: p.Append }); }
     } });
-  view('Microsoft.PowerShell.Commands.MatchInfo', { custom: items => ['', ...items.map(m => m.__line), ''] });
+  view('Microsoft.PowerShell.Commands.MatchInfo', { custom: items => ['', ...items.map(m => (m.__hidden && m.__hidden.__line) || m.Line), ''] });
   cmdlet({ name: 'Select-String', module: UTIL, acceptsInput: true, synopsis: 'Finds text in strings and files.',
     params: { Pattern: { type: 'string[]', pos: 0, mandatory: true }, Path: { type: 'string[]', pos: 1 }, InputObject: { type: 'object', pipe: 'value' }, SimpleMatch: { type: 'switch' }, CaseSensitive: { type: 'switch' }, NotMatch: { type: 'switch' }, Quiet: { type: 'switch' } },
     process(ctx, p, item) {

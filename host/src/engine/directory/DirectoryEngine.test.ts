@@ -921,6 +921,18 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     if(!joined.ok)throw new Error('Domain Join failed: '+JSON.stringify(joined));
     expect(joined).toMatchObject({ok:true,result:{kind:'account-provisioned',phase:'joined',
       accountEnabled:true,secureChannelState:'established',joined:true,trustEstablished:true}});
+    // Dynamic DNS registration publishes the joined member's A record in the
+    // AD-integrated zone, resolvable through the real DNS service path.
+    const memberZone = Object.values(state().directoryReplicas)
+      .flatMap(replica => Object.values(replica.dnsZones || {}))
+      .find(zone => zone.name === domain.dnsName + '.')!;
+    expect(memberZone.records).toContainEqual(expect.objectContaining({
+      ownerName: 'member01', type: 'A', data: { address: '192.168.10.10' }
+    }));
+    expect(await protocol.resolveDns(labId, 'server-01', { name: 'member01.corp.example.test', type: 'A' }))
+      .toMatchObject({ ok: true, result: { responseCode: 0, answers: [
+        expect.objectContaining({ type: 'A', data: { address: '192.168.10.10' } })
+      ] } });
 
     // A second writable DC is promoted from a joined member, not from a
     // workgroup Machine or an untrusted/prepared Computer account.
@@ -1147,7 +1159,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(state().directoryReplicas[enabledReplica.id].objects[enabledAccount.id].attributes.userAccountControl)
       .toEqual([{ type: 'integer', value: 4096 }]);
     unregister();
-    expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_PREPARED' } });
+    expect(await prepare({ expectedRevision: state().directoryRevision })).toMatchObject({ ok: false, error: { code: 'DOMAIN_JOIN_ALREADY_JOINED' } });
     expect(await join.status(labId, 'server-01', 'wrong-runtime', {})).toMatchObject({ ok: false });
     expect((await auth.authenticate(labId, 'server-01', clientRuntimeId, 'Administrator', adminPassword)).ok).toBe(false);
     const login = await auth.authenticate(labId, 'server-02', runtimeId, 'Administrator', adminPassword);

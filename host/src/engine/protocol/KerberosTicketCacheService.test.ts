@@ -89,17 +89,17 @@ describe('Kerberos RPC AP-REQ creation from a cached service ticket',()=>{
     result.result.ticketSessionKey.fill(0);
   });
 
-  it('fails closed when the requested service ticket is absent',async()=>{
+  it('fails closed when neither a service ticket nor a TGT is cached',async()=>{
     const service=new KerberosTicketCacheService(
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[0],
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[1],
       {} as ConstructorParameters<typeof KerberosTicketCacheService>[2],
-      {getServiceTicket:()=>null} as unknown as KerberosTicketCache,()=>now
+      {getServiceTicket:()=>null,getTgt:()=>null} as unknown as KerberosTicketCache,()=>now
     );
     const result=await service.createRpcApRequest(
       scope.labId,scope.machineId,scope.runtimeId,{servicePrincipalName}
     );
     expect(result.ok).toBe(false);
-    if(!result.ok)expect(result.error.code).toBe('KRB_CACHE_SERVICE_TICKET_REQUIRED');
+    if(!result.ok)expect(result.error.code).toBe('KRB_CACHE_TGT_REQUIRED');
   });
 });

@@ -15,6 +15,13 @@ export interface WorldPersistentSnapshot {
   readonly schemaVersion: 1;
   readonly id: string;
   readonly name: string;
+  /**
+   * Hash of the LabPackageSpec this snapshot was provisioned from
+   * (see specHashFor in UnifiedProvisioner). Absent on snapshots written
+   * by older builds; a baseline whose hash is absent or differs from the
+   * current spec must be rebuilt instead of restored.
+   */
+  readonly specHash?: string;
   readonly capabilities: string[];
   readonly segments: NetworkSegmentSpec[];
   readonly machines: Record<string, MachinePersistentSnapshot>;
@@ -46,6 +53,7 @@ export interface LabWorldOptions {
   readonly id: string;
   readonly name?: string;
   readonly capabilities?: readonly string[];
+  readonly specHash?: string;
   readonly persistenceDriver?: PersistenceDriver<WorldPersistentSnapshot>;
   readonly persistenceOptions?: PersistenceQueueOptions;
 }
@@ -62,6 +70,7 @@ export class LabWorld {
   readonly network: VirtualNetwork;
   readonly persistence: PersistenceQueue<WorldPersistentSnapshot>;
 
+  private specHashValue: string | undefined;
   private readonly capabilitiesSet: Set<string>;
   private readonly machines = new Map<string, MachineKernel>();
   private readonly machineUnsubscribers = new Map<string, () => void>();
@@ -75,12 +84,17 @@ export class LabWorld {
     }
     this.id = options.id;
     this.name = options.name ?? options.id;
+    this.specHashValue = options.specHash;
     this.capabilitiesSet = new Set((options.capabilities ?? []).map(c => c.trim().toLowerCase()));
     this.network = new VirtualNetwork();
     this.persistence = new PersistenceQueue<WorldPersistentSnapshot>(
       options.persistenceDriver ?? new InMemoryPersistenceDriver<WorldPersistentSnapshot>(),
       options.persistenceOptions
     );
+  }
+
+  get specHash(): string | undefined {
+    return this.specHashValue;
   }
 
   get capabilities(): readonly string[] {
@@ -206,6 +220,7 @@ export class LabWorld {
       schemaVersion: 1,
       id: this.id,
       name: this.name,
+      ...(this.specHashValue !== undefined ? { specHash: this.specHashValue } : {}),
       capabilities: [...this.capabilitiesSet],
       segments: this.network.listSegments(),
       machines,
@@ -223,6 +238,7 @@ export class LabWorld {
       throw new Error(`Snapshot world id "${snapshot.id}" does not match "${this.id}".`);
     }
     this.persistence.cancelAll();
+    this.specHashValue = snapshot.specHash;
     this.isHydrating = true;
     try {
       // Shut down and clear existing machines

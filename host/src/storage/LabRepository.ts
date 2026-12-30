@@ -511,17 +511,38 @@ export class LabRepository {
     });
   }
 
-  async saveLab(lab: LabRecord): Promise<void> {
+  /**
+   * Whole-record write. Returns false (writing nothing) when the record is a
+   * stale pre-reset write: its metadata.generation is lower than the stored
+   * record's, meaning a resetLab has committed since this copy was read and
+   * letting it land would resurrect the pre-reset directory/runtime state.
+   * The generation check and the write happen in one transaction, so a
+   * reset committing concurrently is ordered either before (write dropped)
+   * or after (reset overwrites) this save, never interleaved with it.
+   */
+  async saveLab(lab: LabRecord): Promise<boolean> {
     const parsed = LabRecordSchema.parse(lab);
     const db = await this.openDb();
-    await new Promise<void>((resolve, reject) => {
+    return new Promise<boolean>((resolve, reject) => {
       const transaction = db.transaction('labs-v2', 'readwrite');
-      const next: LabRecord = {
-        ...parsed,
-        metadata: { ...parsed.metadata, updatedAt: Date.now() }
-      } as LabRecord;
-      transaction.objectStore('labs-v2').put(next);
-      transaction.oncomplete = () => resolve();
+      const store = transaction.objectStore('labs-v2');
+      const request = store.get(parsed.metadata.id);
+      let written = false;
+      request.onsuccess = () => {
+        const current = request.result as LabRecord | undefined;
+        const currentGeneration = current?.metadata?.generation ?? 0;
+        if ((parsed.metadata.generation ?? 0) < currentGeneration) return;
+        const next: LabRecord = {
+          ...parsed,
+          metadata: { ...parsed.metadata, updatedAt: Date.now() }
+        } as LabRecord;
+        store.put(next);
+        written = true;
+      };
+      request.onerror = () => {
+        try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+      };
+      transaction.oncomplete = () => resolve(written);
       transaction.onerror = () => reject(transaction.error || new Error('Could not save the Lab Package.'));
       transaction.onabort = () => reject(transaction.error || new Error('Lab save was aborted.'));
     });
@@ -636,20 +657,45 @@ export class LabRepository {
       const stores = baseline ? ['snapshots', 'labs-v2'] : ['snapshots'];
       const transaction = db.transaction(stores, 'readwrite');
       const store = transaction.objectStore('snapshots');
-      const request = store.openCursor();
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          // Commit the replacement and all deletions together, including on write failure.
-          if (baseline) transaction.objectStore('labs-v2').put(baseline);
-          return;
-        }
-        const record = cursor.value as SnapshotRecord;
-        if (record && record.labId === labId) {
-          cursor.delete();
-        }
-        cursor.continue();
+
+      const deleteSnapshotsThenCommitBaseline = () => {
+        const request = store.openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) {
+            // Commit the replacement and all deletions together, including on write failure.
+            if (baseline) transaction.objectStore('labs-v2').put(baseline);
+            return;
+          }
+          const record = cursor.value as SnapshotRecord;
+          if (record && record.labId === labId) {
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+        request.onerror = () => {
+          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+        };
       };
+
+      if (baseline) {
+        // Advance the reset epoch past whatever is currently stored, in the
+        // same transaction that replaces the record. Any whole-record copy
+        // read before this reset carries a lower generation and saveLab
+        // will drop it instead of resurrecting pre-reset state.
+        const currentRequest = transaction.objectStore('labs-v2').get(labId);
+        currentRequest.onsuccess = () => {
+          const current = currentRequest.result as LabRecord | undefined;
+          baseline.metadata.generation =
+            Math.max(current?.metadata?.generation ?? 0, baseline.metadata.generation ?? 0) + 1;
+          deleteSnapshotsThenCommitBaseline();
+        };
+        currentRequest.onerror = () => {
+          try { transaction.abort(); } catch { /* transaction may already be inactive */ }
+        };
+      } else {
+        deleteSnapshotsThenCommitBaseline();
+      }
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error || new Error('Could not delete Machine snapshots.'));
       transaction.onabort = () => reject(transaction.error || new Error('Delete snapshots transaction was aborted.'));

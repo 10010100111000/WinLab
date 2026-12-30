@@ -33,6 +33,13 @@ export interface LabMetadata {
   blueprintRevision: number;
   runtimeRevision: number;
   layoutRevision: number;
+  /**
+   * Reset epoch: incremented atomically by LabRepository.resetLab.
+   * Absent means 0 (records written before this field existed).
+   * Whole-record writes carrying a lower generation than the stored
+   * record are stale pre-reset writes and are dropped by saveLab.
+   */
+  generation?: number;
   tags: string[];
 }
 

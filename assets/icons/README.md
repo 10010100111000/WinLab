@@ -7,18 +7,18 @@ The Vite plugin in `host/vite.config.ts` emits this folder to `dist/assets/icons
 and serves it in dev/preview, so the relative path `assets/icons/<key>-32.png` works everywhere.
 
 Notes: no dedicated Server Manager / GPMC / DNS / DHCP / ADUC DLL icons exist in the source
-collection, so the closest authentic Windows icons are used (dashboard, scroll, globe, servers,
-directory book). AD object icons are the classic dsuiext set that ADUC itself uses.
+collection, so the closest authentic Windows icons are used (scroll, globe, servers), and
+Server Manager / ADUC are composites of authentic icons in the shape of the real ones
+(blue-lit server cabinet with a dashboard panel badge; blue directory book with a user
+badge). AD object icons are the classic dsuiext set that ADUC itself uses.
 
 | Key | Source |
 | --- | --- |
 | adComputer | dsuiext/dsuiext_4097.ico |
 | adGroup | dsuiext/dsuiext_4108.ico |
-| adRoot | mmcndmgr/mmcndmgr_30537.ico |
 | adUser | dsuiext/dsuiext_4099.ico |
 | adUserDisabled | dsuiext/dsuiext_4136.ico |
 | adapter | netshell/netshell_112.ico |
-| aduc | mmcndmgr/mmcndmgr_30537.ico |
 | auditSuccess | SHELL32/shell32_194.ico |
 | cdrom | imageres/imageres_61.ico |
 | cmd | CMD/cmd.ico |
@@ -74,7 +74,6 @@ directory book). AD object icons are the classic dsuiext set that ADUC itself us
 | savedQueries | imageres/imageres_1025.ico |
 | scope | mmcndmgr/mmcndmgr_30546.ico |
 | server | DDORes/DDORes_2076.ico |
-| servermanager | imageres/imageres_27.ico |
 | service | Taskmgr.exe/Taskmgr_30654.ico |
 | services | Taskmgr.exe/Taskmgr_30653.ico |
 | settings | SHELL32/shell32_16826.ico |
@@ -90,12 +89,15 @@ directory book). AD object icons are the classic dsuiext set that ADUC itself us
 | winlogo | imageres/imageres_5308.ico |
 | wmiFilter | mmcndmgr/mmcndmgr_30541.ico |
 | adComputerDisabled | composite: dsuiext_4097 + red X badge |
+| adRoot | composite: mmcndmgr_30581 (book, recolored blue) + dsuiext_4099 badge |
+| aduc | composite: mmcndmgr_30581 (book, recolored blue) + dsuiext_4099 badge |
 | auditFailure | composite: shell32_194 + red X badge |
 | builtin | composite: dsuiext_4096 + dsuiext_4108 badge |
 | newGroup | composite: dsuiext_4108 + green plus |
 | newOU | composite: dsuiext_4096 + green plus |
 | newUser | composite: dsuiext_4099 + green plus |
 | ou | composite: dsuiext_4096 + mmcndmgr_30537 badge |
+| servermanager | composite: DDORes_2076 (server cabinet) + imageres_27 panel badge |
 | zone | composite: shell32_4 + netshell_1115 badge |
 
 Retained as original SVG in icons.js (tray/command glyphs needing currentColor,

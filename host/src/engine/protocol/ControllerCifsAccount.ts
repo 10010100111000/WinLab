@@ -1,12 +1,22 @@
 import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';
 
-/** Resolve the DC computer account that owns its registered CIFS principal. */
+/**
+ * Resolve the DC computer account that owns a service principal. Every SPN
+ * registered on a DC's computer account (LDAP, CIFS, HOST, GC, ...) is
+ * encrypted with that one computer-account key, so the controller key path
+ * must not be limited to CIFS: a TGS request for ldap/<dc-fqdn> resolves to
+ * the same account and key. The legacy cifs/<fqdn> form stays accepted even
+ * where a promotion path did not register it explicitly.
+ */
 export function controllerCifsMachine(
   lab: LabRecord, domain: DomainState, account: DirectoryObjectRecord, spn: string
 ): string | undefined {
   const fqdn = account.attributes.dNSHostName?.[0]?.value;
+  const registered = (account.attributes.servicePrincipalName ?? [])
+    .some(value => value.type === 'string' && value.value.toLowerCase() === spn.toLowerCase());
   if (account.lifecycle !== 'live' || !account.objectClasses.includes('computer')
-    || typeof fqdn !== 'string' || spn.toLowerCase() !== 'cifs/' + fqdn.toLowerCase()) return undefined;
+    || typeof fqdn !== 'string'
+    || (!registered && spn.toLowerCase() !== 'cifs/' + fqdn.toLowerCase())) return undefined;
   const control = account.attributes.userAccountControl?.[0]?.value;
   if (typeof control !== 'number' || (control & 0x2002) !== 0x2000) return undefined;
 

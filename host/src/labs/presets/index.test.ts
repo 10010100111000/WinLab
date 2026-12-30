@@ -46,6 +46,44 @@ describe('lab preset registry', () => {
     expect(lab.blueprint.machines['ws-01'].kind).toBe('windows-workstation');
   });
 
+  it('first-domain WS01 is a Windows 11 client and SERVER01 stays a server', () => {
+    const machines = Object.fromEntries(
+      DEFAULT_LAB_PRESET.topology.machines.map(machine => [machine.id, machine])
+    );
+    expect(machines['ws-01']).toMatchObject({
+      displayName: 'WS01',
+      kind: 'windows-workstation',
+      osProfileId: 'windows-11-workstation',
+      roleBadge: 'Workstation'
+    });
+    expect(machines['server-01']).toMatchObject({
+      displayName: 'SERVER01',
+      kind: 'windows-server',
+      osProfileId: 'windows-server-2025',
+      roleBadge: 'Server'
+    });
+  });
+
+  it('first-domain does not pre-provision the Staff OU, alice, or Staff Policy GPO', async () => {
+    // Setup only names the machines; the learner creates every AD object.
+    expect(DEFAULT_LAB_PRESET.setup.run).toBeUndefined();
+    expect(DEFAULT_LAB_PRESET.setup.steps.map(step => step.action)).toEqual([
+      'machine.setIdentity',
+      'machine.setIdentity'
+    ]);
+
+    const lab = buildLabRecordFromSpec(DEFAULT_LAB_PRESET);
+    expect(lab.runtimeState.domains).toEqual({});
+    expect(lab.runtimeState.domainControllers).toEqual({});
+    expect(lab.runtimeState.directoryReplicas).toEqual({});
+
+    for (const taskId of ['create-ou', 'create-user', 'create-gpo', 'link-gpo']) {
+      const task = DEFAULT_LAB_PRESET.tasks.find(candidate => candidate.id === taskId);
+      expect(task, taskId).toBeTruthy();
+      expect((await evaluateCheckRule(task!.check, { lab })).passed, taskId).toBe(false);
+    }
+  });
+
   it('gpo check rule requires the GPO and its OU link in directory state', async () => {
     const lab = buildLabRecordFromSpec(DEFAULT_LAB_PRESET);
     const rule = {

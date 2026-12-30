@@ -1,6 +1,17 @@
 /* Guest UI language (English / 简体中文). Dictionary keys are the English
  * source strings; t() returns the translation or the source unchanged.
- * Command output, logs and protocol strings never pass through here. */
+ * Command output, logs and protocol strings never pass through here.
+ *
+ * English-only scopes: management-tool windows (MMC consoles, Server
+ * Manager and their wizards/dialogs) stay English even when the guest
+ * language is Chinese, because the dictionary only covers a fraction of
+ * their strings and partial translation reads as a mix. Such a subtree is
+ * marked with data-i18n-exclude (WS.i18n.markEnglishOnly); bound nodes in
+ * it render their English source, refreshDom leaves its text alone, and a
+ * MutationObserver reverts nodes built (and pre-translated by h()) before
+ * being attached into the scope. The shell (desktop, Start, taskbar,
+ * Settings, Explorer) is unmarked and keeps switching. The host UI has
+ * its own i18n (host/src/i18n.ts) and is unaffected. */
 (function () {
   'use strict';
   const WS = window.WS = window.WS || {};
@@ -199,26 +210,41 @@
   // discarded UI does not leak; dead entries are pruned on refresh.
   const boundText = new Set();
   const boundAttr = new Set();
+  // Node -> key lookups so an English-only fixup walks only the subtree
+  // being attached instead of scanning every bound node in the guest.
+  const boundTextByNode = new WeakMap();
+  const boundAttrByEl = new WeakMap();
 
   function bindText(node, key) {
-    if (node && has(key)) boundText.add({ ref: new WeakRef(node), key });
+    if (node && has(key)) {
+      boundText.add({ ref: new WeakRef(node), key });
+      boundTextByNode.set(node, key);
+    }
   }
   function bindAttr(el, attr, key) {
-    if (el && has(key)) boundAttr.add({ ref: new WeakRef(el), attr, key });
+    if (el && has(key)) {
+      boundAttr.add({ ref: new WeakRef(el), attr, key });
+      const byAttr = boundAttrByEl.get(el) || {};
+      byAttr[attr] = key;
+      boundAttrByEl.set(el, byAttr);
+    }
   }
 
   // Translate a rendered string in either direction: exact dictionary match
   // (English key or Chinese value), or ' · '-joined segments that are all
   // known (window titles like 'Server Manager · Dashboard'). Surrounding
   // whitespace is preserved. Returns null when nothing is known.
-  function translateRendered(s) {
+  // forceLang ('en' | 'zh') overrides the current language; English-only
+  // scopes use it to revert already-translated chrome attributes.
+  function translateRendered(s, forceLang) {
     if (typeof s !== 'string') return null;
+    const target = forceLang === 'zh' || forceLang === 'en' ? forceLang : lang;
     const m = s.match(/^(\s*)([\s\S]*?)(\s*)$/);
     const core = m[2];
     if (!core) return null;
     const one = part => {
-      if (ZH[part]) return lang === 'zh' ? ZH[part] : part;
-      if (EN[part]) return lang === 'zh' ? part : EN[part];
+      if (ZH[part]) return target === 'zh' ? ZH[part] : part;
+      if (EN[part]) return target === 'zh' ? part : EN[part];
       return null;
     };
     const direct = one(core);
@@ -241,55 +267,171 @@
     return false;
   }
 
+  /* ---------------- English-only scopes ---------------- */
+  const EXCLUDE_ATTR = 'data-i18n-exclude';
+  function isExcluded(node) {
+    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    return !!(el && el.closest && el.closest('[' + EXCLUDE_ATTR + ']'));
+  }
+
+  // Revert chrome attributes (title/placeholder/aria-label) that were
+  // translated before the element entered an English-only scope. Text
+  // nodes are deliberately not reverse-translated here: h()-built text is
+  // bound and reverted by key below, while unbound text inside a tool is
+  // either already-English source or user data (an OU named like a
+  // dictionary value must not be rewritten).
+  function revertChromeAttrs(el) {
+    if (!el || el.nodeType !== 1 || isSkipped(el)) return;
+    for (const attr of ['title', 'placeholder', 'aria-label']) {
+      const cur = attr === 'aria-label'
+        ? (el.getAttribute && el.getAttribute(attr)) : el[attr];
+      if (!cur) continue;
+      const next = translateRendered(cur, 'en');
+      if (next != null && next !== cur) {
+        if (attr === 'aria-label') el.setAttribute(attr, next);
+        else el[attr] = next;
+      }
+    }
+  }
+
+  // Force every bound / data-i18n string under root that sits in an
+  // English-only scope back to its English source. Needed because h()
+  // translates at build time, before the node is attached anywhere that
+  // could tell it which scope it belongs to. Walks only root's subtree.
+  function fixEnglishSubtree(root) {
+    if (!root || root.nodeType !== 1) return;
+    const walk = (node, excluded) => {
+      for (const child of Array.from(node.childNodes || [])) {
+        if (child.nodeType === 3) {
+          if (!excluded) continue;
+          const key = boundTextByNode.get(child);
+          if (key != null && child.nodeValue !== key) child.nodeValue = key;
+        } else if (child.nodeType === 1) {
+          walk(child, excluded || child.hasAttribute(EXCLUDE_ATTR));
+        }
+      }
+      if (node.nodeType !== 1 || !excluded) return;
+      const byAttr = boundAttrByEl.get(node);
+      if (byAttr) {
+        for (const attr of Object.keys(byAttr)) {
+          if (node[attr] !== byAttr[attr]) node[attr] = byAttr[attr];
+        }
+      }
+      const key = node.getAttribute('data-i18n');
+      if (key != null && !node.children.length && node.textContent !== key) node.textContent = key;
+      const title = node.getAttribute('data-i18n-title');
+      if (title != null) node.title = title;
+      const ph = node.getAttribute('data-i18n-placeholder');
+      if (ph != null) node.placeholder = ph;
+      revertChromeAttrs(node);
+    };
+    walk(root, isExcluded(root));
+  }
+
+  function markEnglishOnly(el) {
+    if (!el || el.nodeType !== 1) return el;
+    el.setAttribute(EXCLUDE_ATTR, '');
+    fixEnglishSubtree(el);
+    return el;
+  }
+
+  // Content is often built detached and attached into a tool window or
+  // dialog afterwards (list rows, property-sheet tabs, wizard pages), so
+  // marking alone cannot catch it. Watch insertions and revert whatever
+  // lands in an English-only scope; insertions elsewhere are ignored
+  // after a closest() check. Only childList + chrome attributes are
+  // observed, so the reverts themselves do not retrigger text handling.
+  let observerStarted = false;
+  function startObserver() {
+    if (observerStarted || typeof MutationObserver === 'undefined') return;
+    const target = document.documentElement || document.body;
+    if (!target) return;
+    observerStarted = true;
+    new MutationObserver(mutations => {
+      const roots = [];
+      for (const m of mutations) {
+        if (m.type === 'attributes') {
+          if (isExcluded(m.target)) revertChromeAttrs(m.target);
+          continue;
+        }
+        for (const node of m.addedNodes) {
+          const el = node.nodeType === 1 ? node : node.parentElement;
+          if (el && isExcluded(el)) roots.push(el);
+        }
+      }
+      // Skip roots already covered by an ancestor root in this batch
+      // (e.g. a list container and its rows appended in one task).
+      const rootSet = new Set(roots);
+      for (const r of rootSet) {
+        let covered = false;
+        for (let p = r.parentElement; p; p = p.parentElement) {
+          if (rootSet.has(p)) { covered = true; break; }
+        }
+        if (!covered) fixEnglishSubtree(r);
+      }
+    }).observe(target, {
+      childList: true, subtree: true,
+      attributes: true, attributeFilter: ['title', 'placeholder', 'aria-label']
+    });
+  }
+  if (typeof document !== 'undefined') {
+    if (document.documentElement) startObserver();
+    else document.addEventListener('DOMContentLoaded', startObserver);
+  }
+
   function refreshDom(root) {
     const scope = root || document;
     if (!scope) return;
     for (const entry of boundText) {
       const node = entry.ref.deref();
       if (!node || node.isConnected === false) { boundText.delete(entry); continue; }
-      node.nodeValue = t(entry.key);
+      node.nodeValue = isExcluded(node) ? entry.key : t(entry.key);
     }
     for (const entry of boundAttr) {
       const el = entry.ref.deref();
       if (!el || el.isConnected === false) { boundAttr.delete(entry); continue; }
-      el[entry.attr] = t(entry.key);
+      el[entry.attr] = isExcluded(el) ? entry.key : t(entry.key);
     }
     if (!scope.querySelectorAll) return;
     scope.querySelectorAll('[data-i18n]').forEach(el => {
       const key = el.getAttribute('data-i18n');
-      if (key != null && !el.children.length) el.textContent = t(key);
+      if (key != null && !el.children.length) el.textContent = isExcluded(el) ? key : t(key);
     });
     scope.querySelectorAll('[data-i18n-title]').forEach(el => {
       const key = el.getAttribute('data-i18n-title');
-      if (key != null) el.title = t(key);
+      if (key != null) el.title = isExcluded(el) ? key : t(key);
     });
     scope.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
       const key = el.getAttribute('data-i18n-placeholder');
-      if (key != null) el.placeholder = t(key);
+      if (key != null) el.placeholder = isExcluded(el) ? key : t(key);
     });
     // Fallback for unbound rendered UI text (direct textContent/innerHTML).
-    const walk = node => {
+    // Inside an English-only scope the text is left exactly as written
+    // (English source or user data); only chrome attributes are reverted.
+    const walk = (node, excluded) => {
       for (const child of Array.from(node.childNodes || [])) {
         if (child.nodeType === 3) {
+          if (excluded) continue;
           const next = translateRendered(child.nodeValue);
           if (next != null && next !== child.nodeValue) child.nodeValue = next;
         } else if (child.nodeType === 1 && !isSkipped(child)) {
+          const childExcluded = excluded || child.hasAttribute(EXCLUDE_ATTR);
           for (const attr of ['title', 'placeholder', 'aria-label']) {
             const cur = attr === 'aria-label'
               ? (child.getAttribute && child.getAttribute(attr)) : child[attr];
             if (cur) {
-              const next = translateRendered(cur);
+              const next = translateRendered(cur, childExcluded ? 'en' : undefined);
               if (next != null && next !== cur) {
                 if (attr === 'aria-label') child.setAttribute(attr, next);
                 else child[attr] = next;
               }
             }
           }
-          walk(child);
+          walk(child, childExcluded);
         }
       }
     };
-    walk(scope);
+    walk(scope, isExcluded(scope));
     scope.querySelectorAll('.tray-lang').forEach(el => {
       el.textContent = lang === 'zh' ? '中' : 'EN';
     });
@@ -305,6 +447,8 @@
     bindAttr,
     translateRendered,
     refreshDom,
+    isExcluded,
+    markEnglishOnly,
     setLang(next) {
       const target = next === 'zh' ? 'zh' : 'en';
       if (target === lang) return;
