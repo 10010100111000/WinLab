@@ -162,7 +162,7 @@
           continue;
         }
         try {
-          await WS.domain.joinDomain(d, { username: username.value.trim(), password: password.value });
+          await WS.domain.joinDomain({ domainName: d, username: username.value.trim(), password: password.value });
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'info',
             message: 'Welcome to the ' + d + ' domain.',
             detail: 'The computer must restart before the domain membership change takes effect.' });
@@ -195,7 +195,7 @@
           continue;
         }
         try {
-          await WS.domain.leaveDomain({ username: username.value.trim(), password: password.value }, newWg || 'WORKGROUP');
+          await WS.domain.leaveDomain({ username: username.value.trim(), password: password.value, workgroup: newWg || 'WORKGROUP' });
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes',
             message: 'This computer has left the ' + s.domain + ' domain and joined the ' + (newWg || 'WORKGROUP') + ' workgroup.',
             detail: 'The computer must restart before the membership change takes effect.' });

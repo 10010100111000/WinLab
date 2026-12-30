@@ -74,7 +74,7 @@
               const domain = await read('Enter name of domain to join: ');
               const user = await read('Authorized domain user: ');
               const pass = await read('Password: ');
-              const res = WS.domain?.joinDomain ? await WS.domain.joinDomain({ domain, credential: { username: user, password: pass } }) : { ok: false, error: 'Domain join engine is unavailable.' };
+              const res = WS.domain?.joinDomain ? await WS.domain.joinDomain({ domainName: domain, username: user, password: pass }) : { ok: false, error: 'Domain join engine is unavailable.' };
               if (report(res) && await restart()) return 0;
             } else io.writeLine('Invalid selection.');
           }

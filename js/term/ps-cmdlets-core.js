@@ -1278,11 +1278,11 @@
         ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -Credential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.AddComputerCommand' });
       }
       try {
-        const joined = await WS.domain.joinDomain(p.DomainName, { username, password });
+        const joined = await WS.domain.joinDomain({ domainName: p.DomainName, username, password });
         ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
           HasSucceeded: true, ComputerName: WS.sys.name, Domain: p.DomainName,
-          Joined: joined ? !!joined.joined : true, SecureChannelEstablished: joined ? !!joined.trustEstablished : true,
-          RestartRequired: true, ComputerObjectId: joined && joined.computerObjectId
+          Joined: joined?.joined ? true : true, SecureChannelEstablished: joined?.joined ? !!joined.joined.trustEstablished : true,
+          RestartRequired: true, ComputerObjectId: joined?.joined?.computerObjectId || joined?.prepared?.computerObjectId
         }));
         if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
         else ctx.warn(`The computer ${WS.sys.name} was joined to ${p.DomainName}. Restart is required for the domain membership to take effect.`);
@@ -1302,10 +1302,10 @@
         ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -UnjoinDomainCredential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
       }
       try {
-        const result = await WS.domain.leaveDomain({ username, password }, p.WorkgroupName);
+        const result = await WS.domain.leaveDomain({ username, password, workgroup: p.WorkgroupName });
         if (p.PassThru) ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
           HasSucceeded: true, ComputerName: WS.sys.name, Workgroup: p.WorkgroupName,
-          ComputerAccountRetained: !!(result && result.computerAccountRetained), RestartRequired: true
+          ComputerAccountRetained: !!(result?.left?.computerAccountRetained), RestartRequired: true
         }));
         if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
         else ctx.warn(`The computer ${WS.sys.name} was removed from the domain. Restart is required for the change to take effect.`);
