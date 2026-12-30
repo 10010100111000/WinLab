@@ -692,7 +692,7 @@
   WS.store.on('change:fs', () => { if (WS.session && WS.session.loggedIn && !document.querySelector('.desk-rename')) renderDesktop(); });
 
   /* ---------------- taskbar ---------------- */
-  const PINNED = ['servermanager', 'explorer', 'powershell', 'edge'];
+  const PINNED = ['servermanager', 'explorer', 'powershell'];
   let clockTimer = null;
 
   function renderTaskbar() {
@@ -924,7 +924,7 @@
     if (fly && fly.firstChild && !fly.contains(e.target) && !e.target.closest('#taskbar') && !e.target.closest('.menu.ctx')) closeFlyouts();
   });
 
-  const START_PINNED = ['servermanager', 'explorer', 'settings', 'edge', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr'];
+  const START_PINNED = ['servermanager', 'explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr'];
   function toggleStart() {
     const fly = document.getElementById('flyouts');
     if (fly.querySelector('.start-menu')) return closeFlyouts();

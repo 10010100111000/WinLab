@@ -246,6 +246,16 @@
     changed();
     return { ok: true };
   }
+  async function validateDnsServer(ip) {
+    if (!U.isValidIp(ip)) return { ok: false, error: `${ip} is not a valid IP address.` };
+    const name = WS.sys.view().domain || 'www.microsoft.com';
+    try {
+      await WS.protocol.dns.resolve(name, 'A', ip);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : String(error) };
+    }
+  }
   function removeOption(id, code) {
     const target = id == null ? H().serverOptions : (findScope(id) || {}).options;
     if (!target) return noScope(id);
@@ -361,7 +371,7 @@
     completeConfiguration, ensureSecurityGroups, authorize, unauthorize,
     scopes: () => H().scopes.slice().sort((a, b) => U.ipCompare(a.id, b.id)), scope: findScope,
     addScope, removeScope, setScope, addExclusion, removeExclusion, addReservation, removeReservation,
-    setOption, removeOption, serverOptions: () => ({ ...H().serverOptions }), effectiveOptions: id => { const s = findScope(id); return s ? effectiveOptions(s) : null; },
+    setOption, removeOption, validateDnsServer, serverOptions: () => ({ ...H().serverOptions }), effectiveOptions: id => { const s = findScope(id); return s ? effectiveOptions(s) : null; },
     leases: id => { const s = findScope(id); return s ? s.leases.slice() : []; },
     refreshLeases, normMac,
     setReservation, removeLease, addFilter, removeFilter, setFilterList, filters, filterOf, isFiltered, normFilterMac: normPattern, statistics, checkScope, checkExclusion
