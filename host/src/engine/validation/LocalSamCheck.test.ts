@@ -10,7 +10,7 @@ registerBuiltinPlugins(hostPlugins);
 function labWithSam() {
   const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
   const machineSid = 'S-1-5-21-1-2-3';
-  lab.runtimeState.machines['server-01'].localSam = {
+  lab.runtimeState.machines['ws-01'].localSam = {
     machineSid,
     nextRid: 1002,
     users: {
@@ -46,14 +46,14 @@ describe('local SAM check (Lab 01)', () => {
     // bob does not exist yet.
     expect((await evaluateCheckRule(task('exercise-create-bob').check, ctx)).passed).toBe(false);
 
-    lab.runtimeState.machines['server-01'].localSam!.users.alice.enabled = false;
+    lab.runtimeState.machines['ws-01'].localSam!.users.alice.enabled = false;
     expect((await evaluateCheckRule(task('disable-alice').check, ctx)).passed).toBe(true);
     expect((await evaluateCheckRule(task('enable-alice').check, ctx)).passed).toBe(false);
   });
 
   it('fails when the machine has no SAM state', async () => {
     const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
-    delete lab.runtimeState.machines['server-01'].localSam;
+    delete lab.runtimeState.machines['ws-01'].localSam;
     const task = WINDOWS_USERS_GROUPS_LAB.tasks.find(candidate => candidate.id === 'create-alice')!;
     const result = await evaluateCheckRule(task.check, { lab, capabilities: ['local-sam'] });
     expect(result.passed).toBe(false);

@@ -61,7 +61,6 @@
       document.addEventListener('selectionchange', this.selectionChanged);
       document.addEventListener('pointerup', this.selectionReleased);
       this.el.addEventListener('mouseup', () => { if (this.selectedText()) this.scroll.focus({ preventScroll: true }); else this.focus(); });
-      WS.ui.bindContextMenu(this.el, e => WS.ui.contextMenu(e.clientX, e.clientY, this.clipboardMenu()));
       this.el.addEventListener('keydown', e => this.onKey(e));
       this.el.addEventListener('paste', e => {
         if (!e.clipboardData) return;
@@ -189,8 +188,6 @@
     onKey(e) {
       const r = this.reading;
       const k = e.key;
-      if (e.ctrlKey && e.shiftKey && k.toLowerCase() === 'c') { e.preventDefault(); this.copy(); return; }
-      if (e.ctrlKey && e.shiftKey && k.toLowerCase() === 'v') { e.preventDefault(); this.paste(); return; }
       if (e.ctrlKey && !e.altKey && k.toLowerCase() === 'v') {
         // Focus the editable target before the browser's native paste action, which
         // works even when script-based clipboard access is denied.
@@ -297,16 +294,6 @@
       selection.removeAllRanges(); selection.addRange(range);
       this.captureSelection();
       this.scroll.focus({ preventScroll: true });
-    }
-    clipboardMenu() {
-      // Menus may change focus; capture the selection before they open.
-      const text = this.selectedText();
-      return [
-        { label: '&Copy', shortcut: 'Ctrl+Shift+C', disabled: !text, action: () => this.copy(text) },
-        { label: '&Paste', shortcut: 'Ctrl+V', disabled: !this.reading || this.reading.key, action: () => this.paste() },
-        { separator: true },
-        { label: 'Select &all', action: () => this.selectAll() }
-      ];
     }
     async clipboardBox(mode, text = '') {
       const input = h('textarea.inp', { rows: 7, value: text, readOnly: mode === 'copy', 'aria-label': mode === 'copy' ? 'Text to copy' : 'Text to paste', style: 'width:100%;resize:vertical;user-select:text' });

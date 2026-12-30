@@ -55,8 +55,8 @@
       { label: 'Windows PowerShell', action: () => add('ps') },
       { label: 'Command Prompt', action: () => add('cmd') }
     ]) }, '⌄');
-    const copy = h('button.term-clipboard', { title: 'Copy selected text (Ctrl+Shift+C)', onPointerdown: e => e.preventDefault(), onClick: () => active.console.copy() }, 'Copy');
-    const paste = h('button.term-clipboard', { title: 'Paste (Ctrl+V or Ctrl+Shift+V)', onPointerdown: e => e.preventDefault(), onClick: () => active.console.paste() }, 'Paste');
+    const copy = h('button.term-clipboard', { title: 'Copy selected text', onPointerdown: e => e.preventDefault(), onClick: () => active.console.copy() }, 'Copy');
+    const paste = h('button.term-clipboard', { title: 'Paste', onPointerdown: e => e.preventDefault(), onClick: () => active.console.paste() }, 'Paste');
     strip.append(plus, dropdown, copy, paste); win.body.append(strip, pages);
     win.body.addEventListener('keydown', e => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); add('ps'); }

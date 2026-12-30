@@ -167,7 +167,7 @@ export function TaskPanel({
                       <span className={`task-num${isDone ? ' done' : ''}`}>
                         {isDone ? <CheckIcon /> : idx + 1}
                       </span>
-                      <span>{t(task.title)}</span>
+                      <span>{t(task.title).replace(/^Task \d+(（[^）]*）)?：/, '')}</span>
                     </button>
                   );
                 })}

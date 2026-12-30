@@ -25,7 +25,7 @@
   const lw = { labelWidth: 110 };
   const tr = s => (WS.i18n ? WS.i18n.t(s) : s);
   /* Built-in full names/descriptions are canonical English SAM data; the
-   * list cells already render them through the dictionary （来宾， 管理计算机
+   * list cells already render them through the dictionary （管理计算机
    * (域）的内置帐户）. Property fields show the same translated text, and an
    * unchanged field writes the canonical value back, so applying the sheet
    * never rewrites SAM data (or net user output) into Chinese. */

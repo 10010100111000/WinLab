@@ -92,9 +92,9 @@ describe('LabProvisioner + LabEvaluator', () => {
     const passResult = await evaluateCheckRule(
       {
         type: 'nicConfig',
-        machine: 'server-01',
+        machine: 'ws-01',
         ip: '192.168.10.10',
-        label: 'SERVER01 static IP'
+        label: 'WS01 static IP'
       },
       {
         lab
@@ -105,9 +105,9 @@ describe('LabProvisioner + LabEvaluator', () => {
     const failResult = await evaluateCheckRule(
       {
         type: 'nicConfig',
-        machine: 'server-01',
+        machine: 'ws-01',
         ip: '192.168.10.99',
-        label: 'SERVER01 IP is .99'
+        label: 'WS01 IP is .99'
       },
       {
         lab

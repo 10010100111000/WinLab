@@ -4,12 +4,12 @@ import { LAB01_DOC_SECTIONS } from '../generated/lab01Doc';
 
 /**
  * Lab 01：Windows 用户与组 (docs/labs/WinLab-Lab01.md).
- * Single standalone SERVER01 in WORKGROUP, signed in as local Administrator.
+ * Single standalone WS01 (Windows 11 Pro) in WORKGROUP, signed in as local labadmin (preset admin; built-in Administrator stays disabled).
  * State-changing tasks check the real local SAM; observation tasks are
  * lecture-only (check: none) except opening lusrmgr.msc, which reads the
  * real open-window state.
  */
-const machineId = 'server-01';
+const machineId = 'ws-01';
 
 function sam(user: string, label: string, enabled?: boolean, group?: string): CheckRule {
   return {
@@ -23,31 +23,31 @@ export const WINDOWS_USERS_GROUPS_LAB: LabPackageSpec = LabPackageSpecSchema.par
   schemaVersion: 1,
   id: 'windows-users-groups',
   title: 'Lab 01：Windows 用户与组',
-  summary: '在独立服务器上认识本地用户与组：枚举帐户、创建用户和组、管理成员、禁用与启用帐户。',
+  summary: '在独立工作站上认识本地用户与组：枚举帐户、创建用户和组、管理成员、禁用与启用帐户。',
   difficulty: 'beginner',
   estimatedMinutes: 35,
   capabilities: ['local-sam'],
   topology: {
     segments: [{ id: 'seg-lan-01', name: 'Default LAN', cidr: '192.168.10.0/24', gateway: '192.168.10.1' }],
     machines: [{
-      id: machineId, displayName: 'SERVER01', kind: 'windows-server',
-      osProfileId: 'windows-server-2025', osProfileVersion: 'winlab-1', roleBadge: 'Server',
+      id: machineId, displayName: 'WS01', kind: 'windows-workstation',
+      osProfileId: 'windows-11-workstation', osProfileVersion: 'winlab-1', roleBadge: 'Workstation',
       nics: [{ name: 'Ethernet', segmentId: 'seg-lan-01', ip: '192.168.10.10', prefixLength: 24, dns: [] }],
       initialPower: 'running'
     }]
   },
-  credentials: [{ machine: 'SERVER01', username: 'Administrator', password: 'Password123!', note: '本地 Administrator' }],
+  credentials: [{ machine: 'WS01', username: 'labadmin', password: 'Password123!', note: '预置本地管理员帐户' }],
   setup: {
     steps: [{
       action: 'machine.setIdentity', machineId,
-      parameters: { computerName: 'SERVER01', adminPassword: 'Password123!', skipOobe: true }
+      parameters: { computerName: 'WS01', adminPassword: 'Password123!', skipOobe: true }
     }]
   },
   tasks: [
     {
       id: 'current-identity', title: 'Task 1：认识当前用户身份', targetMachine: machineId,
       docHtml: LAB01_DOC_SECTIONS['Task 1：认识当前用户身份'],
-      body: 'Windows 是多用户操作系统。打开命令提示符（CMD），执行 hostname 和 whoami。hostname 显示主机名，whoami 显示当前安全上下文中的用户身份。server01\\administrator 中反斜杠前面是帐户所属的计算机，后面是用户名；以后接触域帐户时，这个前缀也可能是域名。记录当前主机名和完整用户身份。',
+      body: 'Windows 是多用户操作系统。打开命令提示符（CMD），执行 hostname 和 whoami。hostname 显示主机名，whoami 显示当前安全上下文中的用户身份。ws01\\labadmin 中反斜杠前面是帐户所属的计算机，后面是用户名；以后接触域帐户时，这个前缀也可能是域名。记录当前主机名和完整用户身份。',
       code: 'hostname\nwhoami',
       check: { type: 'none' }
     },
@@ -56,7 +56,7 @@ export const WINDOWS_USERS_GROUPS_LAB: LabPackageSpec = LabPackageSpecSchema.par
       docHtml: LAB01_DOC_SECTIONS['Task 2：枚举本地用户'],
       body: 'Windows 使用安全帐户管理器（SAM）管理本地用户和组的帐户数据库。执行 net user 列出本地用户帐户，常见内置帐户有 Administrator 和 Guest（通常默认禁用）。再运行 lusrmgr.msc 打开“本地用户和组”，选择左侧的“用户（Users）”，比较图形界面与命令行中的帐户列表。',
       code: 'net user\nlusrmgr.msc',
-      check: { type: 'windowOpen', machine: machineId, appId: 'lusrmgr', label: '“本地用户和组”已在 SERVER01 打开' }
+      check: { type: 'windowOpen', machine: machineId, appId: 'lusrmgr', label: '“本地用户和组”已在 WS01 打开' }
     },
     {
       id: 'account-properties', title: 'Task 3：查看帐户属性', targetMachine: machineId,

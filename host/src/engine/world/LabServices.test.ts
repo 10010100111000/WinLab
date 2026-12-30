@@ -19,12 +19,12 @@ describe('LabServices machine-bound clients', () => {
 
     const repository = new LabRepository();
     const services = new LabServices(world, repository, WINDOWS_USERS_GROUPS_LAB);
-    const client = services.clientFor(world.getMachine('server-01')!);
+    const client = services.clientFor(world.getMachine('ws-01')!);
 
     // Valid credential seeded from WINDOWS_USERS_GROUPS_LAB
     const okResp = await client.auth({
       operation: 'interactive.logon',
-      arguments: { username: 'Administrator', password: 'Password123!' }
+      arguments: { username: 'labadmin', password: 'Password123!' }
     });
     expect(okResp.ok).toBe(true);
     const result = okResp.result as {
@@ -40,7 +40,7 @@ describe('LabServices machine-bound clients', () => {
     // Wrong password must fail authentication cleanly
     const badResp = await client.auth({
       operation: 'interactive.logon',
-      arguments: { username: 'Administrator', password: 'WrongPassword!' }
+      arguments: { username: 'labadmin', password: 'WrongPassword!' }
     });
     expect(badResp.ok).toBe(false);
 
@@ -56,7 +56,7 @@ describe('LabServices machine-bound clients', () => {
 
     const repository = new LabRepository();
     const services = new LabServices(world, repository, WINDOWS_USERS_GROUPS_LAB);
-    const client = services.clientFor(world.getMachine('server-01')!);
+    const client = services.clientFor(world.getMachine('ws-01')!);
 
     // Public directory metadata call succeeds
     const dirResp = await client.directory({

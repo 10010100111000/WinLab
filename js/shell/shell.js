@@ -266,14 +266,14 @@
       const genericFailure = () => {
         revealLogin();
         recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, 'Unknown account or invalid credentials.');
-        msg.textContent = 'The user name or password is incorrect. Try again.';
+        msg.textContent = (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
         pw.value = ''; pw.focus();
       };
       // An empty submit is a UI no-op, not a logon attempt: it must not
       // write a 4625 audit event, dirty the snapshot or bump its revision.
       if (!pw.value) {
         revealLogin();
-        msg.textContent = 'The user name or password is incorrect. Try again.';
+        msg.textContent = (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
         pw.focus();
         return;
       }
@@ -383,7 +383,7 @@
             ? 'The account is locked. Contact your network administrator.'
             : cause && cause.code === 'ACCOUNT_DISABLED'
               ? 'The account is disabled. Contact your network administrator.'
-              : 'The user name or password is incorrect. Try again.';
+              : (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
         pw.value = ''; pw.focus(); return;
       }
 
@@ -693,7 +693,7 @@
     const main = h('div.tb-main');
     const startBtn = h('button.tb-btn.tb-start', { html: I.winlogo, title: 'Start', onClick: e => { e.stopPropagation(); toggleStart(); } });
     // right-clicking Start is the Win+X menu
-    startBtn.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (WS.shell.winX) WS.shell.winX(startBtn); });
+    startBtn.addEventListener('contextmenu', e => { if (e.shiftKey) return; e.preventDefault(); e.stopPropagation(); if (WS.shell.winX) WS.shell.winX(startBtn); });
     main.appendChild(startBtn);
     const openSearch = e => { e.stopPropagation(); toggleStart(); };
     if (p.taskbarSearch === 'box') main.appendChild(h('div.tb-search', { html: I.search, onClick: openSearch }, 'Search'));
@@ -709,6 +709,7 @@
       // the tooltip shows the network and its access, as Windows does; right-click offers diagnostics
       onMouseenter: e => { if (WS.ncpa) { const a = WS.net.adapter(); e.currentTarget.title = `${WS.ncpa.networkName(a)}\n${WS.ncpa.connectivity(a)}`; } },
       onContextmenu: e => {
+        if (e.shiftKey) return;
         e.preventDefault(); e.stopPropagation();
         WS.ui.contextMenu(e.clientX, e.clientY, [
           { label: '&Diagnose network problems', action: () => WS.ncpa && WS.ncpa.diagnose(WS.net.adapter().name) },
@@ -716,6 +717,7 @@
         ]);
       } });
     volIcon.addEventListener('contextmenu', e => {
+      if (e.shiftKey) return;
       e.preventDefault(); e.stopPropagation();
       WS.ui.contextMenu(e.clientX, e.clientY, [{ label: 'Open volume mi&xer', action: () => WS.apps.launch('settings', { page: 'sound' }) }, { label: '&Sound settings', action: () => WS.apps.launch('settings', { page: 'sound' }) }]);
     });
@@ -766,7 +768,7 @@
     renderApps();
     // right-clicking empty taskbar space: Task Manager and Taskbar settings, as on Windows 11
     tb.oncontextmenu = e => {
-      if (e.target.closest('.tb-btn, .tray-item')) return;
+      if (e.shiftKey || e.target.closest('.tb-btn, .tray-item')) return;
       e.preventDefault(); e.stopPropagation();
       WS.ui.contextMenu(e.clientX, e.clientY, [
         { label: 'Task Manager', disabled: !!restricted('taskmgr'), action: () => WS.apps.launch('taskmgr') }, // greyed by Remove Task Manager

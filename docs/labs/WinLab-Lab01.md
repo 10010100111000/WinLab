@@ -2,7 +2,7 @@
 
 - 难度：入门
 - 建议时间：30–40 分钟
-- 实验环境：独立 Windows Server 2025（SERVER01），工作组 WORKGROUP，使用本地 Administrator 登录，未加入域。
+- 实验环境：独立 Windows 11 Pro 工作站（WS01），工作组 WORKGROUP，使用预置本地管理员帐户 labadmin 登录（内置 Administrator 默认禁用），未加入域。
 
 ## Task 1：认识当前用户身份
 
@@ -20,11 +20,11 @@ whoami
 示例：
 
 ```text
-SERVER01
-server01\administrator
+WS01
+ws01\labadmin
 ```
 
-`SERVER01\Administrator` 中，反斜杠前面是帐户所属的计算机，后面是用户名。以后接触域帐户时，这个前缀也可能是域名。因此，在进入一台陌生的 Windows 计算机后，不要仅凭用户名判断自己的身份。
+`WS01\labadmin` 中，反斜杠前面是帐户所属的计算机，后面是用户名。以后接触域帐户时，这个前缀也可能是域名。因此，在进入一台陌生的 Windows 计算机后，不要仅凭用户名判断自己的身份。
 
 **练习：** 记录当前主机名和完整用户身份。
 

@@ -28,7 +28,8 @@
     'Enable': '启用', 'Disable': '禁用', 'Enabled': '已启用', 'Disabled': '已禁用',
     'Start': '启动', 'Stop': '停止', 'Restart': '重新启动', 'Pause': '暂停', 'Resume': '继续',
     'Restore': '还原', 'Reset': '重置', 'Replace': '替换', 'Retry': '重试', 'Continue': '继续',
-    'Sign in': '登录', 'Sign out': '注销', 'Lock': '锁定', 'Shut down': '关机', 'Sleep': '睡眠',
+    'Sign in': '登录',
+    'The user name or password is incorrect. Try again.': '用户名或密码不正确。请重试。', 'Sign out': '注销', 'Lock': '锁定', 'Shut down': '关机', 'Sleep': '睡眠',
     'User name': '用户名', 'Password': '密码', 'Name': '名称', 'Name:': '名称：',
     'Description': '描述', 'Description:': '描述：', 'Type': '类型', 'Type:': '类型：',
     'Status': '状态', 'General': '常规', 'Security': '安全', 'Advanced': '高级', 'Details': '详细信息',
@@ -183,8 +184,6 @@
     'Select profile': '选择配置文件',
     'Select terminal profile': '选择终端配置文件',
     'Terminal profiles': '终端配置文件',
-    'Copy selected text (Ctrl+Shift+C)': '复制所选文本 (Ctrl+Shift+C)',
-    'Paste (Ctrl+V or Ctrl+Shift+V)': '粘贴 (Ctrl+V 或 Ctrl+Shift+V)',
     'Open:': '打开(O):',
     'This task will be created with administrative privileges.': '将使用管理权限创建此任务。',
     'Server groups': '服务器组',
@@ -1304,7 +1303,6 @@
     'Group or user names:': '组或用户名：',
     'Group scope:': '组作用域：',
     'Group type:': '组类型：',
-    'Guest': '来宾',
     'Guest or public networks': '来宾或公用网络',
     'HID-compliant mouse': '符合 HID 标准的鼠标',
     'HTTP Response Headers': 'HTTP 响应标头',
@@ -2952,7 +2950,7 @@
   // Composite titles built by concatenation, which no whole-string entry
   // can cover: '<name> Properties' property sheets and the elevated
   // terminal title 'Administrator: <profile>'. The name segment itself
-  // goes through the dictionary (Guest -> 来宾); unknown names pass through.
+  // goes through the dictionary; account names like Guest are data and pass through.
   function patternZh(s) {
     const seg = x => ZH[x] || x;
     if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
