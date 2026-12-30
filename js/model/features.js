@@ -25,8 +25,19 @@
   }
 
   const st = () => (machineView());
-  const roleId = id => WS.context.registry.getRolePlugin(id)?.id || id;
-  const isInstalled = id => (!!WS.kvm.machine()?.hasRole(roleId(id)));
+  const pluginFor = id => WS.context.registry.getRolePlugin(id) || null;
+  const roleId = id => pluginFor(id)?.id || id;
+  const getOsFeatures = () => {
+    const raw = WS.kvm.machine()?.getExtensionState('os.features');
+    return new Set(Array.isArray(raw) ? raw.map(x => String(x).toLowerCase()) : []);
+  };
+  const isInstalled = id => {
+    const machine = WS.kvm.machine();
+    if (!machine) return false;
+    const plugin = pluginFor(id);
+    if (plugin) return machine.hasRole(plugin.id);
+    return machine.hasRole(id) || getOsFeatures().has(String(id).toLowerCase());
+  };
   function machineView() {
     return { installed: Object.fromEntries(C.all().filter(f => isInstalled(f.id)).map(f => [f.id, true])),
       pending: {}, postTasks: (WS.kvm.machine()?.getExtensionState('os.featureTasks') || []).map(task => ({ ...task })) };
@@ -35,19 +46,35 @@
   async function machineChange(ids, installing) {
     const machine = WS.kvm.machine();
     const { registry, capabilities } = WS.context;
-    const plugins = installing ? ids.map(id => {
+    const resolved = installing ? ids.map(id => {
       const plugin = registry.getRolePlugin(id);
       if (plugin) {
         const enabled = registry.getRolePlugin(id, capabilities);
         if (!enabled) throw new Error('Role is unavailable in this lab: ' + id);
-        return enabled;
+        return { id, plugin: enabled };
       }
-      return { id, displayName: C.get(id).name };
-    }) : [];
-    for (const [index, id] of ids.entries()) {
-      if (installing) await machine.installRole(plugins[index]);
-      else await machine.uninstallRole(roleId(id));
+      return { id, plugin: null };
+    }) : ids.map(id => ({ id, plugin: registry.getRolePlugin(id) || null }));
+
+    const osFeatures = getOsFeatures();
+    let osFeaturesChanged = false;
+    for (const { id, plugin } of resolved) {
+      if (plugin) {
+        if (installing) await machine.installRole(plugin);
+        else await machine.uninstallRole(plugin.id);
+      } else {
+        const key = String(id).toLowerCase();
+        if (installing) {
+          if (!osFeatures.has(key)) { osFeatures.add(key); osFeaturesChanged = true; }
+        } else {
+          if (osFeatures.delete(key)) osFeaturesChanged = true;
+          if (machine.hasRole(key)) await machine.uninstallRole(key);
+        }
+      }
       fire(installing ? 'install' : 'uninstall', id);
+    }
+    if (osFeaturesChanged) {
+      machine.setExtensionState('os.features', [...osFeatures].sort());
     }
     const tasks = machineView().postTasks;
     if (installing) for (const id of ids) {

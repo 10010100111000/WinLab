@@ -1,6 +1,7 @@
 import { handleMachineSamRequest } from './machineSamHandler';
 import type { RuntimeEngineRequest, RuntimeHandlerContext } from './RuntimeHandlerContext';
 import type { MachineServiceStatus } from '../../machine/MachineStateEngine';
+import { hostPlugins } from '../../plugins/PluginRegistry';
 
 function stringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
@@ -48,10 +49,26 @@ export async function handleMachineEngineRequest(
       case 'machine.install-roles': {
         const roles = stringArray(args.roles);
         if (ctx.machine) {
+          const osFeatures = new Set(
+            (ctx.machine.getExtensionState<string[]>('os.features') ?? []).map(x => x.toLowerCase())
+          );
+          let osChanged = false;
           for (const roleId of roles) {
-            if (!ctx.machine.hasRole(roleId)) {
-              await ctx.machine.installRole({ id: roleId, displayName: roleId });
+            const plugin = hostPlugins.getRolePlugin(roleId);
+            if (plugin) {
+              if (!ctx.machine.hasRole(plugin.id)) {
+                await ctx.machine.installRole(plugin);
+              }
+            } else {
+              const key = roleId.trim().toLowerCase();
+              if (key && !osFeatures.has(key)) {
+                osFeatures.add(key);
+                osChanged = true;
+              }
             }
+          }
+          if (osChanged) {
+            ctx.machine.setExtensionState('os.features', [...osFeatures].sort());
           }
         }
         const projection = await ctx.machineStateEngine.installRoles(labId, machineId, roles);
@@ -61,10 +78,22 @@ export async function handleMachineEngineRequest(
       case 'machine.uninstall-roles': {
         const roles = stringArray(args.roles);
         if (ctx.machine) {
+          const osFeatures = new Set(
+            (ctx.machine.getExtensionState<string[]>('os.features') ?? []).map(x => x.toLowerCase())
+          );
+          let osChanged = false;
           for (const roleId of roles) {
-            if (ctx.machine.hasRole(roleId)) {
-              await ctx.machine.uninstallRole(roleId);
+            const plugin = hostPlugins.getRolePlugin(roleId);
+            if (plugin && ctx.machine.hasRole(plugin.id)) {
+              await ctx.machine.uninstallRole(plugin.id);
+            } else {
+              const key = roleId.trim().toLowerCase();
+              if (osFeatures.delete(key)) osChanged = true;
+              if (ctx.machine.hasRole(key)) await ctx.machine.uninstallRole(key);
             }
+          }
+          if (osChanged) {
+            ctx.machine.setExtensionState('os.features', [...osFeatures].sort());
           }
         }
         const projection = await ctx.machineStateEngine.uninstallRoles(labId, machineId, roles);

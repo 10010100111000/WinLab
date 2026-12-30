@@ -312,13 +312,12 @@ export default function App() {
       if (!world) return;
       const kernel = world.requireMachine(machine.id);
       try {
-        if (action === 'save') {
-          await world.saveNow();
-          showToast(t('State saved.'));
-        } else if (action === 'restart') {
+        if (action === 'restart') {
+          await world.persistence.flush();
           await kernel.reboot();
           showToast(`${machine.displayName} restarted.`);
         } else if (action === 'stop') {
+          await world.persistence.flush();
           await kernel.shutdown();
           showToast(`${machine.displayName} shut down.`);
         } else if (action === 'lock') {
@@ -517,7 +516,6 @@ export default function App() {
             machines={machines}
             activeMachineId={activeMachineId}
             disabled={disableMachineSwitch}
-            canSaveActive={!disableMachineSwitch}
             canLockActive={activeKernel?.powerState === 'running'}
             onSelectMachine={machineId => void selectMachine(machineId)}
             onMachineAction={(machine, action) => void handleMachineAction(machine, action)}

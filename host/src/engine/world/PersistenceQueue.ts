@@ -28,14 +28,23 @@ export class InMemoryPersistenceDriver<T> implements PersistenceDriver<T> {
   }
 }
 
+function isConnectionClosingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = 'name' in error ? String((error as { name?: unknown }).name) : '';
+  const message = 'message' in error ? String((error as { message?: unknown }).message) : '';
+  return name === 'InvalidStateError' || /closing|closed/i.test(message);
+}
+
 /**
  * Browser IndexedDB driver for single-runtime persistent snapshots.
  * Only stores durable facts (never volatile RAM state).
+ * Serializes operations and transparently reopens closed/closing connections.
  */
 export class IndexedDbPersistenceDriver<T> implements PersistenceDriver<T> {
   private readonly dbName: string;
   private readonly storeName: string;
   private dbPromise: Promise<IDBDatabase> | null = null;
+  private opChain: Promise<unknown> = Promise.resolve();
 
   constructor(dbName: string = 'winlab-world-v1', storeName: string = 'world_snapshots') {
     this.dbName = dbName;
@@ -43,37 +52,85 @@ export class IndexedDbPersistenceDriver<T> implements PersistenceDriver<T> {
   }
 
   async save(key: string, value: T): Promise<void> {
-    const db = await this.open();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(this.storeName, 'readwrite');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB save transaction failed.'));
-      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB save transaction aborted.'));
-      tx.objectStore(this.storeName).put({ key, value, updatedAt: Date.now() });
-    });
+    await this.enqueue(() =>
+      this.withTransaction('readwrite', tx => new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB save transaction failed.'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB save transaction aborted.'));
+        tx.objectStore(this.storeName).put({ key, value, updatedAt: Date.now() });
+      }))
+    );
   }
 
   async load(key: string): Promise<T | null> {
-    const db = await this.open();
-    return new Promise<T | null>((resolve, reject) => {
-      const tx = db.transaction(this.storeName, 'readonly');
-      const req = tx.objectStore(this.storeName).get(key);
-      req.onsuccess = () => {
-        const record = req.result as { value: T } | undefined;
-        resolve(record ? record.value : null);
-      };
-      req.onerror = () => reject(req.error ?? new Error('IndexedDB load failed.'));
-    });
+    return this.enqueue(() =>
+      this.withTransaction('readonly', tx => new Promise<T | null>((resolve, reject) => {
+        const req = tx.objectStore(this.storeName).get(key);
+        req.onsuccess = () => {
+          const record = req.result as { value: T } | undefined;
+          resolve(record ? record.value : null);
+        };
+        req.onerror = () => reject(req.error ?? new Error('IndexedDB load failed.'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB load transaction aborted.'));
+      }))
+    );
   }
 
   async delete(key: string): Promise<void> {
-    const db = await this.open();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(this.storeName, 'readwrite');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete transaction failed.'));
-      tx.objectStore(this.storeName).delete(key);
+    await this.enqueue(() =>
+      this.withTransaction('readwrite', tx => new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete transaction failed.'));
+        tx.onabort = () => reject(tx.error ?? new Error('IndexedDB delete transaction aborted.'));
+        tx.objectStore(this.storeName).delete(key);
+      }))
+    );
+  }
+
+  async close(): Promise<void> {
+    await this.enqueue(async () => {
+      const promise = this.dbPromise;
+      this.dbPromise = null;
+      if (promise) {
+        const db = await promise.catch(() => null);
+        db?.close();
+      }
     });
+  }
+
+  private enqueue<R>(task: () => Promise<R>): Promise<R> {
+    const next = this.opChain.then(task, task);
+    this.opChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  private async withTransaction<R>(
+    mode: IDBTransactionMode,
+    run: (tx: IDBTransaction) => Promise<R>
+  ): Promise<R> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const db = await this.open();
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(this.storeName, mode);
+      } catch (err) {
+        if (attempt === 0 && isConnectionClosingError(err)) {
+          this.dbPromise = null;
+          continue;
+        }
+        throw err;
+      }
+      try {
+        return await run(tx);
+      } catch (err) {
+        if (attempt === 0 && isConnectionClosingError(err)) {
+          this.dbPromise = null;
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('IndexedDB transaction failed after reopening connection.');
   }
 
   private open(): Promise<IDBDatabase> {
@@ -81,7 +138,7 @@ export class IndexedDbPersistenceDriver<T> implements PersistenceDriver<T> {
     if (typeof indexedDB === 'undefined') {
       return Promise.reject(new Error('indexedDB is not available in this runtime.'));
     }
-    this.dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    const promise = new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(this.dbName, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -89,13 +146,28 @@ export class IndexedDbPersistenceDriver<T> implements PersistenceDriver<T> {
           db.createObjectStore(this.storeName, { keyPath: 'key' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          if (this.dbPromise === promise) this.dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          if (this.dbPromise === promise) this.dbPromise = null;
+        };
+        resolve(db);
+      };
       req.onerror = () => {
-        this.dbPromise = null;
+        if (this.dbPromise === promise) this.dbPromise = null;
         reject(req.error ?? new Error('Failed to open IndexedDB.'));
       };
+      req.onblocked = () => {
+        if (this.dbPromise === promise) this.dbPromise = null;
+        reject(new Error('IndexedDB open is blocked.'));
+      };
     });
-    return this.dbPromise;
+    this.dbPromise = promise;
+    return promise;
   }
 }
 
