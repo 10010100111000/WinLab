@@ -1,3 +1,4 @@
+import { AGDLP_CHECK, checkAgdlp } from '../validation/AgdlpCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -374,6 +375,8 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
       }
     }
   }
+
+  if (!registry.getCheckHandler(AGDLP_CHECK)) registry.registerCheckHandler(AGDLP_CHECK, checkAgdlp, 'ad');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

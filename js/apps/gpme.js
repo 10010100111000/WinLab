@@ -413,14 +413,14 @@
         ui.noComputer = field('disableComputer', F.checkbox('Disable Computer Configuration settings', /^(ComputerSettingsDisabled|AllSettingsDisabled)$/.test(g.status)));
         ui.noUser = field('disableUser', F.checkbox('Disable User Configuration settings', /^(UserSettingsDisabled|AllSettingsDisabled)$/.test(g.status)));
         return h('div', F.group('Summary', h('table.gpmc-kv', ...[['Created:', U.fmtDate(new Date(g.created)) + ' ' + U.fmtTime(new Date(g.created), true)], ['Modified:', U.fmtDate(new Date(g.modified)) + ' ' + U.fmtTime(new Date(g.modified), true)],
-          ['Revisions:', `${g.computerVersion} (Computer), ${g.userVersion} (User)`], ['Domain:', WS.state.ad.domain], ['Unique name:', g.id]].map(([k, v]) => h('tr', h('td', k), h('td', v))))), ui.noComputer, ui.noUser);
+          ['Revisions:', `${g.computerVersion} (Computer), ${g.userVersion} (User)`], ['Domain:', WS.sys.view().domain], ['Unique name:', g.id]].map(([k, v]) => h('tr', h('td', k), h('td', v))))), ui.noComputer, ui.noUser);
       }, apply: () => { const s = ui.noComputer.checked && ui.noUser.checked ? 'AllSettingsDisabled' : ui.noComputer.checked ? 'ComputerSettingsDisabled' : ui.noUser.checked ? 'UserSettingsDisabled' : 'AllSettingsEnabled'; return s === g.status ? null : G.setStatus(g, s); } },
       { label: 'Links', render: () => {
         let found = [];
-        const lv = WS.ui.listView({ columns: [{ key: 'p', label: 'Site, Domain, or OU', width: 260, value: l => G.somPath(l.som) }, { key: 'd', label: 'Domain', width: 110, value: () => WS.state.ad.domain }], rows: () => found, getId: l => l.som.id });
+        const lv = WS.ui.listView({ columns: [{ key: 'p', label: 'Site, Domain, or OU', width: 260, value: l => G.somPath(l.som) }, { key: 'd', label: 'Domain', width: 110, value: () => WS.sys.view().domain }], rows: () => found, getId: l => l.som.id });
         lv.el.style.height = '220px'; lv.el.style.border = '1px solid #d9d9d9';
         ui.findLinks = () => { found = G.links(g); lv.refresh(); };
-        return h('div', F.row('Search in this domain:', h('div.gpmc-inline', F.select([WS.state.ad.domain], WS.state.ad.domain, { width: 150 }), F.button('Find Now', ui.findLinks)), { labelWidth: 140 }), lv.el);
+        return h('div', F.row('Search in this domain:', h('div.gpmc-inline', F.select([WS.sys.view().domain], WS.sys.view().domain, { width: 150 }), F.button('Find Now', ui.findLinks)), { labelWidth: 140 }), lv.el);
       } },
       { label: 'WMI Filter', render: () => {
         ui.none = field('wmiNone', F.radio('gpme-wmi', 'None', !g.wmiFilter)); ui.this = field('wmiThis', F.radio('gpme-wmi', 'This filter:', !!g.wmiFilter));
@@ -473,7 +473,7 @@
       return true;
     }
     const kidsOf = n => n.children.flatMap(c => (keep(c) ? [c] : kidsOf(c)));
-    const label = n => (n.id === 'c.sec.ipsec' ? (t.kind === 'local' ? 'IP Security Policies on Local Computer' : `IP Security Policies on Active Directory (${WS.state.ad ? WS.state.ad.domain.toUpperCase() : ''})`) : n.label);
+    const label = n => (n.id === 'c.sec.ipsec' ? (t.kind === 'local' ? 'IP Security Policies on Local Computer' : `IP Security Policies on Active Directory (${(WS.sys.view().domain || '').toUpperCase()})`) : n.label);
     const icon = n => (/^[c]$/.test(n.id) ? ICON.computer : /^u$/.test(n.id) ? ICON.user : n.id === 'c.sec' || n.id === 'u.sec' ? ICON.security : n.kind === 'admx' || n.kind === 'all' ? ICON.admx : ICON.folder);
     const node = n => ({ id: 'gpme:' + n.id, label: label(n), icon: icon(n), expanded: /^[cu]$/.test(n.id), children: () => kidsOf(n).map(node), view: () => viewFor(n), menu: () => menuFor(n) });
     const prefs = n => n.kind === 'pref' && WS.gpmePrefs && WS.gpmePrefs.handles(n.id);

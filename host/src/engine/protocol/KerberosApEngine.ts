@@ -1,3 +1,4 @@
+import { controllerCifsKeyId, controllerCifsMachine } from './ControllerCifsAccount';
 import type { DirectoryObjectRecord, LabRecord } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } from '../../storage/KerberosKeyVault';
@@ -295,7 +296,13 @@ export class KerberosApEngine {
 
     const serviceReferences = (await this.keyVault.listReferences(serviceScope)).slice(-MAX_KRBTGT_KEY_GENERATIONS);
     let currentServiceReferenceId: string | null = null;
-    if (serviceScope.kind === 'computer') {
+    const cifsController = controllerCifsMachine(lab, domain, serviceAccount, expectedSpn);
+    if (cifsController) {
+      if (cifsController !== serviceMachineId) {
+        return fail('KRB_AP_WRONG_SERVICE_HOST', 'The CIFS ticket belongs to another domain controller.', AP_ERROR.notUs);
+      }
+      currentServiceReferenceId = controllerCifsKeyId(domain, serviceAccount);
+    } else if (serviceScope.kind === 'computer') {
       const owners = Object.entries(lab.runtimeState.machines).filter(([, machine]) => {
         const membership = machine.domainMembership;
         return !!membership && membership.computerObjectId === serviceAccount.id && membership.domainId === domain.id;
@@ -334,7 +341,8 @@ export class KerberosApEngine {
     }
     const serviceReference = serviceReferences.find(reference =>
       reference.kvno === apReq.ticket.encryptedPart.kvno);
-    if (!serviceReference || serviceReference.kvno !== apReq.ticket.encryptedPart.kvno
+    if (!serviceReference || (cifsController && serviceReference.id !== currentServiceReferenceId)
+      || serviceReference.kvno !== apReq.ticket.encryptedPart.kvno
       || !serviceReference.etypes.includes(apReq.ticket.encryptedPart.etype as 17 | 18)) {
       return fail('KRB_AP_SERVICE_KEY_UNAVAILABLE', 'The service ticket key version is not available for this SPN.', AP_ERROR.noKey);
     }

@@ -110,7 +110,7 @@ function directoryZones(lab: LabRecord, machineId: string, requireNtds = true): 
     .flatMap(replica => Object.values(replica.dnsZones || {}));
 }
 
-function serviceZones(lab: LabRecord, service: DnsServiceInstanceState): AuthoritativeDnsZone[] {
+export function serviceZones(lab: LabRecord, service: DnsServiceInstanceState): AuthoritativeDnsZone[] {
   return [...Object.values(service.runtimeData.zones), ...directoryZones(lab, service.hostMachineId)];
 }
 

@@ -34,6 +34,11 @@
     return s;
   }
 
+  function desktopPreferences(key) {
+    if (WS.kvm?.isMachineDomain?.(key)) throw new Error(key + ' requires its machine adapter.');
+    return WS.state?.[key];
+  }
+
   function standaloneDomain(key) {
     return isHosted() ? undefined : WS.state?.[key];
   }
@@ -203,7 +208,7 @@
 
   WS.store = {
     on, off, emit, init, createDefault, ensure, load, save: saveNow, changed, reset,
-    standaloneDomain, machineDomain, setMachineDomain, machineRuntime, exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
+    desktopPreferences, standaloneDomain, machineDomain, setMachineDomain, machineRuntime, exportJSON, importJSON, listCheckpoints, createCheckpoint, applyCheckpoint, deleteCheckpoint, applyState,
     get persistenceOk() { return isHosted() && WS.runtime ? WS.runtime.persistenceOk : persistenceOk; }
   };
 

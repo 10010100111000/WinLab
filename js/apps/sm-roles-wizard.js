@@ -147,7 +147,7 @@
     const sel = new Set();   // add mode: ids to install
     const rem = new Set();   // remove mode: ids to remove
     let descEl, rolesTree, featTree, svcTrees = {};
-    const smState = WS.state.servermanager;
+    const smState = WS.store.desktopPreferences('servermanager');
 
     /* ---- selection rules ---- */
     const checked = n => (mode === 'add' ? inst(n.id) || sel.has(n.id) : inst(n.id) && !rem.has(n.id));

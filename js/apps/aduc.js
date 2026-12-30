@@ -413,6 +413,8 @@
         content: h('div', F.row('Name:', F.value(o.rdnValue)), F.row('Object class:', F.value(type(o))),
           F.row('Distinguished name:', F.value(o.distinguishedName)), F.row('Object GUID:', F.value(o.objectGuid)),
           o.objectSid ? F.row('SID:', F.value(o.objectSid)) : null,
+          type(o) === 'domainDNS' && ctx.state.domain.functionalLevel
+            ? F.row('Domain functional level:', F.value(ctx.state.domain.functionalLevel)) : null,
           account(o) ? F.row('Account status:', F.value(enabled === undefined ? 'Not readable' : enabled ? 'Enabled' : 'Disabled')) : null,
           ...inputs.map(f => F.row(f.label + ':', f.input)), F.sep(),
           F.note('Readable attributes (Host projection):'), F.textarea({ value: info.join('\n'), rows: 8, readOnly: true }),

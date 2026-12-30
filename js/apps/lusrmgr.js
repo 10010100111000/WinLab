@@ -213,11 +213,11 @@
       }
     };
     const addDomainPrincipal = async () => {
-      if (!WS.directory || !WS.directory.hosted() || !WS.state.system.domain) {
+      if (!WS.directory || !WS.directory.hosted() || !WS.sys.view().domain) {
         await err('Join this computer to a Domain before adding Domain principals.');
         return;
       }
-      const defaultName = WS.state.system.domain.split('.')[0].toUpperCase() + String.fromCharCode(92) + 'Domain Admins';
+      const defaultName = WS.sys.view().domain.split('.')[0].toUpperCase() + String.fromCharCode(92) + 'Domain Admins';
       const input = await WS.ui.inputBox({ title: 'Add Domain Principal', prompt: 'Enter a Domain user or security group:', value: defaultName });
       if (!input) return;
       try {

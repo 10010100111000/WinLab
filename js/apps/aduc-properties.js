@@ -185,7 +185,7 @@
       const editable = o.type === 'container';
       tabs.push({ label: 'General', render: () => h('div.aduc-form', header(o), F.row('Description:', editable ? text('description') : F.value(o.description)),
         o.type === 'domainDNS' ? F.row('Domain:', F.value(A.domain())) : null,
-        o.type === 'domainDNS' ? F.row('Domain functional level:', F.value(WS.state.ad.domainMode)) : null), apply: () => editable ? apply(['description']) : { ok: true } });
+        o.type === 'domainDNS' ? F.row('Domain functional level:', F.value(A.domainMode())) : null), apply: () => editable ? apply(['description']) : { ok: true } });
     }
     if (opts.advanced) tabs.push({ label: 'Object', render: () => h('div.aduc-form.aduc-object',
       F.row('Canonical name:', F.value(A.canonical(o))), F.row('Distinguished name:', F.value(A.dn(o))), F.row('Object class:', F.value(o.type)),

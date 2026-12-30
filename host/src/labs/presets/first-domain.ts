@@ -176,6 +176,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
         type: 'dnsZone',
         machine: 'server-01',
         zoneName: 'contoso.local',
+        adIntegrated: true,
         label: 'DNS zone contoso.local is active on SERVER01'
       }
     },
@@ -190,8 +191,8 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       check: {
         type: 'dnsRecord',
         machine: 'server-01',
-        zoneName: 'contoso.local',
-        name: '_ldap._tcp.dc._msdcs',
+        zoneName: '_msdcs.contoso.local',
+        name: '_ldap._tcp.dc',
         recordType: 'SRV',
         targetIncludes: 'SERVER01',
         label: 'LDAP SRV record points at SERVER01'
@@ -301,7 +302,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       id: 'link-gpo',
       title: 'Link the GPO to the Staff OU',
       targetMachine: 'server-01',
-      body: 'Link Staff Policy to the Staff OU so its settings apply to the users in that OU, then run gpupdate on WS01 and sign in as alice to see policy processing.',
+      body: 'Link Staff Policy to the Staff OU. To see policy processing, sign in to WS01 as CONTOSO\\alice and run gpupdate /target:user.',
       challengeBody: 'Link Staff Policy to the Staff OU.',
       code: 'New-GPLink -Name "Staff Policy" -Target "OU=Staff,DC=contoso,DC=local"',
       hint: 'In gpmc.msc, right-click the Staff OU → Link an Existing GPO → Staff Policy.',

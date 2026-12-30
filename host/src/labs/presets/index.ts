@@ -1,4 +1,5 @@
 import type { LabPackageSpec } from '../schema';
+import { AGDLP_LAB } from './agdlp';
 import { FIRST_DOMAIN_LAB } from './first-domain';
 import { ADD_SECOND_DC_LAB } from './add-second-dc';
 
@@ -10,6 +11,7 @@ import { ADD_SECOND_DC_LAB } from './add-second-dc';
  */
 export const LAB_PRESETS: readonly LabPackageSpec[] = [
   FIRST_DOMAIN_LAB,
+  AGDLP_LAB,
   ADD_SECOND_DC_LAB
 ];
 

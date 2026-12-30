@@ -227,6 +227,11 @@
       WS.store.changed('system', 'services', 'firewall');
       if (await WS.store.save() === false) throw new Error('The Host could not persist the pending Machine configuration.');
       await WS.runtime.publishMachineFactsAndWait();
+      const smb = await WS.features.install(['FS-FileServer']);
+      if (!smb.ok) throw fail(smb.code || 'PromotionSmb', smb.error);
+      const lanmanServer = await WS.svc.start('LanmanServer');
+      if (!lanmanServer.ok) throw fail(lanmanServer.code || 'PromotionSmb', lanmanServer.error);
+      await WS.protocol.smb.syncService(true, 'running', ['CIFS/' + WS.sys.fqdn()]);
       const activation = await D.activate(dc.id);
       let directoryRevision = activation.directoryRevision;
       if (o.installDns !== false) {
@@ -796,6 +801,7 @@
   WS.ad = {
     isDC: () => !!A(),
     domain: () => A() && A().domain,
+    domainMode: () => A()?.domainMode ?? null,
     netbios: () => A() && A().netbios,
     domainDN: () => A() ? dn(domainObj()) : '',
     usersContainerDN: () => A() ? dn(get('Users', 'container')) : '',

@@ -65,12 +65,12 @@
     const route = WS.net.route(r.ip);
     if (route === 'local') return iis(u, r, o);
     if (route === 'direct') {
-      const peer = WS.state.network.peers.find(p => p.ip === r.ip);
+      const peer = WS.net.view().peers.find(p => p.ip === r.ip);
       return peer
         ? error('ERR_CONNECTION_REFUSED', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b> refused to connect.`, 'Try:', ['Checking the connection', 'Checking the proxy and the firewall']])
         : error('ERR_CONNECTION_TIMED_OUT', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b> took too long to respond.`, 'Try:', ['Checking the connection', 'Checking the proxy and the firewall', 'Running Windows Network Diagnostics']]);
     }
-    const inet = route === 'routed' && WS.state.network.lan.internet && WS.net.INTERNET.some(x => x.ip === r.ip);
+    const inet = route === 'routed' && WS.net.view().lan.internet && WS.net.INTERNET.some(x => x.ip === r.ip);
     if (!inet) return error('ERR_CONNECTION_TIMED_OUT', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b> took too long to respond.`, 'Try:', ['Checking the connection', 'Checking the proxy and the firewall', 'Running Windows Network Diagnostics']]);
     return external(u, r);
   }
@@ -149,7 +149,7 @@ ${/^[a-z]:\\$/i.test(p) ? '' : `<p><a href="file:///${esc((/^[a-z]:$/i.test(up) 
     const page = url.replace(/^edge:\/\//i, '').replace(/\/$/, '').toLowerCase();
     if (page === 'newtab') return { kind: 'newtab', title: 'New tab', status: 200 };
     if (page === 'version') {
-      const s = WS.state.system;
+      const s = WS.sys.view();
       const rows = [['Microsoft Edge', `${VERSION} (Official build) (64-bit)`], ['Revision', 'c8e3ac3b2a1f6d1a9a5b8a9e3b2d0c4e1f6a7b8c'], ['OS', `Windows Server 2025 Version 24H2 (Build ${s.build})`],
         ['JavaScript', 'V8 13.0.245.16'], ['User agent', `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/${VERSION}`],
         ['Command-line', '"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --flag-switches-begin --flag-switches-end'],

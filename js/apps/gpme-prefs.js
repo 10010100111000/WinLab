@@ -166,8 +166,17 @@
   const ALL_TYPES = ['Battery Present', 'Computer Name', 'CPU Speed', 'Date Match', 'Disk Space', 'Domain', 'Environment Variable', 'File Match', 'IP Address Range', 'Language', 'LDAP Query', 'MAC Address Range', 'MSI Query', 'Network Connection',
     'Operating System', 'Organizational Unit', 'PCMCIA Present', 'Portable Computer', 'Processing Mode', 'RAM', 'Registry Match', 'Security Group', 'Site', 'Terminal Session', 'Time Range', 'User', 'WMI Query'];
   const TYPE_OF = { 'Security Group': 'group', User: 'user', 'Computer Name': 'computer', 'Organizational Unit': 'ou' };
-  function ouPicker() {
-    const ous = WS.state.ad ? WS.state.ad.objects.filter(o => o.type === 'organizationalUnit').map(o => WS.ad.dn(o)).sort() : [];
+  async function ouPicker() {
+    let ous;
+    try {
+      ous = WS.runtime?.hosted
+        ? await WS.directory.organizationalUnitNames()
+        : WS.ad.search({ type: 'organizationalUnit' }).map(object => WS.ad.dn(object)).sort();
+    }
+    catch (error) {
+      await WS.ui.msgbox({ title: 'Select Organizational Unit', icon: 'error', message: error.message });
+      return null;
+    }
     const sel = field('ou', F.select(ous, ous[0] || '', { width: 360 }));
     return WS.ui.dialog({ title: 'Select Organizational Unit', width: 400, content: h('div.w32', h('div', { style: 'margin-bottom:6px' }, 'Organizational unit:'), sel), buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] })
       .then(r => (r === 'OK' ? sel.value : null));

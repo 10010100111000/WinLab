@@ -12,7 +12,7 @@
   const h = WS.h, U = WS.util, I = WS.icons;
 
   WS.store.init('servermanager', s => { s.servermanager = { hideWelcome: false, skipBeforeYouBegin: false, noAutoStart: false }; });
-  const SMS = () => WS.state.servermanager;
+  const SMS = () => WS.store.desktopPreferences('servermanager');
 
   /* ---------------------------------------------------------------- roles: names and scope */
   const ROLE_INFO = {
@@ -235,7 +235,7 @@
           { key: 'name', label: 'Server Name', width: 170 }, { key: 'ip', label: 'IPv4 Address', width: 230 },
           { key: 'manage', label: 'Manageability', width: 260 }, { key: 'update', label: 'Last Update', width: 160 }, { key: 'act', label: 'Windows Activation', width: 230 }
         ],
-        rows: () => [{ id: 'local', name: serverName(), ip: ip(), manage: 'Online - Performance counters not started', update: U.fmtDateTime(WS.state.system.lastBoot || new Date()), act: '00454-40000-00001-AA000 (Not activated)' }],
+        rows: () => [{ id: 'local', name: serverName(), ip: ip(), manage: 'Online - Performance counters not started', update: U.fmtDateTime(WS.sys.view().lastBoot || new Date()), act: '00454-40000-00001-AA000 (Not activated)' }],
         multi: false, onContext: (rows, x, y) => { if (rows.length) WS.ui.contextMenu(x, y, serverMenu()); }
       }, () => [{ label: 'Refresh', action: render }], lv => {
         if (WS.runtime?.hosted) WS.net.shared.addressSummary().then(
@@ -304,7 +304,7 @@
 
     /* ---------------- local server ---------------- */
     function localServer() {
-      const s = WS.state.system;
+      const s = WS.sys.view();
       const nicRow = () => {
         if (WS.runtime?.hosted) {
           const label = h('span.sm-nic', 'Loading…');
@@ -403,7 +403,7 @@
     { label: 'Server Manager Help', action: () => WS.ui.msgbox({ title: 'Server Manager', message: 'Help is not available in the lab simulator.', detail: 'Use the Lab Guide for hints about the current lab.' }) },
     { label: 'TechCenter', disabled: true }, { label: 'Server Manager Community Center', disabled: true }, { label: 'Provide Feedback...', disabled: true },
     { separator: true },
-    { label: 'About Server Manager', action: () => WS.ui.msgbox({ title: 'About Server Manager', message: `Server Manager\nVersion ${WS.state.system.version}`, detail: 'Windows Server 2025 Lab Simulator. A training mock-up; not affiliated with or endorsed by Microsoft.' }) }
+    { label: 'About Server Manager', action: () => WS.ui.msgbox({ title: 'About Server Manager', message: `Server Manager\nVersion ${WS.sys.view().version}`, detail: 'Windows Server 2025 Lab Simulator. A training mock-up; not affiliated with or endorsed by Microsoft.' }) }
   ];
   function smProperties() {
     const mins = WS.ui.f.number({ value: 10, min: 1, max: 14400 });
@@ -414,7 +414,7 @@
       .then(r => { if (r === 'ok') { SMS().noAutoStart = noAuto.checked; WS.store.changed('servermanager'); } });
   }
   function remoteMgmtDialog() {
-    const cb = WS.ui.f.checkbox('Enable remote management of this server from other computers', WS.state.system.remoteMgmt);
+    const cb = WS.ui.f.checkbox('Enable remote management of this server from other computers', WS.sys.view().remoteMgmt);
     WS.ui.dialog({ title: 'Configure Remote Management', width: 440,
       content: h('div.w32', h('p', { style: 'margin-top:0' }, 'Remote management allows this server to be managed remotely by using Server Manager, Windows PowerShell, and Windows Remote Management (WinRM).'), cb),
       buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }] })

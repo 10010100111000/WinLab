@@ -65,7 +65,7 @@
         F.group('Device status', h('div.cm-status', 'This device is working properly.'))) },
       { label: 'Driver', render: () => h('div',
         F.row('Driver Provider:', F.value('Microsoft'), { labelWidth: 110 }), F.row('Driver Date:', F.value('6/21/2006'), { labelWidth: 110 }),
-        F.row('Driver Version:', F.value(`10.0.${WS.state.system.build || 26100}.1`), { labelWidth: 110 }), F.row('Digital Signer:', F.value('Microsoft Windows'), { labelWidth: 110 })) }
+        F.row('Driver Version:', F.value(`10.0.${WS.sys.view().build || 26100}.1`), { labelWidth: 110 }), F.row('Digital Signer:', F.value('Microsoft Windows'), { labelWidth: 110 })) }
     ] });
   }
   /** Device Manager's tree as a result-pane view (Devices by type). */
@@ -102,8 +102,8 @@
     return WS.ui.propertySheet({ title: 'WMI Control (Local) Properties', width: 410, onCreate: opts.onCreate, tabs: [
       { label: 'General', render: () => h('div', h('div', 'Successfully connected to:'), h('div.cm-indent', '<local computer>'),
         F.group('General information:', h('div.cm-wmi',
-          h('div', `Computer: ${WS.sys.name}`), h('div', `OS: Microsoft Windows Server 2025 Datacenter Evaluation`), h('div', `OS Version: 10.0.${WS.state.system.build || 26100}`),
-          h('div', 'Service pack: (none)'), h('div', `WMI Version: 10.0.${WS.state.system.build || 26100}.1`), h('div', 'WMI location: %windir%\\system32\\wbem'), h('div', 'Logged on as: Administrator')))) },
+          h('div', `Computer: ${WS.sys.name}`), h('div', `OS: Microsoft Windows Server 2025 Datacenter Evaluation`), h('div', `OS Version: 10.0.${WS.sys.view().build || 26100}`),
+          h('div', 'Service pack: (none)'), h('div', `WMI Version: 10.0.${WS.sys.view().build || 26100}.1`), h('div', 'WMI location: %windir%\\system32\\wbem'), h('div', 'Logged on as: Administrator')))) },
       { label: 'Backup/Restore', render: () => h('div', F.note('Automatic backups of the WMI repository are not modelled in the lab simulator.')) },
       { label: 'Security', render: () => h('div', F.note('WMI namespace security is not modelled in the lab simulator.')) },
       { label: 'Advanced', render: () => h('div', F.row('Default namespace for scripting:', F.value('root\\cimv2'), { labelWidth: 200 })) }

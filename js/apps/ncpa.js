@@ -71,9 +71,9 @@
     if (!a.enabled) return 'Disabled';
     if (!a.connected) return 'Network cable unplugged';
     if (!N.usable(a) || !a.ip || /^169\.254\./.test(a.ip)) return 'Unidentified network';
-    return WS.sys.isDC() && WS.state.system.domain ? WS.state.system.domain : 'Network';
+    return WS.sys.isDC() && WS.sys.view().domain ? WS.sys.view().domain : 'Network';
   }
-  const uptime = () => Math.max(1, Math.floor((Date.now() - new Date(WS.state.system.lastBoot || Date.now() - 600e3)) / 1000));
+  const uptime = () => Math.max(1, Math.floor((Date.now() - new Date(WS.sys.view().lastBoot || Date.now() - 600e3)) / 1000));
   const hms = s => { const d = Math.floor(s / 86400), r = s % 86400; const t = [Math.floor(r / 3600), Math.floor(r % 3600 / 60), r % 60].map(x => String(x).padStart(2, '0')).join(':'); return d ? `${d} day${d > 1 ? 's' : ''} ${t}` : t; };
   function status(name, opts = {}) {
     const a = N.adapter(name);

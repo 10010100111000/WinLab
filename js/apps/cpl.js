@@ -15,15 +15,16 @@
     if (open) return null;
     open = true;
     let restartNeeded = false;
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const tabIndex = { name: 0, hardware: 1, advanced: 2, remote: 3 }[args.tab] || 0;
     let descIn, nameTab, rdpNone, rdpAllow, nla;
     const paintName = () => {
       if (!nameTab) return;
-      nameTab.querySelector('.full').textContent = WS.sys.fqdn() + (s.domain ? '' : '');
-      nameTab.querySelector('.memberLabel').textContent = s.domain ? 'Domain:' : 'Workgroup:';
-      nameTab.querySelector('.member').textContent = s.domain || s.workgroup;
-      nameTab.querySelector('.pending').style.display = s.pendingComputerName || s.pendingReboot.includes('rename') ? '' : 'none';
+      const current = WS.sys.view();
+      nameTab.querySelector('.full').textContent = WS.sys.fqdn();
+      nameTab.querySelector('.memberLabel').textContent = current.domain ? 'Domain:' : 'Workgroup:';
+      nameTab.querySelector('.member').textContent = current.domain || current.workgroup;
+      nameTab.querySelector('.pending').style.display = current.pendingComputerName || current.pendingReboot.includes('rename') ? '' : 'none';
     };
     const stub = name => () => WS.ui.msgbox({ title: 'System Properties', message: `${name} is not available in the lab simulator.` });
     const r = await WS.ui.propertySheet({
@@ -46,7 +47,7 @@
             setTimeout(paintName, 0);
             return nameTab;
           },
-          apply: () => { if ((s.description || '') !== descIn.value) { s.description = descIn.value; WS.store.changed('system'); } return null; }
+          apply: () => { if ((WS.sys.view().description || '') !== descIn.value) WS.sys.update({ description: descIn.value }); return null; }
         },
         {
           label: 'Hardware',
@@ -94,7 +95,7 @@
 
   /** "Computer Name/Domain Changes". Resolves true when something changed (a restart is then required). */
   async function nameDialog() {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const isDC = WS.sys.isDC();
     if (isDC) {
       const ok = await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'warning', message: 'Changing the name of a domain controller may cause it to become temporarily unavailable to users and computers.', detail: 'For information about renaming domain controllers, including alternate renaming methods, see Help.', buttons: ['OK', 'Cancel'] });
@@ -285,7 +286,7 @@
 
   /* ================================================================ Date and Time */
   async function timedate() {
-    const tzLabel = h('div', WS.state.system.timeZone);
+    const tzLabel = h('div', WS.sys.view().timeZone);
     const now = h('div', { style: 'font-size:14px;margin:6px 0' });
     const tick = () => { const d = WS.sys.now(); now.textContent = `Date: ${WS.util.fmtLongDate(d)}\nTime: ${WS.util.fmtTime(d, true)}`; };
     tick();
@@ -296,7 +297,7 @@
         { label: 'Date and Time', render: () => h('div',
           h('div', { style: 'white-space:pre-line' }, now),
           h('div', { style: 'text-align:right' }, F().button('Change date and time...', () => WS.ui.msgbox({ title: 'Date and Time', message: 'The system clock follows the host computer in the lab simulator.' }))),
-          F().group('Time zone', tzLabel, h('div', { style: 'text-align:right;margin-top:6px' }, F().button('Change time zone...', async () => { if (await timeZoneDialog()) { tzLabel.textContent = WS.state.system.timeZone; tick(); } })))) },
+          F().group('Time zone', tzLabel, h('div', { style: 'text-align:right;margin-top:6px' }, F().button('Change time zone...', async () => { if (await timeZoneDialog()) { tzLabel.textContent = WS.sys.view().timeZone; tick(); } })))) },
         { label: 'Additional Clocks', render: () => h('div', F().note('Additional clocks can display the time in other time zones.'), F().checkbox('Show this clock', false, { disabled: true })) },
         { label: 'Internet Time', render: () => h('div', h('p', WS.sys.isDC() ? 'This computer is set to automatically synchronize its time using the domain hierarchy.' : "This computer is set to automatically synchronize with 'time.windows.com'."), h('div', { style: 'text-align:right' }, F().button('Change settings...', () => WS.ui.msgbox({ title: 'Internet Time Settings', message: 'Time synchronization is not modelled in the lab simulator.' })))) }
       ]
@@ -304,7 +305,7 @@
     clearInterval(timer);
   }
   async function timeZoneDialog() {
-    const sel = F().select(WS.sys.timeZones.map(t => ({ value: t.id, label: t.display })), WS.state.system.timeZoneId, { width: 360 });
+    const sel = F().select(WS.sys.timeZones.map(t => ({ value: t.id, label: t.display })), WS.sys.view().timeZoneId, { width: 360 });
     const r = await WS.ui.dialog({ title: 'Time Zone Settings', width: 420, className: 'w32-dlg',
       content: h('div.w32', h('div', { style: 'margin-bottom:6px' }, 'Set the time zone:'), F().row('Time zone:', sel, { labelWidth: 70 }), F().checkbox('Automatically adjust clock for Daylight Saving Time', true)),
       buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }] });

@@ -1,6 +1,7 @@
 import type { LabRecord } from '../../types';
 import type { CheckRule } from '../../labs/schema';
 import type { LabWorld } from '../world/LabWorld';
+import { serviceZones } from '../protocol/DnsServiceEngine';
 import { hostPlugins } from '../plugins/PluginRegistry';
 
 export interface CheckItemResult {
@@ -128,6 +129,7 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
         dc =>
           dc.machineId === rule.machine &&
           dc.domainId === targetDomain.id &&
+          dc.promotionState === 'active' && dc.ntdsServiceState === 'running' &&
           (rule.isGlobalCatalog == null || dc.isGlobalCatalog === rule.isGlobalCatalog)
       );
       const passed = !!match;
@@ -269,14 +271,15 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
     case 'dnsZone': {
       const services = Object.values(ctx.lab.runtimeState.services);
       const dnsService = services.find(s => s.serviceType === 'dns' && s.hostMachineId === rule.machine);
-      if (!dnsService || dnsService.serviceType !== 'dns') {
+      if (!dnsService || dnsService.serviceType !== 'dns' || dnsService.status !== 'running') {
         return {
           passed: false,
           items: [{ label: rule.label, passed: false, detail: `No DNS service is running on "${rule.machine}".` }]
         };
       }
-      const zones = Object.values(dnsService.runtimeData.zones);
-      const match = zones.find(z => eqIgnoreCase(z.name.replace(/\.$/, ''), rule.zoneName.replace(/\.$/, '')));
+      const match = serviceZones(ctx.lab, dnsService).find(zone =>
+        !zone.paused && eqIgnoreCase(zone.name.replace(/\.$/, ''), rule.zoneName.replace(/\.$/, ''))
+        && (rule.adIntegrated == null || (zone.storage === 'directory') === rule.adIntegrated));
       const passed = !!match;
       return {
         passed,
@@ -293,14 +296,14 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
     case 'dnsRecord': {
       const services = Object.values(ctx.lab.runtimeState.services);
       const dnsService = services.find(s => s.serviceType === 'dns' && s.hostMachineId === rule.machine);
-      if (!dnsService || dnsService.serviceType !== 'dns') {
+      if (!dnsService || dnsService.serviceType !== 'dns' || dnsService.status !== 'running') {
         return {
           passed: false,
           items: [{ label: rule.label, passed: false, detail: `No DNS service is running on "${rule.machine}".` }]
         };
       }
-      const zone = Object.values(dnsService.runtimeData.zones).find(z =>
-        eqIgnoreCase(z.name.replace(/\.$/, ''), rule.zoneName.replace(/\.$/, ''))
+      const zone = serviceZones(ctx.lab, dnsService).find(z =>
+        !z.paused && eqIgnoreCase(z.name.replace(/\.$/, ''), rule.zoneName.replace(/\.$/, ''))
       );
       if (!zone) {
         return {
@@ -389,6 +392,7 @@ export async function evaluateWorldCheckRule(
     case 'custom': {
       const handler = hostPlugins.getWorldCheck(rule.handler, world.capabilities);
       if (!handler) {
+        if (lab) return evalRule(rule, { lab, world, capabilities: world.capabilities });
         return {
           passed: false,
           items: [{ label: rule.label, passed: false, detail: `World check handler "${rule.handler}" is unavailable or disabled.` }]

@@ -1,3 +1,4 @@
+import { controllerCifsKeyId, controllerCifsMachine } from './ControllerCifsAccount';
 import type { LabRecord, DirectoryObjectRecord, DirectoryReplicaState, DomainState, DomainControllerState } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import { buildTokenSids, resolveDomainAccountLockoutPolicy } from '../directory/DirectoryAuthenticationEngine';
@@ -1088,7 +1089,21 @@ export class KerberosKdcEngine {
         if (!scope) return null;
         let reference: KerberosKeyReference | null = null;
         if (account.objectClasses.includes('computer')) {
-          reference = await this.computerServiceKeyReference(labId, lab, target.domain, account, scope);
+          if (account.id === serviceAccount.id && controllerCifsMachine(lab, target.domain, account, requestedSpn)) {
+            const id = controllerCifsKeyId(target.domain, account);
+            reference = await this.keyVault.referenceById(scope, id);
+            if (!reference) {
+              try {
+                reference = await this.keyVault.createPasswordKeySet(scope, randomPassword(this.cryptoProvider), 4096, id);
+              } catch (cause) {
+                // Two requests may race to create the same immutable key.
+                reference = await this.keyVault.referenceById(scope, id);
+                if (!reference) throw cause;
+              }
+            }
+          } else {
+            reference = await this.computerServiceKeyReference(labId, lab, target.domain, account, scope);
+          }
         } else {
           const credential = account.credentialRef;
           if (!credential || credential.purpose !== 'directory-user-password') return null;

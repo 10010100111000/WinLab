@@ -139,6 +139,14 @@
       offset = page.nextOffset;
     }
   }
+  async function organizationalUnitNames() {
+    const { result: domain } = await read('domain.get');
+    const query = await searchAll({
+      partitionId: domain.namingContextPartitionId,
+      filter: { op: 'eq', attribute: 'objectClass', value: { type: 'string', value: 'organizationalUnit' } }
+    });
+    return query.objects.map(object => object.distinguishedName).sort();
+  }
   const attribute = (object, name) => {
     const key = Object.keys(object.attributes || {}).find(key => key.toLowerCase() === name.toLowerCase());
     return key ? object.attributes[key].map(item => item.value) : [];
@@ -359,7 +367,7 @@
   });
 
   WS.directory = {
-    hosted, available, read, mutate, searchAll, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
+    hosted, available, read, mutate, searchAll, organizationalUnitNames, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     domain: args => read('domain.get', args || {}),
     domains: args => read('domain.list', args || {}),

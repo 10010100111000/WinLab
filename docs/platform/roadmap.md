@@ -51,7 +51,7 @@
 | 序号 | 实验主题 | 核心 AD 知识点 | 机器数 |
 | :--- | :--- | :--- | :---: |
 | **Lab 1** | 安装 AD DS 与创建新林 | Forest、Root Domain、NetBIOS、AD 集成 DNS 与 SRV 记录 | 1 台（`DC01`） |
-| **Lab 2** | OU、用户与安全组（AGDLP 基础） | 组织单位、用户账号、全局组/域本地组、嵌套成员（BloodHound 直观验证） | 1 台（`DC01`） |
+| **Lab 2** | OU、用户与安全组（AGDLP 基础） | 组织单位、用户账号、全局组/域本地组、嵌套成员（[AGDLP 实验](../../host/src/labs/presets/agdlp.ts)，含 BloodHound 成员关系和权限检查） | 1 台（`DC01`） |
 | **Lab 3** | 成员机加入域与域账号登录 | DNS 指向 DC、Computer Account、加域流程与 Kerberos 登录 | 2 台（`DC01` + `SRV01`） |
 | **Lab 4** | 组策略（GPO）入门 | 创建 GPO、链接到 OU（`gPLink`）、安全/密码策略生效验证 | 2 台（`DC01` + `SRV01`） |
 | **Lab 5** | 添加第二台域控与 AD 复制 | 额外 DC 提升、AD Sites & Services、双 DC DNS 与目录复制 | 2 台（`DC01` + `DC02`） |

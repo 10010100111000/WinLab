@@ -21,7 +21,7 @@
   function launch(opts = {}) {
     const existing = WS.wm.find('addsconfig');
     if (existing) { existing.restore(); return null; }
-    if (WS.sys.isDC() && !WS.ad.promotionPending()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.state.system.domain}.` }); return null; }
+    if (WS.sys.isDC() && !WS.ad.promotionPending()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.sys.view().domain}.` }); return null; }
     const title = 'Active Directory Domain Services Configuration Wizard';
     // Form values and UI element references live in separate objects: the
     // wizard framework exposes one data bag, and sharing it let the install

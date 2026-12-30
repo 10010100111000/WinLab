@@ -712,6 +712,7 @@ function createForest(
     servicePrincipalName: [
       { type: 'string', value: 'HOST/' + machineName.toLowerCase() + '.' + domainDnsName },
       { type: 'string', value: 'LDAP/' + machineName.toLowerCase() + '.' + domainDnsName },
+      { type: 'string', value: 'CIFS/' + machineName.toLowerCase() + '.' + domainDnsName },
       { type: 'string', value: 'GC/' + machineName.toLowerCase() + '.' + domainDnsName }
     ]
   }, { objectSid: domainSid + '-1000' });

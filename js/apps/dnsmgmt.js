@@ -189,7 +189,7 @@
   /** opts.reverse: true/false when started from a lookup-zone folder (skips the Forward or Reverse page). */
   function newZone(opts = {}) {
     if (!installed()) return null;
-    const dc = WS.sys.isDC(), domain = WS.state.system.domain || '';
+    const dc = WS.sys.isDC(), domain = WS.sys.view().domain || '';
     const d = { kind: 'primary', ad: dc, rep: 'Domain', reverse: !!opts.reverse, ipv6: false, name: '', useNetId: true, netId: '', revName: '',
       file: '', fileEdited: false, existing: false, existingName: '', dyn: dc ? 'Secure' : 'None' };
     const c = {};
@@ -525,7 +525,7 @@
   }
   function changeReplication(zn, opts = {}) {
     let rep = N.zone(zn).replication || 'Domain';
-    const domain = WS.state.system.domain || '';
+    const domain = WS.sys.view().domain || '';
     return formDialog({ title: 'Change Zone Replication Scope', width: 470, onCreate: opts.onCreate,
       content: h('div', h('div', 'Choose how you want zone data to be replicated.'), ...radios('zrep', [['Forest', `To all DNS servers running on domain controllers in this forest: ${domain}`],
         ['Domain', `To all DNS servers running on domain controllers in this domain: ${domain}`], ['Legacy', `To all domain controllers in this domain (for Windows 2000 compatibility): ${domain}`]], rep, v => { rep = v; })),

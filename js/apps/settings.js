@@ -249,7 +249,7 @@
   const RENDER = {};
   /* ---------------- System ---------------- */
   RENDER.system = ctx => {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     return [
       h('div.st-hero', h('span.st-pc', { html: IC.pc }), h('div', h('div.st-hero-name', s.computerName), h('div.st-dim', 'Virtual Machine'), link('Rename', () => renameDialog())),
         h('div.st-hero-right', card({ title: 'Windows Update', desc: WS.wu && WS.wu.state().status === 'restart' ? 'Restart required' : `Last checked: ${lastChecked()}`, icon: 'windowsupdate', go: () => ctx.go('windowsupdate') }))),
@@ -326,7 +326,7 @@
       card({ title: 'Alt + Tab', desc: 'Pressing Alt + Tab shows', icon: 'multitasking', right: select(['Open windows only'], 'Open windows only', null, { disabled: true }) }))];
   };
   RENDER.remotedesktop = ctx => {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const nla = h('label.st-check', h('input', { type: 'checkbox', checked: s.rdpNla, disabled: !s.rdpEnabled, dataset: { field: 'nla' },
       onChange: e => WS.sys.setRemoteDesktop(s.rdpEnabled, e.target.checked) }), 'Require devices to use Network Level Authentication to connect (Recommended)');
     const tg = toggle(s.rdpEnabled, async v => {
@@ -345,7 +345,7 @@
       group(card({ title: 'Remote Desktop users', icon: 'users', go: () => WS.cpl.rdpUsers() }))];
   };
   RENDER.about = ctx => {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const id = n => U.hashStr(s.installDate + n).toString(16).padStart(8, '0').toUpperCase();
     const deviceId = `${id('a')}-${id('b').slice(0, 4)}-${id('c').slice(0, 4)}-${id('d').slice(0, 4)}-${id('e')}${id('f').slice(0, 4)}`;
     const installed = new Date(s.installDate);
@@ -369,7 +369,7 @@
 
   /** Rename your PC: name check, then Restart now / Restart later. */
   async function renameDialog(o = {}) {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const input = h('input.st-input', { value: '', spellcheck: false, placeholder: 'New PC name' });
     input.dataset.field = 'newname';
     const err = h('div.st-err');
@@ -458,7 +458,7 @@
     const dns = WS.net.dnsServers ? WS.net.dnsServers() : a.dnsServers;
     const rows = [['Link speed (Receive/Transmit):', '10000/10000 (Mbps)'], ['Link-local IPv6 address:', a.linkLocal6 || ''],
       ['IPv4 address:', up && a.ip ? a.ip : ''], ['IPv4 DNS servers:', (dns || []).join('\n') || ''],
-      WS.state.system.domain ? ['Primary DNS suffix:', WS.state.system.domain] : null,
+      WS.sys.view().domain ? ['Primary DNS suffix:', WS.sys.view().domain] : null,
       ['Manufacturer:', 'Microsoft'], ['Description:', a.description], ['Driver version:', '10.0.26100.1'], ['Physical address (MAC):', a.mac]].filter(Boolean);
     return [
       group(profile,
@@ -649,7 +649,7 @@
     const tick = () => { const d = WS.sys.now(); clock.textContent = `${U.fmtTime(d)}\n${U.fmtLongDate(d)}`; };
     tick();
     ctx.every(tick, 1000);
-    const tz = select(WS.sys.timeZones.map(t => [t.id, t.display]), WS.state.system.timeZoneId, v => { WS.sys.setTimeZone(v); tick(); }, { field: 'timezone' });
+    const tz = select(WS.sys.timeZones.map(t => [t.id, t.display]), WS.sys.view().timeZoneId, v => { WS.sys.setTimeZone(v); tick(); }, { field: 'timezone' });
     const dc = WS.sys.isDC();
     const server = dc ? 'Local CMOS Clock' : 'time.windows.com';
     const status = h('div.st-dim', syncFailed ? h('span.st-errtext', 'Time synchronization failed') : lastSync ? `Last successful time synchronization: ${U.fmtDateTime(WS.sys.now(lastSync))}` : 'Last successful time synchronization: Never', h('br'), `Time server: ${server}`);
@@ -658,7 +658,7 @@
       await U.sleep(900 * (WS.wu ? WS.wu.timeScale : 1));
       // a domain controller (the PDC emulator) serves time from its own clock; otherwise time.windows.com must be reachable
       const r = WS.net.resolve('time.windows.com');
-      const ok = dc || (r.ok && WS.net.route(r.ip) === 'routed' && WS.state.network.lan.internet);
+      const ok = dc || (r.ok && WS.net.route(r.ip) === 'routed' && WS.net.view().lan.internet);
       if (ok) lastSync = new Date();
       syncFailed = !ok;
       ctx.repaint();
