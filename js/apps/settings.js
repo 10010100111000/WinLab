@@ -657,10 +657,12 @@
       sync.disabled = true; sync.textContent = 'Syncing...';
       await U.sleep(900 * (WS.wu ? WS.wu.timeScale : 1));
       // a domain controller (the PDC emulator) serves time from its own clock; otherwise time.windows.com must be reachable
-      const r = WS.net.resolve('time.windows.com');
-      const ok = dc || (r.ok && WS.net.route(r.ip) === 'routed' && WS.net.view().lan.internet);
-      if (ok) lastSync = new Date();
-      syncFailed = !ok;
+      if (!dc) {
+        await WS.ui.msgbox({ title: 'Date & Time', message: 'This lab does not provide an NTP service.' });
+      } else {
+        lastSync = new Date();
+      }
+      syncFailed = !dc;
       ctx.repaint();
     }, { action: 'sync' });
     return [clock,

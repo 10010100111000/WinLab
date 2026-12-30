@@ -550,16 +550,12 @@ loopback                 127
     return m ? { server: m[1], share: m[2], rest: m[3].split('\\').filter(Boolean) } : null;
   }
   /** This server under any of its names: DC01, DC01.contoso.local, localhost, its addresses, or a name DNS resolves to it (contoso.local). */
-  function isLocalServer(server) {
-    const r = WS.net && WS.net.resolve ? WS.net.resolve(server) : { ok: ieq(server, WS.sys.name) };
-    if (!r.ok) return false;
-    return r.source === 'local' || /^127\./.test(r.ip || '') || r.ip === '::1' || (WS.net.ownIps ? WS.net.ownIps().includes(r.ip) : false);
-  }
+  function isLocalServer(server) { return WS.net.isLocalHost(server); }
   /** resolveUnc('\\\\DC01\\Sales\\Team') -> { ok, path (local), share } or { ok: false, code: 'NetPath' | 'NetName', sys, hr, error } */
   function resolveUnc(remote) {
     const u = uncParts(remote);
     if (!u) return netFail('NetName');
-    if (!isLocalServer(u.server)) return netFail(WS.net && WS.net.resolve(u.server).ok ? 'NetName' : 'NetPath');
+    if (!isLocalServer(u.server)) return netFail('NetPath');
     if (WS.svc && WS.svc.get('LanmanServer') && !WS.svc.isRunning('LanmanServer')) return netFail('NetPath');
     const share = findShare(u.share);
     if (!share || !share.path) return netFail('NetName');

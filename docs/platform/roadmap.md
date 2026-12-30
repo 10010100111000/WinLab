@@ -32,8 +32,8 @@
 - 跑通 `first-domain`、`add-second-dc` 两个预设的纯引擎端到端测试。
 
 ### Phase 3 — KVM 同内存接入 + 下线旧 `iframe`
-- 将现有 Windows 桌面壳子通过容器 CSS 作用域直接挂载到同一页面，实现多机 KVM 切换（切换 `activeMachine` + 内存窗口态保存/恢复）。
-- 将核心工具适配器（`system`、`features`、`services`、`network`、`domain`、`dns`、终端/PowerShell）改为直连 `activeMachine`，杜绝吞错与双写。
+- 将现有 Windows 桌面壳子通过容器 CSS 作用域直接挂载到同一页面，实现多机 KVM 切换（每个 Machine 绑定独立桌面实例，KVM 标签只切换显示，窗口和终端随实例保留）。
+- 将核心工具适配器（`system`、`features`、`services`、`network`、`domain`、`dns`、终端/PowerShell）改为直连本桌面绑定的 Machine，跨机请求经协议客户端投递。
 - 桌面请求只进入当前机器的客户端。跨机协议消息由本机网络栈发出，经 `VirtualNetwork` 投递并通过目标机入站检查和 `PortBindingTable` 监听检查后交给服务。
 - `LabEvaluator` 改为直接读取 `LabWorld` 内存真相。
 - **正式下线并清理旧 `iframe` 与 `host/src/runtime/` 兼容层。**

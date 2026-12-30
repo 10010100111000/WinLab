@@ -19,26 +19,15 @@
   const ACCOUNT_LOCAL = { PasswordHistorySize: 'history', MaximumPasswordAge: 'maxAgeDays', MinimumPasswordAge: 'minAgeDays', MinimumPasswordLength: 'minLength', PasswordComplexity: 'complexity', ClearTextPassword: 'reversible', LockoutBadCount: 'lockoutThreshold', LockoutDuration: 'lockoutMinutes', ResetLockoutCount: 'lockoutWindowMinutes' };
   const LOCAL_SKIP = new Set(['c.sec.krb', 'c.sec.evt', 'c.sec.rg', 'c.sec.svc', 'c.sec.reg', 'c.sec.fs', 'c.sec.wired', 'c.sec.wifi']);
 
-  /* ---------------------------------------------------------------- targets: a GPO, the local GPO or a Starter GPO */
-  function target(x) {
-    if (x && typeof x === 'object' && x.starter) {
-      const s = G.starter(x.starter); if (!s) return null;
-      return { kind: 'starter', id: 'starter:' + s.id, obj: s, title: 'Group Policy Starter GPO Editor', root: `${s.name} [${WS.sys.fqdn().toUpperCase()}] Starter Group Policy Object`, readOnly: !!s.system,
-        get: (side, key) => s[side][key], set: (side, key, v) => G.setStarterSetting(s, side, key, v) };
-    }
-    if (x === 'local' || (x && G.isLocal(x))) {
-      const lg = G.local();
-      return { kind: 'local', id: 'local', obj: lg, title: 'Local Group Policy Editor', root: 'Local Computer Policy',
-        get: (side, key) => {
-          const v = lg[side][key];
-          if (v === undefined && side === 'computer' && ACCOUNT_LOCAL[key]) { const p = WS.store.machineDomain('security').policy[ACCOUNT_LOCAL[key]]; return p === undefined ? (key === 'ClearTextPassword' ? false : undefined) : p; }
-          return v;
-        },
-        set: (side, key, v) => G.setSetting('local', side, key, v) };
-    }
-    const g = G.get(x); if (!g) return null;
-    return { kind: 'gpo', id: g.id, obj: g, title: 'Group Policy Management Editor', root: `${g.name} [${WS.sys.fqdn().toUpperCase()}] Policy`,
-      get: (side, key) => g[side][key], set: (side, key, v) => G.setSetting(g, side, key, v) };
+  function localTarget() {
+    const policy = G.local();
+    return { kind: 'local', id: 'local', obj: policy, title: 'Local Group Policy Editor', root: 'Local Computer Policy',
+      get: (side, key) => {
+        const value = policy[side][key];
+        if (value !== undefined || side !== 'computer' || !ACCOUNT_LOCAL[key]) return value;
+        return WS.sec.policy()[ACCOUNT_LOCAL[key]] ?? (key === 'ClearTextPassword' ? false : undefined);
+      },
+      set: (side, key, value) => G.setSetting('local', side, key, value) };
   }
   const valueText = (t, def) => {
     const side = def.side || 'computer';
@@ -404,36 +393,11 @@
     return p;
   }
   /** The root's Properties: General (disable either half), Links, WMI Filter, Comment. */
-  function gpoProperties(t, o = {}) {
-    const g = t.obj;
-    if (t.kind !== 'gpo') return WS.ui.msgbox({ title: t.root, icon: 'info', message: t.kind === 'local' ? 'Local Computer Policy\n\nThe Local Group Policy object applies to this computer and everyone who signs in to it. Domain GPOs override it.' : 'Starter GPOs contain Administrative Template settings only.' });
-    const ui = {};
-    return WS.ui.propertySheet({ title: `${t.root.replace(/ Policy$/, '')} Properties`, width: 440, onCreate: s => { if (o.onCreate) o.onCreate(s, ui); }, tabs: [
-      { label: 'General', render: () => {
-        ui.noComputer = field('disableComputer', F.checkbox('Disable Computer Configuration settings', /^(ComputerSettingsDisabled|AllSettingsDisabled)$/.test(g.status)));
-        ui.noUser = field('disableUser', F.checkbox('Disable User Configuration settings', /^(UserSettingsDisabled|AllSettingsDisabled)$/.test(g.status)));
-        return h('div', F.group('Summary', h('table.gpmc-kv', ...[['Created:', U.fmtDate(new Date(g.created)) + ' ' + U.fmtTime(new Date(g.created), true)], ['Modified:', U.fmtDate(new Date(g.modified)) + ' ' + U.fmtTime(new Date(g.modified), true)],
-          ['Revisions:', `${g.computerVersion} (Computer), ${g.userVersion} (User)`], ['Domain:', WS.sys.view().domain], ['Unique name:', g.id]].map(([k, v]) => h('tr', h('td', k), h('td', v))))), ui.noComputer, ui.noUser);
-      }, apply: () => { const s = ui.noComputer.checked && ui.noUser.checked ? 'AllSettingsDisabled' : ui.noComputer.checked ? 'ComputerSettingsDisabled' : ui.noUser.checked ? 'UserSettingsDisabled' : 'AllSettingsEnabled'; return s === g.status ? null : G.setStatus(g, s); } },
-      { label: 'Links', render: () => {
-        let found = [];
-        const lv = WS.ui.listView({ columns: [{ key: 'p', label: 'Site, Domain, or OU', width: 260, value: l => G.somPath(l.som) }, { key: 'd', label: 'Domain', width: 110, value: () => WS.sys.view().domain }], rows: () => found, getId: l => l.som.id });
-        lv.el.style.height = '220px'; lv.el.style.border = '1px solid #d9d9d9';
-        ui.findLinks = () => { found = G.links(g); lv.refresh(); };
-        return h('div', F.row('Search in this domain:', h('div.gpmc-inline', F.select([WS.sys.view().domain], WS.sys.view().domain, { width: 150 }), F.button('Find Now', ui.findLinks)), { labelWidth: 140 }), lv.el);
-      } },
-      { label: 'WMI Filter', render: () => {
-        ui.none = field('wmiNone', F.radio('gpme-wmi', 'None', !g.wmiFilter)); ui.this = field('wmiThis', F.radio('gpme-wmi', 'This filter:', !!g.wmiFilter));
-        ui.filter = field('wmiFilter', F.select(G.wmiFilters().map(f => ({ value: f.id, label: f.name })), g.wmiFilter || '', { width: 240, disabled: !G.wmiFilters().length }));
-        return h('div', F.note('Only one WMI filter can be applied to the Group Policy object.'), ui.none, h('div.gpmc-inline', ui.this, ui.filter));
-      }, apply: () => { const want = ui.this.checked ? ui.filter.value || null : null; return want === g.wmiFilter ? null : G.setGpoWmiFilter(g, want); } },
-      { label: 'Comment', render: () => { ui.comment = field('comment', F.textarea({ value: g.description, rows: 10, width: 380 })); return h('div', F.note('Comment:'), ui.comment); },
-        apply: () => (ui.comment.value === g.description ? null : G.setComment(g, ui.comment.value)) }
-    ] });
+  function localProperties() {
+    return WS.ui.msgbox({ title: 'Local Computer Policy', icon: 'info',
+      message: 'The Local Group Policy object applies to this computer and everyone who signs in to it. Domain GPOs override it.' });
   }
 
-  /* ---------------------------------------------------------------- editor console */
-  const open = new Map();
   async function openDirectoryGpo(objectId, opts = {}) {
     try {
       const object = await WS.directory.get({ objectId });
@@ -454,9 +418,11 @@
   }
 
   function launch(x, opts = {}) {
-    if (x === 'local' || (x && G.isLocal(x))) return openEditor(target('local'), opts);
+    if (x === 'local' || (x && G.isLocal(x))) return openEditor(localTarget(), opts);
     return openDirectoryGpo(typeof x === 'string' ? x : x?.id, opts);
   }
+
+  const open = new Map();
 
   function openEditor(t, opts) {
     if (!t) { WS.ui.msgbox({ title: 'Group Policy Management Editor', icon: 'error', message: 'The Group Policy object could not be found. It may have been deleted.' }); return null; }
@@ -469,15 +435,13 @@
     function keep(n) {
       if (t.kind === 'hosted') return /^[cu](?:\.pol)?$/.test(n.id) || /\.adm/.test(n.id);
       if (t.kind === 'local') return !/^[cu]\.pol$/.test(n.id) && !/\.pref/.test(n.id) && !LOCAL_SKIP.has(n.id);
-      if (t.kind === 'starter') return /^[cu]$/.test(n.id) || /\.adm/.test(n.id);
       return true;
     }
     const kidsOf = n => n.children.flatMap(c => (keep(c) ? [c] : kidsOf(c)));
     const label = n => (n.id === 'c.sec.ipsec' ? (t.kind === 'local' ? 'IP Security Policies on Local Computer' : `IP Security Policies on Active Directory (${(WS.sys.view().domain || '').toUpperCase()})`) : n.label);
     const icon = n => (/^[c]$/.test(n.id) ? ICON.computer : /^u$/.test(n.id) ? ICON.user : n.id === 'c.sec' || n.id === 'u.sec' ? ICON.security : n.kind === 'admx' || n.kind === 'all' ? ICON.admx : ICON.folder);
     const node = n => ({ id: 'gpme:' + n.id, label: label(n), icon: icon(n), expanded: /^[cu]$/.test(n.id), children: () => kidsOf(n).map(node), view: () => viewFor(n), menu: () => menuFor(n) });
-    const prefs = n => n.kind === 'pref' && WS.gpmePrefs && WS.gpmePrefs.handles(n.id);
-    const menuFor = n => (n.kind === 'admx' || n.kind === 'all' ? [{ label: 'Filter &Options...', disabled: true }, { label: 'Filter O&n', disabled: true }] : prefs(n) ? WS.gpmePrefs.menu(n, t) : n.kind === 'pref' ? [{ label: '&New', disabled: true }] : []);
+    const menuFor = n => (n.kind === 'admx' || n.kind === 'all' ? [{ label: 'Filter &Options...', disabled: true }, { label: 'Filter O&n', disabled: true }] : n.kind === 'pref' ? [{ label: '&New', disabled: true }] : []);
     const folderRows = n => kidsOf(n).map(c => ({ kind: 'folder', id: c.id, name: label(c), node: c }));
     function viewFor(n) {
       const side = n.side;
@@ -509,7 +473,6 @@
           } };
       }
       if (n.kind === 'info') return { render: host => { host.appendChild(h('div.gpme-info', n.info)); return {}; } };
-      if (prefs(n)) { const v = WS.gpmePrefs.view(n, t, ctl); if (v) return v; }
       if (n.kind === 'pref') return { columns: [{ key: 'name', label: 'Name', width: 220 }, { key: 'order', label: 'Order', width: 60 }, { key: 'action', label: 'Action', width: 90 }], rows: () => [], getId: r => r.id, emptyText: 'There are no items to show in this view.\n\n' + n.info };
       if (n.kind === 'empty') return { columns: [{ key: 'name', label: 'Name', width: 300 }], rows: () => [], getId: r => r.id, emptyText: 'There are no items to show in this view.' };
       return { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => folderRows(n), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) };
@@ -518,7 +481,7 @@
     mmc = WS.mmc.create({ app: 'gpme', title: t.title, icon: ICON.security, width: 1080, height: 680, treeWidth: 330, topics: ['gpo', 'gp', 'services'],
       select: 'gpme-root',
       nodes: () => [{ id: 'gpme-root', label: t.root, icon: t.kind === 'local' ? ICON.computer : ICON.setting, expanded: true, children: roots,
-        properties: t.kind === 'hosted' ? undefined : () => gpoProperties(t), view: { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => CAT.tree.filter(keep).map(n => ({ id: n.id, name: n.label, node: n })), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) } }],
+        properties: t.kind === 'hosted' ? undefined : localProperties, view: { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => CAT.tree.filter(keep).map(n => ({ id: n.id, name: n.label, node: n })), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) } }],
       onClose: () => open.delete(t.id) });
     mmc.win.gpme = ctl;
     open.set(t.id, mmc.win);
@@ -526,8 +489,8 @@
     return mmc.win;
   }
 
-  WS.gpme = { open: launch, openDirectoryGpo, policyDialog: (x, side, key, o) => policyDialog(target(x), side, key, o), securityDialog: (x, side, key, o) => securityDialog(target(x), side, key, o),
-    properties: (x, o) => gpoProperties(target(x), o), target, ICON };
+  WS.gpme = { open: launch, openDirectoryGpo, policyDialog: (x, side, key, o) => policyDialog(localTarget(), side, key, o), securityDialog: (x, side, key, o) => securityDialog(localTarget(), side, key, o),
+    properties: localProperties, ICON };
   WS.apps.register({ id: 'gpme', name: 'Group Policy Management Editor', icon: ICON.security, hidden: true, launch: o => launch(o && o.gpo, o) });
   WS.apps.register({ id: 'gpedit', name: 'Local Group Policy Editor', icon: ICON.security, launch: o => launch('local', o), keywords: ['gpedit', 'gpedit.msc', 'local group policy', 'edit group policy'] });
 })();

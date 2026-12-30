@@ -142,7 +142,7 @@
       if (joiningDomain) {
         const d = domIn.value.trim();
         if (!d) { await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error', message: 'The domain name cannot be blank.' }); continue; }
-        if (!(WS.runtime && WS.runtime.hosted && WS.directory && WS.directory.available())) {
+        if (!((WS.directory.available()))) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
             message: 'Domain membership is available only when this Windows Machine is connected to the Hosted Directory.' });
           continue;
@@ -200,7 +200,7 @@
         }
       }
       if (leavingDomain) {
-        if (!(WS.runtime && WS.runtime.hosted && WS.directory && WS.directory.available())) {
+        if (!((WS.directory.available()))) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
             message: 'Domain leave requires an active Hosted Directory connection.' });
           continue;
@@ -259,27 +259,51 @@
   /** "Remote Desktop Users": members of the (local or domain Builtin) Remote Desktop Users group. */
   async function rdpUsers() {
     const dc = WS.sys.isDC();
-    const members = () => dc ? WS.ad.members('Remote Desktop Users').map(m => ({ id: m.id, label: `${WS.ad.netbios()}\\${m.sam || m.name}` }))
-      : (WS.local.group('Remote Desktop Users') || { members: [] }).members.map(m => ({ id: m, label: m.includes('\\') ? m : `${WS.sys.name}\\${m}` }));
-    let lv;
-    const refresh = () => lv.refresh();
-    lv = WS.ui.listView({ columns: [{ key: 'label', label: 'Name', width: 300 }], rows: members, getId: r => r.id, multi: true, icon: () => I.adUser });
-    lv.el.style.height = '150px';
-    const add = async () => {
-      const picked = await WS.ui.objectPicker({ types: ['user', 'group'] });
-      for (const p of picked || []) {
-        const r = dc ? WS.ad.addMember('Remote Desktop Users', { id: p.id }) : WS.local.addMember('Remote Desktop Users', p.name);
-        if (!r.ok && r.code !== 'AlreadyMember' && r.code !== 'MemberExists') await WS.ui.msgbox({ title: 'Remote Desktop Users', icon: 'error', message: r.error });
+    const D = WS.directory;
+    const groupName = 'Remote Desktop Users';
+    let rows = [];
+    async function domainGroup() {
+      const group = await D.findIdentityWithRevision('S-1-5-32-555', 'group');
+      if (!group) throw new Error(groupName + ' was not found in the directory.');
+      return group;
+    }
+    async function refreshMembers() {
+      if (!dc) {
+        rows = (WS.local.group(groupName)?.members || []).map(name => ({
+          id: name, label: name.includes('\\') ? name : WS.sys.name + '\\' + name
+        }));
+        return;
       }
-      refresh();
-    };
-    const remove = () => {
-      for (const m of lv.selected()) { if (dc) WS.ad.removeMember('Remote Desktop Users', { id: m.id }); else WS.local.removeMember('Remote Desktop Users', m.id); }
-      refresh();
-    };
+      const { object } = await domainGroup();
+      const { result } = await D.members(object.id);
+      rows = result.members.map(({ object: member }) => ({
+        id: member.id,
+        label: WS.sys.netbiosDomain() + '\\' + (D.attribute(member, 'sAMAccountName')[0] || member.rdnValue)
+      }));
+    }
+    const report = error => WS.ui.msgbox({ title: groupName, icon: 'error', message: error.message });
+    try { await refreshMembers(); } catch (error) { return report(error); }
+    const lv = WS.ui.listView({ columns: [{ key: 'label', label: 'Name', width: 300 }], rows: () => rows, getId: row => row.id, multi: true, icon: () => I.adUser });
+    lv.el.style.height = '150px';
+    async function changeMembers(picks, add) {
+      try {
+        for (const pick of picks || []) {
+          if (dc) {
+            const { object, directoryRevision } = await domainGroup();
+            await D[add ? 'addMember' : 'removeMember'](object.id, pick.id, directoryRevision);
+          } else {
+            const result = WS.local[add ? 'addMember' : 'removeMember'](groupName, add ? pick.name : pick.id);
+            if (!result.ok) throw new Error(result.error);
+          }
+        }
+      } catch (error) { await report(error); }
+      try { await refreshMembers(); lv.refresh(); } catch (error) { await report(error); }
+    }
+    const add = async () => changeMembers(await WS.ui.objectPicker({ types: ['user', 'group'] }), true);
+    const remove = () => changeMembers(lv.selected(), false);
     await WS.ui.dialog({ title: 'Remote Desktop Users', width: 380, className: 'w32-dlg',
       content: h('div.w32', h('div', { style: 'margin-bottom:6px' }, 'The users listed below can connect to this computer, and any members of the Administrators group can connect even if they are not listed.'), lv.el,
-        h('div', { style: 'margin:6px 0' }, `${dc ? WS.ad.netbios() : WS.sys.name}\\Administrator already has access.`),
+        h('div', { style: 'margin:6px 0' }, `${dc ? WS.sys.netbiosDomain() : WS.sys.name}\\Administrator already has access.`),
         h('div', { style: 'display:flex;gap:8px' }, F().button('Add...', add), F().button('Remove', remove))),
       buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] });
   }

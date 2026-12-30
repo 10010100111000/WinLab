@@ -247,7 +247,7 @@
       }
       for (const s of [form.dns ? 'Configuring the DNS Server service on this computer...' : null, 'Securing machine\\domain controller...', 'The server was successfully configured as a domain controller'].filter(Boolean)) { say(s); pct += 10; bar.style.width = Math.min(100, pct) + '%'; await U.sleep(300); }
       bar.style.width = '100%';
-      if (WS.directory && WS.directory.hosted()) {
+      {
         for (const warning of r.warnings || []) say(warning, I.eventWarning);
       }
       say('This server was successfully configured as a domain controller', I.enable);

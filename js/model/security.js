@@ -76,8 +76,6 @@
   function findGroup(name) { name = stripMachine(name); return L().groups.find(g => ieq(g.name, name)) || null; }
 
   function policy() {
-    const domainPolicy = !WS.runtime?.hosted && WS.sys.isDC() && WS.ad?.policy();
-    if (domainPolicy) return domainPolicy;
     return WS.store.machineDomain('security').policy;
   }
   function checkPassword(pw, ctx = {}) {
@@ -684,18 +682,6 @@
     WS.store.changed('local');
     return { ok: true };
   }
-  /** Sign-in check: local account (or the domain on a DC, via WS.ad). */
-  function verify(name, pw) {
-    if (WS.sys.isDC() && WS.ad) return WS.ad.verify(name, pw);
-    const u = findUser(name);
-    if (!u) return { ok: false, error: 'The user name or password is incorrect. Try again.' };
-    const real = ieq(u.name, 'Administrator') ? WS.sys.view().adminPassword : u.password;
-    if (real !== pw) return { ok: false, error: 'The user name or password is incorrect. Try again.' };
-    if (!u.enabled) return { ok: false, error: 'Your account has been disabled. Please see your system administrator.' };
-    u.lastLogon = new Date().toISOString();
-    return { ok: true, user: u.name, mustChange: u.mustChange };
-  }
-
   function createGroup(name, description) {
     if (WS.sys.isDC()) return dcError();
     name = String(name || '').trim();
@@ -805,7 +791,7 @@
     users: () => L().users.slice().sort((a, b) => a.name.localeCompare(b.name)),
     groups: () => L().groups.slice().sort((a, b) => a.name.localeCompare(b.name)),
     user: findUser, group: findGroup,
-    createUser, deleteUser, renameUser, setUser, setPassword, verify,
+    createUser, deleteUser, renameUser, setUser, setPassword,
     createGroup, setGroup, renameGroup, deleteGroup, addMember, removeMember,
     groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name),
     addDomainMember, removeDomainMember, groupsForToken

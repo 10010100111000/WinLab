@@ -30,6 +30,7 @@ import { TaskPanel, type TaskPanelView } from './components/lab/TaskPanel';
 import { CredentialsModal } from './components/lab/CredentialsModal';
 import { ResetModal } from './components/lab/ResetModal';
 import { KvmDesktopHost } from './components/kvm/KvmDesktopHost';
+import type { DesktopControls } from './kvm/KvmDesktopBridge';
 import { ExternalArrowIcon, TopologyIcon } from './components/lab/icons';
 
 const BloodHoundModal = lazy(() => import('./components/bloodhound/BloodHoundModal'));
@@ -321,7 +322,7 @@ export default function App() {
           await kernel.shutdown();
           showToast(`${machine.displayName} shut down.`);
         } else if (action === 'lock') {
-          window.WS?.kvm?.lockScreen?.();
+          kernel.getVolatile<DesktopControls>('ui.desktopControls')?.lockScreen();
         } else if (action === 'clipboard') {
           showToast(t('Clipboard is directly shared in single-runtime KVM mode.'));
         }
@@ -519,7 +520,7 @@ export default function App() {
             canLockActive={activeKernel?.powerState === 'running'}
             onSelectMachine={machineId => void selectMachine(machineId)}
             onMachineAction={(machine, action) => void handleMachineAction(machine, action)}
-            onSendCtrlAltDel={() => window.WS?.kvm?.sendCtrlAltDel?.()}
+            onSendCtrlAltDel={() => activeKernel?.getVolatile<DesktopControls>('ui.desktopControls')?.sendCtrlAltDel()}
             onToggleFullscreen={handleToggleFullscreen}
           />
 
@@ -531,12 +532,11 @@ export default function App() {
                 labServices={labServices}
                 credentials={spec.credentials}
                 activeMachine={activeKernel}
-                powerState={activeKernel?.powerState ?? null}
                 onPowerOn={id => void handlePowerOn(id)}
                 onError={setRuntimeError}
               />
             ) : (
-              <div className="loading-screen">正在初始化引擎分发器…</div>
+              <div className="loading-screen">正在初始化机器…</div>
             )}
             {runtimeError && (
               <div className="runtime-error-banner" role="alert">

@@ -179,9 +179,7 @@
       let dynamic = false;
       if (n.staticIp) {
         try {
-          dynamic = WS.runtime?.hosted
-            ? (await WS.net.shared.listInterfaces()).interfaces.some(item => item.configuration.dhcp.enabled)
-            : WS.net.adapter().dhcp;
+          dynamic = ((await WS.net.shared.listInterfaces()).interfaces.some(item => item.configuration.dhcp.enabled));
         } catch {
           refreshAll();
           await WS.ui.msgbox({ title, icon: 'warning', message: 'Unable to verify the lab network configuration. Try again.' });
@@ -304,10 +302,10 @@
         render: w => {
           w.data.rPool = F().radio('ssel', 'Select a server from the server pool', true);
           w.data.rVhd = F().radio('ssel', 'Select a virtual hard disk', false);
-          let ip = WS.runtime?.hosted ? 'Loading…' : WS.net.primaryIp() || '';
+          let ip = ('Loading…');
           const lv = WS.ui.listView({ columns: [{ key: 'name', label: 'Name', width: 200 }, { key: 'ip', label: 'IP Address', width: 150 }, { key: 'os', label: 'Operating System', width: 300 }],
             rows: () => [{ id: 'local', name: WS.sys.fqdn(), ip, os: 'Microsoft Windows Server 2025 Datacenter Evaluation' }], multi: false });
-          if (WS.runtime?.hosted) WS.net.shared.addressSummary().then(
+          WS.net.shared.addressSummary().then(
             value => { ip = value || '—'; },
             () => { ip = 'Unavailable'; }
           ).then(() => { if (lv.el.isConnected) lv.refresh(); });

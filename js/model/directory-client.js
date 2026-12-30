@@ -6,12 +6,11 @@
   const WS = window.WS;
   const listeners = new Set();
   let authEpoch = 0, authPending = false, lastSignInError = null;
-  const hosted = () => !!(WS.runtime && WS.runtime.hosted);
   const error = (code, message) => Object.assign(new Error(message), { code });
-  const available = () => hosted() && WS.runtime.status === 'ready';
+  const available = () => (WS.runtime.status === 'ready');
   function notify() {
     for (const listener of listeners) {
-      try { listener(); } catch (_) { /* view observers cannot fail an operation */ }
+      try { listener(); } catch (error) { WS.runtime.reportError(error); }
     }
   }
   async function request(engine, operation, args = {}) {
@@ -201,7 +200,7 @@
     };
   }
   async function refreshHostedPolicies(options = {}) {
-    if (!hosted()) throw error('NotSupported', 'Hosted policy refresh is available only in Hosted mode.');
+
     if (!WS.gpo || typeof WS.gpo.applyHostedResultantPolicy !== 'function') {
       throw error('RuntimeNotReady', 'The Group Policy client-side policy adapter is not loaded.');
     }
@@ -211,6 +210,14 @@
     }
     const guard = captureIdentityGuard();
     const results = { computer: null, user: null };
+    if (WS.sys?.view && !WS.sys.view().domain) {
+      for (const side of ['computer', 'user']) {
+        if (requested !== 'both' && requested !== side) continue;
+        results[side] = side === 'user' && !WS.session?.principalSid
+          ? { ok: false, reason: 'no-interactive-user' } : WS.gpo.applyLocalPolicy(side);
+      }
+      return { ok: true, ...results };
+    }
     const domain = await read('domain.get').then(response => response.result).catch(cause => {
       if (cause && cause.code === 'DIRECTORY_NOT_FOUND') return null;
       throw cause;
@@ -367,7 +374,7 @@
   });
 
   WS.directory = {
-    hosted, available, read, mutate, searchAll, organizationalUnitNames, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
+    available, read, mutate, searchAll, organizationalUnitNames, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     domain: args => read('domain.get', args || {}),
     domains: args => read('domain.list', args || {}),

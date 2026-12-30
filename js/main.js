@@ -1,8 +1,4 @@
-/* Entry point.
- * - KVM single-runtime mode (window.__WINLAB_KVM__): mounts directly in the same JS space
- *   and authenticates via the real InteractiveLogonEngine (MachineSamEngine / Kerberos).
- * - Standalone mode (?quick=1): preserves standalone local desktop testing.
- */
+/* Entry point for one machine desktop. */
 (function () {
   'use strict';
   const WS = window.WS;
@@ -24,20 +20,14 @@
     screen.appendChild(panel);
   }
 
-  async function startKvm() {
+  WS.startDesktop = async function () {
     try {
       const init = await WS.runtime.start();
       if (WS.plugins && typeof WS.plugins.configure === 'function') {
-        WS.plugins.configure(init.labCapabilities || null);
+        WS.plugins.configure(init.labCapabilities);
       }
-      WS.store.load(init.providerSnapshot ? init.providerSnapshot.data : null);
-      if (WS.state && WS.state.meta) {
-        WS.state.meta.oobeDone = true;
-      }
+      WS.store.load(init.desktopState);
       const machine = WS.kvm.machine();
-      if (machine) {
-        WS.kvm.attachMachine(machine);
-      }
       if (WS.sys && typeof WS.sys.onBoot === 'function') {
         WS.sys.onBoot();
       }
@@ -83,24 +73,5 @@
       }
       showRuntimeError(error);
     }
-  }
-
-  if (WS.kvm && typeof WS.kvm.isActive === 'function' && WS.kvm.isActive()) {
-    startKvm();
-    return;
-  }
-
-  // Standalone desktop path
-  WS.store.load();
-  const params = new URLSearchParams(location.search);
-  if (params.get('quick') === '1') {
-    if (!WS.state.meta.oobeDone) {
-      WS.sys.update({ adminPassword: 'P@ssw0rd!' });
-      WS.state.meta.oobeDone = true;
-    }
-    WS.sys.onBoot();
-    WS.shell.startSession('Administrator');
-  } else {
-    WS.shell.boot();
-  }
+  };
 })();

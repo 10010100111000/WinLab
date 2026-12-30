@@ -18,7 +18,7 @@
   const kb = b => `${(b ? Math.max(1, Math.ceil(b / 1024)) : 0).toLocaleString('en-US')} KB`;   // Explorer: 0 KB empty, then rounds up
   /** User policy "Hide these specified drives in My Computer" / "Prevent access to drives from My Computer": a bit per letter, A = 1. */
   const driveMask = opt => { const v = WS.gpo ? WS.gpo.policyOption('user', opt, opt) : null; return Number(v) || 0; };
-  const hiddenDrive = l => !!(driveMask('NoDrives') & (1 << (l.charCodeAt(0) - 65))) || (WS.gpp && WS.gpp.hideAll()) || !!(WS.netuse && WS.netuse.get(l) && WS.netuse.get(l).hidden);
+  const hiddenDrive = l => !!(driveMask('NoDrives') & (1 << (l.charCodeAt(0) - 65))) || !!(WS.netuse && WS.netuse.get(l) && WS.netuse.get(l).hidden);
   const blockedDrive = p => /^[A-Z]:/i.test(p) && !!(driveMask('NoViewOnDrive') & (1 << (p[0].toUpperCase().charCodeAt(0) - 65)));
   const drives = () => [...WS.fs.drives(), ...(WS.storage.cdrom() && WS.storage.cdrom().letter ? [WS.storage.cdrom().letter] : [])].filter((x, i, a) => a.indexOf(x) === i && !hiddenDrive(x)).sort();
   /** Mapped network drives (net use, Group Policy Drive Maps): This PC's "Network locations" group. */

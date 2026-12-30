@@ -30,9 +30,9 @@
     for (const fn of hooks[kind]) { try { fn(id, C.get(id)); } catch (e) { console.error('feature ' + kind + ' hook failed', id, e); } }
   }
 
-  const st = () => WS.runtime?.hosted ? machineView() : WS.store.standaloneDomain('features');
-  const roleId = id => window.__WINLAB_KVM__?.registry.getRolePlugin(id)?.id || id;
-  const isInstalled = id => WS.runtime?.hosted ? !!WS.kvm.machine()?.hasRole(roleId(id)) : !!st().installed[id];
+  const st = () => (machineView());
+  const roleId = id => WS.context.registry.getRolePlugin(id)?.id || id;
+  const isInstalled = id => (!!WS.kvm.machine()?.hasRole(roleId(id)));
   function machineView() {
     return { installed: Object.fromEntries(C.all().filter(f => isInstalled(f.id)).map(f => [f.id, true])),
       pending: {}, postTasks: (WS.kvm.machine()?.getExtensionState('os.featureTasks') || []).map(task => ({ ...task })) };
@@ -40,11 +40,11 @@
 
   async function machineChange(ids, installing) {
     const machine = WS.kvm.machine();
-    const kvm = window.__WINLAB_KVM__;
+    const { registry, capabilities } = WS.context;
     const plugins = installing ? ids.map(id => {
-      const plugin = kvm.registry.getRolePlugin(id);
+      const plugin = registry.getRolePlugin(id);
       if (plugin) {
-        const enabled = kvm.registry.getRolePlugin(id, kvm.getCapabilities());
+        const enabled = registry.getRolePlugin(id, capabilities);
         if (!enabled) throw new Error('Role is unavailable in this lab: ' + id);
         return enabled;
       }
@@ -125,21 +125,7 @@
     }
     if (p.missing.length) return { ok: false, error: `ArgumentNotValid: The role, role service, or feature name is not valid: '${p.missing.join("', '")}'. The name was not found.` };
     if (!p.toInstall.length) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };
-    if (WS.runtime?.hosted) return machineChange(p.toInstall, true);
-    const nodes = p.toInstall.map(id => C.get(id));
-    const needsReboot = nodes.some(n => n.reboot);
-    const installedNow = [];
-    for (const n of nodes) {
-      if (n.reboot) st().pending[n.id] = 'install';
-      else { st().installed[n.id] = true; delete st().pending[n.id]; installedNow.push(n.id); }
-      addPostTask(n);
-    }
-    if (needsReboot) WS.sys.requireReboot('features');
-    WS.store.changed('features');
-    for (const n of nodes) if (!n.reboot) fire('install', n.id);
-    WS.evt.write('System', { id: 7036, source: 'Service Control Manager', message: 'The Windows Modules Installer service entered the running state.' });
-    if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
-    return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: nodes };
+    return machineChange(p.toInstall, true);
   }
 
   /** Uninstall-WindowsFeature. Removing a whole role needs a restart, as on real Windows. */
@@ -156,41 +142,11 @@
       if (opts.includeManagementTools) n.mgmt.forEach(id => { if (isInstalled(id) && !SHARED_TOOLS.has(id)) set.add(id); });
     }
     if (!set.size) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };
-    if (WS.runtime?.hosted) return machineChange([...set].reverse(), false);
-    let needsReboot = false;
-    const uninstalledNow = [];
-    for (const id of set) {
-      const n = C.get(id);
-      if (st().pending[id] === 'install') { delete st().pending[id]; continue; }
-      if (n.reboot || (n.kind === 'role' && n.depth === 0)) { st().pending[id] = 'uninstall'; needsReboot = true; }
-      else { delete st().installed[id]; uninstalledNow.push(id); fire('uninstall', id); }
-    }
-    // a tool container (RSAT, Role Administration Tools...) with nothing left under it is no longer installed
-    for (let again = true; again;) {
-      again = false;
-      for (const f of C.all()) {
-        if (f.kind !== 'feature' || !f.children.length || !isInstalled(f.id) || f.defaultInstalled) continue;
-        if (!f.children.some(c => isInstalled(c.id) || st().pending[c.id]) && descendants(f).some(d => set.has(d.id))) { delete st().installed[f.id]; again = true; }
-      }
-    }
-    st().postTasks = st().postTasks.filter(t => !set.has(t.feature));
-    if (needsReboot) WS.sys.requireReboot('features');
-    WS.store.changed('features');
-    if (needsReboot && opts.restart) setTimeout(() => WS.shell.restart(), 0);
-    return { ok: true, success: true, restartNeeded: needsReboot ? 'Yes' : 'No', exitCode: needsReboot ? 'SuccessRestartRequired' : 'Success', featureResult: [...set].map(id => C.get(id)) };
+    return machineChange([...set].reverse(), false);
   }
 
   WS.sys.on('boot', () => {
-    if (WS.runtime?.hosted) return;
-    const pend = st().pending;
-    const installedBoot = [];
-    const uninstalledBoot = [];
-    for (const [id, what] of Object.entries(pend)) {
-      delete pend[id];
-      if (what === 'install') { st().installed[id] = true; installedBoot.push(id); fire('install', id); }
-      else { delete st().installed[id]; uninstalledBoot.push(id); fire('uninstall', id); }
-    }
-    WS.store.changed('features');
+    return;
   });
 
   WS.features = {
@@ -205,13 +161,12 @@
     on(kind, fn) { hooks[kind].push(fn); },
     postTasks: () => st().postTasks.filter(t => !t.done),
     completePostTask(id) {
-      if (WS.runtime?.hosted) {
+      {
         const tasks = machineView().postTasks.map(task => task.id === id ? { ...task, done: true } : task);
         WS.kvm.machine().setExtensionState('os.featureTasks', tasks);
         WS.store.changed('features');
         return;
-      }
-      st().postTasks.forEach(t => { if (t.id === id) t.done = true; }); WS.store.changed('features'); },
+      } },
     installedRoles() {
       return C.roots.role.filter(r => isInstalled(r.id) || r.children.some(c => isInstalled(c.id)));
     }

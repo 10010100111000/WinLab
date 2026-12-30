@@ -76,12 +76,10 @@
   const cancelled = { ok: false, cancelled: true };
   const classPrefix = ip => { const a = +ip.split('.')[0]; return a < 128 ? 8 : a < 192 ? 16 : 24; };
   function defaultPrefix(ip) {
-    if (WS.runtime?.hosted) {
+    {
       const nic = WS.net.adapters().find(adapter => adapter.ip && U.inSubnet(ip, adapter.ip, adapter.prefix));
       return nic?.prefix ?? classPrefix(ip);
     }
-    const lan = WS.net.view().lan;
-    return U.inSubnet(ip, lan.network, lan.prefix) ? lan.prefix : classPrefix(ip);
   }
   /** The address prefix an IP address control shows for a new reservation ("192.168.1."). */
   const netPrefix = s => s.id.split('.').slice(0, Math.max(1, Math.floor(s.prefix / 8))).join('.') + '.';
@@ -200,7 +198,7 @@
   /* ---------------- IP address array editor (options Data entry, wizard Router / DNS / WINS pages) ---------------- */
   async function dnsAnswers(ip) {
     const name = WS.sys.view().domain || 'www.microsoft.com';
-    if (!WS.runtime?.hosted) return WS.net.ownIps().includes(ip) || WS.net.queryServer(ip, name, 'A').status !== 'timeout';
+
     try {
       await WS.protocol.dns.resolve(name, 'A', ip);
       return true;
@@ -234,7 +232,9 @@
       list.push(v); ip.value = ''; paint(v); notify(); return true;
     }
     async function resolve() {
-      const name = server.value.trim(), r = WS.net.resolve(name);
+      const name = server.value.trim();
+      let r;
+      try { r = await WS.net.resolve(name); } catch (error) { await err(error.message, title); return false; }
       if (!r.ok) { await err(`Unable to resolve the name ${name}. Make sure that the name is spelled correctly, or type the IP address.`, title); return false; }
       ip.value = r.ip; paintBtns(); return true;
     }

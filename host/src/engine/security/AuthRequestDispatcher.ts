@@ -49,7 +49,8 @@ export async function handleAuthEngineRequest(
       if (req.operation === 'interactive.logon') {
         const username = req.arguments.username;
         const password = req.arguments.password;
-        if (typeof username !== 'string' || typeof password !== 'string') {
+        const resumeLogonId = req.arguments.resumeLogonId;
+        if ((resumeLogonId !== undefined && typeof resumeLogonId !== 'string') || typeof username !== 'string' || typeof password !== 'string') {
           ctx.sendResponse({
             ok: false,
             error: { code: 'InvalidMessage', message: 'username and password are required for interactive logon.', retryable: false }
@@ -60,7 +61,7 @@ export async function handleAuthEngineRequest(
           ctx.identity.labId,
           ctx.identity.machineId,
           ctx.identity.runtimeId,
-          { username, password },
+          { username, password, resumeLogonId },
           requestCorrelationId
         );
         ctx.sendResponse(result.ok

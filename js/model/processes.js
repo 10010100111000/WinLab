@@ -49,8 +49,7 @@
 
   /* ---------------- runtime (per boot) ---------------- */
   const definitions = () => WS.store.machineDomain('processes');
-  let standaloneRuntime = fresh();
-  const runtime = () => WS.runtime?.hosted ? WS.store.machineRuntime('processes', fresh) : standaloneRuntime;
+  const runtime = () => (WS.store.machineRuntime('processes', fresh));
   function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: Date.now(), last: null, children: [], enabledStartup: new Set() }; }
   function pidFor(key, fixed) {
     if (runtime().pids[key] != null) return runtime().pids[key];
@@ -67,8 +66,7 @@
     delete runtime().pids[key]; delete runtime().info[key];
   }
   WS.sys.on('boot', () => {
-    if (WS.runtime?.hosted) WS.kvm.machine().setVolatile('os.processes', fresh());
-    else standaloneRuntime = fresh();
+    WS.kvm.machine().setVolatile('os.processes', fresh());
     logCrash();
   });
   // a stopped service's process exits, so starting it again gives a new PID

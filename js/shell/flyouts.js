@@ -184,22 +184,4 @@
     volume: () => ({ ...vol })
   });
 
-  /* ---- lab objectives raise a toast as they complete (the Lab Guide shows the same progress) ---- */
-  let seen = null;
-  WS.store.on('change:lab', () => {
-    if (!WS.state) return;
-    const p = WS.labs && WS.labs.progress();
-    if (!p) { seen = null; return; }
-    const done = new Set(Object.keys(WS.state.lab.completed || {}));
-    if (seen && seen.lab === p.lab.id) {
-      const fresh = p.items.filter(o => o.done && !seen.done.has(o.id));
-      for (const o of fresh) toast({ app: 'Lab Guide', icon: I.lab, title: 'Objective complete', text: `${o.text} (${p.doneCount} of ${p.total})`, action: () => WS.apps.launch('lab') });
-      if (fresh.length && p.doneCount === p.total) toast({ app: 'Lab Guide', icon: I.lab, title: 'Lab complete', text: `You finished "${p.lab.title}".`, action: () => WS.apps.launch('lab') });
-    }
-    seen = { lab: p.lab.id, done };
-  });
-  // the starting point (page load, and every boot, which is how a lab starts): objectives already complete don't toast again
-  const baseline = () => { if (!WS.state) return; const p = WS.labs && WS.labs.progress(); seen = p ? { lab: p.lab.id, done: new Set(Object.keys(WS.state.lab.completed || {})) } : null; };
-  setTimeout(baseline, 0);
-  WS.sys.on('boot', baseline);
 })();

@@ -1,15 +1,4 @@
-/* Microsoft Edge (a lab mock): tabs, back/forward/refresh, an address bar that takes URLs, host names, paths and search
- * text. Every request goes through the lab network: the name is resolved with WS.net.resolve (hosts file, DNS servers,
- * LLMNR), then routed with WS.net.route. A request to one of this server's own addresses goes to WS.iis.request, which
- * picks the site by binding (protocol, address, port, host header) and returns its content, a directory listing, a
- * 301 courtesy redirect, HTTP.sys's 400/503 pages or IIS's detailed errors. HTTPS uses the binding's certificate: a
- * self-signed one gives "Your connection isn't private" until Advanced > Continue (remembered for the session).
- * Pages render without scripts (a sandboxed frame); links inside them navigate the tab. Other lab machines refuse or
- * time out, and reachable Internet sites show a lab page (external sites are not simulated). file:/// shows local files.
- *   WS.apps.launch('edge', { url }) -> win (opens a tab in a running Edge); win.edge = { go(text), url(), title(), back(),
- *     forward(), refresh(), newTab(url), closeTab(i), tabs(), active(), text(), frameDoc() }
- *   WS.edge.serve(url, { ignoreCert }) -> { kind: 'html'|'text'|'image'|'iis-error'|'cert'|'error'|'internal'|'redirect',
- *     title, status, code, html?, text?, location? } (no UI; tests, lab checks and Invoke-WebRequest use it) */
+/* Microsoft Edge desktop app. Off-machine HTTP uses the machine's protocol client. */
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons;
@@ -42,11 +31,11 @@
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return t;
     // a host (with optional port and path): localhost, names with a dot, IP addresses, or single-label names that resolve
     const m = /^([^\s/?#:]+)(:\d+)?([/?#].*)?$/.exec(t);
-    if (m && !/\s/.test(t) && (/^localhost$/i.test(m[1]) || m[1].includes('.') || U.isValidIp(m[1]) || m[2] || WS.net.resolve(m[1]).ok)) return 'http://' + t;
+    if (m && !/\s/.test(t) && (/^localhost$/i.test(m[1]) || m[1].includes('.') || U.isValidIp(m[1]) || m[2] || [WS.sys.name, WS.sys.fqdn()].some(name => name.toLowerCase() === m[1].toLowerCase()))) return 'http://' + t;
     return 'https://www.bing.com/search?q=' + encodeURIComponent(t).replace(/%20/g, '+');
   }
 
-  function serve(url, o = {}) {
+  async function serve(url, o = {}) {
     if (/^edge:\/\//i.test(url)) return internal(url);
     let u;
     try { u = new URL(url); } catch (e) { return error('ERR_INVALID_URL', url, 'Hmm\u2026 can\u2019t reach this page', [`${esc(url)} isn\u2019t a valid web address.`]); }
@@ -56,23 +45,28 @@
     const anyUp = WS.net.adapters().some(a => WS.net.usable(a) && a.ip);
     const isLocalName = /^localhost$/i.test(host) || host === '127.0.0.1' || host === '::1';
     if (!anyUp && !isLocalName) return error('ERR_INTERNET_DISCONNECTED', host, 'You\u2019re not connected', ['Try:', ['Checking the network cables, modem, and router', 'Reconnecting to Wi-Fi', 'Running Windows Network Diagnostics']]);
-    const r = WS.net.resolve(host);
-    if (!r.ok) {
-      return r.error === 'timeout'
-        ? error('DNS_PROBE_FINISHED_BAD_CONFIG', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b>\u2019s server IP address could not be found.`, 'Try:', ['Checking the connection', 'Checking the proxy, firewall, and DNS configuration', 'Running Windows Network Diagnostics']])
-        : error('DNS_PROBE_FINISHED_NXDOMAIN', host, 'Hmm\u2026 can\u2019t reach this page', [`Check if there is a typo in <b>${esc(host)}</b>.`, 'If spelling is correct, try running Windows Network Diagnostics.']);
+    let resolved;
+    try { resolved = await WS.net.resolve(host); }
+    catch (cause) { return error(cause.code || 'DNS_PROBE_FINISHED_BAD_CONFIG', host, 'Name resolution failed', [esc(cause.message)]); }
+    if (!resolved.ok) return error('DNS_PROBE_FINISHED_NXDOMAIN', host, 'Name resolution failed', [esc(host)]);
+    if (WS.net.isLocalHost(resolved.ip)) return iis(u, resolved, o);
+
+    if (u.protocol !== 'http:' || (u.port && u.port !== '80')) {
+      return error('NotSupported', host, 'Connection unavailable', ['Remote HTTP is supported on TCP port 80.']);
     }
-    const route = WS.net.route(r.ip);
-    if (route === 'local') return iis(u, r, o);
-    if (route === 'direct') {
-      const peer = WS.net.view().peers.find(p => p.ip === r.ip);
-      return peer
-        ? error('ERR_CONNECTION_REFUSED', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b> refused to connect.`, 'Try:', ['Checking the connection', 'Checking the proxy and the firewall']])
-        : error('ERR_CONNECTION_TIMED_OUT', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b> took too long to respond.`, 'Try:', ['Checking the connection', 'Checking the proxy and the firewall', 'Running Windows Network Diagnostics']]);
+    const payload = new TextEncoder().encode('GET ' + u.pathname + u.search + ' HTTP/1.1\r\nHost: ' + host + '\r\n\r\n');
+    const reply = await WS.protocol.http.request(resolved.ip, payload);
+    if (!reply.ok) return error(reply.error.code, host, 'Connection failed', [esc(reply.error.message)]);
+    const response = WS.context.decodeHttpResponse(reply.result.responsePayload);
+    const body = new TextDecoder().decode(response.body);
+    const contentType = response.headers['content-type'] || 'text/plain';
+    const raw = { status: response.status, body, contentType, location: response.headers.location };
+    if (raw.location && response.status >= 300 && response.status < 400) {
+      return { kind: 'redirect', title: host, status: response.status, location: new URL(raw.location, u).href, raw };
     }
-    const inet = route === 'routed' && WS.net.view().lan.internet && WS.net.INTERNET.some(x => x.ip === r.ip);
-    if (!inet) return error('ERR_CONNECTION_TIMED_OUT', host, 'Hmm\u2026 can\u2019t reach this page', [`<b>${esc(host)}</b> took too long to respond.`, 'Try:', ['Checking the connection', 'Checking the proxy and the firewall', 'Running Windows Network Diagnostics']]);
-    return external(u, r);
+    return contentType.startsWith('text/html')
+      ? { kind: 'html', title: titleOf(body) || host, status: response.status, html: body, raw }
+      : { kind: 'text', title: host, status: response.status, text: body, raw };
   }
 
   function error(code, host, title, lines) {
@@ -109,17 +103,6 @@
     return { kind: 'cert', title: 'Privacy error', status: 0, code, host, html: `<h1>Your connection isn\u2019t private</h1><p>Attackers might be trying to steal your information from <b>${esc(host)}</b> (for example, passwords, messages, or credit cards).</p><div class="ed-code">${code}</div>`, advanced: why };
   }
   const titleOf = html => { const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html || ''); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
-
-  /* ---- the Internet: reachable, but not simulated ---- */
-  function external(u, r) {
-    const q = u.searchParams.get('q');
-    const a = WS.net.adapter();
-    const how = r.source === 'dns' ? `resolved by the DNS server ${r.server}` : r.source === 'hosts' ? 'from the hosts file' : 'resolved';
-    const html = `<div class="ed-ext"><div class="ed-ext-badge">Lab Simulator</div><h1>${esc(q != null ? `Search: ${q}` : u.hostname)}</h1>
-<p>Your server reached <b>${esc(u.hostname)}</b> (${esc(r.ip)}, ${esc(how)}) through the default gateway ${esc(a.gateway || '')}.</p>
-<p>Websites on the Internet aren\u2019t part of the lab simulator, so there is nothing to show here. Name resolution and routing worked, which is usually what a lab is checking.</p></div>`;
-    return { kind: 'external', title: q != null ? `${q} - Search` : u.hostname, status: 200, html, ip: r.ip };
-  }
 
   /* ---- file:/// ---- */
   function file(u) {
@@ -206,16 +189,19 @@ ${/^[a-z]:\\$/i.test(p) ? '' : `<p><a href="file:///${esc((/^[a-z]:$/i.test(up) 
       load();
       return url;
     }
-    function load() {
+    async function load() {
       const t = tab();
+      const request = t.request = (t.request || 0) + 1;
       let url = t.history[t.idx];
       let res;
       try {
-        res = serve(url);
-        for (let hops = 0; res.kind === 'redirect' && hops < 10; hops++) { url = t.history[t.idx] = res.location; res = serve(url); }
+        res = await serve(url);
+        for (let hops = 0; t.request === request && res.kind === 'redirect' && hops < 10; hops++) { url = res.location; res = await serve(url); }
         if (res.kind === 'redirect') res = error('ERR_TOO_MANY_REDIRECTS', url, 'This page isn\u2019t working', [`<b>${esc(url)}</b> redirected you too many times.`]);
       } catch (e) { console.error(e); res = error('ERR_FAILED', url, 'Hmm\u2026 can\u2019t reach this page', ['Something went wrong.']); }
-      t.result = res; t.title = res.title; t.url = url;
+      if (t.request !== request || !tabs.includes(t) || !win.el.isConnected) return;
+      t.history[t.idx] = t.url = url;
+      t.result = res; t.title = res.title;
       paint();
     }
     function back() { const t = tab(); if (t.idx > 0) { t.idx--; load(); } }
@@ -231,7 +217,7 @@ ${/^[a-z]:\\$/i.test(p) ? '' : `<p><a href="file:///${esc((/^[a-z]:$/i.test(up) 
     function paint() {
       const t = tab();
       paintTabs();
-      const res = t.result;
+      const res = t.result || { kind: 'text', text: 'Loading…' };
       addr.value = !t.url || t.url === 'edge://newtab' ? '' : t.url;
       const secure = /^https:/.test(t.url || '') && !['error', 'cert'].includes(res.kind) && !res.insecure;
       siteIco.innerHTML = secure ? IC.lock : IC.info;

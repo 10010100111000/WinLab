@@ -97,7 +97,7 @@
 
   /** Push the preferences onto the page (theme attributes, accent, wallpaper). Safe to call any time. */
   function apply() {
-    if (typeof document === 'undefined' || (WS.runtime?.hosted && !WS.kvm.machine())) return;
+    if (typeof document === 'undefined' || ((!WS.kvm.machine()))) return;
     const p = P();
     if (!p) return;
     const root = document.documentElement;

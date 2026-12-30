@@ -52,20 +52,41 @@
     return WS.sys.isDC() ? H().authorized : true;
   }
 
-  /* ---- post-install: "Complete DHCP configuration" ---- */
-  /** opts.authorize (default true): authorize in AD when this is a DC (the wizard's "Skip AD authorization" passes false). */
-  function completeConfiguration(opts = {}) {
-    if (!WS.features.isInstalled('DHCP')) return { ok: false, error: 'The DHCP Server role is not installed.' };
+  async function ensureSecurityGroups() {
     const groups = [['DHCP Administrators', 'Members who have administrative access to DHCP Service'], ['DHCP Users', 'Members who have view-only access to the DHCP service']];
-    if (WS.sys.isDC() && WS.ad) {
-      for (const [name, description] of groups) if (!WS.ad.get(name)) WS.ad.createGroup({ name, description, scope: 'DomainLocal', parent: WS.ad.usersContainerDN() });
-      if (opts.authorize !== false) H().authorized = true;
+    if (WS.sys.isDC()) {
+      const D = WS.directory;
+      const { result: domain } = await D.domain();
+      const { result: root } = await D.get({ objectId: domain.rootObjectId });
+      for (const [name, description] of groups) {
+        if (await D.findIdentity(name, 'group', domain.namingContextPartitionId)) continue;
+        const { result: parent, directoryRevision } = await D.get({ distinguishedName: 'CN=Users,' + root.distinguishedName });
+        await D.create({
+          partitionId: domain.namingContextPartitionId, parentObjectId: parent.id, objectClass: 'group', rdnValue: name,
+          attributes: {
+            sAMAccountName: [{ type: 'string', value: name }], description: [{ type: 'string', value: description }],
+            groupType: [{ type: 'integer', value: -2147483644 }]
+          }
+        }, directoryRevision);
+      }
     } else {
-      for (const [name, description] of groups) if (!WS.local.group(name)) WS.local.createGroup(name, description);
+      for (const [name, description] of groups) {
+        if (WS.local.group(name)) continue;
+        const result = WS.local.createGroup(name, description);
+        if (!result.ok) throw Object.assign(new Error(result.error), { code: result.code });
+      }
     }
+  }
+
+  async function completeConfiguration(opts = {}) {
+    if (!WS.features.isInstalled('DHCP')) return { ok: false, error: 'The DHCP Server role is not installed.' };
+    try { await ensureSecurityGroups(); }
+    catch (error) { return { ok: false, code: error.code, error: error.message }; }
+    const restart = await WS.svc.restart('DHCPServer');
+    if (!restart.ok) return restart;
+    if (WS.sys.isDC() && opts.authorize !== false) H().authorized = true;
     H().configured = true;
     WS.features.completePostTask('dhcp');
-    WS.svc.restart('DHCPServer');
     changed();
     return { ok: true };
   }
@@ -320,57 +341,7 @@
     return null;
   }
   function refreshLeases() {
-    if (WS.runtime?.hosted) return;
-    const n = WS.net.view();
-    for (const p of n.peers.filter(x => x.dhcpClient)) {
-      if (n.lan.dhcp && n.lan.dhcp.enabled) {
-        const lo = I(n.lan.dhcp.start), hi = I(n.lan.dhcp.end);
-        const count = hi - lo + 1;
-        const reserved = new Set();
-        // The server's own DHCP lease is part of the same address pool. Reserve
-        // configured LAN-facing adapter addresses even when Windows has marked
-        // one Duplicate, otherwise the duplicate state can hide the conflict.
-        for (const adapter of n.adapters) {
-          if (adapter.segment || adapter.enabled === false || adapter.connected === false) continue;
-          if (U.isValidIp(adapter.ip) && adapter.ip !== '0.0.0.0') reserved.add(adapter.ip);
-        }
-        // Keep other clients' current leases reserved while allocating this one.
-        for (const other of n.peers) {
-          if (other === p || !U.isValidIp(other.ip) || other.ip === '0.0.0.0') continue;
-          reserved.add(other.ip);
-        }
-        const preferred = U.hashStr(p.mac) % count;
-        let address = null;
-        for (let offset = 0; offset < count; offset++) {
-          const candidate = U.intToIp(lo + ((preferred + offset) % count));
-          if (!reserved.has(candidate)) { address = candidate; break; }
-        }
-        if (!address) {
-          p.ip = '169.254.' + (1 + U.hashStr(p.mac) % 254) + '.' + (1 + U.hashStr(p.mac + 'x') % 254);
-          p.leasedFrom = null;
-          continue;
-        }
-        p.ip = address;
-        p.leasedFrom = 'router';
-        continue;
-      }
-      const s = canLease() && !isFiltered(p.mac) && H().scopes.find(x => x.active && x.id === U.networkOf(n.lan.network, n.lan.prefix) && x.prefix === n.lan.prefix);
-      const pick = s && pickAddress(s, p.mac);
-      if (!pick) { p.ip = '169.254.' + (1 + U.hashStr(p.mac) % 254) + '.' + (1 + U.hashStr(p.mac + 'y') % 254); p.leasedFrom = null; continue; }
-      const opts = effectiveOptions(s);
-      const domain = opts[15] || '';
-      s.leases = s.leases.filter(l => l.mac !== p.mac);
-      s.leases.push({ ip: pick.ip, mac: p.mac, hostname: domain ? `${p.name}.${domain}` : p.name, expires: pick.type === 'Reservation' || s.leaseUnlimited ? null : new Date(Date.now() + s.leaseDays * 864e5).toISOString(), type: pick.type });
-      p.ip = pick.ip; p.leasedFrom = 'server'; p.dnsServers = opts[6] || []; p.gateway = (opts[3] || [])[0] || null; p.dnsSuffix = domain;
-      // the client registers its own A record if the zone allows dynamic updates
-      const z = WS.dns && domain && WS.dns.zone(domain);
-      if (z && z.dynamicUpdate !== 'None') {
-        z.records = z.records.filter(r => !(r.type === 'A' && r.name.toLowerCase() === p.name.toLowerCase()));
-        z.records.push({ name: p.name.toLowerCase(), type: 'A', data: p.ip, ttl: 1200, timestamp: new Date().toISOString() });
-        WS.store.changed('dns');
-      }
-    }
-    WS.store.changed('network', 'dhcp');
+    return;
   }
   let refreshTimer = null;
   function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshLeases, 50); }
@@ -387,7 +358,7 @@
   WS.dhcp = {
     OPTIONS, isInstalled: () => WS.features.isInstalled('DHCP'), canLease,
     get authorized() { return H().authorized; }, get configured() { return H().configured; },
-    completeConfiguration, authorize, unauthorize,
+    completeConfiguration, ensureSecurityGroups, authorize, unauthorize,
     scopes: () => H().scopes.slice().sort((a, b) => U.ipCompare(a.id, b.id)), scope: findScope,
     addScope, removeScope, setScope, addExclusion, removeExclusion, addReservation, removeReservation,
     setOption, removeOption, serverOptions: () => ({ ...H().serverOptions }), effectiveOptions: id => { const s = findScope(id); return s ? effectiveOptions(s) : null; },

@@ -213,7 +213,7 @@
       }
     };
     const addDomainPrincipal = async () => {
-      if (!WS.directory || !WS.directory.hosted() || !WS.sys.view().domain) {
+      if ((!WS.sys.view().domain)) {
         await err('Join this computer to a Domain before adding Domain principals.');
         return;
       }

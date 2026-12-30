@@ -119,7 +119,7 @@
     const d = LOGS[log];
     if (!d) return null;
     const s = settings(log), ev = WS.store.machineDomain('events'), list = ev.logs[log] || [], p = (ev.props || {})[log] || {};
-    const created = WS.sys.view().installDate || WS.store.standaloneDomain('meta')?.created;
+    const created = WS.sys.view().installDate;
     const modified = [list.length ? list[list.length - 1].time : null, p.cleared, created].filter(Boolean).sort().pop();
     const overwrite = s.retention === 'overwrite', older = s.retention === 'manual' && s.retainDays > 0;
     return { name: log, display: d.display, type: d.type, classic: !!d.classic, folder: d.folder || null,

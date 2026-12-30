@@ -7,6 +7,7 @@ import type { LsassLogonSession, LsassSessionEngine } from './LsassSessionEngine
 export interface InteractiveLogonRequest {
   username: string;
   password: string;
+  resumeLogonId?: string;
 }
 
 export interface InteractiveLogonPrincipal {
@@ -101,7 +102,8 @@ export class InteractiveLogonEngine {
         labId,
         machineId,
         target.localUsername,
-        password
+        password,
+        request.resumeLogonId
       );
       if (!localResult.ok) {
         return { ok: false, code: localResult.code, message: localResult.message };

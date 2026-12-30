@@ -384,11 +384,9 @@
   }
 
   /* ---------------- worker processes (w3wp.exe, started on demand, one per pool) ---------------- */
-  let standaloneWorkers = {};
-  const workers = () => WS.runtime?.hosted ? WS.store.machineRuntime('iis.workers', () => ({})) : standaloneWorkers;
+  const workers = () => (WS.store.machineRuntime('iis.workers', () => ({})));
   function clearWorkers() {
-    if (WS.runtime?.hosted) WS.kvm.machine().setVolatile('os.iis.workers', {});
-    else standaloneWorkers = {};
+    WS.kvm.machine().setVolatile('os.iis.workers', {});
   }
   let quiet = 0;   // silently(): lab checks make requests without starting workers or writing logs (which would re-trigger the checks)
   function silently(fn) { quiet++; try { return fn(); } finally { quiet--; } }
@@ -796,7 +794,7 @@
   };
 
   function syncHostedHttpService() {
-    if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine
+    if (!((WS.runtime.requestEngine)
       && ['ready', 'dirty'].includes(WS.runtime.status))) return Promise.resolve(null);
     const identity = WS.runtime.initPayload;
     if (!identity || !identity.machineId) return Promise.resolve(null);
@@ -820,13 +818,13 @@
     http: {
       syncService: syncHostedHttpService,
       listServices() {
-        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+        if (!((WS.runtime.requestEngine))) {
           return Promise.reject(new Error('The Host HTTP Service is available only in Hosted mode.'));
         }
         return WS.runtime.requestEngine({ engine: 'protocol', operation: 'service.list', arguments: {} });
       },
       request(serverAddress, requestPayload) {
-        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+        if (!((WS.runtime.requestEngine))) {
           return Promise.reject(new Error('The Host HTTP Service is available only in Hosted mode.'));
         }
         return WS.runtime.requestEngine({
@@ -835,7 +833,7 @@
         });
       },
       whoAmI(serverAddress, host) {
-        if (!(WS.runtime && WS.runtime.hosted && WS.runtime.requestEngine)) {
+        if (!((WS.runtime.requestEngine))) {
           return Promise.reject(new Error('The Host HTTP Negotiate service is available only in Hosted mode.'));
         }
         return WS.runtime.requestEngine({

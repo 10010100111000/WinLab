@@ -228,8 +228,7 @@
     const serverName = () => WS.sys.name;
     function serversSection() {
       let addresses = 'Loading…';
-      const ip = () => WS.runtime?.hosted ? addresses :
-        [WS.net.primaryIp(), WS.net.adapter().ipv6 ? WS.net.adapter().linkLocal6.replace(/%\d+$/, '') : null].filter(Boolean).join(', ');
+      const ip = () => (addresses);
       return section('SERVERS', n => `All servers | ${n} total`, {
         columns: [
           { key: 'name', label: 'Server Name', width: 170 }, { key: 'ip', label: 'IPv4 Address', width: 230 },
@@ -238,7 +237,7 @@
         rows: () => [{ id: 'local', name: serverName(), ip: ip(), manage: 'Online - Performance counters not started', update: U.fmtDateTime(WS.sys.view().lastBoot || new Date()), act: '00454-40000-00001-AA000 (Not activated)' }],
         multi: false, onContext: (rows, x, y) => { if (rows.length) WS.ui.contextMenu(x, y, serverMenu()); }
       }, () => [{ label: 'Refresh', action: render }], lv => {
-        if (WS.runtime?.hosted) WS.net.shared.addressSummary().then(
+        WS.net.shared.addressSummary().then(
           value => { addresses = value || '—'; },
           () => { addresses = 'Unavailable'; }
         ).then(() => { if (lv.el.isConnected) lv.refresh(); });
@@ -306,7 +305,7 @@
     function localServer() {
       const s = WS.sys.view();
       const nicRow = () => {
-        if (WS.runtime?.hosted) {
+        {
           const label = h('span.sm-nic', 'Loading…');
           WS.net.shared.listInterfaces().then(({ interfaces }) => {
             label.textContent = interfaces.map(({ definition, configuration: config, attachment }) => {
@@ -317,10 +316,6 @@
           }).catch(() => { label.textContent = 'Unavailable'; });
           return ['Network adapters', label, () => WS.apps.launch('ncpa')];
         }
-        const nic = WS.net.adapter();
-        const st = WS.net.status(nic);
-        const value = st === 'Disabled' ? 'Disabled' : st !== 'Up' ? 'Not connected' : nic.dhcp ? 'IPv4 address assigned by DHCP, IPv6 enabled' : `${nic.ip}, IPv6 enabled`;
-        return [nic.name, value, () => WS.apps.launch('ncpa')];
       };
       const prof = WS.fw.activeProfile();
       const sysdm = tab => () => WS.apps.launch('sysdm', { tab });

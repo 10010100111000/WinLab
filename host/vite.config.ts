@@ -1,68 +1,40 @@
-import { cpSync, existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { DESKTOP_SCRIPTS, DESKTOP_STYLESHEETS } from './src/kvm/DesktopAssets';
 
-const MIME_TYPES: Record<string, string> = {
-  '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.json': 'application/json; charset=utf-8',
-  '.woff2': 'font/woff2'
-};
-
-/**
- * Serves ../css and ../js under /desktop/{css,js}/* in dev/preview and copies them
- * into dist/desktop/{css,js} on production build so the Windows desktop shell runs
- * in the exact same origin and JS memory space with zero iframe or second dev server.
- */
-function winlabDesktopAssetsPlugin(): Plugin {
-  const repoRoot = resolve(__dirname, '..');
-  const distDesktopRoot = resolve(__dirname, 'dist', 'desktop');
-
-  const serveMiddleware = (req: { url?: string }, res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (b: Buffer) => void }, next: () => void) => {
-    const rawUrl = (req.url ?? '').split('?')[0];
-    if (!rawUrl.startsWith('/desktop/css/') && !rawUrl.startsWith('/desktop/js/')) {
-      next();
-      return;
-    }
-    const relPath = rawUrl.replace(/^\/desktop\//, '');
-    const fullPath = resolve(repoRoot, relPath);
-    if (!fullPath.startsWith(repoRoot) || !existsSync(fullPath) || !statSync(fullPath).isFile()) {
-      next();
-      return;
-    }
-    const mime = MIME_TYPES[extname(fullPath).toLowerCase()] ?? 'application/octet-stream';
-    res.statusCode = 200;
-    res.setHeader('Content-Type', mime);
-    res.end(readFileSync(fullPath));
-  };
-
+function winlabDesktop(): Plugin {
+  const moduleId = 'virtual:winlab-desktop';
+  const resolvedId = '\0' + moduleId;
+  const root = resolve(__dirname, '..');
   return {
-    name: 'winlab-desktop-assets',
-    configureServer(server) {
-      server.middlewares.use(serveMiddleware);
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use(serveMiddleware);
-    },
-    closeBundle() {
-      for (const dir of ['css', 'js']) {
-        const src = resolve(repoRoot, dir);
-        if (existsSync(src)) {
-          cpSync(src, resolve(distDesktopRoot, dir), { recursive: true });
+    name: 'winlab-machine-desktop',
+    resolveId(id) { return id === moduleId ? resolvedId : undefined; },
+    load(id) {
+      if (id !== resolvedId) return;
+      const read = (name: string) => {
+        const path = resolve(root, name);
+        this.addWatchFile(path);
+        return readFileSync(path, 'utf8');
+      };
+      const source = DESKTOP_SCRIPTS.map(read).join('\n;\n');
+      const css = DESKTOP_STYLESHEETS.map(read).join('\n')
+        .replaceAll(':root', '.desktop-scope')
+        .replace('html, body {', '.desktop-scope {')
+        .replace(/^body(?=[.\s])/gm, '.desktop-scope')
+        + '\n.desktop-scope { position: absolute; inset: 0; contain: layout paint; }\n#screen { position: absolute; }';
+      return `
+        export const styleText = ${JSON.stringify(css)};
+        export function initialize({ window, document, setTimeout, clearTimeout, setInterval, clearInterval }) {
+          ${source}
         }
-      }
+      `;
     }
   };
 }
 
 export default defineConfig({
-  plugins: [react(), winlabDesktopAssetsPlugin()],
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true
-  }
+  plugins: [react(), winlabDesktop()],
+  build: { outDir: 'dist', emptyOutDir: true }
 });

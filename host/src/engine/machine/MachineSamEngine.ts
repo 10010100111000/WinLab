@@ -384,7 +384,8 @@ export class MachineSamEngine {
     labId: string,
     machineId: MachineId,
     username: string,
-    password: string
+    password: string,
+    resumeLogonId?: string
   ): Promise<LocalLogonResult> {
     const lab = await this.repository.getLab(labId);
     const def = lab.blueprint.machines[machineId];
@@ -429,7 +430,13 @@ export class MachineSamEngine {
       .split('.')[0]
       .toUpperCase();
 
-    const session = this.lsassSessionEngine.registerLogonSession({
+    const locked = resumeLogonId ? this.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId) : null;
+    if (resumeLogonId && (!locked || locked.logonId !== resumeLogonId
+      || locked.authPackage !== 'NTLM' || locked.principalSid !== user.sid)) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The credentials do not match the locked session.' };
+    }
+
+    const session = locked ?? this.lsassSessionEngine.registerLogonSession({
       labId,
       machineId,
       machineName: computerName,

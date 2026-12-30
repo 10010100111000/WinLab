@@ -194,6 +194,10 @@ describe('Kerberos KDC AS Exchange', () => {
           ? { ok: true, result: { joined: true, domainDnsName: domain.dnsName } }
           : { ok: false, error: { code: 'DOMAIN_JOIN_NOT_SUPPORTED' } };
       }
+      if (req.operation === 'interactive.logon') {
+        expect(req.arguments.username).toBe('.\\Local');
+        return { ok: false, error: { code: 'LOCAL_SAM_UNAVAILABLE_ON_DC', message: 'Local SAM is unavailable on a DC.' } };
+      }
       let response: unknown;
       await handleAuthEngineRequest({
         identity: scope, repository, authenticationEngine: authentication,
@@ -273,20 +277,18 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(d.locate).not.toHaveBeenCalled();
   });
 
-  it('keeps the Host logon ID in the shell and clears the TGT on local sign-in', async () => {
+  it('keeps the engine logon ID in the shell and clears the TGT before a local logon attempt', async () => {
     const d = desktop();
     const { WS } = d;
     const inputs: Record<string, any> = {};
     let submit!: () => Promise<void>;
     Object.assign(WS, {
-      icons: {}, store: { on: vi.fn() }, util: { clear: vi.fn(), sleep: async () => {} },
-      sys: { isDC: () => true, name: 'SERVER01', netbiosDomain: () => 'CORP' },
-      state: { system: { domain: domain.dnsName, computerName: 'SERVER01' }, servermanager: { noAutoStart: true } },
+      kvm: {}, icons: {}, store: { on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }) }, util: { clear: vi.fn(), sleep: async () => {} },
+      sys: { isDC: () => true, name: 'SERVER01', netbiosDomain: () => 'CORP',
+        view: () => ({ domain: domain.dnsName, computerName: 'SERVER01' }) },
       session: {}, proc: { onLogon: vi.fn(), explorerRunning: () => false },
       gpo: { effective: (_: string, key: string) => key === 'DontDisplayLastUserName', policyEnabled: () => false },
       sec: { LOGON_TYPES: { Interactive: 2 }, authorizeLogonType: () => ({ ok: true }), createLogonSessionId: () => 42 },
-      local: { verify: (user: string) => ({ ok: user === 'Local', user }),
-        user: () => ({ name: 'Local', sid: 'S-1-5-21-1-2-3-501' }), groupsOf: () => [] },
       h(tag: string, props: any) {
         if (tag === 'button' && props.title === 'Submit') submit = props.onClick;
         if (tag === 'input') return inputs[props.type] = { addEventListener: vi.fn(), focus: vi.fn() };
@@ -307,7 +309,7 @@ describe('Kerberos KDC AS Exchange', () => {
     inputs.text.value = '.\\Local';
     inputs.password.value = 'local-password';
     await submit();
-    expect(WS.session.accountAuthority).toBe('local');
+    expect(d.interactive()).toHaveLength(0);
     expect(acquire).not.toHaveBeenCalled();
     expect(d.tickets().tickets).toHaveLength(0);
   });

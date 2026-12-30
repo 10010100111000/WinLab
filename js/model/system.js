@@ -53,7 +53,6 @@
       installDate,
       pendingReboot: []
   });
-  WS.store.init('system', s => { s.system = defaults('WIN-' + U.randomAlnum(11), new Date().toISOString()); });
 
   const machine = () => WS.kvm?.machine();
   function machineView() {
@@ -65,11 +64,10 @@
         : m.identity.domain ? 'MemberServer' : 'StandaloneServer' };
   }
 
-  const view = () => WS.runtime?.hosted ? machineView() : WS.store.standaloneDomain('system');
+  const view = () => (machineView());
 
   function update(patch) {
-    if (!WS.runtime?.hosted) Object.assign(WS.store.standaloneDomain('system'), patch);
-    else {
+    {
       const m = machine();
       if (!m) throw new Error('No active machine.');
       m.setExtensionState('os.settings', { ...m.getExtensionState('os.settings'), ...patch });
@@ -94,7 +92,7 @@
     /** Full DNS name: DC01.contoso.local, or just DC01 in a workgroup. */
     fqdn() { const s = view(); return s.domain ? `${s.computerName}.${s.domain}` : s.computerName; },
     /** NetBIOS domain name (CONTOSO) or the workgroup. */
-    netbiosDomain() { const s = view(); return s.domain ? (WS.runtime && WS.runtime.hosted && s.hostedPromotion?.netbiosName) || (!WS.runtime?.hosted && WS.ad?.netbios()) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
+    netbiosDomain() { const s = view(); return s.domain ? (((s.hostedPromotion?.netbiosName))) || s.domain.split('.')[0].toUpperCase() : s.workgroup; },
     restartPending: () => view().pendingReboot.length > 0,
     requireReboot,
     on(kind, fn) { hooks[kind].push(fn); },
@@ -102,11 +100,10 @@
     rename(newName) {
       const err = U.validateComputerName(newName);
       if (err) return { ok: false, error: err };
-      if (WS.runtime?.hosted) {
+      {
         try { machine().setComputerName(newName.toUpperCase()); }
         catch (error) { return { ok: false, code: error.code, error: error.message }; }
       }
-      else update({ pendingComputerName: newName.toUpperCase() });
       requireReboot('rename');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
@@ -116,11 +113,10 @@
       if (!name) return { ok: false, error: 'The workgroup name cannot be blank.' };
       if (name.length > 15 || /[\\/:*?"<>|,]/.test(name)) return { ok: false, error: `The new workgroup name "${name}" is not valid.` };
       if (WS.sys.isDC()) return { ok: false, error: 'The domain membership of a domain controller cannot be changed.' };
-      if (WS.runtime?.hosted) {
+      {
         try { machine().setWorkgroup(name); }
         catch (error) { return { ok: false, code: error.code, error: error.message }; }
       }
-      else update({ workgroup: name });
       requireReboot('rename');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
@@ -131,8 +127,7 @@
         return { ok: false, error: 'A valid DNS domain name is required.' };
       }
       if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot be joined as a member computer.' };
-      if (WS.runtime?.hosted) machine().setDomain(domain);
-      else update({ domain, domainRole: 'MemberServer' });
+      machine().setDomain(domain);
       requireReboot('domain-membership');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
@@ -140,8 +135,7 @@
     leaveDomainMembership(workgroupName = 'WORKGROUP') {
       if (WS.sys.isDC()) return { ok: false, error: 'A Domain Controller cannot leave its own Domain.' };
       const workgroup = String(workgroupName || 'WORKGROUP').trim().toUpperCase();
-      if (WS.runtime?.hosted) { machine().setDomain(null); machine().setWorkgroup(workgroup); }
-      else update({ domain: null, domainRole: 'StandaloneServer', workgroup });
+      { machine().setDomain(null); machine().setWorkgroup(workgroup); }
       requireReboot('domain-membership');
       WS.store.changed('system');
       return { ok: true, restartRequired: true };
@@ -212,12 +206,8 @@
     /** Called by the shell during boot: applies changes that were waiting on a restart, then runs boot hooks. */
     onBoot() {
       const sys = view();
-      const oldName = sys.computerName;
-      if (!WS.runtime?.hosted && sys.pendingComputerName) { sys.computerName = sys.pendingComputerName; sys.pendingComputerName = null; }
       update({ pendingReboot: [], lastBoot: new Date().toISOString(), installDate: sys.installDate || new Date().toISOString() });
-      const standaloneMeta = WS.store.standaloneDomain('meta');
-      if (standaloneMeta) standaloneMeta.bootCount = (standaloneMeta.bootCount || 0) + 1;
-      runHooks('boot', { renamedFrom: oldName !== sys.computerName ? oldName : null });
+      runHooks('boot', { renamedFrom: null });
       WS.store.changed('system');
     },
     /** Called by the shell before it shuts down or restarts. */

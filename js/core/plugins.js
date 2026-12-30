@@ -10,7 +10,7 @@
   'use strict';
   const WS = window.WS = window.WS || {};
 
-  let activeCapabilities = null; // null = standalone mode (all capabilities enabled)
+  let activeCapabilities = new Set();
   const queuedCmdlets = [];
   const queuedNatives = [];
   const slots = new Map();
@@ -22,16 +22,11 @@
 
   function hasCapability(cap) {
     if (!cap) return true;
-    if (activeCapabilities === null) return true;
     return activeCapabilities.has(normalize(cap));
   }
 
   function configure(capabilities) {
-    if (Array.isArray(capabilities)) {
-      activeCapabilities = new Set(capabilities.map(normalize));
-    } else {
-      activeCapabilities = null;
-    }
+    activeCapabilities = new Set(capabilities.map(normalize));
     flushQueuedCmdlets();
     flushQueuedNatives();
   }

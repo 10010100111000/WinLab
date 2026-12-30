@@ -57,7 +57,7 @@
     write(t) { if (this.console) this.console.write(t); }
     writeLine(t) { this.write((t == null ? '' : t) + '\n'); }
     prompt() { return this.cwd + '>'; }
-    banner() { if (this.disabledByPolicy()) return; this.writeLine(`Microsoft Windows [Version 10.0.${WS.state.system.build}]`); this.writeLine('(c) Microsoft Corporation. All rights reserved.'); this.writeLine(''); }
+    banner() { if (this.disabledByPolicy()) return; this.writeLine(`Microsoft Windows [Version 10.0.${WS.sys.view().build}]`); this.writeLine('(c) Microsoft Corporation. All rights reserved.'); this.writeLine(''); }
     /** User policy "Prevent access to the command prompt": 1 = scripts too, 2 = the interactive prompt only. */
     disabledByPolicy() { const v = WS.gpo && WS.gpo.policyOption('user', 'DisableCMD', 'DisableCMD'); return v === 1 || v === 2 ? v : 0; }
     async refuse() {
@@ -426,7 +426,7 @@
       hits.sort().forEach(k => o.line(`${k}=${env[k]}`));
       return 0;
     },
-    ver(args, rest, o) { o.line(`\nMicrosoft Windows [Version 10.0.${WS.state.system.build}]`); return 0; },
+    ver(args, rest, o) { o.line(`\nMicrosoft Windows [Version 10.0.${WS.sys.view().build}]`); return 0; },
     vol(args, rest, o) { const d = (args[0] || this.cwd)[0].toUpperCase(); const v = WS.storage.volume(d); o.line(` Volume in drive ${d} ${v && v.label ? 'is ' + v.label : 'has no label.'}\n Volume Serial Number is ${serial(d)}`); return 0; },
     title(args, rest) { if (this.console && this.console.setTitle) this.console.setTitle(rest.trim()); return 0; },
     exit(args) { this.exited = true; this.exitCode = +(args.find(a => /^\d+$/.test(a)) || 0); return this.exitCode; },

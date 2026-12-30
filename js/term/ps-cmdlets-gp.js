@@ -122,7 +122,7 @@
   function hostedGpoObject(entry) {
     return psobj('Microsoft.GroupPolicy.Gpo', {
       DisplayName: hostedGpoName(entry), Id: bare(entry.object.rdnValue),
-      DomainName: WS.state.system.domain, CreationTime: new Date(entry.object.createdAt),
+      DomainName: WS.sys.view().domain, CreationTime: new Date(entry.object.createdAt),
       ModificationTime: new Date(entry.object.modifiedAt)
     }, { str: 'Microsoft.GroupPolicy.Gpo' });
   }
@@ -246,11 +246,11 @@
   const gpCmd = def => PS.cmdlet({
     module: MOD, version: '1.0.0.0', feature: 'GPMC', cls: cls(def.name), ...def,
     async process(ctx, p, item) {
-      if (!WS.directory || (WS.directory.available && !WS.directory.available())) throw new Error('The Directory connection is unavailable.');
+      if (((WS.directory.available && !WS.directory.available()))) throw new Error('The Directory connection is unavailable.');
       const command = hostedCommands[def.name];
       if (!command) ctx.throw({ message: 'The Directory engine does not implement ' + def.name + '.',
         category: 'NotImplemented', exception: 'NotSupportedException', id: 'DIRECTORY_NOT_SUPPORTED,' + cls(def.name) });
-      if (p.Domain && toStr(p.Domain).toLowerCase() !== String(WS.state.system.domain || '').toLowerCase()) {
+      if (p.Domain && toStr(p.Domain).toLowerCase() !== String(WS.sys.view().domain || '').toLowerCase()) {
         throw new Error('Bind to the requested domain before issuing Group Policy commands.');
       }
       if (p.Server) throw new Error('Group Policy uses the bound Domain Controller.');

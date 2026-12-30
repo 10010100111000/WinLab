@@ -58,7 +58,7 @@
       for (;;) {
         if (io.session.exited || io.cancelled()) return 0;
         if (io.console) io.console.clear();
-        const s = WS.state.system;
+        const s = WS.sys.view();
         io.writeLine(`\n  Welcome to ${s.edition}\n\n  Server Configuration\n  ====================\n\n   1) Domain/workgroup:            ${s.domain ? 'Domain: ' + s.domain : 'Workgroup: ' + s.workgroup}\n   2) Computer name:               ${s.computerName}${s.pendingComputerName ? ' (pending: ' + s.pendingComputerName + ')' : ''}\n   3) Add local administrator\n   4) Remote management:           ${s.remoteMgmt ? 'Enabled' : 'Disabled'}\n   5) Update setting:              ${s.updateSetting || 'Download only'}\n   6) Install updates\n   7) Remote desktop:              ${s.rdpEnabled ? 'Enabled' + (s.rdpNla ? ' (NLA required)' : '') : 'Disabled'}\n   8) Network settings\n   9) Date and time\n  10) Telemetry setting:           ${s.telemetrySetting || 'Required'}\n  11) Windows activation\n  12) Log off user\n  13) Restart server\n  14) Shut down server\n  15) Exit to command line (${io.kind === 'cmd' ? 'CMD' : 'PowerShell'})\n`);
         const item = await read('Enter number to select an option: ');
         if (item === '15') return 0;

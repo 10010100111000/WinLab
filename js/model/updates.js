@@ -26,15 +26,14 @@
   const S = () => WS.store.machineDomain('updates');
   /** Runtime only: what this session found and how far each item has got. */
   const fresh = () => ({ status: 'idle', items: [], error: null, busy: null });
-  const standaloneRuntime = fresh();
-  const runtime = () => WS.runtime?.hosted ? WS.store.machineRuntime('updates', fresh) : standaloneRuntime;
+  const runtime = () => (WS.store.machineRuntime('updates', fresh));
 
   function startTask(task) {
     const rt = runtime();
     if (rt.busy) return rt.busy;
-    const machine = WS.runtime?.hosted ? WS.kvm.machine() : null;
+    const machine = (WS.kvm.machine());
     const assertActive = () => {
-      if (machine && (machine !== WS.kvm.machine() || machine.getVolatile('os.updates') !== rt)) {
+      if (machine && machine.getVolatile('os.updates') !== rt) {
         throw Object.assign(new Error('Windows Update was interrupted by a machine switch or restart.'), { code: 'OperationCanceled' });
       }
     };
@@ -51,7 +50,7 @@
       return { ok: false, ...rt.error };
     }).finally(() => {
       rt.busy = null;
-      if (!machine || machine === WS.kvm.machine()) emit();
+      if (!WS.context.signal.aborted) emit();
     });
     return rt.busy;
   }
@@ -62,19 +61,21 @@
   const sleep = ms => new Promise(r => setTimeout(r, Math.max(1, ms * WU.timeScale)));
   const wuEvent = (id, msg, level) => WS.evt.write('System', { id, source: 'Microsoft-Windows-WindowsUpdateClient', level: level || 'Information', task: 'Windows Update Agent', message: msg });
 
-  /** Can the server reach the update service? -> null or { code, error } */
-  function unreachable() {
-    const r = WS.net.resolve('windowsupdate.microsoft.com');
-    if (!r.ok) return { code: '0x8024402c', error: "We couldn't connect to the update service. We'll try again later, or you can check now. If it still doesn't work, make sure you're connected to the internet." };
-    if (WS.net.route(r.ip) !== 'routed' || !WS.net.view().lan.internet) return { code: '0x8024401c', error: "We couldn't connect to the update service. We'll try again later, or you can check now. If it still doesn't work, make sure you're connected to the internet." };
-    return null;
+  async function unreachable() {
+    try {
+      const result = await WS.net.resolve('windowsupdate.microsoft.com');
+      if (result.ok) return { code: 'NotSupported', error: 'This lab has no Windows Update service endpoint.' };
+      return { code: '0x8024402c', error: 'The Windows Update service name could not be resolved.' };
+    } catch (error) {
+      return { code: error.code || '0x8024402c', error: error.message };
+    }
   }
 
   function check() {
     return startTask(async (rt, pause) => {
       rt.status = 'checking'; rt.error = null; emit();
       await pause(2500);
-      const bad = unreachable();
+      const bad = await unreachable();
       S().lastChecked = new Date().toISOString();
       if (bad) {
         rt.status = 'error'; rt.error = bad;
@@ -152,8 +153,7 @@
   }
 
   function reset() {
-    if (WS.runtime?.hosted) WS.kvm.machine().setVolatile('os.updates', fresh());
-    else Object.assign(standaloneRuntime, fresh());
+    WS.kvm.machine().setVolatile('os.updates', fresh());
   }
 
   const WU = {
