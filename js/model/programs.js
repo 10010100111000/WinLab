@@ -15,10 +15,10 @@
   ];
 
   WS.store.init('programs', s => { s.programs = { custom: [], removed: [] }; });
-  const S = () => WS.state.programs;
+  const S = () => WS.store.machineDomain('programs');
 
   function list() {
-    const s = S(), installed = WS.state.system.installDate;
+    const s = S(), installed = WS.sys.view().installDate;
     return [...BUILTIN.filter(p => !s.removed.includes(p.id)).map(p => ({ ...p, installedOn: installed })), ...s.custom.map(p => ({ ...p }))]
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -41,11 +41,7 @@
     if (BUILTIN.some(b => b.id === p.id)) s.removed.push(p.id);
     else s.custom = s.custom.filter(x => x.id !== p.id);
     // the program's own startup entry and lab process go with it
-    if (p.startupId && WS.state.processes) WS.state.processes.startup = (WS.state.processes.startup || []).filter(x => x.id !== p.startupId);
-    if (p.processId && WS.state.processes) {
-      WS.state.processes.custom = (WS.state.processes.custom || []).filter(x => x.id !== p.processId);
-      WS.store.changed('processes');
-    }
+    WS.proc.removeProgramEntries(p.startupId, p.processId);
     WS.evt.write('Application', { id: 11724, source: 'MsiInstaller', user: `${WS.sys.netbiosDomain()}\\Administrator`, message: `Product: ${p.name} -- Removal completed successfully.` });
     WS.store.changed('programs');
     return { ok: true };

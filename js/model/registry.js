@@ -40,16 +40,13 @@
     if (qualifier != null && qualifier !== '.' && qualifier.toLowerCase() !== machineName.toLowerCase()) {
       throw new Error('The qualified interactive identity is not a local account. Resolve its domain SID from the Windows logon token before using HKCU.');
     }
-    const local = WS.local && typeof WS.local.user === 'function' ? WS.local.user(localName) : null;
+    const local = WS.sam && typeof WS.sam.user === 'function' ? WS.sam.user(localName) : null;
     if (local && typeof local.sid === 'string' && SID_PATTERN.test(local.sid)) return local.sid;
     throw new Error('Cannot resolve the current interactive user SID for HKCU. The active Windows session must provide a valid user SID or a resolvable local account.');
   }
   WS.store.init('registry', state => { state.registry = { machine: {}, users: {} }; });
   function ensureState() {
-    if (!WS.state.registry || typeof WS.state.registry !== 'object') WS.state.registry = { machine: {}, users: {} };
-    if (!WS.state.registry.machine || typeof WS.state.registry.machine !== 'object') WS.state.registry.machine = {};
-    if (!WS.state.registry.users || typeof WS.state.registry.users !== 'object') WS.state.registry.users = {};
-    return WS.state.registry;
+    return WS.store.machineDomain('registry');
   }
   function resolve(path) {
     if (typeof path !== 'string' || !path.trim()) throw new TypeError('A registry key path is required.');

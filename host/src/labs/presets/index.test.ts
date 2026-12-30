@@ -56,25 +56,26 @@ describe('lab preset registry', () => {
       label: 'linked'
     };
     const ctx = {
-      lab,
-      inspectMachine: async () => null,
-      getStoredSnapshot: async () => null
+      lab
     };
     expect((await evaluateCheckRule(rule, ctx)).passed).toBe(false);
 
     const runtime = lab.runtimeState as unknown as Record<string, unknown>;
-    runtime.domains = { d1: { id: 'd1', dnsName: 'contoso.local' } };
+    runtime.domains = { d1: { id: 'd1', dnsName: 'contoso.local', namingContextPartitionId: 'domain-nc' } };
     runtime.directoryReplicas = {
       r1: {
+        partitionId: 'domain-nc',
         objects: {
           gpo1: {
             id: 'gpo1',
+            lifecycle: 'live',
             objectClasses: ['top', 'groupPolicyContainer'],
             attributes: { displayName: [{ type: 'string', value: 'Staff Policy' }] },
             distinguishedName: 'CN={x},CN=Policies,CN=System,DC=contoso,DC=local'
           },
           ou1: {
             id: 'ou1',
+            lifecycle: 'live',
             objectClasses: ['top', 'organizationalUnit'],
             attributes: { ou: [{ type: 'string', value: 'Staff' }] },
             distinguishedName: 'OU=Staff,DC=contoso,DC=local'

@@ -15,15 +15,16 @@
     if (open) return null;
     open = true;
     let restartNeeded = false;
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const tabIndex = { name: 0, hardware: 1, advanced: 2, remote: 3 }[args.tab] || 0;
     let descIn, nameTab, rdpNone, rdpAllow, nla;
     const paintName = () => {
       if (!nameTab) return;
-      nameTab.querySelector('.full').textContent = WS.sys.fqdn() + (s.domain ? '' : '');
-      nameTab.querySelector('.memberLabel').textContent = s.domain ? 'Domain:' : 'Workgroup:';
-      nameTab.querySelector('.member').textContent = s.domain || s.workgroup;
-      nameTab.querySelector('.pending').style.display = s.pendingComputerName || s.pendingReboot.includes('rename') ? '' : 'none';
+      const current = WS.sys.view();
+      nameTab.querySelector('.full').textContent = WS.sys.fqdn();
+      nameTab.querySelector('.memberLabel').textContent = current.domain ? 'Domain:' : 'Workgroup:';
+      nameTab.querySelector('.member').textContent = current.domain || current.workgroup;
+      nameTab.querySelector('.pending').style.display = current.pendingComputerName || current.pendingReboot.includes('rename') ? '' : 'none';
     };
     const stub = name => () => WS.ui.msgbox({ title: 'System Properties', message: `${name} is not available in the lab simulator.` });
     const r = await WS.ui.propertySheet({
@@ -46,7 +47,7 @@
             setTimeout(paintName, 0);
             return nameTab;
           },
-          apply: () => { if ((s.description || '') !== descIn.value) { s.description = descIn.value; WS.store.changed('system'); } return null; }
+          apply: () => { if ((WS.sys.view().description || '') !== descIn.value) WS.sys.update({ description: descIn.value }); return null; }
         },
         {
           label: 'Hardware',
@@ -94,7 +95,7 @@
 
   /** "Computer Name/Domain Changes". Resolves true when something changed (a restart is then required). */
   async function nameDialog() {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const isDC = WS.sys.isDC();
     if (isDC) {
       const ok = await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'warning', message: 'Changing the name of a domain controller may cause it to become temporarily unavailable to users and computers.', detail: 'For information about renaming domain controllers, including alternate renaming methods, see Help.', buttons: ['OK', 'Cancel'] });
@@ -141,7 +142,7 @@
       if (joiningDomain) {
         const d = domIn.value.trim();
         if (!d) { await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error', message: 'The domain name cannot be blank.' }); continue; }
-        if (!(WS.runtime && WS.runtime.hosted && WS.directory && WS.directory.available())) {
+        if (!((WS.directory.available()))) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
             message: 'Domain membership is available only when this Windows Machine is connected to the Hosted Directory.' });
           continue;
@@ -199,7 +200,7 @@
         }
       }
       if (leavingDomain) {
-        if (!(WS.runtime && WS.runtime.hosted && WS.directory && WS.directory.available())) {
+        if (!((WS.directory.available()))) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
             message: 'Domain leave requires an active Hosted Directory connection.' });
           continue;
@@ -258,34 +259,60 @@
   /** "Remote Desktop Users": members of the (local or domain Builtin) Remote Desktop Users group. */
   async function rdpUsers() {
     const dc = WS.sys.isDC();
-    const members = () => dc ? WS.ad.members('Remote Desktop Users').map(m => ({ id: m.id, label: `${WS.ad.netbios()}\\${m.sam || m.name}` }))
-      : (WS.local.group('Remote Desktop Users') || { members: [] }).members.map(m => ({ id: m, label: m.includes('\\') ? m : `${WS.sys.name}\\${m}` }));
-    let lv;
-    const refresh = () => lv.refresh();
-    lv = WS.ui.listView({ columns: [{ key: 'label', label: 'Name', width: 300 }], rows: members, getId: r => r.id, multi: true, icon: () => I.adUser });
-    lv.el.style.height = '150px';
-    const add = async () => {
-      const picked = await WS.ui.objectPicker({ types: ['user', 'group'] });
-      for (const p of picked || []) {
-        const r = dc ? WS.ad.addMember('Remote Desktop Users', { id: p.id }) : WS.local.addMember('Remote Desktop Users', p.name);
-        if (!r.ok && r.code !== 'AlreadyMember' && r.code !== 'MemberExists') await WS.ui.msgbox({ title: 'Remote Desktop Users', icon: 'error', message: r.error });
+    const D = WS.directory;
+    const groupName = 'Remote Desktop Users';
+    let rows = [];
+    async function domainGroup() {
+      const group = await D.findIdentityWithRevision('S-1-5-32-555', 'group');
+      if (!group) throw new Error(groupName + ' was not found in the directory.');
+      return group;
+    }
+    async function refreshMembers() {
+      if (!dc) {
+        await WS.sam.refresh();
+        const group = WS.sam.group(groupName);
+        rows = (group?.members || []).map(name => ({
+          id: name, label: name.includes('\\') ? name : WS.sys.name + '\\' + name
+        })).concat((group?.domainMembers || []).map(member => ({ id: member.sid, label: member.name })));
+        return;
       }
-      refresh();
-    };
-    const remove = () => {
-      for (const m of lv.selected()) { if (dc) WS.ad.removeMember('Remote Desktop Users', { id: m.id }); else WS.local.removeMember('Remote Desktop Users', m.id); }
-      refresh();
-    };
+      const { object } = await domainGroup();
+      const { result } = await D.members(object.id);
+      rows = result.members.map(({ object: member }) => ({
+        id: member.id,
+        label: WS.sys.netbiosDomain() + '\\' + (D.attribute(member, 'sAMAccountName')[0] || member.rdnValue)
+      }));
+    }
+    const report = error => WS.ui.msgbox({ title: groupName, icon: 'error', message: error.message });
+    try { await refreshMembers(); } catch (error) { return report(error); }
+    const lv = WS.ui.listView({ columns: [{ key: 'label', label: 'Name', width: 300 }], rows: () => rows, getId: row => row.id, multi: true, icon: () => I.adUser });
+    lv.el.style.height = '150px';
+    async function changeMembers(picks, add) {
+      try {
+        for (const pick of picks || []) {
+          if (dc) {
+            const { object, directoryRevision } = await domainGroup();
+            await D[add ? 'addMember' : 'removeMember'](object.id, pick.id, directoryRevision);
+          } else {
+            const result = await WS.sam[add ? 'addMember' : 'removeMember'](groupName, add ? pick.name : pick.id);
+            if (!result.ok) throw new Error(result.error);
+          }
+        }
+      } catch (error) { await report(error); }
+      try { await refreshMembers(); lv.refresh(); } catch (error) { await report(error); }
+    }
+    const add = async () => changeMembers(await WS.ui.objectPicker({ types: ['user', 'group'] }), true);
+    const remove = () => changeMembers(lv.selected(), false);
     await WS.ui.dialog({ title: 'Remote Desktop Users', width: 380, className: 'w32-dlg',
       content: h('div.w32', h('div', { style: 'margin-bottom:6px' }, 'The users listed below can connect to this computer, and any members of the Administrators group can connect even if they are not listed.'), lv.el,
-        h('div', { style: 'margin:6px 0' }, `${dc ? WS.ad.netbios() : WS.sys.name}\\Administrator already has access.`),
+        h('div', { style: 'margin:6px 0' }, `${dc ? WS.sys.netbiosDomain() : WS.sys.name}\\Administrator already has access.`),
         h('div', { style: 'display:flex;gap:8px' }, F().button('Add...', add), F().button('Remove', remove))),
       buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] });
   }
 
   /* ================================================================ Date and Time */
   async function timedate() {
-    const tzLabel = h('div', WS.state.system.timeZone);
+    const tzLabel = h('div', WS.sys.view().timeZone);
     const now = h('div', { style: 'font-size:14px;margin:6px 0' });
     const tick = () => { const d = WS.sys.now(); now.textContent = `Date: ${WS.util.fmtLongDate(d)}\nTime: ${WS.util.fmtTime(d, true)}`; };
     tick();
@@ -296,7 +323,7 @@
         { label: 'Date and Time', render: () => h('div',
           h('div', { style: 'white-space:pre-line' }, now),
           h('div', { style: 'text-align:right' }, F().button('Change date and time...', () => WS.ui.msgbox({ title: 'Date and Time', message: 'The system clock follows the host computer in the lab simulator.' }))),
-          F().group('Time zone', tzLabel, h('div', { style: 'text-align:right;margin-top:6px' }, F().button('Change time zone...', async () => { if (await timeZoneDialog()) { tzLabel.textContent = WS.state.system.timeZone; tick(); } })))) },
+          F().group('Time zone', tzLabel, h('div', { style: 'text-align:right;margin-top:6px' }, F().button('Change time zone...', async () => { if (await timeZoneDialog()) { tzLabel.textContent = WS.sys.view().timeZone; tick(); } })))) },
         { label: 'Additional Clocks', render: () => h('div', F().note('Additional clocks can display the time in other time zones.'), F().checkbox('Show this clock', false, { disabled: true })) },
         { label: 'Internet Time', render: () => h('div', h('p', WS.sys.isDC() ? 'This computer is set to automatically synchronize its time using the domain hierarchy.' : "This computer is set to automatically synchronize with 'time.windows.com'."), h('div', { style: 'text-align:right' }, F().button('Change settings...', () => WS.ui.msgbox({ title: 'Internet Time Settings', message: 'Time synchronization is not modelled in the lab simulator.' })))) }
       ]
@@ -304,7 +331,7 @@
     clearInterval(timer);
   }
   async function timeZoneDialog() {
-    const sel = F().select(WS.sys.timeZones.map(t => ({ value: t.id, label: t.display })), WS.state.system.timeZoneId, { width: 360 });
+    const sel = F().select(WS.sys.timeZones.map(t => ({ value: t.id, label: t.display })), WS.sys.view().timeZoneId, { width: 360 });
     const r = await WS.ui.dialog({ title: 'Time Zone Settings', width: 420, className: 'w32-dlg',
       content: h('div.w32', h('div', { style: 'margin-bottom:6px' }, 'Set the time zone:'), F().row('Time zone:', sel, { labelWidth: 70 }), F().checkbox('Automatically adjust clock for Daylight Saving Time', true)),
       buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }] });

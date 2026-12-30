@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildLabRecordFromSpec } from '../provisioning/LabProvisioner';
+import { LabWorld } from '../world/LabWorld';
 import { evaluateCheckRule } from './LabEvaluator';
 import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
 import { LabPackageSpecSchema } from '../../labs/schema';
@@ -14,9 +15,7 @@ describe('LabProvisioner + LabEvaluator', () => {
       return { passed: true, items: [{ label: 'sample', passed: true }] };
     }, 'sample');
     const base = {
-      lab: buildLabRecordFromSpec(ADD_SECOND_DC_LAB),
-      inspectMachine: async () => null,
-      getStoredSnapshot: async () => null
+      lab: buildLabRecordFromSpec(ADD_SECOND_DC_LAB)
     };
     const rule = { type: 'custom' as const, handler: 'test.sample', capability: 'sample', parameters: {}, label: 'Sample' };
     for (const capabilities of [['sample'], ['other'], [], ['sample']]) {
@@ -38,7 +37,7 @@ describe('LabProvisioner + LabEvaluator', () => {
     }, 'mutation');
     const result = await evaluateCheckRule(
       { type: 'custom', handler: 'test.mutation', capability: 'mutation', parameters, label: 'Isolated' },
-      { lab, capabilities: ['mutation'], inspectMachine: async () => null, getStoredSnapshot: async () => null }
+      { lab, capabilities: ['mutation'] }
     );
     expect(result.passed).toBe(true);
     expect(lab.metadata.name).toBe(originalName);
@@ -77,7 +76,7 @@ describe('LabProvisioner + LabEvaluator', () => {
         ]
       },
       credentials: [],
-      setup: { hostActions: [], machineActions: {} },
+      setup: { steps: [] },
       tasks: [{ id: 't1', title: 'Intro', body: 'Start', check: { type: 'none' } }]
     });
 
@@ -99,9 +98,7 @@ describe('LabProvisioner + LabEvaluator', () => {
         label: 'SERVER02 static IP & DNS'
       },
       {
-        lab,
-        inspectMachine: async () => null,
-        getStoredSnapshot: async () => null
+        lab
       }
     );
     expect(passResult.passed).toBe(true);
@@ -114,40 +111,25 @@ describe('LabProvisioner + LabEvaluator', () => {
         label: 'SERVER02 IP is .99'
       },
       {
-        lab,
-        inspectMachine: async () => null,
-        getStoredSnapshot: async () => null
+        lab
       }
     );
     expect(failResult.passed).toBe(false);
     expect(failResult.items[0].detail).toContain('192.168.10.11');
   });
 
-  it('evaluates guest featureInstalled and windowOpen via live inspectMachine', async () => {
+
+  it('evaluates feature and window checks against the live machine', async () => {
+    const world = new LabWorld({ id: 'validation' });
+    const machine = world.createMachine({ id: 'dc', kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'DC01' });
+    await machine.installRole({ id: 'dns', displayName: 'DNS' });
+    machine.setVolatile('ui.openWindows', ['dnsmgmt']);
     const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
-    const result = await evaluateCheckRule(
-      {
-        type: 'all',
-        rules: [
-          { type: 'featureInstalled', machine: 'server-01', featureId: 'AD-Domain-Services', label: 'AD DS installed' },
-          { type: 'windowOpen', machine: 'server-01', appId: 'aduc', label: 'ADUC open' }
-        ]
-      },
-      {
-        lab,
-        inspectMachine: async machineId => ({
-          machineId,
-          computerName: 'SERVER01',
-          installedFeatures: ['AD-Domain-Services', 'RSAT-ADDS-Tools'],
-          services: { ntds: 'running' },
-          openWindows: [{ appId: 'aduc', title: 'Active Directory Users and Computers' }]
-        }),
-        getStoredSnapshot: async () => null
-      }
-    );
-    expect(result.passed).toBe(true);
-    expect(result.items).toHaveLength(2);
-    expect(result.items.every(i => i.passed)).toBe(true);
+    const context = { lab, world };
+    const feature = { type: 'featureInstalled', machine: 'dc', featureId: 'dns', label: 'DNS installed' } as const;
+    const open = { type: 'windowOpen', machine: 'dc', appId: 'dnsmgmt', label: 'DNS Manager open' } as const;
+    expect((await evaluateCheckRule(feature, context)).passed).toBe(true);
+    expect((await evaluateCheckRule(open, context)).passed).toBe(true);
   });
 
   it('reports missing domain cleanly for adForest and adDomainController checks', async () => {
@@ -159,9 +141,7 @@ describe('LabProvisioner + LabEvaluator', () => {
         label: 'contoso.local forest exists'
       },
       {
-        lab,
-        inspectMachine: async () => null,
-        getStoredSnapshot: async () => null
+        lab
       }
     );
     expect(result.passed).toBe(false);

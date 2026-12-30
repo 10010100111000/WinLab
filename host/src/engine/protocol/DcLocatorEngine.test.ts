@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DcLocatorEngine } from './DcLocatorEngine';
-import type { ProtocolServiceEngine, DnsResolutionResult, ProtocolServiceResult } from './ProtocolServiceEngine';
+import type { DnsServiceEngine, DnsResolutionResult, ProtocolServiceResult } from './DnsServiceEngine';
 import type { DnsWireResourceRecord } from './DnsWire';
 
 const globalName = '_ldap._tcp.dc._msdcs.corp.example.test.';
@@ -20,7 +20,7 @@ function response(request: Request, answers: DnsWireResourceRecord[], changes: P
 }
 function fixture(handler: (request: Request) => ProtocolServiceResult<DnsResolutionResult>) {
   const calls: Array<{ labId: string; machineId: string; request: Request; correlationId?: string }> = [];
-  const protocol: Pick<ProtocolServiceEngine, 'resolveDns'> = {
+  const protocol: Pick<DnsServiceEngine, 'resolveDns'> = {
     async resolveDns(labId, machineId, raw, correlationId) {
       const request = raw as Request;
       calls.push({ labId, machineId, request, correlationId });

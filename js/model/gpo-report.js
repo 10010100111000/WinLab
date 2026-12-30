@@ -73,118 +73,34 @@
     return html ? sec(2, 'Policies', html) : NONE;
   }
   /** Preferences > Windows Settings > Drive Maps, as GPMC lists preference items (one block per item). */
-  function prefsBlock(items, withGpo) {
-    if (!WS.gpp || !items.length) return '';
-    const body = items.map(it => {
-      const r = WS.gpp.reportItem(it);
-      const general = `<table class="gp-kv"><tr><td>Action</td><td>${esc(r.action)}</td></tr></table><div class="gp-note"><b>Properties</b></div>${kv(r.props)}`;
-      const common = `<div class="gp-note"><b>Options</b></div>${kv(r.common)}${r.filters ? kv([['Filters', r.filters]]) : ''}${r.description ? kv([['Description', r.description]]) : ''}`;
-      return sec(4, r.title + (r.disabled ? ' (Disabled)' : ''), `<div><b>${esc(r.head)}</b></div>${withGpo ? kv([['Winning GPO', it.gpoName]]) : ''}${sec(4, 'General', general)}${sec(4, 'Common', common)}`);
-    }).join('');
-    return sec(2, 'Preferences', sec(3, 'Windows Settings', sec(3, 'Drive Maps', body)));
-  }
   const NONE = '<div class="gp-none">No settings defined.</div>';
-  const withPrefs = (pol, pre) => (pre ? (pol === NONE ? pre : pol + pre) : pol);
-  function groupBy(list, f) { const m = new Map(); for (const x of list) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }
+  function groupBy(items, key) {
+    const groups = new Map();
+    for (const item of items) {
+      const name = key(item);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(item);
+    }
+    return groups;
+  }
   const wrap = (title, body) => `<!DOCTYPE html>\r\n<html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body style="margin:0">${body}<script>document.addEventListener('click',function(e){var h=e.target.closest('[data-gprep-toggle]');if(h){var s=h.parentNode;s.classList.toggle('closed');h.querySelector('.gp-tog').textContent=s.classList.contains('closed')?'show':'hide';}var a=e.target.closest('[data-gprep-all]');if(a){var c=a.textContent==='hide all';document.querySelectorAll('.gp-sec').forEach(function(x){x.classList.toggle('closed',c);x.querySelector('.gp-tog').textContent=c?'show':'hide';});a.textContent=c?'show all':'hide all';}});</script></body></html>\r\n`;
 
   /* ---------------------------------------------------------------- GPO report */
-  function reportBody(x) {
-    const g = G.get(x); if (!g) return '';
-    const ad = WS.state.ad;
-    const links = G.links(g);
-    const general = sec(2, 'Details', kv([
-      ['Domain', ad.domain], ['Owner', G.principal(g.owner).name], ['Created', when(g.created)], ['Modified', when(g.modified)],
-      ['User Revisions', `${g.userVersion} (AD), ${g.userVersion} (SYSVOL)`], ['Computer Revisions', `${g.computerVersion} (AD), ${g.computerVersion} (SYSVOL)`],
-      ['Unique ID', g.id], ['GPO Status', G.statusLabel(g.status)]])) +
-      sec(2, 'Links', links.length ? table(['Location', 'Enforced', 'Link Status', 'Path'], links.map(l => [G.somName(l.som), l.enforced ? 'Yes' : 'No', l.enabled ? 'Enabled' : 'Disabled', G.somPath(l.som)])) : '<div class="gp-none">None</div>') +
-      sec(2, 'Security Filtering', '<div class="gp-note">The settings in this GPO can only apply to the following groups, users, and computers:</div>' + table(['Name'], G.filtering(g).map(p => [p.name]))) +
-      sec(2, 'Delegation', '<div class="gp-note">These groups and users have the specified permission for this GPO</div>' + table(['Name', 'Allowed Permissions', 'Inherited'], G.permissions(g).map(p => [p.name, p.label, 'No']))) +
-      (g.wmiFilter ? sec(2, 'WMI Filtering', kv([['WMI Filter Name', (G.wmiFilter(g.wmiFilter) || {}).name || ''], ['Description', (G.wmiFilter(g.wmiFilter) || {}).description || '']])) : '');
-    const prefItems = s => (s === 'user' && WS.gpp ? WS.gpp.drives(g) : []);
-    const side = (s, label) => sec(1, `${label} (${G.sideOn(g, s) ? 'Enabled' : 'Disabled'})`, withPrefs(settingsBlocks(settingRows(g, s), (g.registry || {})[s], false), prefsBlock(prefItems(s), false)));
-    return `<div class="gprep"><div class="gp-title">${esc(g.name)}</div><div class="gp-sub"><span>Data collected on: ${esc(when(new Date()))}</span><a class="gp-tog" data-gprep-all="1">hide all</a></div>` +
-      sec(1, 'General', general) + side('computer', 'Computer Configuration') + side('user', 'User Configuration') + '</div>';
-  }
-
-  /* ---------------------------------------------------------------- RSoP report */
-  /** o: { title, only: 'summary' | 'settings' } */
   function rsopBody(rs, o = {}) {
-    const ad = WS.state.ad;
-    const part = (s, label) => {
-      const r = rs[s];
-      if (!r) return '';
-      const general = kv([[s === 'computer' ? 'Computer name' : 'User name', s === 'computer' ? (ad ? `${ad.netbios}\\${r.target ? r.target.name : WS.sys.name}` : WS.sys.name) : (r.target && ad ? `${ad.netbios}\\${r.target.sam}` : `${WS.sys.name}\\Administrator`)],
-        ['Domain', ad ? ad.domain : 'WORKGROUP'], ['Site', 'Default-First-Site-Name'], ['Organizational Unit', r.dn ? r.dn.split(',').slice(1).filter(p => !/^DC=/i.test(p)).map(p => p.replace(/^\w+=/, '')).reverse().join('/') || (ad ? ad.domain : '') : ''],
-        ['Security Group Membership', 'show']]).replace('<td>show</td>', `<td>${esc(r.groups.join(', '))}</td>`);
-      const gpos = sec(3, 'Applied GPOs', r.applied.length ? r.applied.map(e => `<table class="gp-kv"><tr><td colspan="2"><b>${esc(e.name)}</b> [${esc(e.local ? 'Local' : e.id)}]</td></tr><tr><td>Link Location</td><td>${esc(e.local ? 'Local' : e.somPath)}</td></tr><tr><td>Extensions Configured</td><td>${esc(extensions(e.gpo, s).join(', ') || 'None')}</td></tr><tr><td>Enforced</td><td>${(e.link && e.link.enforced) || e.enforced ? 'Yes' : 'No'}</td></tr><tr><td>Disabled</td><td>None</td></tr><tr><td>Security Filter</td><td>${esc(e.local || !e.gpo.acl.length ? '' : G.filtering(e.gpo).map(p => p.name).join(', '))}</td></tr><tr><td>Revision</td><td>AD (${e.gpo[s === 'user' ? 'userVersion' : 'computerVersion']}), SYSVOL (${e.gpo[s === 'user' ? 'userVersion' : 'computerVersion']})</td></tr><tr><td>WMI Filter</td><td>${esc(e.gpo.wmiFilter ? (G.wmiFilter(e.gpo.wmiFilter) || {}).name : '')}</td></tr></table>`).join('') : '<div class="gp-none">None</div>') +
-        sec(3, 'Denied GPOs', r.filtered.length ? table(['Name', 'Link Location', 'Reason Denied'], r.filtered.map(e => [e.name, e.local ? 'Local' : e.somPath, e.reason])) : '<div class="gp-none">None</div>');
-      const status = sec(3, 'Component Status', table(['Component Name', 'Status'], [['Group Policy Infrastructure', 'Success'], ...extensionsAll(r, s).map(x => [x, 'Success'])]));
-      const summary = o.only === 'settings' ? '' : sec(2, 'Summary', sec(3, 'General', general) + sec(3, 'Group Policy Objects', gpos) + status);
-      // preference items: what the last processing applied (Results), or every item in the applied GPOs (Modeling)
-      const last = WS.gpp && WS.gpp.last();
-      const prefs = s !== 'user' || !WS.gpp ? [] : r.time && last ? last.items.filter(i => i.result === 'applied' || i.result === 'once') : WS.gpp.itemsFor(r).filter(i => !i.disabled);
-      const settings = o.only === 'summary' ? '' : sec(2, 'Settings', withPrefs(settingsBlocks(settingRows(r.settings, s), r.registry, true), prefsBlock(prefs, true)));
-      return sec(1, label, summary + settings);
-    };
-    const title = o.title || 'Group Policy Results';
-    return `<div class="gprep"><div class="gp-title">${esc(title)}</div><div class="gp-sub"><span>Data collected on: ${esc(when(new Date()))}</span><a class="gp-tog" data-gprep-all="1">hide all</a></div>` +
-      part('computer', 'Computer Details') + part('user', 'User Details') + '</div>';
+    {
+      return '<div class="gprep">' + ['computer', 'user'].map(side => {
+        const report = rs[side];
+        if (!report) return sec(1, side, '<p>No Group Policy processing has completed.</p>');
+        return sec(1, side, kv([['Last applied', when(report.time)]])
+          + sec(2, 'Applied GPOs', table(['Name', 'Scope', 'Application order', 'Link order', 'Enforced'],
+            report.applied.map(entry => [entry.name, entry.somPath, entry.applicationOrder, entry.linkOrder, entry.enforced ? 'Yes' : 'No'])))
+          + sec(2, 'Filtered GPOs', table(['Name', 'Scope', 'Reason'],
+            report.filtered.map(entry => [entry.name, entry.somPath, entry.reason])))
+          + sec(2, 'Settings', settingsBlocks(settingRows(report.settings, side), report.registry, true)));
+      }).join('') + '</div>';
+    }
   }
-  function extensions(g, side) {
-    const out = new Set();
-    for (const k of Object.keys((g || {})[side] || {})) { const d = G.definition(side, k); if (d) out.add(d.kind === 'policy' ? 'Registry' : 'Security'); }
-    if (((g || {}).registry || {})[side] && g.registry[side].length) out.add('Registry');
-    if (WS.gpp && g && g.prefs && WS.gpp.count(g, side)) out.add('Drive Maps');
-    return [...out].sort();
-  }
-  const extensionsAll = (r, s) => [...new Set(r.applied.flatMap(e => extensions(e.gpo, s)))].sort();
-
-  /* ---------------------------------------------------------------- XML */
   const xesc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  function drivesXml(items) {
-    if (!items.length) return '';
-    const ga = s => xesc(s);
-    let x = '    <ExtensionData>\r\n      <Extension xmlns:q3="http://www.microsoft.com/GroupPolicy/Settings/DriveMaps" xsi:type="q3:DriveMapSettings">\r\n        <q3:DriveMapSettings clsid="' + WS.gpp.CLSID.drives + '">\r\n';
-    for (const it of items) {
-      x += `          <q3:Drive clsid="${WS.gpp.CLSID.drive}" name="${ga(it.name)}" status="${ga(it.name)}" image="${{ C: 0, R: 1, U: 2, D: 3 }[it.action]}" uid="${it.uid}"${it.common.stopOnError ? '' : ' bypassErrors="1"'}${it.common.removePolicy ? ' removePolicy="1"' : ''}${it.disabled ? ' disabled="1"' : ''}>` +
-        `<q3:GPOSettingOrder>${it.order}</q3:GPOSettingOrder><q3:Properties action="${it.action}" thisDrive="${it.thisDrive}" allDrives="${it.allDrives}" userName="${ga(it.userName)}" path="${ga(it.path)}" label="${ga(it.label)}" persistent="${it.persistent ? 1 : 0}" useLetter="${it.useLetter ? 1 : 0}" letter="${it.letter}" />` +
-        (it.common.targeting && it.filters.length ? `<q3:Filters>${it.filters.map(f => `<q3:Filter${{ group: 'Group', user: 'User', computer: 'Computer', ou: 'OrgUnit' }[f.type]} bool="${f.bool}" not="${f.not ? 1 : 0}" name="${ga(f.name)}" />`).join('')}</q3:Filters>` : '') + '</q3:Drive>\r\n';
-    }
-    return x + '        </q3:DriveMapSettings>\r\n      </Extension>\r\n      <Name>Drive Maps</Name>\r\n    </ExtensionData>\r\n';
-  }
-  function sideXml(rows, extra, side, enabled, version, prefs = []) {
-    const sec = rows.filter(r => r.def.group === 'security'), adm = rows.filter(r => r.def.kind === 'policy');
-    let x = `  <${side}>\r\n    <VersionDirectory>${version}</VersionDirectory>\r\n    <VersionSysvol>${version}</VersionSysvol>\r\n    <Enabled>${enabled}</Enabled>\r\n`;
-    if (sec.length) {
-      x += '    <ExtensionData>\r\n      <Extension xmlns:q1="http://www.microsoft.com/GroupPolicy/Settings/Security" xsi:type="q1:SecuritySettings">\r\n';
-      for (const r of sec) {
-        const v = r.def.kind === 'accounts' ? r.value.map(a => `<q1:Member><Name xmlns="http://www.microsoft.com/GroupPolicy/Types">${xesc(a)}</Name></q1:Member>`).join('') : `<q1:SettingValue>${xesc(typeof r.value === 'boolean' ? (r.value ? 'true' : 'false') : G.display(r.def, r.value))}</q1:SettingValue>`;
-        x += `        <q1:Setting><q1:Name>${xesc(r.def.inf ? r.def.inf[1] : r.key)}</q1:Name><q1:DisplayName>${xesc(r.def.name)}</q1:DisplayName>${v}</q1:Setting>\r\n`;
-      }
-      x += '      </Extension>\r\n      <Name>Security</Name>\r\n    </ExtensionData>\r\n';
-    }
-    if (adm.length || (extra && extra.length)) {
-      x += '    <ExtensionData>\r\n      <Extension xmlns:q2="http://www.microsoft.com/GroupPolicy/Settings/Registry" xsi:type="q2:RegistrySettings">\r\n';
-      for (const r of adm) x += `        <q2:Policy><q2:Name>${xesc(r.def.name)}</q2:Name><q2:State>${r.value.state}</q2:State><q2:Explain>${xesc(r.def.explain)}</q2:Explain><q2:Supported>${xesc(r.def.supported)}</q2:Supported><q2:Category>${xesc(r.category)}</q2:Category></q2:Policy>\r\n`;
-      for (const e of extra || []) x += `        <q2:RegistrySetting><q2:KeyPath>${xesc(e.key)}</q2:KeyPath><q2:Value><q2:Name>${xesc(e.value)}</q2:Name><q2:Number>${xesc(e.data)}</q2:Number></q2:Value></q2:RegistrySetting>\r\n`;
-      x += '      </Extension>\r\n      <Name>Registry</Name>\r\n    </ExtensionData>\r\n';
-    }
-    x += drivesXml(prefs);
-    return x + `  </${side}>\r\n`;
-  }
-  function reportXml(x) {
-    const g = G.get(x); if (!g) return '';
-    const ad = WS.state.ad;
-    return `<?xml version="1.0" encoding="utf-16"?>\r\n<GPO xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">\r\n` +
-      `  <Identifier>\r\n    <Identifier xmlns="http://www.microsoft.com/GroupPolicy/Types">${g.id}</Identifier>\r\n    <Domain xmlns="http://www.microsoft.com/GroupPolicy/Types">${ad.domain}</Domain>\r\n  </Identifier>\r\n` +
-      `  <Name>${xesc(g.name)}</Name>\r\n  <IncludeComments>true</IncludeComments>\r\n  <CreatedTime>${g.created}</CreatedTime>\r\n  <ModifiedTime>${g.modified}</ModifiedTime>\r\n  <ReadTime>${new Date().toISOString()}</ReadTime>\r\n` +
-      `  <SecurityDescriptor>\r\n    <Owner xmlns="http://www.microsoft.com/GroupPolicy/Types/Security"><Name xmlns="http://www.microsoft.com/GroupPolicy/Types">${xesc(G.principal(g.owner).name)}</Name></Owner>\r\n  </SecurityDescriptor>\r\n  <FilterDataAvailable>true</FilterDataAvailable>\r\n` +
-      sideXml(settingRows(g, 'computer'), g.registry.computer, 'Computer', G.sideOn(g, 'computer'), g.computerVersion) +
-      sideXml(settingRows(g, 'user'), g.registry.user, 'User', G.sideOn(g, 'user'), g.userVersion, WS.gpp ? WS.gpp.drives(g) : []) +
-      G.links(g).map(l => `  <LinksTo>\r\n    <SOMName>${xesc(G.somName(l.som))}</SOMName>\r\n    <SOMPath>${xesc(G.somPath(l.som))}</SOMPath>\r\n    <Enabled>${l.enabled}</Enabled>\r\n    <NoOverride>${l.enforced}</NoOverride>\r\n  </LinksTo>\r\n`).join('') +
-      '</GPO>\r\n';
-  }
   function rsopXml(rs) {
     const side = (s, tag) => {
       const r = rs[s]; if (!r) return '';
@@ -197,7 +113,7 @@
   }
 
   Object.assign(G, {
-    reportCss: CSS, reportBody, reportHtml: x => { const g = G.get(x); return g ? wrap(g.name, reportBody(g)) : ''; },
-    rsopBody, rsopHtml: (rs, o = {}) => wrap(o.title || 'Group Policy Results', rsopBody(rs, o)), reportXml, rsopXml, settingRows
+    reportCss: CSS,
+    rsopBody, rsopHtml: (rs, o = {}) => wrap(o.title || 'Group Policy Results', rsopBody(rs, o)), rsopXml, settingRows
   });
 })();

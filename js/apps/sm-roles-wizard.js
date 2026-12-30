@@ -34,9 +34,6 @@
     'Web-Server': { nav: 'Web Server Role (IIS)', title: 'Web Server Role (IIS)',
       text: 'Web servers are computers that let you share information over the Internet, or through intranets and extranets. The Web Server role includes Internet Information Services (IIS) 10.0 with enhanced security, simplified management, and a unified Web platform that integrates IIS, ASP.NET, and Windows Communication Foundation.',
       notes: ['The default installation for the Web Server (IIS) role includes the installation of role services that enable you to serve static content, make minor customizations (such as default documents and HTTP errors), monitor and log server activity, and configure static content compression.'] },
-    'Hyper-V': { nav: 'Hyper-V', title: 'Hyper-V',
-      text: 'Hyper-V allows you to virtualize server workloads by running those workloads on virtual machines. You can use virtual machines to consolidate multiple workloads on one physical server, to improve server availability, and to increase the efficiency in developing and testing software.',
-      notes: ['Before you install this role, you should identify which network connections on this server you want to use for setting up virtual switches.', 'After you install Hyper-V, you can use Hyper-V Manager to create and configure your virtual machines.'] }
   };
   const POST_NOTE = {
     'AD-Domain-Services': ['Additional steps are required to make this machine a domain controller.', 'Promote this server to a domain controller', () => WS.sm.addsConfig()],
@@ -150,7 +147,7 @@
     const sel = new Set();   // add mode: ids to install
     const rem = new Set();   // remove mode: ids to remove
     let descEl, rolesTree, featTree, svcTrees = {};
-    const smState = WS.state.servermanager;
+    const smState = WS.store.desktopPreferences('servermanager');
 
     /* ---- selection rules ---- */
     const checked = n => (mode === 'add' ? inst(n.id) || sel.has(n.id) : inst(n.id) && !rem.has(n.id));
@@ -182,9 +179,7 @@
       let dynamic = false;
       if (n.staticIp) {
         try {
-          dynamic = WS.runtime?.hosted
-            ? (await WS.net.shared.listInterfaces()).interfaces.some(item => item.configuration.dhcp.enabled)
-            : WS.net.adapter().dhcp;
+          dynamic = ((await WS.net.shared.listInterfaces()).interfaces.some(item => item.configuration.dhcp.enabled));
         } catch {
           refreshAll();
           await WS.ui.msgbox({ title, icon: 'warning', message: 'Unable to verify the lab network configuration. Try again.' });
@@ -255,31 +250,7 @@
 
     /* ---- pages ---- */
     const textPage = paras => h('div.wz-text', ...paras.map(p => (p instanceof Node ? p : h('p', p))));
-    /* Hyper-V's own pages: Virtual Switches, Migration, Default Stores (applied by WS.hv when the role is installed). */
-    const hvOpts = { adapters: [], migration: false, auth: 'CredSSP', vhdPath: 'C:\\ProgramData\\Microsoft\\Windows\\Virtual Hard Disks', vmPath: 'C:\\ProgramData\\Microsoft\\Windows\\Hyper-V' };
-    function hyperVPages(skip) {
-      const physical = () => WS.net.adapters().filter(a => !/^vEthernet/i.test(a.name));
-      return [
-        { id: 'hv:switches', nav: 'Virtual Switches', sub: true, title: 'Create Virtual Switches', skip,
-          render: () => h('div.wz-text', h('p', 'Virtual machines require virtual switches to communicate with other computers. After you install this role, you can create virtual machines and attach them to a virtual switch.'),
-            h('p', 'One virtual switch will be created for each network adapter you select. We recommend that you create at least one virtual switch now to provide virtual machines with connectivity to a physical network. You can add, remove, and modify your virtual switches later by using the Virtual Switch Manager.'),
-            h('div.wz-coltitle', 'Network adapters:'), h('table.wz-hvnics', h('tr', h('th', 'Name'), h('th', 'Description')), ...physical().map(a => h('tr', h('td', F().checkbox(a.name, hvOpts.adapters.includes(a.name), { onChange: on => { hvOpts.adapters = on ? [...new Set([...hvOpts.adapters, a.name])] : hvOpts.adapters.filter(x => x !== a.name); } })), h('td', a.description)))),
-            h('p', { style: 'margin-top:10px' }, 'We recommend that you reserve one network adapter for remote access to this server. To reserve a network adapter, do not select it for use with a virtual switch.')) },
-        { id: 'hv:migration', nav: 'Migration', sub: true, title: 'Virtual Machine Migration', skip,
-          render: () => h('div.wz-text', h('p', 'Hyper-V can be configured to send and receive live migrations of virtual machines on this server. Configuring Hyper-V now enables any available network on this server to be used for live migrations. If you want to dedicate specific networks for live migration, use Hyper-V settings after you install the role.'),
-            F().checkbox('Allow this server to send and receive live migrations of virtual machines', hvOpts.migration, { onChange: on => { hvOpts.migration = on; } }),
-            h('div.wz-coltitle', { style: 'margin-top:10px' }, 'Authentication protocol'), h('p', 'Select the protocol you want to use to authenticate live migrations.'),
-            F().radio('hvauth', 'Use Credential Security Support Provider (CredSSP)', true, { onChange: on => { if (on) hvOpts.auth = 'CredSSP'; } }), h('p.wz-hint', 'This protocol is less secure than Kerberos, but does not require you to set up constrained delegation. To perform a live migration, you must be logged on to the source server.'),
-            F().radio('hvauth', 'Use Kerberos', false, { onChange: on => { if (on) hvOpts.auth = 'Kerberos'; } }), h('p.wz-hint', 'This protocol is more secure but requires you to set up constrained delegation in your environment to perform tasks such as live migration when you are not logged on to the server.')) },
-        { id: 'hv:stores', nav: 'Default Stores', sub: true, title: 'Default Stores', skip,
-          render: () => {
-            const field = (label, key) => { const t = F().text({ value: hvOpts[key], width: 380, onInput: v => { hvOpts[key] = v; } }); t.dataset.field = key; return h('div', { style: 'margin:8px 0' }, h('div', label), h('div', { style: 'display:flex;gap:6px' }, t, F().button('Browse...', async () => { const p = await WS.ui.filePicker({ mode: 'folder', path: t.value }); if (p) t.value = hvOpts[key] = p; }))); };
-            return h('div.wz-text', h('p', 'Hyper-V uses default locations to store virtual hard disk files and virtual machine configuration files, unless you specify different locations when you create the files. You can change these default locations now, or you can change them later by modifying Hyper-V settings.'),
-              field('Default location for virtual hard disk files:', 'vhdPath'), field('Default location for virtual machine configuration files:', 'vmPath'));
-          } }
-      ];
-    }
-    const roleIds = C.roots.role.map(r => r.id);
+    const roleIds = C.roots.role.filter(role => role.id !== 'Hyper-V').map(role => role.id);
     const rolePages = mode !== 'add' ? [] : roleIds.flatMap(id => {
       const n = C.get(id);
       const info = ROLE_PAGES[id] || { nav: WS.sm.shortName(id), title: n.name, text: n.desc, notes: [] };
@@ -287,7 +258,6 @@
         id: 'role:' + id, nav: info.nav, title: info.title, skip: () => !sel.has(id) || inst(id),
         render: () => textPage([info.text, info.notes && info.notes.length ? h('div', h('div.wz-section', 'Things to note:'), h('ul', ...info.notes.map(t => h('li', t)))) : null].filter(Boolean))
       }];
-      if (id === 'Hyper-V') pages.push(...hyperVPages(() => !sel.has(id) || inst(id)));
       if (n.children.length && id !== 'FileAndStorage-Services') {
         pages.push({
           id: 'rs:' + id, nav: 'Role Services', sub: true, title: 'Select role services', skip: () => !sel.has(id) || inst(id),
@@ -332,10 +302,10 @@
         render: w => {
           w.data.rPool = F().radio('ssel', 'Select a server from the server pool', true);
           w.data.rVhd = F().radio('ssel', 'Select a virtual hard disk', false);
-          let ip = WS.runtime?.hosted ? 'Loading…' : WS.net.primaryIp() || '';
+          let ip = ('Loading…');
           const lv = WS.ui.listView({ columns: [{ key: 'name', label: 'Name', width: 200 }, { key: 'ip', label: 'IP Address', width: 150 }, { key: 'os', label: 'Operating System', width: 300 }],
             rows: () => [{ id: 'local', name: WS.sys.fqdn(), ip, os: 'Microsoft Windows Server 2025 Datacenter Evaluation' }], multi: false });
-          if (WS.runtime?.hosted) WS.net.shared.addressSummary().then(
+          WS.net.shared.addressSummary().then(
             value => { ip = value || '—'; },
             () => { ip = 'Unavailable'; }
           ).then(() => { if (lv.el.isConnected) lv.refresh(); });
@@ -415,8 +385,9 @@
       const ids = changes();
       const r = w.data.results;
       for (const pct of [12, 30, 48, 66, 82]) { r.bar.style.width = pct + '%'; await U.sleep(260); }
-      if (mode === 'add' && ids.includes('Hyper-V') && WS.hv) WS.hv.setInstallOptions({ ...hvOpts });
-      const res = mode === 'add' ? WS.features.install(ids) : WS.features.uninstall(ids);
+      let res;
+      try { res = await (mode === 'add' ? WS.features.install(ids) : WS.features.uninstall(ids)); }
+      catch (error) { res = { ok: false, error: error.message }; }
       r.bar.style.width = '100%';
       const server = WS.sys.fqdn();
       let text, status = 'done';

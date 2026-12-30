@@ -1,0 +1,36 @@
+import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';
+
+/** Resolve the DC computer account that owns its registered CIFS principal. */
+export function controllerCifsMachine(
+  lab: LabRecord, domain: DomainState, account: DirectoryObjectRecord, spn: string
+): string | undefined {
+  const fqdn = account.attributes.dNSHostName?.[0]?.value;
+  if (account.lifecycle !== 'live' || !account.objectClasses.includes('computer')
+    || typeof fqdn !== 'string' || spn.toLowerCase() !== 'cifs/' + fqdn.toLowerCase()) return undefined;
+  const control = account.attributes.userAccountControl?.[0]?.value;
+  if (typeof control !== 'number' || (control & 0x2002) !== 0x2000) return undefined;
+
+  const state = lab.runtimeState;
+  const partitionId = state.forests[domain.forestId]?.configurationPartitionId;
+  if (!partitionId) return undefined;
+  const controllers = Object.values(state.domainControllers).filter(dc => {
+    const runtime = state.machines[dc.machineId];
+    const facts = state.machineCapabilities[dc.machineId];
+    if (dc.domainId !== domain.id || dc.promotionState !== 'active' || dc.ntdsServiceState !== 'running'
+      || runtime?.powerState !== 'running' || runtime.bootState !== 'ready' || facts?.windowsServices.NTDS !== 'running') return false;
+
+    const replicas = Object.values(state.directoryReplicas).filter(replica => replica.domainControllerId === dc.id
+      && replica.partitionId === partitionId && replica.mode === 'writable');
+    if (replicas.length !== 1) return false;
+    const server = replicas[0].objects[dc.serverObjectId];
+    const reference = server?.attributes.serverReference?.[0]?.value;
+    return server?.lifecycle === 'live' && typeof reference === 'string'
+      && reference.toLowerCase() === account.distinguishedName.toLowerCase();
+  });
+  return controllers.length === 1 ? controllers[0].machineId : undefined;
+}
+
+/** Stable identifier for the controller's service key in the Host vault. */
+export function controllerCifsKeyId(domain: DomainState, account: DirectoryObjectRecord): string {
+  return 'dc-cifs-' + domain.domainGuid + '-' + account.objectGuid;
+}

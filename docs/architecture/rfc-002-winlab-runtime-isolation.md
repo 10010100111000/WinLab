@@ -1,7 +1,7 @@
 # RFC 002 — WinLab Runtime Isolation and Host Integration
 
-> 状态：Draft  
-> 版本：0.1  
+> 状态：**DEPRECATED / SUPERSEDED**（已被单运行时 KVM 架构替代，详见 [docs/platform/lab-engine.md](../platform/lab-engine.md) 与 [docs/platform/roadmap.md](../platform/roadmap.md)）  
+> 版本：0.1（历史归档，过渡期冻结不再投入新功能，Phase 3 完成后下线 `host/src/runtime/` 兼容层）  
 > 关联：[架构与产品基线](./README.md) · [RFC 001 v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 001 Review](./rfc-001-review.md)
 
 ## 1. 目标

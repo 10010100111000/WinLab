@@ -8,21 +8,24 @@ import type {
   NetworkSegmentDefinition,
   SubnetDefinition
 } from '../../types';
-import type { LabPackageSpec } from '../../labs/schema';
+import type { LabPackageSpec, UnifiedProvisionStepSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
 import { hostPlugins } from '../plugins/PluginRegistry';
-import type { HostProvisionAction } from '../../labs/schema';
 import { LabSetupContext, type LabSetupVaults } from './LabSetupContext';
 
 function configureNic(
   networks: LabRecord['runtimeState']['machineNetworks'],
-  action: Extract<HostProvisionAction, { action: 'network.configureNic' }>
+  step: UnifiedProvisionStepSpec
 ) {
-  const nic = Object.values(networks[action.machineId]?.interfaces ?? {})[0];
-  if (!nic) throw new Error('Provision target NIC is unavailable: ' + action.machineId);
-  nic.addresses = [{ address: action.ip, prefixLength: action.prefixLength, origin: 'static' }];
+  const machineId = step.machineId ?? String(step.parameters.machineId ?? '');
+  const nic = Object.values(networks[machineId]?.interfaces ?? {})[0];
+  if (!nic) throw new Error('Provision target NIC is unavailable: ' + machineId);
+  const ip = String(step.parameters.ip ?? '');
+  const prefixLength = Number(step.parameters.prefixLength ?? 24);
+  const dns = Array.isArray(step.parameters.dns) ? step.parameters.dns.map(String) : [];
+  nic.addresses = [{ address: ip, prefixLength, origin: 'static' }];
   nic.dhcp = { enabled: false, state: 'disabled' };
-  nic.dnsServers = [...action.dns];
+  nic.dnsServers = dns;
 }
 
 function slug(value: string): string {
@@ -46,7 +49,7 @@ function macFor(index: number): string {
  * and multiple network segments.
  */
 export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
-  if (spec.setup.hostActions.some(action => action.action === 'custom')) {
+  if (spec.setup.steps.some(step => step.action === 'custom')) {
     throw new Error('Custom Provision actions require prepareLabRecordFromSpec.');
   }
   const now = Date.now();
@@ -170,10 +173,10 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
     nodes[machine.id] = { x: 160 + mIdx * 240, y: 180 };
   });
 
-  // Apply host-level network actions defined in setup.hostActions
-  for (const action of spec.setup.hostActions) {
-    if (action.action === 'network.configureNic') {
-      configureNic(machineNetworks, action);
+  // Apply host-level network actions defined in setup.steps
+  for (const step of spec.setup.steps) {
+    if (step.action === 'network.configureNic') {
+      configureNic(machineNetworks, step);
     }
   }
 
@@ -246,15 +249,17 @@ export async function prepareLabRecordFromSpec(
   vaults?: LabSetupVaults
 ): Promise<LabRecord> {
   await hostPlugins.loadCapabilities(spec.capabilities);
-  const lab = buildLabRecordFromSpec({ ...spec, setup: { ...spec.setup, hostActions: [] } });
-  for (const action of spec.setup.hostActions) {
-    if (action.action === 'custom') {
-      const enabled = spec.capabilities.some(id => id.toLowerCase() === action.capability.toLowerCase());
-      const handler = enabled ? hostPlugins.getProvisionHandler(action.handler, [action.capability]) : undefined;
-      if (!handler) throw new Error('Provision capability or handler is unavailable: ' + action.handler);
-      await handler(structuredClone(action.parameters), lab);
-    } else {
-      configureNic(lab.runtimeState.machineNetworks, action);
+  const lab = buildLabRecordFromSpec({ ...spec, setup: { ...spec.setup, steps: [] } });
+  for (const step of spec.setup.steps) {
+    if (step.action === 'custom') {
+      const handlerName = String(step.parameters.handler ?? '');
+      const cap = step.capability ?? '';
+      const enabled = Boolean(cap) && spec.capabilities.some(id => id.toLowerCase() === cap.toLowerCase());
+      const handler = enabled ? hostPlugins.getProvisionHandler(handlerName, [cap]) : undefined;
+      if (!handler) throw new Error('Provision capability or handler is unavailable: ' + handlerName);
+      await handler(structuredClone(step.parameters), lab);
+    } else if (step.action === 'network.configureNic') {
+      configureNic(lab.runtimeState.machineNetworks, step);
     }
   }
   if (spec.setup.run) {

@@ -71,9 +71,9 @@
     if (!a.enabled) return 'Disabled';
     if (!a.connected) return 'Network cable unplugged';
     if (!N.usable(a) || !a.ip || /^169\.254\./.test(a.ip)) return 'Unidentified network';
-    return WS.sys.isDC() && WS.state.system.domain ? WS.state.system.domain : 'Network';
+    return WS.sys.isDC() && WS.sys.view().domain ? WS.sys.view().domain : 'Network';
   }
-  const uptime = () => Math.max(1, Math.floor((Date.now() - new Date(WS.state.system.lastBoot || Date.now() - 600e3)) / 1000));
+  const uptime = () => Math.max(1, Math.floor((Date.now() - new Date(WS.sys.view().lastBoot || Date.now() - 600e3)) / 1000));
   const hms = s => { const d = Math.floor(s / 86400), r = s % 86400; const t = [Math.floor(r / 3600), Math.floor(r % 3600 / 60), r % 60].map(x => String(x).padStart(2, '0')).join(':'); return d ? `${d} day${d > 1 ? 's' : ''} ${t}` : t; };
   function status(name, opts = {}) {
     const a = N.adapter(name);
@@ -353,10 +353,6 @@
     win.body.appendChild(h('div.cp.nc',
       h('div.cp-bar', h('div.cp-crumbs', h('span', 'Control Panel'), h('span.cp-sep', '>'), h('span', 'Network and Internet'), h('span.cp-sep', '>'), h('span', 'Network Connections'))),
       cmd, items, statusBar));
-    if (WS.runtime?.hosted) {
-      attachSharedPanel(win, items, true);
-      return win;
-    }
     const adapter = () => (sel ? N.adapter(sel) : null);
     const menu = a => [
       { label: a.enabled ? 'Disa&ble' : 'E&nable', icon: ICON.shield, action: () => N.setEnabled(a.name, !a.enabled) },
@@ -432,10 +428,6 @@
     nav.append(link('Control Panel Home', () => WS.apps.launch('control')), link('Change adapter settings', () => WS.apps.launch('ncpa')),
       link('Change advanced sharing settings', () => WS.apps.notImplemented('Advanced sharing settings')), link('Media streaming options', () => WS.apps.notImplemented('Media streaming options')),
       h('div.cp-see', 'See also'), link('Internet Options', () => WS.apps.notImplemented('Internet Options')), link('Windows Defender Firewall', () => WS.apps.launch('firewall')));
-    if (WS.runtime?.hosted) {
-      attachSharedPanel(win, main, false);
-      return win;
-    }
     const paint = () => {
       U.clear(main);
       const a = N.adapter();

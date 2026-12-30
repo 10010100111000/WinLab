@@ -249,7 +249,7 @@
   const RENDER = {};
   /* ---------------- System ---------------- */
   RENDER.system = ctx => {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     return [
       h('div.st-hero', h('span.st-pc', { html: IC.pc }), h('div', h('div.st-hero-name', s.computerName), h('div.st-dim', 'Virtual Machine'), link('Rename', () => renameDialog())),
         h('div.st-hero-right', card({ title: 'Windows Update', desc: WS.wu && WS.wu.state().status === 'restart' ? 'Restart required' : `Last checked: ${lastChecked()}`, icon: 'windowsupdate', go: () => ctx.go('windowsupdate') }))),
@@ -289,9 +289,9 @@
       group(card({ title: 'Lab Guide', desc: 'Banners, Sounds', icon: I.lab }), card({ title: 'Windows Update', desc: 'Banners, Sounds', icon: 'windowsupdate' }))];
   };
   RENDER.power = ctx => {
-    const p = WS.state.personal.power = WS.state.personal.power || { screen: '10', sleep: 'never' };
+    const p = WS.personal.power();
     const opts = [['1', '1 minute'], ['5', '5 minutes'], ['10', '10 minutes'], ['15', '15 minutes'], ['30', '30 minutes'], ['60', '1 hour'], ['never', 'Never']];
-    const save = (k, v) => { p[k] = v; WS.store.changed('personal'); };
+    const save = (k, v) => WS.personal.set({ power: { [k]: v } });
     return [h3('Screen and sleep'), group(
       card({ title: 'When plugged in, turn off my screen after', icon: 'power', right: select(opts, p.screen, v => save('screen', v), { field: 'screen' }) }),
       card({ title: 'When plugged in, put my device to sleep after', icon: 'power', right: select(opts, p.sleep, v => save('sleep', v), { field: 'sleep' }) }))];
@@ -326,7 +326,7 @@
       card({ title: 'Alt + Tab', desc: 'Pressing Alt + Tab shows', icon: 'multitasking', right: select(['Open windows only'], 'Open windows only', null, { disabled: true }) }))];
   };
   RENDER.remotedesktop = ctx => {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const nla = h('label.st-check', h('input', { type: 'checkbox', checked: s.rdpNla, disabled: !s.rdpEnabled, dataset: { field: 'nla' },
       onChange: e => WS.sys.setRemoteDesktop(s.rdpEnabled, e.target.checked) }), 'Require devices to use Network Level Authentication to connect (Recommended)');
     const tg = toggle(s.rdpEnabled, async v => {
@@ -345,7 +345,7 @@
       group(card({ title: 'Remote Desktop users', icon: 'users', go: () => WS.cpl.rdpUsers() }))];
   };
   RENDER.about = ctx => {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const id = n => U.hashStr(s.installDate + n).toString(16).padStart(8, '0').toUpperCase();
     const deviceId = `${id('a')}-${id('b').slice(0, 4)}-${id('c').slice(0, 4)}-${id('d').slice(0, 4)}-${id('e')}${id('f').slice(0, 4)}`;
     const installed = new Date(s.installDate);
@@ -369,7 +369,7 @@
 
   /** Rename your PC: name check, then Restart now / Restart later. */
   async function renameDialog(o = {}) {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     const input = h('input.st-input', { value: '', spellcheck: false, placeholder: 'New PC name' });
     input.dataset.field = 'newname';
     const err = h('div.st-err');
@@ -439,9 +439,6 @@
     return { a, conn, name, up: a.enabled && a.connected && WS.net.usable(a) };
   };
   RENDER.network = ctx => {
-    if (WS.runtime?.hosted) return [...sharedAdapters(ctx),
-      card({ title: 'Ethernet', go: () => ctx.go('network-ethernet') }),
-      card({ title: 'Proxy', go: () => ctx.go('network-proxy') })];
     const { a, conn, name, up } = adapterInfo();
     return [
       h('div.st-netbanner', h('span.st-netico', { html: IC.ethernet }), h('div', h('div.st-hero-name', a.name), h('div.st-dim', up ? `${name} \u00b7 ${conn === 'Internet' ? 'Connected' : 'No internet'}` : !a.enabled ? 'Disabled' : 'Not connected')),
@@ -451,7 +448,6 @@
         card({ title: 'Advanced network settings', desc: 'View all network adapters, network reset', icon: 'advanced', go: () => ctx.go('network-advancedsettings') }))];
   };
   RENDER['network-ethernet'] = ctx => {
-    if (WS.runtime?.hosted) return sharedAdapters(ctx);
     const { a, up } = adapterInfo();
     const dc = WS.sys.isDC();
     const cat = WS.fw ? WS.fw.activeProfile() : 'Public';
@@ -462,7 +458,7 @@
     const dns = WS.net.dnsServers ? WS.net.dnsServers() : a.dnsServers;
     const rows = [['Link speed (Receive/Transmit):', '10000/10000 (Mbps)'], ['Link-local IPv6 address:', a.linkLocal6 || ''],
       ['IPv4 address:', up && a.ip ? a.ip : ''], ['IPv4 DNS servers:', (dns || []).join('\n') || ''],
-      WS.state.system.domain ? ['Primary DNS suffix:', WS.state.system.domain] : null,
+      WS.sys.view().domain ? ['Primary DNS suffix:', WS.sys.view().domain] : null,
       ['Manufacturer:', 'Microsoft'], ['Description:', a.description], ['Driver version:', '10.0.26100.1'], ['Physical address (MAC):', a.mac]].filter(Boolean);
     return [
       group(profile,
@@ -476,7 +472,6 @@
 
   /** Edit IP settings: Automatic (DHCP) or Manual with the IPv4 fields; saved through WS.net, as ncpa.cpl and New-NetIPAddress do. */
   function editIp(ctx, o = {}) {
-    if (WS.runtime?.hosted) return Promise.reject(Object.assign(new Error('Hosted IP editing is unavailable.'), { code: 'NotSupported' }));
     const a = WS.net.adapter();
     const mode = select([['dhcp', 'Automatic (DHCP)'], ['manual', 'Manual']], a.dhcp ? 'dhcp' : 'manual', () => paint(), { field: 'ipmode' });
     const f = (label, value, field) => { const i = h('input.st-input', { value: value || '', spellcheck: false }); i.dataset.field = field; return [h('label.st-flabel', label), i]; };
@@ -490,7 +485,13 @@
     return contentDialog({ title: 'Edit IP settings', cls: 'editip', body: [mode, manual, err],
       buttons: [{ label: 'Save', primary: true, value: true, validate: async () => {
         err.textContent = '';
-        if (mode.value === 'dhcp') { WS.net.setDhcp(a.name); WS.net.setDnsServers(a.name, null); return true; }
+        if (mode.value === 'dhcp') {
+          const r = WS.net.setDhcp(a.name);
+          if (!r.ok) { err.textContent = r.error; return false; }
+          const dnsResult = WS.net.setDnsServers(a.name, null);
+          if (!dnsResult.ok) { err.textContent = dnsResult.error; return false; }
+          return true;
+        }
         const chk = WS.net.checkStatic({ ip: ip.value.trim(), mask: mask.value.trim(), gateway: gw.value.trim() });
         if (!chk.ok) { err.textContent = chk.error; return false; }
         const servers = [d1.value.trim(), d2.value.trim()].filter(Boolean);
@@ -499,13 +500,13 @@
         if (chk.warnings.length && (await WS.ui.msgbox({ title: 'Settings', icon: 'warning', message: chk.warnings[0], buttons: ['Yes', 'No'] })) !== 'Yes') return false;
         const r = WS.net.setStatic(a.name, { ip: chk.ip, prefix: chk.prefix, gateway: chk.gateway });
         if (!r.ok) { err.textContent = r.error; return false; }
-        WS.net.setDnsServers(a.name, servers.length ? servers : []);
+        const dnsResult = WS.net.setDnsServers(a.name, servers);
+        if (!dnsResult.ok) { err.textContent = dnsResult.error; return false; }
         return true;
       } }, { label: 'Cancel', value: false }],
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, mode, ip, mask, gw, d1, d2, err, paint }); } }).then(r => { if (ctx) ctx.repaint(); return r; });
   }
   function editDns(ctx, o = {}) {
-    if (WS.runtime?.hosted) return Promise.reject(Object.assign(new Error('Hosted DNS editing is unavailable.'), { code: 'NotSupported' }));
     const a = WS.net.adapter();
     const dns = a.dnsServers || [];
     const mode = select([['dhcp', 'Automatic (DHCP)'], ['manual', 'Manual']], a.dnsDhcp ? 'dhcp' : 'manual', () => paint(), { field: 'dnsmode' });
@@ -525,7 +526,6 @@
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, mode, d1, d2, err }); } }).then(r => { if (ctx) ctx.repaint(); return r; });
   }
   RENDER['network-advancedsettings'] = ctx => {
-    if (WS.runtime?.hosted) return sharedAdapters(ctx, true);
     const a = WS.net.adapter();
     return [h3('Network adapters'),
       expander({ title: a.name, desc: a.description, icon: 'ethernet', open: true, id: 'adapter',
@@ -649,7 +649,7 @@
     const tick = () => { const d = WS.sys.now(); clock.textContent = `${U.fmtTime(d)}\n${U.fmtLongDate(d)}`; };
     tick();
     ctx.every(tick, 1000);
-    const tz = select(WS.sys.timeZones.map(t => [t.id, t.display]), WS.state.system.timeZoneId, v => { WS.sys.setTimeZone(v); tick(); }, { field: 'timezone' });
+    const tz = select(WS.sys.timeZones.map(t => [t.id, t.display]), WS.sys.view().timeZoneId, v => { WS.sys.setTimeZone(v); tick(); }, { field: 'timezone' });
     const dc = WS.sys.isDC();
     const server = dc ? 'Local CMOS Clock' : 'time.windows.com';
     const status = h('div.st-dim', syncFailed ? h('span.st-errtext', 'Time synchronization failed') : lastSync ? `Last successful time synchronization: ${U.fmtDateTime(WS.sys.now(lastSync))}` : 'Last successful time synchronization: Never', h('br'), `Time server: ${server}`);
@@ -657,10 +657,12 @@
       sync.disabled = true; sync.textContent = 'Syncing...';
       await U.sleep(900 * (WS.wu ? WS.wu.timeScale : 1));
       // a domain controller (the PDC emulator) serves time from its own clock; otherwise time.windows.com must be reachable
-      const r = WS.net.resolve('time.windows.com');
-      const ok = dc || (r.ok && WS.net.route(r.ip) === 'routed' && WS.state.network.lan.internet);
-      if (ok) lastSync = new Date();
-      syncFailed = !ok;
+      if (!dc) {
+        await WS.ui.msgbox({ title: 'Date & Time', message: 'This lab does not provide an NTP service.' });
+      } else {
+        lastSync = new Date();
+      }
+      syncFailed = !dc;
       ctx.repaint();
     }, { action: 'sync' });
     return [clock,

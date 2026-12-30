@@ -272,37 +272,6 @@
     finished('Lab 07');
     t('Lab 07 checks wrote no IIS log lines of their own', !WS.fs.exists('C:\\inetpub\\logs\\LogFiles\\W3SVC2') || !WS.fs.list('C:\\inetpub\\logs\\LogFiles\\W3SVC2').length);
 
-    // Lab 15: Hyper-V from PowerShell, with Windows Setup driven through the model (what the VM console's buttons call).
-    await begin('lab15-hyperv');
-    WS.hv.timeScale = 0.05;
-    t('Lab 15 starts as HV01 with the ISO and no Hyper-V', WS.state.system.computerName === 'HV01' && WS.fs.exists('C:\\ISO\\WindowsServer2025.iso') && !WS.features.isInstalled('Hyper-V') && L.progress().doneCount === 0, L.progress().items.filter(i => i.done).map(i => i.id));
-    await ps(['Install-WindowsFeature Hyper-V -IncludeManagementTools']);
-    t('Lab 15 role objective waits for the restart', open().includes('role'), open());
-    WS.sys.onBoot(); await wait(150); L.evaluate();
-    t('Lab 15 role objective completes after the restart', !open().includes('role'), open());
-    await ps(['New-VMSwitch -Name LAN -NetAdapterName Ethernet -AllowManagementOS $true']);
-    t('Lab 15 switch objective completes; HV01 keeps 192.168.1.10 on vEthernet (LAN)', !open().includes('switch') && WS.net.adapter('vEthernet (LAN)').ip === '192.168.1.10', open());
-    await ps(['New-VM -Name SRV01 -Generation 2 -MemoryStartupBytes 1GB -Path C:\\Hyper-V -NewVHDPath C:\\Hyper-V\\SRV01\\SRV01.vhdx -NewVHDSizeBytes 40GB -SwitchName LAN']);
-    t('Lab 15 VM objective waits for Dynamic Memory', open().includes('vm'), open());
-    await ps(['Set-VMMemory SRV01 -DynamicMemoryEnabled $true -MinimumBytes 512MB -MaximumBytes 2GB', 'Set-VMProcessor SRV01 -Count 2']);
-    t('Lab 15 VM and processor objectives complete', !open().includes('vm') && !open().includes('cpu'), open());
-    await ps(['Add-VMDvdDrive -VMName SRV01 -Path C:\\ISO\\WindowsServer2025.iso', '$d = Get-VMDvdDrive SRV01', 'Set-VMFirmware SRV01 -FirstBootDevice $d', 'Start-VM SRV01']);
-    const lv = WS.hv.vm('SRV01');
-    for (let i = 0; i < 60 && lv.guest.phase !== 'presskey'; i++) await wait(50);
-    WS.hv.pressKey('SRV01');
-    for (let i = 0; i < 60 && lv.guest.step !== 'language'; i++) await wait(50);
-    for (const st of ['keyboard', 'option', 'license', 'disk', 'ready']) WS.hv.setupStep('SRV01', st, st === 'license' ? { edition: 'std' } : undefined);
-    WS.hv.setupStep('SRV01', 'install');
-    for (let i = 0; i < 200 && lv.guest.phase !== 'oobe'; i++) await wait(50);
-    L.evaluate();
-    t('Lab 15 install objective completes; the network one waits for the guest\u2019s setup', !open().includes('install') && open().includes('network'), open());
-    WS.hv.guestSetPassword('SRV01', 'P@ssw0rd!');
-    await wait(150); L.evaluate();
-    t('Lab 15 network objective completes', !open().includes('network'), [open(), WS.hv.guestIps(lv, 0)]);
-    await ps(['Checkpoint-VM -Name SRV01 -SnapshotName "Clean install"', 'Set-VM SRV01 -AutomaticStartAction Start -AutomaticStopAction ShutDown']);
-    finished('Lab 15');
-    WS.hv.timeScale = 1;
-
     await begin('lab17-mount-points');
     t('Lab 17 starts with nothing done (Logs at L: and C:\\Temp\\LogsOld, an unreachable volume, Disk 1 offline)', open().join() === 'archive,logs,stale,scratch' && WS.storage.volume('L').paths.join() === 'C:\\Temp\\LogsOld\\'
       && WS.storage.volumes().some(v => v.label === 'New Volume' && !v.letter && !v.paths.length) && !WS.storage.disk(1).online, open());

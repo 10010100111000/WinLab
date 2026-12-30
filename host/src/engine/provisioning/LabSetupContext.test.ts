@@ -6,7 +6,7 @@ import { KerberosKeyVault, MemoryKerberosKeyVaultStorage } from '../../storage/K
 import { MachineTrustVault, IndexedDbMachineTrustStorage } from '../../storage/MachineTrustVault';
 import { prepareLabRecordFromSpec } from './LabProvisioner';
 import { buildMachineProjection } from '../machine/MachineStateEngine';
-import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
+import { DnsServiceEngine } from '../protocol/DnsServiceEngine';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { KerberosTicketCacheService } from '../protocol/KerberosTicketCacheService';
 import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
@@ -45,7 +45,7 @@ function headlessSpec(): LabPackageSpec {
       ]
     },
     credentials: [],
-    setup: { hostActions: [], machineActions: {} },
+    setup: { steps: [] },
     tasks: [{ id: 't1', title: 'noop', body: 'noop', check: { type: 'none' } }]
   });
   spec.setup.run = async ctx => {
@@ -111,7 +111,7 @@ describe('LabSetupContext headless provisioning', () => {
       }
     } as unknown as LabRepository;
     const network = new NetworkEngine(repository);
-    const protocol = new ProtocolServiceEngine(repository, network);
+    const protocol = new DnsServiceEngine(repository, network);
     expect(await protocol.resolveDns(lab.metadata.id, 'ws-01', {
       name: '_ldap._tcp.dc._msdcs.corp.local', type: 'SRV'
     })).toMatchObject({ ok: true });

@@ -39,8 +39,8 @@ for (const file of files) {
     }
     if (!specifier.startsWith('.')) continue;
     const target = resolve(dirname(file), specifier);
-    if (inside(target, resolve(sourceRoot, 'components')) || inside(target, resolve(sourceRoot, 'App')) || inside(target, resolve(sourceRoot, 'runtime', 'WinLabRuntimeAdapter'))) {
-      errors.push(`${location}: engine imports UI/runtime adapter ${specifier}`);
+    if (inside(target, resolve(sourceRoot, 'components')) || inside(target, resolve(sourceRoot, 'App')) || inside(target, resolve(sourceRoot, 'kvm'))) {
+      errors.push(`${location}: engine imports UI/KVM adapter ${specifier}`);
     }
     const baseName = file.split('/').at(-1);
     if (helperNames.has(baseName) && (inside(target, resolve(directoryRoot, 'DirectoryEngine')) || inside(target, resolve(sourceRoot, 'storage')))) {

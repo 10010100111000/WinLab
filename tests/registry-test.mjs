@@ -9,7 +9,7 @@ function loadRegistry() {
   const WS = {
     session: { user: { sid: 'S-1-5-21-100-200-300-1101' } },
     util: { deepClone: value => structuredClone(value) },
-    store: { init: (_key, initialize) => initialize(defaultState), changed: () => {} }
+    store: { init: (_key, initialize) => initialize(defaultState), changed: () => {}, machineDomain: key => WS.state[key] }
   };
   const defaultState = {};
   vm.runInNewContext(source, { window: { WS }, structuredClone, JSON, Object, Array, String, Number, TypeError, Error });
@@ -79,7 +79,7 @@ test('rejects unsupported hives and malformed typed data', () => {
 test('resolves HKCU from a local interactive account name instead of SYSTEM', () => {
   const { WS, registry } = loadRegistry();
   WS.session.user = 'Administrator';
-  WS.local = { user: name => name.toLowerCase() === 'administrator'
+  WS.sam = { user: name => name.toLowerCase() === 'administrator'
     ? { name: 'Administrator', sid: 'S-1-5-21-100-200-300-500' } : null };
   assert.equal(registry.currentUserSid(), 'S-1-5-21-100-200-300-500');
   registry.setValue('HKCU\\Software\\Identity', 'Owner', 'REG_SZ', 'Administrator');
@@ -90,7 +90,7 @@ test('does not resolve a domain-qualified user to a same-named local account', (
   const { WS, registry } = loadRegistry();
   WS.session.user = 'CONTOSO\\Administrator';
   WS.sys = { name: 'WINLAB-01' };
-  WS.local = { user: name => name === 'Administrator'
+  WS.sam = { user: name => name === 'Administrator'
     ? { name: 'Administrator', sid: 'S-1-5-21-100-200-300-500' } : null };
   assert.throws(() => registry.currentUserSid(), /qualified interactive identity is not a local account/);
 });
@@ -98,7 +98,7 @@ test('does not resolve a domain-qualified user to a same-named local account', (
 test('does not silently map an unknown interactive user to SYSTEM', () => {
   const { WS, registry } = loadRegistry();
   WS.session.user = 'unknown-user';
-  WS.local = { user: () => null };
+  WS.sam = { user: () => null };
   assert.throws(() => registry.currentUserSid(), /Cannot resolve the current interactive user SID/);
 });
 

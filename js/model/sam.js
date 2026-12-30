@@ -1,0 +1,175 @@
+/* Local account tools share the machine SAM used by interactive logon. */
+(function () {
+  'use strict';
+  const WS = window.WS;
+  const lower = value => String(value).toLowerCase();
+  const logonPrincipals = {
+    'S-1-5-4': 'NT AUTHORITY\\INTERACTIVE',
+    'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+    'S-1-5-18': 'NT AUTHORITY\\SYSTEM',
+    'S-1-5-19': 'NT AUTHORITY\\LOCAL SERVICE',
+    'S-1-5-20': 'NT AUTHORITY\\NETWORK SERVICE'
+  };
+  let view = { users: [], groups: [] };
+  let pending = Promise.resolve();
+
+  function localName(name) {
+    const value = String(name ?? '').trim();
+    const index = value.indexOf('\\');
+    if (index < 0) return value;
+    const authority = lower(value.slice(0, index));
+    return authority === '.' || authority === lower(WS.sys.name) ? value.slice(index + 1) : value;
+  }
+
+  function lookup(rows, name) {
+    const key = lower(localName(name));
+    return rows.find(item => lower(item.name) === key || lower(item.sid) === key) || null;
+  }
+
+  function show(result) {
+    const users = result.users.map(user => Object.freeze({ ...user,
+      neverExpires: user.passwordNeverExpires, builtin: /-(500|501)$/.test(user.sid) }));
+    const names = new Map(users.map(user => [user.sid, user.name]));
+    const groups = result.groups.map(group => {
+      const members = [], domainMembers = [];
+      for (const sid of group.members) {
+        const name = names.get(sid) || logonPrincipals[sid];
+        if (name) members.push(name);
+        else domainMembers.push(Object.freeze({ sid, name: group.memberNames?.[sid] || sid }));
+      }
+      return Object.freeze({
+        id: group.id, name: group.name, sid: group.sid, description: group.description, builtin: group.builtIn,
+        members: Object.freeze(members), domainMembers: Object.freeze(domainMembers),
+        memberSids: Object.freeze([...group.members])
+      });
+    });
+    view = { users, groups };
+  }
+
+  function request(operation, args = {}, afterApply) {
+    const task = pending.then(async () => {
+      let reply;
+      try {
+        reply = await WS.runtime.requestEngine({ engine: 'machine', operation: 'machine.sam.' + operation, arguments: args });
+      } catch (error) {
+        return { ok: false, code: error.code, error: error.message };
+      }
+      if (!reply.ok) return { ok: false, code: reply.error.code, error: reply.error.message };
+      const before = view;
+      show(reply.result);
+      const extra = afterApply?.(before);
+      if (operation !== 'list') WS.store.changed('local');
+      return { ok: true, ...extra };
+    });
+    pending = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  async function refresh() {
+    const result = await request('list');
+    if (!result.ok) throw Object.assign(new Error(result.error), { code: result.code });
+  }
+
+  const user = name => lookup(view.users, name);
+  const group = name => lookup(view.groups, name);
+  const passwordError = message => ({ ok: false, code: 'InvalidPassword', error: message });
+  const audit = (id, task, text, name) => WS.evt.audit(id, task, text, [
+    ['Target Account', [['Account Name', name], ['Account Domain', WS.sys.name]]]
+  ]);
+  const userAudit = (id, text, name) => audit(id, 'User Account Management', text, name);
+
+  function userProperties({ neverExpires, ...properties }) {
+    return { ...properties, ...(neverExpires === undefined ? {} : { passwordNeverExpires: neverExpires }) };
+  }
+
+  async function createUser(name, { password, noPassword, ...properties } = {}) {
+    if (!noPassword) {
+      const bad = WS.sec.checkPassword(password || '', { sam: name, displayName: properties.fullName });
+      if (bad) return passwordError(bad);
+    }
+    return request('user.create', { ...userProperties({ ...properties, neverExpires: properties.neverExpires ?? false }), name, password: noPassword ? undefined : password }, () => {
+      const created = user(name);
+      userAudit(4720, 'A user account was created.', created.name);
+      return { user: created };
+    });
+  }
+
+  async function setPassword(name, password) {
+    const account = user(name);
+    const bad = WS.sec.checkPassword(password, { sam: account?.name || name, displayName: account?.fullName });
+    if (bad) return passwordError(bad);
+    return request('user.set-password', { username: localName(name), password }, () => {
+      userAudit(4724, "An attempt was made to reset an account's password.", name);
+    });
+  }
+
+  async function updateUser(name, properties) {
+    return request('user.update', { ...userProperties(properties), username: localName(name) }, before => {
+      const previous = lookup(before.users, name);
+      if (properties.enabled !== undefined && previous?.enabled !== properties.enabled) {
+        userAudit(properties.enabled ? 4722 : 4725,
+          properties.enabled ? 'A user account was enabled.' : 'A user account was disabled.', name);
+      }
+    });
+  }
+
+  function memberReference(name) {
+    const value = localName(name);
+    return Object.keys(logonPrincipals).find(sid => lower(logonPrincipals[sid]) === lower(value)) || value;
+  }
+
+  function changeMember(add, name, member, displayName) {
+    return request(add ? 'group.add-member' : 'group.remove-member',
+      { group: localName(name), member: memberReference(member), displayName }, () => {
+        WS.evt.audit(add ? 4732 : 4733, 'Security Group Management',
+          add ? 'A member was added to a security-enabled local group.' : 'A member was removed from a security-enabled local group.',
+          [['Member', [['Account Name', displayName || member]]], ['Group', [['Group Name', name], ['Group Domain', WS.sys.name]]]]);
+      });
+  }
+
+  async function changeNamedMember(add, groupName, name) {
+    const value = memberReference(name);
+    if (!value.includes('\\')) return changeMember(add, groupName, value);
+    if (!WS.sys.view().domain) return { ok: false, code: 'PrincipalNotFound', error: `Principal ${name} was not found.` };
+    const directory = WS.directory;
+    const { result: domain } = await directory.domain();
+    const [authority, identity, extra] = value.split('\\');
+    const object = !extra && identity && [domain.netbiosName, domain.dnsName].some(label => lower(label) === lower(authority))
+      ? await directory.findIdentity(identity, null, domain.namingContextPartitionId) : null;
+    if (!object?.objectSid || !['user', 'group', 'computer'].includes(directory.structuralClass(object))) {
+      return { ok: false, code: 'PrincipalNotFound', error: `Principal ${name} was not found in the domain.` };
+    }
+    const sam = directory.attribute(object, 'sAMAccountName')[0] || object.rdnValue;
+    return changeMember(add, groupName, object.objectSid, domain.netbiosName + '\\' + sam);
+  }
+
+  WS.sam = {
+    refresh, available: () => !WS.sys.isDC(),
+    users: () => view.users.slice(), groups: () => view.groups.slice(), user, group,
+    groupsOf: name => {
+      const account = user(name);
+      return account ? view.groups.filter(item => item.memberSids.includes(account.sid)).map(item => item.name) : [];
+    },
+    groupsForToken: sids => {
+      const token = new Set(sids.map(lower));
+      return view.groups.filter(item => item.memberSids.some(sid => token.has(lower(sid))));
+    },
+    principalSid: name => user(name)?.sid || group(name)?.sid || Object.keys(logonPrincipals).find(sid => sid === memberReference(name)) || null,
+    createUser, setPassword, setUser: updateUser,
+    renameUser: (username, name) => request('user.rename', { username: localName(username), name }),
+    deleteUser: username => request('user.delete', { username: localName(username) },
+      () => userAudit(4726, 'A user account was deleted.', username)),
+    createGroup: (name, description, members = []) => request('group.create',
+      { name, description, members: members.map(memberReference) }, () => {
+        const created = group(name);
+        audit(4731, 'Security Group Management', 'A security-enabled local group was created.', created.name);
+        return { group: created };
+      }),
+    setGroup: (group, { description }) => request('group.update', { group: localName(group), description }),
+    renameGroup: (group, name) => request('group.rename', { group: localName(group), name }),
+    deleteGroup: group => request('group.delete', { group: localName(group) }),
+    addMember: (group, name) => changeNamedMember(true, group, name),
+    removeMember: (group, name) => changeNamedMember(false, group, name),
+    removeDomainMember: (group, sid) => changeMember(false, group, sid)
+  };
+})();

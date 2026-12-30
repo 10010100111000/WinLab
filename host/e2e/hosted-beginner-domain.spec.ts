@@ -1,22 +1,24 @@
-import { expect, test, type Frame, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const domain = 'classroom.example.test';
 const dcAddress = '192.168.10.10';
 const dcPassword = 'Password123!';
 const memberPassword = 'Password123!';
 
-async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise<Frame> {
+// Single-runtime KVM: desktop mounts in the same JS space (no iframe);
+// switching machines re-points the active Machine, locators stay on page.
+async function selectMachine(page: Page, name: 'SERVER01' | 'SERVER02'): Promise<Page> {
   await page.locator('.machine-tab').filter({ has: page.getByText(name, { exact: true }) }).click();
-  await expect(page.locator('.runtime-status')).toHaveText('已连接', { timeout: 60_000 });
-  const frame = page.frameLocator('iframe.runtime-frame');
-  await expect(frame.locator('#screen')).toBeVisible();
+  await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
   const machineId = name === 'SERVER01' ? 'server-01' : 'server-02';
-  await expect(page.locator('iframe.runtime-frame')).toHaveAttribute('src', new RegExp('machineId=' + machineId));
-  await expect.poll(() => page.frames().some(candidate => candidate.url().includes('machineId=' + machineId))).toBe(true);
-  return page.frames().find(candidate => candidate.url().includes('machineId=' + machineId))!;
+  await expect.poll(
+    () => page.evaluate(() => (window as any).WS?.runtime?.initPayload?.machineId),
+    { timeout: 60_000 }
+  ).toBe(machineId);
+  return page;
 }
 
-async function signIn(frame: Frame, password: string, user?: string, expectedDefault?: string) {
+async function signIn(frame: Page, password: string, user?: string, expectedDefault?: string) {
   await frame.locator('#overlays .overlay.lock').click();
   const login = frame.locator('#overlays .overlay.login');
   const userField = login.getByPlaceholder('User name', { exact: true });
@@ -51,13 +53,13 @@ async function signIn(frame: Frame, password: string, user?: string, expectedDef
   await expect(frame.locator('#taskbar')).toBeVisible();
 }
 
-async function firstSignIn(frame: Frame, password: string) {
+async function firstSignIn(frame: Page, password: string) {
   // The Host preset provisions local Administrator and skips the old OOBE.
   await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
   await signIn(frame, password);
 }
 
-async function runApp(frame: Frame, app: string) {
+async function runApp(frame: Page, app: string) {
   // Focus the simulated desktop first so Win+R is sent to that Runtime.
   await frame.locator('#taskbar').press('Meta+r');
   const run = frame.locator('.run-win');
@@ -67,7 +69,7 @@ async function runApp(frame: Frame, app: string) {
   await expect(run).toHaveCount(0);
 }
 
-async function command(frame: Frame, line: string, prompt = /^PS /) {
+async function command(frame: Page, line: string, prompt = /^PS /) {
   // Playwright fill emits the same input event as typing into the console.
   const terminal = frame.locator('.term-page:visible .term-kbd');
   await expect(frame.locator('.term-page:visible .term-line')).toContainText(prompt);
@@ -75,13 +77,13 @@ async function command(frame: Frame, line: string, prompt = /^PS /) {
   await terminal.press('Enter');
 }
 
-function dialog(frame: Frame, title: string) {
+function dialog(frame: Page, title: string) {
   return frame.locator('#dialogs .dlg').filter({
     has: frame.getByText(title, { exact: true }).and(frame.locator('.dlg-ttext'))
   });
 }
 
-async function openJoin(frame: Frame, selectDomain: boolean) {
+async function openJoin(frame: Page, selectDomain: boolean) {
   const properties = dialog(frame, 'System Properties');
   const membership = dialog(frame, 'Computer Name/Domain Changes');
   if (selectDomain) {
@@ -274,7 +276,7 @@ test('a learner manages direct and nested group membership from ADUC after reloa
   test.setTimeout(180_000);
   let dc = await promoteController(page);
 
-  async function openAd(newFrame: Frame) {
+  async function openAd(newFrame: Page) {
     await signIn(newFrame, dcPassword, undefined, 'TRAINING\\Administrator');
     await runApp(newFrame, 'dsa.msc');
     const aduc = newFrame.locator('.hosted-aduc');

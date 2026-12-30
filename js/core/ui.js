@@ -238,13 +238,14 @@
     const entry = buildMenu(items, level);
     dialogLayer().appendChild(entry.el);
     const W = window.innerWidth, H = window.innerHeight;
+    const bounds = document.body.getBoundingClientRect();
     const w = entry.el.offsetWidth, hgt = entry.el.offsetHeight;
-    let left = x;
-    if (left + w > W - 4) left = opt.flipX != null ? Math.max(4, opt.flipX - w + 2) : Math.max(4, W - w - 4);
-    let top = y;
-    if (top + hgt > H - 4) top = opt.anchorTop != null ? Math.max(4, opt.anchorTop - hgt) : Math.max(4, H - hgt - 4);
-    entry.el.style.left = left + 'px';
-    entry.el.style.top = top + 'px';
+    let left = x - bounds.left;
+    if (left + w > W - 4) left = opt.flipX != null ? Math.max(4, opt.flipX - bounds.left - w + 2) : Math.max(4, W - w - 4);
+    let top = y - bounds.top;
+    if (top + hgt > H - 4) top = opt.anchorTop != null ? Math.max(4, opt.anchorTop - bounds.top - hgt) : Math.max(4, H - hgt - 4);
+    entry.el.style.left = Math.max(0, left) + 'px';
+    entry.el.style.top = Math.max(0, top) + 'px';
     openMenus.push(entry);
     return entry;
   }

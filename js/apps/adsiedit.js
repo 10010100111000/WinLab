@@ -1,18 +1,17 @@
 /* ADSI Edit (adsiedit.msc) — read-only directory browser for WinLab.
  * Uses the existing MMC shell and the authoritative Hosted Directory snapshot.
- * Standalone mode reads the existing WS.ad model. No parallel directory model is created.
  */
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h, I = WS.icons, F = WS.ui.f;
-  const D = WS.directory, A = WS.ad;
+  const D = WS.directory;
   const title = 'ADSI Edit';
   const labels = {
     domainDNS: 'Domain-DNS', builtinDomain: 'Builtin-Domain', organizationalUnit: 'Organizational-Unit',
     container: 'Container', user: 'User', group: 'Group', computer: 'Computer',
     foreignSecurityPrincipal: 'Foreign-Security-Principal'
   };
-  const kind = o => D && D.hosted() ? D.structuralClass(o) : o.type;
+  const kind = o => D.structuralClass(o);
   const isContainer = o => ['domainDNS', 'builtinDomain', 'organizationalUnit', 'container'].includes(kind(o));
   const icon = o => ({
     domainDNS: I.domain, builtinDomain: I.builtin, organizationalUnit: I.ou, container: I.container,
@@ -20,30 +19,23 @@
   })[kind(o)] || I.folder;
   const text = value => value == null ? '' : String(value);
   const attrRows = o => {
-    if (D && D.hosted()) {
-      const rows = Object.entries(o.attributes || {}).map(([name, values]) => ({
-        name, value: values.map(v => v && typeof v === 'object' && 'value' in v ? text(v.value) : text(v)).join('; ')
-      }));
-      rows.push({ name: 'objectClass', value: (o.objectClasses || []).join('; ') });
-      const structural = D.structuralClass(o);
-      const category = ({ user: 'Person', computer: 'Computer', group: 'Group',
-        organizationalUnit: 'Organizational-Unit', container: 'Container' })[structural]
-        || ((o.objectClasses || []).includes('domainDNS') ? 'Domain-DNS' : null);
-      const marker = String(o.distinguishedName || '').search(/,DC=/i);
-      const domainDn = marker >= 0 ? o.distinguishedName.slice(marker + 1)
-        : /^DC=/i.test(o.distinguishedName || '') ? o.distinguishedName : '';
-      if (category && domainDn) rows.push({ name: 'objectCategory',
-        value: 'CN=' + category + ',CN=Schema,CN=Configuration,' + domainDn });
-      rows.push({ name: 'distinguishedName', value: o.distinguishedName || '' });
-      rows.push({ name: 'objectGUID', value: o.objectGuid || '' });
-      if (o.objectSid) rows.push({ name: 'objectSid', value: o.objectSid });
-      return rows.sort((a, b) => a.name.localeCompare(b.name));
-    }
-    const skip = new Set(['id', 'parentId', 'created', 'modified', 'password']);
-    return Object.entries(o).filter(([name, value]) => !skip.has(name) && value != null && typeof value !== 'object')
-      .map(([name, value]) => ({ name, value: text(value) }))
-      .concat([{ name: 'distinguishedName', value: A.dn(o) }, { name: 'objectClass', value: kind(o) }])
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const rows = Object.entries(o.attributes || {}).map(([name, values]) => ({
+      name, value: values.map(v => v && typeof v === 'object' && 'value' in v ? text(v.value) : text(v)).join('; ')
+    }));
+    rows.push({ name: 'objectClass', value: (o.objectClasses || []).join('; ') });
+    const structural = D.structuralClass(o);
+    const category = ({ user: 'Person', computer: 'Computer', group: 'Group',
+      organizationalUnit: 'Organizational-Unit', container: 'Container' })[structural]
+      || ((o.objectClasses || []).includes('domainDNS') ? 'Domain-DNS' : null);
+    const marker = String(o.distinguishedName || '').search(/,DC=/i);
+    const domainDn = marker >= 0 ? o.distinguishedName.slice(marker + 1)
+      : /^DC=/i.test(o.distinguishedName || '') ? o.distinguishedName : '';
+    if (category && domainDn) rows.push({ name: 'objectCategory',
+      value: 'CN=' + category + ',CN=Schema,CN=Configuration,' + domainDn });
+    rows.push({ name: 'distinguishedName', value: o.distinguishedName || '' });
+    rows.push({ name: 'objectGUID', value: o.objectGuid || '' });
+    if (o.objectSid) rows.push({ name: 'objectSid', value: o.objectSid });
+    return rows.sort((a, b) => a.name.localeCompare(b.name));
   };
 
   function properties(o) {
@@ -58,7 +50,7 @@
     frame.body.appendChild(h('div.w32.adsiedit-props',
       F.row('Name:', F.value(o.rdnValue || o.name || '')),
       F.row('Object class:', F.value((o.objectClasses || [kind(o)]).join(', '))),
-      F.row('Distinguished name:', F.value(o.distinguishedName || A.dn(o))),
+      F.row('Distinguished name:', F.value(o.distinguishedName || '')),
       o.objectGuid || o.id ? F.row('Object GUID / ID:', F.value(o.objectGuid || o.id)) : null,
       o.objectSid || o.sid ? F.row('Object SID:', F.value(o.objectSid || o.sid)) : null,
       list.el));
@@ -66,7 +58,7 @@
     return frame.promise;
   }
 
-  function launchHosted(opts = {}) {
+  function launch(opts = {}) {
     let mmc, snapshot = null, generation = 0, closed = false, loading = false;
     let message = 'Sign in with a domain account to browse the directory.';
     const rootId = 'adsiedit-root';
@@ -202,41 +194,6 @@
     return mmc.win;
   }
 
-  function launchStandalone(opts = {}) {
-    let mmc;
-    const root = A.root();
-    if (!root) {
-      return WS.ui.msgbox({ title, icon: 'info', message: 'Install Active Directory Domain Services and promote this server before opening ADSI Edit.' });
-    }
-    const nodeFor = o => ({
-      id: o.id, label: o.name, icon: icon(o), expanded: o.type === 'domainDNS',
-      children: () => A.children(o.id, { advanced: true }).filter(A.isContainer).map(nodeFor),
-      properties: () => properties(o), view: () => viewFor(o)
-    });
-    const viewFor = parent => ({
-      columns: [
-        { key: 'name', label: 'Name', width: 230 },
-        { key: 'type', label: 'Class', width: 190, value: o => labels[o.type] || o.type },
-        { key: 'dn', label: 'Distinguished Name', width: 430, value: o => A.dn(o) }
-      ],
-      rows: () => A.children(parent.id, { advanced: true }),
-      getId: o => o.id, icon, multi: false, sortKey: 'name', properties,
-      onActivate: o => A.isContainer(o) ? mmc.select(o.id) : properties(o),
-      itemLabel: o => o.name, status: rows => rows.length + ' selected'
-    });
-    mmc = WS.mmc.create({
-      app: 'adsiedit', title, icon: I.adRoot, width: 1120, height: 700,
-      select: root.id, nodes: () => [nodeFor(root)],
-      topics: ['ad'], onRefresh: () => mmc.refresh()
-    });
-    mmc.win.adsiedit = { mmc, refresh: () => mmc.refresh() };
-    if (opts.onCreate) opts.onCreate(mmc.win.adsiedit);
-    return mmc.win;
-  }
-
-  function launch(opts = {}) {
-    return D && D.hosted() ? launchHosted(opts) : launchStandalone(opts);
-  }
   WS.adsiedit = { launch };
   WS.apps.register({ id: 'adsiedit', name: title, icon: I.adRoot, launch,
     keywords: ['adsiedit', 'adsiedit.msc', 'ldap', 'directory', 'naming context'] });

@@ -34,7 +34,7 @@
     };
   });
 
-  const S = () => WS.state.storage;
+  const S = () => WS.store.machineDomain('storage');
   /** Disks the OS sees: not the physical disks in a storage pool, and not detached virtual disks. */
   const visible = d => !d.pool && !d.detached;
   const disk = n => S().disks.find(d => d.number === +n && visible(d)) || null;
@@ -47,9 +47,9 @@
 
   /** The Server service shares the root of every fixed, formatted, lettered volume as <letter>$. */
   function syncAdminShares() {
-    if (!WS.state.smb) return;
+    if (!WS.store.machineDomain('smb')) return;
     const want = new Set(S().disks.filter(d => d.online && visible(d)).flatMap(d => d.partitions.filter(p => p.letter && p.fs).map(p => p.letter)));
-    const shares = WS.state.smb.shares;
+    const shares = WS.store.machineDomain('smb').shares;
     let dirty = false;
     for (const s of shares.slice()) {
       const m = /^([A-Z])\$$/i.exec(s.name);
@@ -80,13 +80,13 @@
 
   /** A volume's files stay on the partition (p.files) while it has no drive letter or its disk is offline, as on real disks. */
   function unmount(p) {
-    const drives = WS.state.fs.drives;
+    const drives = WS.store.machineDomain('fs').drives;
     if (p.letter && drives[p.letter]) { p.files = drives[p.letter]; delete drives[p.letter]; WS.store.changed('fs'); }
   }
   function mount(p) {
     if (!p.letter || !p.fs) return;
-    if (p.files) { WS.state.fs.drives[p.letter] = p.files; delete p.files; WS.store.changed('fs'); }
-    else if (!WS.state.fs.drives[p.letter]) WS.fs.createDrive(p.letter);
+    if (p.files) { WS.store.machineDomain('fs').drives[p.letter] = p.files; delete p.files; WS.store.changed('fs'); }
+    else if (!WS.store.machineDomain('fs').drives[p.letter]) WS.fs.createDrive(p.letter);
   }
   function setOnline(n, online) {
     const d = disk(n); if (!d) return noDisk(n);
@@ -198,7 +198,7 @@
     const nl = newLetter ? String(newLetter).toUpperCase().replace(':', '') : null;
     if (nl && usedLetters().has(nl)) return { ok: false, code: 'LetterInUse', error: 'The requested access path is already in use.' };
     if (!nl) unmount(hit.part);
-    else if (WS.state.fs.drives[hit.part.letter]) WS.fs.moveDrive(hit.part.letter, nl);
+    else if (WS.store.machineDomain('fs').drives[hit.part.letter]) WS.fs.moveDrive(hit.part.letter, nl);
     hit.part.letter = nl;
     changed();
     return { ok: true };
@@ -220,7 +220,7 @@
   /** The files on a volume: its drive while it has a letter, otherwise the tree kept on the partition. */
   function volumeTree(p) {
     if (!p.fs) return null;
-    if (p.letter && WS.state.fs.drives[p.letter]) return WS.state.fs.drives[p.letter];
+    if (p.letter && WS.store.machineDomain('fs').drives[p.letter]) return WS.store.machineDomain('fs').drives[p.letter];
     return p.files || (p.files = WS.fs.newRoot());
   }
   /** fs.js steps through a mount point with this: the volume's root, 'offline', 'raw', or null when the volume is gone. */
@@ -240,7 +240,7 @@
         if (c.mount) (out[c.mount] = out[c.mount] || []).push(at); else walk(c, at);
       }
     };
-    for (const [l, r] of Object.entries(WS.state.fs.drives).sort()) walk(r, l + ':\\');
+    for (const [l, r] of Object.entries(WS.store.machineDomain('fs').drives).sort()) walk(r, l + ':\\');
     return out;
   }
   const folderPaths = (p, idx = mountIndex()) => ((p.id && idx[p.id]) || []).slice().sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
@@ -363,7 +363,7 @@
   function usedBytes(p) {
     if (!p.fs) return 0;
     const meta = p.fs === 'ReFS' ? Math.min(2 * GB, p.size * 0.02) : p.size * 0.002;
-    const tree = p.letter ? WS.state.fs.drives[p.letter] || p.files : p.files;
+    const tree = p.letter ? WS.store.machineDomain('fs').drives[p.letter] || p.files : p.files;
     const files = tree ? WS.fs.nodeSize(tree) : 0;
     return Math.round((p.letter === 'C' ? OS_USED : 0) + meta + files);
   }
@@ -390,7 +390,7 @@
 
   // The Server service re-creates the administrative shares (ADMIN$, IPC$, C$, E$...) each time it starts.
   WS.sys.on('boot', () => {
-    const sh = WS.state.smb && WS.state.smb.shares;
+    const sh = WS.store.machineDomain('smb') && WS.store.machineDomain('smb').shares;
     if (!sh) return;
     for (const [name, path, description] of [['ADMIN$', 'C:\\Windows', 'Remote Admin'], ['IPC$', '', 'Remote IPC']])
       if (!sh.some(s => s.name.toUpperCase() === name)) sh.push({ name, path, description, special: true, access: [] });

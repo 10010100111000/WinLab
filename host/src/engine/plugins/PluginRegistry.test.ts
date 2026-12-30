@@ -59,4 +59,67 @@ describe('HostPluginRegistry', () => {
     expect(result.passed).toBe(true);
     expect(registry.getProvisionHandler('custom.grantAcl')).toBeDefined();
   });
+
+  it('manages unified 6-category plugins with aliases, capability gating, and role filtering', () => {
+    const registry = createPluginRegistry();
+
+    registry.registerNetworkPlugin({
+      id: 'windows-firewall',
+      displayName: 'Windows Firewall',
+      createHook: () => ({ id: 'windows-firewall' })
+    });
+
+    registry.registerRolePlugin({
+      id: 'ad-ds',
+      aliases: ['AD-Domain-Services'],
+      displayName: 'AD DS',
+      capabilityId: 'ad',
+      services: [{ name: 'NTDS', displayName: 'NTDS', defaultStartupType: 'auto' }]
+    });
+
+    registry.registerServicePlugin({
+      name: 'NTDS',
+      displayName: 'NTDS',
+      defaultStartupType: 'auto',
+      capabilityId: 'ad'
+    });
+
+    registry.registerWorldProvisionAction('ad.seedUser', () => {}, 'ad');
+    registry.registerWorldCheck('ad.userExists', () => ({ passed: true, items: [] }), 'ad');
+
+    registry.registerToolPlugin({
+      id: 'aduc',
+      kind: 'app',
+      name: 'Active Directory Users and Computers',
+      capabilityId: 'ad',
+      requiredRoles: ['ad-ds']
+    });
+    registry.registerToolPlugin({
+      id: 'security-acl-tab',
+      kind: 'slot',
+      name: 'Security',
+      slotId: 'aduc.object.properties',
+      capabilityId: 'ad'
+    });
+
+    // Alias lookup + capability gating
+    expect(registry.getRolePlugin('AD-Domain-Services', ['ad'])?.id).toBe('ad-ds');
+    expect(registry.getRolePlugin('AD-Domain-Services', ['dns'])).toBeUndefined();
+    expect(registry.getServicePlugin('ntds', ['AD'])?.name).toBe('NTDS');
+    expect(registry.getWorldProvisionAction('ad.seedUser', ['dns'])).toBeUndefined();
+    expect(registry.getWorldCheck('ad.userExists', ['ad'])).toBeDefined();
+
+    // Tool filtering by capability, installedRoles, and slotId
+    expect(registry.listToolPlugins({ capabilities: ['ad'], installedRoles: [] }).map(t => t.id)).toEqual([
+      'security-acl-tab'
+    ]);
+    expect(registry.listToolPlugins({ capabilities: ['ad'], installedRoles: ['ad-ds'] }).map(t => t.id)).toEqual([
+      'aduc',
+      'security-acl-tab'
+    ]);
+    expect(
+      registry.listToolPlugins({ capabilities: ['ad'], slotId: 'aduc.object.properties' }).map(t => t.id)
+    ).toEqual(['security-acl-tab']);
+    expect(registry.listToolPlugins({ capabilities: [] })).toEqual([]);
+  });
 });

@@ -67,25 +67,26 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     { machine: 'WS01', username: 'Administrator', password: 'Password123!' }
   ],
   setup: {
-    hostActions: [],
-    machineActions: {
-      'server-01': [
-        {
-          action: 'os.setIdentity',
+    steps: [
+      {
+        action: 'machine.setIdentity',
+        machineId: 'server-01',
+        parameters: {
           computerName: 'SERVER01',
           adminPassword: 'Password123!',
           skipOobe: true
         }
-      ],
-      'ws-01': [
-        {
-          action: 'os.setIdentity',
+      },
+      {
+        action: 'machine.setIdentity',
+        machineId: 'ws-01',
+        parameters: {
           computerName: 'WS01',
           adminPassword: 'Password123!',
           skipOobe: true
         }
-      ]
-    }
+      }
+    ]
   },
   tasks: [
     {
@@ -175,6 +176,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
         type: 'dnsZone',
         machine: 'server-01',
         zoneName: 'contoso.local',
+        adIntegrated: true,
         label: 'DNS zone contoso.local is active on SERVER01'
       }
     },
@@ -189,8 +191,8 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       check: {
         type: 'dnsRecord',
         machine: 'server-01',
-        zoneName: 'contoso.local',
-        name: '_ldap._tcp.dc._msdcs',
+        zoneName: '_msdcs.contoso.local',
+        name: '_ldap._tcp.dc',
         recordType: 'SRV',
         targetIncludes: 'SERVER01',
         label: 'LDAP SRV record points at SERVER01'
@@ -207,7 +209,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       check: {
         type: 'windowOpen',
         machine: 'server-01',
-        appId: 'aduc',
+        appId: 'dsa',
         label: 'Active Directory Users and Computers is open on SERVER01'
       }
     },
@@ -233,14 +235,15 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       targetMachine: 'ws-01',
       body: 'Join WS01 to the contoso.local domain using a domain administrator account, then restart WS01.',
       challengeBody: 'Join WS01 to contoso.local and restart.',
-      code: 'Add-Computer -DomainName contoso.local -Restart',
+      code: 'Add-Computer -DomainName contoso.local -Credential (Get-Credential) -Restart',
       hint: 'System Properties → Change → Domain: contoso.local. A computer account for WS01 should appear in AD.',
       check: {
         type: 'adObject',
         domainName: 'contoso.local',
         objectType: 'computer',
         name: 'WS01',
-        label: 'Computer account WS01 exists in contoso.local'
+        joinedMachine: 'ws-01',
+        label: 'WS01 has an established domain membership in contoso.local'
       }
     },
     {
@@ -265,8 +268,12 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       targetMachine: 'server-01',
       body: 'Create a domain user named alice in the Staff OU. This is the account you would sign in with on WS01.',
       challengeBody: 'Create user alice in the Staff OU.',
-      code: 'New-ADUser -Name alice -Path "OU=Staff,DC=contoso,DC=local" -Enabled $true',
-      hint: 'In ADUC, right-click the Staff OU → New → User.',
+      code: [
+        'New-ADUser -Name alice -Path "OU=Staff,DC=contoso,DC=local"',
+        'Set-ADAccountPassword -Identity alice -Reset',
+        'Enable-ADAccount -Identity alice'
+      ].join('\n'),
+      hint: 'In ADUC, right-click the Staff OU → New → User. Set a password that meets the domain policy and enable the account.',
       check: {
         type: 'adObject',
         domainName: 'contoso.local',
@@ -295,7 +302,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       id: 'link-gpo',
       title: 'Link the GPO to the Staff OU',
       targetMachine: 'server-01',
-      body: 'Link Staff Policy to the Staff OU so its settings apply to the users in that OU, then run gpupdate on WS01 and sign in as alice to see policy processing.',
+      body: 'Link Staff Policy to the Staff OU. To see policy processing, sign in to WS01 as CONTOSO\\alice and run gpupdate /target:user.',
       challengeBody: 'Link Staff Policy to the Staff OU.',
       code: 'New-GPLink -Name "Staff Policy" -Target "OU=Staff,DC=contoso,DC=local"',
       hint: 'In gpmc.msc, right-click the Staff OU → Link an Existing GPO → Staff Policy.',

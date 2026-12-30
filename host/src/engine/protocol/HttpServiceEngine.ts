@@ -538,7 +538,7 @@ export class HttpServiceEngine {
       destinationPort: requestPath.sourcePort,
       payload: responsePayload,
       correlationId
-    });
+    }, true);
     if (!reversePath.ok) {
       return { ok: false, error: error('HTTP_RESPONSE_UNREACHABLE', reversePath.error.message, reversePath.error.details) };
     }

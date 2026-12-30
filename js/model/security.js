@@ -1,63 +1,8 @@
-/* Security model:
- *   WS.local - local users and groups (lusrmgr.msc, *-LocalUser/*-LocalGroup, net user, net localgroup).
- *              A domain controller has no local SAM, so WS.local.available() is false after promotion.
- *   WS.sec   - password policy (local policy, or the Default Domain Policy on a DC).
- *   WS.fw    - Windows Defender Firewall profiles and rules (wf.msc, firewall.cpl, *-NetFirewallRule, netsh advfirewall).
- * State: local.users[], local.groups[], security.policy, firewall.profiles, firewall.rules[], firewall.networkCategory.
- * The built-in Administrator's password lives in system.adminPassword (the sign-in screen uses it). */
+/* Account policy, logon tokens and Windows Firewall for one machine. */
 (function () {
   'use strict';
   const WS = window.WS;
   const U = WS.util;
-
-  /* ---------------------------------------------------------------- local accounts */
-  const LOCAL_GROUPS = [
-    ['Access Control Assistance Operators', 579, 'Members of this group can remotely query authorization attributes and permissions for resources on this computer.'],
-    ['Administrators', 544, 'Administrators have complete and unrestricted access to the computer/domain', ['Administrator']],
-    ['Backup Operators', 551, 'Backup Operators can override security restrictions for the sole purpose of backing up or restoring files'],
-    ['Certificate Service DCOM Access', 574, 'Members of this group are allowed to connect to Certification Authorities in the enterprise'],
-    ['Cryptographic Operators', 569, 'Members are authorized to perform cryptographic operations.'],
-    ['Device Owners', 583, 'Members of this group can change system-wide settings.'],
-    ['Distributed COM Users', 562, 'Members are allowed to launch, activate and use Distributed COM objects on this machine.'],
-    ['Event Log Readers', 573, 'Members of this group can read event logs from local machine'],
-    ['Guests', 546, 'Guests have the same access as members of the Users group by default, except for the Guest account which is further restricted', ['Guest']],
-    ['Hyper-V Administrators', 578, 'Members of this group have complete and unrestricted access to all features of Hyper-V.'],
-    ['IIS_IUSRS', 568, 'Built-in group used by Internet Information Services.'],
-    ['Network Configuration Operators', 556, 'Members in this group can have some administrative privileges to manage configuration of networking features'],
-    ['OpenSSH Users', 585, 'Members of this group may connect to this computer using SSH.'],
-    ['Performance Log Users', 559, 'Members of this group may schedule logging of performance counters, enable trace providers, and collect event traces both locally and via remote access to this computer'],
-    ['Performance Monitor Users', 558, 'Members of this group can access performance counter data locally and remotely'],
-    ['Power Users', 547, 'Power Users are included for backwards compatibility and possess limited administrative powers'],
-    ['Print Operators', 550, 'Members can administer printers installed on domain controllers'],
-    ['RDS Endpoint Servers', 576, 'Servers in this group run virtual machines and host sessions where users RemoteApp programs and personal virtual desktops run. This group needs to be populated on servers running RD Connection Broker. RD Session Host servers and RD Virtualization Host servers used in the deployment need to be in this group.'],
-    ['RDS Management Servers', 577, 'Servers in this group can perform routine administrative actions on servers running Remote Desktop Services. This group needs to be populated on all servers in a Remote Desktop Services deployment. The servers running the RDS Central Management service must be included in this group.'],
-    ['RDS Remote Access Servers', 575, 'Servers in this group enable users of RemoteApp programs and personal virtual desktops access to these resources. In Internet-facing deployments, these servers are typically deployed in an edge network. This group needs to be populated on servers running RD Connection Broker. RD Gateway servers and RD Web Access servers used in the deployment need to be in this group.'],
-    ['Remote Desktop Users', 555, 'Members in this group are granted the right to logon remotely'],
-    ['Remote Management Users', 580, 'Members of this group can access WMI resources over management protocols (such as WS-Management via the Windows Remote Management service). This applies only to WMI namespaces that grant access to the user.'],
-    ['Replicator', 552, 'Supports file replication in a domain'],
-    ['Storage Replica Administrators', 582, 'Members of this group have complete and unrestricted access to all features of Storage Replica.'],
-    ['System Managed Accounts Group', 581, 'Members of this group are managed by the system.', ['DefaultAccount']],
-    ['Users', 545, 'Users are prevented from making accidental or intentional system-wide changes and can run most applications', ['NT AUTHORITY\\Authenticated Users', 'NT AUTHORITY\\INTERACTIVE']]
-  ];
-
-  WS.store.init('local', s => {
-    const machineSid = `S-1-5-21-${U.randInt(1e9, 4e9)}-${U.randInt(1e9, 4e9)}-${U.randInt(1e9, 4e9)}`;
-    const user = (name, rid, desc, enabled, extra) => Object.assign({ name, sid: `${machineSid}-${rid}`, fullName: '', description: desc, enabled, password: null, mustChange: false, cannotChange: false, neverExpires: true, builtin: true, created: new Date().toISOString(), lastLogon: null }, extra);
-    s.local = {
-      machineSid,
-      nextRid: 1000,
-      users: [
-        user('Administrator', 500, 'Built-in account for administering the computer/domain', true),
-        user('DefaultAccount', 503, 'A user account managed by the system.', false),
-        user('Guest', 501, 'Built-in account for guest access to the computer/domain', false, { cannotChange: true }),
-        user('WDAGUtilityAccount', 504, 'A user account managed and used by the system for Windows Defender Application Guard scenarios.', false, { neverExpires: false })
-      ],
-      groups: LOCAL_GROUPS.map(([name, rid, description, members]) => ({ name, sid: 'S-1-5-32-' + rid, description, members: (members || []).slice(), domainMembers: [], builtin: true }))
-    };
-    if (Array.isArray(s.local.groups)) for (const group of s.local.groups) {
-      if (!Array.isArray(group.domainMembers)) group.domainMembers = [];
-    }
-  });
 
   WS.store.init('security', s => {
     s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
@@ -66,18 +11,10 @@
     if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
   });
 
-  const L = () => WS.state.local;
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-  const stripMachine = n => String(n).replace(new RegExp('^(\\.|' + WS.sys.name + ')\\\\', 'i'), '');
-  const dcError = () => ({ ok: false, error: 'This computer is a domain controller. This snap-in cannot be used on a domain controller. Domain accounts are managed with the Active Directory Users and Computers snap-in.' });
-  const BAD_CHARS = /["/\\[\]:;|=,+*?<>@]/;
-
-  function findUser(name) { name = stripMachine(name); return L().users.find(u => ieq(u.name, name)) || null; }
-  function findGroup(name) { name = stripMachine(name); return L().groups.find(g => ieq(g.name, name)) || null; }
 
   function policy() {
-    if (WS.sys.isDC() && WS.state.ad && WS.state.ad.policy) return WS.state.ad.policy;
-    return WS.state.security.policy;
+    return WS.store.machineDomain('security').policy;
   }
   function checkPassword(pw, ctx = {}) {
     const p = policy();
@@ -95,7 +32,7 @@
 
   function memberLogonTokenSids(tokenSids = []) {
     const domainSids = memberDomainTokenSids(tokenSids);
-    return [...new Set([...domainSids, ...groupsForToken(domainSids).map(group => group.sid)])];
+    return [...new Set([...domainSids, ...WS.sam.groupsForToken(domainSids).map(group => group.sid)])];
   }
 
   const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544';
@@ -196,7 +133,7 @@
       const normalized = normalizePrivilegeSid(sid);
       if (normalized) token.delete(normalized);
     }
-    const policy = WS.state.security.userRights || {};
+    const policy = WS.store.machineDomain('security').userRights || {};
     const policyNames = Object.keys(policy).filter(name => /^Se[A-Za-z0-9]+Privilege$/i.test(name));
     const names = [...new Set([...Object.keys(DEFAULT_PRIVILEGE_ASSIGNMENTS), ...policyNames])];
     return names.sort((a, b) => a.localeCompare(b)).flatMap(name => {
@@ -524,7 +461,7 @@
 
   const CACHE_ITERATIONS = 120000;
   const CACHE_MAX = 50;
-  const cacheState = () => WS.state.domainLogonCache;
+  const cacheState = () => WS.store.machineDomain('domainLogonCache');
   const bytesToBase64 = bytes => {
     let binary = '';
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -549,7 +486,7 @@
   function enforceCachedLogonLimit(limit = cachedLogonLimit()) {
     const records = cacheState();
     if (records.length > limit) {
-      WS.state.domainLogonCache = records.slice(0, limit);
+      WS.store.setMachineDomain('domainLogonCache', records.slice(0, limit));
       WS.store.changed('security');
     }
     return cacheState();
@@ -574,7 +511,7 @@
     const records = cacheState().filter(item => !(item.domainDnsName === domainDnsName
       && (item.principalName === principalName || Array.isArray(item.loginNames) && item.loginNames.some(name => loginNames.includes(name)))));
     records.unshift(record);
-    WS.state.domainLogonCache = records.slice(0, count);
+    WS.store.setMachineDomain('domainLogonCache', records.slice(0, count));
     WS.store.changed('security');
     return { ok: true, cached: true };
   }
@@ -614,201 +551,6 @@
     } catch { return null; }
   }
 
-  function createUser(name, opts = {}) {
-    if (WS.sys.isDC()) return dcError();
-    name = String(name || '').trim();
-    if (!name) return { ok: false, error: 'You must enter a user name.' };
-    if (name.length > 20) return { ok: false, error: `The name provided is not a properly formed account name.` };
-    if (BAD_CHARS.test(name) || /^\.+$/.test(name)) return { ok: false, error: `The user name entered contains one or more of the following illegal characters: " / \\ [ ] : ; | = , + * ? < > @` };
-    if (findUser(name)) return { ok: false, code: 'UserExists', error: `The user ${name} already exists.` };
-    if (findGroup(name)) return { ok: false, code: 'GroupExists', error: `The account ${name} already exists as a group.` };
-    if (opts.password != null || !opts.noPassword) {
-      const bad = checkPassword(opts.password || '', { sam: name, displayName: opts.fullName, message: 'The password does not meet the password policy requirements. Check the minimum password length, password complexity and password history requirements.' });
-      if (bad) return { ok: false, code: 'InvalidPassword', error: bad };
-    }
-    const u = { name, sid: `${L().machineSid}-${L().nextRid++}`, fullName: opts.fullName || '', description: opts.description || '', enabled: opts.enabled !== false,
-      password: opts.password || '', mustChange: !!opts.mustChange, cannotChange: !!opts.cannotChange, neverExpires: !!opts.neverExpires, builtin: false,
-      created: new Date().toISOString(), lastLogon: null };
-    L().users.push(u);
-    findGroup('Users').members.push(name);
-    WS.evt.audit(4720, 'User Account Management', 'A user account was created.', [['New Account', [['Security ID', `${WS.sys.name}\\${name}`], ['Account Name', name], ['Account Domain', WS.sys.name]]]]);
-    WS.store.changed('local');
-    return { ok: true, user: u };
-  }
-  function deleteUser(name) {
-    if (WS.sys.isDC()) return dcError();
-    const u = findUser(name);
-    if (!u) return { ok: false, code: 'UserNotFound', error: `User ${name} was not found.` };
-    if (u.builtin) return { ok: false, error: 'Cannot perform this operation on built-in accounts.' };
-    L().users = L().users.filter(x => x !== u);
-    L().groups.forEach(g => { g.members = g.members.filter(m => !ieq(m, u.name)); });
-    WS.evt.audit(4726, 'User Account Management', 'A user account was deleted.', [['Target Account', [['Account Name', u.name], ['Account Domain', WS.sys.name]]]]);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function renameUser(name, newName) {
-    if (WS.sys.isDC()) return dcError();
-    const u = findUser(name);
-    if (!u) return { ok: false, code: 'UserNotFound', error: `User ${name} was not found.` };
-    newName = String(newName || '').trim();
-    if (!newName || BAD_CHARS.test(newName) || newName.length > 20) return { ok: false, error: 'The name provided is not a properly formed account name.' };
-    if (!ieq(name, newName) && (findUser(newName) || findGroup(newName))) return { ok: false, error: `The account ${newName} already exists.` };
-    L().groups.forEach(g => { g.members = g.members.map(m => ieq(m, u.name) ? newName : m); });
-    u.name = newName;
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function setUser(name, props) {
-    if (WS.sys.isDC()) return dcError();
-    const u = findUser(name);
-    if (!u) return { ok: false, code: 'UserNotFound', error: `User ${name} was not found.` };
-    for (const k of ['fullName', 'description', 'mustChange', 'cannotChange', 'neverExpires', 'profilePath', 'logonScript', 'homeDirectory']) if (k in props) u[k] = props[k];
-    if ('enabled' in props && u.enabled !== !!props.enabled) {
-      u.enabled = !!props.enabled;
-      WS.evt.audit(u.enabled ? 4722 : 4725, 'User Account Management', `A user account was ${u.enabled ? 'enabled' : 'disabled'}.`, [['Target Account', [['Account Name', u.name], ['Account Domain', WS.sys.name]]]]);
-    }
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function setPassword(name, pw) {
-    if (WS.sys.isDC() && !ieq(name, 'Administrator')) return dcError();
-    const u = findUser(name);
-    if (!u) return { ok: false, code: 'UserNotFound', error: `User ${name} was not found.` };
-    const bad = checkPassword(pw, { sam: u.name, displayName: u.fullName });
-    if (bad) return { ok: false, code: 'InvalidPassword', error: bad };
-    if (ieq(u.name, 'Administrator')) { WS.state.system.adminPassword = pw; WS.store.changed('system'); }
-    else u.password = pw;
-    u.passwordLastSet = new Date().toISOString();
-    WS.evt.audit(4724, 'User Account Management', "An attempt was made to reset an account's password.", [['Target Account', [['Account Name', u.name], ['Account Domain', WS.sys.name]]]]);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  /** Sign-in check: local account (or the domain on a DC, via WS.ad). */
-  function verify(name, pw) {
-    if (WS.sys.isDC() && WS.ad) return WS.ad.verify(name, pw);
-    const u = findUser(name);
-    if (!u) return { ok: false, error: 'The user name or password is incorrect. Try again.' };
-    const real = ieq(u.name, 'Administrator') ? WS.state.system.adminPassword : u.password;
-    if (real !== pw) return { ok: false, error: 'The user name or password is incorrect. Try again.' };
-    if (!u.enabled) return { ok: false, error: 'Your account has been disabled. Please see your system administrator.' };
-    u.lastLogon = new Date().toISOString();
-    return { ok: true, user: u.name, mustChange: u.mustChange };
-  }
-
-  function createGroup(name, description) {
-    if (WS.sys.isDC()) return dcError();
-    name = String(name || '').trim();
-    if (!name || BAD_CHARS.test(name) || name.length > 256) return { ok: false, error: 'The group name entered is not valid.' };
-    if (findGroup(name)) return { ok: false, code: 'GroupExists', error: `The group ${name} already exists.` };
-    if (findUser(name)) return { ok: false, error: `The account ${name} already exists as a user.` };
-    const g = { name, sid: `${L().machineSid}-${L().nextRid++}`, description: description || '', members: [], builtin: false };
-    L().groups.push(g);
-    WS.evt.audit(4731, 'Security Group Management', 'A security-enabled local group was created.', [['New Group', [['Group Name', name], ['Group Domain', WS.sys.name]]]]);
-    WS.store.changed('local');
-    return { ok: true, group: g };
-  }
-  function setGroup(name, props) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(name);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${name} was not found.` };
-    if ('description' in props) g.description = String(props.description || '');
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function renameGroup(name, newName) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(name);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${name} was not found.` };
-    if (g.builtin) return { ok: false, error: 'Cannot perform this operation on built-in accounts.' };
-    newName = String(newName || '').trim();
-    if (!newName || BAD_CHARS.test(newName) || newName.length > 256) return { ok: false, error: 'The group name entered is not valid.' };
-    if (!ieq(name, newName) && (findGroup(newName) || findUser(newName))) return { ok: false, error: `The account ${newName} already exists.` };
-    g.name = newName;
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function deleteGroup(name) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(name);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${name} was not found.` };
-    if (g.builtin) return { ok: false, error: 'Cannot perform this operation on built-in accounts.' };
-    L().groups = L().groups.filter(x => x !== g);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function addMember(group, member) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(group);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
-    const m = stripMachine(member);
-    const u = findUser(m);
-    const label = u ? u.name : m;
-    if (!u && !/^NT AUTHORITY\\/i.test(m)) return { ok: false, code: 'PrincipalNotFound', error: `Principal ${member} was not found.` };
-    if (g.members.some(x => ieq(x, label))) return { ok: false, code: 'MemberExists', error: `${WS.sys.name}\\${label} is already a member of group ${g.name}.` };
-    g.members.push(label);
-    WS.evt.audit(4732, 'Security Group Management', 'A member was added to a security-enabled local group.', [['Member', [['Account Name', label]]], ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function addDomainMember(group, sid, principalName) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(group);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
-    if (!/^S-1-5-21-(?:\d+-){2}\d+-\d+$/i.test(String(sid || '')) || !String(principalName || '').trim()) {
-      return { ok: false, code: 'PrincipalNotFound', error: 'A valid Domain SID and principal name are required.' };
-    }
-    if (!Array.isArray(g.domainMembers)) g.domainMembers = [];
-    if (g.domainMembers.some(item => ieq(item.sid, sid))) {
-      return { ok: false, code: 'MemberExists', error: `${principalName} is already a member of group ${g.name}.` };
-    }
-    g.domainMembers.push({ sid: String(sid), name: String(principalName) });
-    WS.evt.audit(4732, 'Security Group Management', 'A Domain security principal was added to a local security group.',
-      [['Member', [['Account Name', String(principalName)], ['Security ID', String(sid)]]],
-       ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function removeDomainMember(group, sid) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(group);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
-    if (!Array.isArray(g.domainMembers) || !g.domainMembers.some(item => ieq(item.sid, sid))) {
-      return { ok: false, code: 'MemberNotFound', error: `Domain principal ${sid} was not found in group ${g.name}.` };
-    }
-    g.domainMembers = g.domainMembers.filter(item => !ieq(item.sid, sid));
-    WS.evt.audit(4733, 'Security Group Management', 'A Domain security principal was removed from a local security group.',
-      [['Member', [['Security ID', String(sid)]]], ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-  function groupsForToken(tokenSids = []) {
-    const token = new Set(tokenSids.map(value => String(value).toLowerCase()));
-    return L().groups.filter(group => Array.isArray(group.domainMembers)
-      && group.domainMembers.some(member => token.has(String(member.sid).toLowerCase())));
-  }
-
-  function removeMember(group, member) {
-    if (WS.sys.isDC()) return dcError();
-    const g = findGroup(group);
-    if (!g) return { ok: false, code: 'GroupNotFound', error: `Group ${group} was not found.` };
-    const m = stripMachine(member);
-    if (!g.members.some(x => ieq(x, m))) return { ok: false, code: 'MemberNotFound', error: `Member ${member} was not found in group ${g.name}.` };
-    g.members = g.members.filter(x => !ieq(x, m));
-    WS.evt.audit(4733, 'Security Group Management', 'A member was removed from a security-enabled local group.', [['Member', [['Account Name', m]]], ['Group', [['Group Name', g.name], ['Group Domain', 'Builtin']]]]);
-    WS.store.changed('local');
-    return { ok: true };
-  }
-
-  WS.local = {
-    available: () => !WS.sys.isDC(),
-    users: () => L().users.slice().sort((a, b) => a.name.localeCompare(b.name)),
-    groups: () => L().groups.slice().sort((a, b) => a.name.localeCompare(b.name)),
-    user: findUser, group: findGroup,
-    createUser, deleteUser, renameUser, setUser, setPassword, verify,
-    createGroup, setGroup, renameGroup, deleteGroup, addMember, removeMember,
-    groupsOf: name => L().groups.filter(g => g.members.some(m => ieq(m, stripMachine(name)))).map(g => g.name),
-    addDomainMember, removeDomainMember, groupsForToken
-  };
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, tokenPrivileges: resolveTokenPrivileges,
@@ -817,7 +559,7 @@
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
     currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,
     userRightAllows(allowRight, denyRight, principalGroups = [], defaultAllowedGroups = null) {
-      const rights = WS.state.security.userRights || {};
+      const rights = WS.store.machineDomain('security').userRights || {};
       const normalize = value => String(value || '').replace(/^[*]/, '').toLowerCase();
       const token = new Set(principalGroups.map(normalize));
       const denied = rights[denyRight];
@@ -854,7 +596,7 @@
         policy.allow, policy.deny, tokenSids, policy.defaultAllowedGroups || null
       );
       if (!allowed) {
-        const rights = WS.state.security.userRights || {};
+        const rights = WS.store.machineDomain('security').userRights || {};
         const denied = Array.isArray(rights[policy.deny])
           && rights[policy.deny].some(value => tokenSids.some(sid => String(sid).replace(/^[*]/, '').toLowerCase() === String(value).replace(/^[*]/, '').toLowerCase()));
         return {
@@ -871,7 +613,7 @@
       };
     },
     setPolicy(props) {
-      const p = WS.state.security.policy;
+      const p = WS.store.machineDomain('security').policy;
       for (const k of Object.keys(p)) if (k in props) p[k] = typeof p[k] === 'boolean' ? !!props[k] : Math.max(0, +props[k] || 0);
       WS.store.changed('security');
       return { ok: true };
@@ -962,7 +704,7 @@
     s.firewall = { networkCategory: 'Public', profiles: { Domain: defaultProfile(), Private: defaultProfile(), Public: defaultProfile() }, rules: BASE_RULES.map(mkRule) };
   });
 
-  const FW = () => WS.state.firewall;
+  const FW = () => WS.store.machineDomain('firewall');
   const PROFILES = ['Domain', 'Private', 'Public'];
   /** A profile with the newer settings filled in (older saved states lack them). */
   function profile(name) {
@@ -1155,7 +897,7 @@
       FW().rules = rules;
       FW().profiles = { Domain: defaultProfile(), Private: defaultProfile(), Public: defaultProfile() };
       if (WS.features.isInstalled('FS-FileServer')) WS.fw.setGroupEnabled('File and Printer Sharing', true);
-      if (WS.state.system.rdpEnabled) WS.fw.setGroupEnabled('Remote Desktop', true);
+      if (WS.sys.view().rdpEnabled) WS.fw.setGroupEnabled('Remote Desktop', true);
       WS.store.changed('firewall');
       return { ok: true };
     },

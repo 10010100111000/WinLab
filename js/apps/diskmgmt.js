@@ -468,7 +468,7 @@
   function driverTab(date) {
     return h('div',
       F.row('Driver Provider:', F.value('Microsoft'), { labelWidth: 110 }), F.row('Driver Date:', F.value(date), { labelWidth: 110 }),
-      F.row('Driver Version:', F.value(`10.0.${WS.state.system.build || 26100}.1`), { labelWidth: 110 }), F.row('Digital Signer:', F.value('Microsoft Windows'), { labelWidth: 110 }),
+      F.row('Driver Version:', F.value(`10.0.${WS.sys.view().build || 26100}.1`), { labelWidth: 110 }), F.row('Digital Signer:', F.value('Microsoft Windows'), { labelWidth: 110 }),
       h('div.dm-drvbtns', F.button('Driver Details', () => {}, { disabled: true }), F.button('Update Driver', () => {}, { disabled: true }),
         F.button('Roll Back Driver', () => {}, { disabled: true }), F.button('Disable Device', () => {}, { disabled: true }), F.button('Uninstall Device', () => {}, { disabled: true })));
   }

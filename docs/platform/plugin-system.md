@@ -1,66 +1,66 @@
-# 微内核与插件解耦架构
+# 全插件化机器基座与扩展架构
 
 > 返回总入口：[docs/README.md](../README.md)  
-> 代码位置：`host/src/engine/plugins/PluginRegistry.ts`、`js/core/plugins.js`
+> 代码位置：`host/src/engine/plugins/PluginRegistry.ts`、`host/src/engine/world/`、`host/src/engine/machine/`
 
 ---
 
-## 1. 为什么必须解耦
+## 1. 为什么必须全插件化
 
-随着模拟能力不断增加（AD、DNS、GPO、Kerberos、ACL、Privilege、IIS、Hyper-V、红队工具、Linux 节点），如果全部硬编码进核心文件，会导致：
-1. 核心代码无限膨胀，修改一处牵连全局；
-2. 用户做一个简单实验也要下载大量无关的 JS/CSS。
+WinLab 的机器能力涵盖网络接口/路由、防火墙、DNS、AD DS、Kerberos KDC、SMB、DHCP、IIS、红队工具与 Linux 节点。如果继续在核心大文件或 `LabEngineBundle.ts` 里硬编码全量实例化：
+1. 每台机器无论装没装角色都被迫背负全部引擎逻辑，耦合严重；
+2. 新增一个服务、端口协议、预配置动作或校验规则都要改多处核心 `switch`；
+3. 首屏包体与初始化成本不断膨胀。
 
-解决方案采用 **微内核（Core）+ 按需能力插件（Capability Modules）**：
-- **Core（常驻）**：窗口管理、基础文件系统/注册表、PowerShell 解析与管道、网络骨架、身份 Token、通用 MMC/属性页/选择器控件、插件注册表。
-- **Capability Modules（按需）**：每个实验在 `lab.json` 中通过 `capabilities: ["ad", "dns", ...]` 声明依赖，只加载用到的模块。
-
----
-
-## 2. 外层平台插件注册表（`hostPlugins`）
-
-自定义 Check 使用 `type: custom`，声明 handler、capability、parameters 和 label。处理器注册时传入所属能力，校验器按当前实验清单和注册归属双重核对。处理器收到实验记录及参数的副本，其修改不会影响后续校验。未启用、未注册或执行异常均返回逐条失败结果，重复注册报错。处理器代码可缓存，执行权限按每次请求决定。
-
-自定义 Host 开局动作使用 `action: custom`，声明 handler、capability 和 parameters。`prepareLabRecordFromSpec` 按声明顺序处理动作，插件只修改尚未发布的草稿。全部动作完成并通过记录校验后，重置入口用原子事务保存实验并清理快照。插件失败时丢弃草稿。处理器不得自行持久化或触发外部副作用。同步 builder 遇到自定义动作明确报错，调用方应使用异步准备入口。
-
-### P0.3 能力与生命周期约定
-
-| 输入 | 可选扩展的可见范围 |
-| --- | --- |
-| 独立桌面、旧版挂载消息未传 labCapabilities | 保留全开兼容行为 |
-| 实验预设省略 capabilities | LabPackageSpecSchema 默认提供 ad、dns |
-| 显式空数组 | 保留核心功能，关闭带能力标记的扩展 |
-| 非空数组 | 仅启用列出的能力，忽略大小写 |
-
-消息中的 capabilities 表示通信协议能力，labCapabilities 表示实验扩展。后者必须保留空数组。能力过滤只管理扩展入口，业务授权仍由 Host 校验。
-
-Host 缓存加载结果，失败可重试。isCapabilityLoaded 只能说明代码已加载。异步加载返回后检查挂载是否已取消。Guest 每次挂载使用新 iframe，插槽查询按当前清单过滤。已注册命令与应用仍依赖 iframe 销毁释放，暂不支持在原桌面热卸载。
-
-P0.6 接入自定义 Check 和 Provision 分派时，按当前实验核对处理器所属能力，停用后拒绝旧回调。验收需在同一 Host 内切换 A → B → A，确认 B 无法执行 A 专有动作，返回 A 后动作只执行一次。
-
-位于 [PluginRegistry.ts](../../host/src/engine/plugins/PluginRegistry.ts)：
-- **`registerCapabilityModule(id, () => import('...'))`** + **`loadCapabilities(ids)`**：动态分包懒加载，内置并发去重。
-- **`registerCheckHandler(type, fn)`**：插件可注册专属自动验证规则，无需把 `LabEvaluator.ts` 写成超大 `switch`。
-- **`registerProvisionHandler(action, fn)`**：插件可注册专属开局预置动作。
+因此采用 **微内核（`LabWorld` + `MachineKernel`）+ 统一 6 类插件体系**，一切机器能力按角色与实验 `capabilities` 声明式挂载、按需懒加载。
 
 ---
 
-## 3. Windows 桌面端插件注册表（`WS.plugins`）
+## 2. `MachineKernel` 微内核职责
 
-位于 [js/core/plugins.js](../../js/core/plugins.js)，通过 `RuntimeInitPayload.labCapabilities` 接收当前实验开启的能力：
+每台 `Machine` 对象只包含最薄的内核骨架，不写死任何具体 Windows 角色或协议：
 
-| 机制 | API | 作用 |
-| :--- | :--- | :--- |
-| 能力门控 | `WS.plugins.hasCapability(cap)` | 未声明的能力模块不注册、不显示（独立模式默认全开） |
-| PowerShell 命令注册 | `WS.plugins.registerCmdlet(def)` | 新增命令独立成文件并注册，**0 修改** `ps-runtime.js` |
-| 原生终端命令注册 | `WS.plugins.registerNative(name, fn, meta)` | 新增 `icacls` / `takeown` 等原生命令，**0 修改** `natives.js` |
-| 图形应用点击懒加载 | `WS.plugins.registerLazyApp(def)` | 核心仅存元数据，用户点击图标/运行命令时才加载 JS 与 CSS |
-| 局部界面插槽（Slots） | `WS.plugins.registerSlot` / `resolveSlotTabs` | 已接入 [aduc-properties.js](../../js/apps/aduc-properties.js)（`aduc.object.properties`）与 [explorer.js](../../js/apps/explorer.js)（`fs.item.properties`），样板插件见 [security-acl-tab.js](../../js/plugins/security-acl-tab.js) |
+- **电源与生命周期**：`boot()`（激活网络栈 → 按依赖拓扑启动 `auto` 服务插件 → 绑定监听端口）、`shutdown()`（逆序停止服务释放端口 → 清空本机 RAM 运行态）。
+- **网络栈挂点（`machine.net`）**：管理 NIC、IP/掩码、静态/默认路由与防火墙过滤钩子，并接入 `VirtualNetwork`。
+- **端口监听表（`machine.ports`）**：统一管理 TCP/UDP 端口绑定、冲突检测与入站请求分发（`dispatch(proto, port, packet)`）。
+- **服务管理器（`machine.services`）**：管理服务注册、依赖关系、启停与状态迁移。
+- **角色管理器（`machine.roles`）**：管理已安装角色清单，负责在安装/卸载时挂载或移除对应插件。
+- **事件总线（`machine.events`）**：发布细粒度变更事件供 UI 与持久化队列订阅。
 
 ---
 
-## 4. 新增能力的开发约定（绞杀者模式）
+## 3. 统一 6 类插件插槽（`PluginRegistry`）
 
-1. **老代码稳定不动，新能力一律走插件注册**，禁止往核心文件堆砌业务 `switch`。
-2. **逻辑下沉共享**：底层能力写在独立引擎服务里，PowerShell、GUI、Provisioner 三端共用同一份实现。
-3. **重型视图必须懒加载**：参考 [BloodHoundModal.tsx](../../host/src/components/bloodhound/BloodHoundModal.tsx) 的 `React.lazy` 独立分包方式，确保首屏体积恒定。
+合并原 `hostPlugins` 与 `WS.plugins` 两套割裂体系，由 `PluginRegistry` 统一管理注册、按需加载与 `capabilities` 门控：
+
+| 插件类型 | 核心职责 | 挂载与生效时机 | 典型示例 |
+| :--- | :--- | :--- | :--- |
+| **1. `NetworkPlugin`** | NIC、IP/掩码、静态/默认路由、DHCP 行为、防火墙入站/出站过滤钩子 | `machine.boot()` 第一阶段生效并注册进 `VirtualNetwork` | `static-nic`、`dhcp-client`、`windows-firewall`、`router` |
+| **2. `ServicePlugin`** | 定义服务名、依赖、启动类型、启停钩子，以及**需要监听的 TCP/UDP 端口与协议处理器** | 所属角色安装时注册；`start()` 向 `machine.ports` 绑定端口，`stop()` 自动释放端口 | `dns-server`(53)、`kdc`(88)、`ntds-ldap`(389/636)、`smb-server`(445)、`iis-http`(80/443) |
+| **3. `RolePlugin`** | 能力组合包：打包一组 `ServicePlugin` + 持久化存储切片 + 默认预配置 + 校验规则 + 工具入口 | 实验声明 `capabilities` 或在机器上安装角色时动态 `import()` 加载 | `ad-ds`、`dns`、`file-server`、`dhcp`、`iis` |
+| **4. `ProvisionActionPlugin`** | 实验开局/重置时的声明式动作处理器 | `UnifiedProvisioner` Stage 2 按声明顺序执行 | `machine.setIdentity`、`machine.installRoles`、`network.addRoute`、`ad.createForest`、`fs.writeFile` |
+| **5. `CheckPlugin`** | 无状态实验自动校验规则 | `LabEvaluator` 执行 `Check` 时实时调用，按当前实验 `capabilities` 核对归属 | `ad.userExists`、`dns.recordExists`、`custom` |
+| **6. `ToolPlugin`** | PowerShell Cmdlet、原生终端命令、GUI 应用与属性页插槽（Slots） | 按当前 `activeMachine` 已安装角色与实验 `capabilities` 动态暴露 | `Get-ADUser`、`aduc`、`dnsmgmt`、`security-acl-tab` |
+
+---
+
+## 4. 能力门控（`capabilities`）与生命周期约定
+
+| 实验 `capabilities` 配置 | 可选扩展可见范围 |
+| :--- | :--- |
+| 省略 `capabilities` | `LabPackageSpecSchema` 默认启用基础核心集（如 `['ad-ds', 'dns']`） |
+| 显式空数组 `[]` | 仅保留内核基础功能，关闭所有带能力标记的扩展 |
+| 非空数组 `[...]` | 仅启用列出的能力（忽略大小写） |
+
+- **懒加载与去重**：`registerCapabilityModule(id, () => import('...'))` + `loadCapabilities(ids)` 内置并发去重与失败可重试。
+- **隔离执行权限**：代码模块加载后可缓存在内存，但**每次执行 Check / Provision / Tool 时都必须核对当前实验与当前机器的启用清单**，切换实验（A → B → A）时不得串用旧实验专有处理器。
+- **自定义 Provision 原子性**：插件动作只修改尚未发布的草稿状态，全部动作通过 schema 校验后统一原子落盘，失败直接丢弃草稿。
+
+---
+
+## 5. 开发约定
+
+1. **新能力一律走插件注册**：禁止往 `MachineKernel`、`LabEvaluator`、`LabProvisioner`、`ps-runtime.js` 等核心文件堆砌业务 `switch`。
+2. **端口由服务托管**：协议引擎不得私自写死全局监听，必须通过所属 `ServicePlugin` 在 `start()` 时绑定 `machine.ports`，`stop()` 时解绑，保证停服后网络端口真实不可达。
+3. **逻辑下沉共享**：核心业务写在插件服务中，GUI、PowerShell 与 `ProvisionActionPlugin` 共用同一份实现。
+4. **重型视图懒加载**：如图引擎（BloodHound）与重型管理工具必须动态分包加载，控制首屏体积。

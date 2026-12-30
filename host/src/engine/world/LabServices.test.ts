@@ -1,0 +1,98 @@
+import 'fake-indexeddb/auto';
+import { describe, expect, it } from 'vitest';
+import { FIRST_DOMAIN_LAB } from '../../labs/presets/first-domain';
+import { LabRepository } from '../../storage/LabRepository';
+import { createPluginRegistry } from '../plugins/PluginRegistry';
+import { registerBuiltinPlugins } from '../plugins/builtinPlugins';
+import { UnifiedProvisioner } from '../provisioning/UnifiedProvisioner';
+import { InMemoryPersistenceDriver } from './PersistenceQueue';
+import type { WorldPersistentSnapshot } from './LabWorld';
+import { LabServices } from './LabServices';
+
+describe('LabServices machine-bound clients', () => {
+  it('authenticates local interactive logon via real MachineSamEngine with real SID and rejects wrong password', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+    const provisioner = new UnifiedProvisioner(registry);
+    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
+
+    const repository = new LabRepository();
+    const services = new LabServices(world, repository, FIRST_DOMAIN_LAB);
+    const client = services.clientFor(world.getMachine('server-01')!);
+
+    // Valid credential seeded from FIRST_DOMAIN_LAB
+    const okResp = await client.auth({
+      operation: 'interactive.logon',
+      arguments: { username: 'Administrator', password: 'Password123!' }
+    });
+    expect(okResp.ok).toBe(true);
+    const result = okResp.result as {
+      authority: string;
+      logonId: string;
+      principal: { sid: string; username: string };
+    };
+    expect(result.authority).toBe('local');
+    expect(result.logonId).toBeTruthy();
+    expect(result.principal.sid).toMatch(/^S-1-5-21-/);
+    expect(result.principal.sid).not.toBe('S-1-5-21-0-0-0-500');
+
+    // Wrong password must fail authentication cleanly
+    const badResp = await client.auth({
+      operation: 'interactive.logon',
+      arguments: { username: 'Administrator', password: 'WrongPassword!' }
+    });
+    expect(badResp.ok).toBe(false);
+
+    await repository.close();
+  });
+
+  it('serves local machine requests and rejects direct remote targets', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+    const provisioner = new UnifiedProvisioner(registry);
+    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
+
+    const repository = new LabRepository();
+    const services = new LabServices(world, repository, FIRST_DOMAIN_LAB);
+    const client = services.clientFor(world.getMachine('server-01')!);
+
+    // Public directory metadata call succeeds
+    const dirResp = await client.directory({
+      operation: 'domain.list',
+      arguments: {}
+    });
+    expect(dirResp.ok).toBe(true);
+
+    // Unauthenticated directory object read is properly gated (AuthenticationRequired, NOT RuntimeNotReady)
+    const gatedResp = await client.directory({
+      operation: 'object.search',
+      arguments: { filter: '(objectClass=user)' }
+    });
+    expect(gatedResp.ok).toBe(false);
+    expect((gatedResp.error as { code?: string }).code).toBe('AuthenticationRequired');
+
+    // Machine projection works
+    const machineResp = await client.machine({
+      operation: 'machine.get-state',
+      arguments: {}
+    });
+    expect(machineResp.ok).toBe(true);
+    const remoteResp = await client.machine({
+      operation: 'machine.get-state',
+      target: { machineId: 'another-machine' },
+      arguments: {}
+    });
+    expect(remoteResp).toMatchObject({ ok: false, error: { code: 'InvalidReference' } });
+
+    // LSASS session listing works
+    const secResp = await client.security({
+      operation: 'lsass.sessions.list',
+      arguments: {}
+    });
+    expect(secResp.ok).toBe(true);
+
+    await repository.close();
+  });
+});

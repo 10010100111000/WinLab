@@ -104,7 +104,7 @@ export class CldapEngine {
       const reverse = await this.network.deliverUdp(labId, {
         sourceMachineId: path.destinationMachineId, sourcePort: 389, destinationAddress: path.sourceAddress,
         destinationPort: path.sourcePort, payload: response, correlationId
-      });
+      }, true);
       if (!reverse.ok) return fail('CLDAP_TRANSPORT_FAILURE', reverse.error.message, { causeCode: reverse.error.code });
       if (reverse.result.sourceMachineId !== path.destinationMachineId || reverse.result.sourceAddress !== path.destinationAddress
         || reverse.result.destinationMachineId !== callerMachineId || reverse.result.destinationAddress !== path.sourceAddress

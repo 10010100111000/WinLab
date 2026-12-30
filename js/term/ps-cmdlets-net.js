@@ -23,7 +23,7 @@
 
   /* ================================================================ adapters and IP */
   function isHostedNetwork() {
-    return !!(WS.runtime && WS.runtime.hosted);
+    return true;
   }
   function throwSharedError(ctx, error, cls = 'NetworkEngine') {
     const code = error && error.code ? error.code : 'NetworkEngineError';
@@ -36,7 +36,7 @@
     });
   }
   function adaptersFor(ctx, p, cls = 'MSFT_NetAdapter') {
-    if (isHostedNetwork()) {
+    {
       ctx.throw({
         message: 'This cmdlet has not been migrated to the shared Lab Network Engine.',
         category: 'NotImplemented',
@@ -47,7 +47,7 @@
     return selectAdapters(WS.net.adapters(), ctx, p, cls);
   }
   async function adaptersForCommand(ctx, p, cls = 'MSFT_NetAdapter') {
-    if (!isHostedNetwork()) return adaptersFor(ctx, p, cls);
+
     let interfaceData, routeData;
     try {
       [interfaceData, routeData] = await Promise.all([
@@ -156,7 +156,7 @@
       if (!a) return;
       if (!U.isValidIp(p.IPAddress)) return cimError(ctx, 'The parameter is incorrect.\\n', { cls: 'MSFT_NetIPAddress', code: 87 });
       const prefix = p.PrefixLength || 24;
-      if (isHostedNetwork()) {
+      {
         if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
         let previousDefault = null;
         try {
@@ -189,14 +189,6 @@
         }
         return;
       }
-
-      if (!a.dhcp && a.ip === p.IPAddress) return cimError(ctx, 'Instance MSFT_NetIPAddress already exists', { cls: 'MSFT_NetIPAddress', code: 5010, category: 'ResourceExists' });
-      if (!a.dhcp && a.gateway && p.DefaultGateway) return cimError(ctx, 'Instance DefaultGateway already exists', { cls: 'MSFT_NetRoute', code: 1, category: 'InvalidArgument' });
-      if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
-      const result = WS.net.setStatic(a.name, { ip: p.IPAddress, prefix, gateway: p.DefaultGateway || (a.dhcp ? null : a.gateway) });
-      if (!result.ok) return cimError(ctx, result.error, { cls: 'MSFT_NetIPAddress', code: 87 });
-      const objects = ipObjs(WS.net.adapter(a.name)).filter(item => item.AddressFamily === 'IPv4');
-      for (const store of ['ActiveStore', 'PersistentStore']) for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
     } });
   cmdlet({ name: 'Remove-NetIPAddress', module: 'NetTCPIP', shouldProcess: true, impact: 'High', synopsis: 'Removes an IP address and its configuration.',
     params: { IPAddress: { type: 'string[]', pos: 0, pipe: 'name' }, InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: {}, PrefixLength: { type: 'int' }, DefaultGateway: {}, PassThru: { type: 'switch' } },
@@ -210,7 +202,7 @@
           continue;
         }
         if (p.AddressFamily && /6/.test(p.AddressFamily)) continue;
-        if (isHostedNetwork()) {
+        {
           for (const assignment of selected) {
             if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
             try {
@@ -251,17 +243,17 @@
     async process(ctx, p) {
       const rows = [];
       for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) for (const fam of ['IPv6', 'IPv4']) {
-        if (isHostedNetwork() && fam === 'IPv6') continue;
+        if ((fam === 'IPv6')) continue;
         rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
       }
-      if (!isHostedNetwork() && !p.InterfaceAlias && !p.InterfaceIndex) for (const fam of ['IPv6', 'IPv4']) rows.push({ ifIndex: 1, InterfaceAlias: LOOP.name, AddressFamily: fam, NlMtu: 4294967295, InterfaceMetric: 75, Dhcp: 'Disabled', ConnectionState: 'Connected', PolicyStore: 'ActiveStore' });
+
       for (const row of rows) if (!p.AddressFamily || p.AddressFamily === row.AddressFamily) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', row));
     } });
   cmdlet({ name: 'Set-NetIPInterface', module: 'NetTCPIP', shouldProcess: true, params: { InterfaceAlias: { type: 'string[]', pos: 0, alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'], pipe: 'name' }, AddressFamily: {}, Dhcp: { type: 'enum', values: ['Enabled', 'Disabled'], enumType: 'Dhcp' }, InterfaceMetric: { type: 'int' }, NlMtuBytes: { type: 'int' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!(await ctx.confirm('Set', `NetIPInterface -InterfaceIndex ${a.ifIndex} -Store Active`))) continue;
-        if (isHostedNetwork()) {
+        {
           if (p.Dhcp === 'Enabled') ctx.throw({ message: 'DHCP Client configuration is not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
           if (p.InterfaceMetric != null || p.NlMtuBytes != null) ctx.throw({ message: 'Interface metrics and MTU configuration are not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
           continue;
@@ -277,7 +269,7 @@
       for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!a.enabled) continue;
         const o = {
-          InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, InterfaceDescription: a.description, 'NetProfile.Name': WS.sys.isDC() ? WS.state.system.domain : 'Network',
+          InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, InterfaceDescription: a.description, 'NetProfile.Name': WS.sys.isDC() ? WS.sys.view().domain : 'Network',
           IPv4Address: (a.addresses || []).map(address => address.address).join('\n') || a.ip || '', IPv6DefaultGateway: '', IPv4DefaultGateway: a.gateway || '', DNSServer: (a.dnsServers.length ? a.dnsServers : []).join('\n')
         };
         if (p.Detailed) Object.assign(o, { ComputerName: WS.sys.name, 'NetAdapter.LinkLayerAddress': a.mac, 'NetAdapter.Status': WS.net.status(a), 'NetProfile.NetworkCategory': WS.fw.activeProfile() === 'Domain' ? 'DomainAuthenticated' : WS.fw.activeProfile(), 'NetIPv4Interface.DHCP': a.dhcp ? 'Enabled' : 'Disabled' });
@@ -295,20 +287,15 @@
       for (const a of await adaptersForCommand(ctx, p)) {
         if (!(await ctx.confirm(verb, `${verb}-NetAdapter '${a.name}'`, { impact: verb === 'Disable' ? 'High' : 'Medium' }))) continue;
         try {
-          if (isHostedNetwork()) {
+          {
             if (verb === 'Disable' || verb === 'Enable') {
               await WS.net.shared.setAdminState(a.sharedInterfaceId, verb === 'Enable' ? 'up' : 'down');
             } else {
               ctx.throw({ message: verb + '-NetAdapter is not implemented for shared Lab NICs.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,' + name });
             }
-          } else {
-            const result = fn(a, p);
-            if (result && !result.ok) cimError(ctx, result.error, { cls: 'MSFT_NetAdapter', code: 183 });
           }
           if (p.PassThru) {
-            const updated = isHostedNetwork()
-              ? (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }))[0]
-              : WS.net.adapter(p.NewName || a.name);
+            const updated = ((await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }))[0]);
             if (updated) ctx.out(adapterObj(updated));
           }
         } catch (error) {
@@ -366,7 +353,7 @@
       for (const adapter of await dnsClientAdapters(ctx, p)) {
         if (!(await ctx.confirm('Set', adapter.name))) continue;
         try {
-          if (isHostedNetwork()) {
+          {
             if (p.RegisterThisConnectionsAddress != null) ctx.throw({ message: 'Dynamic DNS registration is not implemented until the DNS Service Engine is available.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClient' });
             if (p.ConnectionSpecificSuffix != null) {
               await WS.net.shared.setDns(adapter.sharedInterfaceId, {
@@ -377,10 +364,6 @@
               const updated = (await dnsClientAdapters(ctx, { InterfaceAlias: [adapter.name] }))[0];
               if (updated) ctx.out(dnsClientObj(updated));
             }
-          } else {
-            const result = WS.net.setDnsClient(adapter.name, { ...(p.ConnectionSpecificSuffix != null ? { suffix: p.ConnectionSpecificSuffix } : {}), ...(p.RegisterThisConnectionsAddress != null ? { register: p.RegisterThisConnectionsAddress } : {}) });
-            if (!result.ok) cimError(ctx, result.error, { cls: 'MSFT_DNSClient', code: 87 });
-            else if (p.PassThru) ctx.out(dnsClientObj(adapter));
           }
         } catch (error) {
           cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClient', code: 87 });
@@ -398,9 +381,9 @@
       const rows = [];
       for (const adapter of await adaptersForCommand(ctx, p, 'MSFT_DNSClientServerAddress')) {
         rows.push(mk(adapter.name, adapter.ifIndex, 'IPv4', adapter.dnsServers.slice()));
-        if (!isHostedNetwork()) rows.push(mk(adapter.name, adapter.ifIndex, 'IPv6', []));
+
       }
-      if (!isHostedNetwork() && !p.InterfaceAlias && !p.InterfaceIndex) rows.push(mk(LOOP.name, 1, 'IPv4', []), mk(LOOP.name, 1, 'IPv6', ['fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3']));
+
       ctx.outMany(rows.filter(row => !p.AddressFamily || p.AddressFamily.includes(row.AddressFamily === 2 ? 'IPv4' : 'IPv6')));
     } });
   cmdlet({ name: 'Set-DnsClientServerAddress', module: 'DnsClient', shouldProcess: true, synopsis: 'Sets DNS server addresses associated with the TCP/IP properties on an interface.',
@@ -412,12 +395,9 @@
         const bad = (p.ServerAddresses || []).find(address => !U.isValidIp(address));
         if (bad) { cimError(ctx, 'The parameter is incorrect.', { cls: 'MSFT_DNSClientServerAddress', code: 87 }); continue; }
         try {
-          if (isHostedNetwork()) {
+          {
             if (p.ResetServerAddresses) ctx.throw({ message: 'Resetting DNS servers from DHCP is not supported until the DHCP Engine is implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClientServerAddress' });
             await WS.net.shared.setDns(adapter.sharedInterfaceId, { dnsServers: p.ServerAddresses });
-          } else {
-            const result = WS.net.setDnsServers(adapter.name, p.ResetServerAddresses ? null : p.ServerAddresses);
-            if (!result.ok) cimError(ctx, result.error, { cls: 'MSFT_DNSClientServerAddress', code: 87 });
           }
         } catch (error) {
           cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClientServerAddress', code: 87 });
@@ -444,11 +424,11 @@
       let name = p.Name.replace(/\.$/, '');
       if (U.isValidIp(name)) { name = name.split('.').reverse().join('.') + '.in-addr.arpa'; type = 'PTR'; }
       const fail = (msg, code) => ctx.error({ message: p.Name + ' : ' + msg, category: msg === 'DNS name does not exist' ? 'ResourceUnavailable' : 'OperationTimeout', target: p.Name, exception: 'Win32Exception', id: code + ',Microsoft.DnsClient.Commands.ResolveDnsName' });
-      if (isHostedNetwork()) {
+      {
         if (type === 'ANY') return fail('The ANY query type is not supported by DNS v1.', 'DNS_NOT_SUPPORTED');
         if (p.Server && p.Server[0] && !U.isValidIp(p.Server[0])) return fail('The Server parameter must be an IPv4 address.', 'DNS_INVALID_NAME');
         const queryTypes = type === 'A_AAAA' ? ['A', 'AAAA'] : [type];
-        const suffixes = [WS.state.system.domain].filter(Boolean);
+        const suffixes = [WS.sys.view().domain].filter(Boolean);
         const candidates = name.includes('.') ? [name] : [...suffixes.map(suffix => name + '.' + suffix), name];
         for (const candidate of candidates) {
           const answers = [];
@@ -515,28 +495,6 @@
         }
         return fail('DNS name does not exist', 'DNS_ERROR_RCODE_NAME_ERROR');
       }
-
-      if ((type === 'A' || type === 'A_AAAA') && !p.Server && !p.DnsOnly) {
-        const r = WS.net.resolve(name);
-        if (!r.ok) return fail(r.error === 'timeout' ? 'This operation returned because the timeout period expired' : 'DNS name does not exist', r.error === 'timeout' ? 'ERROR_TIMEOUT' : 'DNS_ERROR_RCODE_NAME_ERROR');
-        for (const al of r.aliases || []) ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_CNAME', { Name: al, Type: 'CNAME', TTL: 3600, Section: 'Answer', NameHost: r.name }));
-        for (const ip of r.addresses) ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_A', { Name: r.name, Type: 'A', TTL: r.source === 'dns' ? 1200 : 0, Section: 'Answer', IPAddress: ip, IP4Address: ip }));
-        return;
-      }
-      const server = p.Server ? p.Server[0] : WS.net.dnsServers()[0];
-      if (!server) return fail('This operation returned because the timeout period expired', 'ERROR_TIMEOUT');
-      const suffixes = [WS.state.system.domain].filter(Boolean);
-      const cands = name.includes('.') ? [name] : [...suffixes.map(s => name + '.' + s), name];
-      let r = null;
-      for (const c of cands) { r = WS.net.queryServer(U.isValidIp(server) ? server : (WS.net.resolve(server).ip || server), c, type === 'A_AAAA' ? 'A' : type); if (r.status !== 'nxdomain') break; }
-      if (r.status === 'timeout') return fail('This operation returned because the timeout period expired', 'ERROR_TIMEOUT');
-      if (r.status === 'nxdomain' || !r.records.length) return fail('DNS name does not exist', 'DNS_ERROR_RCODE_NAME_ERROR');
-      for (const rec of r.records) {
-        const d = typeof rec.data === 'string' ? rec.data.replace(/\.$/, '') : rec.data;
-        const base = { Name: rec.name.replace(/\.$/, ''), Type: rec.type, TTL: rec.ttl || 3600, Section: 'Answer' };
-        const extra = { A: { IPAddress: d }, PTR: { NameHost: d }, CNAME: { NameHost: d }, NS: { NameHost: d }, MX: { NameExchange: d, Preference: rec.preference }, SRV: { NameTarget: d, Priority: rec.priority, Weight: rec.weight, Port: rec.port }, SOA: rec.type === 'SOA' ? { PrimaryServer: d.primary.replace(/\.$/, ''), NameAdministrator: d.responsible.replace(/\.$/, ''), SerialNumber: d.serial || 1 } : {}, TXT: { Strings: [d] } }[rec.type] || {};
-        ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_' + rec.type, { ...base, ...extra }));
-      }
     } });
 
 
@@ -557,14 +515,7 @@
   ] } });
 
   async function hostedDnsServer(ctx) {
-    if (!isHostedNetwork()) {
-      ctx.throw({
-        message: 'DnsServer administration cmdlets currently require the Hosted Protocol Service Engine.',
-        category: 'NotImplemented',
-        exception: 'NotSupportedException',
-        id: 'HostedDnsRequired,' + ctx.name
-      });
-    }
+
     let services;
     try {
       services = await WS.protocol.dns.listServices();
@@ -855,9 +806,7 @@
     return !!match && U.isValidIp(match[1]) && Number(match[2]) >= 0 && Number(match[2]) <= 32;
   }
   async function sharedRoutesForCommand(ctx, p) {
-    if (!isHostedNetwork()) {
-      ctx.throw({ message: 'NetRoute cmdlets require the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,' + ctx.name });
-    }
+
     try {
       const results = await Promise.all([
         adaptersForCommand(ctx, p, 'MSFT_NetRoute'),
@@ -906,7 +855,7 @@
       PassThru: { type: 'switch' }
     },
     async process(ctx, p) {
-      if (!isHostedNetwork()) ctx.throw({ message: 'New-NetRoute requires the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,New-NetRoute' });
+
       if (p.AddressFamily === 'IPv6') ctx.throw({ message: 'IPv6 routes are not supported by Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,New-NetRoute' });
       if (!validIPv4Prefix(p.DestinationPrefix)) return cimError(ctx, 'The destination prefix is not a valid IPv4 CIDR prefix.', { cls: 'MSFT_NetRoute', code: 87 });
       if (p.InterfaceAlias == null && p.InterfaceIndex == null) {
@@ -949,7 +898,7 @@
       PassThru: { type: 'switch' }
     },
     async process(ctx, p) {
-      if (!isHostedNetwork()) ctx.throw({ message: 'Remove-NetRoute requires the Hosted Lab Network Engine.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'SharedNetworkEngineRequired,Remove-NetRoute' });
+
       if (!p.DestinationPrefix) {
         ctx.throw({ message: 'Specify DestinationPrefix to remove a static route.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDestinationPrefix,Remove-NetRoute' });
       }
@@ -983,7 +932,7 @@
     params: { ComputerName: { type: 'string[]', pos: 0, mandatory: true, alias: ['CN', 'IPAddress', '__SERVER', 'Server', 'Destination'], pipe: 'both' }, Count: { type: 'int' }, Quiet: { type: 'switch' }, BufferSize: { type: 'int', alias: ['Size', 'Bytes', 'BS'] }, Delay: { type: 'int' }, Source: { type: 'string[]' } },
     async process(ctx, p) {
       for (const target of p.ComputerName) {
-        if (isHostedNetwork()) {
+        {
           if (!U.isValidIp(target)) {
             if (p.Quiet) { ctx.out(false); continue; }
             ctx.error({ message: `DNS resolution for '${target}' is not available in Network Engine v1; specify an IPv4 address.`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'NetworkNameResolutionNotSupported,Microsoft.PowerShell.Commands.TestConnectionCommand' });
@@ -1016,46 +965,14 @@
           continue;
         }
 
-        const first = WS.net.ping(target, 1);
-        if (first.error) {
-          if (p.Quiet) { ctx.out(false); continue; }
-          ctx.error({ message: `Testing connection to computer '${target}' failed: No such host is known`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
-          continue;
-        }
-        let okCount = 0;
-        for (let i = 0; i < (p.Count || 4); i++) {
-          if (i) await ctx.sleep(Math.min(5000, (p.Delay || 1) * 1000));
-          const r = WS.net.ping(first.ip, 1).lines[0];
-          if (r.ok) {
-            okCount++;
-            if (!p.Quiet) ctx.out(psobj('System.Management.ManagementObject#root\\cimv2\\Win32_PingStatus', { PSComputerName: WS.sys.name, Address: target, IPV4Address: first.ip, IPV6Address: '', BufferSize: p.BufferSize || 32, ResponseTime: r.time, StatusCode: 0 }));
-          }
-        }
-        if (p.Quiet) ctx.out(okCount > 0);
-        else if (!okCount) ctx.error({ message: `Testing connection to computer '${target}' failed: Error due to lack of resources`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
+
       }
     } });
-  const PORT_SVC = { 80: 'W3SVC', 443: 'W3SVC', 3389: 'TermService', 445: 'LanmanServer', 139: 'LanmanServer', 53: 'DNS', 389: 'NTDS', 636: 'NTDS', 3268: 'NTDS', 88: 'Kdc', 5985: 'WinRM', 135: 'RpcSs', 9389: 'ADWS' };
-  const COMMON_PORTS = { HTTP: 80, RDP: 3389, SMB: 445, WINRM: 5985 };
-  function tcpTest(ip, port) {
-    const route = WS.net.route(ip);
-    if (route === 'local') {
-      if (WS.iis && WS.iis.listening(port, ip)) return true; // any started IIS site's binding (80, 443, 8080...)
-      if (port === 80 || port === 443) return false;
-      const svc = PORT_SVC[port];
-      if (port === 3389 && !WS.state.system.rdpEnabled) return false;
-      return !!svc && WS.svc.isRunning(svc);
-    }
-    if (route === 'direct') { const peer = WS.state.network.peers.find(x => x.ip === ip); if (!peer) return false; // the router answers DNS and its web admin page; the client PC firewall blocks everything inbound
-      return peer.name === 'ROUTER' && [53, 80, 443].includes(port); }
-    if (route === 'routed') { const h = WS.net.INTERNET.find(x => x.ip === ip); return !!h && WS.state.network.lan.internet && ([80, 443].includes(port) || (h.dns && port === 53)); }
-    return false;
-  }
   view('TestNetConnectionResult', { custom: items => items.flatMap(o => { const keys = Object.keys(o); const w = Math.max(...keys.map(k => k.length)); return ['', ...keys.map(k => `${k.padEnd(w)} : ${PS.cell(o[k])}`.replace(/\s+$/, '')), '']; }).concat(['']) });
   cmdlet({ name: 'Test-NetConnection', module: 'NetTCPIP', synopsis: 'Displays diagnostic information for a connection.', aliases: ['TNC'],
     params: { ComputerName: { pos: 0, alias: ['RemoteAddress', 'cn'] }, Port: { type: 'int', alias: ['RemotePort'] }, CommonTCPPort: { type: 'enum', values: ['HTTP', 'RDP', 'SMB', 'WINRM'] }, InformationLevel: { type: 'enum', values: ['Quiet', 'Detailed'] }, TraceRoute: { type: 'switch' } },
     async process(ctx, p) {
-      if (isHostedNetwork()) {
+      {
         const target = p.ComputerName;
         if (!target || !U.isValidIp(target)) ctx.throw({ message: 'Network Engine v1 requires an IPv4 destination; DNS resolution is not implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
         if (p.Port || p.CommonTCPPort) ctx.throw({ message: 'TCP connection testing is not implemented in Network Engine v1; only ICMPv4 Echo is supported.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
@@ -1086,35 +1003,9 @@
         }
         return;
       }
-      const target = p.ComputerName || 'internetbeacon.msedge.net';
-      const port = p.Port || (p.CommonTCPPort ? COMMON_PORTS[p.CommonTCPPort] : null);
-      ctx.progress({ activity: `Test-NetConnection - ${target}`, status: port ? 'Attempting TCP connect' : 'Ping/ICMP test', percent: 40 });
-      await ctx.sleep(600);
-      const a = WS.net.adapter();
-      const r = WS.net.resolve(target);
-      if (!r.ok) {
-        ctx.warn(`Name resolution of ${target} failed`);
-        if (p.InformationLevel === 'Quiet') { ctx.out(false); return; }
-        ctx.out(psobj('TestNetConnectionResult', { ComputerName: target, RemoteAddress: '', InterfaceAlias: '', SourceAddress: '', PingSucceeded: false }));
-        return;
-      }
-      const o = { ComputerName: target, RemoteAddress: r.ip };
-      if (port) {
-        const ok = tcpTest(r.ip, port);
-        if (!ok) { const ping = WS.net.ping(r.ip, 1); ctx.warn(`TCP connect to (${r.ip} : ${port}) failed`); if (!ping.ok) ctx.warn(`Ping to ${r.ip} failed with status: TimedOut`); }
-        if (p.InformationLevel === 'Quiet') { ctx.out(ok); return; }
-        Object.assign(o, { RemotePort: port, InterfaceAlias: a.name, SourceAddress: a.ip, TcpTestSucceeded: ok });
-      } else {
-        const ping = WS.net.ping(r.ip, 1);
-        if (!ping.ok) ctx.warn(`Ping to ${target} failed with status: ${/unreachable|General/.test(ping.lines[0].text) ? 'DestinationHostUnreachable' : 'TimedOut'}`);
-        if (p.InformationLevel === 'Quiet') { ctx.out(ping.ok); return; }
-        Object.assign(o, { InterfaceAlias: a.name, SourceAddress: a.ip, PingSucceeded: ping.ok, 'PingReplyDetails (RTT)': ping.ok ? `${ping.lines[0].time} ms` : '0 ms' });
-        if (p.TraceRoute) o.TraceRoute = [WS.net.route(r.ip) === 'routed' ? a.gateway : null, r.ip].filter(Boolean).join('\n');
-      }
-      ctx.out(psobj('TestNetConnectionResult', o));
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetConnectionProfile', { list: ['Name', 'InterfaceAlias', 'InterfaceIndex', 'NetworkCategory', 'DomainAuthenticationKind', 'IPv4Connectivity', 'IPv6Connectivity'] });
-  const profileObj = () => { const a = WS.net.adapter(); const cat = WS.sys.isDC() ? 'DomainAuthenticated' : WS.state.firewall.networkCategory; return psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetConnectionProfile', { Name: WS.sys.isDC() ? WS.state.system.domain : 'Network', InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, NetworkCategory: cat, DomainAuthenticationKind: WS.sys.isDC() ? 'Ldap' : 'None', IPv4Connectivity: WS.net.ping('8.8.8.8', 1).ok ? 'Internet' : a.ip && !/^169/.test(a.ip) ? 'LocalNetwork' : 'NoTraffic', IPv6Connectivity: 'NoTraffic' }); };
+  const profileObj = () => { const a = WS.net.adapter(); const cat = WS.sys.isDC() ? 'DomainAuthenticated' : WS.store.machineDomain('firewall').networkCategory; return psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetConnectionProfile', { Name: WS.sys.isDC() ? WS.sys.view().domain : 'Network', InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, NetworkCategory: cat, DomainAuthenticationKind: WS.sys.isDC() ? 'Ldap' : 'None', IPv4Connectivity: WS.net.usable(a) && a.ip && !/^169/.test(a.ip) ? 'LocalNetwork' : 'NoTraffic', IPv6Connectivity: 'NoTraffic' }); };
   cmdlet({ name: 'Get-NetConnectionProfile', module: 'NetConnection', params: { InterfaceAlias: { alias: ['ifAlias'] }, InterfaceIndex: { type: 'int', alias: ['ifIndex'] }, NetworkCategory: {} }, process(ctx) { ctx.out(profileObj()); } });
   cmdlet({ name: 'Set-NetConnectionProfile', module: 'NetConnection', shouldProcess: true, params: { InterfaceAlias: { alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int', alias: ['ifIndex'], pipe: 'name' }, Name: {}, NetworkCategory: { type: 'enum', values: ['Public', 'Private', 'DomainAuthenticated'], enumType: 'NetworkCategory' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
@@ -1215,8 +1106,8 @@
 
   /* ================================================================ local accounts */
   const LA = 'Microsoft.PowerShell.LocalAccounts';
-  const dcCheck = ctx => { if (!WS.local.available()) ctx.throw({ message: 'This command cannot be run on a domain controller. Use the ActiveDirectory module cmdlets (for example Get-ADUser) instead.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: `InvalidOperation,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` }); };
-  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: true, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: u.sid, PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
+  const dcCheck = async ctx => { if (!WS.sam.available()) ctx.throw({ message: 'This command cannot be run on a domain controller. Use the ActiveDirectory module cmdlets (for example Get-ADUser) instead.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: `InvalidOperation,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` }); await WS.sam.refresh(); };
+  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: u.hasPassword, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: u.sid, PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
   const groupObj = g => psobj('Microsoft.PowerShell.Commands.LocalGroup', { Description: g.description, Name: g.name, SID: g.sid, PrincipalSource: 'Local', ObjectClass: 'Group' }, { str: g.name });
   view('Microsoft.PowerShell.Commands.LocalUser', { table: { columns: [{ label: 'Name', width: 18, value: 'Name' }, { label: 'Enabled', width: 7, value: 'Enabled' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalGroup', { table: { columns: [{ label: 'Name', width: 35, value: 'Name' }, { label: 'Description', value: 'Description' }] } });
@@ -1228,10 +1119,10 @@
     ctx.error({ message: msg, category, target, targetType: 'String', exception, id: `${id},Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` });
   };
   cmdlet({ name: 'Get-LocalUser', module: LA, version: '1.0.0.0', synopsis: 'Gets local user accounts.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' }, SID: { type: 'string[]' } },
-    process(ctx, p) {
-      dcCheck(ctx);
-      for (const n of p.Name || ['*']) {
-        const hits = WS.local.users().filter(u => wild(n, u.name));
+    async process(ctx, p) {
+      await dcCheck(ctx);
+      for (const n of p.Name || p.SID || ['*']) {
+        const hits = WS.sam.users().filter(u => wild(n, p.SID && !p.Name ? u.sid : u.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n);
         hits.forEach(u => ctx.out(userObj(u)));
       }
@@ -1239,89 +1130,74 @@
   cmdlet({ name: 'New-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, synopsis: 'Creates a local user account.',
     params: { Name: { pos: 0, mandatory: true, pipe: 'name' }, Password: { type: 'securestring', mandatory: true, set: 'Password' }, NoPassword: { type: 'switch', set: 'NoPassword' }, FullName: {}, Description: {}, AccountNeverExpires: { type: 'switch' }, PasswordNeverExpires: { type: 'switch' }, UserMayNotChangePassword: { type: 'switch' }, Disabled: { type: 'switch' } },
     async process(ctx, p) {
-      dcCheck(ctx);
+      await dcCheck(ctx);
       if (!(await ctx.confirm('Create local user', p.Name))) return;
-      const r = WS.local.createUser(p.Name, { password: p.NoPassword ? null : p.Password ? p.Password.value : null, noPassword: !!p.NoPassword, fullName: p.FullName, description: p.Description, neverExpires: p.PasswordNeverExpires, cannotChange: p.UserMayNotChangePassword, enabled: !p.Disabled });
+      const r = await WS.sam.createUser(p.Name, { password: p.NoPassword ? null : p.Password ? p.Password.value : null, noPassword: !!p.NoPassword, fullName: p.FullName, description: p.Description, neverExpires: p.PasswordNeverExpires, cannotChange: p.UserMayNotChangePassword, enabled: !p.Disabled });
       if (!r.ok) return laErr(ctx, r, p.Name);
       ctx.out(userObj(r.user));
     } });
-  const userTarget = (ctx, p) => { const n = p.Name || (p.InputObject && getProp(p.InputObject, 'Name')); const u = WS.local.user(n || ''); if (!u) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n); return u; };
+  const userTarget = (ctx, p) => { const n = p.Name || (p.InputObject && getProp(p.InputObject, 'Name')); const u = WS.sam.user(n || ''); if (!u) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n); return u; };
   const localUserParams = { Name: { pos: 0, pipe: 'name' }, InputObject: { type: 'object', pipe: 'value', accepts: v => PS.typeName(v) === 'Microsoft.PowerShell.Commands.LocalUser' } };
   cmdlet({ name: 'Remove-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: localUserParams,
-    async process(ctx, p) { dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Remove local user', u.name))) { const r = WS.local.deleteUser(u.name); if (!r.ok) laErr(ctx, r, u.name); } } });
+    async process(ctx, p) { await dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Remove local user', u.name))) { const r = await WS.sam.deleteUser(u.sid); if (!r.ok) laErr(ctx, r, u.name); } } });
   cmdlet({ name: 'Rename-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: { ...localUserParams, NewName: { pos: 1, mandatory: true } },
-    async process(ctx, p) { dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Rename local user', u.name))) { const r = WS.local.renameUser(u.name, p.NewName); if (!r.ok) laErr(ctx, r, p.NewName); } } });
+    async process(ctx, p) { await dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Rename local user', u.name))) { const r = await WS.sam.renameUser(u.sid, p.NewName); if (!r.ok) laErr(ctx, r, p.NewName); } } });
   cmdlet({ name: 'Set-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: { ...localUserParams, Password: { type: 'securestring' }, Description: {}, FullName: {}, PasswordNeverExpires: { type: 'bool' }, UserMayChangePassword: { type: 'bool' }, AccountNeverExpires: { type: 'switch' } },
     async process(ctx, p) {
-      dcCheck(ctx);
+      await dcCheck(ctx);
       const u = userTarget(ctx, p);
       if (!u || !(await ctx.confirm('Modify local user', u.name))) return;
-      if (p.Password) { const r = WS.local.setPassword(u.name, p.Password.value); if (!r.ok) return laErr(ctx, r, u.name); }
+      if (p.Password) { const r = await WS.sam.setPassword(u.sid, p.Password.value); if (!r.ok) return laErr(ctx, r, u.name); }
       const props = {};
       if (p.Description != null) props.description = p.Description;
       if (p.FullName != null) props.fullName = p.FullName;
       if (p.PasswordNeverExpires != null) props.neverExpires = p.PasswordNeverExpires;
       if (p.UserMayChangePassword != null) props.cannotChange = !p.UserMayChangePassword;
-      WS.local.setUser(u.name, props);
+      if (Object.keys(props).length) {
+        const result = await WS.sam.setUser(u.sid, props);
+        if (!result.ok) laErr(ctx, result, u.name);
+      }
     } });
   for (const [verb, on] of [['Enable', true], ['Disable', false]]) {
     cmdlet({ name: `${verb}-LocalUser`, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { type: 'string[]', pos: 0, pipe: 'name' }, InputObject: localUserParams.InputObject },
-      async process(ctx, p) { dcCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) WS.local.setUser(u.name, { enabled: on }); } } });
+      async process(ctx, p) { await dcCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) { const result = await WS.sam.setUser(u.sid, { enabled: on }); if (!result.ok) laErr(ctx, result, u.name); } } } });
   }
   cmdlet({ name: 'Get-LocalGroup', module: LA, version: '1.0.0.0', synopsis: 'Gets the local security groups.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' } },
-    process(ctx, p) {
-      dcCheck(ctx);
+    async process(ctx, p) {
+      await dcCheck(ctx);
       for (const n of p.Name || ['*']) {
-        const hits = WS.local.groups().filter(g => wild(n, g.name));
+        const hits = WS.sam.groups().filter(g => wild(n, g.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'GroupNotFound', error: `Group ${n} was not found.` }, n);
         hits.forEach(g => ctx.out(groupObj(g)));
       }
     } });
   cmdlet({ name: 'New-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true }, Description: {} },
-    async process(ctx, p) { dcCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = WS.local.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
+    async process(ctx, p) { await dcCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = await WS.sam.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
   cmdlet({ name: 'Remove-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true } },
-    async process(ctx, p) { dcCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = WS.local.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
+    async process(ctx, p) { await dcCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = await WS.sam.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
   const memberCmd = (name, add) => cmdlet({ name, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { type: 'object[]', pos: 1, mandatory: true, pipe: 'value' } },
     async process(ctx, p) {
-      dcCheck(ctx);
-      const g = WS.local.group(toStr(getProp(p.Group, 'Name') || p.Group));
+      await dcCheck(ctx);
+      const g = WS.sam.group(toStr(getProp(p.Group, 'Name') || p.Group));
       if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
       for (const m of p.Member) {
         const n = toStr(getProp(m, 'Name') || m);
         if (!(await ctx.confirm(add ? 'Add member' : 'Remove member', `${n} ${add ? 'to' : 'from'} ${g.name}`))) continue;
-        let r;
-        const separator = String.fromCharCode(92);
-        const domainQualified = n.includes(separator) && !n.toLowerCase().startsWith('nt authority' + separator);
-        if (domainQualified && WS.directory && WS.directory.hosted()) {
-          const domain = (await WS.directory.domain()).result;
-          const identity = n.slice(n.lastIndexOf(separator) + 1);
-          const principal = await WS.directory.findIdentity(identity, null, domain.namingContextPartitionId);
-          if (!principal || !['user', 'group', 'computer'].includes(WS.directory.structuralClass(principal)) || !principal.objectSid) {
-            r = { ok: false, code: 'PrincipalNotFound', error: `Principal ${n} was not found in the Domain.` };
-          } else {
-            const sam = WS.directory.attribute(principal, 'sAMAccountName')[0] || principal.rdnValue;
-            const display = domain.netbiosName + separator + sam;
-            r = add
-              ? WS.local.addDomainMember(g.name, principal.objectSid, display)
-              : WS.local.removeDomainMember(g.name, principal.objectSid);
-          }
-        } else {
-          r = add ? WS.local.addMember(g.name, n) : WS.local.removeMember(g.name, n);
-        }
+        const r = await WS.sam[add ? 'addMember' : 'removeMember'](g.sid, n);
         if (!r.ok) laErr(ctx, r.code === 'MemberExists' ? { code: 'MemberExists', error: `${n} is already a member of group ${g.name}.` } : r.code === 'PrincipalNotFound' ? { code: 'PrincipalNotFound', error: `Principal ${n} was not found.` } : r, r.code === 'PrincipalNotFound' ? n : g.name);
       }
     } });
   memberCmd('Add-LocalGroupMember', true);
   memberCmd('Remove-LocalGroupMember', false);
   cmdlet({ name: 'Get-LocalGroupMember', module: LA, version: '1.0.0.0', params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { pos: 1 } },
-    process(ctx, p) {
-      dcCheck(ctx);
-      const g = WS.local.group(toStr(p.Group));
+    async process(ctx, p) {
+      await dcCheck(ctx);
+      const g = WS.sam.group(toStr(p.Group));
       if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
       for (const m of g.members) {
         if (p.Member && !wild(p.Member, m)) continue;
-        const isGroup = !!WS.local.group(m) || /^NT AUTHORITY\\/i.test(m);
-        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: (WS.local.user(m) || WS.local.group(m) || {}).sid || 'S-1-5-11' }, { str: m }));
+        const isGroup = !!WS.sam.group(m) || /^NT AUTHORITY\\/i.test(m);
+        ctx.out(psobj('Microsoft.PowerShell.Commands.LocalPrincipal', { ObjectClass: isGroup ? 'Group' : 'User', Name: m.includes('\\') ? m : `${WS.sys.name}\\${m}`, PrincipalSource: m.includes('\\') && !/^NT AUTHORITY/i.test(m) ? 'ActiveDirectory' : 'Local', SID: WS.sam.principalSid(m) }, { str: m }));
       }
       for (const member of g.domainMembers || []) {
         if (p.Member && !wild(p.Member, member.name)) continue;
@@ -1656,15 +1532,15 @@
   const SMB = 'SmbShare';
   const principals = ['Everyone', 'Authenticated Users', 'Administrators', 'Users', 'Guests', 'SYSTEM', 'NETWORK SERVICE', 'LOCAL SERVICE', 'INTERACTIVE', 'CREATOR OWNER', 'Backup Operators', 'Remote Desktop Users'];
   /** Validate an account the way SMB does (otherwise "No mapping between account names and security IDs was done."). */
-  function accountExists(a) {
+  async function accountExists(a) {
     const n = String(a).replace(/^(BUILTIN|NT AUTHORITY|[^\\]+)\\/i, '');
     if (principals.some(x => x.toLowerCase() === n.toLowerCase())) return true;
-    if (WS.sys.isDC()) return !!WS.ad.resolveIdentity(n) || !!WS.ad.get(n);
-    return !!WS.local.user(n) || !!WS.local.group(n);
+    if (WS.sys.isDC() || (/\\/.test(a) && WS.sys.view().domain)) return !!(await WS.directory.findIdentity(a));
+    return !!WS.sam.user(n) || !!WS.sam.group(n);
   }
   const shareObj = s => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { Name: s.name, ScopeName: '*', Path: s.path, Description: s.description, CurrentUsers: 0, ShareState: 'Online', FolderEnumerationMode: s.folderEnumerationMode || 'Unrestricted', CachingMode: s.cachingMode || 'Manual', ConcurrentUserLimit: s.concurrentUserLimit || 0, EncryptData: !!s.encryptData, Special: !!s.special }, { str: s.name });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { table: { columns: [{ label: 'Name', width: 6, value: 'Name' }, { label: 'ScopeName', width: 9, value: 'ScopeName' }, { label: 'Path', width: 33, value: 'Path' }, { label: 'Description', value: 'Description' }] } });
-  const accessObj = (s, a) => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShareAccessControlEntry', { Name: s.name, ScopeName: '*', AccountName: /\\/.test(a.account) || /^(Everyone)$/i.test(a.account) ? a.account : (WS.sys.isDC() ? WS.ad.netbios() : (principals.includes(a.account) ? 'BUILTIN' : WS.sys.name)) + '\\' + a.account, AccessControlType: a.type, AccessRight: a.right });
+  const accessObj = (s, a) => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShareAccessControlEntry', { Name: s.name, ScopeName: '*', AccountName: /\\/.test(a.account) || /^(Everyone)$/i.test(a.account) ? a.account : (WS.sys.isDC() ? WS.sys.netbiosDomain() : (principals.includes(a.account) ? 'BUILTIN' : WS.sys.name)) + '\\' + a.account, AccessControlType: a.type, AccessRight: a.right });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShareAccessControlEntry', { table: { columns: [{ label: 'Name', width: 6, value: 'Name' }, { label: 'ScopeName', width: 9, value: 'ScopeName' }, { label: 'AccountName', width: 25, value: 'AccountName' }, { label: 'AccessControlType', width: 17, value: 'AccessControlType' }, { label: 'AccessRight', value: 'AccessRight' }] } });
   const smbErr = (ctx, msg, code, category = 'NotSpecified') => cimError(ctx, msg, { cls: 'MSFT_SMBShare', ns: 'ROOT/Microsoft/Windows/SMB', code, category });
   cmdlet({ name: 'Get-SmbShare', module: SMB, version: '2.0.0.0', synopsis: 'Retrieves the Server Message Block (SMB) shares on the computer.', params: { Name: { type: 'string[]', pos: 0, pipe: 'name' }, Special: { type: 'bool' } },
@@ -1678,7 +1554,7 @@
   cmdlet({ name: 'New-SmbShare', module: SMB, version: '2.0.0.0', shouldProcess: true, synopsis: 'Creates an SMB share.',
     params: { Name: { pos: 0, mandatory: true }, Path: { pos: 1, mandatory: true }, Description: {}, FullAccess: { type: 'string[]' }, ChangeAccess: { type: 'string[]' }, ReadAccess: { type: 'string[]' }, NoAccess: { type: 'string[]' }, FolderEnumerationMode: { type: 'enum', values: ['AccessBased', 'Unrestricted'] }, CachingMode: {}, ConcurrentUserLimit: { type: 'int' }, EncryptData: { type: 'bool' }, ContinuouslyAvailable: { type: 'bool' }, Temporary: { type: 'switch' } },
     async process(ctx, p) {
-      for (const a of [...(p.FullAccess || []), ...(p.ChangeAccess || []), ...(p.ReadAccess || []), ...(p.NoAccess || [])]) if (!accountExists(a)) return smbErr(ctx, 'No mapping between account names and security IDs was done.', 1332);
+      for (const a of [...(p.FullAccess || []), ...(p.ChangeAccess || []), ...(p.ReadAccess || []), ...(p.NoAccess || [])]) if (!(await accountExists(a))) return smbErr(ctx, 'No mapping between account names and security IDs was done.', 1332);
       if (!(await ctx.confirm('New-SmbShare', p.Name))) return;
       const r = WS.smb.newShare({ name: p.Name, path: ctx.resolvePath(p.Path), description: p.Description, fullAccess: p.FullAccess, changeAccess: p.ChangeAccess, readAccess: p.ReadAccess, noAccess: p.NoAccess, folderEnumerationMode: p.FolderEnumerationMode, cachingMode: p.CachingMode, concurrentUserLimit: p.ConcurrentUserLimit, encryptData: p.EncryptData });
       if (!r.ok) return smbErr(ctx, r.code === 'Exists' ? 'The name has already been shared.' : r.code === 'PathNotFound' ? 'The system cannot find the file specified.' : r.error, r.code === 'Exists' ? 2118 : r.code === 'PathNotFound' ? 2 : 87, r.code === 'Exists' ? 'ResourceExists' : r.code === 'PathNotFound' ? 'ObjectNotFound' : 'InvalidArgument');
@@ -1709,7 +1585,7 @@
       const s = WS.smb.get(p.Name);
       if (!s) return notFound(ctx, 'MSFT_SMBShare', 'Name', p.Name);
       if (needRight && !p.AccessRight) ctx.throw({ message: 'Cannot process command because of one or more missing mandatory parameters: AccessRight.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingMandatoryParameter,' + name });
-      for (const a of p.AccountName) if (!accountExists(a)) return smbErr(ctx, 'No mapping between account names and security IDs was done.', 1332);
+      for (const a of p.AccountName) if (!(await accountExists(a))) return smbErr(ctx, 'No mapping between account names and security IDs was done.', 1332);
       if (!p.Force && !(await ctx.confirm('Modify', `*,${s.name}`, { impact: 'High', query: `Are you sure you want to perform this action?\nPerforming operation 'Modify' on Target '*,${s.name}'.` }))) return;
       for (const a of p.AccountName) fn(s.name, a, p.AccessRight);
       WS.smb.get(s.name).access.forEach(a => ctx.out(accessObj(s, a)));
@@ -1720,7 +1596,7 @@
   accessCmd('Unblock-SmbShareAccess', (n, a) => { const s = WS.smb.get(n); s.access = s.access.filter(x => !(x.type === 'Deny' && x.account.toLowerCase() === a.toLowerCase())); WS.store.changed('smb'); }, false);
   /* SMB mappings (the client side): the same connections as net use and Group Policy Drive Maps */
   const MAPCLS = 'Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbMapping';
-  const mapObj = d => psobj(MAPCLS, { Status: WS.netuse.status(d), LocalPath: d.letter + ':', RemotePath: d.remote, RequireIntegrity: false, RequirePrivacy: false, UseWriteThrough: false, UserName: WS.sys.isDC() ? `${WS.ad.netbios()}\\Administrator` : `${WS.sys.name}\\Administrator`, Persistent: !!d.persistent }, { str: d.letter + ':' });
+  const mapObj = d => psobj(MAPCLS, { Status: WS.netuse.status(d), LocalPath: d.letter + ':', RemotePath: d.remote, RequireIntegrity: false, RequirePrivacy: false, UseWriteThrough: false, UserName: WS.sys.isDC() ? `${WS.sys.netbiosDomain()}\\Administrator` : `${WS.sys.name}\\Administrator`, Persistent: !!d.persistent }, { str: d.letter + ':' });
   view(MAPCLS, { table: { columns: [{ label: 'Status', width: 12, value: 'Status' }, { label: 'Local Path', width: 10, value: 'LocalPath' }, { label: 'Remote Path', value: 'RemotePath' }] } });
   const mapErr = (ctx, r) => cimError(ctx, r.error, { cls: 'MSFT_SmbMapping', ns: 'ROOT/Microsoft/Windows/SMB', code: r.sys, category: r.code === 'InUse' ? 'ResourceExists' : r.code === 'NotFound' ? 'ObjectNotFound' : 'NotSpecified' });
   const mappingsFor = p => WS.netuse.list().filter(d => (!p.LocalPath || wild(String(p.LocalPath).replace(/:?$/, ':'), d.letter + ':')) && (!p.RemotePath || wild(p.RemotePath, d.remote)));

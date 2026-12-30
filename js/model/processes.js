@@ -1,7 +1,7 @@
 /* Process model: WS.proc. Task Manager, Get-Process/Stop-Process/Start-Process, tasklist/taskkill and
  * Win32_Process all read it, so a process ended in one shows up gone in the others.
  *
- * Nothing about a process is stored in WS.state except what a lab sets up: the list is derived on demand from
+ * Process definitions are persisted per machine. Live processes are boot-scoped: the list is derived on demand from
  *   - the kernel and core user-mode processes (System, smss, csrss, wininit, services, lsass, winlogon, dwm...);
  *   - running services (one svchost.exe per service, as Windows does on a 4 GB VM; lsass.exe hosts NTDS, Kdc,
  *     Netlogon, SamSs, KeyIso and VaultSvc; dns.exe, spoolsv.exe, MsMpEng.exe and friends run on their own);
@@ -48,24 +48,25 @@
   };
 
   /* ---------------- runtime (per boot) ---------------- */
-  let rt = fresh();
-  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: Date.now(), last: null }; }
+  const definitions = () => WS.store.machineDomain('processes');
+  const runtime = () => (WS.store.machineRuntime('processes', fresh));
+  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: Date.now(), last: null, children: [], enabledStartup: new Set() }; }
   function pidFor(key, fixed) {
-    if (rt.pids[key] != null) return rt.pids[key];
+    if (runtime().pids[key] != null) return runtime().pids[key];
     let pid = fixed;
-    if (pid == null) do { pid = 4 * (130 + Math.floor(Math.random() * 2300)); } while (rt.used.has(pid));
-    rt.used.add(pid);
-    rt.pids[key] = pid;
-    rt.info[key] = { started: Date.now(), priority: null, affinity: (1 << NCPU) - 1, efficiency: false, cpuNow: null, memNow: null, diskNow: 0, netNow: 0 };
+    if (pid == null) do { pid = 4 * (130 + Math.floor(Math.random() * 2300)); } while (runtime().used.has(pid));
+    runtime().used.add(pid);
+    runtime().pids[key] = pid;
+    runtime().info[key] = { started: Date.now(), priority: null, affinity: (1 << NCPU) - 1, efficiency: false, cpuNow: null, memNow: null, diskNow: 0, netNow: 0 };
     return pid;
   }
   function release(key) {
-    if (rt.pids[key] == null) return;
-    rt.used.delete(rt.pids[key]);
-    delete rt.pids[key]; delete rt.info[key];
+    if (runtime().pids[key] == null) return;
+    runtime().used.delete(runtime().pids[key]);
+    delete runtime().pids[key]; delete runtime().info[key];
   }
   WS.sys.on('boot', () => {
-    rt = fresh();
+    WS.kvm.machine().setVolatile('os.processes', fresh());
     logCrash();
   });
   // a stopped service's process exits, so starting it again gives a new PID
@@ -168,10 +169,10 @@
     inetmgr: ['InetMgr.exe', 'IIS Manager', 'Microsoft Corporation', 0.1, 38900, 'Internet Information Services (IIS) Manager']
   };
 
-  const custom = () => (WS.state.processes && WS.state.processes.custom) || [];
-  const startupList = () => (WS.state.processes && WS.state.processes.startup) || [];
+  const custom = () => [...definitions().custom, ...runtime().children];
+  const startupList = () => definitions().startup;
   const isDC = () => WS.sys.isDC();
-  const accountDomain = () => (WS.state.system.domain ? WS.sys.netbiosDomain() : WS.sys.name);
+  const accountDomain = () => (WS.sys.view().domain ? WS.sys.netbiosDomain() : WS.sys.name);
   const sessionUser = () => (WS.session && WS.session.user) || 'Administrator';
 
   /** Every running process, in no particular order. */
@@ -180,10 +181,10 @@
     const out = [];
     const keys = new Set();
     const add = (key, p, fixedPid) => {
-      if (rt.dead.has(key)) return null;
+      if (runtime().dead.has(key)) return null;
       keys.add(key);
       const pid = pidFor(key, fixedPid);
-      const info = rt.info[key];
+      const info = runtime().info[key];
       const proc = Object.assign({ key, pid, ppid: null, parentKey: null, session: 0, user: 'SYSTEM', company: 'Microsoft Corporation', kind: 'windows', cpuBase: 0, memBase: 2000,
         threads: 6, handles: 200, services: [], windows: [], critical: false, protected: false, hidden: false, respawn: false, status: 'Running', disk: 0, net: 0, leakKBps: 0 }, p);
       proc.path = proc.path === undefined ? pathOfImage(proc.image) : proc.path;
@@ -249,9 +250,9 @@
         ? WS.svc.logonToken(c.processTokenService || w.slice(8)) : null;
       if (w.startsWith('service:')) { if (!WS.svc.isRunning(w.slice(8))) continue; }
       else if (w === 'logon' || w.startsWith('startup:')) {
-        if (!rt.active) continue;
-        if (w.startsWith('startup:')) { const e = startupList().find(x => x.id === w.slice(8)); if (!e || !e.enabledAtLogon) continue; }
-        key += ':' + rt.logon;
+        if (!runtime().active) continue;
+        if (w.startsWith('startup:')) { const e = startupList().find(x => x.id === w.slice(8)); if (!e || !runtime().enabledStartup.has(e.id)) continue; }
+        key += ':' + runtime().logon;
       }
       const user = serviceToken
         ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
@@ -268,17 +269,17 @@
     // processes other models derive (IIS worker processes)
     for (const src of sources) { try { src(add); } catch (e) { console.error('process source failed', e); } }
     // the signed-in session
-    if (rt.active) {
+    if (runtime().active) {
       for (const [key, image, desc, cpu, mem, threads, handles, parent, flags] of SESSION) {
-        const p = add(key + ':' + rt.logon, { image, description: desc, user: sessionUser(), session: 1, kind: key === 'explorer' ? 'windows' : 'background', cpuBase: cpu, memBase: mem, threads, handles,
+        const p = add(key + ':' + runtime().logon, { image, description: desc, user: sessionUser(), session: 1, kind: key === 'explorer' ? 'windows' : 'background', cpuBase: cpu, memBase: mem, threads, handles,
           parentKey: parent, status: flags.includes('x') ? 'Suspended' : 'Running', shell: key === 'explorer' });
-        if (p && key === 'explorer') { p.ppid = rt.explorerParent = rt.explorerParent || 4 * (2400 + Math.floor(Math.random() * 100)); p.kind = 'windows'; }
+        if (p && key === 'explorer') { p.ppid = runtime().explorerParent = runtime().explorerParent || 4 * (2400 + Math.floor(Math.random() * 100)); p.kind = 'windows'; }
       }
       for (const e of startupList()) {
-        if (!e.enabledAtLogon || custom().some(c => c.startWith === 'startup:' + e.id)) continue;
+        if (!runtime().enabledStartup.has(e.id) || custom().some(c => c.startWith === 'startup:' + e.id)) continue;
         const image = String(e.command).replace(/^"/, '').replace(/".*$/, '').replace(/ .*$/, '').replace(/^.*\\/, '');
-        add(`startup:${e.id}:${rt.logon}`, { image, path: String(e.command).replace(/%windir%/i, 'C:\\Windows').replace(/^"|".*$/g, '').replace(/ .*$/, ''), description: e.name, company: e.publisher,
-          user: sessionUser(), session: 1, kind: 'background', memBase: 1600, threads: 3, handles: 140, parentKey: 'explorer:' + rt.logon });
+        add(`startup:${e.id}:${runtime().logon}`, { image, path: String(e.command).replace(/%windir%/i, 'C:\\Windows').replace(/^"|".*$/g, '').replace(/ .*$/, ''), description: e.name, company: e.publisher,
+          user: sessionUser(), session: 1, kind: 'background', memBase: 1600, threads: 3, handles: 140, parentKey: 'explorer:' + runtime().logon });
       }
       addWindows(add, out);
     }
@@ -287,12 +288,12 @@
     for (const p of out) {
       if (p.ppid != null) continue;
       if (!p.parentKey) { p.ppid = 0; continue; }
-      const k = p.parentKey.includes(':') || !SESSION.some(s => s[0] === p.parentKey) ? p.parentKey : p.parentKey + ':' + rt.logon;
-      const parent = byKey.get(k) || byKey.get(k + ':' + rt.logon);
-      p.ppid = parent ? parent.pid : (rt.orphanParent = rt.orphanParent || 4 * (300 + Math.floor(Math.random() * 50)));
+      const k = p.parentKey.includes(':') || !SESSION.some(s => s[0] === p.parentKey) ? p.parentKey : p.parentKey + ':' + runtime().logon;
+      const parent = byKey.get(k) || byKey.get(k + ':' + runtime().logon);
+      p.ppid = parent ? parent.pid : (runtime().orphanParent = runtime().orphanParent || 4 * (300 + Math.floor(Math.random() * 50)));
     }
     // forget processes that are gone, so a restart gets a new PID
-    for (const k of Object.keys(rt.pids)) if (!keys.has(k) && !rt.dead.has(k)) release(k);
+    for (const k of Object.keys(runtime().pids)) if (!keys.has(k) && !runtime().dead.has(k)) release(k);
     return out;
   }
 
@@ -332,7 +333,7 @@
     const now = Date.now();
     let cpu = 0, mem = 0, disk = 0, net = 0;
     for (const p of procs) {
-      const info = rt.info[p.key];
+      const info = runtime().info[p.key];
       if (!info || p.key === 'idle') continue;
       let c = p.status === 'Suspended' ? 0 : jitter(p.cpuBase);
       if (p.cpuBase >= 10) c = Math.min(100, p.cpuBase * (0.9 + Math.random() * 0.2)); // a busy process stays busy
@@ -348,21 +349,21 @@
       cpu += c; mem += info.memNow; disk += info.diskNow; net += info.netNow;
     }
     cpu = Math.min(100, cpu);
-    rt.last = { time: now, cpu, procMemKB: mem, disk, net };
+    runtime().last = { time: now, cpu, procMemKB: mem, disk, net };
     return totals(procs);
   }
   const popcount = m => { let n = 0; for (let i = 0; i < NCPU; i++) if (m & (1 << i)) n++; return n; };
   /** Machine-wide numbers (from the last sample): CPU %, memory in KB, disk and network activity. */
   function totals(procs) {
-    if (!rt.last) return sample();
+    if (!runtime().last) return sample();
     procs = procs || list();
-    const l = rt.last;
+    const l = runtime().last;
     const usedKB = Math.min(TOTAL_KB - 200000, Math.round(l.procMemKB * 1.12 + 610000 + (isDC() ? 140000 : 0)));
     const committedKB = Math.round(usedKB * 1.35);
     const threads = procs.reduce((a, p) => a + p.threads, 0), handles = procs.reduce((a, p) => a + p.handles, 0);
     return {
       cpu: l.cpu, speedGHz: 2.30 + (l.cpu > 20 ? 0.6 : l.cpu > 3 ? 0.25 : 0), processes: procs.filter(p => p.key !== 'idle').length, threads, handles,
-      uptimeMs: Date.now() - rt.bootTime,
+      uptimeMs: Date.now() - runtime().bootTime,
       memory: { totalKB: TOTAL_KB, usedKB, availableKB: TOTAL_KB - usedKB, committedKB, commitLimitKB: TOTAL_KB + 1310720, cachedKB: Math.round((TOTAL_KB - usedKB) * 0.62),
         pagedKB: 241000 + (isDC() ? 38000 : 0), nonpagedKB: 118000, percent: usedKB / TOTAL_KB * 100 },
       disk: { active: Math.min(100, l.disk * 9 + (Math.random() < 0.15 ? Math.random() * 3 : 0)), readKBs: Math.round(l.disk * 380), writeKBs: Math.round(l.disk * 640 + Math.random() * 30) },
@@ -371,11 +372,11 @@
   }
   /** Per-process live values (sampling first if nothing has been sampled in the last two seconds). */
   function live(p) {
-    if (!rt.last || Date.now() - rt.last.time > 2000) sample();
-    const info = rt.info[p.key] || {};
+    if (!runtime().last || Date.now() - runtime().last.time > 2000) sample();
+    const info = runtime().info[p.key] || {};
     const ageS = (Date.now() - (info.started || Date.now())) / 1000;
     return {
-      cpu: p.key === 'idle' ? Math.max(0, 100 - rt.last.cpu) : info.cpuNow || 0,
+      cpu: p.key === 'idle' ? Math.max(0, 100 - runtime().last.cpu) : info.cpuNow || 0,
       memKB: p.key === 'idle' ? 8 : info.memNow || p.memBase,
       disk: info.diskNow || 0, net: info.netNow || 0,
       // CPU time: average use over the process's life (a % of four processors)
@@ -436,47 +437,47 @@
       const c = custom().find(x => x.id === p.customId);
       if (c && c.startWith && c.startWith.startsWith('service:')) { WS.svc.crash(c.startWith.slice(8)); release(p.key); return { ok: true }; }
     }
-    rt.dead.add(p.key);
+    runtime().dead.add(p.key);
     release(p.key);
-    rt.used.add(p.pid); // PIDs are not reused straight away
+    runtime().used.add(p.pid); // PIDs are not reused straight away
     return { ok: true };
   }
   function endExplorer(p) {
     for (const w of p.windows) w.close();
-    rt.dead.add(p.key);
+    runtime().dead.add(p.key);
     if (WS.shell && WS.shell.explorerEnded) WS.shell.explorerEnded();
   }
   /** Start the shell again (Task Manager's Restart, Run new task: explorer). */
   function startExplorer() {
-    const key = 'explorer:' + rt.logon;
-    if (!rt.dead.has(key)) return false;
-    rt.dead.delete(key);
+    const key = 'explorer:' + runtime().logon;
+    if (!runtime().dead.has(key)) return false;
+    runtime().dead.delete(key);
     release(key);
-    rt.explorerParent = null;
+    runtime().explorerParent = null;
     if (WS.shell && WS.shell.explorerStarted) WS.shell.explorerStarted();
     WS.store.changed('processes');
     return true;
   }
-  const explorerRunning = () => !rt.active || !rt.dead.has('explorer:' + rt.logon);
+  const explorerRunning = () => !runtime().active || !runtime().dead.has('explorer:' + runtime().logon);
 
   /* ---------------- bug checks ---------------- */
   function bugcheck(p) {
-    WS.state.system.crash = { code: 0xEF, name: 'CRITICAL_PROCESS_DIED', process: p.image, time: new Date().toISOString() };
+    WS.sys.update({ crash: { code: 0xEF, name: 'CRITICAL_PROCESS_DIED', process: p.image, time: new Date().toISOString() } });
     WS.store.save();
     if (WS.shell && WS.shell.bugcheck) setTimeout(() => WS.shell.bugcheck('CRITICAL_PROCESS_DIED'), 50);
   }
   /** At the next boot, the event logs and the dump file record what happened. */
   function logCrash() {
-    const c = WS.state.system.crash;
+    const c = WS.sys.view().crash;
     if (!c) return;
-    delete WS.state.system.crash;
+    WS.sys.update({ crash: null });
     const t = new Date(c.time);
     const hex = n => '0x' + n.toString(16).padStart(16, '0');
     const p1 = hex(0xffffa50f00000000 + (U.hashStr(c.process || '') % 0xffffff) * 0x80);
     WS.evt.write('System', { id: 41, level: 'Critical', source: 'Microsoft-Windows-Kernel-Power', task: '(63)', message: 'The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly.' });
     WS.evt.write('System', { id: 6008, level: 'Error', source: 'EventLog', message: `The previous system shutdown at ${U.fmtTime(t, true)} on ${U.fmtDate(t)} was unexpected.` });
     WS.evt.write('System', { id: 1001, level: 'Error', source: 'Microsoft-Windows-WER-SystemErrorReporting', message: `The computer has rebooted from a bugcheck.  The bugcheck was: 0x000000ef (${p1}, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000). A dump was saved in: C:\\Windows\\MEMORY.DMP. Report Id: ${U.guid().replace(/[{}]/g, '').toLowerCase()}.` });
-    WS.state.system.unexpectedShutdown = { time: c.time, kind: 'bugcheck', bugcheck: '0x000000ef' };
+    WS.sys.update({ unexpectedShutdown: { time: c.time, kind: 'bugcheck', bugcheck: '0x000000ef' } });
     try { WS.fs.writeFile('C:\\Windows\\MEMORY.DMP', 'PAGEDU64 (Lab Simulator stand-in for a kernel memory dump)', null, { size: 812 * 1048576 }); } catch (e) { /* best effort */ }
     WS.store.changed('system');
   }
@@ -488,8 +489,8 @@
     const name = priorityName(cls);
     if (!name) return { ok: false, code: 'InvalidValue', error: `Cannot convert value "${cls}" to type "System.Diagnostics.ProcessPriorityClass". Error: "Unable to match the identifier name ${cls} to a valid enumerator name. Specify one of the following enumerator names and try again:\nNormal, Idle, High, RealTime, BelowNormal, AboveNormal"` };
     if (p.protected || p.key === 'system') return denied(p);
-    rt.info[p.key].priority = name;
-    if (name !== 'Idle') rt.info[p.key].efficiency = false;
+    runtime().info[p.key].priority = name;
+    if (name !== 'Idle') runtime().info[p.key].efficiency = false;
     WS.store.changed('processes');
     return { ok: true, priority: name };
   }
@@ -499,7 +500,7 @@
     mask = +mask & ((1 << NCPU) - 1);
     if (!mask) return { ok: false, code: 'InvalidValue', error: 'The process must have affinity with at least one processor.' };
     if (p.protected || p.critical || p.key === 'system') return denied(p);
-    rt.info[p.key].affinity = mask;
+    runtime().info[p.key].affinity = mask;
     WS.store.changed('processes');
     return { ok: true };
   }
@@ -507,7 +508,7 @@
     const p = get(pid);
     if (!p) return { ok: false, code: 'NotFound', error: `Cannot find a process with the process identifier ${pid}.` };
     if (!canEfficiency(p)) return { ok: false, code: 'NotAllowed', error: 'Efficiency mode is not available for this process.' };
-    const info = rt.info[p.key];
+    const info = runtime().info[p.key];
     info.efficiency = !!on;
     info.priority = on ? 'Idle' : null;
     WS.store.changed('processes');
@@ -574,7 +575,7 @@
     return { ok: true };
   }
   function addStartup(def) {
-    const list = WS.state.processes.startup;
+    const list = definitions().startup;
     const e = Object.assign({ location: 'HKLM', enabled: true, impact: 'Not measured', publisher: '' }, def);
     const i = list.findIndex(x => x.id === e.id);
     if (i >= 0) list[i] = e; else list.push(e);
@@ -582,12 +583,20 @@
     return { ok: true };
   }
   function addCustom(def) {
-    const list = WS.state.processes.custom;
+    const list = definitions().custom;
     const c = Object.assign({ id: def.image.replace(/\.exe$/i, '').toLowerCase() }, def);
     const i = list.findIndex(x => x.id === c.id);
     if (i >= 0) list[i] = c; else list.push(c);
     WS.store.changed('processes');
     return { ok: true };
+  }
+
+  function removeProgramEntries(startupId, processId) {
+    if (!startupId && !processId) return;
+    const state = definitions();
+    if (startupId) state.startup = state.startup.filter(entry => entry.id !== startupId);
+    if (processId) state.custom = state.custom.filter(entry => entry.id !== processId);
+    WS.store.changed('processes');
   }
 
   /**
@@ -605,14 +614,14 @@
     }
     const permission = WS.svc.authorizeProcessAsUser(source.name, target.name);
     if (!permission.ok) return permission;
-    const sequence = (rt.nextChildId = (rt.nextChildId || 0) + 1);
+    const sequence = (runtime().nextChildId = (runtime().nextChildId || 0) + 1);
     const id = 'service-child-' + sequence;
     const child = {
       id, image: executable, kind: 'background',
       description: 'Service-created process', startWith: 'service:' + source.name,
       processTokenService: target.name
     };
-    WS.state.processes.custom.push(child);
+    runtime().children.push(child);
     WS.store.changed('processes');
     const created = byKey('custom:' + id);
     return { ok: !!created, process: created, privilegesUsed: permission.privilegesUsed };
@@ -621,24 +630,24 @@
   /* ---------------- sessions ---------------- */
   /** Sign-in: session processes and enabled startup apps start (locking and unlocking keeps the session). */
   function onLogon() {
-    if (rt.active) return;
-    rt.active = true;
-    rt.logon++;
-    for (const e of startupList()) e.enabledAtLogon = !!e.enabled; // what Run keys say at sign-in decides what starts
+    if (runtime().active) return;
+    runtime().active = true;
+    runtime().logon++;
+    runtime().enabledStartup = new Set(startupList().filter(e => e.enabled).map(e => e.id));
     WS.store.changed('processes');
   }
   function onLogoff() {
-    if (!rt.active) return;
-    rt.active = false;
+    if (!runtime().active) return;
+    runtime().active = false;
     WS.store.changed('processes');
   }
 
   WS.proc = {
     list, get, find, byKey, kill, live, sample, totals, setPriority, setAffinity, setEfficiency, canEfficiency, dump, pidFor,
-    startupApps, setStartupEnabled, addStartup, addCustom, createServiceChild, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
-    sessionActive: () => rt.active, accountDomain, PRIORITIES, NCPU, TOTAL_KB,
+    startupApps, setStartupEnabled, addStartup, addCustom, removeProgramEntries, createServiceChild, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
+    sessionActive: () => runtime().active, accountDomain, PRIORITIES, NCPU, TOTAL_KB,
     /** addSource(fn): fn(add) adds derived processes on every list(); add(key, props) as in list(). isDead(key): ended and not re-created. */
-    addSource: fn => sources.push(fn), isDead: key => rt.dead.has(key),
+    addSource: fn => sources.push(fn), isDead: key => runtime().dead.has(key),
     /** PID of the process hosting a service (0 when it isn't running). */
     pidOfService(name) { const n = String(name).toLowerCase(); const p = list().find(x => x.services.some(s => s.toLowerCase() === n)); return p ? p.pid : 0; },
     /** The account name as Get-Process -IncludeUserName and tasklist /v print it. */

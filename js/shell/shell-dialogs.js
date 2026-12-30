@@ -174,7 +174,7 @@
 
   /** First sign-in after an unexpected shutdown: the classic Shutdown Event Tracker window. Event 1076 records the answer. */
   function unexpectedShutdownTracker(o = {}) {
-    const info = WS.state.system.unexpectedShutdown;
+    const info = WS.sys.view().unexpectedShutdown;
     if (!info) return Promise.resolve(false);
     const unplanned = REASONS.filter(r => !r.planned);
     const sel = WS.ui.f.select(unplanned.map((r, i) => ({ value: String(i), label: r.title })), '0', { width: 300 });
@@ -205,7 +205,7 @@
         const reason = unplanned[+sel.value];
         const dom = WS.sys.netbiosDomain();
         WS.evt.write('System', { id: 1076, source: 'User32', user: `${dom}\\Administrator`, message: `The reason supplied by user ${dom}\\Administrator for the last unexpected shutdown of this computer is: ${reason.title}\n Reason Code: 0x${reason.code.toString(16)}\n Problem ID: ${problem.value}\n Bugcheck String: ${info.bugcheck || ''}\n Comment: ${comment.value}` });
-        delete WS.state.system.unexpectedShutdown;
+        WS.sys.update({ unexpectedShutdown: null });
         WS.store.changed('system');
         return true;
       });
@@ -213,7 +213,7 @@
 
   /* ================================================================ Windows Security (Ctrl+Alt+Del) */
   function secureScreen() {
-    if (!WS.session.loggedIn) { if (WS.shell.isLocked()) WS.shell.unlock(); return null; }
+    if (!WS.session.loggedIn) return WS.shell.login();
     if (document.querySelector('#overlays .secure')) return null;
     WS.shell.closeFlyouts();
     const layer = document.getElementById('overlays');
@@ -224,7 +224,6 @@
     const item = (label, fn) => h('button.secure-item', { dataset: { item: label }, onClick: () => { back(); fn(); } }, label);
     const items = [
       !gpOn('user', 'DisableLockWorkstation') && item('Lock', () => WS.shell.lockSession()),
-      item('Switch user', () => { WS.shell.lockSession(); WS.shell.unlock(); }),
       !gpOn('user', 'NoLogoff') && item('Sign out', () => WS.shell.signOut()),
       !gpOn('user', 'DisableChangePassword') && item('Change a password', () => changePassword()),
       !gpOn('user', 'DisableTaskMgr') && item('Task Manager', () => WS.apps.launch('taskmgr'))
@@ -249,7 +248,7 @@
   function changePassword(o = {}) {
     const layer = document.getElementById('overlays');
     const bg = getComputedStyle(document.getElementById('wallpaper')).background;
-    const user = WS.sys.isDC() ? `${WS.sys.netbiosDomain()}\\Administrator` : 'Administrator';
+    const user = WS.session?.accountAuthority === 'domain' ? `${WS.sys.netbiosDomain()}\\Administrator` : 'Administrator';
     const field = (ph, name) => { const i = h('input', { type: 'password', placeholder: ph, autocomplete: 'off' }); i.dataset.field = name; return i; };
     const oldPw = field('Old password', 'old'), newPw = field('New password', 'new'), confirm = field('Confirm password', 'confirm');
     const msg = h('div.cp-msg');
@@ -264,12 +263,22 @@
       el.querySelector('.cpw-box').appendChild(box);
       setTimeout(() => ok.focus(), 20);
     };
-    const submit = () => {
-      if (oldPw.value !== WS.state.system.adminPassword) { oldPw.value = newPw.value = confirm.value = ''; return notice('The password is incorrect. Try again.', 'old'); }
-      if (newPw.value !== confirm.value) { newPw.value = confirm.value = ''; return notice('The passwords don\u2019t match.', 'new'); }
-      const r = WS.sys.isDC() && WS.ad ? WS.ad.setPassword('Administrator', newPw.value) : WS.local.setPassword('Administrator', newPw.value);
-      if (!r || !r.ok) { newPw.value = confirm.value = ''; return notice('Unable to update the password. The value provided for the new password does not meet the length, complexity, or history requirements of the domain.', 'new'); }
-      notice('Your password has been changed.');
+    const submit = async () => {
+      if (newPw.value !== confirm.value) {
+        newPw.value = confirm.value = '';
+        return notice('The passwords don’t match.', 'new');
+      }
+      if (WS.session?.accountAuthority !== 'domain') {
+        return notice('This machine does not support local self-service password changes.');
+      }
+      try {
+        const { directoryRevision } = await WS.directory.domain();
+        await WS.directory.changePassword(oldPw.value, newPw.value, directoryRevision);
+        notice('Your password has been changed.');
+      } catch (error) {
+        oldPw.value = newPw.value = confirm.value = '';
+        notice(error.message, 'old');
+      }
     };
     [oldPw, newPw, confirm].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } }));
     el = h('div.overlay.secure.cpw', h('div.bg', { style: { background: bg } }),

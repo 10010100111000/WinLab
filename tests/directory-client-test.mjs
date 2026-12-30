@@ -6,12 +6,12 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../js/model/directory-client.js', import.meta.url), 'utf8');
 const gpCmdletSource = fs.readFileSync(new URL('../js/term/ps-cmdlets-gp.js', import.meta.url), 'utf8');
 
-function createClient(handler, hosted = true, extras = {}) {
+function createClient(handler, ready = true, extras = {}) {
   const requests = [];
   const WS = {
     ...extras,
     runtime: {
-      hosted, status: 'ready', initPayload: { machineId: 'server-01' },
+      status: ready ? 'ready' : 'closed', initPayload: { machineId: 'server-01' },
       async requestEngine(request, options) {
         requests.push(JSON.parse(JSON.stringify({ request, options })));
         return handler(request);
@@ -246,9 +246,8 @@ test('GPO status updates use the dedicated Host operation and exact directory re
   assert.equal(requests.length, 1);
 });
 
-test('Standalone never contacts Host or silently invokes local model methods', async () => {
+test('An unavailable machine client does not send directory requests', async () => {
   const { client, requests } = createClient(() => { throw new Error('Unexpected Host call'); }, false);
-  assert.equal(client.hosted(), false);
   assert.equal(client.available(), false);
   await assert.rejects(client.domain(), { code: 'RuntimeNotReady' });
   assert.equal(requests.length, 0);

@@ -71,7 +71,7 @@
   const fmtSize = b => (b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(2)} MB`);
   const longTime = t => `${U.fmtLongDate(t)} ${U.fmtTime(t, true)}`;
   const count = n => Number(n).toLocaleString('en-US');
-  const vstate = () => WS.state.eventvwr;
+  const vstate = () => WS.store.desktopPreferences('eventvwr');
   WS.store.init('eventvwr', s => { s.eventvwr = { recent: [], savedLogs: [], collector: false, preview: true }; });
   const consoles = new Set();
   const refreshAll = () => consoles.forEach(c => c.mmc.refresh());
@@ -109,8 +109,7 @@
     const a = String(account || ''), name = a.split('\\').pop();
     if (WELL_KNOWN[a.toUpperCase()]) return WELL_KNOWN[a.toUpperCase()];
     try {
-      if (WS.sys.isDC() && WS.ad) { const o = WS.ad.get(name, 'user'); if (o && o.sid) return o.sid; }
-      const u = ((WS.state.local || {}).users || []).find(x => x.name.toLowerCase() === name.toLowerCase());
+      const u = WS.sam.user(name);
       if (u && u.sid) return u.sid;
     } catch (e) { /* fall back to the name */ }
     return a;
@@ -144,7 +143,7 @@
     if (e.source === 'User32' && (r = m.match(/^The process (.+) \((.+)\) has initiated the (?:restart|power off) of computer .+ on behalf of user (.+) for the following reason: (.*)\n Reason Code: (.*)\n Shutdown Type: (.*)\n Comment: ?(.*)$/)))
       return D([['param1', `${r[1]} (${r[2]})`], ['param2', r[2]], ['param3', r[4]], ['param4', r[5]], ['param5', r[6]], ['param6', r[7]], ['param7', r[3]]]);
     if (e.source === 'Microsoft-Windows-Kernel-General' && e.id === 12) {
-      const b = String(WS.state.system.build || '26100.0').split('.');
+      const b = String(WS.sys.view().build || '26100.0').split('.');
       return D([['MajorVersion', '10'], ['MinorVersion', '0'], ['BuildVersion', b[0]], ['QfeVersion', b[1] || '0'], ['ServiceVersion', '0'], ['BootMode', '0'], ['StartTime', (m.match(/system time (.+)\.$/) || [])[1] || '']]);
     }
     if (e.source === 'Microsoft-Windows-Eventlog' && (e.id === 104 || e.id === 1102)) {

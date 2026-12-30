@@ -111,15 +111,15 @@
 
   /* ---- per-log settings ---- */
   function settings(log) {
-    const d = LOGS[log] || {}, p = (WS.state.events.props || {})[log] || {};
+    const d = LOGS[log] || {}, p = (WS.store.machineDomain('events').props || {})[log] || {};
     return { maxKB: p.maxKB || d.maxKB || 20480, retention: p.retention || d.retention || 'overwrite',
       retainDays: p.retainDays != null ? p.retainDays : d.retainDays || 0, enabled: p.enabled != null ? p.enabled : d.enabled !== false };
   }
   function logProps(log) {
     const d = LOGS[log];
     if (!d) return null;
-    const s = settings(log), ev = WS.state.events, list = ev.logs[log] || [], p = (ev.props || {})[log] || {};
-    const created = WS.state.system.installDate || WS.state.meta.created;
+    const s = settings(log), ev = WS.store.machineDomain('events'), list = ev.logs[log] || [], p = (ev.props || {})[log] || {};
+    const created = WS.sys.view().installDate;
     const modified = [list.length ? list[list.length - 1].time : null, p.cleared, created].filter(Boolean).sort().pop();
     const overwrite = s.retention === 'overwrite', older = s.retention === 'manual' && s.retainDays > 0;
     return { name: log, display: d.display, type: d.type, classic: !!d.classic, folder: d.folder || null,
@@ -132,7 +132,7 @@
   function setLogProps(log, o = {}) {
     const d = LOGS[log];
     if (!d || !WS.evt.logNames().includes(log)) return { ok: false, code: 'NotFound', error: 'The specified channel could not be found.' };
-    const ev = WS.state.events, p = { ...((ev.props || {})[log] || {}) };
+    const ev = WS.store.machineDomain('events'), p = { ...((ev.props || {})[log] || {}) };
     if (o.maxKB != null) {
       const kb = Math.floor(Number(o.maxKB));
       if (!(kb >= 64 && kb <= 4194240)) return { ok: false, code: 'InvalidSize', error: 'The maximum log size must be between 64 KB and 4,194,240 KB.' };
@@ -173,7 +173,7 @@
   }
 
   function write(log, e) {
-    const ev = WS.state.events;
+    const ev = WS.store.machineDomain('events');
     const s = settings(log);
     if (!s.enabled) return null;
     const list = ev.logs[log] = ev.logs[log] || [];
@@ -219,7 +219,7 @@
     4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
   ]);
   function audit(id, task, text, fields, outcome) {
-    const configured = WS.state.events.auditPolicy || {};
+    const configured = WS.store.machineDomain('events').auditPolicy || {};
     const eventId = Number(id);
     const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
       : eventId === 4719 ? 'AuditPolicyChange'
@@ -303,7 +303,7 @@
       for (const part of f.any) for (const e of query({ ...f, any: null, ...part })) seen.set(e.record, e);
       return [...seen.values()].sort(byTime);
     }
-    let logs = items(f.logs).filter(l => LOGS[l] || WS.state.events.logs[l]);
+    let logs = items(f.logs).filter(l => LOGS[l] || WS.store.machineDomain('events').logs[l]);
     if (!logs.length && items(f.sources).length) logs = WS.evt.logNames();
     const now = Date.now(), out = [];
     for (const log of logs) for (const e of WS.evt.list(log)) if (match(e, f, now)) out.push({ ...e, log });
@@ -334,7 +334,7 @@
         ], outcome);
     },
     list(log, opts = {}) {
-      let l = (WS.state.events.logs[log] || []).slice().reverse();
+      let l = (WS.store.machineDomain('events').logs[log] || []).slice().reverse();
       if (opts.id != null) l = l.filter(e => [].concat(opts.id).includes(e.id));
       if (opts.level) l = l.filter(e => [].concat(opts.level).includes(e.level));
       if (opts.source) l = l.filter(e => e.source.toLowerCase().includes(String(opts.source).toLowerCase()));
@@ -342,7 +342,7 @@
       return l;
     },
     clear(log) {
-      const ev = WS.state.events;
+      const ev = WS.store.machineDomain('events');
       ev.logs[log] = [];
       (ev.props = ev.props || {})[log] = { ...(ev.props[log] || {}), cleared: new Date().toISOString() };
       const user = (WS.session && WS.session.user) || 'Administrator';
@@ -351,11 +351,11 @@
       WS.store.changed('events');
     },
     logProps, setLogProps, keyword, levelValue, parseIds, match, query, serialize, parseFile,
-    customViews: () => (WS.state.events.customViews || []).slice(),
+    customViews: () => (WS.store.machineDomain('events').customViews || []).slice(),
     saveCustomView(v = {}) {
       const name = String(v.name || '').trim();
       if (!name) return { ok: false, code: 'InvalidName', error: 'Type a name for the custom view.' };
-      const ev = WS.state.events, list = ev.customViews = ev.customViews || [];
+      const ev = WS.store.machineDomain('events'), list = ev.customViews = ev.customViews || [];
       const view = { id: v.id || 'cv-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, description: v.description || '',
         filter: JSON.parse(JSON.stringify(v.filter || {})), created: v.created || new Date().toISOString() };
       const i = list.findIndex(x => x.id === view.id);
@@ -364,7 +364,7 @@
       return { ok: true, view };
     },
     removeCustomView(id) {
-      const ev = WS.state.events, before = (ev.customViews || []).length;
+      const ev = WS.store.machineDomain('events'), before = (ev.customViews || []).length;
       ev.customViews = (ev.customViews || []).filter(v => v.id !== id);
       if (ev.customViews.length === before) return { ok: false, code: 'NotFound', error: 'The custom view could not be found.' };
       WS.store.changed('events');
@@ -387,15 +387,15 @@
     write('System', { id: 6006, source: 'EventLog', message: 'The Event log service was stopped.' });
   });
   WS.sys.on('boot', () => {
-    const now = new Date(), build = String(WS.state.system.build || '26100');
+    const now = new Date(), build = String(WS.sys.view().build || '26100');
     // VMConnect's Turn Off / Reset: the machine lost power, so this boot reports an unexpected shutdown
-    const lost = WS.state.system.powerLoss;
+    const lost = WS.sys.view().powerLoss;
     if (lost) {
-      delete WS.state.system.powerLoss;
+      WS.sys.update({ powerLoss: null });
       const t = new Date(lost.time);
       write('System', { id: 41, level: 'Critical', source: 'Microsoft-Windows-Kernel-Power', task: '(63)', message: 'The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly.' });
       write('System', { id: 6008, level: 'Error', source: 'EventLog', message: `The previous system shutdown at ${WS.util.fmtTime(t, true)} on ${WS.util.fmtDate(t)} was unexpected.` });
-      WS.state.system.unexpectedShutdown = { time: lost.time, kind: lost.kind };
+      WS.sys.update({ unexpectedShutdown: { time: lost.time, kind: lost.kind } });
     }
     write('System', { id: 12, source: 'Microsoft-Windows-Kernel-General', message: `The operating system started at system time ${sysTime(now)}.` });
     write('System', { id: 6009, source: 'EventLog', message: `Microsoft (R) Windows (R) 10.00. ${build.split('.')[0]}  Multiprocessor Free.` });

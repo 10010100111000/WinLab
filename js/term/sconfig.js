@@ -13,7 +13,7 @@
       for (const warning of r.warnings || []) io.writeLine('WARNING: ' + warning);
       return r.ok;
     };
-    const save = (key, value) => { WS.state.system[key] = value; WS.store.changed('system'); };
+    const save = (key, value) => WS.sys.update({ [key]: value });
     const restart = async () => {
       if (/^y(es)?$/i.test(await read('Restart now? (Y/N): '))) {
         io.session.exited = true;
@@ -58,7 +58,7 @@
       for (;;) {
         if (io.session.exited || io.cancelled()) return 0;
         if (io.console) io.console.clear();
-        const s = WS.state.system;
+        const s = WS.sys.view();
         io.writeLine(`\n  Welcome to ${s.edition}\n\n  Server Configuration\n  ====================\n\n   1) Domain/workgroup:            ${s.domain ? 'Domain: ' + s.domain : 'Workgroup: ' + s.workgroup}\n   2) Computer name:               ${s.computerName}${s.pendingComputerName ? ' (pending: ' + s.pendingComputerName + ')' : ''}\n   3) Add local administrator\n   4) Remote management:           ${s.remoteMgmt ? 'Enabled' : 'Disabled'}\n   5) Update setting:              ${s.updateSetting || 'Download only'}\n   6) Install updates\n   7) Remote desktop:              ${s.rdpEnabled ? 'Enabled' + (s.rdpNla ? ' (NLA required)' : '') : 'Disabled'}\n   8) Network settings\n   9) Date and time\n  10) Telemetry setting:           ${s.telemetrySetting || 'Required'}\n  11) Windows activation\n  12) Log off user\n  13) Restart server\n  14) Shut down server\n  15) Exit to command line (${io.kind === 'cmd' ? 'CMD' : 'PowerShell'})\n`);
         const item = await read('Enter number to select an option: ');
         if (item === '15') return 0;
@@ -72,7 +72,7 @@
           }
         } else if (item === '2') {
           if (report(WS.sys.rename(await read('Enter new computer name: '))) && await restart()) return 0;
-        } else if (item === '3') report(WS.local.addMember('Administrators', await read('Enter account name: ')));
+        } else if (item === '3') report(await WS.sam.addMember('Administrators', await read('Enter account name: ')));
         else if (item === '4') {
           io.writeLine('\n  1) Enable remote management\n  2) Disable remote management\n  3) Configure server response to ping');
           const opt = await read('Select an option (Enter to return): ');

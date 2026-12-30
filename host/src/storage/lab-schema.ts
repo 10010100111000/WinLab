@@ -52,6 +52,39 @@ const MachineRuntimeBaseSchema = z.object({
     machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('member') }).optional()
   }).strict().optional(),
   workgroup: z.string().min(1).max(15).optional(),
+  localSam: z.object({
+    machineSid: z.string().regex(/^S-1-5-21(?:-\d+){3}$/),
+    nextRid: z.number().int().min(1000),
+    users: z.record(z.string(), z.object({
+      id,
+      name: z.string().min(1).max(64),
+      fullName: z.string().max(128).optional(),
+      description: z.string().max(256).optional(),
+      sid: z.string().regex(/^S-1-\d+(?:-\d+)+$/),
+      enabled: z.boolean(),
+      passwordNeverExpires: z.boolean(),
+      mustChange: z.boolean().optional(),
+      cannotChange: z.boolean().optional(),
+      profilePath: z.string().optional(),
+      logonScript: z.string().optional(),
+      homeDirectory: z.string().optional(),
+      passwordLastSet: z.string().optional(),
+      credentialRef: z.object({
+        id,
+        purpose: z.literal('local-user-password'),
+        format: z.literal('pbkdf2-sha256')
+      }).optional()
+    })),
+    groups: z.record(z.string(), z.object({
+      id,
+      name: z.string().min(1).max(64),
+      description: z.string().max(256).optional(),
+      sid: z.string().regex(/^S-1-\d+(?:-\d+)+$/),
+      builtIn: z.boolean(),
+      members: z.array(z.string().min(1).max(128)),
+      memberNames: z.record(z.string(), z.string().max(256)).optional()
+    }))
+  }).optional(),
   machineId: id,
   revision: z.number().int().nonnegative(),
   powerState: z.enum(['stopped', 'starting', 'running', 'stopping', 'error']),
@@ -140,9 +173,11 @@ const DirectoryDnsZoneStateSchema = DnsZoneStateSchema.omit({ fileName: true, st
   replicationScope: z.enum(['domain', 'forest'])
 }).strict();
 const DnsServiceConfigurationSchema = z.object({
-  recursionEnabled: z.literal(false),
+  recursionEnabled: z.boolean(),
   allowZoneTransfers: z.literal(false),
-  listenOn: z.literal('bound-interfaces')
+  listenOn: z.literal('bound-interfaces'),
+  forwarders: z.array(z.ipv4()).max(16).optional(),
+  conditionalForwarders: z.record(z.string().min(1).max(253), z.array(z.ipv4()).min(1).max(16)).optional()
 });
 const DnsServiceRuntimeDataSchema = z.object({
   zones: z.record(z.string(), DnsZoneStateSchema)
@@ -240,7 +275,7 @@ const DirectoryAttributeValueSchema = z.discriminatedUnion('type', [
 ]);
 const SecretRefSchema = z.object({
   id,
-  purpose: z.enum(['dsrm-password', 'directory-user-password', 'trust-secret']),
+  purpose: z.enum(['dsrm-password', 'directory-user-password', 'local-user-password', 'trust-secret']),
   format: z.literal('pbkdf2-sha256')
 });
 const DirectoryObjectRecordSchema = z.object({

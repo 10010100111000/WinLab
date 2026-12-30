@@ -29,7 +29,7 @@
   };
   const MARGIN = 6; // the preview and Snap Assist sit just inside their zone
 
-  const prefs = () => (WS.personal && WS.state && WS.state.personal ? WS.personal.snap() : { enabled: true, hoverMax: true, dragTop: true, assist: true, nearEdge: true, shake: false });
+  const prefs = () => (WS.personal ? WS.personal.snap() : { enabled: true, hoverMax: true, dragTop: true, assist: true, nearEdge: true, shake: false });
   const desktop = () => document.getElementById('desktop');
   const dims = () => { const l = WS.wm.layer(); return { W: l.clientWidth, H: l.clientHeight }; };
   const eq = (a, b) => Math.abs(a - b) < 0.002;

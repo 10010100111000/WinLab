@@ -950,7 +950,7 @@
   cmdlet({ name: 'Remove-Module', module: CORE, params: { Name: { type: 'string[]', pos: 0, mandatory: true } }, process(ctx, p) { for (const n of p.Name) if (ctx.session.loadedModules) ctx.session.loadedModules.delete(n); } });
   cmdlet({ name: 'Get-ExecutionPolicy', module: SEC, params: { List: { type: 'switch' }, Scope: {} },
     process(ctx, p) {
-      const pol = WS.state.system.executionPolicy || 'RemoteSigned';
+      const pol = WS.sys.view().executionPolicy || 'RemoteSigned';
       const mp = gpExecPolicy('computer'), up = gpExecPolicy('user');
       if (!p.List) { ctx.out(p.Scope ? { machinepolicy: mp, userpolicy: up, localmachine: pol }[String(p.Scope).toLowerCase()] || 'Undefined' : mp !== 'Undefined' ? mp : up !== 'Undefined' ? up : pol); return; }
       for (const [s, v] of [['MachinePolicy', mp], ['UserPolicy', up], ['Process', 'Undefined'], ['CurrentUser', 'Undefined'], ['LocalMachine', pol]]) ctx.out(psobj('System.Management.Automation.PSCustomObject', { Scope: s, ExecutionPolicy: v }));
@@ -963,11 +963,11 @@
         const a = await ctx.ask('\nExecution Policy Change', 'The execution policy helps protect you from scripts that you do not trust. Changing the execution policy might expose\nyou to the security risks described in the about_Execution_Policies help topic at\nhttps:/go.microsoft.com/fwlink/?LinkID=135170. Do you want to change the execution policy?', [['Y', 'Yes'], ['A', 'Yes to All'], ['N', 'No'], ['L', 'No to All'], ['S', 'Suspend']], 'N');
         if (!['Y', 'A'].includes(a)) return;
       }
-      WS.state.system.executionPolicy = p.ExecutionPolicy === 'Default' ? 'RemoteSigned' : p.ExecutionPolicy;
+      WS.sys.update({ executionPolicy: p.ExecutionPolicy === 'Default' ? 'RemoteSigned' : p.ExecutionPolicy });
       WS.store.changed('system');
       const mp = gpExecPolicy('computer'), up = gpExecPolicy('user');
       const eff = mp !== 'Undefined' ? mp : up;
-      if (eff !== 'Undefined' && eff !== WS.state.system.executionPolicy) ctx.error({ message: `Windows PowerShell updated your execution policy successfully, but the setting is overridden by a policy defined at a more specific scope.  Due to the override, your shell will retain its current effective execution policy of ${eff}. Type "Get-ExecutionPolicy -List" to view your execution policy settings. For more information please see "Get-Help Set-ExecutionPolicy".`, category: 'PermissionDenied', target: '', exception: 'SecurityException', id: 'ExecutionPolicyOverride,Microsoft.PowerShell.Commands.SetExecutionPolicyCommand' });
+      if (eff !== 'Undefined' && eff !== WS.sys.view().executionPolicy) ctx.error({ message: `Windows PowerShell updated your execution policy successfully, but the setting is overridden by a policy defined at a more specific scope.  Due to the override, your shell will retain its current effective execution policy of ${eff}. Type "Get-ExecutionPolicy -List" to view your execution policy settings. For more information please see "Get-Help Set-ExecutionPolicy".`, category: 'PermissionDenied', target: '', exception: 'SecurityException', id: 'ExecutionPolicyOverride,Microsoft.PowerShell.Commands.SetExecutionPolicyCommand' });
     } });
   cmdlet({ name: 'ConvertTo-SecureString', module: SEC, synopsis: 'Converts plain text or encrypted strings to secure strings.',
     params: { String: { pos: 0, mandatory: true, pipe: 'value' }, AsPlainText: { type: 'switch' }, Force: { type: 'switch' }, Key: { type: 'object' } },
@@ -1003,8 +1003,8 @@
       DependentServices: s.dependents, MachineName: '.', ServiceName: s.name, ServicesDependedOn: s.dependsOn, ServiceHandle: null, Status: s.status,
       ServiceType: WS.services && /svchost/i.test(WS.services.pathOf(s.name)) ? 'Win32ShareProcess' : 'Win32OwnProcess', StartType: startTypeOf(s), Site: null, Container: null
     }, { str: 'System.ServiceProcess.ServiceController', methods: {
-      Start() { const r = WS.svc.start(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Start" with "0" argument(s): "Cannot start service ${s.name} on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
-      Stop() { const r = WS.svc.stop(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Stop" with "0" argument(s): "Cannot stop ${s.name} service on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
+      async Start() { const r = await WS.svc.start(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Start" with "0" argument(s): "Cannot start service ${s.name} on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
+      async Stop() { const r = await WS.svc.stop(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Stop" with "0" argument(s): "Cannot stop ${s.name} service on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
       Refresh() {}, WaitForStatus() {}
     } });
   }
@@ -1048,7 +1048,7 @@
     async process(ctx, p) {
       for (const s of findServices(ctx, p, 'StartService')) {
         if (!(await ctx.confirm('Start-Service', `${s.display} (${s.name})`))) continue;
-        const r = WS.svc.start(s.name);
+        const r = await WS.svc.start(s.name);
         if (!r.ok) { svcFail(ctx, s, r, 'start', 'StartService'); continue; }
         if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
       }
@@ -1057,7 +1057,7 @@
     async process(ctx, p) {
       for (const s of findServices(ctx, p, 'StopService')) {
         if (!(await ctx.confirm('Stop-Service', `${s.display} (${s.name})`))) continue;
-        const r = WS.svc.stop(s.name, { force: p.Force });
+        const r = await WS.svc.stop(s.name, { force: p.Force });
         if (!r.ok) { svcFail(ctx, s, r, 'stop', 'StopService'); continue; }
         if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
       }
@@ -1066,9 +1066,9 @@
     async process(ctx, p) {
       for (const s of findServices(ctx, p, 'RestartService')) {
         if (!(await ctx.confirm('Restart-Service', `${s.display} (${s.name})`))) continue;
-        if (s.status === 'Running') { const r = WS.svc.stop(s.name, { force: p.Force }); if (!r.ok) { svcFail(ctx, s, r, 'stop', 'RestartService'); continue; } }
+        if (s.status === 'Running') { const r = await WS.svc.stop(s.name, { force: p.Force }); if (!r.ok) { svcFail(ctx, s, r, 'stop', 'RestartService'); continue; } }
         ctx.warn(`Waiting for service '${s.display} (${s.name})' to start...`);
-        const r = WS.svc.start(s.name);
+        const r = await WS.svc.start(s.name);
         if (!r.ok) { svcFail(ctx, s, r, 'start', 'RestartService'); continue; }
         if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
       }
@@ -1082,8 +1082,8 @@
       if (!s) { ctx.error({ message: `Service ${name} was not found on computer '.'.`, category: 'ObjectNotFound', target: '.', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.SetServiceCommand' }); return; }
       if (!(await ctx.confirm('Set-Service', `${s.display} (${s.name})`))) return;
       if (p.StartupType) { if (['Boot', 'System'].includes(p.StartupType)) ctx.throw({ message: 'The parameter is incorrect.', category: 'InvalidArgument', exception: 'Win32Exception', id: 'CouldNotSetService,Microsoft.PowerShell.Commands.SetServiceCommand' }); WS.svc.setStartup(s.name, p.StartupType); }
-      if (p.Status === 'Running') { const r = WS.svc.start(s.name); if (!r.ok) svcFail(ctx, s, r, 'start', 'SetService'); }
-      if (p.Status === 'Stopped') { const r = WS.svc.stop(s.name); if (!r.ok) ctx.error({ message: `Service '${s.display} (${s.name})' cannot be configured due to the following error: ${r.code === 'ServiceHasDependentServices' ? 'it has dependent services' : 'Access is denied'}`, category: 'PermissionDenied', target: 'System.ServiceProcess.ServiceController', targetType: 'ServiceController', exception: 'ServiceCommandException', id: 'CouldNotStopService,Microsoft.PowerShell.Commands.SetServiceCommand' }); }
+      if (p.Status === 'Running') { const r = await WS.svc.start(s.name); if (!r.ok) svcFail(ctx, s, r, 'start', 'SetService'); }
+      if (p.Status === 'Stopped') { const r = await WS.svc.stop(s.name); if (!r.ok) ctx.error({ message: `Service '${s.display} (${s.name})' cannot be configured due to the following error: ${r.code === 'ServiceHasDependentServices' ? 'it has dependent services' : 'Access is denied'}`, category: 'PermissionDenied', target: 'System.ServiceProcess.ServiceController', targetType: 'ServiceController', exception: 'ServiceCommandException', id: 'CouldNotStopService,Microsoft.PowerShell.Commands.SetServiceCommand' }); }
       if (p.PassThru) ctx.out(svcObj(WS.svc.get(s.name)));
     } });
   cmdlet({ name: 'New-Service', module: MGMT, params: { Name: { pos: 0, mandatory: true }, BinaryPathName: { pos: 1, mandatory: true } },
@@ -1128,7 +1128,7 @@
     if (!(await ctx.confirm(install ? 'Install' : 'Uninstall', names.join(', ')))) return;
     const steps = [0, 12, 27, 44, 61, 78, 93];
     for (const pct of steps) { ctx.progress({ activity: install ? 'Start Installation...' : 'Start Removal...', status: `${pct}%`, percent: pct }); await ctx.sleep(220); }
-    const r = install ? WS.features.install(names, { includeManagementTools: p.IncludeManagementTools, includeAllSubFeature: p.IncludeAllSubFeature, restart: p.Restart }) : WS.features.uninstall(names, { includeManagementTools: p.IncludeManagementTools, restart: p.Restart });
+    const r = install ? await WS.features.install(names, { includeManagementTools: p.IncludeManagementTools, includeAllSubFeature: p.IncludeAllSubFeature, restart: p.Restart }) : await WS.features.uninstall(names, { includeManagementTools: p.IncludeManagementTools, restart: p.Restart });
     if (!r.ok) ctx.throw({ message: r.error, category: 'InvalidOperation', target: '', exception: 'Exception', id: `RemoveWindowsFeature,Microsoft.Windows.ServerManager.Commands.${install ? 'Add' : 'Remove'}WindowsFeatureCommand` });
     if (r.restartNeeded === 'Yes') ctx.warn(`You must restart this server to finish the ${install ? 'installation' : 'removal'} process.`);
     ctx.out(psobj('Microsoft.Windows.ServerManager.Commands.FeatureOperationResult', { Success: r.success, RestartNeeded: r.restartNeeded, FeatureResult: (r.featureResult || []).map(featResult), ExitCode: r.exitCode }));
@@ -1267,10 +1267,10 @@
     async process(ctx, p) {
       if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already a domain controller.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
       if (p.OUPath) ctx.throw({ message: 'The hosted Domain Join workflow currently places new Computer accounts in the default Computers container; -OUPath is not implemented.', category: 'NotImplemented', target: p.OUPath, exception: 'NotSupportedException', id: 'AddComputerOUPathNotSupported,Microsoft.PowerShell.Commands.AddComputerCommand' });
-      if (WS.state.system.domain && WS.state.system.domain.toLowerCase() === String(p.DomainName).toLowerCase()) {
+      if (WS.sys.view().domain && WS.sys.view().domain.toLowerCase() === String(p.DomainName).toLowerCase()) {
         ctx.throw({ message: `The computer '${WS.sys.name}' is already joined to domain '${p.DomainName}'.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
       }
-      if (!WS.directory || !WS.directory.available()) ctx.throw({ message: 'Domain Join requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if ((!WS.directory.available())) ctx.throw({ message: 'Domain Join requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.AddComputerCommand' });
       const credential = p.Credential;
       const username = credential && credential.UserName;
       const password = credential && credential.Password && credential.Password.value;
@@ -1299,8 +1299,8 @@
   cmdlet({ name: 'Remove-Computer', module: MGMT, shouldProcess: true, params: { UnjoinDomainCredential: { type: 'object' }, WorkgroupName: { type: 'string', dflt: 'WORKGROUP' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       if (WS.sys.isDC()) ctx.throw({ message: 'A Domain Controller cannot be removed from its own Domain by Remove-Computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'RemoveDomainController,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
-      if (!WS.state.system.domain) ctx.throw({ message: `The computer '${WS.sys.name}' is not joined to a domain.`, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'ComputerNotInDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
-      if (!WS.directory || !WS.directory.available()) ctx.throw({ message: 'Domain Leave requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if (!WS.sys.view().domain) ctx.throw({ message: `The computer '${WS.sys.name}' is not joined to a domain.`, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'ComputerNotInDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if ((!WS.directory.available())) ctx.throw({ message: 'Domain Leave requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
       const credential = p.UnjoinDomainCredential;
       const username = credential && credential.UserName;
       const password = credential && credential.Password && credential.Password.value;
@@ -1353,7 +1353,7 @@
     async process(ctx, p) {
       ctx.progress({ activity: 'Get-ComputerInfo', status: 'Loading computer information', percent: 50 });
       await ctx.sleep(400);
-      const s = WS.state.system;
+      const s = WS.sys.view();
       const info = psobj('Microsoft.PowerShell.Commands.ComputerInfo', {
         WindowsBuildLabEx: '26100.1.amd64fre.ge_release.240331-1435', WindowsCurrentVersion: '6.3', WindowsEditionId: 'ServerDatacenterEval', WindowsInstallationType: 'Server', WindowsInstallDateFromRegistry: new Date(s.installDate),
         WindowsProductName: 'Windows Server 2025 Datacenter Evaluation', WindowsRegisteredOwner: 'Windows User', WindowsSystemRoot: 'C:\\Windows', WindowsVersion: '2009',
@@ -1471,8 +1471,8 @@
     } });
   /* CIM / WMI classes students commonly query */
   const CIM = {
-    win32_operatingsystem: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_OperatingSystem', { SystemDirectory: 'C:\\Windows\\system32', Organization: '', BuildNumber: '26100', RegisteredUser: 'Windows User', SerialNumber: '00454-40000-00001-AA000', Version: '10.0.26100', Caption: 'Microsoft Windows Server 2025 Datacenter Evaluation', OSArchitecture: '64-bit', CSName: WS.sys.name, LastBootUpTime: new Date(WS.state.system.lastBoot || new Date()), InstallDate: new Date(WS.state.system.installDate), TotalVisibleMemorySize: 4193780, FreePhysicalMemory: 2366512, ProductType: WS.sys.isDC() ? 2 : 3 })],
-    win32_computersystem: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_ComputerSystem', { Name: WS.sys.name, PrimaryOwnerName: 'Windows User', Domain: WS.state.system.domain || WS.state.system.workgroup, TotalPhysicalMemory: 4294430720, Model: 'Virtual Machine', Manufacturer: 'Microsoft Corporation', PartOfDomain: !!WS.state.system.domain, DomainRole: WS.sys.isDC() ? 5 : 2, Workgroup: WS.state.system.workgroup, NumberOfLogicalProcessors: 4 })],
+    win32_operatingsystem: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_OperatingSystem', { SystemDirectory: 'C:\\Windows\\system32', Organization: '', BuildNumber: '26100', RegisteredUser: 'Windows User', SerialNumber: '00454-40000-00001-AA000', Version: '10.0.26100', Caption: 'Microsoft Windows Server 2025 Datacenter Evaluation', OSArchitecture: '64-bit', CSName: WS.sys.name, LastBootUpTime: new Date(WS.sys.view().lastBoot || new Date()), InstallDate: new Date(WS.sys.view().installDate), TotalVisibleMemorySize: 4193780, FreePhysicalMemory: 2366512, ProductType: WS.sys.isDC() ? 2 : 3 })],
+    win32_computersystem: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_ComputerSystem', { Name: WS.sys.name, PrimaryOwnerName: 'Windows User', Domain: WS.sys.view().domain || WS.sys.view().workgroup, TotalPhysicalMemory: 4294430720, Model: 'Virtual Machine', Manufacturer: 'Microsoft Corporation', PartOfDomain: !!WS.sys.view().domain, DomainRole: WS.sys.isDC() ? 5 : 2, Workgroup: WS.sys.view().workgroup, NumberOfLogicalProcessors: 4 })],
     win32_logicaldisk: () => [...WS.fs.drives().map(l => { const v = WS.storage.volume(l); return psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogicalDisk', { DeviceID: l + ':', DriveType: 3, ProviderName: null, FreeSpace: v ? v.free : 0, Size: v ? v.size : 0, VolumeName: v ? v.label : '' }); }), psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogicalDisk', { DeviceID: 'D:', DriveType: 5, ProviderName: null, FreeSpace: null, Size: null, VolumeName: null })],
     win32_bios: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_BIOS', { SMBIOSBIOSVersion: 'Hyper-V UEFI Release v4.1', Manufacturer: 'Microsoft Corporation', Name: 'Hyper-V UEFI Release v4.1', SerialNumber: '6587-3459-1201-8879-6125-2187-35', Version: 'VRTUAL - 4001628' })],
     win32_processor: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', { DeviceID: 'CPU0', Name: 'Intel(R) Xeon(R) CPU E5-2673 v4 @ 2.30GHz', Caption: 'Intel64 Family 6 Model 79 Stepping 1', MaxClockSpeed: 2295, SocketDesignation: 'None', Manufacturer: 'GenuineIntel', NumberOfCores: 4 })],
@@ -1480,7 +1480,7 @@
     win32_startupcommand: () => WS.proc.startupApps().map(e => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_StartupCommand', { Command: e.command, User: e.location === 'HKCU' ? `${WS.proc.accountDomain()}\\Administrator` : 'Public', Caption: e.name, Name: e.name, Location: e.location === 'HKCU' ? 'HKU\\S-1-5-21-3623811015-3361044348-30300820-500\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' : e.location === 'Startup' ? 'Startup' : 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', UserSID: e.location === 'HKCU' ? 'S-1-5-21-3623811015-3361044348-30300820-500' : 'Public' })),
     win32_service: () => WS.svc.list().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Service', { ProcessId: s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0, Name: s.name, StartMode: s.startType === 'Automatic' || s.startType === 'AutomaticDelayedStart' ? 'Auto' : s.startType, State: s.status, Status: 'OK', DisplayName: s.display, StartName: s.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + s.logon.replace(/ /g, '') })),
     win32_networkadapterconfiguration: () => WS.net.adapters().map(a => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_NetworkAdapterConfiguration', { DHCPEnabled: a.dhcp, IPAddress: [a.ip, a.linkLocal6.replace(/%\d+$/, '')], DefaultIPGateway: a.gateway ? [a.gateway] : null, DNSDomain: a.dnsSuffix || null, ServiceName: 'netvsc', Description: a.description, Index: 1, IPSubnet: [U.prefixToMask(a.prefix), '64'], DNSServerSearchOrder: a.dnsServers, MACAddress: a.mac.replace(/-/g, ':'), IPEnabled: a.enabled })),
-    win32_useraccount: () => (WS.sys.isDC() ? WS.ad.search({ type: 'user' }).map(u => ({ name: u.sam, domain: WS.ad.netbios(), sid: u.sid, disabled: !u.enabled, full: u.displayName })) : WS.local.users().map(u => ({ name: u.name, domain: WS.sys.name, sid: u.sid, disabled: !u.enabled, full: u.fullName }))).map(u => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_UserAccount', { AccountType: 512, Caption: `${u.domain}\\${u.name}`, Domain: u.domain, SID: u.sid, FullName: u.full || '', Name: u.name, Disabled: u.disabled })),
+    win32_useraccount: () => WS.sam.users().map(u => ({ name: u.name, domain: WS.sys.name, sid: u.sid, disabled: !u.enabled, full: u.fullName })).map(u => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_UserAccount', { AccountType: 512, Caption: `${u.domain}\\${u.name}`, Domain: u.domain, SID: u.sid, FullName: u.full || '', Name: u.name, Disabled: u.disabled })),
     win32_share: () => WS.smb.shares().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Share', { Name: s.name, Path: s.path, Description: s.description }))
   };
   const cimView = cols => ({ table: { columns: cols.map(c => (typeof c === 'string' ? { label: c, value: c } : c)) } });
@@ -1496,7 +1496,7 @@
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', cimView(['DeviceID', 'Name', 'Caption', 'MaxClockSpeed', 'SocketDesignation', 'Manufacturer']));
   const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {} },
     process(ctx, p) {
-      if (WS.runtime?.hosted && p.ClassName.toLowerCase() === 'win32_useraccount'
+      if ((p.ClassName.toLowerCase() === 'win32_useraccount')
         && (WS.sys.isDC() || p.ComputerName != null)) {
         ctx.throw({ message: 'Hosted domain or remote Win32_UserAccount queries are not implemented. Use Get-ADUser for Host directory queries.',
           category: 'NotImplemented', target: p.ClassName, exception: 'NotSupportedException', id: 'DIRECTORY_NOT_SUPPORTED,' + cls });
@@ -1517,7 +1517,7 @@
   cmdlet({ name: 'Enable-PSRemoting', module: CORE, shouldProcess: true, params: { Force: { type: 'switch' }, SkipNetworkProfileCheck: { type: 'switch' } },
     process(ctx) {
       WS.svc.setStartup('WinRM', 'Automatic'); WS.svc.start('WinRM');
-      WS.state.system.remoteMgmt = true; WS.store.changed('system');
+      WS.sys.update({ remoteMgmt: true }); WS.store.changed('system');
       ctx.host('WinRM is already set up to receive requests on this computer.\nWinRM is already set up for remote management on this computer.\n');
     } });
   cmdlet({ name: 'Test-WSMan', module: 'Microsoft.WSMan.Management', params: { ComputerName: { pos: 0 } },

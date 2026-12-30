@@ -871,7 +871,7 @@ export class SmbServiceEngine {
       destinationPort: requestPath.sourcePort,
       payload: dispatched.payload,
       correlationId
-    });
+    }, true);
     if (!reversePath.ok) {
       return { ok: false, error: error('SMB_RESPONSE_UNREACHABLE', reversePath.error.message, reversePath.error.details) };
     }

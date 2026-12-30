@@ -13,7 +13,7 @@
 
   /* ================================================================ HTTP client (curl, Invoke-WebRequest) */
   /** One request through the lab network: { ok, status, reason, headers[], body, error: { kind, ... } } */
-  function fetchUrl(url, o = {}) {
+  async function fetchUrl(url, o = {}) {
     let u = String(url || '').trim();
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'http://' + u;
     let parsed;
@@ -22,11 +22,11 @@
     const port = +(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
     const host = parsed.hostname;
     for (let hops = 0; hops < 10; hops++) {
-      const r = WS.edge.serve(u, { ignoreCert: true });
+      const r = await WS.edge.serve(u, { ignoreCert: true });
       const raw = r.raw;
       if (r.kind === 'error') {
         const kind = /NXDOMAIN|BAD_CONFIG/.test(r.code) ? 'resolve' : /REFUSED/.test(r.code) ? 'refused' : /RESET/.test(r.code) ? 'reset' : /DISCONNECTED/.test(r.code) ? 'resolve' : 'timeout';
-        return { ok: false, error: { kind, host, port }, url: u };
+        return { ok: false, error: { kind, code: r.code, host, port }, url: u };
       }
       if (raw && raw.cert && !o.insecure && raw.cert.selfSigned) return { ok: false, error: { kind: 'cert', host, port, cert: raw.cert }, url: u };
       if (raw && raw.status === 301 && raw.location && o.follow !== false) { u = raw.location; continue; }
@@ -61,14 +61,14 @@
     if (flags.has('version')) { io.writeLine(CURL_VER); return 0; }
     if (!url) { io.writeLine('curl: try \'curl --help\' for more information'); return 2; }
     await io.wait(150);
-    const r = fetchUrl(url, { insecure: flags.has('insecure'), follow: flags.has('location') });
+    const r = await fetchUrl(url, { insecure: flags.has('insecure'), follow: flags.has('location') });
     if (!r.ok) {
       const e = r.error;
       const msg = e.kind === 'resolve' ? `curl: (6) Could not resolve host: ${e.host}` : e.kind === 'refused' ? `curl: (7) Failed to connect to ${e.host} port ${e.port} after ${U.randInt(0, 3)} ms: Could not connect to server`
         : e.kind === 'timeout' ? `curl: (28) Failed to connect to ${e.host} port ${e.port} after 21045 ms: Timed out` : e.kind === 'reset' ? 'curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed'
         : e.kind === 'cert' ? 'curl: (60) schannel: SEC_E_UNTRUSTED_ROOT (0x80090325) - The certificate chain was issued by an authority that is not trusted.\nMore details here: https://curl.se/docs/sslcerts.html\n\ncurl failed to verify the legitimacy of the server and therefore could not\nestablish a secure connection to it. To learn more about this situation and\nhow to fix it, please visit the webpage mentioned above.'
         : e.kind === 'protocol' ? `curl: (1) Protocol "${e.scheme}" not supported` : `curl: (3) URL rejected: Malformed input to a URL function`;
-      io.writeLine(msg);
+      io.writeLine(e.code ? msg + ' [' + e.code + ']' : msg);
       return +(/\((\d+)\)/.exec(msg) || [0, 1])[1];
     }
     const head = [`HTTP/1.1 ${r.status} ${r.reason}`, ...r.headers.map(([k, v]) => `${k}: ${v}`), ''].join('\n');
@@ -98,7 +98,7 @@
     async process(ctx, p) {
       ctx.progress({ activity: 'Reading web response', status: 'Reading response stream... (Number of bytes read: 0)', percent: 30 });
       await ctx.sleep(200);
-      const r = fetchUrl(toStr(p.Uri), { follow: p.MaximumRedirection !== 0 });
+      const r = await fetchUrl(toStr(p.Uri), { follow: p.MaximumRedirection !== 0 });
       if (!r.ok) {
         const e = r.error;
         return webErr(ctx, e.kind === 'resolve' ? `The remote name could not be resolved: '${e.host}'` : e.kind === 'refused' ? 'Unable to connect to the remote server' : e.kind === 'timeout' ? 'The operation has timed out.'

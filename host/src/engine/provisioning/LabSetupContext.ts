@@ -9,7 +9,7 @@ import { NetworkEngine } from '../network/NetworkEngine';
 import { DirectoryEngine } from '../directory/DirectoryEngine';
 import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { DomainJoinEngine } from '../directory/DomainJoinEngine';
-import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
+import { DnsServiceEngine } from '../protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
 import { RpcEndpointRegistry, RpcEngine } from '../protocol/RpcEngine';
@@ -109,7 +109,7 @@ export class LabSetupContext {
   readonly networkEngine: NetworkEngine;
   readonly directoryEngine: DirectoryEngine;
   readonly authenticationEngine: DirectoryAuthenticationEngine;
-  readonly protocolServiceEngine: ProtocolServiceEngine;
+  readonly dnsServiceEngine: DnsServiceEngine;
   readonly domainJoinEngine: DomainJoinEngine;
   readonly kerberosKdcEngine: KerberosKdcEngine;
   private readonly rpcRegistry = new RpcEndpointRegistry();
@@ -131,9 +131,9 @@ export class LabSetupContext {
     this.directoryEngine = new DirectoryEngine(repo, secretVault, now);
     this.authenticationEngine = new DirectoryAuthenticationEngine(
       repo, secretVault, now, undefined, kerberosKeyVault);
-    this.protocolServiceEngine = new ProtocolServiceEngine(repo, this.networkEngine, now);
+    this.dnsServiceEngine = new DnsServiceEngine(repo, this.networkEngine, now);
     const locator = new CldapDcLocator(
-      new DcLocatorEngine(this.protocolServiceEngine),
+      new DcLocatorEngine(this.dnsServiceEngine),
       new CldapEngine(repo, this.networkEngine));
     this.domainJoinEngine = new DomainJoinEngine(
       repo, locator, this.authenticationEngine, this.machineTrustVault, now);
@@ -204,7 +204,7 @@ export class LabSetupContext {
     unwrap(await this.directoryEngine.execute(this.labId, machineId, runtimeId, 'dc.activate', {
       domainControllerId: dc.id
     }), 'dc.activate');
-    unwrap(await this.protocolServiceEngine.manageDns(
+    unwrap(await this.dnsServiceEngine.manageDns(
       this.labId, machineId, 'dns.service.sync', undefined, { installed: true, status: 'running' }),
       'dns.service.sync');
     unwrap(await this.directoryEngine.execute(this.labId, machineId, runtimeId, 'dc.dns.register', {

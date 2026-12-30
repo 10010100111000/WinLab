@@ -372,7 +372,7 @@
     }
     function help() { WS.ui.msgbox({ title: o.title, icon: 'info', message: 'Help is not available in the lab simulator.', detail: 'Use the Lab Guide for hints about the current lab.' }); }
     function about() {
-      WS.ui.msgbox({ title: 'About Microsoft Management Console', icon: 'info', message: `Microsoft Management Console\nVersion 3.0 (OS Build ${WS.state.system.build})`,
+      WS.ui.msgbox({ title: 'About Microsoft Management Console', icon: 'info', message: `Microsoft Management Console\nVersion 3.0 (OS Build ${WS.sys.view().build})`,
         detail: 'Windows Server 2025 Lab Simulator. A training mock-up; not affiliated with or endorsed by Microsoft.' });
     }
 

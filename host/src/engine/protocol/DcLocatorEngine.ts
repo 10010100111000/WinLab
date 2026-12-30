@@ -1,5 +1,5 @@
 import { canonicalizeDnsName, type DnsWireResourceRecord } from './DnsWire';
-import type { DnsResolutionResult, ProtocolServiceEngine } from './ProtocolServiceEngine';
+import type { DnsResolutionResult, DnsServiceEngine } from './DnsServiceEngine';
 import { DcLocatorRequestSchema, type DcLocatorRequest } from './schemas';
 
 export type DcLocatorErrorCode =
@@ -63,7 +63,7 @@ function validTarget(name: string): boolean {
 // candidate, NEVER a trusted domain identity, authenticated DC, or join proof.
 // A subsequent LDAP ping / domain join phase must independently validate it.
 export class DcLocatorEngine {
-  constructor(private readonly protocol: Pick<ProtocolServiceEngine, 'resolveDns'>) {}
+  constructor(private readonly protocol: Pick<DnsServiceEngine, 'resolveDns'>) {}
 
   async discover(
     labId: string, callerMachineId: string, request: unknown,

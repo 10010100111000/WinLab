@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LabRecordSchema } from './lab-schema.js';
-import { RuntimeProviderSnapshotSchema } from '../runtime/protocol.js';
+import { RuntimeProviderSnapshotSchema } from './snapshot-schema';
 import { createDefaultLab, migrateLabRecord } from './LabRepository.js';
 
 type TestDnsZone = {

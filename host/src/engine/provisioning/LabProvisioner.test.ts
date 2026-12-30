@@ -27,13 +27,13 @@ beforeEach(async () => {
 });
 
 it('commits custom provisioning only after every action succeeds and gates it by capability', async () => {
-  const action = { action: 'custom' as const, capability: 'test', handler: 'test.draft', parameters: {} };
-  const input = { ...spec, capabilities: ['test'], setup: { ...spec.setup, hostActions: [action] } };
+  const step = { action: 'custom', capability: 'test', parameters: { handler: 'test.draft' } };
+  const input = { ...spec, capabilities: ['test'], setup: { ...spec.setup, steps: [step] } };
   const before = await repo.getLab(spec.id);
   for (const failing of [
     { ...input, capabilities: [] },
-    { ...input, setup: { ...input.setup, hostActions: [{ ...action, parameters: { fail: true } }] } },
-    { ...input, setup: { ...input.setup, hostActions: [{ ...action, handler: 'test.invalid' }] } }
+    { ...input, setup: { ...input.setup, steps: [{ ...step, parameters: { handler: 'test.draft', fail: true } }] } },
+    { ...input, setup: { ...input.setup, steps: [{ ...step, parameters: { handler: 'test.invalid' } }] } }
   ]) {
     await expect(resetLabToSpecBaseline(failing, repo)).rejects.toThrow();
     expect(await repo.getLab(spec.id)).toEqual(before);

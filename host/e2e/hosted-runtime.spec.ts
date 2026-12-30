@@ -1,18 +1,19 @@
-import { expect, test, type Frame } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { webcrypto } from 'node:crypto';
 import { createServer } from 'vite';
 
-async function getRuntimeFrame(page: import('@playwright/test').Page, machineId: string): Promise<Frame> {
-  const iframe = page.locator('iframe.runtime-frame');
-  await expect(iframe).toHaveAttribute('src', new RegExp('machineId=' + machineId));
-  await expect(page.locator('.runtime-status')).toHaveText('已连接', { timeout: 60_000 });
-
-  const frame = page.frames().find(candidate => candidate.url().includes('machineId=' + machineId));
-  expect(frame, 'Expected the selected WinLab Runtime iframe to be attached').toBeTruthy();
-  return frame!;
+// Single-runtime KVM: the desktop shell mounts in the same JS space as the
+// host (no iframe), so desktop locators/evaluate run directly on the page.
+async function getRuntimeFrame(page: Page, machineId: string): Promise<Page> {
+  await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
+  await expect.poll(
+    () => page.evaluate(() => (window as any).WS?.runtime?.initPayload?.machineId),
+    { timeout: 60_000 }
+  ).toBe(machineId);
+  return page;
 }
 
-async function setTestLocalPassword(frame: Frame, password: string): Promise<void> {
+async function setTestLocalPassword(frame: Page, password: string): Promise<void> {
   // Host provisioning already completed OOBE. Set each test's local password
   // through the account service before testing interactive sign-in.
   await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
@@ -20,7 +21,7 @@ async function setTestLocalPassword(frame: Frame, password: string): Promise<voi
   expect(result.ok, result.error).toBe(true);
 }
 
-async function renameAndRestart(frame: Frame, newName: string): Promise<void> {
+async function renameAndRestart(frame: Page, newName: string): Promise<void> {
   const actualName = await frame.evaluate(async name => {
     const runtime = window as typeof window & { WS: any };
     const result = runtime.WS.sys.rename(name);
@@ -56,7 +57,7 @@ async function expectPersistedPowerState(
   }, machineId)).toBe(expected);
 }
 
-async function expectNoLegacySharedStorage(frame: Frame): Promise<void> {
+async function expectNoLegacySharedStorage(frame: Page): Promise<void> {
   const legacyState = await frame.evaluate(() => localStorage.getItem('ws2025lab.state.v1'));
   expect(legacyState).toBeNull();
 }
@@ -200,7 +201,7 @@ test('two WinLab Server runtimes keep independent state across switch and reload
 
   // SERVER01 first boot and local machine identity change.
   let runtime = await getRuntimeFrame(page, 'server-01');
-  async function expectProvisioned(frame: Frame, name: string) {
+  async function expectProvisioned(frame: Page, name: string) {
     await expect(frame.locator('#overlays .overlay.lock')).toBeVisible();
     expect(await frame.evaluate(() => {
       const ws = (window as any).WS;

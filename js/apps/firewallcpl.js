@@ -57,7 +57,7 @@
     function home() {
       const act = FWM.activeProfile();
       const bad = PROFILES.some(p => !FWM.profile(p).enabled);
-      const net = p => (p === 'Domain' && WS.sys.isDC() ? WS.state.system.domain : p === act ? 'Network' : null);
+      const net = p => (p === 'Domain' && WS.sys.isDC() ? WS.sys.view().domain : p === act ? 'Network' : null);
       const rows = p => {
         const d = FWM.profile(p);
         return h('div.cp-table',

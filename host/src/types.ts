@@ -68,10 +68,45 @@ export interface SmbShare {
   domainControllerId?: DomainControllerId;
 }
 
+export interface LocalSamUserRecord {
+  id: string;
+  name: string;
+  fullName?: string;
+  description?: string;
+  sid: string;
+  enabled: boolean;
+  passwordNeverExpires: boolean;
+  mustChange?: boolean;
+  cannotChange?: boolean;
+  profilePath?: string;
+  logonScript?: string;
+  homeDirectory?: string;
+  passwordLastSet?: string;
+  credentialRef?: SecretRef;
+}
+
+export interface LocalSamGroupRecord {
+  id: string;
+  name: string;
+  description?: string;
+  sid: string;
+  builtIn: boolean;
+  members: string[];
+  memberNames?: Record<string, string>;
+}
+
+export interface LocalSamState {
+  machineSid: string;
+  nextRid: number;
+  users: Record<string, LocalSamUserRecord>;
+  groups: Record<string, LocalSamGroupRecord>;
+}
+
 export interface MachineRuntimeStateBase {
   smbShares?: SmbShare[];
   domainMembership?: DomainMembershipPreparation;
   workgroup?: string;
+  localSam?: LocalSamState;
   machineId: MachineId;
   revision: number;
   powerState: MachinePowerState;
@@ -315,9 +350,11 @@ export interface DirectoryDnsZoneState extends Omit<DnsZoneState, 'storage' | 'f
 export type AuthoritativeDnsZone = DnsZoneState | DirectoryDnsZoneState;
 
 export interface DnsServiceConfiguration {
-  recursionEnabled: false;
+  recursionEnabled: boolean;
   allowZoneTransfers: false;
   listenOn: 'bound-interfaces';
+  forwarders?: string[];
+  conditionalForwarders?: Record<string, string[]>;
 }
 
 export interface DnsServiceRuntimeData {
@@ -466,7 +503,7 @@ export interface DirectoryPartitionState {
   domainId?: DomainId;
 }
 
-export type SecretPurpose = 'dsrm-password' | 'directory-user-password' | 'trust-secret';
+export type SecretPurpose = 'dsrm-password' | 'directory-user-password' | 'local-user-password' | 'trust-secret';
 
 export interface SecretRef {
   id: string;

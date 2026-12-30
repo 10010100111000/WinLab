@@ -31,21 +31,33 @@
     return I.fsp;
   }
 
-  function candidates(source, types) {
+  async function directoryCandidates() {
+    const D = WS.directory;
+    const { result: domain, directoryRevision } = await D.domain();
+    const query = await D.searchAll({ partitionId: domain.namingContextPartitionId, scope: 'subtree' });
+    if (query.directoryRevision !== directoryRevision) throw new Error('The directory changed while loading the object picker.');
+    return query.objects.map(object => {
+      const type = D.structuralClass(object);
+      const attr = key => D.attribute(object, key)[0] ?? '';
+      const name = object.rdnValue, sam = attr('sAMAccountName'), upn = attr('userPrincipalName');
+      return {
+        type, name, sam, upn, description: attr('description'), folder: object.distinguishedName,
+        display: type === 'user' && upn ? name + ' (' + upn + ')' : name,
+        principal: sam ? domain.netbiosName + '\\' + sam : name,
+        id: object.id, source: 'ad', obj: { ...object, enabled: !(Number(attr('userAccountControl')) & 2) },
+        keys: [name, sam, upn, attr('displayName'), attr('givenName'), attr('sn')].filter(Boolean)
+      };
+    });
+  }
+
+  function candidates(source, types, directory) {
     const out = [];
     if (source === 'ad') {
-      const nb = WS.ad.netbios();
-      for (const o of WS.ad.search({ type: types.filter(t => t !== 'principal'), advanced: false })) {
-        const parent = WS.ad.byId(o.parentId);
-        out.push({ type: o.type, name: o.name, sam: o.sam || '', upn: o.upn || '', email: o.email || '', description: o.description || '',
-          folder: parent ? WS.ad.canonical(parent) : '', display: o.type === 'user' && o.upn ? `${o.name} (${o.upn})` : o.name,
-          principal: o.sam ? `${nb}\\${o.sam}` : o.name, id: o.id, source: 'ad', obj: o,
-          keys: [o.name, o.sam, o.upn, o.displayName, o.givenName, o.sn, o.sam && o.type === 'computer' ? o.sam.replace(/\$$/, '') : null].filter(Boolean) });
-      }
+      out.push(...directory.filter(object => types.includes(object.type)));
     } else {
       const pc = WS.sys.name;
-      if (types.includes('user')) for (const u of WS.local.users()) out.push({ type: 'user', name: u.name, sam: u.name, description: u.description, folder: pc, display: `${pc}\\${u.name}`, principal: `${pc}\\${u.name}`, source: 'local', obj: u, keys: [u.name, u.fullName].filter(Boolean) });
-      if (types.includes('group')) for (const g of WS.local.groups()) out.push({ type: 'group', name: g.name, sam: g.name, description: g.description, folder: pc, display: `${pc}\\${g.name}`, principal: `${pc}\\${g.name}`, source: 'local', obj: g, keys: [g.name] });
+      if (types.includes('user')) for (const u of WS.sam.users()) out.push({ type: 'user', name: u.name, sam: u.name, description: u.description, folder: pc, display: `${pc}\\${u.name}`, principal: `${pc}\\${u.name}`, source: 'local', obj: u, keys: [u.name, u.fullName].filter(Boolean) });
+      if (types.includes('group')) for (const g of WS.sam.groups()) out.push({ type: 'group', name: g.name, sam: g.name, description: g.description, folder: pc, display: `${pc}\\${g.name}`, principal: `${pc}\\${g.name}`, source: 'local', obj: g, keys: [g.name] });
     }
     if (types.includes('principal')) for (const p of PRINCIPALS) out.push({ type: 'principal', name: p, sam: p, description: '', folder: '', display: p, principal: p, source: 'builtin', obj: null, keys: [p] });
     return out;
@@ -62,12 +74,20 @@
     let types = (o.types || ['user', 'group']).slice();
     const source = o.source && o.source !== 'auto' ? o.source : (WS.sys.isDC() ? 'ad' : 'local');
     const allowed = types.slice();
-    const location = source === 'ad' ? WS.ad.domain() : WS.sys.name;
+    const location = source === 'ad' ? WS.sys.view().domain : WS.sys.name;
     const multi = o.multi !== false;
     const title = o.title || (source === 'ad' && ['user', 'group', 'computer'].every(t => types.includes(t))
       ? 'Select Users, Contacts, Computers, Service Accounts, or Groups'
       : 'Select ' + joinOr(types.map(t => TYPE_LABEL[t])));
-    const pool = () => candidates(source, types).filter(c => !o.filter || o.filter(c));
+    let directory = [];
+    if (source === 'ad') {
+      try { directory = await directoryCandidates(); }
+      catch (error) {
+        await WS.ui.msgbox({ title, icon: 'error', message: error.message });
+        return null;
+      }
+    }
+    const pool = () => candidates(source, types, directory).filter(c => !o.filter || o.filter(c));
     const typeText = () => joinOr(types.map(t => TYPE_LABEL[t]));
 
     const typeBox = f().text({ value: typeText(), readOnly: true });
@@ -232,7 +252,7 @@
   }
   function driveLabel(letter) {
     if (WS.storage.isCdrom(letter)) return `DVD Drive (${letter}:)`;
-    const m = !WS.state.fs.drives[letter] && WS.netuse ? WS.netuse.get(letter) : null;
+    const m = !WS.store.machineDomain('fs').drives[letter] && WS.netuse ? WS.netuse.get(letter) : null;
     if (m) return WS.netuse.displayName(m);
     const v = WS.storage.volume(letter);
     return `${v && v.label ? v.label : 'Local Disk'} (${letter}:)`;

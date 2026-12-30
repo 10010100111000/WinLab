@@ -5,7 +5,7 @@ test('records Host mount and repeated machine switch baseline', async ({ page, c
   await cdp.send('Performance.enable');
   const started = Date.now();
   await page.goto('/');
-  await expect(page.locator('.runtime-status.ready')).toBeAttached();
+  await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
   const firstReadyMs = Date.now() - started;
 
   const heapBytes: number[] = [];
@@ -14,8 +14,10 @@ test('records Host mount and repeated machine switch baseline', async ({ page, c
     const machineId = index % 2 === 0 ? 'server-02' : 'server-01';
     const switchedAt = Date.now();
     await page.locator('.machine-tab').nth(index % 2 === 0 ? 1 : 0).click();
-    await expect(page.locator('iframe.runtime-frame')).toHaveAttribute('src', new RegExp(`machineId=${machineId}`));
-    await expect(page.locator('.runtime-status.ready')).toBeAttached();
+    await expect.poll(
+      () => page.evaluate(() => (window as any).WS?.runtime?.initPayload?.machineId),
+      { timeout: 60_000 }
+    ).toBe(machineId);
     switchMs.push(Date.now() - switchedAt);
     await cdp.send('HeapProfiler.collectGarbage');
     const { metrics } = await cdp.send('Performance.getMetrics');

@@ -75,7 +75,12 @@
   const ask = (message, title = TITLE) => WS.ui.msgbox({ title, icon: 'warning', message, buttons: ['Yes', 'No'] }).then(a => a === 'Yes');
   const cancelled = { ok: false, cancelled: true };
   const classPrefix = ip => { const a = +ip.split('.')[0]; return a < 128 ? 8 : a < 192 ? 16 : 24; };
-  const defaultPrefix = ip => { const lan = WS.state.network.lan; return U.inSubnet(ip, lan.network, lan.prefix) ? lan.prefix : classPrefix(ip); };
+  function defaultPrefix(ip) {
+    {
+      const nic = WS.net.adapters().find(adapter => adapter.ip && U.inSubnet(ip, adapter.ip, adapter.prefix));
+      return nic?.prefix ?? classPrefix(ip);
+    }
+  }
   /** The address prefix an IP address control shows for a new reservation ("192.168.1."). */
   const netPrefix = s => s.id.split('.').slice(0, Math.max(1, Math.floor(s.prefix / 8))).join('.') + '.';
   const splitLease = days => { const m = Math.round((+days || 0) * 1440); return { days: Math.floor(m / 1440), hours: Math.floor(m % 1440 / 60), minutes: m % 60 }; };
@@ -191,7 +196,17 @@
   }
 
   /* ---------------- IP address array editor (options Data entry, wizard Router / DNS / WINS pages) ---------------- */
-  function dnsAnswers(ip) { return WS.net.ownIps().includes(ip) || WS.net.queryServer(ip, WS.state.system.domain || 'www.microsoft.com', 'A').status !== 'timeout'; }
+  async function dnsAnswers(ip) {
+    const name = WS.sys.view().domain || 'www.microsoft.com';
+
+    try {
+      await WS.protocol.dns.resolve(name, 'A', ip);
+      return true;
+    } catch (error) {
+      await err(error.message, TITLE);
+      return false;
+    }
+  }
   function ipList(values, o = {}) {
     const list = values.slice(), k = o.key || 'ip', title = o.title || TITLE;
     const server = o.resolve ? field(k + 'Server', F.text()) : null, ip = field(k + 'Ip', F.text());
@@ -213,11 +228,13 @@
       const v = ip.value.trim();
       if (!U.isValidIp(v)) { await err(`${v || 'The value'} is not a valid IP address.`, title); return false; }
       if (list.includes(v)) { await err('The IP address is already in the list.', title); return false; }
-      if (o.dns && !dnsAnswers(v) && !(await ask(`The following IP address does not belong to a valid DNS server:\n\n${v}\n\nDo you still want to add it?`, title))) return false;
+      if (o.dns && !(await dnsAnswers(v)) && !(await ask(`The following IP address does not belong to a valid DNS server:\n\n${v}\n\nDo you still want to add it?`, title))) return false;
       list.push(v); ip.value = ''; paint(v); notify(); return true;
     }
     async function resolve() {
-      const name = server.value.trim(), r = WS.net.resolve(name);
+      const name = server.value.trim();
+      let r;
+      try { r = await WS.net.resolve(name); } catch (error) { await err(error.message, title); return false; }
       if (!r.ok) { await err(`Unable to resolve the name ${name}. Make sure that the name is spelled correctly, or type the IP address.`, title); return false; }
       ip.value = r.ip; paintBtns(); return true;
     }
@@ -236,7 +253,7 @@
     const W = 'New Scope Wizard', g = U.uid('nsw'), c = {};
     const own = WS.net.primaryIp();
     const d = { name: '', description: '', start: '', end: '', prefix: null, exclusions: [], delay: 0, leaseDays: 8, configure: 'yes', routers: [],
-      domain: WS.state.system.domain || '', dns: WS.features.isInstalled('DNS') && own ? [own] : [], wins: [], activate: 'yes', scope: null };
+      domain: WS.sys.view().domain || '', dns: WS.features.isInstalled('DNS') && own ? [own] : [], wins: [], activate: 'yes', scope: null };
     const radio = (key, value, label) => field(key + '-' + value, F.radio(g + key, label, d[key] === value, { onChange: v => { if (v) d[key] = value; } }));
     const lwz = { labelWidth: 100 };
     const exText = e => (e.start === e.end ? `Address ${e.start}` : `${e.start} to ${e.end}`);

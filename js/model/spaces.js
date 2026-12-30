@@ -17,7 +17,7 @@
   const WS = window.WS;
   const MB = 1024 * 1024, GB = 1024 * MB, SLAB = 256 * MB, META = 256 * MB;
 
-  const S = () => WS.state.storage;
+  const S = () => WS.store.machineDomain('storage');
   const pools = () => (S().pools = S().pools || []);
   const spaces = () => (S().spaces = S().spaces || []);
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();

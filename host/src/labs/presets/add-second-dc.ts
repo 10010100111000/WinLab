@@ -66,25 +66,26 @@ export const ADD_SECOND_DC_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     { machine: 'SERVER02', username: 'Administrator', password: 'Password123!' }
   ],
   setup: {
-    hostActions: [],
-    machineActions: {
-      'server-01': [
-        {
-          action: 'os.setIdentity',
+    steps: [
+      {
+        action: 'machine.setIdentity',
+        machineId: 'server-01',
+        parameters: {
           computerName: 'SERVER01',
           adminPassword: 'Password123!',
           skipOobe: true
         }
-      ],
-      'server-02': [
-        {
-          action: 'os.setIdentity',
+      },
+      {
+        action: 'machine.setIdentity',
+        machineId: 'server-02',
+        parameters: {
           computerName: 'SERVER02',
           adminPassword: 'Password123!',
           skipOobe: true
         }
-      ]
-    }
+      }
+    ]
   },
   tasks: [
     {

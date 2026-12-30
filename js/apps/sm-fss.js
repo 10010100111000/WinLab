@@ -665,7 +665,7 @@
     let ed = null, result = null;
     return WS.ui.propertySheet({ title: `Advanced Security Settings for ${leaf}`, width: 640, onCreate: sh => { if (o.onCreate) o.onCreate(sh, () => ed); },
       tabs: [
-        { label: 'Permissions', render: () => h('div.w32', kv([['Name:', o.path], ['Owner:', `Administrators (${WS.sys.isDC() ? WS.ad.netbios() : server()}\\Administrators)`]]),
+        { label: 'Permissions', render: () => h('div.w32', kv([['Name:', o.path], ['Owner:', `Administrators (${WS.sys.isDC() ? WS.sys.netbiosDomain() : server()}\\Administrators)`]]),
           h('div', { style: 'margin:6px 0' }, 'Permission entries:'), aclList(o.path.replace(/\\[^\\]*$/, '') + '\\'),
           h('div', { style: 'display:flex;gap:6px;margin-top:6px' }, F.button('Add', () => {}, { disabled: true }), F.button('Remove', () => {}, { disabled: true }), F.button('View', () => {}, { disabled: true }), F.button('Disable inheritance', () => {}, { disabled: true })),
           F.note('Folder (NTFS) permissions are not modelled in the lab simulator, so the folder keeps the permissions it inherits. Use the Share tab to set who can reach the share over the network.')) },

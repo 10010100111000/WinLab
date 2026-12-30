@@ -60,14 +60,13 @@
   const isGroupName = n => {
     const s = n.replace(/^.*\\/, '');
     if (/^(Everyone|Authenticated Users|INTERACTIVE|NETWORK|SYSTEM|CREATOR OWNER|ANONYMOUS LOGON|Administrators|Users|Guests|Backup Operators)$/i.test(s)) return true;
-    if (WS.sys.isDC() && WS.ad) { const o = WS.ad.get(s); return !!o && o.type === 'group'; }
-    return !!WS.local.group(s);
+    return !!WS.sam.group(s);
   };
   /** How the permission list names a principal: "Everyone", "Administrators (DC01\Administrators)", "Sales Staff (CONTOSO\Sales Staff)". */
   function display(acct) {
     if (/\\/.test(acct)) return `${acct.replace(/^.*\\/, '')} (${acct})`;
     if (/^(Everyone|Authenticated Users|INTERACTIVE|NETWORK|SYSTEM|CREATOR OWNER|ANONYMOUS LOGON)$/i.test(acct)) return acct;
-    const dom = WS.sys.isDC() ? (/^(Administrators|Users|Guests|Backup Operators|Remote Desktop Users)$/i.test(acct) ? 'BUILTIN' : WS.ad.netbios()) : WS.sys.name;
+    const dom = WS.sys.isDC() ? (/^(Administrators|Users|Guests|Backup Operators|Remote Desktop Users)$/i.test(acct) ? 'BUILTIN' : WS.sys.netbiosDomain()) : WS.sys.name;
     return `${acct} (${dom}\\${acct})`;
   }
   function permEditor(access, o = {}) {

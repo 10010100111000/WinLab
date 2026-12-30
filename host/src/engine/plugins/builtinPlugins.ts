@@ -1,0 +1,396 @@
+import { AGDLP_CHECK, checkAgdlp } from '../validation/AgdlpCheck';
+import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
+import type { MachineKernel } from '../machine/MachineKernel';
+import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
+import type { ServiceStartupType } from '../machine/ServiceManager';
+import type {
+  HostPluginRegistry,
+  NetworkPluginDefinition,
+  RegisteredRolePlugin,
+  UnifiedProvisionContext,
+  UnifiedProvisionStep
+} from './PluginRegistry';
+
+export interface FirewallRule {
+  readonly id: string;
+  readonly direction: 'inbound' | 'outbound';
+  readonly protocol: 'tcp' | 'udp' | 'any';
+  readonly port: number | 'any';
+  readonly action: 'allow' | 'block';
+  readonly enabled: boolean;
+}
+
+const UNSUPPORTED_ROLES = new Set(['hyper-v', 'hyper-v-tools', 'hyper-v-powershell', 'rsat-hyper-v-tools']);
+
+function createWindowsFirewallHook(machine: MachineKernel): NetworkHookPlugin {
+  return {
+    id: 'windows-firewall',
+    priority: 50,
+    onInbound(packet) {
+      const rules = machine.getExtensionState<FirewallRule[]>('firewall.rules') ?? [];
+      for (const rule of rules) {
+        if (!rule.enabled || rule.direction !== 'inbound') continue;
+        const protoMatch = rule.protocol === 'any' || rule.protocol === packet.protocol;
+        const portMatch = rule.port === 'any' || rule.port === packet.dstPort;
+        if (protoMatch && portMatch) {
+          return rule.action === 'allow'
+            ? { allowed: true, ruleId: rule.id }
+            : {
+                allowed: false,
+                ruleId: rule.id,
+                reason: `Blocked by Windows Firewall rule "${rule.id}" (${packet.protocol}/${packet.dstPort}).`
+              };
+        }
+      }
+      return { allowed: true };
+    },
+    onOutbound(packet) {
+      const rules = machine.getExtensionState<FirewallRule[]>('firewall.rules') ?? [];
+      for (const rule of rules) {
+        if (!rule.enabled || rule.direction !== 'outbound') continue;
+        const protoMatch = rule.protocol === 'any' || rule.protocol === packet.protocol;
+        const portMatch = rule.port === 'any' || rule.port === packet.dstPort;
+        if (protoMatch && portMatch) {
+          return rule.action === 'allow'
+            ? { allowed: true, ruleId: rule.id }
+            : {
+                allowed: false,
+                ruleId: rule.id,
+                reason: `Blocked by Windows Firewall outbound rule "${rule.id}" (${packet.protocol}/${packet.dstPort}).`
+              };
+        }
+      }
+      return { allowed: true };
+    }
+  };
+}
+
+export const BUILTIN_WINDOWS_FIREWALL_PLUGIN: NetworkPluginDefinition = {
+  id: 'windows-firewall',
+  displayName: 'Windows Defender Firewall',
+  description: 'Evaluates persisted firewall.rules on inbound and outbound packets.',
+  createHook: createWindowsFirewallHook
+};
+
+export function createBuiltinRolePlugins(): RegisteredRolePlugin[] {
+  return [
+    {
+      id: 'dns',
+      aliases: ['DNS', 'DNS-Server'],
+      displayName: 'DNS Server',
+      description: 'Authoritative DNS Server listening on UDP/TCP 53.',
+      services: [
+        {
+          name: 'DNS',
+          displayName: 'DNS Server',
+          defaultStartupType: 'auto',
+          ports: [
+            {
+              protocol: 'udp',
+              port: 53,
+              description: 'DNS UDP listener',
+              handler: pkt => ({ service: 'DNS', protocol: 'udp', query: pkt.payload })
+            },
+            {
+              protocol: 'tcp',
+              port: 53,
+              description: 'DNS TCP listener',
+              handler: pkt => ({ service: 'DNS', protocol: 'tcp', query: pkt.payload })
+            }
+          ]
+        }
+      ]
+    },
+    {
+      id: 'ad-ds',
+      aliases: ['AD-Domain-Services', 'ADDS'],
+      displayName: 'Active Directory Domain Services',
+      description: 'AD DS role providing NTDS (LDAP 389/636), Kerberos KDC (88), and Netlogon.',
+      services: [
+        {
+          name: 'NTDS',
+          displayName: 'Active Directory Domain Services',
+          defaultStartupType: 'auto',
+          ports: [
+            {
+              protocol: 'tcp',
+              port: 389,
+              description: 'LDAP listener',
+              handler: pkt => ({ service: 'NTDS', protocol: 'ldap', request: pkt.payload })
+            },
+            {
+              protocol: 'udp',
+              port: 389,
+              description: 'CLDAP listener',
+              handler: pkt => ({ service: 'NTDS', protocol: 'cldap', request: pkt.payload })
+            },
+            {
+              protocol: 'tcp',
+              port: 636,
+              description: 'LDAPS listener',
+              handler: pkt => ({ service: 'NTDS', protocol: 'ldaps', request: pkt.payload })
+            }
+          ]
+        },
+        {
+          name: 'Kdc',
+          displayName: 'Kerberos Key Distribution Center',
+          defaultStartupType: 'auto',
+          dependsOn: ['NTDS'],
+          ports: [
+            {
+              protocol: 'tcp',
+              port: 88,
+              description: 'Kerberos KDC TCP listener',
+              handler: pkt => ({ service: 'Kdc', protocol: 'tcp', request: pkt.payload })
+            },
+            {
+              protocol: 'udp',
+              port: 88,
+              description: 'Kerberos KDC UDP listener',
+              handler: pkt => ({ service: 'Kdc', protocol: 'udp', request: pkt.payload })
+            }
+          ]
+        },
+        {
+          name: 'ADWS',
+          displayName: 'Active Directory Web Services',
+          defaultStartupType: 'auto',
+          dependsOn: ['NTDS']
+        },
+        {
+          name: 'Netlogon',
+          displayName: 'Netlogon',
+          defaultStartupType: 'auto',
+          dependsOn: ['NTDS'],
+          ports: [{
+            protocol: 'tcp',
+            port: NETLOGON_RPC_PORT,
+            handler: packet => ({ service: 'Netlogon', request: packet.payload })
+          }]
+        }
+      ]
+    },
+    {
+      id: 'file-server',
+      aliases: ['FS-FileServer', 'File-Services'],
+      displayName: 'File and Storage Services',
+      description: 'SMB file sharing server listening on TCP 445.',
+      services: [
+        {
+          name: 'LanmanServer',
+          displayName: 'Server',
+          defaultStartupType: 'auto',
+          ports: [
+            {
+              protocol: 'tcp',
+              port: 445,
+              description: 'SMB2/3 listener',
+              handler: pkt => ({ service: 'LanmanServer', protocol: 'smb', request: pkt.payload })
+            }
+          ]
+        }
+      ]
+    },
+    {
+      id: 'iis',
+      aliases: ['Web-Server', 'IIS'],
+      displayName: 'Web Server (IIS)',
+      description: 'Internet Information Services HTTP listener on TCP 80.',
+      services: [
+        {
+          name: 'W3SVC',
+          displayName: 'World Wide Web Publishing Service',
+          defaultStartupType: 'auto',
+          ports: [
+            {
+              protocol: 'tcp',
+              port: 80,
+              description: 'HTTP listener',
+              handler: pkt => ({ service: 'W3SVC', protocol: 'http', request: pkt.payload })
+            }
+          ]
+        }
+      ]
+    },
+    {
+      id: 'dhcp',
+      aliases: ['DHCP', 'DHCP-Server'],
+      displayName: 'DHCP Server',
+      description: 'Dynamic Host Configuration Protocol server on UDP 67.',
+      services: [
+        {
+          name: 'DHCPServer',
+          displayName: 'DHCP Server',
+          defaultStartupType: 'auto',
+          ports: [
+            {
+              protocol: 'udp',
+              port: 67,
+              description: 'DHCP server listener',
+              handler: pkt => ({ service: 'DHCPServer', protocol: 'dhcp', request: pkt.payload })
+            }
+          ]
+        }
+      ]
+    }
+  ];
+}
+
+function handleSetIdentity(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): void {
+  const machine = ctx.requireMachine(step.machineId);
+  const params = step.parameters;
+  if (typeof params.computerName === 'string' && params.computerName.trim()) {
+    machine.setComputerName(params.computerName);
+  }
+  if (typeof params.domain === 'string' && params.domain.trim()) {
+    machine.setDomain(params.domain);
+  } else if (typeof params.workgroup === 'string' && params.workgroup.trim()) {
+    machine.setWorkgroup(params.workgroup);
+  }
+  const existingOsMeta = machine.getExtensionState<Record<string, unknown>>('os.identity') ?? {};
+  const nextOsMeta: Record<string, unknown> = { ...existingOsMeta };
+  if (typeof params.adminPassword === 'string' && params.adminPassword.length > 0) {
+    nextOsMeta.adminPasswordConfigured = true;
+  }
+  if (params.skipOobe !== undefined) {
+    nextOsMeta.oobeDone = params.skipOobe !== false;
+  }
+  machine.setExtensionState('os.identity', nextOsMeta);
+}
+
+async function handleInstallRoles(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): Promise<void> {
+  const machine = ctx.requireMachine(step.machineId);
+  const rawRoles = step.parameters.roles;
+  if (!Array.isArray(rawRoles) || rawRoles.length === 0) {
+    throw new Error('machine.installRoles requires a non-empty roles array.');
+  }
+  for (const raw of rawRoles) {
+    const roleId = String(raw).trim();
+    if (!roleId) continue;
+    if (UNSUPPORTED_ROLES.has(roleId.toLowerCase())) {
+      throw new Error(`NotSupported: Role "${roleId}" is intentionally unsupported in WinLab.`);
+    }
+    const plugin = ctx.registry.getRolePlugin(roleId, ctx.capabilities);
+    if (!plugin) {
+      throw new Error(
+        `Role plugin "${roleId}" is not registered or not enabled for lab capabilities [${ctx.capabilities.join(', ')}].`
+      );
+    }
+    await machine.installRole(plugin);
+  }
+}
+
+function handleConfigureNic(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): void {
+  const machine = ctx.requireMachine(step.machineId);
+  const params = step.parameters;
+  const targetNicId =
+    typeof params.interfaceId === 'string' && params.interfaceId.trim()
+      ? params.interfaceId.trim()
+      : machine.net.listNics()[0]?.id;
+  if (!targetNicId) {
+    throw new Error(`No NIC available on machine "${machine.id}" for network.configureNic.`);
+  }
+  machine.net.configureNic(targetNicId, {
+    ip: typeof params.ip === 'string' ? params.ip : undefined,
+    prefixLength: typeof params.prefixLength === 'number' ? params.prefixLength : undefined,
+    gateway: typeof params.gateway === 'string' || params.gateway === null ? params.gateway : undefined,
+    dhcp: typeof params.dhcp === 'boolean' ? params.dhcp : undefined,
+    enabled: typeof params.enabled === 'boolean' ? params.enabled : undefined,
+    dnsServers: Array.isArray(params.dns)
+      ? params.dns.map(String)
+      : Array.isArray(params.dnsServers)
+        ? params.dnsServers.map(String)
+        : undefined
+  });
+}
+
+function handleAddRoute(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): void {
+  const machine = ctx.requireMachine(step.machineId);
+  const params = step.parameters;
+  const interfaceId =
+    typeof params.interfaceId === 'string' && params.interfaceId.trim()
+      ? params.interfaceId.trim()
+      : machine.net.listNics()[0]?.id;
+  if (!interfaceId) {
+    throw new Error(`No NIC available on machine "${machine.id}" for network.addRoute.`);
+  }
+  const destination = String(params.destination ?? '');
+  const prefixLength = Number(params.prefixLength ?? 0);
+  const gateway = params.gateway === null || params.gateway === undefined ? null : String(params.gateway);
+  const metric = typeof params.metric === 'number' ? params.metric : 10;
+  const id =
+    typeof params.id === 'string' && params.id.trim()
+      ? params.id.trim()
+      : `route-${destination}-${prefixLength}`;
+
+  machine.net.addRoute({ id, destination, prefixLength, gateway, interfaceId, metric });
+}
+
+function handleSetServiceStartupType(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): void {
+  const machine = ctx.requireMachine(step.machineId);
+  const serviceName = String(step.parameters.serviceName ?? '').trim();
+  const startupType = String(step.parameters.startupType ?? '').trim() as ServiceStartupType;
+  if (!serviceName) {
+    throw new Error('service.setStartupType requires serviceName.');
+  }
+  if (!['auto', 'manual', 'disabled'].includes(startupType)) {
+    throw new Error(`Invalid startupType "${startupType}". Expected auto | manual | disabled.`);
+  }
+  machine.services.setStartupType(serviceName, startupType);
+}
+
+function handleSetExtension(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): void {
+  const machine = ctx.requireMachine(step.machineId);
+  const key = String(step.parameters.key ?? '').trim();
+  if (!key) {
+    throw new Error('machine.setExtension requires a non-empty key.');
+  }
+  machine.setExtensionState(key, step.parameters.value);
+}
+
+function handleUiOpenApps(step: UnifiedProvisionStep, ctx: UnifiedProvisionContext): void {
+  const machine = ctx.requireMachine(step.machineId);
+  const apps = Array.isArray(step.parameters.apps) ? step.parameters.apps.map(String) : [];
+  // Stored in volatile RAM only so KVM UI can open initial apps without polluting DB
+  machine.setVolatile('ui.initialApps', apps);
+}
+
+/**
+ * Registers WinLab's built-in core Network, Role/Service, and ProvisionAction plugins
+ * into the given HostPluginRegistry.
+ */
+export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
+  if (!registry.getNetworkPlugin(BUILTIN_WINDOWS_FIREWALL_PLUGIN.id)) {
+    registry.registerNetworkPlugin(BUILTIN_WINDOWS_FIREWALL_PLUGIN);
+  }
+
+  for (const role of createBuiltinRolePlugins()) {
+    if (!registry.getRolePlugin(role.id)) {
+      registry.registerRolePlugin(role);
+    }
+    for (const svc of role.services ?? []) {
+      if (!registry.getServicePlugin(svc.name)) {
+        registry.registerServicePlugin({ ...svc, roleId: role.id, capabilityId: role.capabilityId });
+      }
+    }
+  }
+
+  if (!registry.getCheckHandler(AGDLP_CHECK)) registry.registerCheckHandler(AGDLP_CHECK, checkAgdlp, 'ad');
+
+  const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
+    ['machine.setIdentity', handleSetIdentity],
+    ['machine.installRoles', handleInstallRoles],
+    ['network.configureNic', handleConfigureNic],
+    ['network.addRoute', handleAddRoute],
+    ['service.setStartupType', handleSetServiceStartupType],
+    ['machine.setExtension', handleSetExtension],
+    ['ui.openApps', handleUiOpenApps]
+  ];
+
+  for (const [actionType, handler] of builtinActions) {
+    if (!registry.getWorldProvisionAction(actionType)) {
+      registry.registerWorldProvisionAction(actionType, handler);
+    }
+  }
+}

@@ -21,7 +21,7 @@
   function launch(opts = {}) {
     const existing = WS.wm.find('addsconfig');
     if (existing) { existing.restore(); return null; }
-    if (WS.sys.isDC() && !WS.ad.promotionPending()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.state.system.domain}.` }); return null; }
+    if (WS.sys.isDC() && !WS.ad.promotionPending()) { WS.ui.msgbox({ title: 'Active Directory Domain Services Configuration Wizard', icon: 'info', message: `${WS.sys.name} is already a domain controller for ${WS.sys.view().domain}.` }); return null; }
     const title = 'Active Directory Domain Services Configuration Wizard';
     // Form values and UI element references live in separate objects: the
     // wizard framework exposes one data bag, and sharing it let the install
@@ -247,7 +247,7 @@
       }
       for (const s of [form.dns ? 'Configuring the DNS Server service on this computer...' : null, 'Securing machine\\domain controller...', 'The server was successfully configured as a domain controller'].filter(Boolean)) { say(s); pct += 10; bar.style.width = Math.min(100, pct) + '%'; await U.sleep(300); }
       bar.style.width = '100%';
-      if (WS.directory && WS.directory.hosted()) {
+      {
         for (const warning of r.warnings || []) say(warning, I.eventWarning);
       }
       say('This server was successfully configured as a domain controller', I.enable);

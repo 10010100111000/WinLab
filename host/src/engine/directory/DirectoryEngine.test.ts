@@ -7,7 +7,7 @@ import { matchesDirectoryFilter, objectMatchesSearchScope } from './DirectoryQue
 import type { AccessControlEntry, DirectoryObjectRecord, LabRecord, SecurityDescriptor } from '../../types';
 import { createDefaultLab, migrateLabRecord, type LabRepository } from '../../storage/LabRepository';
 import { NetworkEngine } from '../network/NetworkEngine';
-import { ProtocolServiceEngine } from '../protocol/ProtocolServiceEngine';
+import { DnsServiceEngine } from '../protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
 import { CldapDcLocator, CldapEngine } from '../protocol/CldapEngine';
 import { DC_FLAGS } from '../protocol/CldapWire';
@@ -639,7 +639,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     facts.installedRoles.push('DNS');
     facts.windowsServices = { NTDS: 'running', DNS: 'running', Netlogon: 'running', Kdc: 'running' };
     const network = new NetworkEngine(repository as unknown as LabRepository, () => now);
-    const protocol = new ProtocolServiceEngine(repository as unknown as LabRepository, network, () => now);
+    const protocol = new DnsServiceEngine(repository as unknown as LabRepository, network, () => now);
     const sync = await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'running' });
     expect(sync.ok).toBe(true);
     const serviceId = 'dns-server-02';
@@ -782,7 +782,7 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     state().machineCapabilities['server-02'].installedRoles.push('DNS');
     state().machineCapabilities['server-02'].windowsServices = { NTDS: 'running', DNS: 'running', Netlogon: 'running', Kdc: 'running' };
     const network = new NetworkEngine(repository as unknown as LabRepository, () => now);
-    const protocol = new ProtocolServiceEngine(repository as unknown as LabRepository, network, () => now);
+    const protocol = new DnsServiceEngine(repository as unknown as LabRepository, network, () => now);
     expect(await protocol.manageDns(labId, 'server-02', 'dns.service.sync', undefined, { installed: true, status: 'running' })).toMatchObject({ ok: true });
     expect(await engine.execute(labId, 'server-02', runtimeId, 'dc.dns.register',
       { domainControllerId: dc.id, expectedRevision: state().directoryRevision })).toMatchObject({ ok: true });

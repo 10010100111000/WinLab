@@ -13,7 +13,7 @@
     s.taskmgr = { startPage: 'processes', speed: 'Normal', alwaysOnTop: false, minimizeOnUse: true, hideWhenMinimized: false, fullAccountName: false,
       historyAll: false, askEfficiency: true, groupByType: true, memoryPercent: false, cpuGraph: 'overall', appHistorySince: null };
   });
-  const prefs = () => WS.state.taskmgr;
+  const prefs = () => WS.store.desktopPreferences('taskmgr');
   const SPEED = { High: 500, Normal: 1000, Low: 4000, Paused: 0 };
 
   /* ---------------- icons ---------------- */
@@ -161,8 +161,8 @@
     let st = null;
     try { st = WS.fs.stat(p.path); } catch (e) { st = null; }
     const size = st ? st.size : 40960 + (U.hashStr(p.image) % 900) * 1024;
-    const created = st ? st.created : WS.state.system.installDate;
-    const modified = st ? st.modified : WS.state.system.installDate;
+    const created = st ? st.created : WS.sys.view().installDate;
+    const modified = st ? st.modified : WS.sys.view().installDate;
     const ms = p.company === 'Microsoft Corporation';
     const lw = { labelWidth: 100 };
     const sizeText = `${WS.diskmgmt ? WS.diskmgmt.shortSize(size) : kbSize(size / 1024)} (${size.toLocaleString('en-US')} bytes)`;
@@ -643,7 +643,7 @@
     /* ================================================================ App history */
     function openAppHistory() {
       frame('App history');
-      if (!prefs().appHistorySince) { prefs().appHistorySince = WS.state.system.installDate || new Date().toISOString(); }
+      if (!prefs().appHistorySince) { prefs().appHistorySince = WS.sys.view().installDate || new Date().toISOString(); }
       const note = h('div.tm-note', `Resource usage since ${U.fmtDate(new Date(prefs().appHistorySince))} for current user account.`);
       const apps = [['Lab Guide', 'lab'], ['Microsoft Edge', 'edge'], ['Notepad', 'notepad'], ['Windows Security', null], ['Windows Terminal', 'terminal']];
       const list = WS.ui.listView({

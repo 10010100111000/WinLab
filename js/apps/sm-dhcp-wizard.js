@@ -32,7 +32,7 @@
       {
         id: 'auth', nav: 'Authorization', title: 'Authorization', skip: () => !dc,
         render: () => {
-          const user = `${WS.ad.netbios()}\\${(WS.session && WS.session.user) || 'Administrator'}`;
+          const user = `${WS.sys.netbiosDomain()}\\${(WS.session && WS.session.user) || 'Administrator'}`;
           const alt = F().text({ disabled: true });
           const radio = (key, text) => F().radio('dhcpauth', text, d.auth === key, { onChange: v => { if (v) { d.auth = key; alt.disabled = key !== 'alt'; } } });
           return h('div.wz-text',
@@ -60,7 +60,7 @@
       onFinish: async () => {
         await U.sleep(500);
         const authorize = dc && d.auth !== 'skip';
-        const r = WS.dhcp.completeConfiguration({ authorize });
+        const r = await WS.dhcp.completeConfiguration({ authorize });
         d.status = r.ok
           ? { groups: 'Done', restart: 'Done', auth: authorize ? 'Done' : 'Skipped' }
           : { groups: 'Failed', restart: '', auth: '' };
