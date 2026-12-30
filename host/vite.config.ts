@@ -18,7 +18,7 @@ function winlabDesktop(): Plugin {
         this.addWatchFile(path);
         return readFileSync(path, 'utf8');
       };
-      const source = DESKTOP_SCRIPTS.map(read).join('\n;\n');
+      const source = DESKTOP_SCRIPTS.map(read).join('\n; yield;\n');
       const css = DESKTOP_STYLESHEETS.map(read).join('\n')
         .replaceAll(':root', '.desktop-scope')
         .replace('html, body {', '.desktop-scope {')
@@ -26,7 +26,7 @@ function winlabDesktop(): Plugin {
         + '\n.desktop-scope { position: absolute; inset: 0; contain: layout paint; }\n#screen { position: absolute; }';
       return `
         export const styleText = ${JSON.stringify(css)};
-        export function initialize({ window, document, setTimeout, clearTimeout, setInterval, clearInterval }) {
+        export function* initialize({ window, document, setTimeout, clearTimeout, setInterval, clearInterval }) {
           ${source}
         }
       `;

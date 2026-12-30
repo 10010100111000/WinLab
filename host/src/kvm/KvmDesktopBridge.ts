@@ -112,6 +112,25 @@ const desktopMarkup = `
     <div id="taskbar"></div><div id="flyouts"></div><div id="overlays"></div>
   </div>`;
 
+function afterDesktopPaint(): Promise<void> {
+  return new Promise(resolve => {
+    // A task queued from the frame callback runs after the pending paint.
+    // Hidden tabs may suspend frame callbacks entirely.
+    if (document.hidden) {
+      window.setTimeout(resolve, 0);
+      return;
+    }
+    const fallback = window.setTimeout(() => {
+      window.cancelAnimationFrame(frame);
+      resolve();
+    }, 100);
+    const frame = window.requestAnimationFrame(() => {
+      window.clearTimeout(fallback);
+      window.setTimeout(resolve, 0);
+    });
+  });
+}
+
 export function mountMachineDesktop(container: HTMLElement, options: DesktopOptions): () => void {
   const { world, machine, registry, labServices, credentials, reportError, onStartupPhase } = options;
   const abort = new AbortController();
@@ -133,6 +152,8 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
     if (signal.aborted) return;
     performance.measure('winlab:desktop-assets:' + machine.id, { start: loadingStarted });
     onStartupPhase('starting');
+    await afterDesktopPaint();
+    if (signal.aborted) return;
     const desktopStarted = performance.now();
     const style = document.createElement('style');
     style.textContent = assets.styleText;
@@ -142,7 +163,16 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
     root.innerHTML = desktopMarkup;
     shadow.replaceChildren(style, root);
     const browser = scopedBrowser(root, shadow, signal);
-    assets.initialize({ ...browser, window: browser.window(app) });
+    const scripts = assets.initialize({ ...browser, window: browser.window(app) });
+    let batchStarted = performance.now();
+    while (!scripts.next().done) {
+      if (signal.aborted) return;
+      if (performance.now() - batchStarted >= 8) {
+        await afterDesktopPaint();
+        if (signal.aborted) return;
+        batchStarted = performance.now();
+      }
+    }
     await app.startDesktop?.();
     if (signal.aborted) return;
     performance.measure('winlab:desktop-startup:' + machine.id, { start: desktopStarted });

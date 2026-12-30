@@ -19,16 +19,13 @@ export interface KvmDesktopHostProps {
 function MachineDesktop({ machine, visible, world, registry, labServices, credentials, onError }:
   Omit<KvmDesktopHostProps, 'activeMachine' | 'onPowerOn'> & { machine: MachineKernel; visible: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const [powerState, setPowerState] = useState(machine.powerState);
-  const [bootGeneration, setBootGeneration] = useState(0);
+  const powerState = machine.powerState;
+  const [powerRevision, setPowerRevision] = useState(0);
   const [startupPhase, setStartupPhase] = useState<DesktopStartupPhase>('loading');
 
   useEffect(() => machine.events.on('power:changed', ({ to: current }) => {
-    setPowerState(current);
-    if (current === 'booting') setStartupPhase('loading');
-    if (current === 'running') {
-      setBootGeneration(n => n + 1);
-    }
+    if (current !== 'running') setStartupPhase('loading');
+    setPowerRevision(n => n + 1);
   }), [machine]);
   useEffect(() => {
     if (powerState !== 'running' || !host.current) return;
@@ -36,13 +33,14 @@ function MachineDesktop({ machine, visible, world, registry, labServices, creden
     return mountMachineDesktop(host.current, {
       world, machine, registry, labServices, credentials, reportError: onError, onStartupPhase: setStartupPhase
     });
-  }, [powerState, bootGeneration, world, machine, registry, labServices, credentials, onError]);
+  }, [powerState, powerRevision, world, machine, registry, labServices, credentials, onError]);
 
   const shown = visible && powerState === 'running';
+  const starting = startupPhase === 'loading' || startupPhase === 'starting';
   return <>
-    <div ref={host} inert={!shown} aria-hidden={!shown}
+    <div ref={host} inert={!shown || starting} aria-hidden={!shown || starting}
       className="kvm-screen-host" style={{ position: 'absolute', inset: 0, visibility: shown ? 'visible' : 'hidden' }} />
-    {shown && (startupPhase === 'loading' || startupPhase === 'starting') && (
+    {shown && starting && (
       <div className="loading-screen kvm-power-overlay" role="status">
         <div className="loading-mark">{machine.identity.computerName}</div>
         <div>{startupPhase === 'loading' ? '正在加载桌面…' : '正在初始化桌面和登录会话…'}</div>

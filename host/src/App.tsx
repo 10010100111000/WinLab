@@ -105,6 +105,7 @@ export default function App() {
   const [worldTick, setWorldTick] = useState(0);
   const [activeMachineId, setActiveMachineId] = useState('');
   const [runtimeError, setRuntimeError] = useState('');
+  const [resetting, setResetting] = useState(false);
 
   // Lab UI/UX state
   const [mode, setMode] = useState<LabMode>('guided');
@@ -221,27 +222,34 @@ export default function App() {
     };
   }, [spec, persistenceDriver, provisioner]);
 
-  // Subscribe to world & machine events to keep outer React UI reactive
   useEffect(() => {
     if (!world) return;
-    const unsubs: Array<() => void> = [];
-    unsubs.push(
-      world.on('active-machine:changed', e => {
-        setActiveMachineId(e.activeMachineId ?? '');
-        setWorldTick(n => n + 1);
+    const subscriptions = new Map<string, () => void>();
+    const refresh = () => setWorldTick(n => n + 1);
+    const subscribeMachine = (machine: MachineKernel) => {
+      subscriptions.get(machine.id)?.();
+      subscriptions.set(machine.id, machine.events.onAny(topic => {
+        if (topic === 'power:changed' || topic === 'identity:changed' || topic === 'roles:changed') refresh();
+      }));
+    };
+    const off = [
+      world.on('active-machine:changed', ({ activeMachineId: id }) => setActiveMachineId(id ?? '')),
+      world.on('machine:added', ({ machineId }) => {
+        subscribeMachine(world.requireMachine(machineId));
+        refresh();
+      }),
+      world.on('machine:removed', ({ machineId }) => {
+        subscriptions.get(machineId)?.();
+        subscriptions.delete(machineId);
+        refresh();
       })
-    );
-    for (const machine of world.listMachines()) {
-      unsubs.push(
-        machine.events.onAny(topic => {
-          if (topic === 'power:changed' || topic === 'identity:changed' || topic === 'roles:changed') {
-            setWorldTick(n => n + 1);
-          }
-        })
-      );
-    }
+    ];
+    for (const machine of world.listMachines()) subscribeMachine(machine);
+    setActiveMachineId(world.activeMachineId ?? '');
+    refresh();
     return () => {
-      for (const off of unsubs) off();
+      for (const unsubscribe of off) unsubscribe();
+      for (const unsubscribe of subscriptions.values()) unsubscribe();
     };
   }, [world]);
 
@@ -292,7 +300,6 @@ export default function App() {
       if (!world) return;
       try {
         await world.requireMachine(machineId).boot();
-        setWorldTick(n => n + 1);
       } catch (err) {
         setRuntimeError(err instanceof Error ? err.message : String(err));
       }
@@ -397,8 +404,9 @@ export default function App() {
   };
 
   const handleResetConfirm = async () => {
-    if (!world) return;
+    if (!world || resetting) return;
     setResetOpen(false);
+    setResetting(true);
     try {
       await labServices?.clearVaultsForLab(spec.id);
       await provisioner.resetToBaseline(world, spec, persistenceDriver);
@@ -418,10 +426,11 @@ export default function App() {
       setTaskView('task');
       setHintOpen(false);
       setProgress(createFreshLabProgress());
-      setWorldTick(n => n + 1);
       showToast(t('Lab reset to baseline.'));
     } catch (error) {
       showToast(t('Lab reset failed. ') + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -514,7 +523,7 @@ export default function App() {
           />
 
           <div className="vm-display">
-            {labServices ? (
+            {labServices && !resetting ? (
               <KvmDesktopHost
                 world={world}
                 registry={hostPlugins}
@@ -525,7 +534,7 @@ export default function App() {
                 onError={setRuntimeError}
               />
             ) : (
-              <div className="loading-screen">正在初始化机器…</div>
+              <div className="loading-screen">{resetting ? '正在重置实验…' : '正在初始化机器…'}</div>
             )}
             {runtimeError && (
               <div className="runtime-error-banner" role="alert">
