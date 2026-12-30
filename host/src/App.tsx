@@ -102,6 +102,7 @@ export default function App() {
   const [activeMachineId, setActiveMachineId] = useState('');
   const [runtimeError, setRuntimeError] = useState('');
   const [resetting, setResetting] = useState(false);
+  const [confirmingErrorReset, setConfirmingErrorReset] = useState(false);
 
   // Lab UI/UX state
   const [mode, setMode] = useState<LabMode>('guided');
@@ -423,9 +424,20 @@ export default function App() {
     return (
       <div className="loading-screen">
         <div className="loading-mark">AD</div>
-        {runtimeError && !resetting && <button onClick={() => {
-          if (window.confirm(hostLang() === 'zh' ? '清除当前实验进度并重新开始？' : 'Clear current lab progress and start over?')) void handleResetConfirm();
-        }}>{t('Reset lab')}</button>}
+        {runtimeError && !resetting && !confirmingErrorReset && (
+          <button type="button" onClick={() => setConfirmingErrorReset(true)}>{t('Reset lab')}</button>
+        )}
+        {runtimeError && !resetting && confirmingErrorReset && (
+          <>
+            <span>{hostLang() === 'zh' ? '清除当前实验进度并重新开始？' : 'Clear current lab progress and start over?'}</span>
+            <button type="button" onClick={() => { setConfirmingErrorReset(false); void handleResetConfirm(); }}>
+              {hostLang() === 'zh' ? '确认重置' : 'Confirm reset'}
+            </button>
+            <button type="button" onClick={() => setConfirmingErrorReset(false)}>
+              {hostLang() === 'zh' ? '取消' : 'Cancel'}
+            </button>
+          </>
+        )}
         <div>{runtimeError || (hostLang() === 'zh' ? '正在准备单运行时实验环境…' : 'Preparing single-runtime lab…')}</div>
       </div>
     );

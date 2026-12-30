@@ -3,7 +3,7 @@ import { createPluginRegistry } from '../plugins/PluginRegistry';
 import { registerBuiltinPlugins, type FirewallRule } from '../plugins/builtinPlugins';
 import { InMemoryPersistenceDriver } from '../world/PersistenceQueue';
 import { LabWorld, type WorldConfiguration } from '../world/LabWorld';
-import { reattachRolePlugins, UnifiedProvisioner } from './UnifiedProvisioner';
+import { reattachRolePlugins, savedConfigIncompatibility, UnifiedProvisioner } from './UnifiedProvisioner';
 import { WINDOWS_USERS_GROUPS_LAB } from '../../labs/presets/windows-users-groups';
 import { LabPackageSpecSchema } from '../../labs/schema';
 
@@ -164,6 +164,51 @@ describe('UnifiedProvisioner', () => {
 
     await expect(provisioner.provision(brokenSpec, { persistenceDriver: driver })).rejects.toThrow(/NotSupported/);
     expect((await driver.load('broken-lab'))?.name).toBe('Existing Good Configuration');
+  });
+
+  it('rebuilds a stale save whose machine list no longer matches the preset instead of throwing', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+    const provisioner = new UnifiedProvisioner(registry);
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
+
+    // Save from the previous Lab 01 preset: single server machine "server-01".
+    const stale: WorldConfiguration = {
+      schemaVersion: 1,
+      id: WINDOWS_USERS_GROUPS_LAB.id,
+      name: 'Lab 01：Windows 用户与组',
+      capabilities: ['local-sam'],
+      segments: [{ id: 'seg-lan-01', name: 'Default LAN', cidr: '192.168.10.0/24', gateway: '192.168.10.1' }],
+      machines: {
+        'server-01': {
+          id: 'server-01',
+          displayName: 'SERVER01',
+          kind: 'windows-server',
+          osProfileId: 'windows-server-2025',
+          identity: { computerName: 'SERVER01', workgroup: 'WORKGROUP', domain: null },
+          installedRoles: [],
+          network: { nics: [], routes: [] },
+          services: {},
+          extensions: {}
+        }
+      },
+      updatedAt: 1
+    };
+    expect(savedConfigIncompatibility(stale, WINDOWS_USERS_GROUPS_LAB)).toMatch(/server-01/);
+    await driver.save(WINDOWS_USERS_GROUPS_LAB.id, stale);
+
+    const world = await provisioner.open(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
+    expect(world.listMachines().map(m => m.id)).toEqual(['ws-01']);
+    expect(world.requireMachine('ws-01').powerState).toBe('running');
+    // The rebuilt configuration replaces the stale save.
+    expect(Object.keys((await driver.load(WINDOWS_USERS_GROUPS_LAB.id))?.machines ?? {})).toEqual(['ws-01']);
+    await world.dispose();
+
+    // A save that still matches the preset is reopened as-is, not rebuilt.
+    const reopened = await provisioner.open(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
+    expect(reopened.listMachines().map(m => m.id)).toEqual(['ws-01']);
+    expect(savedConfigIncompatibility(reopened.exportConfiguration(), WINDOWS_USERS_GROUPS_LAB)).toBeNull();
+    await reopened.dispose();
   });
 
   it('loads configuration containing non-plugin feature IDs (fileandstorage-services, rsat-ad-tools) without throwing', async () => {
