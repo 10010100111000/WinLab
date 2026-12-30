@@ -91,7 +91,10 @@
       { label: 'Dis&k Management', action: go('diskmgmt') },
       { label: 'Computer Mana&gement', action: go('compmgmt') },
       { label: 'Term&inal', action: go('terminal') },
-      { label: 'Terminal (&Admin)', action: go('terminal') },
+      { label: 'Terminal (&Admin)', action: async () => {
+          const identity = await WS.sec.requestElevation('Windows Terminal');
+          if (identity) WS.apps.launch('terminal', { identity });
+        } },
       { separator: true },
       !gpOn('user', 'DisableTaskMgr') && { label: '&Task Manager', action: go('taskmgr') },
       { label: 'Setti&ngs', action: go('settings') },

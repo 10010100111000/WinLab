@@ -110,3 +110,44 @@ test('Lab 02 DACL flow: grant by SID, rename keeps access, recreate loses it, gr
     assert.equal(WS.fs.readFile('C:\\WinLab-SID\\note.txt'), 'SID lab');
   });
 });
+
+test('Advanced Security Settings commit: SACL, inherit-only, replace child, owner', async () => {
+  const { WS } = loadFs();
+  const elevated = identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']);
+  elevated.uac.currentToken.denyOnlySids = [];
+  WS.fs.mkdir('C:\\Adv');
+  WS.fs.mkdir('C:\\Adv\\sub');
+  WS.fs.writeFile('C:\\Adv\\sub\\a.txt', 'x');
+  await WS.fs.withIdentity(elevated, () => {
+    // One commit: owner, protected DACL with an (IO) entry, SACL entry.
+    WS.fs.setSecurity('C:\\Adv', null, {
+      owner: LABADMIN, protected: true,
+      aces: [
+        { sid: 'S-1-5-32-544', type: 'allow', rights: 'F', oi: true, ci: true },
+        { sid: ALICE_OLD, type: 'allow', rights: 'RX', oi: true, ci: true, io: true }
+      ],
+      saclProtected: false,
+      sacl: [{ sid: 'S-1-1-0', type: 'failure', rights: 'W', oi: true, ci: true }]
+    });
+    const sec = WS.fs.getSecurity('C:\\Adv');
+    assert.equal(sec.owner, LABADMIN);
+    assert.equal(sec.protected, true);
+    assert.equal(sec.sacl.length, 1);
+    assert.match(WS.fs.sddl('C:\\Adv'), /S:\(AU;OICIFA;0x100116;;;S-1-1-0\)/);
+    // (IO) does not grant on Adv itself, but the child inherits it live.
+    const anna = identity('anna', ALICE_OLD, ['S-1-5-32-545']);
+    assert.equal(WS.fs.effectiveAccess('C:\\Adv', null, [ALICE_OLD], ALICE_OLD).read, false);
+    assert.equal(WS.fs.effectiveAccess('C:\\Adv\\sub', null, [ALICE_OLD], ALICE_OLD).read, true);
+    // SACL propagated to the child as inherited.
+    assert.equal(WS.fs.getSecurity('C:\\Adv\\sub').sacl[0].inherited, true);
+    // Explicit child entry, then replace-child wipes it back to inherited.
+    WS.fs.grantAccess('C:\\Adv\\sub', null, ALICE_NEW, 'F', true, true, false);
+    WS.fs.replaceChildEntries('C:\\Adv', null, 'dacl');
+    const sub = WS.fs.getSecurity('C:\\Adv\\sub');
+    assert.equal(sub.aces.some(a => a.sid === ALICE_NEW), false);
+    assert.equal(sub.protected, false);
+    // Replace owner on subcontainers and objects.
+    WS.fs.setOwnerRecursive('C:\\Adv', null, 'S-1-5-32-544');
+    assert.equal(WS.fs.getSecurity('C:\\Adv\\sub\\a.txt').owner, 'S-1-5-32-544');
+  });
+});

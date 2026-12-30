@@ -181,7 +181,9 @@ body.show-keys u.mn { text-decoration: underline; }
 /* ---------------- Security (ACL) property page ----------------
    The classic sheet: principal list box with object icons, Edit... under it,
    then the Permission / Allow / Deny check-box grid. */
-.acl { font: var(--w32-font); color: #1b1b1b; }
+.acl { font: var(--w32-font); color: #1b1b1b; min-width: 0; }
+.ps-pages, .ps-page { min-width: 0; }
+.acl-entries table { min-width: max-content; }
 .acl-label { margin: 8px 0 3px; }
 .acl-label:first-child { margin-top: 0; }
 .acl-list { border: 1px solid #828790; background: #fff; height: 92px; overflow: auto; padding: 2px; }
@@ -202,7 +204,7 @@ body.show-keys u.mn { text-decoration: underline; }
 .acl-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .acl-foot .acl-note { flex: 1; }
 .acl-note { color: #1b1b1b; margin: 6px 0; }
-.acl-entries { border: 1px solid #828790; background: #fff; max-height: 168px; overflow: auto; }
+.acl-entries { border: 1px solid #828790; background: #fff; max-height: 168px; overflow: auto; min-width: 0; }
 .acl-entries table { border-collapse: collapse; width: 100%; }
 .acl-entries th { position: sticky; top: 0; background: #fff; font-weight: 400; text-align: left; color: #4c607a;
   padding: 3px 6px; border-right: 1px solid #e5e5e5; border-bottom: 1px solid #e5e5e5; white-space: nowrap; }
@@ -215,6 +217,23 @@ body.show-keys u.mn { text-decoration: underline; }
 .acl-eff-row .mark { width: 16px; text-align: center; font-size: 11px; }
 .acl-eff-row .mark.ok { color: #107c10; }
 .acl-eff-row .mark.no { color: #c42b1c; }
+/* Advanced Security Settings: tab strip over a white page, entry list view */
+.acl-tabs { display: flex; position: relative; z-index: 1; margin-top: 6px; }
+.acl-tab { padding: 3px 10px; border: 1px solid #d9d9d9; border-bottom: 0;
+  background: var(--w32-bg); margin-right: -1px; margin-top: 2px; cursor: default; }
+.acl-tab:hover { background: #d8eaf9; }
+.acl-tab.sel { background: #fff; margin-top: 0; padding-bottom: 6px; margin-bottom: -1px; }
+.acl-page { border: 1px solid #d9d9d9; background: #fff; padding: 10px 12px; min-width: 0;
+  min-height: 348px; display: flex; flex-direction: column; }
+.acl-entries.tall { flex: 1; min-height: 150px; max-height: none; }
+.acl-entries tr.sel td { background: var(--w32-sel); border-color: var(--w32-sel-border); }
+.acl-page .chk { align-items: flex-start; }
+.acl-page .chk input { margin-top: 1px; }
+.acl-principal { display: flex; align-items: center; gap: 10px; min-height: 23px; }
+.acl-principal .acl-item { border: 0; padding: 0; }
+.acl-principal .acl-item:hover { background: none; }
+.acl-basic { margin: 2px 0 4px 4px; }
+.acl-basic .chk { margin: 4px 0; }
 
 /* ---------------- User Account Control ----------------
    Secure desktop: the whole screen dims behind acrylic blur, the consent

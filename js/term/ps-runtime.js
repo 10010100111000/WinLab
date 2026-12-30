@@ -620,7 +620,7 @@
       let buffer = '';
       while (!this.exited) {
         const prompt = buffer ? '>> ' : this.prompt();
-        if (!buffer && this.console.setTitle) this.console.setTitle(WS.term.profileTitle('ps'));
+        if (!buffer && this.console.setTitle) this.console.setTitle(WS.term.profileTitle('ps', this.identity));
         const line = await this.console.readLine({ prompt, history: this.lineHistory, complete: (l, c, rev, st) => this.complete(l, c, rev, st), highlight: PS.highlight });
         if (line === null) { if (this.console.disposed || this.console instanceof WS.term.TextConsole) { this.exited = true; break; } buffer = ''; continue; }
         const src = buffer ? buffer + '\n' + line : line;

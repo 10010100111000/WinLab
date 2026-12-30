@@ -1153,6 +1153,21 @@
   view('Microsoft.PowerShell.Commands.LocalUser', { table: { columns: [{ label: 'Name', width: 18, value: 'Name' }, { label: 'Enabled', width: 7, value: 'Enabled' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalGroup', { table: { columns: [{ label: 'Name', width: 35, value: 'Name' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalPrincipal', { table: { columns: [{ label: 'ObjectClass', width: 11, value: 'ObjectClass' }, { label: 'Name', width: 29, value: 'Name' }, { label: 'PrincipalSource', value: 'PrincipalSource' }] } });
+  // LocalAccounts mutations need an elevated administrator token, as
+  // on Windows: a filtered token (Administrators deny-only) or a
+  // standard user gets Access is denied and nothing changes.
+  const laAdminCheck = ctx => {
+    const identity = (ctx.session && ctx.session.identity) || WS.session;
+    const token = identity && identity.uac && identity.uac.currentToken;
+    const sids = ((token && token.tokenSids) || (identity && identity.tokenSids) || [])
+      .map(x => String(x).toLowerCase());
+    const denyOnly = new Set(((token && token.denyOnlySids) || []).map(x => String(x).toLowerCase()));
+    const elevated = sids.includes('s-1-5-18')
+      || (sids.includes('s-1-5-32-544') && !denyOnly.has('s-1-5-32-544'));
+    if (!elevated) ctx.throw({ message: 'Access is denied.', category: 'PermissionDenied',
+      exception: 'UnauthorizedAccessException',
+      id: `AccessDenied,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` });
+  };
   const laErr = (ctx, r, target) => {
     const map = { UserExists: ['ResourceExists', 'UserExistsException', 'UserExists'], GroupExists: ['ResourceExists', 'GroupExistsException', 'GroupExists'], UserNotFound: ['ObjectNotFound', 'UserNotFoundException', 'UserNotFound'], GroupNotFound: ['ObjectNotFound', 'GroupNotFoundException', 'GroupNotFound'], InvalidPassword: ['InvalidOperation', 'InvalidPasswordException', 'InvalidPassword'], MemberExists: ['ResourceExists', 'MemberExistsException', 'MemberExists'], MemberNotFound: ['ObjectNotFound', 'MemberNotFoundException', 'MemberNotFound'], PrincipalNotFound: ['ObjectNotFound', 'PrincipalNotFoundException', 'PrincipalNotFound'] };
     const [category, exception, id] = map[r.code] || ['InvalidOperation', 'InvalidOperationException', 'InvalidOperation'];
@@ -1171,7 +1186,7 @@
   cmdlet({ name: 'New-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, synopsis: 'Creates a local user account.',
     params: { Name: { pos: 0, mandatory: true, pipe: 'name' }, Password: { type: 'securestring', mandatory: true, set: 'Password' }, NoPassword: { type: 'switch', set: 'NoPassword' }, FullName: {}, Description: {}, AccountNeverExpires: { type: 'switch' }, PasswordNeverExpires: { type: 'switch' }, UserMayNotChangePassword: { type: 'switch' }, Disabled: { type: 'switch' } },
     async process(ctx, p) {
-      await dcCheck(ctx);
+      await dcCheck(ctx); laAdminCheck(ctx);
       if (!(await ctx.confirm('Create local user', p.Name))) return;
       const r = await WS.sam.createUser(p.Name, { password: p.NoPassword ? null : p.Password ? p.Password.value : null, noPassword: !!p.NoPassword, fullName: p.FullName, description: p.Description, neverExpires: p.PasswordNeverExpires, cannotChange: p.UserMayNotChangePassword, enabled: !p.Disabled });
       if (!r.ok) return laErr(ctx, r, p.Name);
@@ -1180,12 +1195,12 @@
   const userTarget = (ctx, p) => { const n = p.Name || (p.InputObject && getProp(p.InputObject, 'Name')); const u = WS.sam.user(n || ''); if (!u) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n); return u; };
   const localUserParams = { Name: { pos: 0, pipe: 'name' }, InputObject: { type: 'object', pipe: 'value', accepts: v => PS.typeName(v) === 'Microsoft.PowerShell.Commands.LocalUser' } };
   cmdlet({ name: 'Remove-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: localUserParams,
-    async process(ctx, p) { await dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Remove local user', u.name))) { const r = await WS.sam.deleteUser(u.sid); if (!r.ok) laErr(ctx, r, u.name); } } });
+    async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Remove local user', u.name))) { const r = await WS.sam.deleteUser(u.sid); if (!r.ok) laErr(ctx, r, u.name); } } });
   cmdlet({ name: 'Rename-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: { ...localUserParams, NewName: { pos: 1, mandatory: true } },
-    async process(ctx, p) { await dcCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Rename local user', u.name))) { const r = await WS.sam.renameUser(u.sid, p.NewName); if (!r.ok) laErr(ctx, r, p.NewName); } } });
+    async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); const u = userTarget(ctx, p); if (u && (await ctx.confirm('Rename local user', u.name))) { const r = await WS.sam.renameUser(u.sid, p.NewName); if (!r.ok) laErr(ctx, r, p.NewName); } } });
   cmdlet({ name: 'Set-LocalUser', module: LA, version: '1.0.0.0', shouldProcess: true, params: { ...localUserParams, Password: { type: 'securestring' }, Description: {}, FullName: {}, PasswordNeverExpires: { type: 'bool' }, UserMayChangePassword: { type: 'bool' }, AccountNeverExpires: { type: 'switch' } },
     async process(ctx, p) {
-      await dcCheck(ctx);
+      await dcCheck(ctx); laAdminCheck(ctx);
       const u = userTarget(ctx, p);
       if (!u || !(await ctx.confirm('Modify local user', u.name))) return;
       if (p.Password) { const r = await WS.sam.setPassword(u.sid, p.Password.value); if (!r.ok) return laErr(ctx, r, u.name); }
@@ -1201,7 +1216,7 @@
     } });
   for (const [verb, on] of [['Enable', true], ['Disable', false]]) {
     cmdlet({ name: `${verb}-LocalUser`, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { type: 'string[]', pos: 0, pipe: 'name' }, InputObject: localUserParams.InputObject },
-      async process(ctx, p) { await dcCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) { const result = await WS.sam.setUser(u.sid, { enabled: on }); if (!result.ok) laErr(ctx, result, u.name); } } } });
+      async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) { const result = await WS.sam.setUser(u.sid, { enabled: on }); if (!result.ok) laErr(ctx, result, u.name); } } } });
   }
   cmdlet({ name: 'Get-LocalGroup', module: LA, version: '1.0.0.0', synopsis: 'Gets the local security groups.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' } },
     async process(ctx, p) {
@@ -1213,12 +1228,12 @@
       }
     } });
   cmdlet({ name: 'New-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true }, Description: {} },
-    async process(ctx, p) { await dcCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = await WS.sam.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
+    async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = await WS.sam.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
   cmdlet({ name: 'Remove-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true } },
-    async process(ctx, p) { await dcCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = await WS.sam.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
+    async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = await WS.sam.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
   const memberCmd = (name, add) => cmdlet({ name, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { type: 'object[]', pos: 1, mandatory: true, pipe: 'value' } },
     async process(ctx, p) {
-      await dcCheck(ctx);
+      await dcCheck(ctx); laAdminCheck(ctx);
       const g = WS.sam.group(toStr(getProp(p.Group, 'Name') || p.Group));
       if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
       for (const m of p.Member) {
