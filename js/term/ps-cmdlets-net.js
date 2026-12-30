@@ -404,9 +404,13 @@
         }
       }
     } });
-  cmdlet({ name: 'Clear-DnsClientCache', module: 'DnsClient', process() {} });
-  cmdlet({ name: 'Register-DnsClient', module: 'DnsClient', process() {} });
-  cmdlet({ name: 'Get-DnsClientCache', module: 'DnsClient', process() {} });
+  cmdlet({ name: 'Clear-DnsClientCache', module: 'DnsClient', process() { WS.kvm?.machine()?.net?.clearDnsCache?.(); } });
+  cmdlet({ name: 'Register-DnsClient', module: 'DnsClient', process(ctx) { ctx.throw({ message: 'Register-DnsClient is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Register-DnsClient' }); } });
+  cmdlet({ name: 'Get-DnsClientCache', module: 'DnsClient', process(ctx) {
+    const net = WS.kvm?.machine()?.net;
+    const entries = typeof net?.getDnsCache === 'function' ? net.getDnsCache() : [];
+    for (const e of entries) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_DNSClientCache', e));
+  } });
   const dnsRecView = cols => ({ table: { columns: [{ label: 'Name', width: 46, value: 'Name' }, { label: 'Type', width: 5, value: 'Type' }, { label: 'TTL', width: 5, align: 'right', value: 'TTL' }, { label: 'Section', width: 10, value: 'Section' }, ...cols] } });
   view('Microsoft.DnsClient.Commands.DnsRecord_A', dnsRecView([{ label: 'IPAddress', value: 'IPAddress' }]));
   view('Microsoft.DnsClient.Commands.DnsRecord_PTR', dnsRecView([{ label: 'NameHost', value: 'NameHost' }]));
@@ -1653,8 +1657,8 @@
         WS.netuse.disconnect(d.letter);
       }
     } });
-  cmdlet({ name: 'Get-SmbSession', module: SMB, version: '2.0.0.0', process() {} });
-  cmdlet({ name: 'Get-SmbConnection', module: SMB, version: '2.0.0.0', process() {} });
+  cmdlet({ name: 'Get-SmbSession', module: SMB, version: '2.0.0.0', process(ctx) { ctx.throw({ message: 'Get-SmbSession is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Get-SmbSession' }); } });
+  cmdlet({ name: 'Get-SmbConnection', module: SMB, version: '2.0.0.0', process(ctx) { ctx.throw({ message: 'Get-SmbConnection is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Get-SmbConnection' }); } });
 
   PS.helpers.accountExists = accountExists;
 })();

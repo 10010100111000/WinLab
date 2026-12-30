@@ -242,7 +242,16 @@
       return 1;
     }
     if (flag === '/displaydns') {
-      io.writeLine('\nWindows IP Configuration\n\n    localhost\n    ----------------------------------------\n    Record Name . . . . . : localhost\n    Record Type . . . . . : 1\n    Time To Live  . . . . : 604800\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : 127.0.0.1\n');
+      const net = WS.kvm?.machine()?.net;
+      const entries = typeof net?.getDnsCache === 'function' ? net.getDnsCache() : [];
+      io.writeLine('\nWindows IP Configuration\n');
+      if (!entries.length) {
+        io.writeLine('    Could not display the DNS Resolver Cache (cache is empty).');
+      } else {
+        for (const e of entries) {
+          io.writeLine(`    ${e.name || e.Entry || ''}\n    ----------------------------------------\n    Record Name . . . . . : ${e.name || e.Entry || ''}\n    Record Type . . . . . : ${e.type || e.Type || 1}\n    Time To Live  . . . . : ${e.ttl ?? e.TimeToLive ?? 0}\n    A (Host) Record . . . : ${e.data || e.Data || ''}\n`);
+        }
+      }
       return 0;
     }
     if (flag === '/release' || flag === '/renew') {
@@ -2062,7 +2071,7 @@
     if (ctx === 'interface' || ctx === 'int') return netshInterface(args.slice(1), io);
     if (ctx === 'advfirewall') return netshAdvfirewall(args.slice(1), io);
     if (ctx === 'firewall') { io.writeLine('\nIMPORTANT: Command executed successfully.\nHowever, "netsh firewall" is deprecated;\nuse "netsh advfirewall firewall" instead.\nFor more information on using "netsh advfirewall firewall" commands\ninstead of "netsh firewall", see KB article 947709\nat https://go.microsoft.com/fwlink/?linkid=121488 .\n'); return 0; }
-    if (ctx === 'winsock' && lc(args[1] || '') === 'reset') { io.writeLine('\nSucessfully reset the Winsock Catalog.\nYou must restart the computer in order to complete the reset.\n'); return 0; }
+    if (ctx === 'winsock' && lc(args[1] || '') === 'reset') { io.writeLine('NotSupported: netsh winsock reset is not implemented in this simulation.'); return 1; }
     if (ctx === '/?' || ctx === '?' || ctx === 'help') { io.writeLine('\nUsage: netsh [-a AliasFile] [-c Context] [-r RemoteMachine] [-u [DomainName\\]UserName] [-p Password | *]\n             [Command | -f ScriptFile]\n\nThe following commands are available:\n\nCommands in this context:\n?              - Displays a list of commands.\nadvfirewall    - Changes to the `netsh advfirewall\' context.\ninterface      - Changes to the `netsh interface\' context.\nwinsock        - Changes to the `netsh winsock\' context.\n'); return 0; }
     io.writeLine(`The following command was not found: ${args.join(' ')}.`);
     return 1;
