@@ -140,11 +140,31 @@
     if (net().adapters.some(x => x.name !== a.name && x.name.toLowerCase() === newName.toLowerCase())) return { ok: false, error: 'Cannot rename this connection. A connection with the name you specified already exists. Specify a different name.' };
     return configure(a, { name: newName });
   }
-  function renew(which) {
-    throw new Error('This adapter operation is unavailable in MachineKernel.');
+  async function renew(which) {
+    const a = adapter(which);
+    if (!a) return { ok: false, error: `No adapter found matching '${which}'.` };
+    const response = await WS.runtime.requestEngine({
+      engine: 'protocol',
+      operation: 'dhcp.lease.request',
+      target: { machineId: WS.kvm.machine().id },
+      arguments: { interfaceId: a.interfaceId }
+    });
+    if (!response?.ok) return { ok: false, code: response?.error?.code, error: response?.error?.message || 'DHCP renewal failed.' };
+    changed(adapter(a.interfaceId));
+    return { ok: true, ...response.result };
   }
-  function release(which) {
-    throw new Error('This adapter operation is unavailable in MachineKernel.');
+  async function release(which) {
+    const a = adapter(which);
+    if (!a) return { ok: false, error: `No adapter found matching '${which}'.` };
+    const response = await WS.runtime.requestEngine({
+      engine: 'protocol',
+      operation: 'dhcp.lease.release',
+      target: { machineId: WS.kvm.machine().id },
+      arguments: { interfaceId: a.interfaceId }
+    });
+    if (!response?.ok) return { ok: false, code: response?.error?.code, error: response?.error?.message || 'DHCP release failed.' };
+    changed(adapter(a.interfaceId));
+    return { ok: true, ...response.result };
   }
 
   /* ---------------- name resolution ---------------- */
@@ -221,14 +241,14 @@
     throw new Error('This adapter operation is unavailable in MachineKernel.');
   }
 
-  /* Hosted shared Network Engine facade. Standalone WS.net remains the original single-machine simulator. */
+  /* Shared Network Engine facade bound to the active MachineKernel. */
   function sharedRequest(operation, args = {}) {
-    if (!((WS.runtime.requestEngine))) {
-      return Promise.reject(new Error('The shared Network Engine is available only in Hosted mode.'));
+    if (!WS.runtime.requestEngine) {
+      return Promise.reject(new Error('The shared Network Engine is unavailable.'));
     }
     const identity = WS.runtime.initPayload;
     if (!identity || !identity.machineId) {
-      return Promise.reject(new Error('The Hosted Runtime has no bound Machine identity.'));
+      return Promise.reject(new Error('The runtime has no bound Machine identity.'));
     }
     return WS.runtime.requestEngine({
       engine: 'network',

@@ -33,24 +33,40 @@ export async function handleMachineEngineRequest(
       }
       case 'machine.rename': {
         const computerName = typeof args.computerName === 'string' ? args.computerName : '';
+        ctx.machine?.setComputerName(computerName);
         const projection = await ctx.machineStateEngine.renameComputer(labId, machineId, computerName);
         ctx.sendResponse({ ok: true, result: projection });
         return true;
       }
       case 'machine.set-workgroup': {
         const workgroup = typeof args.workgroup === 'string' ? args.workgroup : '';
+        ctx.machine?.setWorkgroup(workgroup);
         const projection = await ctx.machineStateEngine.setWorkgroup(labId, machineId, workgroup);
         ctx.sendResponse({ ok: true, result: projection });
         return true;
       }
       case 'machine.install-roles': {
         const roles = stringArray(args.roles);
+        if (ctx.machine) {
+          for (const roleId of roles) {
+            if (!ctx.machine.hasRole(roleId)) {
+              await ctx.machine.installRole({ id: roleId, displayName: roleId });
+            }
+          }
+        }
         const projection = await ctx.machineStateEngine.installRoles(labId, machineId, roles);
         ctx.sendResponse({ ok: true, result: projection });
         return true;
       }
       case 'machine.uninstall-roles': {
         const roles = stringArray(args.roles);
+        if (ctx.machine) {
+          for (const roleId of roles) {
+            if (ctx.machine.hasRole(roleId)) {
+              await ctx.machine.uninstallRole(roleId);
+            }
+          }
+        }
         const projection = await ctx.machineStateEngine.uninstallRoles(labId, machineId, roles);
         ctx.sendResponse({ ok: true, result: projection });
         return true;
@@ -65,12 +81,16 @@ export async function handleMachineEngineRequest(
           });
           return true;
         }
+        if (ctx.machine) {
+          if (status === 'running') await ctx.machine.services.start(serviceName);
+          else if (status === 'stopped') await ctx.machine.services.stop(serviceName);
+        }
         const projection = await ctx.machineStateEngine.setServiceState(labId, machineId, serviceName, status);
         ctx.sendResponse({ ok: true, result: projection });
         return true;
       }
       case 'machine.configure-nic': {
-        const projection = await ctx.machineStateEngine.configureNic(labId, machineId, {
+        const nicPatch = {
           interfaceId: typeof args.interfaceId === 'string' ? args.interfaceId : undefined,
           dhcp: typeof args.dhcp === 'boolean' ? args.dhcp : undefined,
           ip: args.ip === null || typeof args.ip === 'string' ? args.ip : undefined,
@@ -79,7 +99,24 @@ export async function handleMachineEngineRequest(
           dnsServers: Array.isArray(args.dnsServers) ? stringArray(args.dnsServers) : undefined,
           searchSuffixes: Array.isArray(args.searchSuffixes) ? stringArray(args.searchSuffixes) : undefined,
           enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined
-        });
+        };
+        if (ctx.machine) {
+          const targetNic = nicPatch.interfaceId
+            ? ctx.machine.net.listNics().find(n => n.id === nicPatch.interfaceId)
+            : ctx.machine.net.listNics()[0];
+          if (targetNic) {
+            ctx.machine.net.configureNic(targetNic.id, {
+              dhcp: nicPatch.dhcp,
+              ip: nicPatch.ip,
+              prefixLength: nicPatch.prefixLength,
+              gateway: nicPatch.gateway,
+              dnsServers: nicPatch.dnsServers,
+              searchSuffixes: nicPatch.searchSuffixes,
+              enabled: nicPatch.enabled
+            });
+          }
+        }
+        const projection = await ctx.machineStateEngine.configureNic(labId, machineId, nicPatch);
         ctx.sendResponse({ ok: true, result: projection });
         return true;
       }

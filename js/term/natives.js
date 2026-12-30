@@ -232,14 +232,32 @@
       return 0;
     }
     if (flag === '/?' || flag === '-?') { io.writeLine('\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n                                 /renew [adapter] | /release [adapter] |\n                                 /renew6 [adapter] | /release6 [adapter] |\n                                 /flushdns | /displaydns | /registerdns |\n                                 /showclassid adapter |\n                                 /setclassid adapter [classid] |\n                                 /showclassid6 adapter |\n                                 /setclassid6 adapter [classid] ]\n'); return 0; }
-    if (flag === '/flushdns') { io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.'); return 0; }
-    if (flag === '/registerdns') { io.writeLine('\nWindows IP Configuration\n\nRegistration of the DNS resource records for all adapters of this computer has been initiated. Any errors will be reported in the Event Viewer in 15 minutes.'); return 0; }
-    if (flag === '/displaydns') { io.writeLine('\nWindows IP Configuration\n\n    localhost\n    ----------------------------------------\n    Record Name . . . . . : localhost\n    Record Type . . . . . : 1\n    Time To Live  . . . . : 604800\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : 127.0.0.1\n'); return 0; }
+    if (flag === '/flushdns') {
+      WS.kvm?.machine()?.net?.clearDnsCache?.();
+      io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.');
+      return 0;
+    }
+    if (flag === '/registerdns') {
+      io.writeLine('\nERROR: Dynamic DNS registration (ipconfig /registerdns) is not implemented.');
+      return 1;
+    }
+    if (flag === '/displaydns') {
+      io.writeLine('\nWindows IP Configuration\n\n    localhost\n    ----------------------------------------\n    Record Name . . . . . : localhost\n    Record Type . . . . . : 1\n    Time To Live  . . . . : 604800\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : 127.0.0.1\n');
+      return 0;
+    }
     if (flag === '/release' || flag === '/renew') {
-      {
-        io.writeLine('DHCP Client operations are not supported until the DHCP Engine is implemented.');
+      const adapterName = argv.find(x => !/^[/-]/.test(x));
+      const res = await (flag === '/renew' ? WS.net.renew(adapterName) : WS.net.release(adapterName));
+      if (!res || !res.ok) {
+        io.writeLine('\nWindows IP Configuration\n\n' + (res?.error || `DHCP ${flag.slice(1)} failed.`));
         return 1;
       }
+      if (flag === '/renew') {
+        io.writeLine(`\nWindows IP Configuration\n\n   IPv4 Address. . . . . . . . . . . : ${res.ip}\n   Default Gateway . . . . . . . . . : ${res.gateway || ''}`);
+      } else {
+        io.writeLine('\nWindows IP Configuration\n\nDHCP lease released.');
+      }
+      return 0;
     }
     io.writeLine('Error: unrecognized or incomplete command line.\n\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all | /renew [adapter] | /release [adapter] | /flushdns | /displaydns | /registerdns ]');
     return 1;
@@ -1738,35 +1756,21 @@
       const hit = procs.find(p => Array.isArray(p.services) && p.services.some(s => lc(s) === lc(svcName)));
       return hit ? hit.pid : (procs.find(p => p.key === 'lsass')?.pid || 4);
     };
-    const running = name => WS.svc?.isRunning ? WS.svc.isRunning(name) : false;
-    const SERVICE_PORTS = [
-      { svc: 'DNS', proto: 'TCP', port: 53 },
-      { svc: 'DNS', proto: 'UDP', port: 53 },
-      { svc: 'W3SVC', proto: 'TCP', port: 80 },
-      { svc: 'Kdc', proto: 'TCP', port: 88 },
-      { svc: 'Kdc', proto: 'UDP', port: 88 },
-      { svc: 'RpcSs', proto: 'TCP', port: 135 },
-      { svc: 'NTDS', proto: 'TCP', port: 389 },
-      { svc: 'NTDS', proto: 'UDP', port: 389 },
-      { svc: 'LanmanServer', proto: 'TCP', port: 445 },
-      { svc: 'NTDS', proto: 'TCP', port: 636 },
-      { svc: 'NTDS', proto: 'TCP', port: 3268 },
-      { svc: 'TermService', proto: 'TCP', port: 3389 },
-      { svc: 'WinRM', proto: 'TCP', port: 5985 }
-    ];
+    const bindings = WS.kvm?.machine()?.ports?.list ? WS.kvm.machine().ports.list() : [];
+    const sorted = bindings.slice().sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
     io.writeLine('\nActive Connections\n');
     io.writeLine(showPid
       ? '  Proto  Local Address          Foreign Address        State           PID'
       : '  Proto  Local Address          Foreign Address        State');
     const hostAddr = numeric ? '0.0.0.0' : (WS.sys?.name || '0.0.0.0');
     const foreignAddr = numeric ? '0.0.0.0:0' : `${hostAddr}:0`;
-    for (const item of SERVICE_PORTS) {
-      if (!running(item.svc)) continue;
+    for (const item of sorted) {
+      const proto = String(item.protocol).toUpperCase();
       const local = `${hostAddr}:${item.port}`;
-      const state = item.proto === 'TCP' ? 'LISTENING' : '';
-      const pid = showPid ? String(pidForService(item.svc)) : '';
+      const state = proto === 'TCP' ? 'LISTENING' : '';
+      const pid = showPid ? String(pidForService(item.serviceName || '')) : '';
       io.writeLine(
-        `  ${item.proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
+        `  ${proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
       );
     }
     return 0;

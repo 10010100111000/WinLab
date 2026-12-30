@@ -14,6 +14,7 @@ export interface SecretVaultStorage {
   get(id: string): Promise<SecretVaultRecord | null>;
   put(record: SecretVaultRecord): Promise<void>;
   delete(id: string): Promise<void>;
+  clearLab?(labId: string): Promise<void>;
 }
 
 const DATABASE_NAME = 'ad-lab-secret-v1';
@@ -98,6 +99,26 @@ export class IndexedDbSecretVaultStorage implements SecretVaultStorage {
       transaction.onabort = () => reject(transaction.error || new Error('Secret Vault delete was aborted.'));
     });
   }
+
+  async clearLab(labId: string): Promise<void> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, 'readwrite');
+      const store = transaction.objectStore(STORE_NAME);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const record = cursor.value as SecretVaultRecord;
+        if (record.labId === labId) cursor.delete();
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('Secret Vault clear failed.'));
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error || new Error('Secret Vault clear failed.'));
+      transaction.onabort = () => reject(transaction.error || new Error('Secret Vault clear was aborted.'));
+    });
+  }
 }
 
 export class SecretVault {
@@ -174,5 +195,9 @@ export class SecretVault {
       && (!record.ownerMachineId || record.ownerMachineId === ownerMachineId)) {
       await this.storage.delete(reference.id);
     }
+  }
+
+  async clearLab(labId: string): Promise<void> {
+    await this.storage.clearLab?.(labId);
   }
 }

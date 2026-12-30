@@ -74,6 +74,7 @@ export interface KerberosKeyVaultStorage {
   add(record: KerberosKeyVaultRecord): Promise<void>;
   list(labId: string, domainId: string, principalSid: string): Promise<KerberosKeyVaultRecord[]>;
   delete(id: string): Promise<void>;
+  clearLab?(labId: string): Promise<void>;
 }
 
 export class MemoryKerberosKeyVaultStorage implements KerberosKeyVaultStorage {
@@ -89,6 +90,11 @@ export class MemoryKerberosKeyVaultStorage implements KerberosKeyVaultStorage {
       && record.scope.principalSid.toUpperCase() === principalSid.toUpperCase()).map(record => structuredClone(record));
   }
   async delete(id: string) { this.records.delete(id); }
+  async clearLab(labId: string) {
+    for (const [id, record] of this.records.entries()) {
+      if (record.scope.labId === labId) this.records.delete(id);
+    }
+  }
 }
 
 function defaultKerberosKeyStorage(): KerberosKeyVaultStorage {
@@ -388,5 +394,9 @@ export class KerberosKeyVault {
     return records.filter(record => sameScope(record.scope, scope))
       .map(record => structuredClone(record.reference))
       .sort((left, right) => left.kvno - right.kvno);
+  }
+
+  async clearLab(labId: string): Promise<void> {
+    await this.storage.clearLab?.(labId);
   }
 }

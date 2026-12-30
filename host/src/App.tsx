@@ -408,6 +408,7 @@ export default function App() {
     if (!world) return;
     setResetOpen(false);
     try {
+      await labServices?.clearVaultsForLab(spec.id);
       await provisioner.resetToBaseline(world, spec, persistenceDriver);
       await repository.resetLab(buildLabRecordFromSpec(spec));
       const baselineServices = new LabServices(world, repository, spec);

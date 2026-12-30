@@ -18,6 +18,7 @@ import { KerberosTicketCacheService } from '../protocol/KerberosTicketCacheServi
 import { DrsuapiClientService } from '../protocol/DrsuapiClientService';
 import { HttpServiceEngine } from '../protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../protocol/SmbServiceEngine';
+import { DhcpServiceEngine } from '../protocol/DhcpServiceEngine';
 import { LsassSessionEngine, type LsassAuthPackage } from '../security/LsassSessionEngine';
 import { MachineStateEngine } from '../machine/MachineStateEngine';
 import { MachineSamEngine } from '../machine/MachineSamEngine';
@@ -72,6 +73,7 @@ export class LabServices {
   readonly drsuapiClientService: DrsuapiClientService;
   readonly httpServiceEngine: HttpServiceEngine;
   readonly smbServiceEngine: SmbServiceEngine;
+  readonly dhcpServiceEngine: DhcpServiceEngine;
 
   private readonly sessions = new Map<string, PerMachineSessionState>();
   private readonly readyPromise: Promise<void>;
@@ -159,6 +161,7 @@ export class LabServices {
       undefined,
       this.directoryEngine
     );
+    this.dhcpServiceEngine = new DhcpServiceEngine(world);
 
     this.readyPromise = this.bootstrapLabRecordAndSam(spec);
   }
@@ -183,6 +186,14 @@ export class LabServices {
 
   async ensureReady(): Promise<void> {
     await this.readyPromise;
+  }
+
+  async clearVaultsForLab(labId: string): Promise<void> {
+    await Promise.all([
+      this.secretVault.clearLab(labId),
+      this.kerberosKeyVault.clearLab(labId),
+      this.machineTrustVault.clearLab(labId)
+    ]);
   }
 
   private ensureNetlogonEndpoints(): Promise<void> {
@@ -309,6 +320,7 @@ export class LabServices {
         runtimeId: `kvm-${machineId}`
       },
       mountedMachineDisplayName: machine?.identity.computerName || machine?.displayName || machineId,
+      machine,
       requestId,
       requestCorrelationId: requestId,
       repository: this.repository,
@@ -332,6 +344,7 @@ export class LabServices {
       httpServiceEngine: this.httpServiceEngine,
       rpcEngine: this.rpcEngine,
       smbServiceEngine: this.smbServiceEngine,
+      dhcpServiceEngine: this.dhcpServiceEngine,
       sendResponse: payload => {
         responsePayload = payload as Record<string, unknown>;
       },

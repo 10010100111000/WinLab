@@ -208,6 +208,43 @@
     }
   }
 
+  async function joinDomain({ domainName, username, password, ouPath, serverAddress }) {
+    const preflight = await WS.directory.joinPreflight({ domainDnsName: domainName });
+    const prepared = await WS.directory.prepareJoin({
+      domainDnsName: domainName,
+      username,
+      password,
+      ...(ouPath ? { ouPath } : {}),
+      ...(serverAddress ? { serverAddress } : {})
+    });
+    const computerObjectId = prepared?.result?.computerObjectId;
+    if (computerObjectId) {
+      await WS.directory.enableJoinAccount({ computerObjectId });
+    }
+    const joined = await WS.directory.joinDomain({
+      domainDnsName: domainName,
+      username,
+      password,
+      ...(serverAddress ? { serverAddress } : {})
+    });
+    if (WS.sys?.setDomainMembership) {
+      WS.sys.setDomainMembership(domainName, joined?.result);
+    }
+    return { preflight: preflight?.result, prepared: prepared?.result, joined: joined?.result };
+  }
+
+  async function leaveDomain({ username, password, workgroup = 'WORKGROUP' } = {}) {
+    const status = await WS.directory.joinStatus();
+    const left = await WS.directory.leaveDomain({
+      ...(username ? { username } : {}),
+      ...(password ? { password } : {})
+    });
+    if (WS.sys?.leaveDomainMembership) {
+      WS.sys.leaveDomainMembership(workgroup);
+    }
+    return { status: status?.result, left: left?.result };
+  }
+
   WS.domain = {
     getDomainInfo,
     listUsers,
@@ -216,6 +253,8 @@
     getGroup,
     listDomainControllers,
     listSpns,
-    getPasswordPolicy
+    getPasswordPolicy,
+    joinDomain,
+    leaveDomain
   };
 })();

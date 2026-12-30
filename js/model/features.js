@@ -8,12 +8,6 @@
   const WS = window.WS;
   const C = WS.catalog.features;
 
-  WS.store.init('features', s => {
-    const installed = {};
-    for (const f of C.all()) if (f.defaultInstalled) installed[f.id] = true;
-    s.features = { installed, pending: {}, postTasks: [] };
-  });
-
   const POST_TASKS = {
     adds: 'Promote this server to a domain controller',
     dhcp: 'Complete DHCP configuration',
