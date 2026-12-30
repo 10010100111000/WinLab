@@ -116,7 +116,7 @@
       });
       let groups = query.objects
         .filter(obj => WS.directory.structuralClass(obj) === 'group')
-        .map(mapHostedGroup);
+        .map(mapGroup);
       if (options.builtinOnly) groups = groups.filter(g => g.builtin);
       if (options.excludeBuiltin) groups = groups.filter(g => !g.builtin);
       return groups.sort((a, b) => a.name.localeCompare(b.name));
@@ -127,11 +127,10 @@
     const obj = await WS.directory.findIdentity(identity, 'group');
     if (!obj) return null;
     const group = mapGroup(obj);
-    let members = [];
-    const res = await WS.directory.members(obj.id, false);
-    const list = Array.isArray(res?.result?.members) ? res.result.members
-      : Array.isArray(res?.result) ? res.result : [];
-    members = list.map(m => String(attrOne(m, 'sAMAccountName', m.rdnValue || m.name || m.distinguishedName || '')));
+    const { result: { members: rows } } = await WS.directory.members(obj.id, false);
+    const members = rows.map(({ object }) =>
+      String(attrOne(object, 'sAMAccountName', object.rdnValue || object.distinguishedName))
+    );
     return { ...group, members };
   }
 

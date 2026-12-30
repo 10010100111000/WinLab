@@ -1,4 +1,7 @@
+import mainSource from '../../../../js/main.js?raw';
 import shellSource from '../../../../js/shell/shell.js?raw';
+import securitySource from '../../../../js/model/security.js?raw';
+import nativesSource from '../../../../js/term/natives.js?raw';
 import clientSource from '../../../../js/model/directory-client.js?raw';
 import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { LsassSessionEngine } from '../security/LsassSessionEngine';
@@ -198,12 +201,20 @@ describe('Kerberos KDC AS Exchange', () => {
         expect(req.arguments.username).toBe('.\\Local');
         return { ok: false, error: { code: 'LOCAL_SAM_UNAVAILABLE_ON_DC', message: 'Local SAM is unavailable on a DC.' } };
       }
+      if (req.engine === 'directory' && req.operation === 'object.get') {
+        const context = sessionId
+          ? await authentication.getValidatedContext(sessionId, labId, machineId, runtimeId)
+          : null;
+        expect(context).not.toBeNull();
+        return directory.execute(labId, machineId, runtimeId, req.operation, req.arguments,
+          crypto.randomUUID(), context ?? undefined);
+      }
       let response: unknown;
       await handleAuthEngineRequest({
         identity: scope, repository, authenticationEngine: authentication,
         kerberosTicketCacheService: service, lsassSessionEngine: lsass,
         getAuthSessionId: () => sessionId, setAuthSessionId: (id: string | null) => { sessionId = id; },
-        clearLdapConnection: async () => {},
+        getLdapConnection: () => null, clearLdapConnection: async () => {},
         sendResponse: (value: unknown) => { response = value; },
         registerDomainLsassSession: (labId: string, machineId: string, principalSid: string, username: string,
           logonServer: string, domain: string, _sids: string[], authPackage: 'Kerberos' | 'Negotiate') =>
@@ -229,6 +240,59 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(d.interactive()).toHaveLength(1);
     expect(d.locate).not.toHaveBeenCalled();
+  });
+
+  it('boots a promoted DC desktop into a real Administrator token and directory session', async () => {
+    const d = desktop();
+    const { WS } = d;
+    Object.assign(WS.runtime, {
+      start: async () => ({}),
+      autoLogon: { username: 'Administrator', password: adminPassword },
+      reportError: vi.fn()
+    });
+    Object.assign(WS, {
+      kvm: { machine: () => ({ identity: { domain: domain.dnsName, computerName: 'SERVER01' } }) },
+      icons: {},
+      store: { init: vi.fn(), load: vi.fn(), on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }), machineDomain: () => ({ drives: {} }) },
+      features: { on: vi.fn() },
+      sam: { available: () => false },
+      util: { clear: vi.fn() },
+      sys: { isDC: () => true, name: 'SERVER01', netbiosDomain: () => domain.netbiosName,
+        view: () => ({ domain: domain.dnsName, computerName: 'SERVER01' }) },
+      session: {},
+      proc: { onLogon: vi.fn(), explorerRunning: () => false },
+      gpo: { effective: () => undefined, policyEnabled: () => false },
+      h: () => ({})
+    });
+    WS.directory.refreshPolicies = async () => {};
+    const node = { append: vi.fn(), appendChild: vi.fn(), style: {}, addEventListener: vi.fn(), classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() }, querySelector: () => node, querySelectorAll: () => [] };
+    const doc = { addEventListener: vi.fn(), getElementById: () => node, createElement: () => node };
+    const win = { WS, crypto: globalThis.crypto };
+    new Function('window', securitySource)(win);
+    new Function('window', 'document', 'getComputedStyle', 'setTimeout', shellSource)(win, doc, () => ({}), vi.fn());
+    new Function('window', nativesSource)(win);
+    new Function('window', 'document', mainSource)(win, doc);
+    await WS.startDesktop();
+
+    expect(WS.runtime.reportError).not.toHaveBeenCalled();
+    expect(WS.session).toMatchObject({
+      accountAuthority: 'domain', domain: domain.dnsName, domainNetbiosName: domain.netbiosName,
+      principalName: 'Administrator', principalSid: admin.objectSid, logonId: d.interactive()[0]?.logonId,
+      uac: { currentToken: { integrityLevel: 'High' } },
+      tokenSids: expect.arrayContaining([domain.domainSid + '-512', 'S-1-5-32-544'])
+    });
+    expect(d.interactive()).toMatchObject([{ principalSid: admin.objectSid, authPackage: 'Kerberos' }]);
+    expect(await WS.directory.session()).toMatchObject({ authenticated: true, principalSid: admin.objectSid });
+
+    const lines: string[] = [];
+    const io = { writeLine: (line: string) => lines.push(line) };
+    expect(await WS.term.natives.whoami.run([], io)).toBe(0);
+    expect(lines).toEqual(['corp\\administrator']);
+    lines.length = 0;
+    expect(await WS.term.natives.whoami.run(['/groups'], io)).toBe(0);
+    expect(lines.join('\n')).toContain('CORP\\Domain Admins');
+    expect(lines.join('\n')).toContain('BUILTIN\\Administrators');
+    expect(lines.join('\n')).toContain('High Mandatory Level');
   });
 
   it('supports DC kinit and purges its TGT on a failed desktop logon', async () => {

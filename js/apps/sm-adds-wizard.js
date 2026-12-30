@@ -105,13 +105,16 @@
       {
         id: 'additional', nav: 'Additional Options', title: 'Additional Options', rerender: true,
         render: () => {
-          const inp = F().text({ value: form.netbiosFor === form.domain ? form.netbios : '...', disabled: form.netbiosFor !== form.domain, onInput: v => { form.netbios = v.trim().toUpperCase(); } });
-          if (form.netbiosFor !== form.domain) setTimeout(() => { form.netbios = WS.ad.defaultNetbios(form.domain); form.netbiosFor = form.domain; inp.value = form.netbios; inp.disabled = false; }, 700);
+          if (form.netbiosFor !== form.domain) {
+            form.netbios = WS.ad.defaultNetbios(form.domain);
+            form.netbiosFor = form.domain;
+          }
+          const inp = F().text({ value: form.netbios, onInput: v => { form.netbios = v.trim().toUpperCase(); } });
           return h('div.wz-text', h('div', { style: 'margin-bottom:8px' }, 'Verify the NetBIOS name assigned to the domain and change it if necessary'), F().row('The NetBIOS domain name:', inp, { labelWidth: 170 }));
         },
         validate: () => {
           const nb = form.netbios;
-          if (!nb || form.netbiosFor !== form.domain) return 'The NetBIOS domain name is still being verified. Try again in a moment.';
+          if (!nb) return 'Enter a NetBIOS domain name.';
           if (nb.length > 15 || /[.\\/:*?"<>|,~!@#$%^&'(){}_ ]/.test(nb)) return `The NetBIOS domain name "${nb}" is not valid. The name can be at most 15 characters and cannot contain periods or special characters.`;
           return null;
         }

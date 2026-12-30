@@ -33,33 +33,62 @@
         WS.sys.onBoot();
       }
 
-      // Authenticate strictly through the real InteractiveLogonEngine (SAM or Kerberos).
-      // Never bypass logon or invent a fake SID.
       const cred = WS.runtime.autoLogon;
-      if (cred && cred.username && cred.password) {
-        const logonResp = await WS.runtime.requestEngine({
-          engine: 'auth',
-          operation: 'interactive.logon',
-          arguments: { username: cred.username, password: cred.password }
-        });
-        if (logonResp && logonResp.ok && logonResp.result && logonResp.result.principal) {
-          const { principal, logonId, authPackage, authority } = logonResp.result;
-          WS.shell.startSession(principal.name || principal.username || cred.username, {
-            accountAuthority: authority === 'domain' ? 'domain' : 'local',
-            domain: principal.domain || machine?.identity.domain || machine?.identity.computerName,
+      if (cred?.username && cred.password) {
+        try {
+          if (WS.sys.isDC()) {
+            // Promotion seeds the domain Administrator with the preset password.
+            // Use the directory sign-in path so ADUC shares the interactive session.
+            const [authority, account] = cred.username.split('\\');
+            const localPreset = (account === undefined && !cred.username.includes('@'))
+              || authority === '.' || authority.toLowerCase() === machine.identity.computerName.toLowerCase();
+            const username = localPreset
+              ? WS.sys.netbiosDomain() + '\\' + (account || authority) : cred.username;
+            const domain = await WS.directory.signIn(username, cred.password);
+            if (!domain.authenticated || !domain.principalName || !domain.principalSid
+              || !domain.domainNetbiosName || !domain.domainDnsName || !domain.logonId
+              || !domain.tokenSids?.includes(domain.principalSid)) {
+              await WS.directory.signOut();
+              throw new Error('The domain logon did not return a complete interactive identity.');
+            }
+            WS.shell.startSession(domain.principalName, {
+              accountAuthority: 'domain',
+              domain: domain.domainDnsName,
+              domainNetbiosName: domain.domainNetbiosName,
+              principalName: domain.principalName,
+              principalSid: domain.principalSid,
+              tokenSids: domain.tokenSids,
+              logonId: domain.logonId,
+              authenticationType: domain.authenticationType
+            });
+            return;
+          }
+
+          const logon = await WS.runtime.requestEngine({
+            engine: 'auth',
+            operation: 'interactive.logon',
+            arguments: { username: cred.username, password: cred.password }
+          });
+          if (!logon.ok) throw new Error(logon.error.message);
+          const { principal, logonId, authPackage, authority } = logon.result;
+          if (!principal?.name || !principal.sid || !principal.tokenSids?.includes(principal.sid) || !logonId
+            || !['domain', 'local'].includes(authority)) {
+            throw new Error('Automatic logon did not return a complete interactive identity.');
+          }
+          WS.shell.startSession(principal.name, {
+            accountAuthority: authority,
+            domain: authority === 'domain' ? machine.identity.domain : machine.identity.computerName,
+            ...(authority === 'domain' ? { domainNetbiosName: principal.domain } : {}),
+            principalName: principal.name,
             principalSid: principal.sid,
-            tokenSids: Array.isArray(principal.tokenSids) ? principal.tokenSids : [principal.sid],
+            tokenSids: principal.tokenSids,
             logonId,
             authenticationType: authPackage === 'Kerberos' ? 'kerberos' : 'ntlm'
           });
           return;
+        } catch (error) {
+          WS.runtime.reportError(error);
         }
-        WS.runtime.reportError(
-          new Error(
-            (logonResp && logonResp.error && logonResp.error.message) ||
-              'Automatic logon failed authentication.'
-          )
-        );
       }
 
       // No valid credential or real authentication failed -> show real login screen

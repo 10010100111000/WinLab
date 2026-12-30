@@ -216,17 +216,15 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
         );
         if (gpos.length) gpoFound = true;
         if (rule.linkedToOu && gpos.length) {
+          const linkedOu = rule.linkedToOu;
           const gpoIds = new Set(gpos.map(gpo => gpo.id));
-          const scope = Object.values(replica.objects).find(obj =>
+          const scopeIds = new Set(Object.values(replica.objects).filter(obj =>
             obj.lifecycle === 'live' && obj.objectClasses.some(c => eqIgnoreCase(c, 'organizationalUnit')) &&
-            eqIgnoreCase(
-              typeof obj.attributes.ou?.[0]?.value === 'string' ? obj.attributes.ou[0].value : '',
-              rule.linkedToOu
-            )
-          );
-          if (scope && Object.values(replica.linkedValues ?? {}).some(link =>
+            eqIgnoreCase(obj.rdnAttribute, 'ou') && eqIgnoreCase(obj.rdnValue, linkedOu)
+          ).map(obj => obj.id));
+          if (Object.values(replica.linkedValues ?? {}).some(link =>
             link.kind === 'gpo-link' && link.timeDeleted === undefined && !link.deactivatedByDeletionOf?.length &&
-            link.sourceObjectId === scope.id &&
+            scopeIds.has(link.sourceObjectId) &&
             gpoIds.has(link.targetObjectId)
           )) {
             linkFound = true;

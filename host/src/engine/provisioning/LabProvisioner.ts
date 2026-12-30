@@ -152,7 +152,7 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
           state: nic.ip ? 'disabled' : 'discovering'
         },
         dnsServers: [...(nic.dns ?? [])],
-        searchSuffixes: spec.domain ? [spec.domain] : []
+        searchSuffixes: []
       };
 
       networkAttachments[attachmentId] = {

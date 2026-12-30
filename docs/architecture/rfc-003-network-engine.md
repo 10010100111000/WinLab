@@ -2,7 +2,7 @@
 
 > Status: Draft  
 > Version: 0.4  
-> Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
+> Related: [Architecture Baseline](./README.md) · [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md) · [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 
 ## 1. Purpose
 

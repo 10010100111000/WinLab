@@ -17,7 +17,7 @@ TopBarPlaceholder (全局预留栏，保留 .brand-name)
 LabTitleBar       (实验标题 + Credentials / Reset)
 Main Split:
   ├─ Left:  VmTabs (1..N 台机器 + Ctrl+Alt+Del + 全屏)
-  │         VmDisplay (真实 Windows 桌面 iframe 容器)
+  │         VmDisplay (真实 Windows 桌面容器，单运行时同 JS 空间)
   │         VmStatus (当前机器 + 连接状态 + AD Topology 入口)
   ├─ Divider (可拖拽调宽 38%~84%，拖拽时自动屏蔽 iframe 鼠标事件)
   └─ Right: TaskPanel (单步 / All tasks / 完成页 + Check 诊断卡片 + Hint)

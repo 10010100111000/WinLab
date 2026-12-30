@@ -51,6 +51,17 @@ const mockGroups = [
       sAMAccountName: [{ type: 'string', value: 'Domain Admins' }],
       groupType: [{ type: 'number', value: -2147483646 }]
     }
+  },
+  {
+    id: 'obj-admins',
+    rdnValue: 'Administrators',
+    distinguishedName: 'CN=Administrators,CN=Builtin,DC=contoso,DC=local',
+    objectSid: 'S-1-5-32-544',
+    objectClasses: ['top', 'group'],
+    attributes: {
+      sAMAccountName: [{ type: 'string', value: 'Administrators' }],
+      groupType: [{ type: 'number', value: -2147483644 }]
+    }
   }
 ];
 
@@ -69,6 +80,10 @@ function createSandbox() {
       prefixToMask: () => '255.255.255.0'
     },
     runtime: {},
+    kvm: { machine: () => ({ ports: { list: () => [
+      { protocol: 'tcp', port: 88, serviceName: 'Kdc' },
+      { protocol: 'tcp', port: 389, serviceName: 'NTDS' }
+    ] } }) },
     sys: { name: 'DC01', isDC: () => true },
     state: { system: { computerName: 'DC01', domain: 'contoso.local', build: 26100, installDate: '2026-01-01' } },
     session: { loggedIn: true, user: 'Administrator', domain: 'CONTOSO' },
@@ -130,8 +145,14 @@ function createSandbox() {
         const list = type === 'group' ? mockGroups : mockUsers;
         return list.find(o => o.rdnValue.toLowerCase() === identity.toLowerCase()) || null;
       },
-      memberOf: async () => ({ result: { groups: mockGroups } }),
-      members: async () => ({ result: { members: [mockUsers[0]] } }),
+      memberOf: async () => ({ result: { groups: [mockGroups[0]] } }),
+      members: async (id, recursive) => {
+        assert.equal(recursive, false);
+        assert.ok(mockGroups.some(group => group.id === id));
+        return { result: { members: [
+          { object: mockUsers[0], membershipTypes: ['direct'], viaGroupIds: [id] }
+        ] } };
+      },
       domainPasswordPolicy: async () => ({ minPasswordAgeDays: 1, maxPasswordAgeDays: 42, minPasswordLength: 8, passwordHistoryCount: 24 }),
       accountLockoutPolicy: async () => ({ lockoutThreshold: 5, lockoutDurationMinutes: 30, lockoutObservationWindowMinutes: 30 })
     }
@@ -163,7 +184,11 @@ assert.match(netUserOne.text, /Domain Admins/);
 // 2. net group /domain
 const netGroupOne = await runNative(ctx, 'net', ['group', 'Domain Admins', '/domain']);
 assert.equal(netGroupOne.code, 0);
-assert.match(netGroupOne.text, /Administrator/);
+assert.match(netGroupOne.text, /Members\s+-+\s+Administrator\b/);
+
+const netLocalGroup = await runNative(ctx, 'net', ['localgroup', 'administrators']);
+assert.equal(netLocalGroup.code, 0);
+assert.match(netLocalGroup.text, /Members\s+-+\s+Administrator\b/);
 
 // 3. net accounts /domain
 const netAccounts = await runNative(ctx, 'net', ['accounts', '/domain']);
@@ -185,9 +210,8 @@ assert.match(setspn.text, /MSSQLSvc\/sql01\.contoso\.local:1433/);
 // 6. netstat -ano
 const netstat = await runNative(ctx, 'netstat', ['-ano']);
 assert.equal(netstat.code, 0);
-assert.match(netstat.text, /0\.0\.0\.0:88/);
-assert.match(netstat.text, /0\.0\.0\.0:389/);
-assert.match(netstat.text, /612/);
+assert.match(netstat.text, /TCP\s+0\.0\.0\.0:88\s+0\.0\.0\.0:0\s+LISTENING\s+612/);
+assert.match(netstat.text, /TCP\s+0\.0\.0\.0:389\s+0\.0\.0\.0:0\s+LISTENING\s+612/);
 
 // 7. klist sessions & quser
 const klistSessions = await runNative(ctx, 'klist', ['sessions']);
