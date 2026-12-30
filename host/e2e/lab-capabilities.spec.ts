@@ -17,11 +17,11 @@ test('standalone slots follow repeated configuration changes in the same documen
 test('hosted runtimes honor defaults, an empty list and explicit lab capabilities', async ({ page }) => {
   // Vary only the preset. Exercise the real same-space KVM desktop adapter.
   let selected: string[] | undefined;
-  await page.route('**/src/labs/presets/add-second-dc.ts*', async route => {
+  await page.route('**/src/labs/presets/windows-users-groups.ts*', async route => {
     const response = await route.fetch();
     const body = await response.text();
     await route.fulfill({ response, body: selected === undefined ? body :
-      body + '\nADD_SECOND_DC_LAB.capabilities = ' + JSON.stringify(selected) + ';' });
+      body + '\nWINDOWS_USERS_GROUPS_LAB.capabilities = ' + JSON.stringify(selected) + ';' });
   });
   for (const caps of [undefined, [], ['DNS'], ['ad'], ['DNS']]) {
     selected = caps;
@@ -29,8 +29,8 @@ test('hosted runtimes honor defaults, an empty list and explicit lab capabilitie
     await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
     const actual = await page.evaluate(() => {
       const plugins = (window as any).WS.plugins;
-      return ['ad', 'dns', 'extra'].filter(id => plugins.hasCapability(id));
+      return ['local-sam', 'ad', 'dns', 'extra'].filter(id => plugins.hasCapability(id));
     });
-    expect(actual).toEqual((caps ?? ['ad', 'dns']).map(id => id.toLowerCase()));
+    expect(actual).toEqual((caps ?? ['local-sam']).map(id => id.toLowerCase()));
   }
 });

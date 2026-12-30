@@ -191,9 +191,18 @@ export function TaskPanel({
               </div>
               <h2 className="task-title">{t(currentTask.title)}</h2>
               <div className="task-body">
-                <p>{t(taskBody)}</p>
-                {mode === 'guided' && currentTask.code && (
-                  <code className="code-block">{currentTask.code}</code>
+                {mode === 'guided' && currentTask.docHtml ? (
+                  <div
+                    className="markdown-body lab-doc"
+                    dangerouslySetInnerHTML={{ __html: currentTask.docHtml }}
+                  />
+                ) : (
+                  <>
+                    <p>{t(taskBody)}</p>
+                    {mode === 'guided' && currentTask.code && (
+                      <code className="code-block">{currentTask.code}</code>
+                    )}
+                  </>
                 )}
               </div>
               {checkResult && !checkResult.passed && checkResult.items.length > 0 && (

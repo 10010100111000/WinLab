@@ -1,6 +1,6 @@
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ADD_SECOND_DC_LAB as spec } from '../../labs/presets/add-second-dc';
+import { WINDOWS_USERS_GROUPS_LAB as spec } from '../../labs/presets/windows-users-groups';
 import { LabRepository } from '../../storage/LabRepository';
 import { buildLabRecordFromSpec, resetLabToSpecBaseline } from './LabProvisioner';
 import { hostPlugins } from '../plugins/PluginRegistry';

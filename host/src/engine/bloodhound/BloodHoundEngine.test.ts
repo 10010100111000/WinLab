@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildLabRecordFromSpec } from '../provisioning/LabProvisioner';
-import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
+import { WINDOWS_USERS_GROUPS_LAB } from '../../labs/presets/windows-users-groups';
 import { getMachineRecords } from '../../types';
 import {
   exportToOpenGraphJson,
@@ -11,7 +11,7 @@ import { findShortestPath, runBuiltInQuery } from './AttackPathEngine';
 
 describe('BloodHound Projector & AttackPathEngine', () => {
   it('projects only real machines and no relationships before AD promotion', () => {
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const machines = getMachineRecords(lab);
     const graph = projectLabToBloodHoundGraph(lab, machines);
 
@@ -21,14 +21,13 @@ describe('BloodHound Projector & AttackPathEngine', () => {
     expect(graph.nodes.every(n => n.kind === 'Computer')).toBe(true);
     expect(graph.nodes.some(n => n.id.startsWith('preview-'))).toBe(false);
     expect(graph.edges).toEqual([]);
-    expect(graph.nodes.filter(n => n.kind === 'Computer')).toHaveLength(2);
+    expect(graph.nodes.filter(n => n.kind === 'Computer')).toHaveLength(1);
     expect(graph.nodes.some(n => n.label === 'SERVER01')).toBe(true);
-    expect(graph.nodes.some(n => n.label === 'SERVER02')).toBe(true);
     expect(graph.nodes.every(n => machines.some(m => m.id === n.machineId))).toBe(true);
   });
 
   it('projects real DirectoryEngine objects, MemberOf links, and ACL edges into BloodHound graph', () => {
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const now = Date.now();
     lab.runtimeState.domains['dom-1'] = {
       id: 'dom-1',

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildLabRecordFromSpec } from '../provisioning/LabProvisioner';
 import { LabWorld } from '../world/LabWorld';
 import { evaluateCheckRule } from './LabEvaluator';
-import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
+import { WINDOWS_USERS_GROUPS_LAB } from '../../labs/presets/windows-users-groups';
 import { LabPackageSpecSchema } from '../../labs/schema';
 import { hostPlugins } from '../plugins/PluginRegistry';
 
@@ -15,7 +15,7 @@ describe('LabProvisioner + LabEvaluator', () => {
       return { passed: true, items: [{ label: 'sample', passed: true }] };
     }, 'sample');
     const base = {
-      lab: buildLabRecordFromSpec(ADD_SECOND_DC_LAB)
+      lab: buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB)
     };
     const rule = { type: 'custom' as const, handler: 'test.sample', capability: 'sample', parameters: {}, label: 'Sample' };
     for (const capabilities of [['sample'], ['other'], [], ['sample']]) {
@@ -27,7 +27,7 @@ describe('LabProvisioner + LabEvaluator', () => {
       .toMatchObject({ passed: false, items: [{ detail: 'Probe failed' }] });
   });
   it('isolates custom Check mutations from the authoritative evaluation input', async () => {
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const originalName = lab.metadata.name;
     const parameters = { note: 'original' };
     hostPlugins.registerCheckHandler('test.mutation', async (input, ctx) => {
@@ -88,14 +88,13 @@ describe('LabProvisioner + LabEvaluator', () => {
   });
 
   it('evaluates nicConfig rules accurately with diagnostic details on failure', async () => {
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const passResult = await evaluateCheckRule(
       {
         type: 'nicConfig',
-        machine: 'server-02',
-        ip: '192.168.10.11',
-        dnsIncludes: ['192.168.10.10'],
-        label: 'SERVER02 static IP & DNS'
+        machine: 'server-01',
+        ip: '192.168.10.10',
+        label: 'SERVER01 static IP'
       },
       {
         lab
@@ -106,16 +105,16 @@ describe('LabProvisioner + LabEvaluator', () => {
     const failResult = await evaluateCheckRule(
       {
         type: 'nicConfig',
-        machine: 'server-02',
+        machine: 'server-01',
         ip: '192.168.10.99',
-        label: 'SERVER02 IP is .99'
+        label: 'SERVER01 IP is .99'
       },
       {
         lab
       }
     );
     expect(failResult.passed).toBe(false);
-    expect(failResult.items[0].detail).toContain('192.168.10.11');
+    expect(failResult.items[0].detail).toContain('192.168.10.10');
   });
 
 
@@ -124,7 +123,7 @@ describe('LabProvisioner + LabEvaluator', () => {
     const machine = world.createMachine({ id: 'dc', kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'DC01' });
     await machine.installRole({ id: 'dns', displayName: 'DNS' });
     machine.setVolatile('ui.openWindows', ['dnsmgmt']);
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const context = { lab, world };
     const feature = { type: 'featureInstalled', machine: 'dc', featureId: 'dns', label: 'DNS installed' } as const;
     const open = { type: 'windowOpen', machine: 'dc', appId: 'dnsmgmt', label: 'DNS Manager open' } as const;
@@ -133,7 +132,7 @@ describe('LabProvisioner + LabEvaluator', () => {
   });
 
   it('fails the domain-join check while the member restart is pending, passes after it', async () => {
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const state = lab.runtimeState as any;
     state.domains = { 'domain-1': { id: 'domain-1', dnsName: 'contoso.local', namingContextPartitionId: 'nc-1' } };
     state.directoryReplicas = { 'replica-1': { id: 'replica-1', partitionId: 'nc-1', objects: {
@@ -163,7 +162,7 @@ describe('LabProvisioner + LabEvaluator', () => {
   });
 
   it('reports missing domain cleanly for adForest and adDomainController checks', async () => {
-    const lab = buildLabRecordFromSpec(ADD_SECOND_DC_LAB);
+    const lab = buildLabRecordFromSpec(WINDOWS_USERS_GROUPS_LAB);
     const result = await evaluateCheckRule(
       {
         type: 'adForest',

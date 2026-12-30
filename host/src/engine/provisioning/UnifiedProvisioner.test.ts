@@ -4,33 +4,23 @@ import { registerBuiltinPlugins, type FirewallRule } from '../plugins/builtinPlu
 import { InMemoryPersistenceDriver } from '../world/PersistenceQueue';
 import { LabWorld, type WorldConfiguration } from '../world/LabWorld';
 import { reattachRolePlugins, UnifiedProvisioner } from './UnifiedProvisioner';
-import { FIRST_DOMAIN_LAB } from '../../labs/presets/first-domain';
-import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
+import { WINDOWS_USERS_GROUPS_LAB } from '../../labs/presets/windows-users-groups';
 import { LabPackageSpecSchema } from '../../labs/schema';
 
 describe('UnifiedProvisioner', () => {
-  it('provisions real presets (first-domain and add-second-dc) headlessly with zero iframe dependency', async () => {
+  it('provisions the real Lab 01 preset headlessly with zero iframe dependency', async () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
 
-    // 1. FIRST_DOMAIN_LAB
-    const driver1 = new InMemoryPersistenceDriver<WorldConfiguration>();
-    const res1 = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver1 });
-    expect(res1.executedSteps).toBe(2); // os.setIdentity on server-01 and ws-01
-    expect(res1.world.requireMachine('server-01').identity.computerName).toBe('SERVER01');
-    expect(res1.world.requireMachine('server-01').net.listNics()[0].ip).toBe('192.168.10.10');
-    expect(res1.world.requireMachine('ws-01').identity.computerName).toBe('WS01');
-    expect(res1.world.requireMachine('ws-01').net.listNics()[0].dnsServers).toEqual(['192.168.10.10']);
-    expect(driver1.keys()).toEqual([FIRST_DOMAIN_LAB.id]);
-    expect(res1.world.listMachines().every(machine => machine.powerState === 'running')).toBe(true);
-    expect(await driver1.load(FIRST_DOMAIN_LAB.id)).not.toBeNull();
-
-    // 2. ADD_SECOND_DC_LAB
-    const driver2 = new InMemoryPersistenceDriver<WorldConfiguration>();
-    const res2 = await provisioner.provision(ADD_SECOND_DC_LAB, { persistenceDriver: driver2 });
-    expect(res2.world.requireMachine('server-01').net.listNics()[0].ip).toBe('192.168.10.10');
-    expect(res2.world.requireMachine('server-02').net.listNics()[0].ip).toBe('192.168.10.11');
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
+    const res = await provisioner.provision(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
+    expect(res.executedSteps).toBe(1); // machine.setIdentity on server-01
+    expect(res.world.requireMachine('server-01').identity.computerName).toBe('SERVER01');
+    expect(res.world.requireMachine('server-01').net.listNics()[0].ip).toBe('192.168.10.10');
+    expect(driver.keys()).toEqual([WINDOWS_USERS_GROUPS_LAB.id]);
+    expect(res.world.listMachines().every(machine => machine.powerState === 'running')).toBe(true);
+    expect(await driver.load(WINDOWS_USERS_GROUPS_LAB.id)).not.toBeNull();
   });
 
   it('executes unified setup.steps, installs roles/ports, enforces firewall rules, and supports clean baseline reset', async () => {

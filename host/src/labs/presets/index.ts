@@ -1,21 +1,17 @@
 import type { LabPackageSpec } from '../schema';
-import { AGDLP_LAB } from './agdlp';
-import { FIRST_DOMAIN_LAB } from './first-domain';
-import { ADD_SECOND_DC_LAB } from './add-second-dc';
+import { WINDOWS_USERS_GROUPS_LAB } from './windows-users-groups';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
- * unknown or missing ids fall back to the default (first-domain,
- * the entry-level promote + join lab). Add new presets here only —
- * App, TaskPanel and LabEvaluator consume spec.tasks generically.
+ * unknown or missing ids fall back to the default (Lab 01).
+ * Machine config and check rules live in the TS preset; lesson text
+ * lives in docs/labs/*.md and is rendered to HTML at build time.
  */
 export const LAB_PRESETS: readonly LabPackageSpec[] = [
-  FIRST_DOMAIN_LAB,
-  AGDLP_LAB,
-  ADD_SECOND_DC_LAB
+  WINDOWS_USERS_GROUPS_LAB
 ];
 
-export const DEFAULT_LAB_PRESET: LabPackageSpec = FIRST_DOMAIN_LAB;
+export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;
 
 export function resolveLabPreset(id: string | null | undefined): LabPackageSpec {
   if (!id) return DEFAULT_LAB_PRESET;

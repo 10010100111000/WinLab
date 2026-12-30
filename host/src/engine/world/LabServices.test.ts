@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { FIRST_DOMAIN_LAB } from '../../labs/presets/first-domain';
+import { WINDOWS_USERS_GROUPS_LAB } from '../../labs/presets/windows-users-groups';
 import { LabRepository } from '../../storage/LabRepository';
 import { createPluginRegistry } from '../plugins/PluginRegistry';
 import { registerBuiltinPlugins } from '../plugins/builtinPlugins';
@@ -15,13 +15,13 @@ describe('LabServices machine-bound clients', () => {
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
     const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
-    const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
+    const { world } = await provisioner.provision(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
 
     const repository = new LabRepository();
-    const services = new LabServices(world, repository, FIRST_DOMAIN_LAB);
+    const services = new LabServices(world, repository, WINDOWS_USERS_GROUPS_LAB);
     const client = services.clientFor(world.getMachine('server-01')!);
 
-    // Valid credential seeded from FIRST_DOMAIN_LAB
+    // Valid credential seeded from WINDOWS_USERS_GROUPS_LAB
     const okResp = await client.auth({
       operation: 'interactive.logon',
       arguments: { username: 'Administrator', password: 'Password123!' }
@@ -52,10 +52,10 @@ describe('LabServices machine-bound clients', () => {
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
     const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
-    const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
+    const { world } = await provisioner.provision(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
 
     const repository = new LabRepository();
-    const services = new LabServices(world, repository, FIRST_DOMAIN_LAB);
+    const services = new LabServices(world, repository, WINDOWS_USERS_GROUPS_LAB);
     const client = services.clientFor(world.getMachine('server-01')!);
 
     // Public directory metadata call succeeds
