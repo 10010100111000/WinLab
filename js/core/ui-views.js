@@ -83,7 +83,7 @@
       if (!row) return;
       const id = row.dataset.id;
       if (e.target.closest('.tv-exp') && e.button === 0) { toggle(id); return; }
-      if (e.button === 0 || e.button === 2) select(id);
+      if (e.button === 0 || (e.button === 2 && !opts.onContext)) select(id);
     });
     el.addEventListener('dblclick', e => {
       const row = e.target.closest('.tv-row');
@@ -92,11 +92,11 @@
       if (opts.onActivate && opts.onActivate(n) === true) return;
       toggle(row.dataset.id);
     });
-    el.addEventListener('contextmenu', e => {
+    if (opts.onContext) WS.ui.bindContextMenu(el, e => {
       const row = e.target.closest('.tv-row');
-      if (!row) return;
-      e.preventDefault();
-      if (opts.onContext) opts.onContext(byId.get(row.dataset.id), e.clientX, e.clientY);
+      if (!row) return false;
+      select(row.dataset.id);
+      opts.onContext(byId.get(row.dataset.id), e.clientX, e.clientY);
     });
     el.addEventListener('keydown', e => {
       if (WS.ui.menusOpen()) return;
@@ -172,6 +172,9 @@
   };
 
   function listView(opts) {
+    const onContext = opts.onContext || (typeof opts.menu === 'function'
+      ? (rows, x, y, keyboard) => WS.ui.contextMenu(x, y, opts.menu(rows), { keyboard })
+      : null);
     const cols = opts.columns.map(c => ({ width: 120, type: 'text', ...c }));
     const getId = opts.getId || (r => r.id);
     const el = h('div.lv', { tabIndex: 0 });
@@ -280,19 +283,21 @@
     body.addEventListener('pointerdown', e => {
       const row = e.target.closest('.lv-row');
       if (!row) { if (e.button === 0 && !e.ctrlKey) setSel([], null); return; }
-      if (e.button === 2) { if (!sel.has(row.dataset.id)) { anchor = row.dataset.id; setSel([row.dataset.id], row.dataset.id); } return; }
+      if (e.button === 2 && !onContext && !sel.has(row.dataset.id)) { anchor = row.dataset.id; setSel([anchor], anchor); }
       if (e.button === 0) clickRow(row.dataset.id, e);
     });
     body.addEventListener('dblclick', e => {
       const row = e.target.closest('.lv-row');
       if (row && opts.onActivate) opts.onActivate(rowById(row.dataset.id));
     });
-    el.addEventListener('contextmenu', e => {
-      if (e.target.closest('.lv-head')) { e.preventDefault(); return; }
-      e.preventDefault();
+    if (onContext) WS.ui.bindContextMenu(el, e => {
+      if (e.target.closest('.lv-head, input, textarea')) return false;
       const row = e.target.closest('.lv-row');
-      if (!row && sel.size) setSel([], null);
-      if (opts.onContext) opts.onContext(row ? selectedRows() : [], e.clientX, e.clientY);
+      if (row && !sel.has(row.dataset.id)) {
+        anchor = row.dataset.id;
+        setSel([anchor], anchor);
+      } else if (!row && sel.size) setSel([], null);
+      onContext(row ? selectedRows() : [], e.clientX, e.clientY);
     });
     el.addEventListener('keydown', e => {
       if (WS.ui.menusOpen()) return;
@@ -318,11 +323,11 @@
         case ' ': if (opts.multi && e.ctrlKey && focusId) { const s = new Set(sel); if (s.has(focusId)) s.delete(focusId); else s.add(focusId); setSel([...s]); } else handled = false; break;
         case 'Enter': if (opts.onActivate && sel.size) opts.onActivate(selectedRows()[0]); else handled = false; break;
         case 'ContextMenu':
-          if (opts.onContext) { const r = body.querySelector('.lv-row.focus') || body.querySelector('.lv-row.sel'); const b = (r || el).getBoundingClientRect(); opts.onContext(selectedRows(), b.left + 30, r ? b.bottom : b.top + 30, true); }
+          if (onContext) { const r = body.querySelector('.lv-row.focus') || body.querySelector('.lv-row.sel'); const b = (r || el).getBoundingClientRect(); onContext(selectedRows(), b.left + 30, r ? b.bottom : b.top + 30, true); }
           break;
         default:
           if (e.key === 'a' && e.ctrlKey && opts.multi) { setSel(o, focusId || o[0]); break; }
-          if (e.key === 'F10' && e.shiftKey && opts.onContext) { const r = body.querySelector('.lv-row.focus'); const b = (r || el).getBoundingClientRect(); opts.onContext(selectedRows(), b.left + 30, b.bottom, true); break; }
+          if (e.key === 'F10' && e.shiftKey && onContext) { const r = body.querySelector('.lv-row.focus'); const b = (r || el).getBoundingClientRect(); onContext(selectedRows(), b.left + 30, b.bottom, true); break; }
           if (opts.onKey && opts.onKey(e, selectedRows()) === true) break;
           if (e.key.length === 1 && !e.ctrlKey && !e.altKey) typeAhead(e.key); else handled = false;
       }

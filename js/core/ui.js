@@ -272,6 +272,27 @@
     return entry;
   }
 
+  // Handle the secondary button before the browser can move focus or
+  // discard a terminal selection. Keep contextmenu for keyboard and touch.
+  function bindContextMenu(target, open) {
+    const handle = e => {
+      if (e.defaultPrevented) return;
+      if (e.type === 'pointerdown' && e.button !== 2) return;
+      if (open(e) === false) return;
+      e.preventDefault();
+      if (e.type === 'contextmenu') e.stopPropagation();
+    };
+    target.addEventListener('pointerdown', handle);
+    target.addEventListener('contextmenu', handle);
+  }
+
+  // The popup can become the target of the same gesture's native event.
+  document.addEventListener('contextmenu', e => {
+    if (e.button !== 2 || !openMenus.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
   /** Right-click menu at a point. opts.onClose(reason) fires when it goes away. */
   function contextMenu(x, y, items, opts = {}) {
     closeAllMenus('replaced');
@@ -452,7 +473,7 @@
 
   WS.ui = {
     modal, dialog, msgbox, inputBox, progress, focusFirst, dialogLayer,
-    contextMenu, popupMenu, closeMenu: () => closeAllMenus('api'), menuBar, toolbar, mnemonicLabel, plain,
+    bindContextMenu, contextMenu, popupMenu, closeMenu: () => closeAllMenus('api'), menuBar, toolbar, mnemonicLabel, plain,
     f, icons: ICONS, menusOpen: () => openMenus.length > 0
   };
 })();

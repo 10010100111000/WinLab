@@ -49,11 +49,20 @@ function createDesktop(id, overrides = {}) {
   return { WS, machine, extensions, volatile, controller, calls, windowsChanged: () => onWindowsChanged() };
 }
 
-test('startup authenticates through the interactive logon engine', () => {
-  assert.match(mainSource, /await WS\.runtime\.start\(\)/);
-  assert.match(mainSource, /engine: 'auth',\s*operation: 'interactive\.logon'/);
-  assert.match(mainSource, /principalSid: principal\.sid/);
-  assert.match(mainSource, /WS\.shell\.lock\(\)/);
+test('startup shows sign-in without using the local credential, including after promotion', async () => {
+  for (const isDC of [false, true]) {
+    const { WS, calls } = createDesktop('server-01');
+    let prompts = 0;
+    WS.sys = { isDC: () => isDC };
+    WS.sam = { available: () => false };
+    WS.shell = { lock: () => { prompts++; } };
+    WS.directory = { signIn: () => assert.fail('unexpected domain sign-in') };
+    vm.runInNewContext(mainSource, { window: { WS } });
+    await WS.startDesktop();
+    assert.equal(prompts, 1);
+    assert.deepEqual(calls, []);
+  }
+  assert.doesNotMatch(shellSource, /autoLogon|preset\.password/);
   assert.ok(manifest.indexOf('js/core/runtime-bootstrap.js') < manifest.indexOf('js/core/state.js'));
 });
 
@@ -132,7 +141,7 @@ test('member-local logon derives BUILTIN alias membership from the local group c
 });
 
 test('joined member logon uses the machine membership without rewriting identity', () => {
-  const login = shellSource.slice(shellSource.indexOf('function login(preset)'), shellSource.indexOf('async function resetLab()'));
+  const login = shellSource.slice(shellSource.indexOf('function login()'), shellSource.indexOf('async function resetLab()'));
   assert.match(login, /WS\.directory\.joinStatus\(\)/);
   assert.doesNotMatch(login, /system\.domain\s*=[^=]/);
   assert.match(login, /await memberNetbios;\s+const attemptedName/);

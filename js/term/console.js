@@ -61,7 +61,7 @@
       document.addEventListener('selectionchange', this.selectionChanged);
       document.addEventListener('pointerup', this.selectionReleased);
       this.el.addEventListener('mouseup', () => { if (this.selectedText()) this.scroll.focus({ preventScroll: true }); else this.focus(); });
-      this.el.addEventListener('contextmenu', e => { e.preventDefault(); WS.ui.contextMenu(e.clientX, e.clientY, this.clipboardMenu()); });
+      WS.ui.bindContextMenu(this.el, e => WS.ui.contextMenu(e.clientX, e.clientY, this.clipboardMenu()));
       this.el.addEventListener('keydown', e => this.onKey(e));
       this.el.addEventListener('paste', e => {
         if (!e.clipboardData) return;

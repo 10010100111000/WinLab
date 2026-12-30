@@ -288,8 +288,6 @@ export default function App() {
           showToast(`${machine.displayName} shut down.`);
         } else if (action === 'lock') {
           kernel.getVolatile<DesktopControls>('ui.desktopControls')?.lockScreen();
-        } else if (action === 'clipboard') {
-          showToast(t('Clipboard is directly shared in single-runtime KVM mode.'));
         }
       } catch (err) {
         setRuntimeError(err instanceof Error ? err.message : String(err));

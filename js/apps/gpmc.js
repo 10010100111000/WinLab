@@ -412,7 +412,7 @@
             let precedence = 0;
             for (const item of [...chain].reverse()) {
               for (const row of linksForScope(item.id)) {
-                rows.push({ id: item.id + ':' + row.entry.object.id, precedence: ++precedence,
+                rows.push({ id: item.id + ':' + row.entry.object.id, entry: row.entry, precedence: ++precedence,
                   name: gpoName(row.entry), location: scopeName(item),
                   enforced: row.enforced ? 'Yes' : 'No', enabled: row.enabled ? 'Yes' : 'No' });
               }
@@ -427,6 +427,7 @@
                 { key: 'enabled', label: 'Link Enabled', width: 90 }
               ],
               rows: () => rows, getId: row => row.id, multi: false, sortKey: 'precedence',
+              menu: rows => rows.length ? gpoMenu(rows[0].entry) : scopeMenu(scope),
               emptyText: 'No Group Policy Objects apply to this scope.'
             });
             lv.el.classList.add('gpmc-list');
@@ -460,6 +461,12 @@
                 path: link.sourceObject.distinguishedName
               })),
               getId: row => row.id, icon: () => I.ou, multi: false,
+              menu: rows => {
+                if (!rows.length) return gpoMenu(entry);
+                const scope = state.byId.get(rows[0].id);
+                const link = linksForScope(rows[0].id).find(row => row.entry.object.id === entry.object.id);
+                return scope && link ? linkMenu(scope, [link]) : gpoMenu(entry);
+              },
               emptyText: 'This GPO is not linked to any domain or organizational unit.'
             });
             lv.el.classList.add('gpmc-list');
