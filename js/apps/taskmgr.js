@@ -18,7 +18,7 @@
 
   /* ---------------- icons ---------------- */
   const svg = (d, o = '') => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" ${o}>${d}</svg>`;
-  const ICON = '<svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3" fill="#1b7fd4"/><rect x="4" y="5" width="16" height="14" rx="1.5" fill="#e8f3fc"/><polyline points="5.5,15 9,11 12,13.5 15.5,8 18.5,10.5" fill="none" stroke="#1b7fd4" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+  const ICON = WS.icons.taskmgr;
   const NAV_ICONS = {
     processes: svg('<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>'),
     performance: svg('<path d="M1.5 10.5h3l2-5 3 8 2-5h3"/>'),

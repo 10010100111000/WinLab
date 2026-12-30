@@ -41,7 +41,7 @@
           const isOpen = expanded.has(n.id);
           const children = isOpen || n.hasChildren == null ? kids(n) : null;
           const hasKids = n.hasChildren != null ? n.hasChildren : children.length > 0;
-          const row = h('div.tv-row' + (n.id === selectedId ? '.sel' : ''), { style: { paddingLeft: (4 + depth * 16) + 'px' }, dataset: { id: n.id } },
+          const row = h('div.tv-row' + (n.id === selectedId ? '.sel' : ''), { style: { paddingLeft: (2 + depth * 13) + 'px' }, dataset: { id: n.id } },
             h('span.tv-exp', { html: hasKids ? (isOpen ? WS.icons.chevronDown : WS.icons.chevronRight) : '' }),
             n.icon ? h('span.tv-ic', { html: isOpen && n.iconOpen ? n.iconOpen : n.icon }) : null,
             h('span.tv-lbl' + (n.bold ? '.b' : ''), n.label));

@@ -35,7 +35,7 @@
   const ipBox = v => s16(`<rect x="1" y="2.5" width="14" height="10" rx="1.5" fill="url(#wsg-blue)"/><text x="7.6" y="10.4" font-size="6.6" font-weight="700" text-anchor="middle" fill="#fff" font-family="Segoe UI, Arial, sans-serif">v${v}</text>`);
   const sheetGlyph = '<rect x="7.3" y="7.2" width="7" height="6.4" rx=".6" fill="#fff" stroke="#6b7c8f" stroke-width=".8"/>';
   const ICON = {
-    root: s16('<rect x="1.5" y="1.5" width="6" height="13" rx="1" fill="#5b6b7d"/><rect x="2.6" y="3" width="3.8" height="1.6" fill="#8fa3b8"/><rect x="2.6" y="5.8" width="3.8" height="1.6" fill="#8fa3b8"/><circle cx="5.5" cy="12.3" r=".7" fill="#4cff8a"/><path d="M7.5 8H10M10 3.5v9M10 3.5h2.5M10 8h2.5M10 12.5h2.5" fill="none" stroke="#2f7fd8" stroke-width="1.1"/><rect x="12.5" y="2.3" width="2.5" height="2.4" fill="#4ea5ef"/><rect x="12.5" y="6.8" width="2.5" height="2.4" fill="#4ea5ef"/><rect x="12.5" y="11.3" width="2.5" height="2.4" fill="#4ea5ef"/>'),
+    root: I.dhcp,
     server: I.server, ipv4: ipBox(4), ipv6: ipBox(6), scope: I.scope,
     pool: s16(FOLDER + '<rect x="7" y="8.3" width="7.5" height="4.6" rx=".6" fill="#fff" stroke="#2f7fd8" stroke-width=".8"/><path d="M8.3 10.6h4.9" stroke="#2f7fd8" stroke-width="1.3"/>'),
     leases: s16(FOLDER + sheetGlyph + '<path d="M8.4 9h4.8M8.4 10.5h4.8M8.4 12h2.8" stroke="#2fb34b" stroke-width=".9"/>'),

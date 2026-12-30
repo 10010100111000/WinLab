@@ -27,6 +27,7 @@ import {
 } from '../../storage/SecretVault';
 import { DirectoryEngine, rotateDomainJoinMachineTrust, type DirectoryEngineResult } from './DirectoryEngine';
 import { DirectoryAccessMask } from './access-check';
+import { evaluateCheckRule } from '../validation/LabEvaluator';
 
 class MemorySecretVaultStorage implements SecretVaultStorage {
   readonly records = new Map<string, SecretVaultRecord>();
@@ -2779,6 +2780,44 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       link.kind === 'gpo-link' && link.sourceObjectId === scope.id);
     expect(links).toHaveLength(1);
     expect(links[0]).toMatchObject({ targetObjectId: domainPolicy.id, order: 1 });
+  });
+
+  it('passes the gpo lab check after a real OU + GPO + link mutation', async () => {
+    await activateDirectoryWriter();
+    const domain = Object.values(repository.lab.runtimeState.domains)[0];
+    const ouResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Staff',
+      attributes: {},
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-check-create-ou');
+    if (!ouResult.ok) throw new Error(JSON.stringify(ouResult));
+    const ou = ouResult.result as DirectoryObjectRecord;
+    const gpoResult = await engine.execute(labId, 'server-02', runtimeId, 'gpo.create', {
+      displayName: 'Staff Policy',
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-check-create-gpo');
+    if (!gpoResult.ok) throw new Error(JSON.stringify(gpoResult));
+    const gpo = (gpoResult.result as { object: DirectoryObjectRecord }).object;
+    const rule = {
+      type: 'gpo' as const, domainName: domain.dnsName, name: 'Staff Policy',
+      linkedToOu: 'Staff', label: 'Staff Policy linked to Staff OU'
+    };
+    expect((await evaluateCheckRule(rule, { lab: repository.lab })).passed).toBe(false);
+    const linked = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'link', scopeObjectId: ou.id, gpoObjectId: gpo.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-check-link');
+    expect(linked.ok, JSON.stringify(linked)).toBe(true);
+    expect((await evaluateCheckRule(rule, { lab: repository.lab })).passed).toBe(true);
+    const unlinked = await engine.execute(labId, 'server-02', runtimeId, 'gpo.link.mutate', {
+      action: 'unlink', scopeObjectId: ou.id, gpoObjectId: gpo.id,
+      expectedRevision: repository.lab.runtimeState.directoryRevision
+    }, 'corr-gpo-check-unlink');
+    expect(unlinked.ok, JSON.stringify(unlinked)).toBe(true);
+    expect((await evaluateCheckRule(rule, { lab: repository.lab })).passed).toBe(false);
   });
 
   it('resolves GPO inheritance, Block Inheritance and Enforced precedence for computer targets', async () => {

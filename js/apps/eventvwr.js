@@ -32,7 +32,7 @@
   const FOLDER = '<path d="M1 3.5a1 1 0 0 1 1-1h4l1.5 1.5H14a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1z" fill="url(#wsg-folder-back)"/><path d="M1 6h14v7a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1z" fill="url(#wsg-folder)"/>';
   const FUNNEL = '<path d="M8 8.5h7.5l-2.9 3.3v3.2l-1.7-.9v-2.3z" fill="url(#wsg-blue)" stroke="#fff" stroke-width=".6" stroke-linejoin="round"/>';
   const IC = {
-    app: s16(SHEET + '<path d="M11.6 7.6l4 7.1H7.6z" fill="#f7c600" stroke="#b58900" stroke-width=".6" stroke-linejoin="round"/><path d="M11.6 10.1v2.3" stroke="#1b1b1b" stroke-width="1.1"/><circle cx="11.6" cy="13.5" r=".6" fill="#1b1b1b"/>'),
+    app: I.eventvwr,
     view: s16(SHEET + FUNNEL),
     views: s16(FOLDER + FUNNEL),
     subs: s16(SHEET + '<circle cx="11.8" cy="11.8" r="3.7" fill="url(#wsg-green)"/><path d="M9.9 11.8h3.6M12.2 10.2l1.6 1.6-1.6 1.6" fill="none" stroke="#fff" stroke-width="1.1"/>'),

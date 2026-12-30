@@ -8,6 +8,21 @@
   const icon = o => ({ domainDNS: I.domain, builtinDomain: I.builtin, container: I.container, organizationalUnit: I.ou,
     user: o.enabled === false ? I.adUserDisabled : I.adUser, group: I.adGroup,
     computer: o.enabled === false ? I.adComputerDisabled : I.adComputer, foreignSecurityPrincipal: I.fsp })[o.type] || I.folder;
+  // ADUC-scoped presentation fixes: MMC panes use the arrow cursor (text
+  // inputs excepted) and the property-sheet headline icon is fixed at 32px
+  // so the unconstrained inline SVG cannot fill the dialog.
+  if (!document.getElementById('aduc-style')) {
+    const style = document.createElement('style');
+    style.id = 'aduc-style';
+    style.textContent = '.aduc, .aduc *, .aduc-dlg, .aduc-dlg * { cursor: default !important; }'
+      + '.aduc input, .aduc textarea, .aduc-dlg input, .aduc-dlg textarea { cursor: text !important; }'
+      + '.aduc .mmc-split, .aduc .lv-grip { cursor: col-resize !important; }'
+      + '.aduc-head-icon { width: 32px; height: 32px; flex: none; display: inline-flex; }'
+      + '.aduc-head-icon svg { width: 32px; height: 32px; display: block; }'
+      + '.aduc-members { height: 220px; border: 1px solid #828790; }'
+      + '.aduc-buttons { display: flex; gap: 8px; margin-top: 8px; }';
+    document.head.appendChild(style);
+  }
   const field = (name, control) => {
     const input = control.input || control;
     input.dataset.field = name; input.setAttribute('aria-label', name);
@@ -60,9 +75,18 @@
       return control === undefined ? undefined : (control & 2) === 0;
     };
     const rowIcon = o => icon({ type: type(o), enabled: accountEnabled(o) });
+    const typeLabel = o => {
+      if (type(o) !== 'group') return labels[type(o)] || type(o);
+      const groupType = val(o, 'groupType')[0];
+      if (!Number.isSafeInteger(groupType)) return 'Group';
+      const bits = groupType >>> 0;
+      const scope = (bits & 2) ? 'Global' : (bits & 4) ? 'Domain Local' : (bits & 8) ? 'Universal' : null;
+      if (!scope) return 'Group';
+      return ((bits & 0x80000000) ? 'Security' : 'Distribution') + ' Group - ' + scope;
+    };
     const cols = [
       { key: 'rdnValue', label: 'Name', width: 200 },
-      { key: 'type', label: 'Type', width: 160, value: o => labels[type(o)] || type(o) },
+      { key: 'type', label: 'Type', width: 200, value: typeLabel },
       { key: 'description', label: 'Description', width: 230, value: o => val(o, 'description').join('; ') }
     ];
     const str = value => [{ type: 'string', value }];
@@ -222,7 +246,7 @@
       const membershipTab = (label, direction) => ({
         label,
         render() {
-          const host = h('div', F.note('Loading…'));
+          const host = h('div.ps-page', F.note('Loading…'));
           memberRows(direction).then(rows => {
             if (!host.isConnected) return;
             const lv = WS.ui.listView({
@@ -244,8 +268,8 @@
         }
       });
       const tabs = [
-        { label: 'General', render: () => h('div',
-          h('div.ps-headline', h('span', { html: rowIcon(o) }), h('b', o.rdnValue)),
+        { label: 'General', render: () => h('div.ps-page',
+          h('div.ps-headline', h('span.aduc-head-icon', { html: rowIcon(o) }), h('b', o.rdnValue)),
           F.row('Name:', F.value(o.rdnValue)), F.row('Object class:', F.value(type(o))),
           F.row('Distinguished name:', F.value(o.distinguishedName)), F.row('Object GUID:', F.value(o.objectGuid)),
           o.objectSid ? F.row('SID:', F.value(o.objectSid)) : null,
@@ -256,7 +280,7 @@
           F.button('Security…', () => security(o))) },
         type(o) === 'group' ? membershipTab('Members', 'members') : null,
         principal(o) ? membershipTab('Member Of', 'memberOf') : null,
-        { label: 'Attribute Editor', render: () => h('div',
+        { label: 'Attribute Editor', render: () => h('div.ps-page',
           F.note('Readable attributes (Host projection):'),
           F.textarea({ value: info.join('\n'), rows: 12, readOnly: true })) }
       ].filter(Boolean);
@@ -708,9 +732,14 @@
         }
       }
     }
-    mmc = WS.mmc.create({ app: 'dsa', title, icon: I.aduc, width: 1080, height: 680,
+    const savedQueries = { id: 'aduc-saved-queries', label: 'Saved Queries', icon: I.savedQueries,
+      view: () => ({ columns: cols, rows: () => [], getId: o => o.id, icon: rowIcon, multi: false,
+        emptyText: 'There are no saved queries.', status }),
+      menu: () => [] };
+    mmc = WS.mmc.create({ app: 'dsa', title, icon: I.aduc, width: 1180, height: 680, treeWidth: 300,
       select: rootId, nodes: () => [{ id: rootId, label: title, icon: I.aduc, expanded: true,
-        children: () => snapshot && get(snapshot.domain.rootObjectId) ? [node(get(snapshot.domain.rootObjectId))] : [],
+        children: () => [savedQueries,
+          ...(snapshot && get(snapshot.domain.rootObjectId) ? [node(get(snapshot.domain.rootObjectId))] : [])],
         view: rootView, menu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }] }],
       fileMenu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }],
       onRefresh: refresh, onClose: () => { closed = true; ++generation; closeDialogs(); snapshot = null; unsubscribe(); }

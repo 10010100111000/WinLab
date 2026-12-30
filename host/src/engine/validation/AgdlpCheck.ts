@@ -28,7 +28,7 @@ function findLiveObject(replica: DirectoryReplicaState, dn: string, className: s
 function hasDirectMember(replica: DirectoryReplicaState, group: DirectoryObjectRecord, member: DirectoryObjectRecord): boolean {
   return Object.values(replica.linkedValues).some(link =>
     link.kind === 'member' && link.sourceObjectId === group.id && link.targetObjectId === member.id
-    && link.timeDeleted === undefined && !link.deactivatedByDeletionOf?.length);
+    && !link.timeDeleted && !link.deactivatedByDeletionOf?.length);
 }
 
 export const checkAgdlp: CustomCheckHandler = async (input, { lab }) => {
