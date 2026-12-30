@@ -715,23 +715,63 @@
       ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADForest', res.result || res));
     } });
   cmdlet({ name: 'Get-ADDomainController', module: 'ActiveDirectory', params: { Identity: { type: 'object', pos: 0 }, Discover: { type: 'switch' }, Filter: { type: 'object' } },
-    async process(ctx) {
-      if (!WS.directory?.controllers) ctx.throw({ message: 'Get-ADDomainController requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryUnavailable,Get-ADDomainController' });
-      const res = await WS.directory.controllers();
-      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query domain controllers.', category: 'OperationStopped', exception: 'ADException', id: 'ControllerQueryFailed,Get-ADDomainController' });
-      for (const dc of (res.result?.controllers || res.controllers || [])) ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDomainController', dc));
+    async process(ctx, p) {
+      try {
+        if (p.Filter != null && toStr(p.Filter).trim() !== '*') {
+          throw adError('Get-ADDomainController currently supports only the wildcard filter.');
+        }
+        if (p.Discover) {
+          const dc = await WS.domain.locateDomainController();
+          ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDomainController', {
+            Name: dc.netbiosComputerName, HostName: dc.dnsHostName, Domain: dc.dnsDomainName,
+            Forest: dc.dnsForestName, Site: dc.dcSiteName, IPv4Address: dc.address,
+            IsGlobalCatalog: Boolean(dc.flags & 4), IsPdcEmulator: Boolean(dc.flags & 1)
+          }));
+          return;
+        }
+        const controllers = await WS.domain.listDomainControllers();
+        const identity = p.Identity == null ? null : toStr(p.Identity).toLowerCase();
+        const selected = identity == null ? controllers : controllers.filter(dc =>
+          [dc.id, dc.hostName, dc.dnsHostName, dc.distinguishedName, dc.ipv4Address]
+            .some(value => value?.toLowerCase() === identity));
+        if (identity != null && !selected.length) throw adError('Domain controller not found: ' + toStr(p.Identity), 'DIRECTORY_NOT_FOUND');
+        for (const dc of selected) {
+          if (!dc.dnsHostName) throw adError('Directory server object is missing for domain controller ' + dc.id, 'DIRECTORY_NOT_FOUND');
+          ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDomainController', {
+            Name: dc.hostName, HostName: dc.dnsHostName, Domain: dc.domainDnsName, Site: dc.siteName,
+            IPv4Address: dc.ipv4Address, ServerObjectDN: dc.distinguishedName, IsGlobalCatalog: dc.isGlobalCatalog,
+            IsPdcEmulator: dc.isPdcEmulator, PromotionState: dc.promotionState
+          }));
+        }
+      } catch (cause) {
+        ctx.throw({ message: cause.message, category: 'OperationStopped', exception: 'ADException',
+          id: (cause.code || 'ControllerQueryFailed') + ',Get-ADDomainController' });
+      }
     } });
   const span = m => `${m >= 1440 ? Math.floor(m / 1440) + '.' : ''}${U.pad(Math.floor(m % 1440 / 60))}:${U.pad(m % 60)}:00`;
   adCmd({ name: 'Get-ADDefaultDomainPasswordPolicy', params: { Identity: { type: 'object', pos: 0 }, Current: {} } });
   const spanMinutes = v => { const m = toStr(v).match(/^(?:(\d+)\.)?(\d+):(\d\d)(?::\d\d)?$/); return m ? (+m[1] || 0) * 1440 + (+m[2]) * 60 + (+m[3]) : Math.round(PS.toNum(v)); };
   const spanDays = v => { const s = toStr(v); const m = s.match(/^(\d+)(?:\.(\d\d):\d\d:\d\d)?$/); return m ? +m[1] : Math.round(PS.toNum(s)); };
   adCmd({ name: 'Set-ADDefaultDomainPasswordPolicy', shouldProcess: true, params: { Identity: { type: 'object', pos: 0 }, MinPasswordLength: { type: 'int' }, ComplexityEnabled: { type: 'bool' }, MaxPasswordAge: {}, MinPasswordAge: {}, PasswordHistoryCount: { type: 'int' }, LockoutThreshold: { type: 'int' }, LockoutDuration: {}, LockoutObservationWindow: {}, ReversibleEncryptionEnabled: { type: 'bool' }, PassThru: { type: 'switch' } } });
-  cmdlet({ name: 'Get-ADRootDSE', module: 'ActiveDirectory',
-    async process(ctx) {
-      if (!WS.protocol?.ldap?.rootDse) ctx.throw({ message: 'Get-ADRootDSE requires an active LDAP connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'LdapUnavailable,Get-ADRootDSE' });
-      const res = await WS.protocol.ldap.rootDse();
-      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query RootDSE.', category: 'OperationStopped', exception: 'ADException', id: 'RootDseQueryFailed,Get-ADRootDSE' });
-      ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADRootDSE', res.result || res));
+  cmdlet({ name: 'Get-ADRootDSE', module: 'ActiveDirectory', params: { Server: {} },
+    async process(ctx, p) {
+      try {
+        let address;
+        if (p.Server) {
+          const target = await WS.net.resolve(toStr(p.Server));
+          if (!target.ok) throw adError('Unable to resolve LDAP server ' + toStr(p.Server), 'LDAP_SERVER_UNAVAILABLE');
+          address = target.ip;
+        } else {
+          address = (await WS.domain.locateDomainController()).address;
+        }
+        const { resultCode, diagnosticMessage, entries } = await WS.protocol.ldap.rootDse(address);
+        if (resultCode !== 0) throw adError(diagnosticMessage || 'LDAP result code ' + resultCode, 'LDAP_' + resultCode);
+        if (entries.length !== 1) throw adError('The LDAP server did not return a single RootDSE entry.', 'LDAP_PROTOCOL_ERROR');
+        ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADRootDSE', entries[0].attributes));
+      } catch (cause) {
+        ctx.throw({ message: cause.message, category: 'OperationStopped', exception: 'ADException',
+          id: (cause.code || 'RootDseQueryFailed') + ',Get-ADRootDSE' });
+      }
     } });
 
   /* ================================================================ ADDSDeployment */

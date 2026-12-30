@@ -139,7 +139,28 @@ export function readDirectoryTopology(
     }
     case 'dc.list': {
       const domainControllers = Object.values(state.domainControllers)
-        .filter(dc => !request.arguments.domainId || dc.domainId === request.arguments.domainId);
+        .filter(dc => !request.arguments.domainId || dc.domainId === request.arguments.domainId)
+        .map(dc => {
+          const domain = state.domains[dc.domainId];
+          const forest = domain && state.forests[domain.forestId];
+          const config = forest && Object.values(state.directoryReplicas).find(replica =>
+            replica.domainControllerId === dc.id && replica.partitionId === forest.configurationPartitionId);
+          const server = config?.objects[dc.serverObjectId];
+          const site = dc.siteId ? config?.objects[dc.siteId] : undefined;
+          const addresses = Object.values(state.machineNetworks[dc.machineId]?.interfaces ?? {})
+            .filter(nic => nic.adminState === 'up')
+            .flatMap(nic => nic.addresses.map(address => address.address));
+          return {
+            ...dc,
+            hostName: server?.rdnValue,
+            dnsHostName: server && domain ? server.rdnValue.toLowerCase() + '.' + domain.dnsName : undefined,
+            distinguishedName: server?.distinguishedName,
+            siteName: site?.rdnValue,
+            domainDnsName: domain?.dnsName,
+            ipv4Address: addresses[0],
+            isPdcEmulator: domain?.pdcEmulatorDcId === dc.id
+          };
+        });
       return { ok: true, result: domainControllers, directoryRevision: state.directoryRevision };
     }
     case 'replica.list': {
