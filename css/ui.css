@@ -233,6 +233,7 @@ body.show-keys u.mn { text-decoration: underline; }
 .acl-principal .acl-item { border: 0; padding: 0; }
 .acl-principal .acl-item:hover { background: none; }
 .acl-basic { margin: 2px 0 4px 4px; }
+.acl-owner-replace { margin: 2px 0 2px 60px; }
 .acl-basic .chk { margin: 4px 0; }
 
 /* ---------------- User Account Control ----------------

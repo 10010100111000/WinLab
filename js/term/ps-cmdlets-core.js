@@ -359,12 +359,16 @@
         try { security = WS.fs.getSecurity(path); }
         catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
         const access = security.aces.map(ace => psobj('System.Security.AccessControl.FileSystemAccessRule', {
-          FileSystemRights: { F: 'FullControl', M: 'Modify, Synchronize', RX: 'ReadAndExecute, Synchronize', R: 'Read, Synchronize', W: 'Write, Synchronize' }[ace.rights] || ace.rights,
+          FileSystemRights: { F: 'FullControl', M: 'Modify, Synchronize', RX: 'ReadAndExecute, Synchronize', R: 'Read, Synchronize', W: 'Write, Synchronize' }[ace.rights]
+            || ace.rights.split(',').map(code => ({ RD: 'ReadData', WD: 'WriteData', AD: 'AppendData',
+              REA: 'ReadExtendedAttributes', WEA: 'WriteExtendedAttributes', X: 'ExecuteFile',
+              DC: 'DeleteSubdirectoriesAndFiles', RA: 'ReadAttributes', WA: 'WriteAttributes',
+              DE: 'Delete', RC: 'ReadPermissions', WDAC: 'ChangePermissions', WO: 'TakeOwnership' })[code] || code).join(', '),
           AccessControlType: ace.type === 'deny' ? 'Deny' : 'Allow',
           IdentityReference: WS.fs.sidName(ace.sid),
           IsInherited: !!ace.inherited,
           InheritanceFlags: [ace.ci ? 'ContainerInherit' : null, ace.oi ? 'ObjectInherit' : null].filter(Boolean).join(', ') || 'None',
-          PropagationFlags: ace.io ? 'InheritOnly' : 'None'
+          PropagationFlags: [ace.io ? 'InheritOnly' : null, ace.np ? 'NoPropagateInherit' : null].filter(Boolean).join(', ') || 'None'
         }, { str: WS.fs.sidName(ace.sid) }));
         ctx.out(psobj('System.Security.AccessControl.DirectorySecurity', {
           Path: 'Microsoft.PowerShell.Core\\FileSystem::' + security.path,

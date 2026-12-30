@@ -151,3 +151,43 @@ test('Advanced Security Settings commit: SACL, inherit-only, replace child, owne
     assert.equal(WS.fs.getSecurity('C:\\Adv\\sub\\a.txt').owner, 'S-1-5-32-544');
   });
 });
+
+test('(NP) no-propagate: applies to immediate children only', async () => {
+  const { WS } = loadFs();
+  const elevated = identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']);
+  elevated.uac.currentToken.denyOnlySids = [];
+  WS.fs.mkdir('C:\\Np');
+  WS.fs.mkdir('C:\\Np\\sub');
+  WS.fs.mkdir('C:\\Np\\sub\\deep');
+  await WS.fs.withIdentity(elevated, () => {
+    WS.fs.grantAccess('C:\\Np', null, ALICE_OLD, 'RX', true, true, false, false, true);
+    assert.match(WS.fs.sddl('C:\\Np'), /\(A;OICINP;0x1200a9;;;/);
+    // Immediate child inherits it (without OI/CI), grandchild does not.
+    assert.equal(WS.fs.effectiveAccess('C:\\Np\\sub', null, [ALICE_OLD], ALICE_OLD).read, true);
+    const deep = WS.fs.getSecurity('C:\\Np\\sub\\deep');
+    assert.equal(deep.aces.some(a => a.sid === ALICE_OLD), false);
+  });
+});
+
+test('fine-grained deny (WD,AD) is stored as-is and blocks write, not read', async () => {
+  const { WS } = loadFs();
+  const elevated = identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']);
+  elevated.uac.currentToken.denyOnlySids = [];
+  WS.fs.mkdir('C:\\Fine');
+  WS.fs.writeFile('C:\\Fine\\a.txt', 'x');
+  await WS.fs.withIdentity(elevated, () => {
+    WS.fs.grantAccess('C:\\Fine\\a.txt', null, ALICE_OLD, 'M', false, false, false);
+    WS.fs.denyAccess('C:\\Fine\\a.txt', null, ALICE_OLD, 'WD,AD', false, false, false);
+    const sec = WS.fs.getSecurity('C:\\Fine\\a.txt');
+    const deny = sec.aces.find(a => a.type === 'deny' && a.sid === ALICE_OLD);
+    assert.equal(deny.rights, 'WD,AD');
+    assert.match(WS.fs.sddl('C:\\Fine\\a.txt'), /\(D;;0x6;;;/);
+    const eff = WS.fs.effectiveAccess('C:\\Fine\\a.txt', null, [ALICE_OLD], ALICE_OLD);
+    assert.equal(eff.write, false);
+    assert.equal(eff.read, true);
+    // Denying only Write Attributes must not block writing data.
+    WS.fs.removeAccess('C:\\Fine\\a.txt', null, ALICE_OLD, 'deny');
+    WS.fs.denyAccess('C:\\Fine\\a.txt', null, ALICE_OLD, 'WA', false, false, false);
+    assert.equal(WS.fs.effectiveAccess('C:\\Fine\\a.txt', null, [ALICE_OLD], ALICE_OLD).write, true);
+  });
+});
