@@ -63,6 +63,29 @@
         const st = WS.fs.stat(p);
         if (!st) { err(`Windows can't find '${path}'. Check the spelling and try again.`); return false; }
         if (st.type !== 'dir') { openFile(p); return true; }
+        // A folder whose DACL denies the filtered token (e.g. only
+        // Administrators:(F) after Lab 02 Task 6) is not empty: real
+        // Explorer offers Continue, which elevates and permanently
+        // grants the signed-in user access. Cancelling stays put.
+        try { WS.fs.list(p); } catch (e) {
+          if (e.code !== 'AccessDenied') throw e;
+          (async () => {
+            const a = await WS.ui.msgbox({ title: 'File Explorer', icon: 'warning',
+              message: `You don't currently have permission to access this folder.\n\nClick Continue to permanently get access to this folder.`,
+              buttons: ['Continue', 'Cancel'] });
+            if (a !== 'Continue') return;
+            const session = WS.session;
+            if (!session || !session.principalSid) { err(`${p} is not accessible.\n\nAccess is denied.`); return; }
+            const linked = session.uac && session.uac.linkedToken;
+            const identity = linked ? { ...session, uac: { ...session.uac, currentToken: linked } } : session;
+            try {
+              await WS.fs.withIdentity(identity, () =>
+                WS.fs.grantAccess(p, null, session.principalSid, 'F', true, true, false));
+            } catch (grantError) { err(`${p} is not accessible.\n\nAccess is denied.`); return; }
+            go(p, o);
+          })();
+          return false;
+        }
       }
       if (!p) { err(`Windows can't find '${path}'. Check the spelling and try again.`); return false; }
       if (!o.history && p !== cur) { back.push(cur); fwd.length = 0; }
@@ -209,9 +232,10 @@
       if (!st) return Promise.resolve(false);
       if (st.junction) return mountProps(path, st);
       const dir = st.type === 'dir';
-      let files = 0, folders = 0;
-      if (dir) { const walk = p => { for (const x of WS.fs.list(p)) { if (x.type === 'dir') { folders++; walk(join(p, x.name)); } else files++; } }; try { walk(path); } catch (e) { /* unreadable */ } }
-      const size = dir ? WS.fs.du(path) : st.size;
+      // Counts and size from the same metadata walk, so a folder the
+      // DACL denies listing does not show "0 Files" beside a real size.
+      const stats = dir ? WS.fs.treeStats(path) : { files: 0, folders: 0, size: st.size };
+      const files = stats.files, folders = stats.folders, size = stats.size;
       const lw = { labelWidth: 100 };
       const tabs = [{ label: 'General', render: () => h('div',
         h('div.ex-phead', h('span.ex-pic', { html: dir ? I.folder : I.file }), F.text({ value: st.name, readOnly: true })), F.sep(),

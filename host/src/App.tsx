@@ -445,18 +445,21 @@ export default function App() {
 
   const activeIndex = machines.findIndex(m => m.id === activeMachineId);
 
-  const dynamicCredentials = machines.map(machine => {
-    const preset = spec.credentials.find(
-      c => c.machine.toLowerCase() === machine.displayName.toLowerCase()
-    );
-    return (
-      preset ?? {
+  // Every preset credential for the lab (a machine can have several:
+  // Lab 02 lists labadmin plus ordinary alice/bob), with a fallback row
+  // only for machines the preset gives no credential for.
+  const dynamicCredentials = [
+    ...spec.credentials,
+    ...machines
+      .filter(machine => !spec.credentials.some(
+        c => c.machine.toLowerCase() === machine.displayName.toLowerCase()
+      ))
+      .map(machine => ({
         machine: machine.displayName,
         username: 'Administrator',
         password: 'Set on first boot'
-      }
-    );
-  });
+      }))
+  ];
 
   // Unused import guard for createFreshProgress kept cleanly removed if not needed
   void createFreshProgress;

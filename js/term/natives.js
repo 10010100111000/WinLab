@@ -1111,7 +1111,7 @@
     let security;
     try { security = WS.fs.getSecurity(path, io.cwd); }
     catch (e) {
-      if (e instanceof WS.fs.Error) { io.writeLine(`${full}: The system cannot find the file specified.`); return 1; }
+      if (e instanceof WS.fs.Error) { io.writeLine(e.code === 'AccessDenied' ? `${full}: Access is denied.` : `${full}: The system cannot find the file specified.`); return 1; }
       throw e;
     }
     const lines = security.aces.map(ace =>

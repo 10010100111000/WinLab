@@ -148,6 +148,15 @@ export class SecretVault {
     return reference;
   }
 
+  /** Whether the verifier record a reference points at still exists
+   * (a lab reset clears the vault; a restored SAM can outlive it). */
+  async has(labId: string, reference: SecretRef, ownerMachineId?: string): Promise<boolean> {
+    const record = await this.storage.get(reference.id);
+    return !!record && record.labId === labId && record.purpose === reference.purpose
+      && record.format === reference.format
+      && (!record.ownerMachineId || record.ownerMachineId === ownerMachineId);
+  }
+
   async verify(labId: string, reference: SecretRef, secret: string, ownerMachineId?: string): Promise<boolean> {
     const record = await this.storage.get(reference.id);
     if (!record || record.labId !== labId || record.purpose !== reference.purpose || record.format !== reference.format) return false;
