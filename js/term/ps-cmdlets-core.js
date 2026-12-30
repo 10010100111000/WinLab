@@ -17,16 +17,29 @@
   /* ================================================================ file system objects */
   function modeOf(st) {
     const a = st.attrs || '';
-    return (st.type === 'dir' ? 'd' : '-') + (st.type === 'file' ? 'a' : '-') + (a.includes('R') ? 'r' : '-') + (a.includes('H') ? 'h' : '-') + (a.includes('S') ? 's' : '-') + (st.junction ? 'l' : '-');
+    return (st.type === 'dir' ? 'd' : '-') + (a.includes('A') ? 'a' : '-') + (a.includes('R') ? 'r' : '-') + (a.includes('H') ? 'h' : '-') + (a.includes('S') ? 's' : '-') + (st.linkType === 'Junction' ? 'l' : '-');
+  }
+  /** System.IO.FileAttributes as .NET prints it (enum order), from the real attribute letters. */
+  function attributesOf(st) {
+    const a = st.attrs || '';
+    const parts = [];
+    if (a.includes('R')) parts.push('ReadOnly');
+    if (a.includes('H')) parts.push('Hidden');
+    if (a.includes('S')) parts.push('System');
+    if (st.type === 'dir') parts.push('Directory');
+    if (a.includes('A')) parts.push('Archive');
+    if (st.linkType === 'Junction') parts.push('ReparsePoint');
+    return parts.join(', ') || 'Normal';
   }
   function itemObj(st) {
     const parent = st.path.replace(/\\[^\\]+$/, '') || st.path.slice(0, 3);
     const p = { Mode: modeOf(st), LastWriteTime: new Date(st.modified), Length: st.type === 'file' ? st.size : null, Name: st.name, FullName: st.path,
-      Extension: st.extension, CreationTime: new Date(st.created), LastAccessTime: new Date(st.modified), Attributes: st.junction ? 'Directory, ReparsePoint' : st.type === 'dir' ? 'Directory' : 'Archive', PSIsContainer: st.type === 'dir',
+      Extension: st.extension, CreationTime: new Date(st.created), LastAccessTime: new Date(st.accessed || st.modified), Attributes: attributesOf(st), PSIsContainer: st.type === 'dir',
       PSPath: 'Microsoft.PowerShell.Core\\FileSystem::' + st.path, PSParentPath: 'Microsoft.PowerShell.Core\\FileSystem::' + (parent.length === 2 ? parent + '\\' : parent), PSChildName: st.name, PSDrive: st.path[0], PSProvider: 'Microsoft.PowerShell.Core\\FileSystem',
       BaseName: st.type === 'file' && st.extension ? st.name.slice(0, -st.extension.length) : st.name };
-    if (st.type === 'dir') { delete p.Length; p.Parent = parent.replace(/^.*\\/, ''); p.Root = st.path.slice(0, 3); if (st.junction) { p.LinkType = 'Junction'; p.Target = [st.junction]; } }
+    if (st.type === 'dir') { delete p.Length; p.Parent = parent.replace(/^.*\\/, ''); p.Root = st.path.slice(0, 3); }
     else { p.DirectoryName = parent.length === 2 ? parent + '\\' : parent; p.IsReadOnly = (st.attrs || '').includes('R'); }
+    if (st.linkType) { p.LinkType = st.linkType; p.Target = st.linkTarget || []; }
     return psobj(st.type === 'dir' ? 'System.IO.DirectoryInfo' : 'System.IO.FileInfo', p, { str: st.name, hidden: { __parent: p.PSParentPath.replace(/^.*::/, '') } });
   }
   const dirView = {
@@ -55,6 +68,11 @@
       AccessDenied: ['PermissionDenied', 'UnauthorizedAccessException', 'RemoveItemUnauthorizedAccessError', `Access to the path '${path}' is denied.`],
       NotEmpty: ['WriteError', 'IOException', 'DirectoryNotEmpty', `The directory is not empty.`],
       InvalidName: ['InvalidArgument', 'ArgumentException', 'InvalidName', 'Illegal characters in path.'],
+      StreamNotFound: ['ObjectNotFound', 'ItemNotFoundException', 'StreamNotFound', e.message],
+      CrossVolume: ['InvalidOperation', 'IOException', 'HardLinkCrossVolume', e.message],
+      NotSupported: ['NotImplemented', 'NotSupportedException', 'NotSupported', e.message],
+      ReparseLoop: ['InvalidOperation', 'IOException', 'ReparsePointLoop', e.message],
+      NotADirectory: ['InvalidArgument', 'ArgumentException', 'NotADirectory', e.message],
       IsADirectory: ['PermissionDenied', 'UnauthorizedAccessException', 'GetContentReaderUnauthorizedAccessError', `Access to the path '${path}' is denied.`]
     };
     const [category, exception, id, message] = map[e.code] || ['NotSpecified', 'Exception', 'Error', e.message];
@@ -62,14 +80,18 @@
     if (o.terminating) ctx.throw(rec); else ctx.error(rec);
   }
   const resolve = (ctx, p) => ctx.resolvePath(String(p));
-  /** Expand wildcards in a path argument to existing paths. */
-  function expandPaths(ctx, p) {
+  /** Expand wildcards in a path argument to existing paths. A literal path (-LiteralPath) is never expanded:
+   *  brackets in it name the file itself, they are not a character class. */
+  function expandPaths(ctx, p, literal) {
     const full = resolve(ctx, p);
-    if (!hasWild(full)) return [full];
+    if (literal || !hasWild(full)) return [full];
     const dir = full.replace(/\\[^\\]*$/, '') || full.slice(0, 3);
     const pat = full.replace(/^.*\\/, '');
     try { return WS.fs.list(dir, null, { hidden: true }).filter(x => wild(pat, x.name)).map(x => x.path); } catch (e) { return []; }
   }
+  /** The path arguments of a cmdlet as [{ raw, literal }]: -Path entries expand wildcards, -LiteralPath do not. */
+  const pathArgs = p => [...(p.Path || []).map(raw => ({ raw, literal: false })), ...(p.LiteralPath || []).map(raw => ({ raw, literal: true }))];
+  const PATH_PARAMS = { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, set: 'Path', alias: ['FullName'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' } };
 
   cmdlet({ name: 'Get-Location', module: MGMT, synopsis: 'Gets information about the current working location or a location stack.',
     process(ctx) { ctx.out(ctx.session.getVar('PWD')); } });
@@ -109,8 +131,8 @@
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName'] }, LiteralPath: { type: 'string[]', alias: ['PSPath'] }, Filter: { pos: 1 }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' },
       Recurse: { type: 'switch', alias: ['s'] }, Depth: { type: 'int' }, Force: { type: 'switch' }, Name: { type: 'switch' }, Directory: { type: 'switch', alias: ['ad', 'd'] }, File: { type: 'switch', alias: ['af'] }, Hidden: { type: 'switch', alias: ['ah', 'h'] } },
     process(ctx, p) {
-      const paths = p.Path || p.LiteralPath || ['.'];
-      for (const raw of paths) {
+      const paths = p.Path ? p.Path.map(raw => ({ raw, literal: false })) : p.LiteralPath ? p.LiteralPath.map(raw => ({ raw, literal: true })) : [{ raw: '.', literal: false }];
+      for (const { raw, literal } of paths) {
         if (/^env:\\?\*?$/i.test(raw)) {
           const env = { ...WS.fs.env(), ...ctx.session.envOverrides };
           Object.keys(env).filter(k => env[k] != null).sort((a, b) => a.localeCompare(b)).forEach(k => ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: env[k], Key: k })));
@@ -124,7 +146,7 @@
           ctx.error({ message: `The ${raw.split(':')[0].toUpperCase()} provider is not available in the lab simulator.`, category: 'NotImplemented', target: raw, exception: 'NotSupportedException', id: 'NotSupported,Microsoft.PowerShell.Commands.GetChildItemCommand' });
           continue;
         }
-        let targets = hasWild(raw) ? null : [resolve(ctx, raw)];
+        let targets = !literal && hasWild(raw) ? null : [resolve(ctx, raw)];
         let pattern = p.Filter || null;
         if (!targets) { const full = resolve(ctx, raw); targets = [full.replace(/\\[^\\]*$/, '') || full.slice(0, 3)]; pattern = full.replace(/^.*\\/, ''); }
         for (const t of targets) {
@@ -137,7 +159,9 @@
             for (const it of items) {
               const nameOk = (!pattern || wild(pattern, it.name)) && (!p.Include || p.Include.some(i => wild(i, it.name))) && !(p.Exclude && p.Exclude.some(x => wild(x, it.name)));
               if (nameOk && (!p.Hidden || it.hidden)) emit(it);
-              if (p.Recurse && it.type === 'dir' && (p.Depth == null || depth < p.Depth)) walk(it.path, depth + 1);
+              // recursion does not descend into a junction (it would leave the tree, or loop); naming the
+              // junction itself as the path still lists its target
+              if (p.Recurse && it.type === 'dir' && !(it.linkType === 'Junction' && !it.junction) && (p.Depth == null || depth < p.Depth)) walk(it.path, depth + 1);
             }
           };
           walk(st.path, 0);
@@ -149,9 +173,9 @@
         ctx.out(p.Name ? st.name : itemObj(st));
       }
     } });
-  cmdlet({ name: 'Get-Item', module: MGMT, params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true }, Force: { type: 'switch' } },
+  cmdlet({ name: 'Get-Item', module: MGMT, params: { ...PATH_PARAMS, Force: { type: 'switch' }, Stream: { type: 'string[]' } },
     process(ctx, p) {
-      for (const raw of p.Path) {
+      for (const { raw, literal } of pathArgs(p)) {
         if (/^env:/i.test(raw)) { const k = raw.slice(4).replace(/^\\/, ''); const v = ctx.session.getVar('env:' + k); if (v == null) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: v })); continue; }
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry) {
@@ -166,15 +190,29 @@
           }, { str: full }));
           continue;
         }
-        const paths = expandPaths(ctx, raw);
+        const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
-        for (const path of paths) { const st = WS.fs.stat(path); if (st) ctx.out(itemObj(st)); else fsError(ctx, { code: 'NotFound' }, path); }
+        for (const path of paths) {
+          const st = WS.fs.stat(path);
+          if (!st) { fsError(ctx, { code: 'NotFound' }, path); continue; }
+          if (!p.Stream) { ctx.out(itemObj(st)); continue; }
+          let streams;
+          try { streams = WS.fs.listStreams(path); } catch (e) { fsError(ctx, e, path); continue; }
+          for (const want of p.Stream) {
+            const hits = streams.filter(s => wild(want, s.name) || wild(want, s.name.replace(/:\$DATA$/, '')));
+            if (!hits.length) { fsError(ctx, { code: 'StreamNotFound', message: `Could not find stream '${want}' of file '${path}'.` }, path, { id: 'StreamNotFound' }); continue; }
+            for (const s of hits) ctx.out(psobj('Microsoft.PowerShell.Commands.FileStream', {
+              PSPath: 'Microsoft.PowerShell.Core\\FileSystem::' + path, Stream: s.name, Length: s.length, FileName: path
+            }, { str: s.name }));
+          }
+        }
       }
     } });
+  view('Microsoft.PowerShell.Commands.FileStream', { table: { columns: [{ label: 'PSPath', width: 60, value: 'PSPath' }, { label: 'Stream', width: 20, value: 'Stream' }, { label: 'Length', align: 'right', value: 'Length' }] } });
   cmdlet({ name: 'Test-Path', module: MGMT, synopsis: 'Determines whether all elements of a path exist.',
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true }, PathType: { type: 'enum', values: ['Any', 'Container', 'Leaf'], enumType: 'Microsoft.PowerShell.Commands.TestPathType' }, IsValid: { type: 'switch' } },
+    params: { ...PATH_PARAMS, PathType: { type: 'enum', values: ['Any', 'Container', 'Leaf'], enumType: 'Microsoft.PowerShell.Commands.TestPathType' }, IsValid: { type: 'switch' } },
     process(ctx, p) {
-      for (const raw of p.Path) {
+      for (const { raw, literal } of pathArgs(p)) {
         if (/^env:/i.test(raw)) { ctx.out(ctx.session.getVar('env:' + raw.slice(4).replace(/^\\/, '')) != null); continue; }
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry && !p.IsValid) {
@@ -185,15 +223,15 @@
           continue;
         }
         if (p.IsValid) { ctx.out(!/[<>"|?*]/.test(raw.replace(/^[A-Za-z]:/, ''))); continue; }
-        const paths = expandPaths(ctx, raw);
+        const paths = expandPaths(ctx, raw, literal);
         const sts = paths.map(x => WS.fs.stat(x)).filter(Boolean);
         ctx.out(sts.length > 0 && sts.every(st => !p.PathType || p.PathType === 'Any' || (p.PathType === 'Container' ? st.type === 'dir' : st.type === 'file')));
       }
     } });
   cmdlet({ name: 'New-Item', module: MGMT, shouldProcess: true, synopsis: 'Creates a new item.',
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'name' }, Name: { pipe: 'name' }, ItemType: { alias: ['Type'] }, Value: { type: 'object', pipe: 'value', pos: 1 }, Force: { type: 'switch' } },
+    params: { Path: { type: 'string[]', pos: 0, pipe: 'name' }, LiteralPath: { type: 'string[]' }, Name: { pipe: 'name' }, ItemType: { alias: ['Type'] }, Value: { type: 'object', pipe: 'value', pos: 1 }, Target: {}, Force: { type: 'switch' } },
     async process(ctx, p) {
-      const bases = p.Path || ['.'];
+      const bases = p.Path || p.LiteralPath || ['.'];
       for (const b of bases) {
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(b));
         if (registryPath && WS.registry) {
@@ -205,10 +243,16 @@
         }
         const path = p.Name ? resolve(ctx, b).replace(/\\$/, '') + '\\' + p.Name : resolve(ctx, b);
         const type = String(p.ItemType || 'File').toLowerCase();
-        if (!['file', 'directory', 'folder', 'dir', 'd', 'f'].includes(type) && type !== 'symboliclink') ctx.throw({ message: `The type is not a known type for the file system. Only "file","directory","Junction","HardLink" or "SymbolicLink" can be specified.`, category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Argument,Microsoft.PowerShell.Commands.NewItemCommand' });
-        if (!(await ctx.confirm(type.startsWith('d') || type === 'folder' ? 'Create Directory' : 'Create File', `Destination: ${path}`))) continue;
+        if (!['file', 'directory', 'folder', 'dir', 'd', 'f', 'hardlink', 'junction', 'symboliclink'].includes(type)) ctx.throw({ message: `The type is not a known type for the file system. Only "file","directory","Junction","HardLink" or "SymbolicLink" can be specified.`, category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Argument,Microsoft.PowerShell.Commands.NewItemCommand' });
+        if (type === 'symboliclink') { ctx.error({ message: 'Symbolic links are not supported in the lab simulator. Use a Junction for a directory link or a HardLink for a file.', category: 'NotImplemented', target: path, exception: 'NotSupportedException', id: 'NotSupported,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
+        if ((type === 'hardlink' || type === 'junction') && p.Target == null) ctx.throw({ message: 'Cannot process command because of one or more missing mandatory parameters: Target.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingMandatoryParameter,Microsoft.PowerShell.Commands.NewItemCommand' });
+        if (!(await ctx.confirm(type.startsWith('d') || type === 'folder' || type === 'junction' ? 'Create Directory' : 'Create File', `Destination: ${path}`))) continue;
         try {
-          if (type.startsWith('d') || type === 'folder') {
+          if (type === 'hardlink' || type === 'junction') {
+            if (WS.fs.exists(path)) { ctx.error({ message: `An item with the specified name ${path} already exists.`, category: 'ResourceExists', target: path, targetType: 'String', exception: 'IOException', id: 'DirectoryExist,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
+            const target = resolve(ctx, p.Target);
+            if (type === 'hardlink') WS.fs.createHardLink(path, target); else WS.fs.createJunction(path, target);
+          } else if (type.startsWith('d') || type === 'folder') {
             if (WS.fs.exists(path) && !p.Force) { ctx.error({ message: `An item with the specified name ${path} already exists.`, category: 'ResourceExists', target: path, targetType: 'String', exception: 'IOException', id: 'DirectoryExist,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
             WS.fs.mkdir(path, null, { existOk: !!p.Force });
           } else {
@@ -221,9 +265,9 @@
       }
     } });
   cmdlet({ name: 'Remove-Item', module: MGMT, shouldProcess: true, synopsis: 'Deletes the specified items.',
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, alias: ['FullName'] }, Recurse: { type: 'switch' }, Force: { type: 'switch' }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' } },
+    params: { ...PATH_PARAMS, Recurse: { type: 'switch' }, Force: { type: 'switch' }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' }, Stream: { type: 'string[]' } },
     async process(ctx, p) {
-      for (const raw of p.Path) {
+      for (const { raw, literal } of pathArgs(p)) {
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry) {
           const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
@@ -235,28 +279,35 @@
           }
           continue;
         }
-        const paths = expandPaths(ctx, raw);
+        const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
           const st = WS.fs.stat(path);
           if (!st) { fsError(ctx, { code: 'NotFound' }, path); continue; }
+          if (p.Stream) { // deleting a named stream leaves the file and its default stream in place
+            for (const stream of p.Stream) {
+              if (!(await ctx.confirm('Remove Stream', `${path}:${stream}`))) continue;
+              try { WS.fs.removeStream(path, stream); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
+            }
+            continue;
+          }
           let recurse = p.Recurse;
-          if (st.type === 'dir' && !recurse && WS.fs.list(path, null, { hidden: true }).length) {
+          if (st.type === 'dir' && !st.linkType && !recurse && WS.fs.list(path, null, { hidden: true }).length) {
             if (!(await ctx.confirm('', '', { caption: 'Confirm', query: `The item at ${path} has children and the Recurse parameter was not specified. If you continue, all children will be removed with the item. Are you sure you want to continue?`, impact: 'High' }))) continue;
             recurse = true;
           } else if (!(await ctx.confirm(st.type === 'dir' ? 'Remove Directory' : 'Remove File', path))) continue;
-          if (st.hidden && !p.Force && !hasWild(raw)) { ctx.error({ message: `You do not have sufficient access rights to perform this operation or the item is hidden, system, or read only.`, category: 'PermissionDenied', target: path, exception: 'IOException', id: 'RemoveFileSystemItemUnAuthorizedAccess,Microsoft.PowerShell.Commands.RemoveItemCommand' }); continue; }
+          if ((st.hidden || st.system || st.readOnly) && !p.Force && !hasWild(raw)) { ctx.error({ message: `You do not have sufficient access rights to perform this operation or the item is hidden, system, or read only.`, category: 'PermissionDenied', target: path, exception: 'IOException', id: 'RemoveFileSystemItemUnAuthorizedAccess,Microsoft.PowerShell.Commands.RemoveItemCommand' }); continue; }
           try { WS.fs.remove(path, null, { recursive: recurse }); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
         }
       }
     } });
   const copyMove = move => ({
     module: MGMT, shouldProcess: true,
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, alias: ['FullName'] }, Destination: { pos: 1 }, Recurse: { type: 'switch' }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
+    params: { ...PATH_PARAMS, Destination: { pos: 1 }, Recurse: { type: 'switch' }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       const dest = resolve(ctx, p.Destination || '.');
-      for (const raw of p.Path) {
-        const paths = expandPaths(ctx, raw);
+      for (const { raw, literal } of pathArgs(p)) {
+        const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
           if (!(await ctx.confirm(move ? 'Move Item' : 'Copy File', `Item: ${path} Destination: ${dest}`))) continue;
@@ -271,9 +322,9 @@
   cmdlet({ name: 'Copy-Item', synopsis: 'Copies an item from one location to another.', ...copyMove(false) });
   cmdlet({ name: 'Move-Item', synopsis: 'Moves an item from one location to another.', ...copyMove(true) });
   cmdlet({ name: 'Rename-Item', module: MGMT, shouldProcess: true, synopsis: 'Renames an item in a PowerShell provider namespace.',
-    params: { Path: { pos: 0, pipe: 'both', mandatory: true, alias: ['FullName'] }, NewName: { pos: 1, mandatory: true }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
+    params: { Path: { pos: 0, pipe: 'both', mandatory: true, set: 'Path', alias: ['FullName'] }, LiteralPath: { set: 'LiteralPath' }, NewName: { pos: 1, mandatory: true }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
-      const path = resolve(ctx, p.Path);
+      const path = resolve(ctx, p.Path != null ? p.Path : p.LiteralPath);
       if (/[\\/]/.test(p.NewName)) ctx.throw({ message: 'Cannot rename the specified target, because it represents a path or device name.', category: 'InvalidArgument', target: p.NewName, exception: 'PSArgumentException', id: 'Argument,Microsoft.PowerShell.Commands.RenameItemCommand' });
       if (!(await ctx.confirm('Rename Item', `Item: ${path} Destination: ${path.replace(/[^\\]+$/, '')}${p.NewName}`))) return;
       try { WS.fs.rename(path, p.NewName); if (p.PassThru) ctx.out(itemObj(WS.fs.stat(path.replace(/[^\\]+$/, '') + p.NewName))); }
@@ -307,14 +358,18 @@
       }
     } });
   cmdlet({ name: 'Get-Content', module: MGMT, synopsis: 'Gets the content of the item at the specified location.',
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, alias: ['FullName', 'PSPath'] }, TotalCount: { type: 'long', alias: ['First', 'Head'] }, Tail: { type: 'int', alias: ['Last'] }, Raw: { type: 'switch' }, Encoding: {} },
+    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, set: 'Path', alias: ['FullName', 'PSPath'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, TotalCount: { type: 'long', alias: ['First', 'Head'] }, Tail: { type: 'int', alias: ['Last'] }, Raw: { type: 'switch' }, Encoding: {}, Stream: {} },
     process(ctx, p) {
-      for (const raw of p.Path) {
-        const paths = expandPaths(ctx, raw);
+      for (const { raw, literal } of pathArgs(p)) {
+        const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
+          if (/^byte$/i.test(String(p.Encoding || ''))) {
+            try { ctx.outMany([...WS.fs.readBytes(path, null, { stream: p.Stream })]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
+            continue;
+          }
           let text;
-          try { text = WS.fs.readFile(path); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+          try { text = WS.fs.readFile(path, null, { stream: p.Stream }); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
           if (p.Raw) { ctx.out(text); continue; }
           let lines = text.split(/\r?\n/);
           if (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -326,27 +381,31 @@
     } });
   const setContent = append => ({
     module: MGMT, shouldProcess: true,
-    params: { Path: { type: 'string[]', pos: 0, mandatory: true, alias: ['PSPath'] }, Value: { type: 'object[]', pos: 1, pipe: 'value' }, Force: { type: 'switch' }, NoNewline: { type: 'switch' }, Encoding: {}, PassThru: { type: 'switch' } },
+    params: { Path: { type: 'string[]', pos: 0, mandatory: true, set: 'Path', alias: ['PSPath'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, Value: { type: 'object[]', pos: 1, pipe: 'value' }, Force: { type: 'switch' }, NoNewline: { type: 'switch' }, Encoding: {}, PassThru: { type: 'switch' }, Stream: {} },
     begin(ctx) { ctx.state.vals = []; },
     process(ctx, p) { if (p.Value) ctx.state.vals.push(...p.Value); ctx.state.p = p; },
     async end(ctx, p) {
       const vals = ctx.state.vals;
       const text = vals.map(toStr).join(p.NoNewline ? '' : '\r\n') + (p.NoNewline || !vals.length ? '' : '\r\n');
-      for (const raw of p.Path) {
-        const path = resolve(ctx, raw);
+      for (const { raw, literal } of pathArgs(p)) {
+       for (const path of expandPaths(ctx, raw, literal)) {
         if (!(await ctx.confirm(append ? 'Add Content' : 'Set Content', `Path: ${path}`))) continue;
         try {
           if (p.Force) WS.fs.ensureDir(path.replace(/\\[^\\]+$/, ''));
-          if (append && WS.fs.exists(path)) { const cur = WS.fs.readFile(path); WS.fs.writeFile(path, (cur && !/\n$/.test(cur) ? '\r\n' : '') + text, null, { append: true }); }
-          else WS.fs.writeFile(path, text);
+          if (append && WS.fs.exists(path)) {
+            let cur = '';
+            try { cur = WS.fs.readFile(path, null, { stream: p.Stream }); } catch (e) { if (!p.Stream || e.code !== 'StreamNotFound') throw e; }
+            WS.fs.writeFile(path, (cur && !/\n$/.test(cur) ? '\r\n' : '') + text, null, { append: true, stream: p.Stream });
+          } else WS.fs.writeFile(path, text, null, { stream: p.Stream });
           if (p.PassThru) ctx.outMany(vals);
         } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path, { id: e.code === 'PathNotFound' ? 'GetContentWriterDirectoryNotFoundError' : undefined }); else throw e; }
+       }
       }
     }
   });
   cmdlet({ name: 'Set-Content', synopsis: 'Writes new content or replaces existing content in a file.', ...setContent(false) });
   cmdlet({ name: 'Add-Content', synopsis: 'Adds content to the specified items, such as adding words to a file.', ...setContent(true) });
-  cmdlet({ name: 'Clear-Content', module: MGMT, params: { Path: { type: 'string[]', pos: 0, mandatory: true } }, process(ctx, p) { for (const raw of p.Path) { const path = resolve(ctx, raw); try { WS.fs.readFile(path); WS.fs.writeFile(path, ''); } catch (e) { fsError(ctx, e, path); } } } });
+  cmdlet({ name: 'Clear-Content', module: MGMT, params: { ...PATH_PARAMS, Stream: {} }, process(ctx, p) { for (const { raw, literal } of pathArgs(p)) for (const path of expandPaths(ctx, raw, literal)) { try { WS.fs.readFile(path, null, { stream: p.Stream }); WS.fs.writeFile(path, '', null, { stream: p.Stream }); } catch (e) { fsError(ctx, e, path); } } } });
   cmdlet({ name: 'Out-File', module: UTIL, shouldProcess: true, synopsis: 'Sends output to a file.', acceptsInput: true,
     params: { FilePath: { pos: 0, mandatory: true, alias: ['Path'] }, Encoding: { pos: 1 }, Append: { type: 'switch' }, Force: { type: 'switch' }, NoClobber: { type: 'switch' }, Width: { type: 'int' }, InputObject: { type: 'object', pipe: 'value' } },
     begin(ctx) { ctx.state.items = []; },
@@ -360,18 +419,38 @@
     } });
   cmdlet({ name: 'Resolve-Path', module: MGMT, params: { Path: { type: 'string[]', pos: 0, mandatory: true } },
     process(ctx, p) { for (const raw of p.Path) { const ps = expandPaths(ctx, raw).filter(x => WS.fs.exists(x)); if (!ps.length) fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); ps.forEach(x => ctx.out(psobj('System.Management.Automation.PathInfo', { Path: WS.fs.full(x), ProviderPath: WS.fs.full(x) }, { str: WS.fs.full(x) }))); } } });
-  cmdlet({ name: 'Get-PSDrive', module: MGMT,
-    process(ctx) {
+  cmdlet({ name: 'Get-PSDrive', module: MGMT, synopsis: 'Gets drives in the current session.',
+    params: { Name: { type: 'string[]', pos: 0 }, PSProvider: { type: 'string[]' }, Scope: {} },
+    process(ctx, p) {
+      const drives = [];
       for (const l of WS.fs.drives()) {
         const v = WS.storage.volume(l);
-        ctx.out(psobj('System.Management.Automation.PSDriveInfo', { Name: l, 'Used (GB)': v ? +(v.used / WS.storage.GB).toFixed(2) : null, 'Free (GB)': v ? +(v.free / WS.storage.GB).toFixed(2) : null, Provider: 'FileSystem', Root: l + ':\\', CurrentLocation: ctx.session.cwd[0] === l ? ctx.session.cwd.slice(3) : '' }));
+        drives.push(psobj('System.Management.Automation.PSDriveInfo', { Name: l, 'Used (GB)': v ? +(v.used / WS.storage.GB).toFixed(2) : null, 'Free (GB)': v ? +(v.free / WS.storage.GB).toFixed(2) : null, Provider: 'FileSystem', Root: l + ':\\', CurrentLocation: ctx.session.cwd[0] === l ? ctx.session.cwd.slice(3) : '' }));
       }
       // mapped network drives show the share they point at (DisplayRoot)
       for (const d of WS.netuse ? WS.netuse.list({ all: true }) : []) {
         const r = WS.netuse.resolveUnc(d.remote), v = r.ok ? WS.storage.volume(r.path[0]) : null;
-        ctx.out(psobj('System.Management.Automation.PSDriveInfo', { Name: d.letter, 'Used (GB)': v ? +(v.used / WS.storage.GB).toFixed(2) : null, 'Free (GB)': v ? +(v.free / WS.storage.GB).toFixed(2) : null, Provider: 'FileSystem', Root: d.remote, DisplayRoot: d.remote, CurrentLocation: ctx.session.cwd[0] === d.letter ? ctx.session.cwd.slice(3) : '' }));
+        drives.push(psobj('System.Management.Automation.PSDriveInfo', { Name: d.letter, 'Used (GB)': v ? +(v.used / WS.storage.GB).toFixed(2) : null, 'Free (GB)': v ? +(v.free / WS.storage.GB).toFixed(2) : null, Provider: 'FileSystem', Root: d.remote, DisplayRoot: d.remote, CurrentLocation: ctx.session.cwd[0] === d.letter ? ctx.session.cwd.slice(3) : '' }));
       }
-      for (const [n, pr] of [['Alias', 'Alias'], ['Cert', 'Certificate'], ['Env', 'Environment'], ['Function', 'Function'], ['HKCU', 'Registry'], ['HKLM', 'Registry'], ['Variable', 'Variable'], ['WSMan', 'WSMan']]) ctx.out(psobj('System.Management.Automation.PSDriveInfo', { Name: n, 'Used (GB)': null, 'Free (GB)': null, Provider: pr, Root: n === 'HKLM' ? 'HKEY_LOCAL_MACHINE' : n === 'HKCU' ? 'HKEY_CURRENT_USER' : n === 'Cert' ? '\\' : '', CurrentLocation: '' }));
+      for (const [n, pr] of [['Alias', 'Alias'], ['Cert', 'Certificate'], ['Env', 'Environment'], ['Function', 'Function'], ['HKCU', 'Registry'], ['HKLM', 'Registry'], ['Variable', 'Variable'], ['WSMan', 'WSMan']]) drives.push(psobj('System.Management.Automation.PSDriveInfo', { Name: n, 'Used (GB)': null, 'Free (GB)': null, Provider: pr, Root: n === 'HKLM' ? 'HKEY_LOCAL_MACHINE' : n === 'HKCU' ? 'HKEY_CURRENT_USER' : n === 'Cert' ? '\\' : '', CurrentLocation: '' }));
+      let out = drives;
+      if (p.PSProvider) {
+        const providers = [...new Set(drives.map(d => d.Provider))];
+        for (const want of p.PSProvider) {
+          const name = String(want).replace(/^.*\\/, '');
+          if (!providers.some(pr => pr.toLowerCase() === name.toLowerCase())) ctx.error({ message: `Cannot find a provider with the name '${want}'.`, category: 'ObjectNotFound', target: want, exception: 'ProviderNotFoundException', id: 'ProviderNotFound,Microsoft.PowerShell.Commands.GetPSDriveCommand' });
+        }
+        out = out.filter(d => p.PSProvider.some(want => String(want).replace(/^.*\\/, '').toLowerCase() === d.Provider.toLowerCase()));
+      }
+      if (p.Name) {
+        for (const want of p.Name) {
+          const hits = out.filter(d => wild(want, d.Name));
+          if (!hits.length) ctx.error({ message: `Cannot find drive. A drive with the name '${want}' does not exist.`, category: 'ObjectNotFound', target: want, exception: 'DriveNotFoundException', id: 'DriveNotFound,Microsoft.PowerShell.Commands.GetPSDriveCommand' });
+          hits.forEach(d => ctx.out(d));
+        }
+        return;
+      }
+      out.forEach(d => ctx.out(d));
     } });
   /** New-PSDrive: a FileSystem drive on a UNC path (-Persist makes it a mapped network drive that net use and File Explorer see). */
   const driveErr = (ctx, message, id, category = 'InvalidArgument') => ctx.error({ message, category, target: null, exception: 'IOException', id: `${id},Microsoft.PowerShell.Commands.NewPSDriveCommand` });
@@ -403,6 +482,159 @@
       }
     } });
   view('System.Management.Automation.PSDriveInfo', { table: { columns: [{ label: 'Name', width: 8, value: 'Name' }, { label: 'Used (GB)', width: 9, align: 'right', value: o => (o['Used (GB)'] == null ? '' : o['Used (GB)'].toFixed(2)) }, { label: 'Free (GB)', width: 9, align: 'right', value: o => (o['Free (GB)'] == null ? '' : o['Free (GB)'].toFixed(2)) }, { label: 'Provider', width: 11, value: 'Provider' }, { label: 'Root', width: 26, value: 'Root' }, { label: 'CurrentLocation', align: 'right', value: 'CurrentLocation' }] } });
+
+  /* ================================================================ Format-Hex / Get-FileHash
+   * Both work on the real bytes of the default stream (WS.fs.readBytes). Hashes are computed synchronously
+   * here so they behave the same in every host (no crypto.subtle secure-context dependency). */
+  const hexOf = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  function sha256(bytes) {
+    const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    let [h0,h1,h2,h3,h4,h5,h6,h7] = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const msg = [...bytes, 0x80];
+    while (msg.length % 64 !== 56) msg.push(0);
+    const bits = bytes.length * 8;
+    for (let i = 7; i >= 0; i--) msg.push(Math.floor(bits / 2 ** (8 * i)) & 0xff);
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    const w = new Array(64);
+    for (let off = 0; off < msg.length; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = (msg[off + 4*i] << 24) | (msg[off + 4*i+1] << 16) | (msg[off + 4*i+2] << 8) | msg[off + 4*i+3];
+      for (let i = 16; i < 64; i++) { const s0 = rotr(w[i-15],7) ^ rotr(w[i-15],18) ^ (w[i-15] >>> 3), s1 = rotr(w[i-2],17) ^ rotr(w[i-2],19) ^ (w[i-2] >>> 10); w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0; }
+      let [a,b,c,d,e,f,g,h] = [h0,h1,h2,h3,h4,h5,h6,h7];
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25), ch = (e & f) ^ (~e & g), t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+        const S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22), maj = (a & b) ^ (a & c) ^ (b & c), t2 = (S0 + maj) | 0;
+        [h,g,f,e,d,c,b,a] = [g,f,e,(d + t1) | 0,c,b,a,(t1 + t2) | 0];
+      }
+      [h0,h1,h2,h3,h4,h5,h6,h7] = [(h0+a)|0,(h1+b)|0,(h2+c)|0,(h3+d)|0,(h4+e)|0,(h5+f)|0,(h6+g)|0,(h7+h)|0];
+    }
+    return hexOf([h0,h1,h2,h3,h4,h5,h6,h7].flatMap(x => [(x >>> 24) & 255, (x >>> 16) & 255, (x >>> 8) & 255, x & 255]));
+  }
+  function sha1(bytes) {
+    let [h0,h1,h2,h3,h4] = [0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0];
+    const msg = [...bytes, 0x80];
+    while (msg.length % 64 !== 56) msg.push(0);
+    const bits = bytes.length * 8;
+    for (let i = 7; i >= 0; i--) msg.push(Math.floor(bits / 2 ** (8 * i)) & 0xff);
+    const rotl = (x, n) => (x << n) | (x >>> (32 - n));
+    const w = new Array(80);
+    for (let off = 0; off < msg.length; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = (msg[off + 4*i] << 24) | (msg[off + 4*i+1] << 16) | (msg[off + 4*i+2] << 8) | msg[off + 4*i+3];
+      for (let i = 16; i < 80; i++) w[i] = rotl(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+      let [a,b,c,d,e] = [h0,h1,h2,h3,h4];
+      for (let i = 0; i < 80; i++) {
+        const [f, k] = i < 20 ? [(b & c) | (~b & d), 0x5a827999] : i < 40 ? [b ^ c ^ d, 0x6ed9eba1] : i < 60 ? [(b & c) | (b & d) | (c & d), 0x8f1bbcdc] : [b ^ c ^ d, 0xca62c1d6];
+        const t = (rotl(a,5) + f + e + k + w[i]) | 0;
+        [e,d,c,b,a] = [d,c,rotl(b,30),a,t];
+      }
+      [h0,h1,h2,h3,h4] = [(h0+a)|0,(h1+b)|0,(h2+c)|0,(h3+d)|0,(h4+e)|0];
+    }
+    return hexOf([h0,h1,h2,h3,h4].flatMap(x => [(x >>> 24) & 255, (x >>> 16) & 255, (x >>> 8) & 255, x & 255]));
+  }
+  function md5(bytes) {
+    const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+    const K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32));
+    let [a0,b0,c0,d0] = [0x67452301,0xefcdab89,0x98badcfe,0x10325476];
+    const msg = [...bytes, 0x80];
+    while (msg.length % 64 !== 56) msg.push(0);
+    const bits = bytes.length * 8;
+    for (let i = 0; i < 8; i++) msg.push(Math.floor(bits / 2 ** (8 * i)) & 0xff);
+    const rotl = (x, n) => (x << n) | (x >>> (32 - n));
+    for (let off = 0; off < msg.length; off += 64) {
+      const M = Array.from({ length: 16 }, (_, i) => msg[off + 4*i] | (msg[off + 4*i+1] << 8) | (msg[off + 4*i+2] << 16) | (msg[off + 4*i+3] << 24));
+      let [a,b,c,d] = [a0,b0,c0,d0];
+      for (let i = 0; i < 64; i++) {
+        let f, g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5*i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3*i + 5) % 16; }
+        else { f = c ^ (b | ~d); g = (7*i) % 16; }
+        f = (f + a + K[i] + M[g]) | 0;
+        [a,d,c,b] = [d,c,b,(b + rotl(f, S[i])) | 0];
+      }
+      [a0,b0,c0,d0] = [(a0+a)|0,(b0+b)|0,(c0+c)|0,(d0+d)|0];
+    }
+    return hexOf([a0,b0,c0,d0].flatMap(x => [x & 255, (x >>> 8) & 255, (x >>> 16) & 255, (x >>> 24) & 255]));
+  }
+  function sha512(bytes, truncate) {
+    const K = [0x428a2f98d728ae22n,0x7137449123ef65cdn,0xb5c0fbcfec4d3b2fn,0xe9b5dba58189dbbcn,0x3956c25bf348b538n,0x59f111f1b605d019n,0x923f82a4af194f9bn,0xab1c5ed5da6d8118n,0xd807aa98a3030242n,0x12835b0145706fben,0x243185be4ee4b28cn,0x550c7dc3d5ffb4e2n,0x72be5d74f27b896fn,0x80deb1fe3b1696b1n,0x9bdc06a725c71235n,0xc19bf174cf692694n,0xe49b69c19ef14ad2n,0xefbe4786384f25e3n,0x0fc19dc68b8cd5b5n,0x240ca1cc77ac9c65n,0x2de92c6f592b0275n,0x4a7484aa6ea6e483n,0x5cb0a9dcbd41fbd4n,0x76f988da831153b5n,0x983e5152ee66dfabn,0xa831c66d2db43210n,0xb00327c898fb213fn,0xbf597fc7beef0ee4n,0xc6e00bf33da88fc2n,0xd5a79147930aa725n,0x06ca6351e003826fn,0x142929670a0e6e70n,0x27b70a8546d22ffcn,0x2e1b21385c26c926n,0x4d2c6dfc5ac42aedn,0x53380d139d95b3dfn,0x650a73548baf63den,0x766a0abb3c77b2a8n,0x81c2c92e47edaee6n,0x92722c851482353bn,0xa2bfe8a14cf10364n,0xa81a664bbc423001n,0xc24b8b70d0f89791n,0xc76c51a30654be30n,0xd192e819d6ef5218n,0xd69906245565a910n,0xf40e35855771202an,0x106aa07032bbd1b8n,0x19a4c116b8d2d0c8n,0x1e376c085141ab53n,0x2748774cdf8eeb99n,0x34b0bcb5e19b48a8n,0x391c0cb3c5c95a63n,0x4ed8aa4ae3418acbn,0x5b9cca4f7763e373n,0x682e6ff3d6b2b8a3n,0x748f82ee5defb2fcn,0x78a5636f43172f60n,0x84c87814a1f0ab72n,0x8cc702081a6439ecn,0x90befffa23631e28n,0xa4506cebde82bde9n,0xbef9a3f7b2c67915n,0xc67178f2e372532bn,0xca273eceea26619cn,0xd186b8c721c0c207n,0xeada7dd6cde0eb1en,0xf57d4f7fee6ed178n,0x06f067aa72176fban,0x0a637dc5a2c898a6n,0x113f9804bef90daen,0x1b710b35131c471bn,0x28db77f523047d84n,0x32caab7b40c72493n,0x3c9ebe0a15c9bebcn,0x431d67c49c100d4cn,0x4cc5d4becb3e42b6n,0x597f299cfc657e2an,0x5fcb6fab3ad6faecn,0x6c44198c4a475817n];
+    let H = truncate
+      ? [0xcbbb9d5dc1059ed8n,0x629a292a367cd507n,0x9159015a3070dd17n,0x152fecd8f70e5939n,0x67332667ffc00b31n,0x8eb44a8768581511n,0xdb0c2e0d64f98fa7n,0x47b5481dbefa4fa4n]
+      : [0x6a09e667f3bcc908n,0xbb67ae8584caa73bn,0x3c6ef372fe94f82bn,0xa54ff53a5f1d36f1n,0x510e527fade682d1n,0x9b05688c2b3e6c1fn,0x1f83d9abfb41bd6bn,0x5be0cd19137e2179n];
+    const M = (1n << 64n) - 1n;
+    const rotr = (x, n) => ((x >> BigInt(n)) | (x << BigInt(64 - n))) & M;
+    const msg = [...bytes, 0x80];
+    while (msg.length % 128 !== 112) msg.push(0);
+    const bits = BigInt(bytes.length) * 8n;
+    for (let i = 15; i >= 0; i--) msg.push(Number((bits >> BigInt(8 * i)) & 0xffn));
+    const w = new Array(80);
+    for (let off = 0; off < msg.length; off += 128) {
+      for (let i = 0; i < 16; i++) { let v = 0n; for (let j = 0; j < 8; j++) v = (v << 8n) | BigInt(msg[off + 8*i + j]); w[i] = v; }
+      for (let i = 16; i < 80; i++) { const s0 = rotr(w[i-15],1) ^ rotr(w[i-15],8) ^ (w[i-15] >> 7n), s1 = rotr(w[i-2],19) ^ rotr(w[i-2],61) ^ (w[i-2] >> 6n); w[i] = (w[i-16] + s0 + w[i-7] + s1) & M; }
+      let [a,b,c,d,e,f,g,h] = H;
+      for (let i = 0; i < 80; i++) {
+        const S1 = rotr(e,14) ^ rotr(e,18) ^ rotr(e,41), ch = (e & f) ^ (~e & g), t1 = (h + S1 + ch + K[i] + w[i]) & M;
+        const S0 = rotr(a,28) ^ rotr(a,34) ^ rotr(a,39), maj = (a & b) ^ (a & c) ^ (b & c), t2 = (S0 + maj) & M;
+        [h,g,f,e,d,c,b,a] = [g,f,e,(d + t1) & M,c,b,a,(t1 + t2) & M];
+      }
+      H = H.map((x, i) => (x + [a,b,c,d,e,f,g,h][i]) & M);
+    }
+    return H.slice(0, truncate ? 6 : 8).map(x => x.toString(16).padStart(16, '0')).join('').toUpperCase();
+  }
+  const HASHES = { SHA256: sha256, SHA1: sha1, MD5: md5, SHA384: b => sha512(b, true), SHA512: b => sha512(b, false) };
+  cmdlet({ name: 'Get-FileHash', module: UTIL, synopsis: 'Computes the hash value for a file by using a specified hash algorithm.',
+    params: { ...PATH_PARAMS, Algorithm: { type: 'enum', values: ['SHA1', 'SHA256', 'SHA384', 'SHA512', 'MD5'] }, InputStream: { type: 'object', pipe: 'value' } },
+    process(ctx, p) {
+      const algorithm = String(p.Algorithm || 'SHA256').toUpperCase();
+      for (const { raw, literal } of pathArgs(p)) {
+        const paths = expandPaths(ctx, raw, literal);
+        if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
+        for (const path of paths) {
+          let bytes;
+          try { bytes = WS.fs.readBytes(path); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+          ctx.out(psobj('Microsoft.PowerShell.Commands.FileHashInfo', { Algorithm: algorithm, Hash: HASHES[algorithm](bytes), Path: path }, { str: path }));
+        }
+      }
+    } });
+  view('Microsoft.PowerShell.Commands.FileHashInfo', { table: { columns: [{ label: 'Algorithm', width: 9, value: 'Algorithm' }, { label: 'Hash', value: 'Hash' }, { label: 'Path', value: 'Path' }] } });
+  const emitHex = (ctx, bytes, path) => {
+    for (let off = 0; off < bytes.length || (off === 0 && !bytes.length); off += 16) {
+      const slice = [...bytes.slice(off, off + 16)];
+      ctx.out(psobj('Microsoft.PowerShell.Commands.FormatHex', {
+        Offset: off, Bytes: slice, HexBytes: slice.map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' '),
+        Ascii: slice.map(b => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''), Path: path || ''
+      }, { str: path || '' }));
+      if (!bytes.length) break;
+    }
+  };
+  cmdlet({ name: 'Format-Hex', module: UTIL, synopsis: 'Displays a file or other input as hexadecimal.',
+    params: { Path: { type: 'string[]', pos: 0, set: 'Path', alias: ['FullName'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, Encoding: {}, InputObject: { type: 'object', pipe: 'value' } },
+    begin(ctx) { ctx.state.bytes = []; },
+    process(ctx, p, item) {
+      if (item !== undefined) { ctx.state.bytes.push(...toArray(item).map(v => typeof v === 'number' ? v & 0xff : toStr(v).charCodeAt(0) & 0xff)); return; }
+      if (p.InputObject !== undefined) { ctx.state.bytes.push(...toArray(p.InputObject).map(v => typeof v === 'number' ? v & 0xff : toStr(v).charCodeAt(0) & 0xff)); return; }
+      if (!p.Path && !p.LiteralPath) ctx.throw({ message: 'Cannot process command because of one or more missing mandatory parameters: Path.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingMandatoryParameter,Microsoft.PowerShell.Commands.FormatHexCommand' });
+      for (const { raw, literal } of pathArgs(p)) {
+        const paths = expandPaths(ctx, raw, literal);
+        if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
+        for (const path of paths) {
+          try { emitHex(ctx, WS.fs.readBytes(path), path); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
+        }
+      }
+    },
+    end(ctx) { if (ctx.state.bytes.length) emitHex(ctx, Uint8Array.from(ctx.state.bytes), ''); } });
+  view('Microsoft.PowerShell.Commands.FormatHex', { custom: items => {
+    const lines = [];
+    let path = null;
+    for (const o of items) {
+      if (o.Path !== path) {
+        path = o.Path;
+        if (path) lines.push('', `           Path: ${path}`, '');
+        lines.push('           00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F', '');
+      }
+      lines.push(`${o.Offset.toString(16).toUpperCase().padStart(8, '0')}   ${o.HexBytes.padEnd(47)}   ${o.Ascii}`);
+    }
+    return [...lines, '', ''];
+  } });
 
   /* ================================================================ objects in the pipeline */
   const OPS = ['EQ', 'NE', 'GT', 'GE', 'LT', 'LE', 'Like', 'NotLike', 'Match', 'NotMatch', 'Contains', 'NotContains', 'In', 'NotIn', 'CEQ', 'CNE', 'CLike', 'CMatch', 'Is', 'IsNot'];

@@ -299,7 +299,39 @@
   const STATICS = {
     math: { round: (x, d) => { const f = 10 ** (d || 0); return Math.round(toNum(x, 'System.Double') * f) / f; }, floor: x => Math.floor(toNum(x)), ceiling: x => Math.ceil(toNum(x)), abs: x => Math.abs(toNum(x)), max: (a, b) => Math.max(toNum(a), toNum(b)), min: (a, b) => Math.min(toNum(a), toNum(b)), pow: (a, b) => Math.pow(toNum(a), toNum(b)), sqrt: x => Math.sqrt(toNum(x)), truncate: x => Math.trunc(toNum(x)), pi: Math.PI, e: Math.E },
     datetime: { now: () => new Date(), today: () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, parse: s => cast('datetime', s) },
-    environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: true, processorcount: 4 },
+    environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: true, processorcount: 4,
+      // SpecialFolder paths derive from the same environment the session sees, so they follow the signed-in user
+      getfolderpath: folder => {
+        const env = WS.fs.env();
+        const profile = env.USERPROFILE, roaming = env.APPDATA, local = env.LOCALAPPDATA;
+        const folders = {
+          applicationdata: roaming, localapplicationdata: local, commonapplicationdata: env.PROGRAMDATA,
+          userprofile: profile, desktop: profile + '\\Desktop', desktopdirectory: profile + '\\Desktop',
+          commondesktopdirectory: 'C:\\Users\\Public\\Desktop', mydocuments: profile + '\\Documents', personal: profile + '\\Documents',
+          commondocuments: 'C:\\Users\\Public\\Documents', mypictures: profile + '\\Pictures', commonpictures: 'C:\\Users\\Public\\Pictures',
+          mymusic: profile + '\\Music', commonmusic: 'C:\\Users\\Public\\Music', myvideos: profile + '\\Videos', commonvideos: 'C:\\Users\\Public\\Videos',
+          favorites: profile + '\\Favorites', recent: roaming + '\\Microsoft\\Windows\\Recent', sendto: roaming + '\\Microsoft\\Windows\\SendTo',
+          startmenu: roaming + '\\Microsoft\\Windows\\Start Menu', startup: roaming + '\\Microsoft\\Windows\\Start Menu\\Programs\\Startup',
+          commonstartmenu: env.PROGRAMDATA + '\\Microsoft\\Windows\\Start Menu', commonstartup: env.PROGRAMDATA + '\\Microsoft\\Windows\\Start Menu\\Programs\\Startup',
+          templates: roaming + '\\Microsoft\\Windows\\Templates', commontemplates: env.PROGRAMDATA + '\\Microsoft\\Windows\\Templates',
+          cookies: local + '\\Microsoft\\Windows\\INetCookies', history: local + '\\Microsoft\\Windows\\History',
+          internetcache: local + '\\Microsoft\\Windows\\INetCache', fonts: 'C:\\Windows\\Fonts',
+          programfiles: env.PROGRAMFILES, programfilesx86: env['PROGRAMFILES(X86)'], commonprogramfiles: env.PROGRAMFILES + '\\Common Files',
+          commonprogramfilesx86: env['PROGRAMFILES(X86)'] + '\\Common Files', system: 'C:\\Windows\\System32', systemx86: 'C:\\Windows\\SysWOW64',
+          windows: env.SYSTEMROOT, admintools: roaming + '\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools',
+          commonadmintools: env.PROGRAMDATA + '\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools',
+          mycomputer: '', networkshortcuts: roaming + '\\Microsoft\\Windows\\Network Shortcuts', printershortcuts: roaming + '\\Microsoft\\Windows\\Printer Shortcuts',
+          cdburning: local + '\\Microsoft\\Windows\\Burn\\Burn', programs: roaming + '\\Microsoft\\Windows\\Start Menu\\Programs',
+          commonprograms: env.PROGRAMDATA + '\\Microsoft\\Windows\\Start Menu\\Programs',
+          resources: 'C:\\Windows\\Resources', localizedresources: 'C:\\Windows\\Resources\\0409', commonoemlinks: env.PROGRAMDATA + '\\OEM Links'
+        };
+        const key = toStr(folder).toLowerCase();
+        if (!(key in folders)) throw rtError(`Cannot convert value "${toStr(folder)}" to type "System.Environment+SpecialFolder". Error: "Unable to match the identifier name ${toStr(folder)} to a valid enumerator name. Specify one of the following enumerator names and try again: Desktop, Programs, MyDocuments, Personal, Favorites, Startup, Recent, SendTo, StartMenu, MyMusic, MyVideos, DesktopDirectory, MyComputer, NetworkShortcuts, Fonts, Templates, CommonStartMenu, CommonPrograms, CommonStartup, CommonDesktopDirectory, ApplicationData, PrinterShortcuts, LocalApplicationData, InternetCache, Cookies, History, CommonApplicationData, Windows, System, ProgramFiles, MyPictures, UserProfile, SystemX86, ProgramFilesX86, CommonProgramFiles, CommonProgramFilesX86, CommonTemplates, CommonDocuments, CommonAdminTools, AdminTools, CommonMusic, CommonPictures, CommonVideos, Resources, LocalizedResources, CommonOemLinks, CDBurning"`, { category: 'InvalidArgument', exception: 'PSInvalidCastException', id: 'InvalidCastParseTargetInvocation' });
+        return folders[key];
+      },
+      getenvironmentvariable: name => { const env = WS.fs.env(); const k = Object.keys(env).find(x => x.toLowerCase() === toStr(name).toLowerCase()); return k ? env[k] : null; },
+      expandenvironmentvariables: s => WS.fs.expandEnv(toStr(s)),
+      getlogicaldrives: () => WS.fs.drives().map(l => l + ':\\') },
     string: { join: (s, arr) => toArray(arr).map(toStr).join(toStr(s)), isnullorempty: s => s == null || toStr(s) === '', isnullorwhitespace: s => s == null || toStr(s).trim() === '', empty: '', format: (f, ...a) => formatOp(toStr(f), a.length === 1 ? a[0] : a), concat: (...a) => a.map(toStr).join('') },
     guid: { newguid: () => psobj('System.Guid', { Guid: U.guid() }, { str: function () { return this.Guid; } }) },
     'net.dns': { gethostname: () => WS.sys.name, gethostaddresses: async n => { let r; try { r = await WS.net.resolve(toStr(n)); } catch (error) { throw rtError(error.message, { category: 'ResourceUnavailable', exception: 'MethodInvocationException', id: error.code || 'SocketException' }); } if (!r.ok) throw rtError(`Exception calling "GetHostAddresses" with "1" argument(s): "No such host is known"`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'SocketException' }); return r.addresses.map(a => cast('ipaddress', a)); } },

@@ -247,44 +247,90 @@
   }
 
   /* ================================================================ builtins */
+  /** dir [/b] [/s] [/a[[:]attributes]] [/r] [target...] - /a selects by attribute (d directory, h hidden,
+   *  s system, r read-only, a archive; '-' negates), /s recurses (never into a junction), /r lists alternate
+   *  data streams under their file. Without /a, hidden and system items are not shown, as in real cmd. */
   function dirListing(session, args, o) {
-    const flags = args.filter(a => /^\/\w/.test(a)).map(lc);
-    const targets = args.filter(a => !/^\/\w/.test(a));
-    const showHidden = flags.some(f => f.startsWith('/a'));
-    const bare = flags.includes('/b');
-    let target = targets[0] || '.';
-    let pattern = null;
-    let dir = session.full(target);
-    if (/[*?]/.test(dir.replace(/^.*\\/, ''))) { pattern = dir.replace(/^.*\\/, ''); dir = dir.replace(/\\[^\\]*$/, '') || dir.slice(0, 3); if (/^[A-Z]:$/.test(dir)) dir += '\\'; }
-    else if (WS.fs.exists(dir) && !WS.fs.isDir(dir)) { pattern = dir.replace(/^.*\\/, ''); dir = dir.replace(/\\[^\\]*$/, '') || dir.slice(0, 3); if (/^[A-Z]:$/.test(dir)) dir += '\\'; }
-    const drive = dir[0].toUpperCase();
-    if (WS.storage.isCdrom(drive)) { o.line('The device is not ready.'); return 1; }
-    if (!WS.fs.isDir(dir)) {
-      if (!bare) { const v = WS.storage.volume(drive); o.line(` Volume in drive ${drive} ${v && v.label ? 'is ' + v.label : 'has no label.'}`); o.line(` Volume Serial Number is ${serial(drive)}\n`); }
-      o.line(WS.fs.isDir(dir.replace(/\\[^\\]*$/, '') || 'X:\\none') ? 'File Not Found' : 'The system cannot find the path specified.');
-      return 1;
+    const flags = [];
+    const targets = [];
+    for (const a of args) {
+      if (/^\//.test(a)) for (const f of lc(a).split('/').filter(Boolean)) flags.push('/' + f);
+      else targets.push(a);
     }
-    let items = WS.fs.list(dir, null, { hidden: showHidden });
-    if (pattern) { const re = U.wildcardToRegex(pattern); items = items.filter(x => re.test(x.name)); }
-    if (bare) { if (!items.length) { o.line('File Not Found'); return 1; } items.forEach(x => o.line(x.name)); return 0; }
-    const v = WS.storage.volume(drive);
-    o.line(` Volume in drive ${drive} ${v && v.label ? 'is ' + v.label : 'has no label.'}`);
-    o.line(` Volume Serial Number is ${serial(drive)}\n`);
-    o.line(` Directory of ${dir.replace(/\\$/, '').length === 2 ? dir : dir.replace(/\\$/, '')}\n`);
-    if (!items.length && pattern) { o.line('File Not Found'); return 1; }
-    const isRoot = /^[A-Z]:\\?$/i.test(dir);
-    const self = WS.fs.stat(dir);
-    let files = 0, bytes = 0, dirs = 0;
-    if (!isRoot && !pattern) { o.line(`${dirDate(self.modified)}    <DIR>          .`); o.line(`${dirDate(self.modified)}    <DIR>          ..`); dirs += 2; }
-    for (const it of items) {
-      if (it.junction) { o.line(`${dirDate(it.modified)}    <JUNCTION>     ${it.name} [${it.junction.replace(/^\\\\\?\\/, '\\??\\')}]`); dirs++; }
-      else if (it.type === 'dir') { o.line(`${dirDate(it.modified)}    <DIR>          ${it.name}`); dirs++; }
-      else { o.line(`${dirDate(it.modified)}    ${it.size.toLocaleString('en-US').padStart(14)} ${it.name}`); files++; bytes += it.size; }
+    const bare = flags.includes('/b'), recurse = flags.includes('/s'), streams = flags.includes('/r');
+    const attrFlag = flags.find(f => f.startsWith('/a'));
+    const attrSpec = attrFlag ? attrFlag.slice(2).replace(/^:/, '') : null;
+    const attrOk = it => {
+      const a = it.attrs || '';
+      const has = { d: it.type === 'dir', h: a.includes('H'), s: a.includes('S'), r: a.includes('R'), a: a.includes('A') };
+      if (attrSpec == null) return !has.h && !has.s;
+      let negate = false;
+      for (const ch of attrSpec) {
+        if (ch === '-') { negate = true; continue; }
+        if (!(ch in has)) continue;
+        if (negate ? has[ch] : !has[ch]) return false;
+        negate = false;
+      }
+      return true;
+    };
+    let code = 0;
+    for (const target of targets.length ? targets : ['.']) {
+      let pattern = null;
+      let dir = session.full(target);
+      if (/[*?]/.test(dir.replace(/^.*\\/, ''))) { pattern = dir.replace(/^.*\\/, ''); dir = dir.replace(/\\[^\\]*$/, '') || dir.slice(0, 3); if (/^[A-Z]:$/.test(dir)) dir += '\\'; }
+      else if (WS.fs.exists(dir) && !WS.fs.isDir(dir)) { pattern = dir.replace(/^.*\\/, ''); dir = dir.replace(/\\[^\\]*$/, '') || dir.slice(0, 3); if (/^[A-Z]:$/.test(dir)) dir += '\\'; }
+      const drive = dir[0].toUpperCase();
+      if (WS.storage.isCdrom(drive)) { o.line('The device is not ready.'); code = 1; continue; }
+      if (!WS.fs.isDir(dir)) {
+        if (!bare) { const v = WS.storage.volume(drive); o.line(` Volume in drive ${drive} ${v && v.label ? 'is ' + v.label : 'has no label.'}`); o.line(` Volume Serial Number is ${serial(drive)}\n`); }
+        o.line(WS.fs.isDir(dir.replace(/\\[^\\]*$/, '') || 'X:\\none') ? 'File Not Found' : 'The system cannot find the path specified.');
+        code = 1; continue;
+      }
+      const v = WS.storage.volume(drive);
+      if (!bare) {
+        o.line(` Volume in drive ${drive} ${v && v.label ? 'is ' + v.label : 'has no label.'}`);
+        o.line(` Volume Serial Number is ${serial(drive)}\n`);
+      }
+      let totalFiles = 0, totalBytes = 0, totalDirs = 0, found = 0;
+      const listOne = (dirPath, top) => {
+        let items;
+        try { items = WS.fs.list(dirPath, null, { hidden: true }); } catch (e) { return; }
+        const shown = items.filter(it => attrOk(it) && (!pattern || U.wildcardToRegex(pattern).test(it.name)));
+        found += shown.length;
+        if (bare) {
+          for (const it of shown) o.line(recurse ? it.path : it.name);
+        } else {
+          o.line(` Directory of ${dirPath.replace(/\\$/, '').length === 2 ? dirPath : dirPath.replace(/\\$/, '')}\n`);
+          const isRoot = /^[A-Z]:\\?$/i.test(dirPath);
+          const self = WS.fs.stat(dirPath);
+          let files = 0, bytes = 0, dirs = 0;
+          if (!isRoot && !pattern) { o.line(`${dirDate(self.modified)}    <DIR>          .`); o.line(`${dirDate(self.modified)}    <DIR>          ..`); dirs += 2; }
+          for (const it of shown) {
+            if (it.linkType === 'Junction') { const t = it.junction ? it.junction.replace(/^\\\\\?\\/, '\\??\\') : (it.linkTarget || [])[0] || ''; o.line(`${dirDate(it.modified)}    <JUNCTION>     ${it.name} [${t}]`); dirs++; }
+            else if (it.type === 'dir') { o.line(`${dirDate(it.modified)}    <DIR>          ${it.name}`); dirs++; }
+            else {
+              o.line(`${dirDate(it.modified)}    ${it.size.toLocaleString('en-US').padStart(14)} ${it.name}`); files++; bytes += it.size;
+              if (streams) for (const s of it.streams || []) o.line(`${' '.repeat(36)}${s.length.toLocaleString('en-US').padStart(14)} ${it.name}:${s.name}:$DATA`);
+            }
+          }
+          o.line(`${String(files).padStart(16)} File(s) ${bytes.toLocaleString('en-US').padStart(14)} bytes`);
+          o.line(`${String(dirs).padStart(16)} Dir(s)  ${(v ? v.free : 0).toLocaleString('en-US').padStart(15)} bytes free`);
+          if (recurse) o.line('');
+          totalFiles += files; totalBytes += bytes; totalDirs += dirs;
+        }
+        if (recurse) for (const it of items)
+          if (it.type === 'dir' && !(it.linkType === 'Junction' && !it.junction)) listOne(it.path, false);
+      };
+      listOne(dir, true);
+      if (!found && pattern) { o.line('File Not Found'); code = 1; continue; }
+      if (bare && !found) { o.line('File Not Found'); code = 1; continue; }
+      if (recurse && !bare) {
+        o.line('     Total Files Listed:');
+        o.line(`${String(totalFiles).padStart(16)} File(s) ${totalBytes.toLocaleString('en-US').padStart(14)} bytes`);
+        o.line(`${String(totalDirs).padStart(16)} Dir(s)  ${(v ? v.free : 0).toLocaleString('en-US').padStart(15)} bytes free`);
+      }
     }
-    const free = v ? v.free : 0;
-    o.line(`${String(files).padStart(16)} File(s) ${bytes.toLocaleString('en-US').padStart(14)} bytes`);
-    o.line(`${String(dirs).padStart(16)} Dir(s)  ${free.toLocaleString('en-US').padStart(15)} bytes free`);
-    return 0;
+    return code;
   }
   async function confirmYN(session, text) {
     const a = await session.console.readLine({ prompt: text });
@@ -457,20 +503,9 @@
       return 0;
     },
     attrib(args, rest, o) {
-      const set = args.filter(a => /^[+-][rhsa]$/i.test(a));
-      const files = args.filter(a => !/^[+-][rhsa]$/i.test(a) && !/^\//.test(a));
-      const targets = files.length ? files : ['*'];
-      for (const t of targets) {
-        const p = this.full(t);
-        const list = /[*?]/.test(t) ? WS.fs.list(p.replace(/\\[^\\]*$/, ''), null, { hidden: true }).filter(x => U.wildcardToRegex(p.replace(/^.*\\/, '')).test(x.name)) : [WS.fs.stat(p)].filter(Boolean);
-        if (!list.length) { o.line(`File not found - ${p}`); return 1; }
-        for (const f of list) {
-          if (set.length) { let a = f.attrs; for (const s of set) { const c = s[1].toUpperCase(); a = s[0] === '+' ? (a.includes(c) ? a : a + c) : a.replace(c, ''); } WS.fs.setAttrs(f.path, a); continue; }
-          const at = f.attrs + (f.type === 'file' ? 'A' : '');
-          o.line(`${at.includes('A') ? 'A' : ' '}    ${at.includes('S') ? 'S' : ' '}${at.includes('H') ? 'H' : ' '}${at.includes('R') ? 'R' : ' '}        ${f.path}`);
-        }
-      }
-      return 0;
+      // one implementation with PowerShell: the attrib native in natives.js
+      const nat = WS.term.native('attrib');
+      return nat.run(args, WS.term.makeIO(this, { write: o.out }));
     },
     tree(args, rest, o) {
       const root = this.full(args.find(a => !/^\//.test(a)) || '.');

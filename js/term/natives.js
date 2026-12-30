@@ -2279,6 +2279,76 @@
     io.writeLine(`\rWaiting for  0 seconds, press a key to continue ...`);
     return 0;
   });
+  /* ================================================================ attrib / fsutil (file system tools, shared by CMD and PowerShell) */
+  defineNative('attrib', (argv, io) => {
+    const set = argv.filter(a => /^[+-][rhsa]+$/i.test(a));
+    const flags = argv.filter(a => /^\//.test(a)).map(lc);
+    const files = argv.filter(a => !/^[+-][rhsa]+$/i.test(a) && !/^\//.test(a));
+    if (flags.some(f => !['/s', '/d', '/l'].includes(f))) { io.writeLine('Parameter format not correct -'); return 1; }
+    const targets = files.length ? files : ['*'];
+    let code = 0;
+    const apply = f => {
+      if (set.length) {
+        let a = f.attrs || '';
+        for (const s of set) for (const ch of s.slice(1)) {
+          const c = ch.toUpperCase();
+          a = s[0] === '+' ? (a.includes(c) ? a : a + c) : a.replace(c, '');
+        }
+        try { WS.fs.setAttrs(f.path, a); } catch (e) { io.writeLine(`Access denied - ${f.path}`); code = 1; }
+        return;
+      }
+      const at = f.attrs || '';
+      io.writeLine(`${at.includes('A') ? 'A' : ' '}    ${at.includes('S') ? 'S' : ' '}${at.includes('H') ? 'H' : ' '}${at.includes('R') ? 'R' : ' '}        ${f.path}`);
+    };
+    for (const t of targets) {
+      const p = WS.fs.full(t, io.cwd);
+      let list;
+      if (/[*?]/.test(t)) {
+        const dir = p.replace(/\\[^\\]*$/, '') || p.slice(0, 3);
+        try { list = WS.fs.list(dir, null, { hidden: true }).filter(x => U.wildcardToRegex(p.replace(/^.*\\/, '')).test(x.name) && (flags.includes('/d') || x.type === 'file')); }
+        catch (e) { list = []; }
+        if (flags.includes('/s')) {
+          // /s with a wildcard also descends: collect matches from subfolders
+          const collect = d => { let items = []; try { items = WS.fs.list(d, null, { hidden: true }); } catch (e) { return; }
+            for (const it of items) {
+              if (U.wildcardToRegex(p.replace(/^.*\\/, '')).test(it.name) && (flags.includes('/d') || it.type === 'file') && !list.some(x => x.path === it.path)) list.push(it);
+              if (it.type === 'dir' && !(it.linkType === 'Junction' && !it.junction)) collect(it.path);
+            } };
+          collect(dir);
+        }
+      } else {
+        const st = WS.fs.stat(p);
+        list = st ? [st] : [];
+        if (st && flags.includes('/s') && st.type === 'dir') {
+          const collect = d => { let items = []; try { items = WS.fs.list(d, null, { hidden: true }); } catch (e) { return; }
+            for (const it of items) { if (flags.includes('/d') || it.type === 'file') list.push(it); if (it.type === 'dir' && !(it.linkType === 'Junction' && !it.junction)) collect(it.path); } };
+          collect(p);
+        }
+      }
+      if (!list.length) { io.writeLine(`File not found - ${p}`); code = 1; continue; }
+      list.forEach(apply);
+    }
+    return code;
+  });
+  defineNative('fsutil', (argv, io) => {
+    const [cmd, sub, ...rest] = argv.map(a => a);
+    if (lc(cmd || '') === 'hardlink' && lc(sub || '') === 'list') {
+      if (!rest[0]) { io.writeLine('Usage : fsutil hardlink list <filename>'); return 1; }
+      try { WS.fs.hardlinkList(WS.fs.full(rest[0], io.cwd)).forEach(p => io.writeLine(p)); return 0; }
+      catch (e) { io.writeLine(`Error:  ${e.message}`); return 1; }
+    }
+    if (lc(cmd || '') === 'hardlink' && lc(sub || '') === 'create') {
+      if (!rest[0] || !rest[1]) { io.writeLine('Usage : fsutil hardlink create <newfilename> <existingfilename>'); return 1; }
+      try { WS.fs.createHardLink(WS.fs.full(rest[0], io.cwd), WS.fs.full(rest[1], io.cwd)); io.writeLine(`Hardlink created for ${WS.fs.full(rest[0], io.cwd)} <<===>> ${WS.fs.full(rest[1], io.cwd)}`); return 0; }
+      catch (e) { io.writeLine(`Error:  ${e.message}`); return 1; }
+    }
+    if (!cmd) {
+      io.writeLine('---- Commands Supported ----\n\nhardlink        Hardlink management');
+      return 0;
+    }
+    io.writeLine(`Error:  fsutil ${argv.join(' ')} is not implemented in the lab simulator.`);
+    return 1;
+  });
   defineNative('where', (argv, io) => {
     const name = argv.find(a => !/^\//.test(a));
     const n = native(name || '');
