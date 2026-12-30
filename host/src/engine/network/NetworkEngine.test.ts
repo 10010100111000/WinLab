@@ -131,7 +131,6 @@ function makeLab(): LabRecord {
           powerState: 'running',
           bootState: 'ready',
           ownershipMode: 'legacy-isolated',
-          providerSnapshotRevision: 0
         },
         'server-02': {
           machineId: 'server-02',
@@ -139,7 +138,6 @@ function makeLab(): LabRecord {
           powerState: 'running',
           bootState: 'ready',
           ownershipMode: 'legacy-isolated',
-          providerSnapshotRevision: 0
         }
       },
       machineNetworks: {
@@ -666,7 +664,7 @@ describe('Network Engine v1', () => {
     };
     repository.lab.runtimeState.machines['server-03'] = {
       machineId: 'server-03', revision: 0, powerState: 'running', bootState: 'ready',
-      ownershipMode: 'legacy-isolated', providerSnapshotRevision: 0
+      ownershipMode: 'legacy-isolated'
     };
     repository.lab.runtimeState.machineNetworks['server-03'] = makeNetwork('192.168.20.20', 'nic-server-03');
 
@@ -902,7 +900,6 @@ describe('Network Engine v1', () => {
       powerState: 'running',
       bootState: 'ready',
       ownershipMode: 'legacy-isolated',
-      providerSnapshotRevision: 0
     };
     repository.lab.runtimeState.machineNetworks['server-03'] = makeNetwork('192.168.20.20', 'nic-server-03');
 

@@ -36,7 +36,7 @@ function isConnectionClosingError(error: unknown): boolean {
 }
 
 /**
- * Browser IndexedDB driver for single-runtime persistent snapshots.
+ * Browser IndexedDB driver for single-runtime configuration.
  * Only stores durable facts (never volatile RAM state).
  * Serializes operations and transparently reopens closed/closing connections.
  */
@@ -46,7 +46,7 @@ export class IndexedDbPersistenceDriver<T> implements PersistenceDriver<T> {
   private dbPromise: Promise<IDBDatabase> | null = null;
   private opChain: Promise<unknown> = Promise.resolve();
 
-  constructor(dbName: string = 'winlab-world-v1', storeName: string = 'world_snapshots') {
+  constructor(dbName: string = 'winlab-world-v1', storeName: string = 'lab_configuration') {
     this.dbName = dbName;
     this.storeName = storeName;
   }
@@ -139,11 +139,23 @@ export class IndexedDbPersistenceDriver<T> implements PersistenceDriver<T> {
       return Promise.reject(new Error('indexedDB is not available in this runtime.'));
     }
     const promise = new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open(this.dbName, 1);
+      const req = indexedDB.open(this.dbName, 2);
       req.onupgradeneeded = () => {
         const db = req.result;
+        if (this.storeName === 'lab_configuration' && db.objectStoreNames.contains('world_snapshots')) {
+          req.transaction!.objectStore('world_snapshots').name = this.storeName;
+        }
         if (!db.objectStoreNames.contains(this.storeName)) {
           db.createObjectStore(this.storeName, { keyPath: 'key' });
+        } else {
+          // Retire the redundant reset copies, preserving each lab's current progress.
+          const cursor = req.transaction!.objectStore(this.storeName).openKeyCursor();
+          cursor.onsuccess = () => {
+            const entry = cursor.result;
+            if (!entry) return;
+            if (String(entry.key).endsWith(':baseline')) req.transaction!.objectStore(this.storeName).delete(entry.key);
+            entry.continue();
+          };
         }
       };
       req.onsuccess = () => {
@@ -201,8 +213,8 @@ export class PersistenceQueue<T> {
     this.onError = options.onError;
   }
 
-  schedule(key: string, snapshotFactory: () => T): void {
-    this.pending.set(key, snapshotFactory);
+  schedule(key: string, readConfiguration: () => T): void {
+    this.pending.set(key, readConfiguration);
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -256,8 +268,8 @@ export class PersistenceQueue<T> {
         this.pending.clear();
         for (const [key, factory] of batch) {
           try {
-            const snapshot = factory();
-            await this.driver.save(key, snapshot);
+            const value = factory();
+            await this.driver.save(key, value);
             this.writeCount += 1;
           } catch (err) {
             // Re-queue failed key so dirty state is not lost

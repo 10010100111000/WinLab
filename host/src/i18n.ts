@@ -127,7 +127,7 @@ const ZH: Record<string, string> = {
   'Point WS01 preferred DNS at SERVER01.': '将 WS01 的首选 DNS 指向 SERVER01。',
   'Verify the _ldap SRV record for contoso.local exists.': '验证 contoso.local 的 _ldap SRV 记录存在。',
   'Verify the contoso.local forward lookup zone is hosted on SERVER01.': '验证 contoso.local 正向查找区域托管在 SERVER01 上。',
-  'Take snapshot': '创建快照', 'Lock screen': '锁屏', 'Restart': '重启', 'Clipboard': '剪贴板', 'Stop': '停止',
+  'Lock screen': '锁屏', 'Restart': '重启', 'Clipboard': '剪贴板', 'Stop': '停止',
   'running': '运行中', 'starting': '启动中', 'stopping': '停止中', 'stopped': '已停止', 'error': '错误',
   'Lab reset failed. ': '实验重置失败。'
 };

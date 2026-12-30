@@ -5,7 +5,7 @@ import {
   type UnifiedProvisionContext,
   type UnifiedProvisionStep
 } from '../plugins/PluginRegistry';
-import { LabWorld, type WorldPersistentSnapshot } from '../world/LabWorld';
+import { LabWorld, type WorldConfiguration } from '../world/LabWorld';
 import {
   InMemoryPersistenceDriver,
   type PersistenceDriver,
@@ -13,7 +13,7 @@ import {
 } from '../world/PersistenceQueue';
 
 export interface UnifiedProvisionOptions {
-  readonly persistenceDriver?: PersistenceDriver<WorldPersistentSnapshot>;
+  readonly persistenceDriver?: PersistenceDriver<WorldConfiguration>;
   readonly persistenceOptions?: PersistenceQueueOptions;
   /** If true, boots all machines regardless of spec.initialPower (useful for headless E2E tests). */
   readonly bootAll?: boolean;
@@ -21,7 +21,6 @@ export interface UnifiedProvisionOptions {
 
 export interface UnifiedProvisionResult {
   readonly world: LabWorld;
-  readonly baselineSnapshot: WorldPersistentSnapshot;
   readonly executedSteps: number;
 }
 
@@ -40,48 +39,9 @@ function macFor(index: number): string {
   );
 }
 
-export function baselineKeyFor(labId: string): string {
-  return `${labId}:baseline`;
-}
-
-function stableStringify(value: unknown): string {
-  if (typeof value === 'function') return JSON.stringify(`fn:${value.toString()}`);
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(',')}}`;
-}
-
-function cyrb53(text: string, seed: number): number {
-  let h1 = 0xdeadbeef ^ seed;
-  let h2 = 0x41c6ce57 ^ seed;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-}
-
-/**
- * Deterministic fingerprint of a LabPackageSpec (topology, setup steps/run,
- * capabilities, tasks, credentials). Stamped into provisioned snapshots so a
- * baseline written by an older build/spec is detected and rebuilt on reset
- * instead of silently restoring stale machine/directory-era state.
- * Not a security hash: it only gates baseline reuse.
- */
-export function specHashFor(spec: LabPackageSpec): string {
-  const text = stableStringify(spec);
-  return `${cyrb53(text, 0).toString(16)}-${cyrb53(text, 1).toString(16)}`;
-}
-
 /**
  * Re-attaches live RolePlugins (services, port handlers, network hooks) onto every MachineKernel
- * after restoring a WorldPersistentSnapshot from IndexedDB (which only stores durable IDs/config).
+ * after restoring a WorldConfiguration from IndexedDB (which only stores durable IDs/config).
  */
 export async function reattachRolePlugins(
   world: LabWorld,
@@ -96,7 +56,7 @@ export async function reattachRolePlugins(
     for (const roleId of machine.listRoles()) {
       const plugin = registry.getRolePlugin(roleId, capabilities);
       if (!plugin) {
-        // Non-plugin Windows features or legacy role IDs preserved in snapshots:
+        // Non-plugin Windows features or legacy role IDs in saved configuration:
         // skip mounting without throwing so persisted worlds always recover cleanly.
         continue;
       }
@@ -105,15 +65,6 @@ export async function reattachRolePlugins(
   }
 }
 
-/**
- * Four-stage atomic provisioning pipeline for single-runtime LabWorld:
- * - Stage 1: Topology & Machine instantiation (segments, machines, NICs, initialRoles)
- * - Stage 2: Execute all spec.setup.steps via ProvisionActionPlugins in RAM
- * - Stage 3: Commit validated active + baseline snapshots atomically to persistence driver
- * - Stage 4: Boot machines where initialPower === 'running' (binds auto services & ports)
- *
- * Any error in Stage 1-2 discards the draft world without touching persisted data.
- */
 export class UnifiedProvisioner {
   private readonly registry: HostPluginRegistry;
 
@@ -121,11 +72,29 @@ export class UnifiedProvisioner {
     this.registry = registry;
   }
 
+  async open(spec: LabPackageSpec, options: UnifiedProvisionOptions): Promise<LabWorld> {
+    const saved = await options.persistenceDriver?.load(spec.id);
+    if (!saved) return (await this.provision(spec, options)).world;
+    await this.registry.loadCapabilities(spec.capabilities);
+    const world = new LabWorld({ ...options, id: spec.id, name: spec.title, capabilities: spec.capabilities, deferPersistence: true });
+    world.loadConfiguration(saved);
+    await reattachRolePlugins(world, this.registry);
+    await this.startMachines(world, spec, options);
+    world.enablePersistence();
+    return world;
+  }
+
+  private async startMachines(world: LabWorld, spec: LabPackageSpec, options: UnifiedProvisionOptions) {
+    for (const machine of spec.topology.machines) {
+      if (options.bootAll || machine.initialPower === 'running') await world.requireMachine(machine.id).boot();
+    }
+  }
+
   async provision(
     spec: LabPackageSpec,
     options: UnifiedProvisionOptions = {}
   ): Promise<UnifiedProvisionResult> {
-    const driver = options.persistenceDriver ?? new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver = options.persistenceDriver ?? new InMemoryPersistenceDriver<WorldConfiguration>();
 
     // Stage 0: Lazily load declared capability modules
     await this.registry.loadCapabilities(spec.capabilities);
@@ -135,13 +104,10 @@ export class UnifiedProvisioner {
       id: spec.id,
       name: spec.title,
       capabilities: spec.capabilities,
-      specHash: specHashFor(spec),
+      deferPersistence: true,
       persistenceDriver: driver,
       persistenceOptions: options.persistenceOptions
     });
-    // Cancel any scheduled writes during draft construction so failed builds never touch DB
-    draftWorld.persistence.cancelAll();
-
     const segmentById = new Map(spec.topology.segments.map(s => [s.id, s]));
     for (const seg of spec.topology.segments) {
       draftWorld.network.addSegment({
@@ -241,66 +207,13 @@ export class UnifiedProvisioner {
         }
         await handler(step, ctx);
       }
+      await this.startMachines(draftWorld, spec, options);
+      await driver.save(spec.id, draftWorld.exportConfiguration());
+      draftWorld.enablePersistence();
+      return { world: draftWorld, executedSteps: steps.length };
     } catch (err) {
-      // Discard draft completely; persistence driver was never written
-      draftWorld.persistence.cancelAll();
       await draftWorld.shutdownAll();
       throw err;
     }
-
-    // Stage 3: Commit active + immutable baseline snapshot atomically
-    draftWorld.persistence.cancelAll();
-    const baselineSnapshot = draftWorld.exportPersistentSnapshot();
-    await driver.save(baselineKeyFor(spec.id), baselineSnapshot);
-    await driver.save(spec.id, baselineSnapshot);
-
-    // Stage 4: Boot machines configured to start running
-    for (const machineSpec of spec.topology.machines) {
-      if (options.bootAll || machineSpec.initialPower === 'running') {
-        await draftWorld.requireMachine(machineSpec.id).boot();
-      }
-    }
-
-    return {
-      world: draftWorld,
-      baselineSnapshot,
-      executedSteps: steps.length
-    };
-  }
-
-  /**
-   * Resets a live LabWorld back to its persisted baseline snapshot, re-attaches role plugins,
-   * and boots machines marked initialPower === 'running'.
-   */
-  async resetToBaseline(
-    world: LabWorld,
-    spec: LabPackageSpec,
-    driver: PersistenceDriver<WorldPersistentSnapshot>,
-    options: { bootAll?: boolean } = {}
-  ): Promise<WorldPersistentSnapshot> {
-    let baseline = await driver.load(baselineKeyFor(spec.id));
-    // A baseline is only reusable for the exact spec that produced it.
-    // Legacy baselines (no specHash) and baselines from a changed spec are
-    // rebuilt from the current spec, which also overwrites the stored
-    // baseline/active snapshots; restoring them would resurrect whatever
-    // state the old build had baked in.
-    if (!baseline || baseline.id !== spec.id || baseline.specHash !== specHashFor(spec)) {
-      const rebuilt = await this.provision(spec, {
-        persistenceDriver: driver,
-        bootAll: options.bootAll
-      });
-      baseline = rebuilt.baselineSnapshot;
-    }
-
-    await world.restoreFromSnapshot(baseline);
-    await reattachRolePlugins(world, this.registry);
-    await driver.save(spec.id, baseline);
-
-    for (const machineSpec of spec.topology.machines) {
-      if (options.bootAll || machineSpec.initialPower === 'running') {
-        await world.requireMachine(machineSpec.id).boot();
-      }
-    }
-    return baseline;
   }
 }

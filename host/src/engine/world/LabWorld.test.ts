@@ -6,7 +6,7 @@ import {
   PersistenceQueue,
   type PersistenceDriver
 } from './PersistenceQueue';
-import { LabWorld, type WorldPersistentSnapshot } from './LabWorld';
+import { LabWorld, type WorldConfiguration } from './LabWorld';
 
 describe('PersistenceQueue', () => {
   it('coalesces rapid mutations, executes serially, and retains dirty state on failure', async () => {
@@ -47,7 +47,7 @@ describe('PersistenceQueue', () => {
     expect(flakyQueue.hasPending('k')).toBe(false);
   });
 
-  it('persists and reloads snapshots through IndexedDbPersistenceDriver', async () => {
+  it('persists and reloads configuration through IndexedDbPersistenceDriver', async () => {
     const driver = new IndexedDbPersistenceDriver<{ hello: string }>('winlab-test-world-db');
     await driver.save('lab-1', { hello: 'world' });
     expect(await driver.load('lab-1')).toEqual({ hello: 'world' });
@@ -75,7 +75,7 @@ describe('PersistenceQueue', () => {
 
 describe('LabWorld + VirtualNetwork end-to-end', () => {
   it('routes packets across same-segment and routed-gateway machines, enforces power/firewall/ports, and restores cleanly from DB', async () => {
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
     const world = new LabWorld({
       id: 'lab-first-domain',
       name: 'First Domain',
@@ -224,7 +224,7 @@ describe('LabWorld + VirtualNetwork end-to-end', () => {
       id: 'lab-first-domain',
       persistenceDriver: driver
     });
-    await refreshedWorld.restoreFromSnapshot(persisted!);
+    refreshedWorld.loadConfiguration(persisted!);
 
     const restoredDc01 = refreshedWorld.requireMachine('dc01');
     expect(restoredDc01.powerState).toBe('stopped');

@@ -4,13 +4,10 @@ import type { LabRecord, MachineRecord } from './types';
 import type { MachineKernel } from './engine/machine/MachineKernel';
 import { hostPlugins } from './engine/plugins/PluginRegistry';
 import { registerBuiltinPlugins } from './engine/plugins/builtinPlugins';
-import {
-  reattachRolePlugins,
-  UnifiedProvisioner
-} from './engine/provisioning/UnifiedProvisioner';
+import { UnifiedProvisioner } from './engine/provisioning/UnifiedProvisioner';
 import { LabRepository } from './storage/LabRepository';
 import { buildLabRecordFromSpec } from './engine/provisioning/LabProvisioner';
-import { LabWorld, type WorldPersistentSnapshot } from './engine/world/LabWorld';
+import type { WorldConfiguration } from './engine/world/LabWorld';
 import { LabServices } from './engine/world/LabServices';
 import { IndexedDbPersistenceDriver } from './engine/world/PersistenceQueue';
 import {
@@ -60,7 +57,6 @@ function toMachineRecord(worldId: string, machine: MachineKernel): MachineRecord
     powerState,
     bootState: powerState === 'running' ? 'ready' : powerState === 'starting' ? 'booting' : 'off',
     ownershipMode: 'canonical',
-    providerSnapshotRevision: 0
   };
 }
 
@@ -90,7 +86,7 @@ export default function App() {
     []
   );
   const persistenceDriver = useMemo(
-    () => new IndexedDbPersistenceDriver<WorldPersistentSnapshot>('winlab-world-v1'),
+    () => new IndexedDbPersistenceDriver<WorldConfiguration>('winlab-world-v1'),
     []
   );
   const repository = useMemo(() => new LabRepository(), []);
@@ -100,8 +96,8 @@ export default function App() {
   const mainSplitRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const [world, setWorld] = useState<LabWorld | null>(null);
   const [labServices, setLabServices] = useState<LabServices | null>(null);
+  const world = labServices?.world;
   const [worldTick, setWorldTick] = useState(0);
   const [activeMachineId, setActiveMachineId] = useState('');
   const [runtimeError, setRuntimeError] = useState('');
@@ -162,65 +158,37 @@ export default function App() {
     };
   }, []);
 
-  // Initialize single-runtime LabWorld from IndexedDB or UnifiedProvisioner
+  const openLab = useCallback(async (reset: boolean, cancelled: () => boolean) => {
+    const options = {
+      persistenceDriver,
+      persistenceOptions: {
+        onError: (err: unknown) => setRuntimeError(err instanceof Error ? err.message : String(err))
+      }
+    };
+    const next = reset
+      ? (await provisioner.provision(spec, options)).world
+      : await provisioner.open(spec, options);
+    if (cancelled()) return next.dispose();
+    const services = new LabServices(next, repository, spec);
+    try {
+      await services.ensureReady();
+    } catch (error) {
+      await next.dispose();
+      throw error;
+    }
+    if (cancelled()) return next.dispose();
+    setRuntimeError('');
+    setLabServices(services);
+    setActiveMachineId(next.activeMachineId ?? '');
+  }, [spec, persistenceDriver, provisioner, repository]);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const saved = await persistenceDriver.load(spec.id);
-        let activeWorld: LabWorld;
-        if (saved) {
-          activeWorld = new LabWorld({
-            id: spec.id,
-            name: spec.title,
-            capabilities: spec.capabilities,
-            persistenceDriver,
-            persistenceOptions: {
-              onError: err => setRuntimeError(err instanceof Error ? err.message : String(err))
-            }
-          });
-          await activeWorld.restoreFromSnapshot(saved);
-          await reattachRolePlugins(activeWorld, hostPlugins);
-          for (const mSpec of spec.topology.machines) {
-            if (mSpec.initialPower === 'running') {
-              await activeWorld.requireMachine(mSpec.id).boot();
-            }
-          }
-        } else {
-          const provisioned = await provisioner.provision(spec, {
-            persistenceDriver,
-            persistenceOptions: {
-              onError: err => setRuntimeError(err instanceof Error ? err.message : String(err))
-            }
-          });
-          activeWorld = provisioned.world;
-        }
-
-        const activeServices = new LabServices(activeWorld, repository, spec);
-        await activeServices.ensureReady();
-        if (cancelled) return;
-        const firstMachine = activeWorld.listMachines()[0];
-        if (firstMachine) {
-          activeWorld.setActiveMachine(firstMachine.id);
-          if (firstMachine.powerState === 'stopped') {
-            await firstMachine.boot();
-          }
-        }
-        setWorld(activeWorld);
-        setLabServices(activeServices);
-        setActiveMachineId(activeWorld.activeMachineId ?? '');
-        setWorldTick(n => n + 1);
-      } catch (error) {
-        if (!cancelled) {
-          setRuntimeError(error instanceof Error ? error.message : String(error));
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [spec, persistenceDriver, provisioner]);
+    void openLab(false, () => cancelled).catch(error => {
+      if (!cancelled) setRuntimeError(error instanceof Error ? error.message : String(error));
+    });
+    return () => { cancelled = true; };
+  }, [openLab]);
 
   useEffect(() => {
     if (!world) return;
@@ -313,11 +281,9 @@ export default function App() {
       const kernel = world.requireMachine(machine.id);
       try {
         if (action === 'restart') {
-          await world.persistence.flush();
           await kernel.reboot();
           showToast(`${machine.displayName} restarted.`);
         } else if (action === 'stop') {
-          await world.persistence.flush();
           await kernel.shutdown();
           showToast(`${machine.displayName} shut down.`);
         } else if (action === 'lock') {
@@ -404,23 +370,16 @@ export default function App() {
   };
 
   const handleResetConfirm = async () => {
-    if (!world || resetting) return;
+    if (resetting) return;
     setResetOpen(false);
     setResetting(true);
     try {
-      await labServices?.clearVaultsForLab(spec.id);
-      await provisioner.resetToBaseline(world, spec, persistenceDriver);
       await repository.resetLab(buildLabRecordFromSpec(spec));
-      const baselineServices = new LabServices(world, repository, spec);
-      await baselineServices.ensureReady();
-      setLabServices(baselineServices);
-      const first = world.listMachines()[0];
-      if (first) {
-        world.setActiveMachine(first.id);
-        if (first.powerState === 'stopped') {
-          await first.boot();
-        }
-      }
+      await world?.dispose();
+      setLabServices(null);
+      setActiveMachineId('');
+      await LabServices.clearVaultsForLab(spec.id, labServices);
+      await openLab(true, () => false);
       setCheckResult(null);
       setMode('guided');
       setTaskView('task');
@@ -428,6 +387,7 @@ export default function App() {
       setProgress(createFreshLabProgress());
       showToast(t('Lab reset to baseline.'));
     } catch (error) {
+      setRuntimeError(error instanceof Error ? error.message : String(error));
       showToast(t('Lab reset failed. ') + (error instanceof Error ? error.message : String(error)));
     } finally {
       setResetting(false);
@@ -465,6 +425,9 @@ export default function App() {
     return (
       <div className="loading-screen">
         <div className="loading-mark">AD</div>
+        {runtimeError && !resetting && <button onClick={() => {
+          if (window.confirm(hostLang() === 'zh' ? '清除当前实验进度并重新开始？' : 'Clear current lab progress and start over?')) void handleResetConfirm();
+        }}>{t('Reset lab')}</button>}
         <div>{runtimeError || (hostLang() === 'zh' ? '正在准备单运行时实验环境…' : 'Preparing single-runtime lab…')}</div>
       </div>
     );

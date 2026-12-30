@@ -77,12 +77,11 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
       secretVault, kerberosKeyVault, machineTrustVault
     });
 
-    const repo: Pick<LabRepository, 'getLab' | 'mutateLab' | 'getSnapshot'> = {
+    const repo: Pick<LabRepository, 'getLab' | 'mutateLab'> = {
       async getLab(id) {
         if (id !== lab.metadata.id) throw new Error('Lab not found');
         return structuredClone(lab);
       },
-      async getSnapshot() { return null; },
       async mutateLab(id, mutate) {
         if (id !== lab.metadata.id) throw new Error('Lab not found');
         const draft = structuredClone(lab);

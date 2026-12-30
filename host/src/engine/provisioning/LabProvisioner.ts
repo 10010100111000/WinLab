@@ -106,7 +106,6 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
       powerState: machine.initialPower,
       bootState: machine.initialPower === 'running' ? 'ready' : 'off',
       ownershipMode: 'legacy-isolated',
-      providerSnapshotRevision: 0
     };
 
     if (
@@ -232,8 +231,7 @@ export function buildLabRecordFromSpec(spec: LabPackageSpec): LabRecord {
 }
 
 /**
- * Resets a lab cleanly back to the fresh baseline generated from its LabPackageSpec,
- * removing all persisted per-machine snapshots so machines re-run their setup actions.
+ * Resets a lab cleanly back to the fresh baseline generated from its LabPackageSpec.
  */
 export async function resetLabToSpecBaseline(
   spec: LabPackageSpec,

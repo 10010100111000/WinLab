@@ -94,7 +94,6 @@ const MachineRuntimeBaseSchema = z.object({
 const MachineRuntimeStateSchema = z.discriminatedUnion('ownershipMode', [
   MachineRuntimeBaseSchema.extend({
     ownershipMode: z.literal('legacy-isolated'),
-    providerSnapshotRevision: z.number().int().nonnegative()
   }),
   MachineRuntimeBaseSchema.extend({
     ownershipMode: z.literal('canonical'),

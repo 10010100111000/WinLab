@@ -14,16 +14,9 @@ hostPlugins.registerProvisionHandler('test.invalid', (_parameters, lab) => {
   lab.metadata.name = '';
 }, 'test');
 const old = buildLabRecordFromSpec({ ...spec, title: 'Saved progress' });
-const snapshot = {
-  machineId: Object.keys(old.blueprint.machines)[0],
-  providerId: 'winlab', schemaVersion: 1, revision: 1, capturedAt: 123,
-  data: { meta: { oobeDone: true } }
-} as const;
-
 beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   await repo.saveLab(old);
-  await repo.saveSnapshot(spec.id, snapshot);
 });
 
 it('commits custom provisioning only after every action succeeds and gates it by capability', async () => {
@@ -37,11 +30,9 @@ it('commits custom provisioning only after every action succeeds and gates it by
   ]) {
     await expect(resetLabToSpecBaseline(failing, repo)).rejects.toThrow();
     expect(await repo.getLab(spec.id)).toEqual(before);
-    expect(await repo.getSnapshot(spec.id, snapshot.machineId)).toEqual(snapshot);
   }
   expect(buildLabRecordFromSpec.bind(null, input)).toThrow('prepareLabRecordFromSpec');
   expect((await resetLabToSpecBaseline(input, repo)).metadata.name).toBe('Provisioned');
-  expect(await repo.getSnapshot(spec.id, snapshot.machineId)).toBeNull();
 });
 
 afterEach(async () => {
@@ -52,8 +43,6 @@ afterEach(async () => {
 
 it('persists a v4 upgrade and preserves the other lab with matching machine IDs across reset', async () => {
   const other = buildLabRecordFromSpec({ ...spec, id: 'second-lab', title: 'Independent progress' });
-  const otherSnapshot = { ...snapshot, revision: 7, data: { meta: { oobeDone: false } } };
-  await repo.saveSnapshot(other.metadata.id, otherSnapshot);
   await repo.close();
 
   // Seed the old format directly so the current writer cannot normalize it before migration.
@@ -78,14 +67,12 @@ it('persists a v4 upgrade and preserves the other lab with matching machine IDs 
       raw.onerror = () => reject(raw.error);
     });
     expect(raw.result).toEqual(other);
-    expect(await repo.getSnapshot(spec.id, snapshot.machineId)).toBeNull();
-    expect(await repo.getSnapshot(other.metadata.id, snapshot.machineId)).toEqual(otherSnapshot);
   } finally {
     db.close();
   }
 });
 
-it.each(['construction', 'write abort'])('preserves the saved lab and snapshots after %s failure', async mode => {
+it.each(['construction', 'write abort'])('preserves the saved lab after %s failure', async mode => {
   const before = await repo.getLab(spec.id);
   const input = { ...spec };
   if (mode === 'construction') {
@@ -101,16 +88,10 @@ it.each(['construction', 'write abort'])('preserves the saved lab and snapshots 
   await expect(resetLabToSpecBaseline(input, repo)).rejects.toThrow();
   await repo.close();
   expect(await repo.getLab(spec.id)).toEqual(before);
-  expect(await repo.getSnapshot(spec.id, snapshot.machineId)).toEqual(snapshot);
 });
 
-it('clears only the target lab snapshots and persists its baseline across reopen', async () => {
-  await repo.saveSnapshot('other', snapshot);
-  await repo.saveSnapshot(spec.id, { ...snapshot, machineId: 'another' });
+it('persists the fresh lab across reopen', async () => {
   await resetLabToSpecBaseline(spec, repo);
   await repo.close();
   expect((await repo.getLab(spec.id))?.metadata.name).toBe(spec.title);
-  expect(await repo.getSnapshot(spec.id, snapshot.machineId)).toBeNull();
-  expect(await repo.getSnapshot(spec.id, 'another')).toBeNull();
-  expect(await repo.getSnapshot('other', snapshot.machineId)).toEqual(snapshot);
 });

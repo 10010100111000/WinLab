@@ -6,7 +6,7 @@ import { createPluginRegistry } from '../plugins/PluginRegistry';
 import { registerBuiltinPlugins } from '../plugins/builtinPlugins';
 import { UnifiedProvisioner } from '../provisioning/UnifiedProvisioner';
 import { InMemoryPersistenceDriver } from './PersistenceQueue';
-import type { WorldPersistentSnapshot } from './LabWorld';
+import type { WorldConfiguration } from './LabWorld';
 import { LabServices } from './LabServices';
 
 describe('LabServices machine-bound clients', () => {
@@ -14,7 +14,7 @@ describe('LabServices machine-bound clients', () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
     const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
 
     const repository = new LabRepository();
@@ -51,7 +51,7 @@ describe('LabServices machine-bound clients', () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
     const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
 
     const repository = new LabRepository();

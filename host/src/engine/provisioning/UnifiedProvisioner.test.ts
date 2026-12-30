@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createPluginRegistry } from '../plugins/PluginRegistry';
 import { registerBuiltinPlugins, type FirewallRule } from '../plugins/builtinPlugins';
 import { InMemoryPersistenceDriver } from '../world/PersistenceQueue';
-import { LabWorld, type WorldPersistentSnapshot } from '../world/LabWorld';
-import { baselineKeyFor, reattachRolePlugins, specHashFor, UnifiedProvisioner } from './UnifiedProvisioner';
+import { LabWorld, type WorldConfiguration } from '../world/LabWorld';
+import { reattachRolePlugins, UnifiedProvisioner } from './UnifiedProvisioner';
 import { FIRST_DOMAIN_LAB } from '../../labs/presets/first-domain';
 import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
 import { LabPackageSpecSchema } from '../../labs/schema';
@@ -15,19 +15,19 @@ describe('UnifiedProvisioner', () => {
     const provisioner = new UnifiedProvisioner(registry);
 
     // 1. FIRST_DOMAIN_LAB
-    const driver1 = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver1 = new InMemoryPersistenceDriver<WorldConfiguration>();
     const res1 = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver1 });
     expect(res1.executedSteps).toBe(2); // os.setIdentity on server-01 and ws-01
     expect(res1.world.requireMachine('server-01').identity.computerName).toBe('SERVER01');
     expect(res1.world.requireMachine('server-01').net.listNics()[0].ip).toBe('192.168.10.10');
     expect(res1.world.requireMachine('ws-01').identity.computerName).toBe('WS01');
     expect(res1.world.requireMachine('ws-01').net.listNics()[0].dnsServers).toEqual(['192.168.10.10']);
-    // Both active and baseline snapshots are committed
+    expect(driver1.keys()).toEqual([FIRST_DOMAIN_LAB.id]);
+    expect(res1.world.listMachines().every(machine => machine.powerState === 'running')).toBe(true);
     expect(await driver1.load(FIRST_DOMAIN_LAB.id)).not.toBeNull();
-    expect(await driver1.load(baselineKeyFor(FIRST_DOMAIN_LAB.id))).not.toBeNull();
 
     // 2. ADD_SECOND_DC_LAB
-    const driver2 = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver2 = new InMemoryPersistenceDriver<WorldConfiguration>();
     const res2 = await provisioner.provision(ADD_SECOND_DC_LAB, { persistenceDriver: driver2 });
     expect(res2.world.requireMachine('server-01').net.listNics()[0].ip).toBe('192.168.10.10');
     expect(res2.world.requireMachine('server-02').net.listNics()[0].ip).toBe('192.168.10.11');
@@ -96,7 +96,7 @@ describe('UnifiedProvisioner', () => {
       tasks: [{ id: 't1', title: 'Start', body: 'Start', check: { type: 'none' } }]
     });
 
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
     const provisioner = new UnifiedProvisioner(registry);
     const { world } = await provisioner.provision(spec, { persistenceDriver: driver });
 
@@ -122,8 +122,13 @@ describe('UnifiedProvisioner', () => {
     await dc01.services.stop('DNS');
     expect(dc01.ports.isListening('udp', 53)).toBe(false);
 
-    await provisioner.resetToBaseline(world, spec, driver);
-    const restoredDc01 = world.requireMachine('dc01');
+    await world.dispose();
+    expect(dc01.powerState).toBe('stopped');
+    const reset = await provisioner.provision(spec, { persistenceDriver: driver });
+    const restoredDc01 = reset.world.requireMachine('dc01');
+    expect(restoredDc01).not.toBe(dc01);
+    dc01.setComputerName('RETIRED');
+    expect(world.persistence.hasPending()).toBe(false);
     expect(restoredDc01.identity.computerName).toBe('DC01');
     expect(restoredDc01.powerState).toBe('running');
     expect(restoredDc01.ports.isListening('udp', 53)).toBe(true);
@@ -134,13 +139,13 @@ describe('UnifiedProvisioner', () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
     const provisioner = new UnifiedProvisioner(registry);
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
 
-    // Pre-existing saved lab snapshot must remain untouched when a new provision fails
+    // Pre-existing saved lab configuration must remain untouched when a new provision fails
     await driver.save('broken-lab', {
       schemaVersion: 1,
       id: 'broken-lab',
-      name: 'Existing Good Snapshot',
+      name: 'Existing Good Configuration',
       capabilities: [],
       segments: [],
       machines: {},
@@ -168,87 +173,17 @@ describe('UnifiedProvisioner', () => {
     });
 
     await expect(provisioner.provision(brokenSpec, { persistenceDriver: driver })).rejects.toThrow(/NotSupported/);
-    expect((await driver.load('broken-lab'))?.name).toBe('Existing Good Snapshot');
-    expect(await driver.load(baselineKeyFor('broken-lab'))).toBeNull();
+    expect((await driver.load('broken-lab'))?.name).toBe('Existing Good Configuration');
   });
 
-  it('rebuilds a legacy baseline without specHash instead of restoring stale pre-reset state', async () => {
-    const registry = createPluginRegistry();
-    registerBuiltinPlugins(registry);
-    const provisioner = new UnifiedProvisioner(registry);
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
-    const { world, baselineSnapshot } = await provisioner.provision(FIRST_DOMAIN_LAB, {
-      persistenceDriver: driver
-    });
-    expect(baselineSnapshot.specHash).toBe(specHashFor(FIRST_DOMAIN_LAB));
-
-    // Simulate a baseline baked by an older build (no specHash) in which the
-    // learner had already promoted a DC and created Staff/alice/Staff Policy:
-    // resetting must not resurrect any of it (tasks 10-13 must not pre-pass).
-    const stale = structuredClone(baselineSnapshot);
-    delete (stale as { specHash?: string }).specHash;
-    const staleServer = stale.machines['server-01'] as unknown as {
-      identity: { domain: string | null };
-      installedRoles: string[];
-      extensions: Record<string, unknown>;
-    };
-    staleServer.identity.domain = 'contoso.local';
-    staleServer.installedRoles = ['ad-ds', 'dns'];
-    staleServer.extensions['legacy.directory'] = ['Staff', 'alice', 'Staff Policy'];
-    await driver.save(baselineKeyFor(FIRST_DOMAIN_LAB.id), stale);
-    await driver.save(FIRST_DOMAIN_LAB.id, stale);
-
-    const reset = await provisioner.resetToBaseline(world, FIRST_DOMAIN_LAB, driver);
-    const server = world.requireMachine('server-01');
-    expect(server.identity.domain).toBeNull();
-    expect(server.listRoles()).toEqual([]);
-    expect(server.getExtensionState('legacy.directory')).toBeUndefined();
-    expect(reset.specHash).toBe(specHashFor(FIRST_DOMAIN_LAB));
-    expect((await driver.load(baselineKeyFor(FIRST_DOMAIN_LAB.id)))?.specHash)
-      .toBe(specHashFor(FIRST_DOMAIN_LAB));
-    expect((await driver.load(FIRST_DOMAIN_LAB.id))?.machines['server-01'].identity.domain)
-      .toBeNull();
-  });
-
-  it('rebuilds the baseline when the spec changed since it was provisioned', async () => {
-    const registry = createPluginRegistry();
-    registerBuiltinPlugins(registry);
-    const provisioner = new UnifiedProvisioner(registry);
-    const driver = new InMemoryPersistenceDriver<WorldPersistentSnapshot>();
-    const { world } = await provisioner.provision(FIRST_DOMAIN_LAB, { persistenceDriver: driver });
-
-    const changedSpec = {
-      ...FIRST_DOMAIN_LAB,
-      setup: {
-        ...FIRST_DOMAIN_LAB.setup,
-        steps: FIRST_DOMAIN_LAB.setup.steps.map(step =>
-          step.machineId === 'server-01'
-            ? { ...step, parameters: { ...step.parameters, computerName: 'DC01' } }
-            : step
-        )
-      }
-    };
-    expect(specHashFor(changedSpec)).not.toBe(specHashFor(FIRST_DOMAIN_LAB));
-
-    await provisioner.resetToBaseline(world, changedSpec, driver);
-    expect(world.requireMachine('server-01').identity.computerName).toBe('DC01');
-    expect((await driver.load(baselineKeyFor(FIRST_DOMAIN_LAB.id)))?.specHash)
-      .toBe(specHashFor(changedSpec));
-
-    // Same-spec reset reuses the rebuilt baseline without another rebuild:
-    // tampering only the active snapshot still resets to DC01.
-    await provisioner.resetToBaseline(world, changedSpec, driver);
-    expect(world.requireMachine('server-01').identity.computerName).toBe('DC01');
-  });
-
-  it('restores snapshots containing non-plugin feature IDs (fileandstorage-services, rsat-ad-tools) without throwing', async () => {
+  it('loads configuration containing non-plugin feature IDs (fileandstorage-services, rsat-ad-tools) without throwing', async () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);
 
-    const legacySnapshot: WorldPersistentSnapshot = {
+    const legacyConfig: WorldConfiguration = {
       schemaVersion: 1,
       id: 'legacy-bricked-lab',
-      name: 'Legacy Bricked Snapshot',
+      name: 'Legacy Bricked Configuration',
       capabilities: ['dns', 'ad'],
       segments: [{ id: 'seg-lan', name: 'LAN', cidr: '192.168.10.0/24', gateway: '192.168.10.1' }],
       machines: {
@@ -284,8 +219,8 @@ describe('UnifiedProvisioner', () => {
       updatedAt: Date.now()
     };
 
-    const world = new LabWorld({ id: 'legacy-bricked-lab', name: 'Legacy Bricked Snapshot', capabilities: ['dns', 'ad'] });
-    await world.restoreFromSnapshot(legacySnapshot);
+    const world = new LabWorld({ id: 'legacy-bricked-lab', name: 'Legacy Bricked Configuration', capabilities: ['dns', 'ad'] });
+    world.loadConfiguration(legacyConfig);
     await expect(reattachRolePlugins(world, registry)).resolves.toBeUndefined();
 
     const dc01 = world.requireMachine('dc01');

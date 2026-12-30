@@ -38,16 +38,6 @@ class MemoryLabRepository {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     return structuredClone(this.lab);
   }
-  async getSnapshot(labId: string, machineId: string) {
-    if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
-    const machine = this.lab.blueprint.machines[machineId];
-    if (!machine) return null;
-    return {
-      machineId, providerId: 'winlab' as const, schemaVersion: 1 as const, revision: 1,
-      capturedAt: 1_800_000_000_000,
-      data: { meta: {}, system: { computerName: machineId === 'server-01' ? 'MEMBER01' : machine.displayName } }
-    };
-  }
   async mutateLab<T>(labId: string, mutate: (lab: LabRecord) => { value: T; changed: boolean }): Promise<T> {
     if (labId !== this.lab.metadata.id) throw new Error('Lab not found.');
     const draft = structuredClone(this.lab);

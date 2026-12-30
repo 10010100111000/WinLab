@@ -54,7 +54,7 @@ function checkCaller(lab: LabRecord, machineId: string, runtimeId: string, machi
   const valid = validateCaller(lab, machineId, runtimeId);
   if (!valid.ok) return valid;
   if (typeof machineName !== 'string' || !machineName.trim()) {
-    return fail('DOMAIN_JOIN_MACHINE_IDENTITY_UNAVAILABLE', 'The current Windows computer name is unavailable from its Runtime snapshot.');
+    return fail('DOMAIN_JOIN_MACHINE_IDENTITY_UNAVAILABLE', 'The current Windows computer name is unavailable.');
   }
   const normalized = machineName.trim().toUpperCase();
   if (!/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i.test(normalized) || /^\d+$/.test(normalized)) {
@@ -63,26 +63,7 @@ function checkCaller(lab: LabRecord, machineId: string, runtimeId: string, machi
   return { ok: true, result: normalized };
 }
 
-async function resolveCaller(repository: Pick<LabRepository, 'getSnapshot'>, labId: string,
-  lab: LabRecord, machineId: string, runtimeId: string,
-  liveComputerName?: (machineId: string) => string | undefined): Promise<Result<string>> {
-  const valid = validateCaller(lab, machineId, runtimeId);
-  if (!valid.ok) return valid;
-  if (liveComputerName) return checkCaller(lab, machineId, runtimeId, liveComputerName(machineId));
-  let snapshot: Awaited<ReturnType<LabRepository['getSnapshot']>>;
-  try {
-    snapshot = await repository.getSnapshot(labId, machineId);
-  } catch {
-    return fail('DOMAIN_JOIN_MACHINE_IDENTITY_UNAVAILABLE', 'The current Windows Runtime snapshot could not be read.');
-  }
-  if (!snapshot || snapshot.machineId !== machineId) {
-    return fail('DOMAIN_JOIN_MACHINE_IDENTITY_UNAVAILABLE', 'A persisted Windows Runtime snapshot is required for Domain Join.');
-  }
-  const system = snapshot.data.system;
-  const machineName = system && typeof system === 'object' && !Array.isArray(system)
-    ? (system as Record<string, unknown>).computerName : undefined;
-  return checkCaller(lab, machineId, runtimeId, machineName);
-}
+
 // The selection is Host-private and freshly produced by CLDAP, never a
 // Runtime-supplied DC ID or caller-chosen principal SID.
 function inspectTarget(lab: LabRecord, machineId: string, runtimeId: string, selected: DcValidation['selected'],
@@ -257,12 +238,12 @@ export class DomainJoinEngine {
     private readonly repository: LabRepository, private readonly locator: Pick<CldapDcLocator, 'locate'>,
     private readonly authentication: Pick<DirectoryAuthenticationEngine, 'verifyJoinCredentials'>,
     private readonly vault: MachineTrustVault = new MachineTrustVault(), private readonly now: () => number = () => Date.now(),
-    private readonly liveComputerName?: (machineId: string) => string | undefined
+    private readonly liveComputerName: (machineId: string) => string | undefined
   ) {}
   async status(labId: string, machineId: string, runtimeId: string, request: unknown): Promise<Result<unknown>> {
     if (!z.object({}).strict().safeParse(request).success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Status accepts no arguments.');
     const lab = await this.repository.getLab(labId);
-    const caller = await resolveCaller(this.repository, labId, lab, machineId, runtimeId, this.liveComputerName);
+    const caller = checkCaller(lab, machineId, runtimeId, this.liveComputerName(machineId));
     if (!caller.ok) return caller;
     const membership = publicMembership(lab, machineId);
     const domain = 'domainId' in membership ? lab.runtimeState.domains[membership.domainId] : null;
@@ -276,12 +257,12 @@ export class DomainJoinEngine {
     const parsed = requestSchema.safeParse(request);
     if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain DNS name and optional site are required.');
     const callerLab = await this.repository.getLab(labId);
-    const caller = await resolveCaller(this.repository, labId, callerLab, machineId, runtimeId, this.liveComputerName);
+    const caller = checkCaller(callerLab, machineId, runtimeId, this.liveComputerName(machineId));
     if (!caller.ok) return caller;
     const located = await this.locator.locate(labId, machineId, { ...parsed.data, service: 'dc' }, correlationId);
     if (!located.ok) return located;
     const lab = await this.repository.getLab(labId);
-    const currentCaller = await resolveCaller(this.repository, labId, lab, machineId, runtimeId, this.liveComputerName);
+    const currentCaller = checkCaller(lab, machineId, runtimeId, this.liveComputerName(machineId));
     if (!currentCaller.ok) return currentCaller;
     if (currentCaller.result !== caller.result) return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED', 'The Windows computer name changed during Domain discovery.');
     const target = inspectTarget(lab, machineId, runtimeId, located.result.selected, currentCaller.result);
@@ -299,13 +280,13 @@ export class DomainJoinEngine {
     if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain, expected GUID, revision and credentials are required.');
     const {username,password,expectedRevision,expectedDomainGuid,...dnsRequest}=parsed.data;
     const callerLab=await this.repository.getLab(labId);
-    const caller=await resolveCaller(this.repository,labId,callerLab,machineId,runtimeId,this.liveComputerName);
+    const caller=checkCaller(callerLab, machineId, runtimeId, this.liveComputerName(machineId));
     if(!caller.ok)return caller;
     const located=await this.locator.locate(labId,machineId,{...dnsRequest,expectedDomainGuid,service:'dc'},correlationId);
     if(!located.ok)return located;
     const selected=located.result.selected;
     const initial=await this.repository.getLab(labId);
-    const currentCaller=await resolveCaller(this.repository,labId,initial,machineId,runtimeId, this.liveComputerName);
+    const currentCaller=checkCaller(initial, machineId, runtimeId, this.liveComputerName(machineId));
     if(!currentCaller.ok)return currentCaller;
     if(currentCaller.result!==caller.result)return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED','The Windows computer name changed during Domain discovery.');
     if(initial.runtimeState.directoryRevision!==expectedRevision)
@@ -358,7 +339,7 @@ export class DomainJoinEngine {
     if(!Number.isInteger(port)||port<49152||port>65535)
       return fail('DOMAIN_JOIN_INVALID_REQUEST','A dynamic Netlogon RPC endpoint port is required.');
     const callerLab=await this.repository.getLab(labId);
-    const caller=await resolveCaller(this.repository,labId,callerLab,machineId,runtimeId,this.liveComputerName);
+    const caller=checkCaller(callerLab, machineId, runtimeId, this.liveComputerName(machineId));
     if(!caller.ok)return caller;
     const located=await this.locator.locate(labId,machineId,{...parsed.data,service:'dc'},correlationId);
     if(!located.ok)return located;
@@ -366,7 +347,7 @@ export class DomainJoinEngine {
     if(parsed.data.expectedDomainGuid&&selected.domainGuid.toLowerCase()!==parsed.data.expectedDomainGuid.toLowerCase())
       return fail('DOMAIN_JOIN_DC_UNAVAILABLE','The located DC Domain GUID does not match the requested Domain.');
     const lab=await this.repository.getLab(labId);
-    const currentCaller=await resolveCaller(this.repository,labId,lab,machineId,runtimeId, this.liveComputerName);
+    const currentCaller=checkCaller(lab, machineId, runtimeId, this.liveComputerName(machineId));
     if(!currentCaller.ok)return currentCaller;
     if(currentCaller.result!==caller.result)return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED','The Windows computer name changed during Domain discovery.');
     const target=inspectPendingTarget(lab,machineId,runtimeId,selected,currentCaller.result);
@@ -417,7 +398,7 @@ export class DomainJoinEngine {
     const parsed=prepareSchema.safeParse(request);
     if(!parsed.success)return fail('DOMAIN_JOIN_INVALID_REQUEST','Domain, expected GUID, revision and credentials are required.');
     const lab=await this.repository.getLab(labId);
-    const caller=await resolveCaller(this.repository,labId,lab,machineId,runtimeId,this.liveComputerName);
+    const caller=checkCaller(lab, machineId, runtimeId, this.liveComputerName(machineId));
     if(!caller.ok)return caller;
     const membership=lab.runtimeState.machines[machineId].domainMembership;
     if(!membership)return fail('DOMAIN_JOIN_NOT_PREPARED','Prepare the Computer account before joining the Domain.');
@@ -446,7 +427,7 @@ export class DomainJoinEngine {
     if (!parsed.success) return fail('DOMAIN_LEAVE_INVALID_REQUEST', 'Domain, expected GUID, revision and domain credentials are required.');
     const { username, password, expectedRevision, expectedDomainGuid, ...dnsRequest } = parsed.data;
     const beforeLocate = await this.repository.getLab(labId);
-    const caller = await resolveCaller(this.repository, labId, beforeLocate, machineId, runtimeId, this.liveComputerName);
+    const caller = checkCaller(beforeLocate, machineId, runtimeId, this.liveComputerName(machineId));
     if (!caller.ok) return caller;
     const membership = beforeLocate.runtimeState.machines[machineId].domainMembership;
     if (!membership || membership.phase !== 'joined' || membership.secureChannelState !== 'established') {
@@ -459,7 +440,7 @@ export class DomainJoinEngine {
     // CLDAP/DC discovery may update the caller's network observations. Capture
     // the transaction revision only after discovery, then reject stale Directory state.
     const initial = await this.repository.getLab(labId);
-    const currentCaller = await resolveCaller(this.repository, labId, initial, machineId, runtimeId, this.liveComputerName);
+    const currentCaller = checkCaller(initial, machineId, runtimeId, this.liveComputerName(machineId));
     if (!currentCaller.ok) return currentCaller;
     const currentMembership = initial.runtimeState.machines[machineId].domainMembership;
     if (!currentMembership || currentMembership.phase !== 'joined' || currentMembership.secureChannelState !== 'established') {
@@ -468,7 +449,7 @@ export class DomainJoinEngine {
     if (initial.runtimeState.directoryRevision !== expectedRevision) {
       return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh the Domain membership state before leaving.');
     }
-    const freshCaller = await resolveCaller(this.repository, labId, initial, machineId, runtimeId, this.liveComputerName);
+    const freshCaller = checkCaller(initial, machineId, runtimeId, this.liveComputerName(machineId));
     if (!freshCaller.ok) return freshCaller;
     if (freshCaller.result !== currentCaller.result) return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED', 'The Windows computer name changed during Domain discovery.');
     const target = inspectPendingTarget(initial, machineId, runtimeId, selected, freshCaller.result);
@@ -543,13 +524,13 @@ export class DomainJoinEngine {
     if (!parsed.success) return fail('DOMAIN_JOIN_INVALID_REQUEST', 'Domain, expected GUID, revision and credentials are required.');
     const { username, password, expectedRevision, expectedDomainGuid, ...dnsRequest } = parsed.data;
     const callerLab = await this.repository.getLab(labId);
-    const caller = await resolveCaller(this.repository, labId, callerLab, machineId, runtimeId, this.liveComputerName);
+    const caller = checkCaller(callerLab, machineId, runtimeId, this.liveComputerName(machineId));
     if (!caller.ok) return caller;
     const located = await this.locator.locate(labId, machineId, { ...dnsRequest, expectedDomainGuid, service: 'dc' }, correlationId);
     if (!located.ok) return located;
     const selected = located.result.selected;
     const initial = await this.repository.getLab(labId);
-    const currentCaller = await resolveCaller(this.repository, labId, initial, machineId, runtimeId, this.liveComputerName);
+    const currentCaller = checkCaller(initial, machineId, runtimeId, this.liveComputerName(machineId));
     if (!currentCaller.ok) return currentCaller;
     if (currentCaller.result !== caller.result) return fail('DOMAIN_JOIN_MACHINE_IDENTITY_CHANGED', 'The Windows computer name changed during Domain discovery.');
     if (initial.runtimeState.directoryRevision !== expectedRevision) return fail('DIRECTORY_REVISION_CONFLICT', 'Refresh join preflight.');

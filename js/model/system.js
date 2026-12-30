@@ -213,7 +213,6 @@
     /** reason: { title, code, planned, comment } from the Shutdown Event Tracker (none: "No title for this reason could be found"). */
     onShutdown(restart, reason) {
       runHooks('shutdown', { restart: !!restart, user: WS.session && WS.session.user, reason: reason || null });
-      WS.store.save();
     }
   };
 })();

@@ -1038,19 +1038,13 @@
     const machine = WS.kvm.machine();
     closeFlyouts();
     WS.sys.onShutdown(restart, reason);
-    const saved = await WS.store.save();
-    if (saved === false) {
-      throw new Error('The Host could not persist the Machine before shutdown.');
-    }
+    WS.store.commitPreferences();
     if (WS.directory?.available()) await WS.directory.signOut();
 
     WS.wm.closeAll();
     WS.session.loggedIn = false;
     document.getElementById('taskbar').style.display = 'none';
     showOverlay('boot', h('div.status', restart ? 'Restarting…' : 'Shutting down…'));
-    await WS.runtime.flush();
-    await U.sleep(400);
-    await WS.runtime.flush();
     if (restart) await machine.reboot();
     else await machine.shutdown();
   }

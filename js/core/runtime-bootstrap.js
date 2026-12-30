@@ -5,7 +5,6 @@
   const { machine, labId, capabilities, client, signal, credentials, flush, reportError } = WS.context;
 
   let persistenceOk = true;
-  let snapshotRevision = 0;
   const pluginDomains = new Set(['fs', 'registry', 'events', 'dhcp', 'security', 'firewall', 'domainLogonCache', 'smb', 'netuse',
     'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates']);
   const machineDomains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', 'local', ...pluginDomains]);
@@ -24,7 +23,6 @@
   async function persistState(state) {
     try {
       machine.setExtensionState('desktop.state', desktopState(state));
-      snapshotRevision += 1;
       await flush();
       persistenceOk = true;
       return true;
@@ -56,7 +54,6 @@
     },
     get autoLogon() { return autoLogon(); },
     get persistenceOk() { return persistenceOk; },
-    get snapshotRevision() { return snapshotRevision; },
     requestEngine, persistState, reportError, flush,
     publishMachineFactsAndWait: flush,
     start() {

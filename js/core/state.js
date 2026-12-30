@@ -67,6 +67,11 @@
     loaded = true;
   }
 
+  function commitPreferences() {
+    clearTimeout(saveTimer);
+    if (loaded) WS.kvm.machine().setExtensionState('desktop.state', WS.kvm.desktopState(preferences));
+  }
+
   function save() {
     clearTimeout(saveTimer);
     return loaded ? WS.runtime.persistState(preferences) : Promise.resolve(false);
@@ -87,7 +92,7 @@
     saveTimer = setTimeout(() => { void save().catch(WS.runtime.reportError); }, 250);
   }
 
-  WS.store = { on, off, emit, init, load, save, changed, desktopPreferences, machineDomain, setMachineDomain, machineRuntime,
+  WS.store = { on, off, emit, init, load, save, commitPreferences, changed, desktopPreferences, machineDomain, setMachineDomain, machineRuntime,
     get persistenceOk() { return WS.runtime.persistenceOk; }
   };
   WS.session = { loggedIn: false, user: null, domain: null, logonTime: null };

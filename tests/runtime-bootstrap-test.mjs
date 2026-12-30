@@ -103,9 +103,10 @@ test('persistence errors reach the calling desktop', async () => {
   assert.equal(WS.store.persistenceOk, false);
 });
 
-test('shell saves before powering off or restarting its machine', () => {
+test('power actions do not wait for disk writes or fixed delays', () => {
   const shutdown = shellSource.slice(shellSource.indexOf('async function shutdown('));
-  assert.match(shutdown, /await WS\.store\.save\(\)[\s\S]*await machine\.reboot\(\)[\s\S]*await machine\.shutdown\(\)/);
+  assert.doesNotMatch(shutdown.split('  WS.store.on')[0], /runtime\.flush|store\.save|U\.sleep/);
+  assert.match(shutdown, /await machine\.reboot\(\)[\s\S]*await machine\.shutdown\(\)/);
 });
 
 test('member-local logon derives BUILTIN alias membership from the local group configuration', async () => {

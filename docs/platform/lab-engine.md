@@ -23,7 +23,7 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 
 | 分层 | 数据内容 | 生命周期 | 写入规则 |
 | :--- | :--- | :--- | :--- |
-| **持久化事实<br>(IndexedDB)** | • **实验元数据**：Lab 定义、版本、初始基准快照（`initialSnapshot`）、用户快照<br>• **网络静态配置**：网段/子网、NIC、IP/掩码、网关、静态路由、DNS 区域与记录、DHCP 作用域、防火墙规则<br>• **目录与凭据库**：AD 对象/OU/组/ACL/GPO、`SecretVault`、`KerberosKeyVault`、`MachineTrustVault`<br>• **单机静态配置**：主机名、域/工作组身份、已安装角色与插件清单、服务配置（启动类型/自定义服务）、本机 SAM 用户/组、文件系统与 SMB 共享配置、注册表项<br>• **事件日志**：按机器设环形上限（如最近 500 条）持久化 | 刷新页面后保留；支持重置快照与导出 | 先经引擎/插件校验 → 更新内存并广播 `MachineEventBus` → 入队 `PersistenceQueue` 落盘；**校验失败直接抛错，不改内存、不落盘** |
+| **持久化事实<br>(IndexedDB)** | • **实验元数据**：Lab 定义、版本、当前实验配置<br>• **网络静态配置**：网段/子网、NIC、IP/掩码、网关、静态路由、DNS 区域与记录、DHCP 作用域、防火墙规则<br>• **目录与凭据库**：AD 对象/OU/组/ACL/GPO、`SecretVault`、`KerberosKeyVault`、`MachineTrustVault`<br>• **单机静态配置**：主机名、域/工作组身份、已安装角色与插件清单、服务配置（启动类型/自定义服务）、本机 SAM 用户/组、文件系统与 SMB 共享配置、注册表项<br>• **事件日志**：按机器设环形上限（如最近 500 条）持久化 | 刷新页面后保留 | 先经引擎/插件校验 → 更新内存并广播 `MachineEventBus` → 入队 `PersistenceQueue` 落盘；**校验失败直接抛错，不改内存、不落盘** |
 | **易失运行态<br>(仅存 RAM)** | • **认证与会话**：LSASS 登录会话、Kerberos 票据缓存（TGT/TGS）、SMB 打开句柄、NTLM Challenge<br>• **网络运行态**：ARP 缓存、DNS 客户端缓存、端口监听表（由运行中服务动态注册）、抓包/追踪流<br>• **机器与服务运行态**：电源态（`stopped`/`booting`/`running`/`stopping`）、服务实时态（开机时按启动类型自动拉起）、进程列表<br>• **UI 状态**：各机打开的窗口列表（切机恢复用）、窗口坐标、**未提交的表单草稿**、终端输入缓冲 | 刷新页面或机器重启即清空重建 | 纯内存更新；UI 草稿严格隔离在组件/弹窗局部作用域，提交时才调用 `Machine` API |
 | **纯派生视图<br>(不存储)** | • BloodHound 攻击路径图谱<br>• GPO 生效结果（RSOP）<br>• 实验 `CheckRule` 校验结果 | 按需实时计算 | 无状态纯函数 |
 | **轻量偏好<br>(`localStorage`)** | • 界面语言（`locale`）、主题、外层面板折叠状态 | 跨实验保留 | 与实验数据完全隔离 |
@@ -41,13 +41,12 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - **`setup.steps`**：有序的声明式预配置动作列表（向后兼容旧 `hostActions`/`machineActions`/`setup.run(ctx)`，内部统一归一化为动作序列），每步由对应的 `ProvisionActionPlugin` 执行。
 - **`tasks`**：每步包含 `id`、`title`、`targetMachine`、`body`、`challengeBody`、`code`、`hint` 及独立的无状态 `check: CheckRule`。
 
-### 3.2 四阶段原子开局与重置流程
+### 3.2 开局与重置流程
 1. **Stage 1（拓扑实例化）**：构建网段、子网与所有 `Machine` 实例，绑定基础 NIC、静态 IP、默认/静态路由与初始角色。
 2. **Stage 2（插件动作执行）**：按声明顺序在内存中执行全部 `ProvisionActionPlugin`（设置主机名与管理员密码、安装角色、建林/提升 DC、加域、建 OU/用户/组/GPO、写初始文件/注册表等）。**无需打开任何机器界面即可完整预配置。**
-3. **Stage 3（校验与基准快照落盘）**：全部步骤完成后执行 schema 校验，原子写入 IndexedDB 并保存为 `initialSnapshot`。任一步失败则丢弃草稿并保留原实验状态。
-4. **Stage 4（按需开机）**：对 `initialPower === 'running'` 的机器调用 `machine.boot()`，按服务依赖拉起自动启动的服务并向 `PortBindingTable` 绑定监听端口。
+3. **开机**。按 `initialPower` 启动机器的自动服务并绑定监听端口。开机成功后保存当前配置。切换桌面只改变可见性，关机清空该机的易失态，重启不等待写盘。
 
-一键重置实验时，直接从 `initialSnapshot` 重建内存态并执行 Stage 4，干净无残留。
+刷新页面时读取当前配置。重置时销毁旧实验实例，按当前实验定义重新执行开局流程。每个实验只保留一份当前配置。
 
 ---
 
