@@ -2958,11 +2958,31 @@ MOUNTVOL drive: /S
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
     ['msinfo32', 'msinfo32', 'System Information'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
-    ['virtmgmt.msc', 'virtmgmt', 'Hyper-V Manager'], ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
+    ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],
     ['fsmgmt.msc', 'fsmgmt', 'Shared Folders'], ['devmgmt.msc', 'devmgmt', 'Device Manager'], ['hdwwiz.cpl', 'devmgmt', 'Device Manager'],
     ['msedge', 'edge', 'Microsoft Edge'], ['systemsettings', 'settings', 'Settings'], ['control.exe', 'control', 'Control Panel'], ['inetcpl.cpl', 'inetcpl', 'Internet Properties']
   ];
+  const unsupportedHyperV = [
+    'virtmgmt.msc', 'vmconnect', 'vmconnect.exe', 'Add-VMDvdDrive', 'Add-VMHardDiskDrive',
+    'Add-VMNetworkAdapter', 'Checkpoint-VM', 'Connect-VMNetworkAdapter', 'Disable-VMIntegrationService',
+    'Disable-VMTPM', 'Disconnect-VMNetworkAdapter', 'Enable-VMIntegrationService', 'Enable-VMTPM',
+    'Export-VM', 'Get-VHD', 'Get-VM', 'Get-VMCheckpoint', 'Get-VMDvdDrive', 'Get-VMFirmware',
+    'Get-VMHardDiskDrive', 'Get-VMHost', 'Get-VMIntegrationService', 'Get-VMMemory', 'Get-VMNetworkAdapter',
+    'Get-VMNetworkAdapterVlan', 'Get-VMProcessor', 'Get-VMSnapshot', 'Get-VMSwitch', 'New-VHD', 'New-VM',
+    'New-VMSwitch', 'Remove-VM', 'Remove-VMCheckpoint', 'Remove-VMDvdDrive', 'Remove-VMHardDiskDrive',
+    'Remove-VMNetworkAdapter', 'Remove-VMSnapshot', 'Remove-VMSwitch', 'Rename-VM', 'Rename-VMCheckpoint',
+    'Rename-VMSnapshot', 'Rename-VMSwitch', 'Resize-VHD', 'Restart-VM', 'Restore-VMCheckpoint',
+    'Restore-VMSnapshot', 'Resume-VM', 'Save-VM', 'Set-VM', 'Set-VMDvdDrive', 'Set-VMFirmware',
+    'Set-VMHost', 'Set-VMKeyProtector', 'Set-VMMemory', 'Set-VMNetworkAdapter', 'Set-VMNetworkAdapterVlan',
+    'Set-VMProcessor', 'Set-VMSwitch', 'Start-VM', 'Stop-VM', 'Suspend-VM'
+  ];
+  for (const command of unsupportedHyperV) {
+    defineNative(command, (_args, io) => {
+      io.writeLine('NotSupported: Hyper-V simulation is outside the scope of WinLab.');
+      return 1;
+    }, { hidden: true });
+  }
   /* Control Panel applets that open a Settings page on Windows Server 2025 */
   const CPL_SETTINGS = { 'desk.cpl': 'display', 'mmsys.cpl': 'sound', 'powercfg.cpl': 'power', 'intl.cpl': 'regionlanguage', 'main.cpl': 'bluetooth' };
   for (const [cmd, app, label] of LAUNCH) defineNative(cmd, (argv, io) => { io.launch(app, label); return 0; }, { launcher: true, hidden: /\./.test(cmd) });

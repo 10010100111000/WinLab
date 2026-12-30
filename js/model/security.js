@@ -76,7 +76,8 @@
   function findGroup(name) { name = stripMachine(name); return L().groups.find(g => ieq(g.name, name)) || null; }
 
   function policy() {
-    if (WS.sys.isDC() && WS.state.ad && WS.state.ad.policy) return WS.state.ad.policy;
+    const domainPolicy = !WS.runtime?.hosted && WS.sys.isDC() && WS.ad?.policy();
+    if (domainPolicy) return domainPolicy;
     return WS.store.machineDomain('security').policy;
   }
   function checkPassword(pw, ctx = {}) {
@@ -688,7 +689,7 @@
     if (WS.sys.isDC() && WS.ad) return WS.ad.verify(name, pw);
     const u = findUser(name);
     if (!u) return { ok: false, error: 'The user name or password is incorrect. Try again.' };
-    const real = ieq(u.name, 'Administrator') ? WS.state.system.adminPassword : u.password;
+    const real = ieq(u.name, 'Administrator') ? WS.sys.view().adminPassword : u.password;
     if (real !== pw) return { ok: false, error: 'The user name or password is incorrect. Try again.' };
     if (!u.enabled) return { ok: false, error: 'Your account has been disabled. Please see your system administrator.' };
     u.lastLogon = new Date().toISOString();
@@ -1155,7 +1156,7 @@
       FW().rules = rules;
       FW().profiles = { Domain: defaultProfile(), Private: defaultProfile(), Public: defaultProfile() };
       if (WS.features.isInstalled('FS-FileServer')) WS.fw.setGroupEnabled('File and Printer Sharing', true);
-      if (WS.state.system.rdpEnabled) WS.fw.setGroupEnabled('Remote Desktop', true);
+      if (WS.sys.view().rdpEnabled) WS.fw.setGroupEnabled('Remote Desktop', true);
       WS.store.changed('firewall');
       return { ok: true };
     },

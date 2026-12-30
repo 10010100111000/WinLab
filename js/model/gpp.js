@@ -17,7 +17,8 @@
   const WS = window.WS, U = WS.util, G = WS.gpo;
 
   // gp.pp is filled in lazily (the gp slice belongs to gpo.js)
-  const PP = () => { const gp = WS.state.gp; gp.pp = gp.pp || { once: [], tracked: [], hideAll: false, last: null }; return gp.pp; };
+  const preferences = () => WS.store.machineDomain('gp').pp;
+  const PP = () => (WS.store.machineDomain('gp').pp ??= { once: [], tracked: [], hideAll: false, last: null });
 
   const ACTIONS = { C: 'Create', R: 'Replace', U: 'Update', D: 'Delete' };
   const IMAGE = { C: 0, R: 1, U: 2, D: 3 };
@@ -127,7 +128,7 @@
     return o;
   }
   function ouOf(name) {
-    if (!WS.state.ad || !name) return null;
+    if (WS.runtime?.hosted || !name) return null;
     const byDn = WS.ad.byDn(name);
     if (byDn) return byDn;
     return WS.ad.get(String(name).replace(/^.*\//, ''), 'organizationalUnit');
@@ -154,7 +155,7 @@
       const who = f.userContext ? ctx.user : ctx.computer;
       const sids = G.tokenSids(who);
       v = f.sid ? sids.has(f.sid) : false;
-    } else if (f.type === 'user') v = !!ctx.user && (ieq(ctx.user.sid, f.sid) || ieq(`${WS.state.ad ? WS.state.ad.netbios : ''}\\${ctx.user.sam}`, f.name) || ieq(ctx.user.sam, f.name));
+    } else if (f.type === 'user') v = !!ctx.user && (ieq(ctx.user.sid, f.sid) || ieq(`${WS.sys.netbiosDomain()}\\${ctx.user.sam}`, f.name) || ieq(ctx.user.sam, f.name));
     else if (f.type === 'computer') v = ieq(f.name, WS.sys.name) || ieq(f.name, WS.sys.fqdn());
     else if (f.type === 'ou') {
       const who = f.userContext ? ctx.user : ctx.computer;
@@ -301,7 +302,7 @@
     return { events, items: results };
   }
   /** Hide/Show all drives (NoDrives for every letter) from the last processing. */
-  const hideAll = () => !!(WS.state.gp && WS.state.gp.pp && WS.state.gp.pp.hideAll);
+  const hideAll = () => !!preferences()?.hideAll;
 
   /* ---------------------------------------------------------------- reports */
   const yn = b => (b ? 'Yes' : 'No');
@@ -325,7 +326,7 @@
     filterText, filtersText, evalFilter, targeted, normFilter, checkFilter,
     drivesXml, writeSysvol, itemsFor, applyUser, hideAll, reportItem,
     /** The items the last user policy processing ran, with their results (Group Policy Results, the lab checks). */
-    last: () => (WS.state.gp && WS.state.gp.pp && WS.state.gp.pp.last) || null,
+    last: () => preferences()?.last || null,
     /** Copy g.prefs between GPOs (Copy, backup, restore, import). */
     clonePrefs: g => clone((g && g.prefs) || {})
   };

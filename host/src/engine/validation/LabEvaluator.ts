@@ -152,11 +152,19 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
           items: [{ label: rule.label, passed: false, detail: `Domain "${rule.domainName}" does not exist.` }]
         };
       }
-      const replicas = Object.values(ctx.lab.runtimeState.directoryReplicas);
+      const replicas = Object.values(ctx.lab.runtimeState.directoryReplicas)
+        .filter(replica => replica.partitionId === targetDomain.namingContextPartitionId);
+      const membership = rule.joinedMachine ? ctx.lab.runtimeState.machines[rule.joinedMachine]?.domainMembership : undefined;
+      if (rule.joinedMachine && (membership?.phase !== 'joined' || membership.secureChannelState !== 'established'
+        || membership.domainId !== targetDomain.id)) {
+        return { passed: false, items: [{ label: rule.label, passed: false,
+          detail: `${rule.joinedMachine} has no established domain membership in ${rule.domainName}.` }] };
+      }
       const wantedClass = rule.objectType === 'ou' ? 'organizationalUnit' : rule.objectType;
       let found = false;
       for (const replica of replicas) {
         for (const obj of Object.values(replica.objects)) {
+          if (obj.lifecycle !== 'live' || (membership && membership.computerObjectId !== obj.id)) continue;
           const objClass = obj.objectClasses.map(c => c.toLowerCase());
           if (!objClass.includes(wantedClass.toLowerCase())) continue;
           const nameAttr = obj.attributes.name?.[0] ?? obj.attributes.cn?.[0] ?? obj.attributes.ou?.[0] ?? obj.attributes.sAMAccountName?.[0];
@@ -194,8 +202,9 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
       let gpoFound = false;
       let linkFound = !rule.linkedToOu;
       for (const replica of Object.values(ctx.lab.runtimeState.directoryReplicas)) {
+        if (replica.partitionId !== targetDomain.namingContextPartitionId) continue;
         const gpos = Object.values(replica.objects).filter(obj =>
-          obj.objectClasses.some(c => eqIgnoreCase(c, 'groupPolicyContainer')) &&
+          obj.lifecycle === 'live' && obj.objectClasses.some(c => eqIgnoreCase(c, 'groupPolicyContainer')) &&
           eqIgnoreCase(
             typeof obj.attributes.displayName?.[0]?.value === 'string'
               ? obj.attributes.displayName[0].value
@@ -207,14 +216,14 @@ async function evalRule(rule: CheckRule, ctx: EvaluationContext): Promise<CheckE
         if (rule.linkedToOu && gpos.length) {
           const gpoIds = new Set(gpos.map(gpo => gpo.id));
           const scope = Object.values(replica.objects).find(obj =>
-            obj.objectClasses.some(c => eqIgnoreCase(c, 'organizationalUnit')) &&
+            obj.lifecycle === 'live' && obj.objectClasses.some(c => eqIgnoreCase(c, 'organizationalUnit')) &&
             eqIgnoreCase(
               typeof obj.attributes.ou?.[0]?.value === 'string' ? obj.attributes.ou[0].value : '',
               rule.linkedToOu
             )
           );
           if (scope && Object.values(replica.linkedValues ?? {}).some(link =>
-            link.kind === 'gpo-link' &&
+            link.kind === 'gpo-link' && link.timeDeleted === undefined && !link.deactivatedByDeletionOf?.length &&
             link.sourceObjectId === scope.id &&
             gpoIds.has(link.targetObjectId)
           )) {
@@ -343,14 +352,15 @@ export async function evaluateCheckRule(
  */
 export async function evaluateWorldCheckRule(
   rule: CheckRule,
-  world: LabWorld
+  world: LabWorld,
+  lab?: LabRecord
 ): Promise<CheckEvaluationResult> {
   switch (rule.type) {
     case 'none':
       return { passed: true, items: [] };
 
     case 'all': {
-      const results = await Promise.all(rule.rules.map(r => evaluateWorldCheckRule(r, world)));
+      const results = await Promise.all(rule.rules.map(r => evaluateWorldCheckRule(r, world, lab)));
       return {
         passed: results.every(r => r.passed),
         items: results.flatMap(r => r.items)
@@ -358,7 +368,7 @@ export async function evaluateWorldCheckRule(
     }
 
     case 'any': {
-      const results = await Promise.all(rule.rules.map(r => evaluateWorldCheckRule(r, world)));
+      const results = await Promise.all(rule.rules.map(r => evaluateWorldCheckRule(r, world, lab)));
       const passed = results.some(r => r.passed);
       return {
         passed,
@@ -369,7 +379,7 @@ export async function evaluateWorldCheckRule(
     }
 
     case 'not': {
-      const inner = await evaluateWorldCheckRule(rule.rule, world);
+      const inner = await evaluateWorldCheckRule(rule.rule, world, lab);
       return {
         passed: !inner.passed,
         items: [{ label: rule.label || 'Negated condition', passed: !inner.passed }]
@@ -521,6 +531,7 @@ export async function evaluateWorldCheckRule(
       if (pluginHandler) {
         return pluginHandler(rule as unknown as Record<string, unknown>, world);
       }
+      if (lab) return evalRule(rule, { lab, world, capabilities: world.capabilities });
       return {
         passed: false,
         items: [

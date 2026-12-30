@@ -23,9 +23,38 @@
   WS.store.init('updates', s => {
     s.updates = { installed: BASELINE.map(([kb, kind]) => ({ kb, kind, installedOn: null, by: 'NT AUTHORITY\\SYSTEM' })), history: [], pendingRestart: [], lastChecked: null, lastInstalled: null };
   });
-  const S = () => WS.state.updates;
+  const S = () => WS.store.machineDomain('updates');
   /** Runtime only: what this session found and how far each item has got. */
-  const rt = { status: 'idle', items: [], error: null, busy: null };
+  const fresh = () => ({ status: 'idle', items: [], error: null, busy: null });
+  const standaloneRuntime = fresh();
+  const runtime = () => WS.runtime?.hosted ? WS.store.machineRuntime('updates', fresh) : standaloneRuntime;
+
+  function startTask(task) {
+    const rt = runtime();
+    if (rt.busy) return rt.busy;
+    const machine = WS.runtime?.hosted ? WS.kvm.machine() : null;
+    const assertActive = () => {
+      if (machine && (machine !== WS.kvm.machine() || machine.getVolatile('os.updates') !== rt)) {
+        throw Object.assign(new Error('Windows Update was interrupted by a machine switch or restart.'), { code: 'OperationCanceled' });
+      }
+    };
+    const pause = async ms => {
+      await sleep(ms);
+      assertActive();
+    };
+    rt.busy = Promise.resolve().then(() => {
+      assertActive();
+      return task(rt, pause);
+    }).catch(error => {
+      rt.status = 'error';
+      rt.error = { code: error.code, error: error.message };
+      return { ok: false, ...rt.error };
+    }).finally(() => {
+      rt.busy = null;
+      if (!machine || machine === WS.kvm.machine()) emit();
+    });
+    return rt.busy;
+  }
   const listeners = [];
   const emit = () => { for (const fn of listeners) { try { fn(); } catch (e) { console.error(e); } } WS.store.changed('updates'); };
 
@@ -37,46 +66,41 @@
   function unreachable() {
     const r = WS.net.resolve('windowsupdate.microsoft.com');
     if (!r.ok) return { code: '0x8024402c', error: "We couldn't connect to the update service. We'll try again later, or you can check now. If it still doesn't work, make sure you're connected to the internet." };
-    if (WS.net.route(r.ip) !== 'routed' || !WS.state.network.lan.internet) return { code: '0x8024401c', error: "We couldn't connect to the update service. We'll try again later, or you can check now. If it still doesn't work, make sure you're connected to the internet." };
+    if (WS.net.route(r.ip) !== 'routed' || !WS.net.view().lan.internet) return { code: '0x8024401c', error: "We couldn't connect to the update service. We'll try again later, or you can check now. If it still doesn't work, make sure you're connected to the internet." };
     return null;
   }
 
-  async function check() {
-    if (rt.busy) return rt.busy;
-    rt.busy = (async () => {
+  function check() {
+    return startTask(async (rt, pause) => {
       rt.status = 'checking'; rt.error = null; emit();
-      await sleep(2500);
+      await pause(2500);
       const bad = unreachable();
       S().lastChecked = new Date().toISOString();
       if (bad) {
         rt.status = 'error'; rt.error = bad;
         wuEvent(20, `Installation Failure: Windows failed to install the following update with error ${bad.code}: Windows Update scan.`, 'Error');
-        rt.busy = null; emit();
         return { ok: false, ...bad };
       }
       const pending = S().pendingRestart;
       rt.items = CATALOG.filter(c => !done(c.kb) || pending.includes(c.kb)).map(c => ({ ...c, state: pending.includes(c.kb) ? 'restart' : 'pending', pct: 0 }));
       rt.status = pending.length ? 'restart' : rt.items.length ? 'available' : 'uptodate';
-      rt.busy = null; emit();
       return { ok: true, count: rt.items.length };
-    })();
-    return rt.busy;
+    });
   }
 
   /** Download and install everything found by the last check. */
-  async function install() {
-    if (rt.busy) return rt.busy;
-    rt.busy = (async () => {
+  function install() {
+    return startTask(async (rt, pause) => {
       const todo = rt.items.filter(i => i.state === 'pending' || i.state === 'failed');
       rt.status = 'installing'; emit();
       for (const it of todo) {
         it.state = 'downloading';
-        for (const pct of [0, 25, 60, 100]) { it.pct = pct; emit(); await sleep(700); }
+        for (const pct of [0, 25, 60, 100]) { it.pct = pct; emit(); await pause(700); }
       }
       for (const it of todo) {
         it.state = 'installing'; it.pct = 0; emit();
         wuEvent(43, `Installation Started: Windows has started installing the following update: ${it.title}`);
-        for (const pct of [10, 50, 100]) { it.pct = pct; emit(); await sleep(700); }
+        for (const pct of [10, 50, 100]) { it.pct = pct; emit(); await pause(700); }
         if (it.restart) {
           it.state = 'restart';
           if (!S().pendingRestart.includes(it.kb)) S().pendingRestart.push(it.kb);
@@ -90,11 +114,9 @@
       const restart = rt.items.some(i => i.state === 'restart');
       rt.status = restart ? 'restart' : 'uptodate';
       if (!restart) rt.items = [];
-      rt.busy = null; emit();
       if (restart && WS.shell && WS.shell.toast) WS.shell.toast({ app: 'Windows Update', title: 'Restart required', text: 'Your device needs to restart to finish installing updates. Restart outside of active hours.', action: () => WS.apps.launch('settings', { page: 'windowsupdate' }) });
       return { ok: true, restartRequired: restart };
-    })();
-    return rt.busy;
+    });
   }
 
   function finish(c) {
@@ -115,7 +137,7 @@
       if (c.build) WS.sys.update({ build: c.build });
     }
     s.pendingRestart = [];
-    rt.items = []; rt.status = 'idle';
+    reset();
     WS.store.changed('updates', 'system');
   });
 
@@ -129,17 +151,26 @@
     return { auto: true, opt, text: { 2: 'Notify for download and notify for install', 3: 'Download updates only, using Windows Update', 4: 'Install updates automatically using Windows Update', 5: 'Local admin chooses setting', 7: 'Notify for install and notify for restart' }[opt] || 'Download updates only, using Windows Update' };
   }
 
+  function reset() {
+    if (WS.runtime?.hosted) WS.kvm.machine().setVolatile('os.updates', fresh());
+    else Object.assign(standaloneRuntime, fresh());
+  }
+
   const WU = {
     CATALOG, timeScale: 1,
-    state: () => ({ status: rt.status === 'idle' && S().pendingRestart.length ? 'restart' : rt.status, lastChecked: S().lastChecked, lastInstalled: S().lastInstalled, items: rt.items.slice(), error: rt.error,
-      pendingRestart: S().pendingRestart.slice() }),
+    state() {
+      const rt = runtime(), state = S();
+      return { status: rt.status === 'idle' && state.pendingRestart.length ? 'restart' : rt.status,
+        lastChecked: state.lastChecked, lastInstalled: state.lastInstalled, items: rt.items.slice(),
+        error: rt.error, pendingRestart: state.pendingRestart.slice() };
+    },
     check, install, policy, unreachable,
     /** Installed packages, as Get-HotFix lists them: { kb, kind, installedOn (Date), by } */
-    hotfixes: () => S().installed.map(x => ({ ...x, installedOn: new Date(x.installedOn || WS.state.system.installDate) })),
+    hotfixes: () => S().installed.map(x => ({ ...x, installedOn: new Date(x.installedOn || WS.sys.view().installDate) })),
     history: () => S().history.slice(),
     onChange: fn => { listeners.push(fn); return () => listeners.splice(listeners.indexOf(fn), 1); },
     /** Forget this session's scan (a reboot does the same). */
-    reset() { rt.status = 'idle'; rt.items = []; rt.error = null; rt.busy = null; }
+    reset
   };
   WS.wu = WU;
 })();

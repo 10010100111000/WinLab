@@ -98,7 +98,7 @@
   const defaultNetbios = domain => String(domain).split('.')[0].toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 15);
 
   const hosted = () => !!(WS.directory && WS.directory.hosted());
-  const promotionPending = () => hosted() && WS.state.system.hostedPromotion?.status === 'pending';
+  const promotionPending = () => hosted() && WS.sys.view().hostedPromotion?.status === 'pending';
   let hostedPromotionBusy = false;
 
   /** The wizard's Prerequisites Check page: { errors[], warnings[] } */
@@ -106,7 +106,6 @@
     const errors = [], warnings = [];
     if (!WS.features.isInstalled('AD-Domain-Services')) errors.push('The Active Directory Domain Services role is not installed on this server.');
     if (WS.sys.isDC() && !promotionPending()) errors.push('This server is already a domain controller.');
-    if (hosted() && WS.state.ad) errors.push('The Machine contains a legacy local directory. Automatic migration to the Host directory is not supported.');
     if (WS.sys.restartPending()) errors.push('A restart is pending on this server. Restart the server before you promote it to a domain controller.');
     const dErr = validateDomainName(o.domainName);
     if (o.domainName !== undefined && dErr) errors.push(dErr);
@@ -116,7 +115,7 @@
       if (!o.safeModePassword) errors.push('You must supply a Directory Services Restore Mode (DSRM) password.');
       else if (U.checkPassword(o.safeModePassword, { minLength: hosted() ? 8 : 7 })) errors.push('Verification of the Directory Services Restore Mode (DSRM) password failed. The password does not meet the length, complexity, or history requirements of the domain.');
     }
-    if (!WS.state.system.adminPassword) errors.push('The local Administrator account becomes the domain Administrator account when you create a new domain. The new domain cannot be created because the local Administrator account password does not meet requirements.');
+    if (!hosted() && !WS.sys.view().adminPassword) errors.push('The local Administrator account becomes the domain Administrator account when you create a new domain. The new domain cannot be created because the local Administrator account password does not meet requirements.');
     warnings.push('Windows Server 2025 domain controllers have a default for the security setting named "Allow cryptography algorithms compatible with Windows NT 4.0" that prevents weaker cryptography algorithms when establishing security channel sessions.\n\nFor more information about this setting, see Knowledge Base article 942564 (http://go.microsoft.com/fwlink/?LinkId=104751).');
     if (!hosted() && !WS.net.isStatic()) warnings.push('This computer has at least one physical network adapter that does not have static IP address(es) assigned to its IP Properties. If both IPv4 and IPv6 are enabled for a network adapter, both IPv4 and IPv6 static IP addresses should be assigned to both IPv4 and IPv6 Properties of the physical network adapter. Such static IP address(es) assignment should be done to all the physical network adapters for reliable Domain Name System (DNS) operation.');
     if (o.installDns !== false) warnings.push('A delegation for this DNS server cannot be created because the authoritative parent zone cannot be found or it does not run Windows DNS server. If you are integrating with an existing DNS infrastructure, you should manually create a delegation to this DNS server in the parent zone to ensure reliable name resolution from outside the domain "' + (o.domainName || '') + '". Otherwise, no action is required.');
@@ -142,8 +141,7 @@
       }
     }
     if (o.safeModePassword !== undefined && String(o.safeModePassword).length > 1024) errors.push('The DSRM password is too long.');
-    if (String(WS.state.system.adminPassword || '').length < 8) errors.push('The initial Administrator password must contain at least eight characters.');
-    if (o.installDns !== false) warnings.push('Hosted promotion registers the first DC in Directory-backed DNS zones. Secure dynamic updates and actual LDAP/Kerberos protocol services are not implemented yet.');
+    if (!promotionAdministratorPassword()) errors.push('Sign in as the lab’s local Administrator before promoting the server.');
     if (errors.length) return check;
     const request = {
       domainDnsName: String(o.domainName).trim().replace(/\.$/, '').toLowerCase(),
@@ -156,7 +154,7 @@
     try {
       await WS.runtime.publishMachineFactsAndWait();
       const preflight = await WS.directory.preflight(request);
-      const pending = WS.state.system.hostedPromotion;
+      const pending = WS.sys.view().hostedPromotion;
       if (preflight.result.mode === 'resume') {
         const { domain, domainController: dc } = preflight.result;
         if (dc.promotionState === 'active' && !promotionPending()) {
@@ -176,10 +174,19 @@
     }
   }
 
+  function promotionAdministratorPassword() {
+    const preset = WS.runtime.autoLogon;
+    const session = WS.session;
+    if (session?.loggedIn && /-500$/.test(session.principalSid || '') && preset?.username.toLowerCase() === 'administrator') {
+      return preset.password;
+    }
+    return null;
+  }
+
   async function installHostedForest(o) {
     if (hostedPromotionBusy) return { ok: false, code: 'PromotionInProgress', error: 'A promotion is already running.' };
     hostedPromotionBusy = true;
-    const sys = WS.state.system;
+    const administratorPassword = promotionAdministratorPassword();
     try {
       const check = await checkForestPrerequisites(o);
       if (check.errors.length) return { ok: false, code: 'Prerequisites', error: check.errors[0], errors: check.errors, warnings: check.warnings };
@@ -195,12 +202,7 @@
         throw fail('PromotionContract', 'The Host did not return the provisioned domain and domain controller references.');
       }
 
-      // Only machine-local configuration and Host references are persisted in
-      // the provider snapshot. No domain object, SID allocator, GPO tree or
-      // DSRM secret is copied into WS.state.ad or the local file system.
-      // Keep a local reference: Host machine projections may rewrite
-      // sys.hostedPromotion while promotion awaits below, so completion must
-      // re-assert this record instead of assuming it still exists.
+      // Persist the promotion reference on the machine so interrupted activation can resume.
       const promotion = {
         status: 'pending', domainId: domain.id, domainControllerId: dc.id,
         dnsName: domain.dnsName, netbiosName: domain.netbiosName
@@ -208,10 +210,8 @@
       WS.kvm.machine().setDomain(domain.dnsName);
       WS.sys.update({ hostedPromotion: promotion });
       WS.store.machineDomain('firewall').networkCategory = 'DomainAuthenticated';
-      for (const name of ['NTDS', 'Kdc', 'ADWS', 'DFSR', 'IsmServ']) {
-        if (!WS.svc.isRunning(name)) await WS.svc.reset(name);
-      }
-      WS.svc.setStartup('Netlogon', 'Automatic');
+      const netlogon = WS.svc.setStartup('Netlogon', 'Automatic');
+      if (!netlogon.ok) throw new Error(netlogon.error);
       for (const name of ['NTDS', 'Kdc', 'ADWS', 'Netlogon']) {
         const result = await WS.svc.start(name);
         if (!result.ok) throw new Error(result.error || ('Could not start ' + name));
@@ -238,17 +238,20 @@
         if (!endpoint?.interfaceId || !endpoint.address) {
           throw fail('PromotionContract', 'The Host did not return a registered DNS endpoint for this domain controller.');
         }
-        await WS.net.shared.setDns(endpoint.interfaceId, { dnsServers: [endpoint.address] });
+        const nic = WS.net.adapters().find(adapter => adapter.ip === endpoint.address);
+        if (!nic) throw fail('PromotionContract', 'The registered DNS endpoint is not assigned to this machine.');
+        const configured = WS.net.setDnsServers(nic.interfaceId, [endpoint.address]);
+        if (!configured.ok) throw fail(configured.code || 'PromotionDns', configured.error);
       }
       try {
         // Match the existing standalone simulator's initial Administrator
         // behavior without creating a local copy of the Host directory.
-        await D.initializeAdministrator(sys.adminPassword, directoryRevision);
+        await D.initializeAdministrator(administratorPassword, directoryRevision);
       } catch (cause) {
         if (!resuming || cause.code !== 'DIRECTORY_NOT_AUTHORIZED') throw cause;
         // A previous attempt may have committed the initial verifier but lost
         // its response. Prove that the password is already valid; never reset it.
-        await D.signIn('Administrator', sys.adminPassword);
+        await D.signIn('Administrator', administratorPassword);
         await D.signOut();
       }
 
@@ -259,7 +262,7 @@
       WS.store.changed('system', 'features', 'services');
       if (await WS.store.save() === false) {
         promotion.status = 'pending';
-        WS.sys.update({ hostedPromotion: promotion, pendingReboot: WS.state.system.pendingReboot.filter(tag => tag !== 'adds') });
+        WS.sys.update({ hostedPromotion: promotion, pendingReboot: WS.sys.view().pendingReboot.filter(tag => tag !== 'adds') });
         throw new Error('The Host could not persist the completed Machine configuration. Resume promotion to verify the existing Forest.');
       }
       if (!o.noReboot) setTimeout(() => WS.shell.restart(), 0);

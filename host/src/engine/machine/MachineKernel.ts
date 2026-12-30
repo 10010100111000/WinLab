@@ -21,6 +21,7 @@ export interface MachineIdentity {
 
 export interface RolePluginDefinition {
   readonly id: string;
+  readonly aliases?: readonly string[];
   readonly displayName: string;
   readonly description?: string;
   readonly services?: readonly ServicePluginDefinition[];
@@ -290,6 +291,10 @@ export class MachineKernel {
 
   hasRole(roleId: string): boolean {
     return this.installedRoleIds.has(roleId.trim().toLowerCase());
+  }
+
+  listRoleNames(): string[] {
+    return [...new Set(this.listRoles().flatMap(id => [id, ...(this.mountedRoles.get(id)?.aliases ?? [])]))];
   }
 
   listRoles(): string[] {

@@ -30,7 +30,7 @@
     for (const fn of hooks[kind]) { try { fn(id, C.get(id)); } catch (e) { console.error('feature ' + kind + ' hook failed', id, e); } }
   }
 
-  const st = () => WS.state.features;
+  const st = () => WS.runtime?.hosted ? machineView() : WS.state.features;
   const roleId = id => window.__WINLAB_KVM__?.registry.getRolePlugin(id)?.id || id;
   const isInstalled = id => WS.runtime?.hosted ? !!WS.kvm.machine()?.hasRole(roleId(id)) : !!st().installed[id];
   function machineView() {
@@ -121,7 +121,7 @@
   function install(ids, opts = {}) {
     const p = plan(ids, opts);
     if ([...p.all].some(id => id === 'Hyper-V' || id.startsWith('Hyper-V-') || id.startsWith('RSAT-Hyper-V'))) {
-      return { ok: false, error: 'NotSupported: Hyper-V simulation is outside the scope of this lab platform.' };
+      return { ok: false, code: 'NotSupported', error: 'NotSupported: Hyper-V simulation is outside the scope of this lab platform.' };
     }
     if (p.missing.length) return { ok: false, error: `ArgumentNotValid: The role, role service, or feature name is not valid: '${p.missing.join("', '")}'. The name was not found.` };
     if (!p.toInstall.length) return { ok: true, success: true, restartNeeded: 'No', exitCode: 'NoChangeNeeded', featureResult: [] };

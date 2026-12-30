@@ -657,7 +657,9 @@
     }
     if (shellUp) { renderDesktop(); renderTaskbar(); }
     // Server Manager opens at sign-in, as on a real server (unless its Properties or Group Policy say not to)
-    if (!(WS.state.servermanager && WS.state.servermanager.noAutoStart) && !gpOn('computer', 'DoNotOpenAtLogon')) WS.apps.launch('servermanager');
+    const kind = WS.runtime?.initPayload?.machineKind;
+    if ((!kind || kind === 'windows-server') && !WS.state.servermanager?.noAutoStart
+      && !gpOn('computer', 'DoNotOpenAtLogon')) WS.apps.launch('servermanager');
     if (WS.labs && WS.labs.active()) WS.apps.launch('lab');
   }
 
@@ -1123,6 +1125,7 @@
   function signOut() { autoLogonPending = false; WS.wm.closeAll(); if (WS.proc) WS.proc.onLogoff(); if (WS.netuse) WS.netuse.onLogoff(); WS.session.resume = false; lock(); }
 
   async function shutdown(restart, reason) {
+    const machine = WS.runtime?.hosted ? WS.kvm.machine() : null;
     closeFlyouts();
     WS.sys.onShutdown(restart, reason);
     if (WS.runtime && WS.runtime.hosted) {
@@ -1130,6 +1133,9 @@
       if (saved === false) {
         throw new Error('The Host could not persist the Machine before shutdown.');
       }
+      if (machine !== WS.kvm.machine()) return;
+      if (WS.directory?.available()) await WS.directory.signOut();
+      if (machine !== WS.kvm.machine()) return;
     }
     publishRuntimeLifecycle('stopping', restart ? 'restarting' : 'off', restart ? 'restart-requested' : 'shutdown-requested');
     WS.wm.closeAll();
@@ -1137,6 +1143,11 @@
     document.getElementById('taskbar').style.display = 'none';
     showOverlay('boot', h('div.status', restart ? 'Restarting…' : 'Shutting down…'));
     await U.sleep(1800);
+    if (machine) {
+      if (restart) await machine.reboot();
+      else await machine.shutdown();
+      if (machine !== WS.kvm.machine()) return;
+    }
     if (restart) return boot();
     poweredOff();
   }

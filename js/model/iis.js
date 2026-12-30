@@ -41,7 +41,7 @@
   WS.store.init('iis', s => { s.iis = null; });
   WS.store.init('certs', s => { s.certs = { my: [], webhosting: [] }; });
 
-  const st = () => WS.state.iis;
+  const st = () => WS.store.machineDomain('iis');
   const installed = () => !!st() && WS.features.isInstalled('Web-Server');
   const lc = s => String(s == null ? '' : s).toLowerCase();
   const same = (a, b) => lc(a) === lc(b);
@@ -70,7 +70,7 @@
     WS.fs.ensureDir('C:\\inetpub\\temp\\appPools');
   }
   WS.features.on('install', id => {
-    if (id === 'Web-Server') { if (!WS.state.iis) WS.state.iis = fresh(); layDown(); commit(); }
+    if (id === 'Web-Server') { if (!WS.store.machineDomain('iis')) WS.store.setMachineDomain('iis', fresh()); layDown(); commit(); }
     if (id === 'Web-Asp-Net45' && st()) {
       const d = st().server.defaultDocument;
       if (!d.files.some(f => same(f, 'default.aspx'))) d.files.push('default.aspx');
@@ -80,8 +80,8 @@
   });
   WS.features.on('uninstall', id => {
     if (id === 'Web-Server') {
-      WS.state.iis = null;
-      workers = {};
+      WS.store.setMachineDomain('iis', null);
+      clearWorkers();
       WS.store.changed('iis');
       syncHostedHttpService();
     }
@@ -90,8 +90,8 @@
     if (serviceName === 'W3SVC' || serviceName === 'WAS') syncHostedHttpService();
   });
   WS.sys.on('boot', () => {
-    workers = {};
-    if (WS.features.isInstalled('Web-Server')) { if (!WS.state.iis) WS.state.iis = fresh(); layDown(); }
+    clearWorkers();
+    if (WS.features.isInstalled('Web-Server')) { if (!WS.store.machineDomain('iis')) WS.store.setMachineDomain('iis', fresh()); layDown(); }
     syncHostedHttpService();
   });
 
@@ -335,7 +335,7 @@
     const p = pool(name);
     if (!p) return notFoundPool(name);
     st().pools.splice(st().pools.indexOf(p), 1);
-    delete workers[lc(p.name)];
+    delete workers()[lc(p.name)];
     commit();
     return { ok: true };
   }
@@ -347,7 +347,7 @@
       if (!nn || POOL_BAD.test(nn)) return fail('InvalidName', 'The application pool name contains invalid characters.');
       if (pool(nn)) return fail('Exists', 'An application pool with this name already exists.');
       for (const { app } of appsUsing(p.name)) app.pool = nn;
-      delete workers[lc(p.name)];
+      delete workers()[lc(p.name)];
       p.name = nn;
     }
     for (const k of ['runtime', 'pipeline', 'identity', 'autoStart']) if (o[k] != null) p[k] = o[k];
@@ -370,7 +370,7 @@
     if (!was()) return fail('ServiceStopped', 'The Windows Process Activation Service (WAS) is stopped. Application pools cannot be started unless the Windows Process Activation Service (WAS) is running.');
     if (p.state === 'Stopped') return fail('AlreadyStopped', 'The object identifier does not represent a valid object. (Exception from HRESULT: 0x800710D8)');
     p.state = 'Stopped'; p.autoStart = false;
-    delete workers[lc(p.name)];
+    delete workers()[lc(p.name)];
     commit();
     return { ok: true };
   }
@@ -384,29 +384,34 @@
   }
 
   /* ---------------- worker processes (w3wp.exe, started on demand, one per pool) ---------------- */
-  let workers = {}; // pool (lower case) -> { gen, requests, started }
+  let standaloneWorkers = {};
+  const workers = () => WS.runtime?.hosted ? WS.store.machineRuntime('iis.workers', () => ({})) : standaloneWorkers;
+  function clearWorkers() {
+    if (WS.runtime?.hosted) WS.kvm.machine().setVolatile('os.iis.workers', {});
+    else standaloneWorkers = {};
+  }
   let quiet = 0;   // silently(): lab checks make requests without starting workers or writing logs (which would re-trigger the checks)
   function silently(fn) { quiet++; try { return fn(); } finally { quiet--; } }
   const workerKey = (p, w) => `w3wp:${lc(p.name)}:${w.gen}`;
-  function recycleWorker(p) { const w = workers[lc(p.name)]; if (w) workers[lc(p.name)] = { gen: w.gen + 1, requests: 0, started: Date.now() }; }
+  function recycleWorker(p) { const w = workers()[lc(p.name)]; if (w) workers()[lc(p.name)] = { gen: w.gen + 1, requests: 0, started: Date.now() }; }
   /** The pool's worker, started for a request if it isn't running (a killed one is replaced). */
   function ensureWorker(p) {
     if (quiet) return null;
-    let w = workers[lc(p.name)];
+    let w = workers()[lc(p.name)];
     if (w && WS.proc && WS.proc.isDead(workerKey(p, w))) w = null;
-    if (!w) { const prev = Object.values(workers).reduce((m, x) => Math.max(m, x.gen), 0); w = workers[lc(p.name)] = { gen: prev + 1, requests: 0, started: Date.now() }; WS.store.changed('processes'); }
+    if (!w) { const prev = Object.values(workers()).reduce((m, x) => Math.max(m, x.gen), 0); w = workers()[lc(p.name)] = { gen: prev + 1, requests: 0, started: Date.now() }; WS.store.changed('processes'); }
     w.requests++;
     return w;
   }
   function workerList() {
     if (!installed() || !was() || !WS.proc) return [];
     const procs = WS.proc.list();
-    return pools().filter(p => workers[lc(p.name)] && p.state === 'Started').map(p => ({ pool: p, proc: procs.find(x => x.key === workerKey(p, workers[lc(p.name)])) })).filter(x => x.proc);
+    return pools().filter(p => workers()[lc(p.name)] && p.state === 'Started').map(p => ({ pool: p, proc: procs.find(x => x.key === workerKey(p, workers()[lc(p.name)])) })).filter(x => x.proc);
   }
   if (WS.proc && WS.proc.addSource) WS.proc.addSource(add => {
     if (!installed() || !was()) return;
     for (const p of st().pools) {
-      const w = workers[lc(p.name)];
+      const w = workers()[lc(p.name)];
       if (!w || p.state !== 'Started') continue;
       add(workerKey(p, w), { image: 'w3wp.exe', path: INETSRV + '\\w3wp.exe', description: 'IIS Worker Process', user: p.name, accountDomain: 'IIS APPPOOL', kind: 'background', cpuBase: 0.05, memBase: 9800 + Math.min(w.requests, 40) * 60,
         threads: 22, handles: 610, parentKey: 'svc:WAS', iisPool: p.name,
@@ -751,7 +756,7 @@
   /* ================================================================ iisreset */
   async function reset(mode = 'restart') {
     if (!installed()) return NOT_INSTALLED();
-    if (mode === 'stop' || mode === 'restart') { WS.svc.stop('W3SVC'); WS.svc.stop('WAS'); workers = {}; }
+    if (mode === 'stop' || mode === 'restart') { WS.svc.stop('W3SVC'); WS.svc.stop('WAS'); clearWorkers(); }
     if (mode === 'start' || mode === 'restart') { WS.svc.start('WAS'); WS.svc.start('W3SVC'); }
     WS.store.changed('iis');
     return { ok: true };
@@ -760,20 +765,21 @@
   /* ================================================================ certificates (LocalMachine\My and \WebHosting) */
   const STORES = { my: 'Personal', webhosting: 'Web Hosting' };
   const certStore = name => { const k = lc(name || 'my').replace(/^.*\\/, '').replace(/\s+/g, ''); return k === 'personal' ? 'my' : k; };
+  const certificateStores = () => WS.store.machineDomain('certs');
   const certs = {
     STORES,
-    list(store) { const c = WS.state.certs; return store ? (c[certStore(store)] || []).slice() : [...c.my, ...c.webhosting]; },
+    list(store) { const c = certificateStores(); return store ? (c[certStore(store)] || []).slice() : [...c.my, ...c.webhosting]; },
     get(thumb) { const t = String(thumb || '').replace(/\s/g, '').toUpperCase(); return certs.list().find(c => c.thumbprint === t) || null; },
-    storeOf(thumb) { const c = certs.get(thumb); return c ? (WS.state.certs.webhosting.includes(c) ? 'webhosting' : 'my') : null; },
+    storeOf(thumb) { const c = certs.get(thumb); return c ? (certificateStores().webhosting.includes(c) ? 'webhosting' : 'my') : null; },
     /** IIS Manager's Create Self-Signed Certificate (subject = the computer's FQDN) or New-SelfSignedCertificate -DnsName. */
     createSelfSigned(o = {}) {
       const store = certStore(o.store);
-      if (!WS.state.certs[store]) return fail('InvalidStore', `Cannot find path 'Cert:\\LocalMachine\\${o.store}' because it does not exist.`);
+      if (!certificateStores()[store]) return fail('InvalidStore', `Cannot find path 'Cert:\\LocalMachine\\${o.store}' because it does not exist.`);
       const names = (o.dnsNames && o.dnsNames.length ? o.dnsNames : [WS.sys.fqdn().toLowerCase()]).map(String);
       const now = new Date(), until = new Date(now.getTime() + 365 * 864e5);
       const cert = { thumbprint: Array.from({ length: 40 }, () => '0123456789ABCDEF'[U.randInt(0, 15)]).join(''), subject: 'CN=' + names[0], issuer: 'CN=' + names[0], friendlyName: o.friendlyName || '',
         dnsNames: names, notBefore: now.toISOString(), notAfter: until.toISOString(), selfSigned: true, serial: Array.from({ length: 32 }, () => '0123456789abcdef'[U.randInt(0, 15)]).join('') };
-      WS.state.certs[store].push(cert);
+      certificateStores()[store].push(cert);
       WS.store.changed('certs');
       return { ok: true, cert };
     },
@@ -781,7 +787,7 @@
     remove(thumb) {
       const c = certs.get(thumb);
       if (!c) return fail('NotFound', 'The certificate was not found.');
-      for (const k of Object.keys(STORES)) WS.state.certs[k] = WS.state.certs[k].filter(x => x !== c);
+      for (const k of Object.keys(STORES)) certificateStores()[k] = certificateStores()[k].filter(x => x !== c);
       WS.store.changed('certs');
       return { ok: true };
     },

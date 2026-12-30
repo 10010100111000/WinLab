@@ -197,36 +197,6 @@
     if (a.ok === false) return !r.ok || r.status >= 400;
     return r.ok && r.status === (a.status || 200) && (!a.contains || String(r.body).toLowerCase().includes(String(a.contains).toLowerCase()));
   });
-  // Hyper-V: virtual switches, VMs and virtual hard disks
-  helper('vmSwitch', a => {
-    const s = WS.hv && WS.hv.switch(a.name);
-    if (a.exists === false) return !s;
-    return !!s && (a.type == null || same(s.type, a.type)) && (a.adapter == null || same(s.adapter, a.adapter)) && (a.allowManagementOS == null || s.allowManagementOS === !!a.allowManagementOS);
-  });
-  helper('vm', a => {
-    const v = WS.hv && WS.hv.vm(a.name);
-    if (a.exists === false) return !v;
-    if (!v) return false;
-    const pathIn = (p, base) => !!p && WS.fs.full(p).toLowerCase().startsWith(WS.fs.full(base).toLowerCase().replace(/\\+$/, '') + '\\');
-    if (a.generation != null && v.generation !== +a.generation) return false;
-    if (a.state != null && !same(v.state, a.state)) return false;
-    if (a.memoryStartupMB != null && v.memory.startup !== +a.memoryStartupMB) return false;
-    if (a.maxStartupMB != null && v.memory.startup > +a.maxStartupMB) return false;
-    if (a.dynamicMemory != null && v.memory.dynamic !== !!a.dynamicMemory) return false;
-    if (a.cpu != null && v.cpu.count !== +a.cpu) return false;
-    if (a.switch != null && !v.nics.some(n => same(n.switch, a.switch))) return false;
-    if (a.pathUnder != null && !pathIn(v.path + '\\x', a.pathUnder)) return false;
-    if (a.disk && !v.disks.some(d => { const x = d.path && WS.hv.vhd(d.path); return x && (a.disk.type == null || same(x.type, a.disk.type)) && (a.disk.format == null || same(x.format, a.disk.format)) && (a.disk.minSizeGB == null || x.size >= a.disk.minSizeGB * 1024 ** 3) && (a.disk.pathUnder == null || pathIn(x.path, a.disk.pathUnder)); })) return false;
-    if (a.osInstalled != null && !!WS.hv.guestOs(v) !== !!a.osInstalled) return false;
-    if (a.setupDone != null && !!(WS.hv.guestOs(v) || {}).setupDone !== !!a.setupDone) return false;
-    if (a.ipInSubnet != null) { const ip = WS.hv.guestIps(v, 0)[0]; const [net, pre] = String(a.ipInSubnet).split('/'); if (!ip || !WS.util.inSubnet(ip, net, +pre || 24)) return false; }
-    if (a.checkpoint != null && !v.checkpoints.some(c => same(c.name, a.checkpoint))) return false;
-    if (a.autoStart != null && !same(v.autoStart, a.autoStart)) return false;
-    if (a.autoStop != null && !same(v.autoStop, a.autoStop)) return false;
-    if (a.secureBoot != null && v.firmware.secureBoot !== !!a.secureBoot) return false;
-    return true;
-  });
-  helper('vhd', a => { const x = WS.hv && WS.hv.vhd(a.path); return a.exists === false ? !x : !!x && WS.fs.exists(x.path) && (a.type == null || same(x.type, a.type)) && (a.format == null || same(x.format, a.format)) && (a.minSizeGB == null || x.size >= a.minSizeGB * 1024 ** 3); });
   helper('startupApp', a => { const e = WS.proc.startupApps().find(x => same(x.name, a.name) || same(x.id, a.name)); return a.exists === false ? !e : !!e && (a.enabled == null || e.enabled === a.enabled); });
   helper('service', a => { const s = WS.svc.get(a.name); return !!s && (a.status == null || same(s.status, a.status)) && (a.startup == null || same(s.startType, a.startup) || same(s.startup, a.startup)); });
   helper('adapter', a => {

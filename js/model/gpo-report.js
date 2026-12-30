@@ -91,7 +91,7 @@
   /* ---------------------------------------------------------------- GPO report */
   function reportBody(x) {
     const g = G.get(x); if (!g) return '';
-    const ad = WS.state.ad;
+    const ad = WS.ad.domain() ? { domain: WS.ad.domain(), netbios: WS.ad.netbios() } : null;
     const links = G.links(g);
     const general = sec(2, 'Details', kv([
       ['Domain', ad.domain], ['Owner', G.principal(g.owner).name], ['Created', when(g.created)], ['Modified', when(g.modified)],
@@ -122,7 +122,7 @@
           + sec(2, 'Settings', settingsBlocks(settingRows(report.settings, side), report.registry, true)));
       }).join('') + '</div>';
     }
-    const ad = WS.state.ad;
+    const ad = WS.ad.domain() ? { domain: WS.ad.domain(), netbios: WS.ad.netbios() } : null;
     const part = (s, label) => {
       const r = rs[s];
       if (!r) return '';
@@ -187,7 +187,7 @@
   }
   function reportXml(x) {
     const g = G.get(x); if (!g) return '';
-    const ad = WS.state.ad;
+    const ad = WS.ad.domain() ? { domain: WS.ad.domain(), netbios: WS.ad.netbios() } : null;
     return `<?xml version="1.0" encoding="utf-16"?>\r\n<GPO xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">\r\n` +
       `  <Identifier>\r\n    <Identifier xmlns="http://www.microsoft.com/GroupPolicy/Types">${g.id}</Identifier>\r\n    <Domain xmlns="http://www.microsoft.com/GroupPolicy/Types">${ad.domain}</Domain>\r\n  </Identifier>\r\n` +
       `  <Name>${xesc(g.name)}</Name>\r\n  <IncludeComments>true</IncludeComments>\r\n  <CreatedTime>${g.created}</CreatedTime>\r\n  <ModifiedTime>${g.modified}</ModifiedTime>\r\n  <ReadTime>${new Date().toISOString()}</ReadTime>\r\n` +

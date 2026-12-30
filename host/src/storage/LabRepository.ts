@@ -378,6 +378,11 @@ export function migrateLabRecord(raw: unknown): { value: unknown; changed: boole
 
 export class LabRepository {
   private dbPromise: Promise<IDBDatabase> | null = null;
+  private readonly runtimeProjections = new Map<string, (lab: LabRecord) => void>();
+
+  setRuntimeProjection(labId: string, project: (lab: LabRecord) => void): void {
+    this.runtimeProjections.set(labId, project);
+  }
 
   async close(): Promise<void> {
     if (this.dbPromise) {
@@ -479,6 +484,7 @@ export class LabRepository {
           }
           result = parsed.data as LabRecord;
           if (migrated.changed) store.put(result);
+          this.runtimeProjections.get(labId)?.(result);
         } catch (error) {
           failure = error instanceof Error ? error : new Error(String(error));
           try { transaction.abort(); } catch { /* transaction may already be inactive */ }
@@ -523,6 +529,7 @@ export class LabRepository {
         try {
           const migrated = migrateLabRecord(request.result);
           const lab = LabRecordSchema.parse(migrated.value) as LabRecord;
+          this.runtimeProjections.get(labId)?.(lab);
           const result = mutate(lab);
           output = result.value;
           if (result.changed || migrated.changed) {

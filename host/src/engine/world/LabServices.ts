@@ -26,6 +26,8 @@ import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { buildLabRecordFromSpec } from '../provisioning/LabProvisioner';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { LabWorld } from './LabWorld';
+import { projectLiveMachineFacts } from './projectLiveMachineFacts';
+import { NETLOGON_RPC_PORT, registerDirectoryNetlogonEndpoint } from '../protocol/NetlogonRpcEngine';
 import { handleDirectoryEngineRequest } from './handlers/directoryHandler';
 import { handleMachineEngineRequest } from './handlers/machineHandler';
 import { handleProtocolEngineRequest } from './handlers/protocolHandler';
@@ -74,10 +76,14 @@ export class LabServices {
   private readonly sessions = new Map<string, PerMachineSessionState>();
   private readonly readyPromise: Promise<void>;
   private requestCounter = 0;
+  private readonly netlogonEndpoints = new Map<string, () => void>();
+  private netlogonRegistration = Promise.resolve();
 
   constructor(world: LabWorld, repository: LabRepository, spec?: LabPackageSpec) {
     this.world = world;
     this.repository = repository;
+    repository.setRuntimeProjection(world.id, lab => projectLiveMachineFacts(world, lab));
+    const computerName = (machineId: string) => world.getMachine(machineId)?.identity.computerName;
     this.secretVault = new SecretVault();
     this.kerberosKeyVault = new KerberosKeyVault();
     this.machineTrustVault = new MachineTrustVault();
@@ -122,7 +128,9 @@ export class LabServices {
       repository,
       this.cldapLocator,
       this.authenticationEngine,
-      this.machineTrustVault
+      this.machineTrustVault,
+      undefined,
+      computerName
     );
     this.kerberosTicketCacheService = new KerberosTicketCacheService(
       repository,
@@ -188,6 +196,40 @@ export class LabServices {
 
   async ensureReady(): Promise<void> {
     await this.readyPromise;
+  }
+
+  private ensureNetlogonEndpoints(): Promise<void> {
+    const registration = this.netlogonRegistration.then(async () => {
+      const lab = await this.repository.getLab(this.world.id);
+      const bindings = Object.values(lab.runtimeState.domainControllers)
+        .filter(dc => dc.promotionState === 'active' && dc.ntdsServiceState === 'running'
+          && lab.runtimeState.machineCapabilities[dc.machineId]?.windowsServices.Netlogon === 'running')
+        .flatMap(dc => Object.values(lab.runtimeState.machineNetworks[dc.machineId]?.interfaces ?? {})
+          .filter(nic => nic.adminState === 'up')
+          .flatMap(nic => nic.addresses.map(({ address }) => ({
+            labId: this.world.id, machineId: dc.machineId, domainControllerId: dc.id,
+            interfaceId: nic.interfaceId, address, port: NETLOGON_RPC_PORT
+          }))));
+      const endpointKey = (binding: typeof bindings[number]) =>
+        JSON.stringify([binding.domainControllerId, binding.interfaceId, binding.address]);
+      const desired = new Set(bindings.map(endpointKey));
+      for (const [key, close] of this.netlogonEndpoints) {
+        if (desired.has(key)) continue;
+        close();
+        this.netlogonEndpoints.delete(key);
+      }
+      for (const binding of bindings) {
+        const key = endpointKey(binding);
+        if (this.netlogonEndpoints.has(key)) continue;
+        const close = await registerDirectoryNetlogonEndpoint(
+          this.rpcEndpointRegistry, this.repository, this.machineTrustVault, binding, undefined, undefined,
+          machineId => this.world.getMachine(machineId)?.identity.computerName
+        );
+        this.netlogonEndpoints.set(key, close);
+      }
+    });
+    this.netlogonRegistration = registration.then(() => {}, () => {});
+    return registration;
   }
 
   private getMachineSessionState(machineId: string): PerMachineSessionState {
@@ -315,7 +357,7 @@ export class LabServices {
         sessionState.ldapConnection = conn;
       },
       clearLdapConnection,
-      ensureNetlogonEndpoints: async () => {},
+      ensureNetlogonEndpoints: () => this.ensureNetlogonEndpoints(),
       ensureDrsuapiEndpoints: async () => {},
       resolveDomainKeyVaultScope,
       stripHostOnlyDirectoryFields,

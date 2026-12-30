@@ -289,9 +289,9 @@
       group(card({ title: 'Lab Guide', desc: 'Banners, Sounds', icon: I.lab }), card({ title: 'Windows Update', desc: 'Banners, Sounds', icon: 'windowsupdate' }))];
   };
   RENDER.power = ctx => {
-    const p = WS.state.personal.power = WS.state.personal.power || { screen: '10', sleep: 'never' };
+    const p = WS.personal.power();
     const opts = [['1', '1 minute'], ['5', '5 minutes'], ['10', '10 minutes'], ['15', '15 minutes'], ['30', '30 minutes'], ['60', '1 hour'], ['never', 'Never']];
-    const save = (k, v) => { p[k] = v; WS.store.changed('personal'); };
+    const save = (k, v) => WS.personal.set({ power: { [k]: v } });
     return [h3('Screen and sleep'), group(
       card({ title: 'When plugged in, turn off my screen after', icon: 'power', right: select(opts, p.screen, v => save('screen', v), { field: 'screen' }) }),
       card({ title: 'When plugged in, put my device to sleep after', icon: 'power', right: select(opts, p.sleep, v => save('sleep', v), { field: 'sleep' }) }))];

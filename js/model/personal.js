@@ -39,7 +39,8 @@
     };
   });
 
-  const P = () => WS.state.personal;
+  const POWER_DEFAULTS = { screen: '10', sleep: 'never' };
+  const P = () => WS.store.machineDomain('personal');
   const pol = (key, side = 'user') => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   /** Group Policy that locks a preference (Settings shows "Some of these settings are managed by your organization"). */
   function managed(key) {
@@ -71,6 +72,7 @@
       if (!SIZES.includes(d.iconSize) || !SORT.includes(d.sortBy)) return { ok: false, error: 'That desktop view is not available.' };
       p.desktop = d;
     }
+    if (patch.power) p.power = { ...power(), ...patch.power };
     if (patch.snap) p.snap = { ...snap(), ...patch.snap };
     for (const k of ['mode', 'appMode', 'accent', 'accentOnTaskbar', 'transparency', 'taskbarAlign', 'taskbarSearch', 'notifications', 'dnd']) if (patch[k] !== undefined) p[k] = patch[k];
     if (p.mode === 'light') p.accentOnTaskbar = false; // only available in dark mode, as on Windows
@@ -95,7 +97,7 @@
 
   /** Push the preferences onto the page (theme attributes, accent, wallpaper). Safe to call any time. */
   function apply() {
-    if (typeof document === 'undefined' || !WS.state || !WS.state.personal) return;
+    if (typeof document === 'undefined' || !WS.state || (WS.runtime?.hosted && !WS.kvm.machine())) return;
     const p = P(), root = document.documentElement;
     root.dataset.theme = p.mode;
     root.dataset.appsTheme = p.appMode;
@@ -116,6 +118,7 @@
   }
 
   /** Snap preferences (older saved states have none: they get the defaults). */
+  const power = () => ({ ...POWER_DEFAULTS, ...P().power });
   const snap = () => ({ ...SNAP_DEFAULTS, ...(P().snap || {}) });
 
   /** The Run box remembers what was typed, newest first (HKCU\...\Explorer\RunMRU keeps 26). */
@@ -129,5 +132,5 @@
 
   WS.store.on('change:personal', apply);
   WS.store.on('change:gpresult', apply);
-  WS.personal = { PICTURES, COLORS, DEFAULT_ACCENT, SNAP_DEFAULTS, get: () => P(), set, snap, managed, policyWallpaper, background, backgroundCss, apply, shade, addRun };
+  WS.personal = { PICTURES, COLORS, DEFAULT_ACCENT, SNAP_DEFAULTS, get: () => P(), set, snap, power, managed, policyWallpaper, background, backgroundCss, apply, shade, addRun };
 })();

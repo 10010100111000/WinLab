@@ -33,6 +33,7 @@
     if (!kvm || !machine) return null;
     return {
       labId: kvm.labId,
+      machineKind: machine.kind,
       machineId: machine.id,
       runtimeId: `kvm-${machine.id}`,
       labCapabilities: [...kvm.getCapabilities()],
@@ -53,8 +54,9 @@
     return cred ? { username: cred.username, password: cred.password } : null;
   }
 
-  const pluginDomains = ['fs', 'registry', 'events', 'dhcp', 'security', 'local', 'firewall', 'domainLogonCache', 'smb', 'netuse'];
-  const domains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', ...pluginDomains]);
+  const pluginDomains = ['fs', 'registry', 'events', 'dhcp', 'security', 'local', 'firewall', 'domainLogonCache', 'smb', 'netuse',
+    'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates'];
+  const domains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', ...pluginDomains]);
   function desktopState(state) {
     return structuredClone(Object.fromEntries(Object.keys(state || {})
       .filter(key => !domains.has(key)).map(key => [key, state[key]])));

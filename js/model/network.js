@@ -46,7 +46,7 @@
     applyDhcp(s.network.adapters[0], s.network);
   });
 
-  const net = () => WS.runtime?.hosted ? machineView() : WS.state.network;
+  const net = () => WS.runtime?.hosted ? machineView() : WS.store.machineDomain('network');
   const hooks = [];
   function changed(a) { WS.store.changed('network'); for (const fn of hooks) { try { fn(a); } catch (e) { console.error(e); } } }
 
@@ -367,8 +367,8 @@
     return a ? a.dnsServers.slice() : [];
   }
   function suffixes() {
-    const s = WS.state.system;
-    return [s.domain, adapter().dnsSuffix].filter(Boolean).map(x => x.toLowerCase());
+    const s = WS.sys.view();
+    return [s.domain, adapter()?.dnsSuffix].filter(Boolean).map(x => x.toLowerCase());
   }
 
   /** resolve(name) -> { ok, name, ip, addresses, source: 'literal'|'local'|'hosts'|'dns'|'llmnr', server, error: 'notfound'|'timeout' } */
@@ -449,7 +449,7 @@
 
   /** Everything ipconfig /all prints, as data. */
   function ipconfig() {
-    const s = WS.state.system;
+    const s = WS.sys.view();
     return {
       hostName: s.computerName, primarySuffix: s.domain || '', nodeType: 'Hybrid', ipRouting: false, winsProxy: false,
       searchList: suffixes(),
@@ -511,12 +511,22 @@
       operation,
       target: { machineId: identity.machineId },
       arguments: args
-    }).then(result => {
-      if (['interface.set-admin-state', 'interface.set-dns', 'address.add', 'address.remove'].includes(operation)) {
-        WS.store.emit('change:sharedNetwork');
+    }).then(response => {
+      if (!response.ok) {
+        throw Object.assign(new Error(response.error.message), { code: response.error.code });
       }
-      return result;
+      return response.result;
     });
+  }
+
+  async function configureSharedNic(interfaceId, patch) {
+    const machine = WS.kvm.machine();
+    const { interfaces } = await shared.listInterfaces();
+    const position = (interfaces.find(entry => entry.definition.id === interfaceId)?.configuration?.interfaceIndex ?? 0) - 1;
+    const nic = machine.net.listNics().find(entry => entry.id === interfaceId) ?? machine.net.listNics()[position];
+    if (machine !== WS.kvm.machine() || !nic) throw new Error('The selected network adapter is unavailable.');
+    const applied = configure(adapter(nic.id), patch);
+    if (!applied.ok) throw Object.assign(new Error(applied.error), { code: applied.code });
   }
 
   const shared = {
@@ -528,8 +538,8 @@
       return interfaces.flatMap(({ configuration }) => configuration.adminState === 'up'
         ? configuration.addresses.map(item => item.address) : []).join(', ');
     },
-    setAdminState: (interfaceId, adminState) => sharedRequest('interface.set-admin-state', { interfaceId, adminState }),
-    setDns: (interfaceId, settings) => sharedRequest('interface.set-dns', { interfaceId, ...settings }),
+    setAdminState: (interfaceId, adminState) => configureSharedNic(interfaceId, { enabled: adminState === 'up' }),
+    setDns: (interfaceId, settings) => configureSharedNic(interfaceId, settings),
     addAddress: (interfaceId, address, prefixLength) => sharedRequest('address.add', { interfaceId, address, prefixLength }),
     removeAddress: (interfaceId, address) => sharedRequest('address.remove', { interfaceId, address }),
     listRoutes: () => sharedRequest('route.list'),
@@ -545,7 +555,7 @@
   };
 
   WS.net = {
-    machineView,
+    machineView, view: net,
     addAdapter, removeAdapter, moveIpConfig, applyDhcp: a => { applyDhcp(a); changed(a); },
     INTERNET, adapter, adapters: () => net().adapters, status, setStatic, setDhcp, setDnsServers, setEnabled, rename: renameAdapter,
     bindings, setBinding, bound, setDnsClient, setAlternate, usable, checkStatic,

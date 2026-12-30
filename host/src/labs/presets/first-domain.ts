@@ -208,7 +208,7 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       check: {
         type: 'windowOpen',
         machine: 'server-01',
-        appId: 'aduc',
+        appId: 'dsa',
         label: 'Active Directory Users and Computers is open on SERVER01'
       }
     },
@@ -234,14 +234,15 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       targetMachine: 'ws-01',
       body: 'Join WS01 to the contoso.local domain using a domain administrator account, then restart WS01.',
       challengeBody: 'Join WS01 to contoso.local and restart.',
-      code: 'Add-Computer -DomainName contoso.local -Restart',
+      code: 'Add-Computer -DomainName contoso.local -Credential (Get-Credential) -Restart',
       hint: 'System Properties → Change → Domain: contoso.local. A computer account for WS01 should appear in AD.',
       check: {
         type: 'adObject',
         domainName: 'contoso.local',
         objectType: 'computer',
         name: 'WS01',
-        label: 'Computer account WS01 exists in contoso.local'
+        joinedMachine: 'ws-01',
+        label: 'WS01 has an established domain membership in contoso.local'
       }
     },
     {
@@ -266,8 +267,12 @@ export const FIRST_DOMAIN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       targetMachine: 'server-01',
       body: 'Create a domain user named alice in the Staff OU. This is the account you would sign in with on WS01.',
       challengeBody: 'Create user alice in the Staff OU.',
-      code: 'New-ADUser -Name alice -Path "OU=Staff,DC=contoso,DC=local" -Enabled $true',
-      hint: 'In ADUC, right-click the Staff OU → New → User.',
+      code: [
+        'New-ADUser -Name alice -Path "OU=Staff,DC=contoso,DC=local"',
+        'Set-ADAccountPassword -Identity alice -Reset',
+        'Enable-ADAccount -Identity alice'
+      ].join('\n'),
+      hint: 'In ADUC, right-click the Staff OU → New → User. Set a password that meets the domain policy and enable the account.',
       check: {
         type: 'adObject',
         domainName: 'contoso.local',

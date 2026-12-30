@@ -1,3 +1,4 @@
+import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
 import type { ServiceStartupType } from '../machine/ServiceManager';
@@ -151,10 +152,21 @@ export function createBuiltinRolePlugins(): RegisteredRolePlugin[] {
           ]
         },
         {
+          name: 'ADWS',
+          displayName: 'Active Directory Web Services',
+          defaultStartupType: 'auto',
+          dependsOn: ['NTDS']
+        },
+        {
           name: 'Netlogon',
           displayName: 'Netlogon',
           defaultStartupType: 'auto',
-          dependsOn: ['NTDS']
+          dependsOn: ['NTDS'],
+          ports: [{
+            protocol: 'tcp',
+            port: NETLOGON_RPC_PORT,
+            handler: packet => ({ service: 'Netlogon', request: packet.payload })
+          }]
         }
       ]
     },

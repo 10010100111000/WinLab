@@ -73,7 +73,7 @@
     if (!WS.features.isInstalled('DHCP')) return { ok: false, error: 'The DHCP Server role is not installed.' };
     if (!WS.sys.isDC()) return { ok: false, code: 'NotInDomain', error: `Failed to add DHCP server ${WS.sys.name} in DS. This computer is not joined to an Active Directory domain.` };
     H().authorized = true;
-    WS.evt.write('System', { id: 1044, source: 'Microsoft-Windows-DHCP-Server', message: `The DHCP/BINL service on the local machine, belonging to the Windows Administrative domain ${WS.state.system.domain}, has determined that it is authorized to start. It is servicing clients now.` });
+    WS.evt.write('System', { id: 1044, source: 'Microsoft-Windows-DHCP-Server', message: `The DHCP/BINL service on the local machine, belonging to the Windows Administrative domain ${WS.sys.view().domain}, has determined that it is authorized to start. It is servicing clients now.` });
     changed();
     return { ok: true };
   }
@@ -300,7 +300,7 @@
       inUse += new Set([...s.leases.map(l => l.ip), ...s.reservations.map(r => r.ip)].filter(ip => inRange(ip, s.start, s.end))).size;
       leases += s.leases.length;
     }
-    return { startTime: run ? run.time : WS.state.system.lastBoot || new Date().toISOString(), discovers: leases, offers: leases, delayedOffers: 0, requests: leases, acks: leases,
+    return { startTime: run ? run.time : WS.sys.view().lastBoot || new Date().toISOString(), discovers: leases, offers: leases, delayedOffers: 0, requests: leases, acks: leases,
       nacks: 0, declines: 0, releases: 0, totalScopes: list.length, scopesWithDelay: list.filter(s => s.delay > 0).length,
       totalAddresses: total, inUse, available: Math.max(0, total - inUse) };
   }
@@ -310,7 +310,7 @@
     const res = s.reservations.find(r => r.mac === mac);
     if (res) return { ip: res.ip, type: 'Reservation' };
     const taken = new Set([...s.reservations.map(r => r.ip), ...s.leases.filter(l => l.mac !== mac).map(l => l.ip), ...WS.net.ownIps(),
-      ...WS.state.network.peers.filter(p => !p.dhcpClient).map(p => p.ip)]);
+      ...WS.net.view().peers.filter(p => !p.dhcpClient).map(p => p.ip)]);
     const current = s.leases.find(l => l.mac === mac);
     if (current && !taken.has(current.ip) && !s.exclusions.some(e => inRange(current.ip, e.start, e.end)) && inRange(current.ip, s.start, s.end)) return { ip: current.ip, type: 'DHCP' };
     for (let n = I(s.start); n <= I(s.end); n++) {
@@ -321,7 +321,7 @@
   }
   function refreshLeases() {
     if (WS.runtime?.hosted) return;
-    const n = WS.state.network;
+    const n = WS.net.view();
     for (const p of n.peers.filter(x => x.dhcpClient)) {
       if (n.lan.dhcp && n.lan.dhcp.enabled) {
         const lo = I(n.lan.dhcp.start), hi = I(n.lan.dhcp.end);
@@ -377,7 +377,7 @@
 
   WS.sys.on('boot', () => {
     if (WS.features.isInstalled('DHCP') && WS.sys.isDC() && !H().authorized) {
-      WS.evt.write('System', { id: 1046, source: 'Microsoft-Windows-DHCP-Server', level: 'Error', message: `The DHCP/BINL service on the local machine, belonging to the Windows Administrative domain ${WS.state.system.domain}, has determined that it is not authorized to service clients on this network. This machine is part of a directory service enterprise and is not authorized in the same domain.` });
+      WS.evt.write('System', { id: 1046, source: 'Microsoft-Windows-DHCP-Server', level: 'Error', message: `The DHCP/BINL service on the local machine, belonging to the Windows Administrative domain ${WS.sys.view().domain}, has determined that it is not authorized to service clients on this network. This machine is part of a directory service enterprise and is not authorized in the same domain.` });
     }
     refreshLeases();
   });

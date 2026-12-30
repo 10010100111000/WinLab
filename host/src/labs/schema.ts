@@ -67,6 +67,7 @@ export type CheckRule =
       objectType: 'user' | 'group' | 'ou' | 'computer';
       name: string;
       parentOu?: string;
+      joinedMachine?: string;
       label: string;
     }
   | { type: 'adReplication'; domainName: string; sourceDc: string; targetDc: string; label: string }
@@ -122,6 +123,7 @@ export const CheckRuleSchema: z.ZodType<CheckRule> = z.lazy(() =>
       objectType: z.enum(['user', 'group', 'ou', 'computer']),
       name: z.string().min(1),
       parentOu: z.string().min(1).optional(),
+      joinedMachine: z.string().min(1).optional(),
       label: z.string().min(1)
     }),
     z.object({

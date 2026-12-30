@@ -9,6 +9,7 @@ import {
   UnifiedProvisioner
 } from './engine/provisioning/UnifiedProvisioner';
 import { LabRepository } from './storage/LabRepository';
+import { buildLabRecordFromSpec } from './engine/provisioning/LabProvisioner';
 import { LabWorld, type WorldPersistentSnapshot } from './engine/world/LabWorld';
 import { LabServices } from './engine/world/LabServices';
 import { IndexedDbPersistenceDriver } from './engine/world/PersistenceQueue';
@@ -339,7 +340,8 @@ export default function App() {
     setChecking(true);
     setCheckResult(null);
     try {
-      const result = await evaluateWorldCheckRule(task.check, world);
+      const lab = await repository.getLab(world.id);
+      const result = await evaluateWorldCheckRule(task.check, world, lab);
       setCheckResult(result);
       if (result.passed) {
         setProgress(prev => {
@@ -406,6 +408,10 @@ export default function App() {
     setResetOpen(false);
     try {
       await provisioner.resetToBaseline(world, spec, persistenceDriver);
+      await repository.resetLab(buildLabRecordFromSpec(spec));
+      const baselineServices = new LabServices(world, repository, spec);
+      await baselineServices.ensureReady();
+      setLabServices(baselineServices);
       const first = world.listMachines()[0];
       if (first) {
         world.setActiveMachine(first.id);

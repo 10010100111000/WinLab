@@ -119,7 +119,7 @@
     const d = LOGS[log];
     if (!d) return null;
     const s = settings(log), ev = WS.store.machineDomain('events'), list = ev.logs[log] || [], p = (ev.props || {})[log] || {};
-    const created = WS.state.system.installDate || WS.state.meta.created;
+    const created = WS.sys.view().installDate || WS.state.meta.created;
     const modified = [list.length ? list[list.length - 1].time : null, p.cleared, created].filter(Boolean).sort().pop();
     const overwrite = s.retention === 'overwrite', older = s.retention === 'manual' && s.retainDays > 0;
     return { name: log, display: d.display, type: d.type, classic: !!d.classic, folder: d.folder || null,
@@ -387,9 +387,9 @@
     write('System', { id: 6006, source: 'EventLog', message: 'The Event log service was stopped.' });
   });
   WS.sys.on('boot', () => {
-    const now = new Date(), build = String(WS.state.system.build || '26100');
+    const now = new Date(), build = String(WS.sys.view().build || '26100');
     // VMConnect's Turn Off / Reset: the machine lost power, so this boot reports an unexpected shutdown
-    const lost = WS.state.system.powerLoss;
+    const lost = WS.sys.view().powerLoss;
     if (lost) {
       WS.sys.update({ powerLoss: null });
       const t = new Date(lost.time);

@@ -34,7 +34,7 @@
     };
   });
 
-  const S = () => WS.state.storage;
+  const S = () => WS.store.machineDomain('storage');
   /** Disks the OS sees: not the physical disks in a storage pool, and not detached virtual disks. */
   const visible = d => !d.pool && !d.detached;
   const disk = n => S().disks.find(d => d.number === +n && visible(d)) || null;

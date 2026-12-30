@@ -85,7 +85,7 @@
       dynamicUpdate: o.dynamicUpdate || (o.adIntegrated ? 'Secure' : 'None'), reverse, file: o.adIntegrated ? null : (o.file || name + '.dns'),
       serial: 1, created: new Date().toISOString(),
       records: [
-        { name: '@', type: 'SOA', ttl: 3600, data: { primary: serverName() + '.', responsible: 'hostmaster' + (WS.state.system.domain ? '.' + WS.state.system.domain : '') + '.', refresh: 900, retry: 600, expire: 86400, minimum: 3600 } },
+        { name: '@', type: 'SOA', ttl: 3600, data: { primary: serverName() + '.', responsible: 'hostmaster' + (WS.sys.view().domain ? '.' + WS.sys.view().domain : '') + '.', refresh: 900, retry: 600, expire: 86400, minimum: 3600 } },
         { name: '@', type: 'NS', ttl: 3600, data: serverName() + '.' }
       ]
     };
@@ -343,7 +343,7 @@
   /* ---- dynamic registration: a DC re-registers its A records when its address or name changes ---- */
   function reregister(oldName) {
     if (!WS.sys.isDC() || !WS.features.isInstalled('DNS')) return;
-    const d = WS.state.system.domain;
+    const d = WS.sys.view().domain;
     const z = zone(d);
     const ip = WS.net.primaryIp();
     if (!z || !ip) return;

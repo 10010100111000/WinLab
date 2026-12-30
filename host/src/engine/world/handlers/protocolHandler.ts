@@ -1,7 +1,7 @@
 import { KerberosAsExchangeRequestSchema } from "../../protocol/schemas";
 import { DRSUAPI_DS_BIND_GUID_W2K3 } from "../../protocol/DrsuapiWire";
 
-const NETLOGON_RPC_PORT = 49160;
+import { NETLOGON_RPC_PORT } from '../../protocol/NetlogonRpcEngine';
 
 function parseUnsigned64(value: unknown): bigint {
   if (value === undefined || value === null) return 0n;

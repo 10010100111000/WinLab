@@ -1,5 +1,4 @@
-/* Hosted Directory client. Host is authoritative; this adapter never reads,
- * writes or persists WS.state.ad. Standalone retains the existing WS.ad API.
+/* Hosted Directory client. Directory authority and protocol delivery live in the Host.
  * Directory reads carry the exact revision of the returned data. Callers must
  * supply that revision when mutating. No automatic write replay on conflicts. */
 (function () {

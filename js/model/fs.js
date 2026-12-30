@@ -143,7 +143,7 @@ loopback                 127
     LOCALAPPDATA: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Local',
     TEMP: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Local\\Temp',
     TMP: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Local\\Temp',
-    COMPUTERNAME: WS.sys.name, USERDOMAIN: WS.sys.isDC() ? WS.sys.netbiosDomain() : WS.sys.name, USERDNSDOMAIN: WS.state.system.domain ? WS.state.system.domain.toUpperCase() : undefined,
+    COMPUTERNAME: WS.sys.name, USERDOMAIN: WS.sys.isDC() ? WS.sys.netbiosDomain() : WS.sys.name, USERDNSDOMAIN: WS.sys.view().domain ? WS.sys.view().domain.toUpperCase() : undefined,
     LOGONSERVER: '\\\\' + WS.sys.name, OS: 'Windows_NT', NUMBER_OF_PROCESSORS: '4', PROCESSOR_ARCHITECTURE: 'AMD64',
     COMSPEC: 'C:\\Windows\\system32\\cmd.exe', PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
     PATH: 'C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\;C:\\Windows\\System32\\OpenSSH\\'
@@ -240,7 +240,7 @@ loopback                 127
     return Object.values(node.children).reduce((a, c) => a + sizeOf(c), 0);
   }
   function info(node, path) {
-    const created = node.created || WS.state.system.installDate;
+    const created = node.created || WS.sys.view().installDate;
     return { type: node.type, name: node.name || path, path, size: node.type === 'file' ? sizeOf(node) : 0, created, modified: node.modified || created,
       attrs: node.attrs || '', hidden: /H/.test(node.attrs || ''), system: /S/.test(node.attrs || ''), readOnly: /R/.test(node.attrs || ''),
       extension: node.type === 'file' && node.name.includes('.') ? node.name.slice(node.name.lastIndexOf('.')) : '',

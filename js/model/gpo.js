@@ -149,7 +149,7 @@
 
   /* ---------------------------------------------------------------- GPOs */
   const gpos = () => (ensure() ? A().gpos : []);
-  const local = () => WS.state.gp.local;
+  const local = () => WS.store.machineDomain('gp').local;
   /** id ('{GUID}' with or without braces, any case), display name, 'local' or a GPO object. */
   function get(x) {
     if (!x) return null;
@@ -798,14 +798,14 @@
       userRights: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').userRights || {}),
       auditPolicy: clonePolicyState(WS.store.machineDomain('events') && WS.store.machineDomain('events').auditPolicy || {}),
       logs, services,
-      system: { rdpEnabled: !!WS.state.system.rdpEnabled, rdpNla: !!WS.state.system.rdpNla },
+      system: { rdpEnabled: !!WS.sys.view().rdpEnabled, rdpNla: !!WS.sys.view().rdpNla },
       firewallProfiles: clonePolicyState(WS.store.machineDomain('firewall') && WS.store.machineDomain('firewall').profiles),
       remoteDesktopRules: clonePolicyState((WS.store.machineDomain('firewall') && WS.store.machineDomain('firewall').rules || []).filter(rule =>
         String(rule.group || '').toLowerCase() === 'remote desktop'))
     };
   }
   function restoreHostedComputerBaseline() {
-    const gp = WS.state.gp;
+    const gp = WS.store.machineDomain('gp');
     if (!gp.hostedBaseline) gp.hostedBaseline = captureHostedComputerBaseline();
     const baseline = gp.hostedBaseline;
     if (WS.store.machineDomain('security')) {
@@ -841,7 +841,7 @@
   };
   function applyHostedRegistryPolicy(side, previousEntries, previousDeletedEntries, nextEntries, nextDeletedEntries, previousUserSid, userSid) {
     if (!WS.registry) throw new Error('The virtual Windows Registry engine is not loaded.');
-    const gp = WS.state.gp;
+    const gp = WS.store.machineDomain('gp');
     gp.hostedRegistryBaseline = gp.hostedRegistryBaseline || { computer: {}, user: {} };
     const baseline = gp.hostedRegistryBaseline[side] || (gp.hostedRegistryBaseline[side] = {});
     const hiveFor = sid => side === 'computer' ? 'HKLM' : sid ? 'HKU\\' + sid : 'HKCU';
@@ -907,7 +907,7 @@
     return nextDeleted;
   }
 
-  function ensureHostedUserRecords(applied = WS.state.gp.applied) {
+  function ensureHostedUserRecords(applied = WS.store.machineDomain('gp').applied) {
     applied.users = applied.users || {};
     // Migrate the previous single-user Hosted snapshot without losing its
     // rollback baseline or its applied RSOP details.
@@ -1017,7 +1017,7 @@
     const signature = JSON.stringify({
       targetObjectId: result.targetObjectId, applied, filtered, settings, registry, deletedValues
     });
-    const appliedState = WS.state.gp.applied;
+    const appliedState = WS.store.machineDomain('gp').applied;
     ensureHostedUserRecords(appliedState);
     const userKey = side === 'user' ? String(userSid || '') : null;
     if (side === 'user' && !userKey) {
@@ -1056,7 +1056,7 @@
     };
   }
   function activateHostedUserPolicy(userSid = null) {
-    const applied = WS.state.gp.applied;
+    const applied = WS.store.machineDomain('gp').applied;
     const users = ensureHostedUserRecords(applied);
     const key = typeof userSid === 'string' && userSid ? userSid : null;
     applied.user = key ? (users[key] || null) : null;
@@ -1072,7 +1072,7 @@
       const p = A().policy;
       for (const [k, v] of Object.entries(acct)) p[ACCOUNT_MAP[k]] = v;
       WS.store.changed('ad');
-    } else if (!WS.sys.isDC() && !WS.state.system.domain) {
+    } else if (!WS.sys.isDC() && !WS.sys.view().domain) {
       // Domain password/account policy belongs to the AD domain, not a member
       // workstation's local SAM. Only a standalone machine applies this set locally.
       const p = WS.store.machineDomain('security').policy;
@@ -1130,9 +1130,9 @@
     // Remote Desktop
     const rdp = S('fDenyTSConnections'), nla = S('UserAuthentication');
     if (rdp || nla) {
-      const on = rdp ? rdp.state === 'Enabled' : WS.state.system.rdpEnabled;
-      const n = nla ? nla.state === 'Enabled' : WS.state.system.rdpNla;
-      if (on !== WS.state.system.rdpEnabled || n !== WS.state.system.rdpNla) WS.sys.setRemoteDesktop(on, n);
+      const on = rdp ? rdp.state === 'Enabled' : WS.sys.view().rdpEnabled;
+      const n = nla ? nla.state === 'Enabled' : WS.sys.view().rdpNla;
+      if (on !== WS.sys.view().rdpEnabled || n !== WS.sys.view().rdpNla) WS.sys.setRemoteDesktop(on, n);
     }
     // Windows Defender Firewall profiles
     for (const [prof, names] of [['DomainProfile', ['Domain']], ['StandardProfile', ['Private', 'Public']]]) {
@@ -1151,7 +1151,7 @@
     const at = now();
     const out = { ok: true, computer: null, user: null };
     const rs = rsop({ user: target === 'computer' || !(WS.session && WS.session.loggedIn) ? null : undefined });
-    const ap = WS.state.gp.applied;
+    const ap = WS.store.machineDomain('gp').applied;
     if (target !== 'user') {
       const sig = signature(rs.computer);
       const changedNow = !!o.force || !ap.computer || ap.computer.sig !== sig;
@@ -1175,7 +1175,7 @@
   /** The last processing results in the shape rsop() returns (what Group Policy Results and gpresult report), or nulls. */
   function loggedRsop() {
     if (WS.runtime?.hosted) {
-      const ap = WS.state.gp.applied;
+      const ap = WS.store.machineDomain('gp').applied;
       const userSid = WS.session?.principalSid;
       const expand = (snap, side) => snap ? {
         ...snap, side, target: null,
@@ -1185,7 +1185,7 @@
       return { computer: expand(ap.computer, 'computer'), user: expand(userSid ? ap.users?.[userSid] : null, 'user') };
     }
     ensure();
-    const ap = WS.state.gp.applied;
+    const ap = WS.store.machineDomain('gp').applied;
     const conv = (snap, side) => snap && {
       side, time: snap.time, name: snap.name, dn: snap.dn, target: side === 'computer' ? thisComputer() : userObject(), settings: snap.settings, registry: snap.registry || [], groups: snap.groups || [],
       applied: snap.applied.map(e => ({ ...e, somPath: e.som, local: e.id === 'local', link: { enforced: e.enforced }, gpo: e.id === 'local' ? local() : get(e.id) || { id: e.id, name: e.name, computer: {}, user: {}, registry: { computer: [], user: [] }, acl: [], computerVersion: 0, userVersion: 0 } })),
@@ -1195,7 +1195,7 @@
   }
   /** The value the last policy processing applied for a setting (undefined if none). */
   function effective(side, key) {
-    const a = WS.state.gp.applied[side];
+    const a = WS.store.machineDomain('gp').applied[side];
     const e = a && a.settings[key];
     return e ? e.value : undefined;
   }
@@ -1205,9 +1205,10 @@
 
   /* background refresh: every 5 minutes on a DC (or the GPO's interval); 90 minutes elsewhere */
   setInterval(() => {
-    if (!WS.state.gp || !WS.runtime?.hosted && (!WS.session || !WS.session.loggedIn)) return;
+    if (WS.runtime?.hosted ? !WS.kvm.machine() : !WS.session?.loggedIn) return;
+    if (!WS.store.machineDomain('gp')) return;
     if (policyEnabled('computer', 'DisableBkGndGroupPolicy')) return;
-    const a = WS.state.gp.applied.computer;
+    const a = WS.store.machineDomain('gp').applied.computer;
     const dcMin = policyOption('computer', 'GroupPolicyRefreshTimeDC', 'GroupPolicyRefreshTimeDC');
     const minutes = WS.sys.isDC() ? (dcMin != null ? dcMin : 5) : (policyOption('computer', 'GroupPolicyRefreshTime', 'GroupPolicyRefreshTime') || 90);
     if (a && Date.now() - new Date(a.time).getTime() < Math.max(1, minutes) * 60000) return;
@@ -1408,7 +1409,7 @@
     wmiFilters, wmiFilter, createWmiFilter, setWmiFilterProps, removeWmiFilter, setGpoWmiFilter, evalWql, wmiPass,
     starters, starter, createStarterFolder, createStarter, removeStarter, setStarterSetting,
     rsop, loggedRsop, refresh, applyHostedResultantPolicy, activateHostedUserPolicy, effective, policyEnabled, policyOption, thisComputer, userObject, domainAccountSettings,
-    applied: side => (WS.state.gp.applied || {})[side] || null,
+    applied: side => (WS.store.machineDomain('gp').applied || {})[side] || null,
     gpoDir, policiesRoot, backup, backups, restore, importSettings, restoreDefaults,
     statusLabel: s => STATUS_LABEL[s] || s
   };
