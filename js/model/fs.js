@@ -9,9 +9,19 @@
  *            Paths may be UNC (\\server\share\dir) or start with a mapped letter; both resolve to this server's
  *            shares (other hosts fail with 'NetPath' / 'NetName', as SMB does).
  * State: fs.drives[<LETTER>] = dir node; smb.shares[]; netuse.drives[] (see WS.netuse below).
- * Node: { type: 'dir'|'file', name, children: {lowercase name: node}, content?, size?, attrs?: 'HSR', created, modified, protect?, mount? }
+ * Node: { type: 'dir'|'file', name, children: {lowercase name: node}, content?, size?, attrs?: 'HSRA', created, modified, accessed?, protect?, mount?, junction?, fileId?, streams? }
  *   mount: a volume mount point (a folder another volume is mounted in): the id of that volume's partition. Paths step
- *   through it into the volume's own tree (WS.storage.mountTarget), and info() reports it as `junction`. */
+ *   through it into the volume's own tree (WS.storage.mountTarget), and info() reports it as `junction`. A mount point
+ *   is not a directory junction; the two are modelled separately and never conflated.
+ *   junction: a directory junction (reparse point): the absolute target path. The entry has no children of its own;
+ *   path resolution steps through it into the target directory. Removing/renaming the entry never touches the target.
+ *   streams: NTFS alternate data streams on a file: { lowercase name: { name, content } }. The unnamed default stream
+ *   stays in `content`/`size`, so Length, hashing and ordinary reads only ever see the default stream.
+ *   fileId: a hard-linked file. Directory entries carry only { type:'file', name, fileId }; the shared file record
+ *   (content, size, attrs, timestamps, security, streams, link count) lives in fs.files[fileId], so every name reads
+ *   and writes the same record and the whole state stays plain JSON (no shared object identity to lose in
+ *   structuredClone/IndexedDB/JSON round-trips). A file is promoted to a record when its first hard link is created;
+ *   the record is dropped when its last directory entry (tree or Recycle Bin) is permanently removed. */
 (function () {
   'use strict';
   const WS = window.WS;
@@ -83,9 +93,8 @@ loopback                 127
     return node;
   };
   const F = (name, sizeOrText, attrs) => {
-    const node = { type: 'file', name };
+    const node = { type: 'file', name, attrs: (attrs || '') + ((attrs || '').includes('A') ? '' : 'A') };
     if (typeof sizeOrText === 'string') node.content = sizeOrText; else node.size = sizeOrText || 0;
-    if (attrs) node.attrs = attrs;
     return node;
   };
   const profile = name => D(name,
@@ -103,7 +112,7 @@ loopback                 127
       F('cmd.exe', 323584), F('notepad.exe', 360448), F('mmc.exe', 2125824), F('ServerManager.exe', 1294336), F('taskmgr.exe', 1622016),
       F('ipconfig.exe', 36864), F('ping.exe', 22528), F('nslookup.exe', 98304), F('netsh.exe', 94208), F('net.exe', 61440), F('sc.exe', 73728),
       F('hostname.exe', 13312), F('whoami.exe', 77824), F('systeminfo.exe', 90112), F('gpupdate.exe', 32768), F('shutdown.exe', 28672),
-      F('tasklist.exe', 106496), F('robocopy.exe', 135168), F('xcopy.exe', 49152), F('sconfig.cmd', 1311), F('SConfig.ps1', 0),
+      F('tasklist.exe', 106496), F('robocopy.exe', 135168), F('xcopy.exe', 49152), F('attrib.exe', 18432), F('fsutil.exe', 122880), F('sconfig.cmd', 1311), F('SConfig.ps1', 0),
       F('services.msc', 92745), F('compmgmt.msc', 113256), F('devmgmt.msc', 145059), F('diskmgmt.msc', 47662), F('eventvwr.msc', 145127),
       F('lusrmgr.msc', 144909), F('perfmon.msc', 145313), F('taskschd.msc', 144967), F('WF.msc', 113256), F('certmgr.msc', 63070),
       F('ncpa.cpl', 3584), F('sysdm.cpl', 81920), F('firewall.cpl', 2560), F('appwiz.cpl', 610304), F('timedate.cpl', 75776), F('inetcpl.cpl', 113664),
@@ -132,7 +141,39 @@ loopback                 127
   /** Folders that cannot be deleted or renamed (Access is denied). */
   const PROTECTED = ['c:\\windows', 'c:\\program files', 'c:\\program files (x86)', 'c:\\users', 'c:\\programdata', 'c:\\users\\administrator', 'c:\\recovery', 'c:\\system volume information', 'c:\\$recycle.bin'];
 
-  WS.store.init('fs', s => { s.fs = { drives: { C: defaultC() } }; });
+  /** Lab 03 (windows-filesystem) seed: C:\WinLab\Filesystem plus the Task 10 review fixture (ordinary text,
+   *  a double-extension file, a hidden file, a file with a named stream, a hard-link pair). The host preset
+   *  cannot merge into os.fs at provision time — the default tree only exists here, created lazily by this
+   *  initializer — so seeding is gated on the lab id and runs exactly when a fresh machine's fs state is
+   *  first created; a lab reset re-provisions the machine, so the fixture is restored. The checker
+   *  (host/src/engine/validation/FilesystemLabCheck.ts) verifies this fixture; keep the two in sync.
+   *  File names are deliberately not disclosed in the lesson text. */
+  function seedFilesystemLab(root, files) {
+    const stamp = node => { node.created = '2026-01-15T09:00:00.000Z'; node.modified = '2026-01-15T09:00:00.000Z'; return node; };
+    const summary = stamp(F('summary.txt', 'quarterly summary\r\n'));
+    summary.streams = { origin: { name: 'origin', content: 'seeded training data\r\n' } };
+    const ledgerId = 'lab03-review-ledger';
+    files[ledgerId] = stamp({ type: 'file', content: 'ledger entry\r\n', attrs: 'A', links: 2 });
+    const review = D('review',
+      stamp(F('readme.txt', 'Review folder readme.\r\n')),
+      stamp(F('statement.pdf.txt', 'plain text statement\r\n')),
+      stamp(F('internal-notes.txt', 'internal review notes\r\n', 'H')),
+      summary,
+      { type: 'file', name: 'ledger.txt', fileId: ledgerId },
+      { type: 'file', name: 'ledger-copy.txt', fileId: ledgerId });
+    root.children.winlab = D('WinLab', D('Filesystem', review));
+  }
+
+  WS.store.init('fs', s => {
+    const files = {};
+    const c = defaultC();
+    if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
+    s.fs = { drives: { C: c }, files };
+  });
+  /** The shared file-record table (hard links); created lazily for state saved before it existed. */
+  const fileTable = () => { const d = WS.store.machineDomain('fs'); return d.files || (d.files = {}); };
+  /** The data-bearing node behind a directory entry: the shared record for a hard link, else the entry itself. */
+  const deref = node => (node && node.fileId ? fileTable()[node.fileId] || node : node);
 
   /* ---------------- paths ---------------- */
   const ENV = () => ({
@@ -174,7 +215,13 @@ loopback                 127
       if (seg === '..') { parts.pop(); continue; }
       parts.push(seg.replace(/[. ]+$/, '') || seg);
     }
-    return { drive, parts };
+    // NTFS stream syntax: file.txt:training (or file.txt:training:$DATA) names a stream of the final file
+    let stream = null;
+    if (parts.length) {
+      const sm = parts[parts.length - 1].match(/^(.+?):([^:\\]+?)(?::\$DATA)?$/i);
+      if (sm) { parts[parts.length - 1] = sm[1]; stream = sm[2]; }
+    }
+    return { drive, parts, stream };
   }
   /** C:\dir, or \\server\share\dir for a UNC "drive" (parse() keeps \\server\share in drive). */
   const fmt = ({ drive, parts }) => (drive.length > 1 ? drive + (parts.length ? '\\' + parts.join('\\') : '') : drive + ':\\' + parts.join('\\'));
@@ -186,11 +233,11 @@ loopback                 127
     try { node = root(p.drive); } catch (e) { node = null; }
     if (p.drive.length > 1 && node) { const sh = uncParts(p.drive); const real = WS.smb.get(sh.share); if (real) p.drive = `\\\\${sh.server}\\${real.name}`; }
     for (const seg of p.parts) {
-      const c = node && node.type === 'dir' ? node.children[seg.toLowerCase()] : null;
+      const c = node && node.type === 'dir' && node.children ? node.children[seg.toLowerCase()] : null;
       out.push(c ? c.name : seg);
       try { node = enter(c, p); } catch (e) { node = null; }
     }
-    return fmt({ drive: p.drive, parts: out });
+    return fmt({ drive: p.drive, parts: out }) + (p.stream ? ':' + p.stream : '');
   }
 
   function root(drive) {
@@ -204,26 +251,47 @@ loopback                 127
     }
     return r;
   }
-  /** A mount point leads into the mounted volume's root; a mount whose volume is gone is an ordinary empty folder. */
-  function enter(node, p) {
-    if (!node || !node.mount || !WS.storage || !WS.storage.mountTarget) return node;
+  /** A mount point leads into the mounted volume's root; a mount whose volume is gone is an ordinary empty folder.
+   *  A junction leads into its target directory (resolved afresh, so renaming the target's parents is seen at once).
+   *  Reparse chains are depth-limited: a junction loop fails instead of recursing forever. */
+  function enter(node, p, depth = 0) {
+    if (!node) return node;
+    if (node.junction) {
+      if (depth > 32) throw new FsError('ReparseLoop', 'The name of the file cannot be resolved by the system.', fmt(p));
+      const w = walk(node.junction, null, depth + 1);
+      if (!w.node || w.node.type !== 'dir') throw notFound(parse(node.junction), false);
+      return w.node;
+    }
+    if (!node.mount || !WS.storage || !WS.storage.mountTarget) return node;
     const t = WS.storage.mountTarget(node.mount);
     if (t === 'offline') throw new FsError('NotReady', 'The device is not ready.', fmt(p));
     if (t === 'raw') throw new FsError('NotReady', 'The volume does not contain a recognized file system.\nPlease make sure that all required file system drivers are loaded and that the volume is not corrupted.', fmt(p));
     return t || node;
   }
-  /** -> { p, node, parent, entry, missingParent? }; entry is the mount point itself when the path names one (node is then the mounted root). */
-  function walk(path, cwd) {
+  /** -> { p, node, parent, entry, missingParent? }
+   *  node is the resolved data node (a junction's target directory, a mount's volume root, a hard link's shared
+   *  record); entry is the raw final directory entry when it differs from node (mount, junction or hard link), so
+   *  rename/remove/attrib act on the name the path actually names. A junction whose target is gone still resolves
+   *  to its entry (broken: true): Get-Item can inspect it, listing it fails as not found. */
+  function walk(path, cwd, depth = 0) {
     const p = parse(path, cwd);
     let node = root(p.drive), parent = null, entry = null;
     for (let i = 0; i < p.parts.length; i++) {
-      if (node.type !== 'dir') return { p, node: null, parent: null, missingParent: true };
+      if (node.type !== 'dir' || !node.children) return { p, node: null, parent: null, missingParent: true };
       parent = node;
       entry = node.children[p.parts[i].toLowerCase()];
       if (!entry) return { p, node: null, parent: i === p.parts.length - 1 ? parent : null, missingParent: i < p.parts.length - 1 };
-      node = enter(entry, { drive: p.drive, parts: p.parts.slice(0, i + 1) });
+      const last = i === p.parts.length - 1;
+      if (entry.fileId) { node = deref(entry); continue; }
+      try { node = enter(entry, { drive: p.drive, parts: p.parts.slice(0, i + 1) }, depth); }
+      catch (e) {
+        if (last && entry.junction && e instanceof FsError && (e.code === 'NotFound' || e.code === 'PathNotFound'))
+          return { p, node: entry, parent, entry, broken: true };
+        throw e;
+      }
     }
-    return { p, node, parent, entry: entry && entry.mount && node !== entry ? entry : null };
+    const isEntry = entry && (entry.fileId || entry.junction || (entry.mount && node !== entry));
+    return { p, node, parent, entry: isEntry ? entry : null };
   }
   const INVALID = /[<>:"/\\|?*\x00-\x1f]/;
   const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -235,16 +303,63 @@ loopback                 127
   const notFound = (p, file) => new FsError(file ? 'NotFound' : 'PathNotFound', `Cannot find path '${fmt(p)}' because it does not exist.`, fmt(p));
   const changed = () => WS.store.changed('fs');
 
+  const byteLen = text => new Blob([text == null ? '' : text]).size;
+  /** Default-stream length only: alternate streams never count towards Length. A junction contributes 0 (its
+   *  target's bytes belong to the target tree, and following it could loop). */
   function sizeOf(node) {
-    if (node.type === 'file') return node.size != null ? node.size : node.content != null ? new Blob([node.content]).size : 0;
-    return Object.values(node.children).reduce((a, c) => a + sizeOf(c), 0);
+    node = deref(node);
+    if (!node) return 0;
+    if (node.type === 'file') return node.size != null ? node.size : node.content != null ? byteLen(node.content) : 0;
+    if (!node.children) return 0;
+    return Object.values(node.children).reduce((a, c) => a + (c.junction ? 0 : sizeOf(c)), 0);
   }
-  function info(node, path) {
-    const created = node.created || WS.sys.view().installDate;
-    return { type: node.type, name: node.name || path, path, size: node.type === 'file' ? sizeOf(node) : 0, created, modified: node.modified || created,
-      attrs: node.attrs || '', hidden: /H/.test(node.attrs || ''), system: /S/.test(node.attrs || ''), readOnly: /R/.test(node.attrs || ''),
-      extension: node.type === 'file' && node.name.includes('.') ? node.name.slice(node.name.lastIndexOf('.')) : '',
-      junction: node.mount && WS.storage && WS.storage.mountTargetPath ? WS.storage.mountTargetPath(node.mount) : null };
+  /** Named streams of a file node/record: [{ name, length }] (the default stream is not listed here). */
+  const namedStreams = node => Object.values((deref(node) || {}).streams || {})
+    .map(s => ({ name: s.name, length: byteLen(s.content) })).sort((a, b) => a.name.localeCompare(b.name));
+  /** info(node, path, entry?): entry is the raw directory entry when node is the resolved target/record, so the
+   *  name, link type and (for a junction) timestamps describe the name the path names, while size/attrs/timestamps
+   *  of a hard link describe the shared record. `junction` stays the volume-mount target (Explorer); a directory
+   *  junction reports linkType 'Junction' with linkTarget, a hard link linkType 'HardLink' with all its names. */
+  function info(node, path, entry) {
+    const data = deref(node);
+    const name = (entry && entry.name) || node.name || path;
+    const type = (entry && entry.type) || node.type;
+    const attrs = (entry && entry.junction ? entry.attrs : data.attrs) || '';
+    const created = (entry && entry.junction ? entry.created : data.created) || WS.sys.view().installDate;
+    const modified = (entry && entry.junction ? entry.modified : data.modified) || created;
+    const mountEntry = entry && entry.mount ? entry : node.mount ? node : null;
+    return { type, name, path, size: type === 'file' ? sizeOf(data) : 0, created, modified,
+      accessed: data.accessed || modified,
+      attrs, hidden: /H/.test(attrs), system: /S/.test(attrs), readOnly: /R/.test(attrs),
+      extension: type === 'file' && name.includes('.') ? name.slice(name.lastIndexOf('.')) : '',
+      junction: mountEntry && WS.storage && WS.storage.mountTargetPath ? WS.storage.mountTargetPath(mountEntry.mount) : null,
+      linkType: entry && entry.junction ? 'Junction' : entry && entry.fileId ? 'HardLink' : mountEntry ? 'Junction' : null,
+      linkTarget: entry && entry.junction ? [entry.junction]
+        : entry && entry.fileId ? hardlinkPaths(entry.fileId)
+        : mountEntry && WS.storage && WS.storage.mountTargetPath ? [WS.storage.mountTargetPath(mountEntry.mount)] : null,
+      streams: type === 'file' ? namedStreams(data) : [] };
+  }
+  /** Every directory-entry path naming a shared file record, across lettered drives and mounted volumes.
+   *  Junctions are not followed (their target entries are reached by their real paths). */
+  function hardlinkPaths(fileId) {
+    const out = [];
+    const seenMounts = new Set();
+    const scan = (dir, base) => {
+      for (const c of Object.values(dir.children || {})) {
+        const p = base + '\\' + c.name;
+        if (c.fileId === fileId) out.push(p);
+        else if (c.type === 'dir' && !c.junction) {
+          if (c.mount && WS.storage && WS.storage.mountTarget) {
+            if (seenMounts.has(c.mount)) continue;
+            seenMounts.add(c.mount);
+            let t = null; try { t = WS.storage.mountTarget(c.mount); } catch (e) { t = null; }
+            if (t && typeof t === 'object') scan(t, p);
+          } else if (c.children) scan(c, p);
+        }
+      }
+    };
+    for (const [letter, tree] of Object.entries(WS.store.machineDomain('fs').drives)) scan(tree, letter + ':');
+    return out.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   }
 
   /* ---------------- NTFS security descriptors ----------------
@@ -345,14 +460,15 @@ loopback                 127
    * inherited ACEs with the parent's inheritable ones, recursively. */
   function propagateInheritance(node) {
     if (node.type !== 'dir' || !node.security) return;
-    for (const child of Object.values(node.children)) {
+    for (const entry of Object.values(node.children)) {
+      const child = deref(entry); // a hard link's descriptor lives on the shared record
       if (!child.security || child.security.protected) continue;
       const inherited = node.security.aces
-        .filter(ace => (child.type === 'dir' ? ace.ci : ace.oi))
+        .filter(ace => (entry.type === 'dir' ? ace.ci : ace.oi))
         .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
-          oi: child.type === 'dir' ? !!ace.oi : false, ci: child.type === 'dir' ? !!ace.ci : false, inherited: true }));
+          oi: entry.type === 'dir' ? !!ace.oi : false, ci: entry.type === 'dir' ? !!ace.ci : false, inherited: true }));
       child.security.aces = [...child.security.aces.filter(ace => !ace.inherited), ...inherited];
-      propagateInheritance(child);
+      if (!entry.junction) propagateInheritance(child);
     }
   }
   /** icacls mutations. Each requires WRITE_DAC on the object. */
@@ -368,18 +484,18 @@ loopback                 127
   }
 
   function stat(path, cwd) {
-    try { const w = walk(path, cwd); return w.node ? info(w.entry || w.node, full(path, cwd)) : null; }
+    try { const w = walk(path, cwd); return w.node ? info(w.node, full(path, cwd), w.entry) : null; }
     catch (e) { if (e instanceof FsError) return null; throw e; }
   }
   function list(path, cwd, opts = {}) {
     const w = walk(path, cwd);
-    if (!w.node) throw notFound(w.p);
+    if (!w.node || w.broken) throw notFound(w.p);
     requireAccess(w.node, 'read', w.p);
-    if (w.node.type !== 'dir') return [info(w.node, fmt(w.p))];
+    if (w.node.type !== 'dir') return [info(w.node, fmt(w.p), w.entry)];
     const base = full(path, cwd).replace(/\\$/, '');
-    return Object.values(w.node.children)
-      .filter(c => opts.hidden || !/H/.test(c.attrs || ''))
-      .map(c => info(c, base + '\\' + c.name))
+    return Object.values(w.node.children || {})
+      .filter(c => opts.hidden || !/[HS]/.test((c.junction ? c.attrs : deref(c).attrs) || ''))
+      .map(c => info(c.fileId || c.junction || c.mount ? deref(c) : c, base + '\\' + c.name, c.fileId || c.junction || c.mount ? c : null))
       .sort((a, b) => (a.type === b.type ? 0 : a.type === 'dir' ? -1 : 1) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }
   /** mkdir creates missing parents (New-Item -ItemType Directory and cmd's md both do). */
@@ -401,21 +517,70 @@ loopback                 127
     }
     if (!created && !opts.existOk) throw new FsError('Exists', `An item with the specified name ${full(path, cwd)} already exists.`, fmt(p));
     changed();
-    return info(node, full(path, cwd));
+    return stat(path, cwd);
   }
-  function readFile(path, cwd) {
+  /** A stream name as typed ('training', ':$DATA', '$DATA') -> { named, key, name }; the unnamed default stream
+   *  is not named. Invalid names throw InvalidName, as NTFS rejects them. */
+  function streamName(stream) {
+    if (stream == null || stream === '' || stream === ':$DATA' || stream === '$DATA') return { named: false, key: null, name: ':$DATA' };
+    const name = String(stream).replace(/:\$DATA$/i, '');
+    if (!name || /[\\/:*?"<>|\x00-\x1f]/.test(name)) throw new FsError('InvalidName', 'The filename, directory name, or volume label syntax is incorrect.', String(stream));
+    return { named: true, key: name.toLowerCase(), name };
+  }
+  function readFile(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireAccess(w.node, 'read', w.p);
-    return w.node.content != null ? w.node.content : '';
+    const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
+    let text;
+    if (sn.named) {
+      const s = (w.node.streams || {})[sn.key];
+      if (!s) throw new FsError('StreamNotFound', `Could not find stream '${sn.name}' of file '${fmt(w.p)}'.`, fmt(w.p));
+      text = s.content;
+    } else text = w.node.content != null ? w.node.content : '';
+    w.node.accessed = new Date().toISOString(); // last-access time; not a persisted change on its own
+    return text;
   }
-  /** writeFile(path, text, cwd, { append, noClobber, size }) - the parent folder must exist. */
+  /** The file's streams for Get-Item -Stream: the default stream first (':$DATA'), then named streams. */
+  function listStreams(path, cwd) {
+    const w = walk(path, cwd);
+    if (!w.node) throw notFound(w.p, true);
+    if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    requireAccess(w.node, 'read', w.p);
+    return [{ name: ':$DATA', length: sizeOf(w.node) }, ...namedStreams(w.node)];
+  }
+  function removeStream(path, stream, cwd) {
+    const w = walk(path, cwd);
+    if (!w.node) throw notFound(w.p, true);
+    if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    const sn = streamName(stream);
+    if (!sn.named) throw new FsError('NotSupported', 'Removing the default data stream is not supported in the lab simulator; remove the file instead.', fmt(w.p));
+    if (!w.node.streams || !w.node.streams[sn.key]) throw new FsError('StreamNotFound', `Could not find stream '${sn.name}' of file '${fmt(w.p)}'.`, fmt(w.p));
+    if (/R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    requireAccess(w.node, 'write', w.p);
+    delete w.node.streams[sn.key];
+    if (!Object.keys(w.node.streams).length) delete w.node.streams;
+    touch(w.node);
+    changed();
+  }
+  /** The real bytes of a stream (UTF-8, matching Length). A stand-in file that carries only a size (system
+   *  binaries) has no modelled bytes: that is an explicit error, never invented content. */
+  function readBytes(path, cwd, opts = {}) {
+    const w = walk(path, cwd);
+    if (!w.node) throw notFound(w.p, true);
+    if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
+    if (!sn.named && w.node.content == null && w.node.size) throw new FsError('NotSupported', `The contents of '${fmt(w.p)}' are not modelled in the lab simulator.`, fmt(w.p));
+    return new TextEncoder().encode(readFile(path, cwd, opts));
+  }
+  /** writeFile(path, text, cwd, { append, noClobber, size, stream }) - the parent folder must exist. Writing a
+   *  named stream creates the file (empty default stream) when it does not exist yet, as Set-Content -Stream does. */
   function writeFile(path, text, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (w.missingParent || !w.parent && !w.node) throw new FsError('PathNotFound', `Could not find a part of the path '${fmt(w.p)}'.`, fmt(w.p));
     if (w.node && w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
-    if (w.node && opts.noClobber) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
+    if (w.node && opts.noClobber && !opts.stream) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     if (w.node) requireAccess(w.node, 'write', w.p);
     let node = w.node;
@@ -423,26 +588,48 @@ loopback                 127
       const name = w.p.parts[w.p.parts.length - 1];
       checkName(name);
       requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
-      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', created: new Date().toISOString(),
+      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', attrs: 'A', created: new Date().toISOString(),
         security: inheritSecurity(w.parent, false) };
       touch(w.parent);
     }
-    node.content = opts.append ? (node.content != null ? node.content : '') + text : String(text);
-    delete node.size;
-    if (opts.size) node.size = opts.size; // a stand-in file whose real size is larger than its text (memory dumps)
+    const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
+    if (sn.named) {
+      node.streams = node.streams || {};
+      const cur = node.streams[sn.key];
+      node.streams[sn.key] = { name: cur ? cur.name : sn.name, content: opts.append && cur ? cur.content + text : String(text) };
+    } else {
+      node.content = opts.append ? (node.content != null ? node.content : '') + text : String(text);
+      delete node.size;
+      if (opts.size) node.size = opts.size; // a stand-in file whose real size is larger than its text (memory dumps)
+    }
     touch(node);
     changed();
-    return info(node, full(path, cwd));
+    return stat(path, cwd);
+  }
+  /** Drop one directory entry's claim on a shared record; the record goes when its last name does. */
+  function releaseEntry(entry) {
+    if (!entry) return;
+    if (entry.fileId) {
+      const rec = fileTable()[entry.fileId];
+      if (rec && --rec.links <= 0) delete fileTable()[entry.fileId];
+    } else if (entry.type === 'dir' && entry.children && !entry.junction && !entry.mount) {
+      for (const c of Object.values(entry.children)) releaseEntry(c);
+    }
   }
   function remove(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
-    if (!w.p.parts.length || isProtected(w.p) || /S/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
-    if (!w.entry && w.node.type === 'dir' && Object.keys(w.node.children).length && !opts.recursive) throw new FsError('NotEmpty', `The directory is not empty.`, fmt(w.p));
+    if (w.p.stream) { removeStream(path, w.p.stream, cwd); return; } // del file.txt:training deletes the stream only
+    const entry = w.entry || w.node;
+    const entryAttrs = entry.junction ? entry.attrs : w.node.attrs;
+    if (!w.p.parts.length || isProtected(w.p) || /S/.test(entryAttrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    // a junction/mount entry is removed as a name only; its target tree is never deleted through it
+    if (!w.entry && w.node.type === 'dir' && Object.keys(w.node.children || {}).length && !opts.recursive) throw new FsError('NotEmpty', `The directory is not empty.`, fmt(w.p));
     delete w.parent.children[w.p.parts[w.p.parts.length - 1].toLowerCase()];
+    releaseEntry(entry);
     touch(w.parent);
     changed();
-    if (w.entry) WS.store.changed('storage'); // removing a mount point removes that access path
+    if (entry.mount) WS.store.changed('storage'); // removing a mount point removes that access path
   }
 
   /* ---------------- Recycle Bin (Explorer's Delete; Remove-Item and del still delete permanently, as on Windows) ---------------- */
@@ -450,10 +637,11 @@ loopback                 127
   function recycle(path, cwd) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
-    if (w.entry) { remove(path, cwd); return null; }
-    if (!w.p.parts.length || isProtected(w.p) || /S/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    if (w.entry && w.entry.mount) { remove(path, cwd); return null; }
+    const entry = w.entry || w.node; // a junction/hard link recycles as its own name; the target/record stays
+    if (!w.p.parts.length || isProtected(w.p) || /S/.test((entry.junction ? entry.attrs : w.node.attrs) || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     const origin = fmt({ drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
-    const item = { id: U.guid(), name: w.node.name, origin, type: w.node.type, size: sizeOf(w.node), deleted: new Date().toISOString(), node: w.node };
+    const item = { id: U.guid(), name: entry.name, origin, type: entry.type, size: entry.junction ? 0 : sizeOf(w.node), deleted: new Date().toISOString(), node: entry };
     bin().push(item);
     delete w.parent.children[w.p.parts[w.p.parts.length - 1].toLowerCase()];
     touch(w.parent);
@@ -475,6 +663,7 @@ loopback                 127
     return target;
   }
   function emptyRecycle(ids) {
+    for (const item of bin()) if (!ids || ids.includes(item.id)) releaseEntry(item.node);
     WS.store.machineDomain('fs').recycle = ids ? bin().filter(x => !ids.includes(x.id)) : [];
     changed();
   }
@@ -492,38 +681,125 @@ loopback                 127
     touch(w.parent);
     changed();
   }
-  /** copy/move: dst may be an existing folder (item goes inside it) or a new path. */
+  /** A standalone copy of a directory entry: a hard link materializes into an independent file (content,
+   *  streams, attrs and descriptor copied, as Copy-Item does); a junction copies as a junction entry. */
+  function cloneEntry(entry) {
+    if (entry.fileId) {
+      const rec = U.deepClone(deref(entry));
+      delete rec.links;
+      return { ...rec, type: 'file', name: entry.name };
+    }
+    const clone = U.deepClone(entry);
+    if (clone.type === 'dir' && clone.children && !clone.junction && !clone.mount)
+      for (const k of Object.keys(clone.children)) clone.children[k] = cloneEntry(clone.children[k]);
+    return clone;
+  }
+  const sameVolume = (a, b) => !!a && !!b && a.letter === b.letter && a.mount === b.mount;
+  /** copy/move: dst may be an existing folder (item goes inside it) or a new path. Moving a hard-link name
+   *  within its volume keeps the link; moving it to another volume is copy+delete and breaks it. Moving a
+   *  junction moves the entry only. Copying always creates independent files. */
   function transfer(src, dst, cwd, move, opts = {}) {
     const s = walk(src, cwd);
     if (!s.node) throw notFound(s.p, true);
-    if (move && (isProtected(s.p) || !s.p.parts.length || s.entry)) throw new FsError('AccessDenied', `Access to the path '${fmt(s.p)}' is denied.`, fmt(s.p));
-    if (s.node.type === 'dir' && !move && !opts.recursive && Object.keys(s.node.children).length) opts.shallow = true;
+    if (s.p.stream && !move) { // copying a named stream copies its content into the destination file
+      const text = readFile(src, cwd);
+      const d0 = walk(dst, cwd);
+      const destPath = d0.node && d0.node.type === 'dir' ? fmt(d0.p) + '\\' + (s.entry || s.node).name : fmt(d0.p);
+      if (stat(destPath) && !opts.force) throw new FsError('Exists', `An item with the specified name ${destPath} already exists.`, destPath);
+      writeFile(destPath, text);
+      return;
+    }
+    const sEntry = s.entry || s.node;
+    if (move && (isProtected(s.p) || !s.p.parts.length || (s.entry && s.entry.mount))) throw new FsError('AccessDenied', `Access to the path '${fmt(s.p)}' is denied.`, fmt(s.p));
+    if (sEntry.type === 'dir' && !sEntry.junction && !move && !opts.recursive && Object.keys(s.node.children || {}).length) opts.shallow = true;
     let d = walk(dst, cwd);
-    let parent, name;
-    if (d.node && d.node.type === 'dir') { parent = d.node; name = s.node.name; }
-    else if (d.parent) { parent = d.parent; name = d.p.parts[d.p.parts.length - 1]; }
+    let parent, name, dstPath;
+    if (d.node && d.node.type === 'dir' && !d.broken) { parent = d.node; name = sEntry.name; dstPath = fmt(d.p) + '\\' + name; }
+    else if (d.parent) { parent = d.parent; name = d.p.parts[d.p.parts.length - 1]; dstPath = fmt(d.p); }
     else throw new FsError('PathNotFound', `Could not find a part of the path '${fmt(d.p)}'.`, fmt(d.p));
     checkName(name);
     const srcFull = fmt(s.p).toLowerCase();
-    if (s.node.type === 'dir' && (fmt(d.p).toLowerCase() + '\\').startsWith(srcFull + '\\')) throw new FsError('InvalidName', 'The destination folder is a subfolder of the source folder.', fmt(d.p));
+    if (sEntry.type === 'dir' && !sEntry.junction && (dstPath.toLowerCase() + '\\').startsWith(srcFull + '\\') && dstPath.toLowerCase() !== srcFull)
+      throw new FsError('InvalidName', 'The destination folder is a subfolder of the source folder.', fmt(d.p));
     const existing = parent.children[name.toLowerCase()];
-    if (existing && existing === s.node) return;
-    if (existing && !opts.force) throw new FsError('Exists', `An item with the specified name ${fmt(d.p)}${d.node && d.node.type === 'dir' ? '\\' + name : ''} already exists.`, name);
-    const clone = U.deepClone(s.node);
-    clone.name = name;
-    delete clone.mount; delete clone.attrs;
-    if (opts.shallow) clone.children = {};
-    if (!move) { clone.created = new Date().toISOString(); }
-    parent.children[name.toLowerCase()] = clone;
+    if (existing && (existing === sEntry || (existing.fileId && existing.fileId === sEntry.fileId) && !move)) {
+      if (move) return;
+      throw new FsError('Exists', `Cannot overwrite the item ${dstPath} with itself.`, name);
+    }
+    if (existing && !opts.force) throw new FsError('Exists', `An item with the specified name ${dstPath} already exists.`, name);
+    let placed;
+    if (move && sameVolume(WS.fs.volumeOf(src, cwd), WS.fs.volumeOf(dstPath))) {
+      placed = sEntry; // same-volume move renames the entry; links and junctions ride along
+      placed.name = name;
+    } else {
+      placed = cloneEntry(s.entry && s.entry.mount ? s.node : sEntry); // copying a mount point copies the volume's contents
+      placed.name = name;
+      delete placed.mount;
+      if (opts.shallow && placed.children) placed.children = {};
+      if (!move) placed.created = new Date().toISOString();
+    }
+    if (existing && existing !== sEntry) releaseEntry(existing);
+    parent.children[name.toLowerCase()] = placed;
     touch(parent);
-    if (move) { delete s.parent.children[s.p.parts[s.p.parts.length - 1].toLowerCase()]; touch(s.parent); }
+    if (move) {
+      delete s.parent.children[s.p.parts[s.p.parts.length - 1].toLowerCase()];
+      if (placed !== sEntry) releaseEntry(sEntry); // cross-volume move: the old name's claim ends
+      touch(s.parent);
+    }
     changed();
   }
   function setAttrs(path, attrs, cwd) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
-    w.node.attrs = [...new Set(String(attrs).toUpperCase().replace(/[^HSRA]/g, ''))].join('');
+    // a junction's attributes live on its entry; a hard link's on the shared record (w.node)
+    const target = w.entry && w.entry.junction ? w.entry : w.node;
+    target.attrs = [...new Set(String(attrs).toUpperCase().replace(/[^HSRA]/g, ''))].join('');
     changed();
+  }
+  /** The parent directory node + final name for a link being created; the parent must exist. */
+  function linkParent(path, cwd) {
+    const w = walk(path, cwd);
+    if (w.node) throw new FsError('Exists', `An item with the specified name ${full(path, cwd)} already exists.`, fmt(w.p));
+    if (!w.parent) throw new FsError('PathNotFound', `Could not find a part of the path '${fmt(w.p)}'.`, fmt(w.p));
+    const name = w.p.parts[w.p.parts.length - 1];
+    checkName(name);
+    requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
+    return { parent: w.parent, name };
+  }
+  /** New-Item -ItemType HardLink: another directory entry for the same file record, on the same volume only. */
+  function createHardLink(linkPath, targetPath, cwd) {
+    const t = walk(targetPath, cwd);
+    if (!t.node) throw notFound(t.p, true);
+    if (t.node.type === 'dir') throw new FsError('AccessDenied', `Access to the path '${fmt(t.p)}' is denied.`, fmt(t.p));
+    if (!sameVolume(WS.fs.volumeOf(linkPath, cwd), WS.fs.volumeOf(targetPath, cwd)))
+      throw new FsError('CrossVolume', 'The system cannot move the file to a different disk drive.', fmt(parse(linkPath, cwd)));
+    const { parent, name } = linkParent(linkPath, cwd);
+    let entry = t.entry || t.node;
+    if (!entry.fileId) {
+      // promote the file to a shared record; its entry keeps only the name
+      const fileId = U.guid();
+      const { name: _n, ...data } = entry;
+      fileTable()[fileId] = { ...data, type: 'file', links: 1 };
+      for (const k of Object.keys(entry)) delete entry[k];
+      Object.assign(entry, { type: 'file', name: _n, fileId });
+    }
+    fileTable()[entry.fileId].links++;
+    parent.children[name.toLowerCase()] = { type: 'file', name, fileId: entry.fileId };
+    touch(parent);
+    changed();
+    return stat(linkPath, cwd);
+  }
+  /** New-Item -ItemType Junction: a reparse-point entry naming an existing directory (any local volume). */
+  function createJunction(linkPath, targetPath, cwd) {
+    const t = walk(targetPath, cwd);
+    if (!t.node || t.broken) throw notFound(t.p, false);
+    if (t.node.type !== 'dir') throw new FsError('NotADirectory', `The target '${fmt(t.p)}' is not a directory.`, fmt(t.p));
+    const { parent, name } = linkParent(linkPath, cwd);
+    parent.children[name.toLowerCase()] = { type: 'dir', name, junction: full(targetPath, cwd),
+      created: new Date().toISOString(), modified: new Date().toISOString(), security: inheritSecurity(parent, true) };
+    touch(parent);
+    changed();
+    return stat(linkPath, cwd);
   }
 
   /** Called by WS.storage when a volume is formatted or gets a letter. */
@@ -538,7 +814,15 @@ loopback                 127
   WS.fs = {
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
-    setAttrs, du: (path, cwd) => { const w = walk(path, cwd); return w.node ? sizeOf(w.node) : 0; },
+    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction,
+    /** All names of the file at a path (fsutil hardlink list); a file with one name lists just itself. */
+    hardlinkList: (path, cwd) => {
+      const w = walk(path, cwd);
+      if (!w.node) throw notFound(w.p, true);
+      if (w.node.type === 'dir') throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+      return w.entry && w.entry.fileId ? hardlinkPaths(w.entry.fileId) : [full(path, cwd)];
+    },
+    du: (path, cwd) => { const w = walk(path, cwd); return w.node && !w.broken ? sizeOf(w.entry && w.entry.junction ? w.entry : w.node) : 0; },
     /** Recursive { files, folders, size } for Properties: metadata counts,
      * consistent with du() even when the DACL denies listing the folder. */
     treeStats: (path, cwd) => {
@@ -574,18 +858,22 @@ loopback                 127
     /** A local volume or a mapped network drive (cd, Set-Location, Explorer). */
     hasDrive: l => !!WS.store.machineDomain('fs').drives[String(l).toUpperCase()] || !!mappedDrive(String(l).toUpperCase()),
     createDrive, moveDrive, removeDrive, newRoot, nodeSize: sizeOf,
-    /** The folder node at a path, not following a mount point there (WS.storage mounts volumes on it). -> node | null */
-    folderNode: (path, cwd) => { try { const w = walk(path, cwd); return w.entry || (w.node && w.node.type === 'dir' ? w.node : null); } catch (e) { return null; } },
-    /** Which volume holds a path: { letter } or { mount: partition id } for a path inside a mounted volume. */
-    volumeOf(path, cwd) {
+    /** The folder node at a path, not following a mount point there (WS.storage mounts volumes on it).
+     *  A junction is not a real folder and cannot host a mount point. -> node | null */
+    folderNode: (path, cwd) => { try { const w = walk(path, cwd); if (w.entry && w.entry.junction) return null; return w.entry || (w.node && w.node.type === 'dir' ? w.node : null); } catch (e) { return null; } },
+    /** Which volume holds a path: { letter } or { mount: partition id } for a path inside a mounted volume.
+     *  A junction steps onto its target's volume. */
+    volumeOf(path, cwd, depth = 0) {
       const p = parse(path, cwd);
-      if (p.drive.length > 1) return null;
+      if (p.drive.length > 1 || depth > 32) return null;
+      if (!WS.store.machineDomain('fs').drives[p.drive]) return null; // mapped network drive: no local volume
       let node = root(p.drive), at = { letter: p.drive };
-      for (const seg of p.parts) {
-        const c = node && node.type === 'dir' ? node.children[seg.toLowerCase()] : null;
+      for (let i = 0; i < p.parts.length; i++) {
+        const c = node && node.type === 'dir' && node.children ? node.children[p.parts[i].toLowerCase()] : null;
         if (!c) break;
+        if (c.junction) return WS.fs.volumeOf(c.junction + (i + 1 < p.parts.length ? '\\' + p.parts.slice(i + 1).join('\\') : ''), null, depth + 1);
         if (c.mount) at = { mount: c.mount };
-        node = enter(c, p);
+        try { node = enter(c, p); } catch (e) { break; }
       }
       return at;
     },
