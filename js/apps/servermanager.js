@@ -99,7 +99,7 @@
 
   /* ---------------------------------------------------------------- the window */
   function launch(args = {}) {
-    const win = WS.wm.create({ app: 'servermanager', title: 'Server Manager', icon: I.servermanager, width: 1180, height: 720, maximized: window.innerWidth < 1300, englishOnly: true });
+    const win = WS.wm.create({ app: 'servermanager', title: 'Server Manager', icon: I.servermanager, width: 1180, height: 720, maximized: window.innerWidth < 1300 });
     let page = args.page || 'dashboard', lastFss = 'servers';
     const crumb = h('div.sm-crumb');
     const nav = h('div.sm-nav');
