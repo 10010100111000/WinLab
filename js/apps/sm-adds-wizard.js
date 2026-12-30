@@ -92,6 +92,7 @@
             F().row('Password:', pw, { labelWidth: 120 }), F().row('Confirm password:', pw2, { labelWidth: 120 }));
         },
         validate: () => {
+          if (WS.ad.promotionPending() && !form.dsrm && !form.dsrm2) return null;
           if (!form.dsrm) return 'You must specify a Directory Services Restore Mode (DSRM) password.';
           if (form.dsrm !== form.dsrm2) return 'The passwords do not match.';
           if (U.checkPassword(form.dsrm, { minLength: 7 })) return 'The Directory Services Restore Mode (DSRM) password does not meet the requirements of the password policy. Use a password of at least 7 characters that contains three of the following: uppercase letters, lowercase letters, numbers, and symbols.';
@@ -210,8 +211,8 @@
       const bar = h('div.pbar-fill');
       host.appendChild(h('div.wz-progress', h('div.pbar', bar)));
       for (const pct of [25, 55, 85, 100]) { bar.style.width = pct + '%'; await U.sleep(250); }
-      const r = await WS.ad.checkForestPrerequisites({
-        domainName: form.domain, netbios: form.netbios, safeModePassword: form.dsrm,
+      const r = await WS.ad.preflight({
+        domainName: form.domain, netbios: form.netbios, safeModePassword: form.dsrm || undefined,
         forestMode: form.forestMode, domainMode: form.domainMode, installDns: form.dns,
         databasePath: form.databasePath, logPath: form.logPath, sysvolPath: form.sysvolPath
       });
@@ -234,13 +235,27 @@
       const log = ui.progressLog, bar = ui.progressBar;
       const say = (t, icon) => { log.appendChild(h('div.it', icon ? h('span', { html: icon }) : h('span', { style: 'width:16px' }), h('div', t))); log.scrollTop = log.scrollHeight; };
       w.busy(true);
-      const dn = form.domain.split('.').map(p => 'DC=' + p).join(',');
-      const steps = ['Determining DNS Settings...', 'Validating environment and user input...', 'All tests completed successfully', 'Installing new forest...',
-        'Configuring the local computer to host Active Directory Domain Services', `Creating directory partition: CN=Schema,CN=Configuration,${dn}`, `Creating directory partition: CN=Configuration,${dn}`];
-      let pct = 0;
-      for (const s of steps) { say(s); pct += 10; bar.style.width = pct + '%'; await U.sleep(300); }
-      const r = await WS.ad.installForest({ domainName: form.domain, netbios: form.netbios, safeModePassword: form.dsrm, forestMode: form.forestMode, domainMode: form.domainMode,
-        installDns: form.dns, databasePath: form.databasePath, logPath: form.logPath, sysvolPath: form.sysvolPath, noReboot: true });
+      const options = { domainName: form.domain, netbios: form.netbios, forestMode: form.forestMode,
+        domainMode: form.domainMode, installDns: form.dns, databasePath: form.databasePath,
+        logPath: form.logPath, sysvolPath: form.sysvolPath, noReboot: true };
+      const status = WS.ad.promotionStatus();
+      const credentials = { dsrmPassword: form.dsrm || undefined };
+      if (WS.runtime.autoLogon?.username.toLowerCase() !== 'administrator' || status.failure?.step === 'prepare-administrator') {
+        const frame = WS.ui.modal({ title: 'Administrator credentials', width: 370, closeValue: null });
+        const password = F().text({ password: true });
+        const submit = () => frame.close(password.value);
+        frame.body.appendChild(F().row('Current Administrator password:', password));
+        frame.footer.append(h('button.btn', { onClick: () => frame.close(null) }, 'Cancel'),
+          h('button.btn.primary', { onClick: submit }, 'Continue'));
+        frame.onEnter = submit;
+        credentials.administratorPassword = await frame.promise;
+        password.value = '';
+        if (credentials.administratorPassword == null) { w.busy(false); return; }
+      }
+      say('Configuring Active Directory Domain Services…');
+      const r = WS.ad.promotionPending()
+        ? await WS.ad.resumePromotion(status.operationId, credentials, { noReboot: true, options })
+        : await WS.ad.promoteForest(options, credentials);
       form.dsrm = ''; form.dsrm2 = '';
       if (!r.ok) {
         bar.style.background = '#c42b1c';
@@ -248,12 +263,11 @@
         w.busy(false);
         return;
       }
-      for (const s of [form.dns ? 'Configuring the DNS Server service on this computer...' : null, 'Securing machine\\domain controller...', 'The server was successfully configured as a domain controller'].filter(Boolean)) { say(s); pct += 10; bar.style.width = Math.min(100, pct) + '%'; await U.sleep(300); }
       bar.style.width = '100%';
       {
         for (const warning of r.warnings || []) say(warning, I.eventWarning);
       }
-      say('This server was successfully configured as a domain controller', I.enable);
+      say('The server is configured and must restart to complete promotion', I.enable);
       say('Your computer is about to be restarted.');
       WS.sm.notify({ title: 'Post-deployment Configuration', message: `Active Directory Domain Services configuration succeeded on ${WS.sys.name}.`, status: 'done', actions: [] });
       await U.sleep(400);

@@ -27,6 +27,11 @@
         WS.plugins.configure(init.labCapabilities);
       }
       WS.store.load(init.desktopState);
+      try {
+        await WS.ad?.finishPromotionAfterBoot?.();
+      } catch (error) {
+        WS.runtime.reportError(error);
+      }
       if (WS.sam.available()) await WS.sam.refresh();
       const machine = WS.kvm.machine();
       if (WS.sys && typeof WS.sys.onBoot === 'function') {

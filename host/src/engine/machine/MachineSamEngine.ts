@@ -265,6 +265,14 @@ export class MachineSamEngine {
     }
   }
 
+  async verifyPromotionAdministrator(labId: string, machineId: MachineId, principalSid: string, password: string): Promise<boolean> {
+    const lab = await this.repository.getLab(labId);
+    if (isActiveDomainController(lab, machineId)) return false;
+    const user = findUserEntry(lab.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId), principalSid)?.[1];
+    return !!user?.enabled && /-500$/.test(user.sid) && !!user.credentialRef
+      && await this.secretVault.verify(labId, user.credentialRef, password, machineId);
+  }
+
   async getProjection(labId: string, machineId: MachineId): Promise<LocalSamProjection> {
     const lab = await this.repository.getLab(labId);
     const runtime = lab.runtimeState.machines[machineId];

@@ -104,6 +104,25 @@ export async function handleAuthEngineRequest(
           : { ok: false, error: { code: result.code, message: result.message, retryable: false } });
         return true;
       }
+      if (req.operation === 'password.prepare-forest-administrator') {
+        const { labId, machineId, runtimeId } = ctx.identity;
+        const { password, expectedRevision } = req.arguments;
+        const session = ctx.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId);
+        if (typeof password !== 'string' || password.length > 1024 || typeof expectedRevision !== 'number'
+          || !Number.isSafeInteger(expectedRevision) || !session || session.authPackage !== 'NTLM'
+          || !await ctx.machineSamEngine.verifyPromotionAdministrator(labId, machineId, session.principalSid, password)) {
+          ctx.sendResponse({
+            ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED', message: 'The current local Administrator credential is required.', retryable: false }
+          });
+          return true;
+        }
+        const result = await ctx.authenticationEngine.prepareForestAdministrator(labId, machineId, runtimeId,
+          password, expectedRevision, requestCorrelationId);
+        ctx.sendResponse(result.ok
+          ? { ok: true, result: { configured: true, userObjectId: result.result.userObjectId } }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: false } });
+        return true;
+      }
       if (req.operation === 'password.set') {
         const userObjectId = req.arguments.userObjectId;
         const password = req.arguments.password;

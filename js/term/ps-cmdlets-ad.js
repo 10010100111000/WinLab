@@ -745,30 +745,31 @@
     const dm = LEVELS[String(p.DomainMode || p.ForestMode || 'Default').toLowerCase()];
     if (!fm || !dm) ctx.throw({ message: `Verification of user input for the computer failed. The specified forest functional level (${p.ForestMode}) is not supported by Windows Server 2025. Specify Win2016 (WinThreshold) or Win2025.`, category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Test.VerifyUserInput.DCPromo.General.74,' + depCls(ctx.name) });
     let dsrm = p.SafeModeAdministratorPassword;
-    if (!dsrm) {
+    if (!dsrm && !WS.ad.promotionPending()) {
       const a = await ctx.prompt('SafeModeAdministratorPassword: ', { secure: true });
       const b = await ctx.prompt('Confirm SafeModeAdministratorPassword: ', { secure: true });
       if (a !== b) ctx.throw({ message: 'The passwords do not match.', category: 'InvalidArgument', target: '', exception: 'ArgumentException', id: 'Test.VerifyUserInput.DCPromo.General.74,' + depCls(ctx.name) });
       dsrm = { value: a };
     }
-    const opts = { domainName: p.DomainName, netbios: p.DomainNetbiosName, safeModePassword: dsrm.value, forestMode: fm, domainMode: dm, installDns: p.InstallDns !== false, databasePath: p.DatabasePath, logPath: p.LogPath, sysvolPath: p.SysvolPath, noReboot: true };
-    const chk = await WS.ad.checkForestPrerequisites(opts);
+    const opts = { domainName: p.DomainName, netbios: p.DomainNetbiosName, safeModePassword: dsrm?.value, forestMode: fm, domainMode: dm, installDns: p.InstallDns !== false, databasePath: p.DatabasePath, logPath: p.LogPath, sysvolPath: p.SysvolPath, noReboot: true };
+    const chk = await WS.ad.preflight(opts);
     if (!testOnly && !p.Force) {
       const a = await ctx.ask('', 'The target server will be configured as a domain controller and restarted when this operation is complete.\nDo you want to continue with this operation?', [['Y', 'Yes'], ['A', 'Yes to All'], ['N', 'No'], ['L', 'No to All'], ['S', 'Suspend']], 'Y');
       if (!['Y', 'A'].includes(a)) return;
     }
     for (const w of chk.warnings) ctx.warn(w);
-    const steps = testOnly ? ['Validating environment and user input', 'All tests completed successfully'] : ['Determining DNS Settings', 'Validating environment and user input', 'All tests completed successfully', 'Installing new forest', 'Configuring the local computer to host Active Directory Domain Services', 'Creating directory partition', 'Configuring the DNS Server service on this computer', 'Securing machine\\domain controller'];
-    for (let i = 0; i < steps.length; i++) {
-      if (chk.errors.length && i >= 2) break;
-      ctx.progress({ activity: testOnly ? 'Test-ADDSForestInstallation' : 'Install-ADDSForest', status: steps[i], percent: Math.round((i + 1) * 100 / steps.length) });
-      await ctx.sleep(testOnly ? 300 : 350);
-    }
     if (chk.errors.length) ctx.throw({ message: `Verification of prerequisites for Domain Controller promotion failed. ${chk.errors[0]}`, category: 'NotSpecified', target: '', exception: 'TestFailedException', id: 'Test.VerifyDcPromoCore.DCPromo.General.74,' + depCls(ctx.name) });
     if (testOnly) { ctx.out(psobj('Microsoft.DirectoryServices.Deployment.Types.ADDSDeploymentResult', { Message: 'Operation completed successfully', Context: 'Test.VerifyDcPromoCore.DCPromo.General.1', RebootRequired: false, Status: 'Success' })); return; }
-    const r = await WS.ad.installForest(opts);
+    const status = WS.ad.promotionStatus();
+    const credentials = { dsrmPassword: dsrm?.value };
+    if (WS.runtime.autoLogon?.username.toLowerCase() !== 'administrator' || status.failure?.step === 'prepare-administrator') {
+      credentials.administratorPassword = await ctx.prompt('Current Administrator password: ', { secure: true });
+    }
+    const r = WS.ad.promotionPending()
+      ? await WS.ad.resumePromotion(status.operationId, credentials, { noReboot: true, options: opts })
+      : await WS.ad.promoteForest(opts, credentials);
     if (!r.ok) ctx.throw({ message: r.error, category: 'NotSpecified', target: '', exception: 'DeploymentException', id: 'DCPromo.General.3,' + depCls(ctx.name) });
-    ctx.out(psobj('Microsoft.DirectoryServices.Deployment.Types.ADDSDeploymentResult', { Message: 'Operation completed successfully', Context: 'DCPromo.General.3', RebootRequired: false, Status: 'Success' }));
+    ctx.out(psobj('Microsoft.DirectoryServices.Deployment.Types.ADDSDeploymentResult', { Message: 'Operation completed successfully', Context: 'DCPromo.General.3', RebootRequired: r.restartRequired, Status: 'Success' }));
     if (!p.NoRebootOnCompletion) {
       setTimeout(() => {
         WS.ui.msgbox({ title: "You're about to be signed out", icon: 'warning', message: 'Your computer will restart because Active Directory Domain Services was installed or removed.', buttons: ['Close'] });
