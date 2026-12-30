@@ -139,7 +139,15 @@
       subnav.style.display = fss ? '' : 'none';
       if (fss) WS.smfss.subnav(subnav, fss, sub => go('fss:' + sub));
       const crumbs = fss ? ['File and Storage Services', ...WS.smfss.crumbs(fss)] : [list.find(p => p[0] === page)[1]];
-      crumb.innerHTML = 'Server Manager' + crumbs.map((c, i) => ` <span class="sep">▸</span> ${i === crumbs.length - 1 ? `<b>${U.esc(c)}</b>` : U.esc(c)}`).join('');
+      // Segment nodes, not one innerHTML string, so h() translates and
+      // binds each label (服务器管理器 ▸ 仪表板) and a language switch
+      // re-renders them in place.
+      U.clear(crumb);
+      crumb.appendChild(h('span', 'Server Manager'));
+      crumbs.forEach((c, i) => {
+        crumb.appendChild(h('span.sep', '▸'));
+        crumb.appendChild(i === crumbs.length - 1 ? h('b', c) : h('span', c));
+      });
       paintFlag();
       const top = content.scrollTop;
       U.clear(content);
@@ -207,7 +215,7 @@
       };
       content.appendChild(h('div.sm-sect',
         h('h3', 'ROLES AND SERVER GROUPS'),
-        h('div.sm-sub', `Roles: ${roles.length}   |   Server groups: 1   |   Servers total: 1`),
+        h('div.sm-sub', h('span', 'Roles'), `: ${roles.length}   |   `, h('span', 'Server groups'), ': 1   |   ', h('span', 'Servers total'), ': 1'),
         h('div.sm-tiles', ...roles.map(r => tile(shortName(r.id), rolePage(r.id), r.id)), tile('Local Server', 'local', null), tile('All Servers', 'all', null))));
     }
 

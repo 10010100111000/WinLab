@@ -50,8 +50,11 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     const initial = await samEngine.ensureDefaultSam(labId, 'server-01');
     expect(initial.users.map(u => u.name)).toEqual(['Administrator', 'Guest']);
     expect(initial.groups.map(g => g.sid)).toEqual(
-      expect.arrayContaining(['S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-32-555', 'S-1-5-32-551'])
+      expect.arrayContaining(['S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-32-546', 'S-1-5-32-555', 'S-1-5-32-551', 'S-1-5-32-573'])
     );
+    // Built-in Guest belongs to Guests (net user Guest shows *Guests, not *None)
+    const guestUser = initial.users.find(u => u.name === 'Guest')!;
+    expect(initial.groups.find(g => g.sid === 'S-1-5-32-546')!.members).toContain(guestUser.sid);
 
     // Create a local user with a password; verify no plaintext appears in LabRecord
     const afterCreate = await samEngine.createUser(labId, 'server-01', {

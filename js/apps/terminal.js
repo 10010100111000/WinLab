@@ -2,10 +2,11 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const tr = s => (WS.i18n ? WS.i18n.t(s) : s);
   function launch(args = {}) {
     const win = WS.wm.create({ app: 'terminal', title: 'Windows Terminal', icon: WS.icons.powershell, width: 1000, height: 620 });
     win.el.classList.add('terminal-window');
-    const tabs = [], strip = h('div.term-tabs', { role: 'tablist', 'aria-label': 'Terminal profiles' });
+    const tabs = [], strip = h('div.term-tabs', { role: 'tablist', 'aria-label': tr('Terminal profiles') });
     const pages = h('div.term-pages');
     let active = null, closed = false;
     function select(tab) {
@@ -38,7 +39,7 @@
       const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io }) : new WS.ps.Session({ console: io });
       const tab = { title, kind, key: WS.util.uid('tab'), console: io, session, page: h('div.term-page', { role: 'tabpanel' }, io.el) };
       tab.button = h('button.term-tab', { role: 'tab', onClick: () => select(tab) }, h('span.term-profile', kind === 'cmd' ? '>_' : 'PS'), kind === 'cmd' ? 'Command Prompt' : 'Windows PowerShell');
-      tab.header = h('div.term-tab-wrap', tab.button, h('button.term-tab-close', { title: 'Close tab', 'aria-label': 'Close ' + title, onClick: () => remove(tab) }, '×'));
+      tab.header = h('div.term-tab-wrap', tab.button, h('button.term-tab-close', { title: 'Close tab', 'aria-label': tr('Close tab'), onClick: () => remove(tab) }, '×'));
       tab.header.classList.toggle('term-tab-cmd', kind === 'cmd');
       tabs.push(tab); strip.insertBefore(tab.header, plus); pages.appendChild(tab.page);
       // each tab is its own powershell.exe / cmd.exe process (Task Manager, Get-Process, $PID)
@@ -49,8 +50,8 @@
       tab.done = session.repl().catch(e => { if (!closed && tabs.includes(tab)) { io.writeLine('Terminal error: ' + e.message, { fg: 'Red' }); console.error(e); } }).finally(() => remove(tab));
       return tab;
     }
-    const plus = h('button.term-add', { title: 'New PowerShell tab (Ctrl+Shift+T)', 'aria-label': 'New PowerShell tab', onClick: () => add('ps') }, '+');
-    const dropdown = h('button.term-dropdown', { title: 'Select profile', 'aria-label': 'Select terminal profile', onClick: () => WS.ui.popupMenu(dropdown, [
+    const plus = h('button.term-add', { title: 'New PowerShell tab (Ctrl+Shift+T)', 'aria-label': tr('New PowerShell tab'), onClick: () => add('ps') }, '+');
+    const dropdown = h('button.term-dropdown', { title: 'Select profile', 'aria-label': tr('Select terminal profile'), onClick: () => WS.ui.popupMenu(dropdown, [
       { label: 'Windows PowerShell', action: () => add('ps') },
       { label: 'Command Prompt', action: () => add('cmd') }
     ]) }, '⌄');

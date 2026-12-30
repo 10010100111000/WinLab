@@ -106,6 +106,14 @@ function buildDefaultSam(machineId: string): LocalSamState {
         builtIn: true,
         members: []
       },
+      guests: {
+        id: `sam-group-${machineId}-546`,
+        name: 'Guests',
+        description: 'Guests have the same access as members of the Users group by default, except for the Guest account which is further restricted',
+        sid: 'S-1-5-32-546',
+        builtIn: true,
+        members: [guestSid]
+      },
       'remote-desktop-users': {
         id: `sam-group-${machineId}-555`,
         name: 'Remote Desktop Users',
@@ -119,6 +127,14 @@ function buildDefaultSam(machineId: string): LocalSamState {
         name: 'Backup Operators',
         description: 'Backup Operators can override security restrictions for the sole purpose of backing up or restoring files',
         sid: 'S-1-5-32-551',
+        builtIn: true,
+        members: []
+      },
+      'event-log-readers': {
+        id: `sam-group-${machineId}-573`,
+        name: 'Event Log Readers',
+        description: 'Members of this group can read event logs from local machine',
+        sid: 'S-1-5-32-573',
         builtIn: true,
         members: []
       }
