@@ -296,11 +296,12 @@
     return entry;
   }
 
-  // Handle the secondary button before the browser can move focus or
-  // discard a terminal selection. Keep contextmenu for keyboard and touch.
+  // Guest menus exist only where a caller binds one (desktop, taskbar,
+  // window, list item). Everywhere else the browser menu is untouched.
+  // Shift+right-click always passes through to the browser.
   function bindContextMenu(target, open) {
     const handle = e => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.shiftKey) return;
       if (e.type === 'pointerdown' && e.button !== 2) return;
       if (open(e) === false) return;
       e.preventDefault();
@@ -309,13 +310,6 @@
     target.addEventListener('pointerdown', handle);
     target.addEventListener('contextmenu', handle);
   }
-
-  // The popup can become the target of the same gesture's native event.
-  document.addEventListener('contextmenu', e => {
-    if (e.button !== 2 || !openMenus.length) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
 
   /** Right-click menu at a point. opts.onClose(reason) fires when it goes away. */
   function contextMenu(x, y, items, opts = {}) {

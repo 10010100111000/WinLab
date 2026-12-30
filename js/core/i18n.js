@@ -184,8 +184,6 @@
     'Select profile': '选择配置文件',
     'Select terminal profile': '选择终端配置文件',
     'Terminal profiles': '终端配置文件',
-    'Copy selected text (Ctrl+Shift+C)': '复制所选文本 (Ctrl+Shift+C)',
-    'Paste (Ctrl+V or Ctrl+Shift+V)': '粘贴 (Ctrl+V 或 Ctrl+Shift+V)',
     'Open:': '打开(O):',
     'This task will be created with administrative privileges.': '将使用管理权限创建此任务。',
     'Server groups': '服务器组',
