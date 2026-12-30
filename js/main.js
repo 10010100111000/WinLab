@@ -39,11 +39,11 @@
           if (WS.sys.isDC()) {
             // Promotion seeds the domain Administrator with the preset password.
             // Use the directory sign-in path so ADUC shares the interactive session.
-            const [authority, account] = cred.username.split('\');
+            const [authority, account] = cred.username.split('\\');
             const localPreset = (account === undefined && !cred.username.includes('@'))
               || authority === '.' || authority.toLowerCase() === machine.identity.computerName.toLowerCase();
             const username = localPreset
-              ? WS.sys.netbiosDomain() + '\' + (account || authority) : cred.username;
+              ? WS.sys.netbiosDomain() + '\\' + (account || authority) : cred.username;
             const domain = await WS.directory.signIn(username, cred.password);
             if (!domain.authenticated || !domain.principalName || !domain.principalSid
               || !domain.domainNetbiosName || !domain.domainDnsName || !domain.logonId

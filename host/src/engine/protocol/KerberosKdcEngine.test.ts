@@ -253,7 +253,7 @@ describe('Kerberos KDC AS Exchange', () => {
     Object.assign(WS, {
       kvm: { machine: () => ({ identity: { domain: domain.dnsName, computerName: 'SERVER01' } }) },
       icons: {},
-      store: { init: vi.fn(), load: vi.fn(), on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }) },
+      store: { init: vi.fn(), load: vi.fn(), on: vi.fn(), desktopPreferences: () => ({ noAutoStart: true }), machineDomain: () => ({ drives: {} }) },
       features: { on: vi.fn() },
       sam: { available: () => false },
       util: { clear: vi.fn() },
@@ -265,7 +265,7 @@ describe('Kerberos KDC AS Exchange', () => {
       h: () => ({})
     });
     WS.directory.refreshPolicies = async () => {};
-    const node = { append: vi.fn(), appendChild: vi.fn(), style: {} };
+    const node = { append: vi.fn(), appendChild: vi.fn(), style: {}, addEventListener: vi.fn(), classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() }, querySelector: () => node, querySelectorAll: () => [] };
     const doc = { addEventListener: vi.fn(), getElementById: () => node, createElement: () => node };
     const win = { WS, crypto: globalThis.crypto };
     new Function('window', securitySource)(win);

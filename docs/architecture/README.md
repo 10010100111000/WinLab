@@ -3,7 +3,6 @@
 > 返回项目文档总入口：[docs/README.md](../README.md)  
 > 状态：Draft  
 > 版本：0.1  
-> 本文是底层引擎架构设计入口。当前规范数据模型以 [RFC 001 v0.4](./rfc-001-core-data-model-v0.4.md) 为准；审查结论见 [RFC 001 Review](./rfc-001-review.md)。Runtime 集成边界见 [RFC 002](./rfc-002-winlab-runtime-isolation.md)，网络规范见 [RFC 003](./rfc-003-network-engine.md)，协议服务规范见 [RFC 005](./rfc-005-protocol-services.md)。
 
 ## 1. 产品定位
 
@@ -277,15 +276,10 @@ Windows 11 Workstation Profile 尚未实现前，不得把完整多机 AD 场景
 ## 10. 文档与决策顺序
 
 - [RFC 001 — Core Data Model v0.4](./rfc-001-core-data-model-v0.4.md)
-- [RFC 001 v0.3 (superseded)](./rfc-001-core-data-model-v0.3.md)
-- [RFC 001 v0.2 (superseded)](./rfc-001-core-data-model-v0.2.md)
-- [RFC 001 Review — Data Model Audit](./rfc-001-review.md)
-- [RFC 002 — WinLab Runtime Isolation](./rfc-002-winlab-runtime-isolation.md)
 - [RFC 003 — Network Engine](./rfc-003-network-engine.md)
 - [RFC 004 — Active Directory Directory Engine (Draft)](./rfc-004-directory-engine.md)
 - [RFC 005 — Protocol Services](./rfc-005-protocol-services.md)
 - [RFC 007 — Multi-Domain Forest, Trust and Cross-Domain Authorization](./rfc-007-multi-domain-forest.md)
-- [RFC 001 v0.1 (superseded)](./rfc-001-core-data-model.md)：仅保留历史入口，不作为开发依据。
 - RFC 002 — WinLab Runtime Isolation：Runtime Context、iframe、MessageChannel 和状态迁移。
 - RFC 003 — Network Engine：NIC、Segment、Subnet、Attachment、Link、Routing、ARP、ICMP 和可达性。
 - RFC 004 — Active Directory Model：Forest、Domain、DC、Directory Replica、对象和安全描述符。

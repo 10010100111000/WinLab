@@ -31,8 +31,6 @@
 | 文档 | 负责模块 | 说明 |
 | :--- | :--- | :--- |
 | [架构与产品基线](./architecture/README.md) | 总基线 | 底层分层边界、WinLab 复用策略与历史 Phase 基线 |
-| [RFC 001 — Core Data Model v0.4](./architecture/rfc-001-core-data-model-v0.4.md) | 数据模型 | `LabRecord`（Blueprint / RuntimeState / Layout）权威数据结构（[审计记录](./architecture/rfc-001-review.md)） |
-| [RFC 002 — WinLab Runtime Isolation](./architecture/rfc-002-winlab-runtime-isolation.md) | **[已废弃]** 运行时隔离 | 历史 iframe + `MessageChannel` 方案，已被单运行时 KVM 架构替代（见 `lab-engine.md`） |
 | [RFC 003 — Network Engine](./architecture/rfc-003-network-engine.md) | 网络引擎 | NIC、L2 Segment、Subnet、ARP、IPv4 路由与跨机可达性 |
 | [RFC 004 — Directory Engine](./architecture/rfc-004-directory-engine.md) | AD 目录引擎 | Forest / Domain / DC / Replica、对象、组嵌套、GPO 与安全描述符/ACL |
 | [RFC 005 — Protocol Services](./architecture/rfc-005-protocol-services.md) | 协议服务 | DNS、DHCP、LDAP、Kerberos、Netlogon、DRSUAPI、SMB、RPC |
