@@ -40,7 +40,10 @@ export const LabCredentialSpecSchema = z.object({
   machine: z.string().min(1),
   username: z.string().min(1),
   password: z.string(),
-  note: z.string().optional()
+  note: z.string().optional(),
+  /** Seed this account into the local Administrators group. The first
+   * credential for a machine is the preset admin when none is flagged. */
+  administrator: z.boolean().optional()
 });
 
 export const UnifiedProvisionStepSchema = z.object({

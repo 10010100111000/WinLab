@@ -493,7 +493,8 @@
     constructor(o = {}) {
       this.console = o.console;
       this.kind = 'ps';
-      this.cwd = o.cwd || ('C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator'));
+      this.identity = o.identity || null; // runas windows carry their own logon identity
+      this.cwd = o.cwd || ('C:\\Users\\' + ((this.identity && this.identity.user) || (WS.session && WS.session.user) || 'Administrator'));
       this.globals = new Map();
       this.scope = { vars: this.globals, parent: null };
       this.functions = new Map();
@@ -600,6 +601,9 @@
     }
     /** Run source text the way the console does: errors printed, output formatted. */
     async execute(src, o = {}) {
+      return WS.fs.withIdentity(this.identity, () => this.executeAs(src, o));
+    }
+    async executeAs(src, o = {}) {
       this.cancelled = false;
       const entry = { Id: this.history.length + 1, CommandLine: src, StartExecutionTime: new Date(), EndExecutionTime: null, ExecutionStatus: 'Completed' };
       if (!o.noHistory) this.history.push(entry);

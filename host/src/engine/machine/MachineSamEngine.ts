@@ -278,13 +278,18 @@ export class MachineSamEngine {
   async ensureDefaultSam(
     labId: string,
     machineId: MachineId,
-    credential?: { username: string; password: string }
+    credential?: { username: string; password: string },
+    extraUsers: Array<{ username: string; password: string }> = []
   ): Promise<LocalSamProjection> {
     const existing = (await this.repository.getLab(labId)).runtimeState.machines[machineId]?.localSam;
     if (existing) return projectSam(machineId, existing);
 
     const name = credential ? validateName(credential.username) : undefined;
     const credentialRef = await this.storePassword(labId, machineId, credential?.password);
+    const extraRefs: Array<{ name: string; ref?: Awaited<ReturnType<MachineSamEngine['storePassword']>> }> = [];
+    for (const extra of extraUsers) {
+      extraRefs.push({ name: validateName(extra.username), ref: await this.storePassword(labId, machineId, extra.password) });
+    }
     try {
       const { projection, seeded } = await this.repository.mutateLab(labId, lab => {
         const runtime = lab.runtimeState.machines[machineId];
@@ -305,15 +310,29 @@ export class MachineSamEngine {
             user.passwordLastSet = new Date().toISOString();
           }
         }
+        // Preset ordinary users (Lab 02 alice/bob): enabled, Users group
+        // only (insertUser), never Administrators.
+        for (const extra of extraRefs) {
+          const user = findUserEntry(sam, extra.name)?.[1] ?? insertUser(sam, machineId, extra.name, {});
+          user.enabled = true;
+          if (extra.ref) {
+            user.credentialRef = extra.ref;
+            user.passwordLastSet = new Date().toISOString();
+          }
+        }
         runtime.localSam = sam;
         runtime.revision += 1;
         lab.metadata.runtimeRevision += 1;
         return { value: { projection: projectSam(machineId, sam), seeded: true }, changed: true };
       });
-      if (!seeded && credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+      if (!seeded) {
+        if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+        for (const extra of extraRefs) if (extra.ref) await this.secretVault.delete(labId, extra.ref, machineId);
+      }
       return projection;
     } catch (error) {
       if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
+      for (const extra of extraRefs) if (extra.ref) await this.secretVault.delete(labId, extra.ref, machineId);
       throw error;
     }
   }

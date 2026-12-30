@@ -279,6 +279,33 @@
       try { WS.fs.rename(path, p.NewName); if (p.PassThru) ctx.out(itemObj(WS.fs.stat(path.replace(/[^\\]+$/, '') + p.NewName))); }
       catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path, { id: e.code === 'Exists' ? 'RenameItemIOError' : undefined }); else throw e; }
     } });
+  cmdlet({ name: 'Get-Acl', module: MGMT, synopsis: 'Gets the security descriptor for a resource, such as a file or registry key.',
+    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName', 'PSPath'] } },
+    process(ctx, p) {
+      for (const raw of p.Path && p.Path.length ? p.Path : ['.']) {
+        const path = resolve(ctx, raw);
+        let security;
+        try { security = WS.fs.getSecurity(path); }
+        catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+        const access = security.aces.map(ace => psobj('System.Security.AccessControl.FileSystemAccessRule', {
+          FileSystemRights: { F: 'FullControl', M: 'Modify, Synchronize', RX: 'ReadAndExecute, Synchronize', R: 'Read, Synchronize', W: 'Write, Synchronize' }[ace.rights] || ace.rights,
+          AccessControlType: ace.type === 'deny' ? 'Deny' : 'Allow',
+          IdentityReference: WS.fs.sidName(ace.sid),
+          IsInherited: !!ace.inherited,
+          InheritanceFlags: [ace.ci ? 'ContainerInherit' : null, ace.oi ? 'ObjectInherit' : null].filter(Boolean).join(', ') || 'None',
+          PropagationFlags: 'None'
+        }, { str: WS.fs.sidName(ace.sid) }));
+        ctx.out(psobj('System.Security.AccessControl.DirectorySecurity', {
+          Path: 'Microsoft.PowerShell.Core\\FileSystem::' + security.path,
+          Owner: WS.fs.sidName(security.owner),
+          Group: 'BUILTIN\\Administrators',
+          Access: access,
+          AreAccessRulesProtected: !!security.protected
+        }, { str: security.path, methods: {
+          GetSecurityDescriptorSddlForm: () => WS.fs.sddl(path)
+        } }));
+      }
+    } });
   cmdlet({ name: 'Get-Content', module: MGMT, synopsis: 'Gets the content of the item at the specified location.',
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, alias: ['FullName', 'PSPath'] }, TotalCount: { type: 'long', alias: ['First', 'Head'] }, Tail: { type: 'int', alias: ['Last'] }, Raw: { type: 'switch' }, Encoding: {} },
     process(ctx, p) {

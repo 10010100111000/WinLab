@@ -43,7 +43,8 @@
     constructor(o = {}) {
       this.console = o.console;
       this.kind = 'cmd';
-      this.cwd = o.cwd || 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator');
+      this.identity = o.identity || null; // runas windows carry their own logon identity
+      this.cwd = o.cwd || 'C:\\Users\\' + ((this.identity && this.identity.user) || (WS.session && WS.session.user) || 'Administrator');
       this.driveCwd = { [this.cwd[0].toUpperCase()]: this.cwd };
       this.env = {};
       this.lastExit = 0;
@@ -96,6 +97,9 @@
       }
     }
     async execute(line) {
+      return WS.fs.withIdentity(this.identity, () => this.executeAs(line));
+    }
+    async executeAs(line) {
       this.cancelled = false;
       const { parts, seps } = splitTop(this.expand(line), /^(&&|\|\||&)/);
       let skip = false;

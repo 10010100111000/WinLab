@@ -936,7 +936,8 @@
   ]);
   defineNative('whoami', async (argv, io) => {
     const a = argv.map(lc);
-    const identity = WS.session;
+    // A runas window carries its own logon identity; the desktop session is the default.
+    const identity = (io.session && io.session.identity) || WS.session;
     const writePrivilegeBlock = token => {
       if (!token || !Array.isArray(token.privileges)) {
         io.writeLine('ERROR: The current logon token privilege list is unavailable.');
@@ -1062,6 +1063,107 @@
     }
     return unsupportedDomainTool(io, 'whoami ' + argv.join(' '));
   });
+
+  /* ================================================================ icacls / runas */
+  const icaclsRightsText = ace => `${ace.oi ? '(OI)' : ''}${ace.ci ? '(CI)' : ''}${ace.inherited ? '(I)' : ''}(${ace.rights})`;
+  defineNative('icacls', async (argv, io) => {
+    const args = argv.slice();
+    const path = args.find(a => !a.startsWith('/'));
+    if (!path) { io.writeLine('Invalid parameter.'); return 1; }
+    const opts = args.filter(a => a.startsWith('/')).map(lc);
+    const grants = [];
+    for (let i = 0; i < args.length; i++) {
+      if (lc(args[i]).startsWith('/grant')) {
+        const replace = lc(args[i]) === '/grant:r';
+        for (let j = i + 1; j < args.length && !args[j].startsWith('/'); j++) grants.push({ spec: args[j], replace });
+      }
+    }
+    const full = WS.fs.full(path, io.cwd);
+    try {
+      if (opts.includes('/inheritance:r')) WS.fs.removeInheritance(path, io.cwd);
+      for (const { spec, replace } of grants) {
+        const m = spec.match(/^(\*?[^:]+):(\((?:OI|CI|IO|NP)\))*\(?([A-Za-z]+)\)?$/);
+        if (!m) { io.writeLine(`${spec}: The parameter is incorrect.`); return 1; }
+        let sid = m[1];
+        if (sid.startsWith('*')) sid = sid.slice(1);
+        else {
+          await WS.sam.refresh();
+          sid = WS.sam.principalSid(sid.replace(/^BUILTIN\\/i, ''));
+          if (!sid) { io.writeLine(`${m[1]}: No mapping between account names and security IDs was done.`); return 1; }
+        }
+        const flags = spec.slice(spec.indexOf(':'));
+        WS.fs.grantAccess(path, io.cwd, sid, m[3].toUpperCase(), /\(OI\)/.test(flags), /\(CI\)/.test(flags), replace);
+      }
+      if (opts.includes('/reset')) WS.fs.resetSecurity(path, io.cwd);
+    } catch (e) {
+      if (e instanceof WS.fs.Error) {
+        io.writeLine(e.code === 'AccessDenied' ? `${full}: Access is denied.` : `${full}: The system cannot find the file specified.`);
+        io.writeLine('Successfully processed 0 files; Failed processing 1 files');
+        return 1;
+      }
+      throw e;
+    }
+    if (opts.length || grants.length) {
+      io.writeLine(`processed file: ${full}`);
+      io.writeLine('Successfully processed 1 files; Failed processing 0 files');
+      return 0;
+    }
+    let security;
+    try { security = WS.fs.getSecurity(path, io.cwd); }
+    catch (e) {
+      if (e instanceof WS.fs.Error) { io.writeLine(`${full}: The system cannot find the file specified.`); return 1; }
+      throw e;
+    }
+    const lines = security.aces.map(ace =>
+      `${WS.fs.sidName(ace.sid)}:${ace.type === 'deny' ? '(DENY)' : ''}${icaclsRightsText(ace)}`);
+    io.writeLine(full + ' ' + (lines[0] || ''));
+    for (const line of lines.slice(1)) io.writeLine(' '.repeat(full.length + 1) + line);
+    io.writeLine('');
+    io.writeLine('Successfully processed 1 files; Failed processing 0 files');
+    return 0;
+  });
+
+  defineNative('runas', async (argv, io) => {
+    let user = null, program = null;
+    for (const arg of argv) {
+      if (lc(arg).startsWith('/user:')) user = arg.slice(6);
+      else if (arg.startsWith('/')) { io.writeLine(`RUNAS ERROR: Invalid option: ${arg}`); return 1; }
+      else program = arg;
+    }
+    if (!user || !program) {
+      io.writeLine('RUNAS USAGE:');
+      io.writeLine('RUNAS [ [/noprofile | /profile] [/env] [/savecred | /netonly] ] /user:<UserName> program');
+      return 1;
+    }
+    const name = user.includes('\\') ? user.split('\\').pop() : user;
+    const password = await io.readLine({ prompt: `Enter the password for ${user}:`, secure: true });
+    if (password == null) return 1;
+    io.writeLine(`Attempting to start ${program} as user "${user}" ...`);
+    let response;
+    try {
+      response = await WS.runtime.requestEngine({
+        engine: 'auth', operation: 'interactive.logon',
+        arguments: { username: '.\\' + name, password }
+      });
+    } catch (e) { response = { ok: false, error: { message: e.message } }; }
+    if (!response.ok) {
+      io.writeLine(`RUNAS ERROR: Unable to run - ${program}`);
+      io.writeLine('1326: The user name or password is incorrect.');
+      return 1;
+    }
+    const { principal } = response.result;
+    const identity = {
+      loggedIn: true, principalSid: principal.sid, principalName: principal.username || principal.name,
+      tokenSids: principal.tokenSids, accountAuthority: 'local',
+      user: principal.username || principal.name, domain: null
+    };
+    identity.uac = WS.sec.createUacTokenPair(identity);
+    const kind = /powershell/i.test(program) ? 'ps' : 'cmd';
+    if (WS.apps.get(kind)) WS.apps.launch(kind, { identity, profile: kind });
+    else { io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
+    return 0;
+  });
+
   defineNative('systeminfo', async (argv, io) => {
     io.write('Loading Operating System Information ...');
     await io.wait(500);

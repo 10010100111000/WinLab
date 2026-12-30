@@ -77,24 +77,23 @@
   WS.plugins.registerSlot('fs.item.properties', {
     id: 'fs-security-acl-tab',
     label: 'Security',
-    capability: 'ntfs-acl',
     order: 200,
     when: ctx => !!(ctx && ctx.path && ctx.stat),
     render: ctx => {
-      const identity = WS.session || {};
-      const principal = identity.principalName
-        ? `${identity.domainNetbiosName || WS.sys?.name || 'LOCAL'}\\${identity.principalName}`
-        : `${WS.sys?.name || 'LOCAL'}\\Administrator`;
-      const entries = [
-        { principal: 'NT AUTHORITY\\SYSTEM', rights: 'Allow: Full control' },
-        { principal: 'BUILTIN\\Administrators', rights: 'Allow: Full control' },
-        { principal, rights: ctx.stat.readOnly ? 'Allow: Read & execute' : 'Allow: Modify' }
-      ];
+      // Real NTFS DACL from the file-system model; unresolved SIDs (deleted
+      // accounts) display numerically, as Windows does.
+      let security = null;
+      try { security = WS.fs.getSecurity(ctx.path); } catch (_) { /* path gone */ }
+      const rightsText = { F: 'Full control', M: 'Modify', RX: 'Read & execute', R: 'Read', W: 'Write' };
+      const entries = (security ? security.aces : []).map(ace => ({
+        principal: WS.fs.sidName(ace.sid),
+        rights: `${ace.type === 'deny' ? 'Deny' : 'Allow'}: ${rightsText[ace.rights] || ace.rights}${ace.inherited ? ' (inherited)' : ''}`
+      }));
       return renderSecurityView({
         objectName: ctx.path,
-        owner: 'BUILTIN\\Administrators',
+        owner: security ? WS.fs.sidName(security.owner) : undefined,
         entries,
-        note: 'Read-only view from the shared Security ACL slot plugin.'
+        note: security && security.protected ? 'Inheritance is disabled for this object.' : undefined
       });
     }
   });
