@@ -818,7 +818,7 @@
         shouldProcess: def.shouldProcess,
         process(ctx) {
           ctx.throw({
-            message: `${def.name} is not implemented by the Hosted DNS Service.`,
+            message: `${def.name} is not implemented by the DNS Service.`,
             category: 'NotImplemented',
             exception: 'NotSupportedException',
             id: `NotSupported,${def.name}`

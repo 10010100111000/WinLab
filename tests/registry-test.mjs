@@ -6,15 +6,13 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../js/model/registry.js', import.meta.url), 'utf8');
 
 function loadRegistry() {
+  const domainState = {};
   const WS = {
     session: { user: { sid: 'S-1-5-21-100-200-300-1101' } },
     util: { deepClone: value => structuredClone(value) },
-    store: { init: (_key, initialize) => initialize(defaultState), changed: () => {}, machineDomain: key => WS.state[key] }
+    store: { init: (_key, initialize) => initialize(domainState), changed: () => {}, machineDomain: key => domainState[key] }
   };
-  const defaultState = {};
   vm.runInNewContext(source, { window: { WS }, structuredClone, JSON, Object, Array, String, Number, TypeError, Error });
-  WS.state = defaultState;
-  WS.store.init = (_key, initialize) => initialize(WS.state);
   WS.store.init('registry', state => { state.registry = { machine: {}, users: {} }; });
   return { WS, registry: WS.registry };
 }
