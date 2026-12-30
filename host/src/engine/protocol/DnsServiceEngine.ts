@@ -57,6 +57,7 @@ export type ProtocolServiceResult<T> =
 export interface DnsResolutionResult {
   serverAddress: string;
   serverMachineId: string;
+  serverName?: string;
   serviceInstanceId: string;
   question: { name: string; type: DnsRecordType };
   responseCode: number;
@@ -1188,9 +1189,16 @@ export class DnsServiceEngine {
       };
     }
 
+    const machine = lab.blueprint.machines[path.destinationMachineId];
+    const controller = Object.values(lab.runtimeState.domainControllers).find(dc =>
+      dc.machineId === path.destinationMachineId && dc.promotionState === 'active');
+    const membership = lab.runtimeState.machines[path.destinationMachineId]?.domainMembership;
+    const domainId = controller?.domainId ?? (membership?.phase === 'joined' ? membership.domainId : undefined);
+    const dnsSuffix = domainId && lab.runtimeState.domains[domainId]?.dnsName;
     return {
       ok: true,
       result: {
+        serverName: dnsSuffix ? (machine.displayName + '.' + dnsSuffix).toLowerCase() : machine.displayName,
         serverAddress: path.destinationAddress,
         serverMachineId: path.destinationMachineId,
         serviceInstanceId: dispatch.serviceInstanceId,

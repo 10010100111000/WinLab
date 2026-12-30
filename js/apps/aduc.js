@@ -108,14 +108,26 @@
           if (closed) throw fail('RuntimeNotReady', 'This console is closed.');
           identityGuard();
           // Never silently replace the revision captured when the dialog opened.
-          if (!snapshot || snapshot.revision !== state.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The directory changed. Close this dialog and reopen it after refreshing.');
+          if (!snapshot || snapshot.revision !== state.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The directory changed during editing. Reopen the object to review the changes.');
         },
         identityGuard
       };
     }
-    function useObject(o, context) {
-      if (!o || context.state.byId.get(o.id) !== o) throw fail('DIRECTORY_REVISION_CONFLICT', 'Select the object again in the current directory view.');
-      return o;
+    // Menus and toolbar callbacks can outlive a render. Resolve their stable
+    // ID against a current view before capturing the dialog's write revision.
+    function objectAction(fn) {
+      return action(async (selected, ...args) => {
+        const guard = D.captureIdentityGuard();
+        const domain = await D.domain();
+        guard();
+        if (closed) return;
+        if (!snapshot || snapshot.revision !== domain.directoryRevision || loading) await refresh();
+        guard();
+        const context = currentGuard();
+        const object = context.state.byId.get(selected.id);
+        if (!object || type(object) !== type(selected)) throw fail('DIRECTORY_NOT_FOUND', 'The selected object is no longer available.');
+        return fn(object, context, ...args);
+      });
     }
     function closeDialogs(invalidOnly = false) {
       for (const [frame, guard] of dialogs) {
@@ -135,13 +147,17 @@
           try {
             context.guard();
             await submit(context.revision);
-            // Directory mutations notify subscribers, but notification-driven
-            // refresh is asynchronous. Complete an authoritative refresh before
-            // closing the dialog so the tree, list and toolbar cannot retain a
-            // pre-write snapshot after a successful ADUC operation.
-            await refresh();
+            // The client starts a refresh synchronously when the write commits.
+            await latestRefresh;
             return { ok: true };
           } catch (cause) {
+            if (cause.createdObjectId || cause.code === 'DIRECTORY_REVISION_CONFLICT') {
+              frame.close(null);
+              if (cause.createdObjectId) await latestRefresh;
+              else await refresh();
+              if (!closed) await report(cause);
+              return false;
+            }
             try { context.identityGuard(); } catch (_) {
               frame.close(null);
               if (authOperation && !closed) await WS.ui.msgbox({ title: dialogTitle, icon: 'error',
@@ -158,7 +174,10 @@
     function action(fn) {
       return async (...args) => {
         try { await fn(...args); }
-        catch (cause) { if (!closed) await report(cause); }
+        catch (cause) {
+          if (cause.code === 'DIRECTORY_REVISION_CONFLICT') await refresh();
+          if (!closed) await report(cause);
+        }
       };
     }
     function selectOptions(objects) {
@@ -166,9 +185,7 @@
         .map(o => ({ value: o.id, label: o.distinguishedName }))];
     }
 
-    const createObject = action(async (parent, kind) => {
-      const ctx = currentGuard();
-      useObject(parent, ctx);
+    const createObject = objectAction(async (parent, ctx, kind) => {
       if (!canNew(parent) || (kind === 'organizationalUnit' && !['domainDNS', 'organizationalUnit'].includes(type(parent)))) return;
       const name = field('name', F.text({ maxLength: 64 }));
       const sam = field('sam', F.text({ maxLength: 20 }));
@@ -183,40 +200,59 @@
         if (!sam.value || sam.value === generated) sam.value = (name.value + (kind === 'computer' ? '$' : '')).slice(0, 20);
         generated = sam.value;
       });
-      await edit(parent, ctx, {
-        title: 'New Object - ' + labels[kind],
-        content: h('div', F.note('Create in: ' + parent.distinguishedName), F.row('Name:', name),
+      const title = 'New Object - ' + labels[kind];
+      const details = h('div', F.note('Create in: ' + parent.distinguishedName), F.row('Name:', name),
           kind !== 'organizationalUnit' ? F.row('Account name:', sam) : null,
           kind === 'user' ? F.row('First name:', given) : null, kind === 'user' ? F.row('Last name:', surname) : null,
           kind === 'user' ? F.row('User logon name:', upn) : null,
           F.row('Description:', description), kind === 'group' ? F.row('Group scope:', scope) : null,
           kind === 'group' ? F.row('Group type:', category) : null,
-          kind === 'user' ? F.note('The user is created disabled. Set a password and enable the account separately.') : null,
-          kind === 'organizationalUnit' ? F.note('Accidental deletion protection is not yet supported in Hosted mode.') : null),
-        submit: revision => {
-          if (!name.value.trim() || (kind !== 'organizationalUnit' && !sam.value.trim())) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Enter the required name and account name.');
-          const attributes = {};
-          if (description.value) attributes.description = str(description.value);
-          if (kind !== 'organizationalUnit') attributes.sAMAccountName = str(sam.value);
-          if (kind === 'user') {
-            attributes.userAccountControl = int(514);
-            if (given.value) attributes.givenName = str(given.value);
-            if (surname.value) attributes.sn = str(surname.value);
-            if (upn.value) attributes.userPrincipalName = str(upn.value);
-          }
-          if (kind === 'computer') attributes.userAccountControl = int(4096);
-          if (kind === 'group') {
-            const scopeBits = ({ Global: 2, DomainLocal: 4, Universal: 8 })[scope.value];
-            attributes.groupType = int(category.value === 'Security' ? scopeBits | 0x80000000 : scopeBits);
-          }
-          return D.create({ partitionId: parent.partitionId, parentObjectId: parent.id, objectClass: kind,
-            rdnValue: name.value.trim(), attributes }, revision);
+          kind === 'organizationalUnit' ? F.note('Accidental deletion protection is not yet supported in Hosted mode.') : null);
+      const buildRequest = () => {
+        if (!name.value.trim() || (kind !== 'organizationalUnit' && !sam.value.trim())) throw fail('DIRECTORY_SCHEMA_VIOLATION', 'Enter the required name and account name.');
+        const attributes = {};
+        if (description.value) attributes.description = str(description.value);
+        if (kind !== 'organizationalUnit') attributes.sAMAccountName = str(sam.value);
+        if (kind === 'user') {
+          if (given.value) attributes.givenName = str(given.value);
+          if (surname.value) attributes.sn = str(surname.value);
+          if (upn.value) attributes.userPrincipalName = str(upn.value);
         }
-      });
+        if (kind === 'computer') attributes.userAccountControl = int(4096);
+        if (kind === 'group') {
+          const scopeBits = ({ Global: 2, DomainLocal: 4, Universal: 8 })[scope.value];
+          attributes.groupType = int(category.value === 'Security' ? scopeBits | 0x80000000 : scopeBits);
+        }
+        return { partitionId: parent.partitionId, parentObjectId: parent.id, objectClass: kind,
+          rdnValue: name.value.trim(), attributes };
+      };
+      if (kind !== 'user') {
+        return edit(parent, ctx, { title, content: details, submit: revision => D.create(buildRequest(), revision) });
+      }
+      let frame;
+      const args = await formDialog({ title, content: details, okLabel: 'Next >',
+        onCreate: f => { frame = f; dialogs.set(f, ctx.identityGuard); },
+        submit: () => {
+          try { return buildRequest(); }
+          catch (cause) { return { ok: false, error: errorText(cause) }; }
+        } });
+      dialogs.delete(frame);
+      if (!args || closed) return;
+      ctx.guard();
+      const password = field('password', F.text({ password: true }));
+      const confirm = field('confirm', F.text({ password: true }));
+      const disabled = field('disabled', F.checkbox('Account is disabled', false));
+      try {
+        await edit(parent, ctx, { title, okLabel: 'Finish',
+          content: h('div', F.note('User logon name: ' + sam.value),
+            F.row('Password:', password), F.row('Confirm password:', confirm), disabled),
+          submit: revision => {
+            if (password.value !== confirm.value) throw fail('PASSWORD_POLICY_VIOLATION', 'The passwords do not match.');
+            return D.createUser(args, revision, { password: password.value, enabled: !disabled.checked });
+          } });
+      } finally { password.value = confirm.value = ''; }
     });
-    const properties = action(async o => {
-      const ctx = currentGuard();
-      useObject(o, ctx);
+    const properties = objectAction(async (o, ctx) => {
       const description = val(o, 'description');
       const display = val(o, 'displayName');
       const enabled = accountEnabled(o);
@@ -305,13 +341,11 @@
         }
       });
     });
-    const renameObject = action(async o => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const renameObject = objectAction(async (o, ctx) => {
       const name = field('name', F.text({ value: o.rdnValue, maxLength: 64 }));
       await edit(o, ctx, { title: 'Rename', content: F.row('New name:', name), submit: r => D.rename(o.id, name.value.trim(), r) });
     });
-    const moveObject = action(async o => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const moveObject = objectAction(async (o, ctx) => {
       const eligible = parent => canNew(parent) && parent.partitionId === o.partitionId && parent.id !== o.id;
       const root = ctx.state.byId.get(ctx.state.domain.rootObjectId);
       const toNode = parent => ({
@@ -349,21 +383,18 @@
         if (moved?.parentId === submittedDestination) locate(moved);
       }
     });
-    const removeObject = action(async o => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const removeObject = objectAction(async (o, ctx) => {
       await edit(o, ctx, { title: 'Confirm Deletion', okLabel: 'Yes', content: h('div', F.note('Delete ' + o.distinguishedName + '?'),
         F.note('Only leaf objects can be deleted in Hosted mode.')), submit: r => D.remove(o.id, r) });
     });
-    const setEnabled = action(async (o, enabled) => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const setEnabled = objectAction(async (o, ctx, enabled) => {
       const control = accountControl(o);
       if (control === undefined) throw fail('DIRECTORY_NOT_AUTHORIZED', 'The account control value is not readable.');
       if (((control & 2) === 0) === enabled) return;
       await edit(o, ctx, { title: enabled ? 'Enable Account' : 'Disable Account', content: F.note(o.distinguishedName),
         submit: r => D.update(o.id, { userAccountControl: int((enabled ? control & ~2 : control | 2) >>> 0) }, r) });
     });
-    const reset = action(async o => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const reset = objectAction(async (o, ctx) => {
       const password = field('password', F.text({ password: true })), confirm = field('confirm', F.text({ password: true }));
       try {
         await edit(o, ctx, { title: 'Reset Password', authOperation: true, content: h('div', F.note(o.distinguishedName),
@@ -374,20 +405,18 @@
           } });
       } finally { password.value = confirm.value = ''; }
     });
-    const unlock = action(async o => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const unlock = objectAction(async (o, ctx) => {
       if (type(o) !== 'user' || !isLocked(o)) return;
       await edit(o, ctx, { title: 'Unlock Account', content: h('div',
         F.note('Unlock the account ' + o.distinguishedName + '?'),
         F.note('This clears the current lockout and failed-password counter. It does not enable a disabled account.')),
         submit: r => D.unlockAccount(o.id, r) });
     });
-    const membership = action(async (o, direction) => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const membership = objectAction(async (o, ctx, direction) => {
       const group = direction === 'members';
       const response = await (group ? D.members(o.id) : D.memberOf(o.id));
       ctx.guard();
-      if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'Refresh before editing membership.');
+      if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'Membership changed during loading. Reopen the object.');
       const current = (group ? response.result.members : response.result.groups).map(row => group ? row.object : row.group);
       const candidates = ctx.state.objects.filter(p => p.id !== o.id && (group ? principal(p) : type(p) === 'group'));
       const add = field('addMember', F.select(selectOptions(candidates.filter(p => !current.some(c => c.id === p.id))), ''));
@@ -444,11 +473,10 @@
       const name = special[sid] || ctx.state.objects.find(o => o.objectSid === sid)?.rdnValue;
       return name ? name + ' (' + sid + ')' : sid;
     }
-    const security = action(async (o, advanced = false) => {
-      const ctx = currentGuard(); useObject(o, ctx);
+    const security = objectAction(async (o, ctx, advanced = false) => {
       const response = await D.effectiveSecurity(o.id);
       ctx.guard();
-      if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The security descriptor changed. Refresh and reopen it.');
+      if (response.directoryRevision !== ctx.revision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The security descriptor changed. Reopen it.');
       const projection = response.result;
       const descriptor = projection.explicit;
       const saclReadable = projection.saclReadable === true;
@@ -685,7 +713,12 @@
           return { refresh: () => { note.textContent = message; } };
         }, status };
     }
-    async function refresh() {
+    let latestRefresh;
+    function refresh() {
+      latestRefresh = loadView();
+      return latestRefresh;
+    }
+    async function loadView() {
       if (closed) return;
       const id = ++generation;
       closeDialogs(true);
@@ -705,11 +738,9 @@
         if (!session.authenticated) {
           closeDialogs(); snapshot = null; message = 'Sign in with a domain account to read the directory.'; return;
         }
-        const domain = await D.domain();
-        const query = await D.searchAll({ partitionId: domain.result.namingContextPartitionId, scope: 'subtree' });
+        const query = await D.readDomainView();
         guard();
         if (closed || id !== generation) return;
-        if (domain.directoryRevision !== query.directoryRevision) throw fail('DIRECTORY_REVISION_CONFLICT', 'The directory changed while loading. Refresh again.');
         const byId = new Map(query.objects.map(o => [o.id, o])), index = new Map();
         for (const o of query.objects) {
           if (!o.parentId || !byId.has(o.parentId)) continue;
@@ -717,7 +748,7 @@
           index.get(o.parentId).push(o);
         }
         for (const values of index.values()) values.sort((a, b) => a.rdnValue.localeCompare(b.rdnValue));
-        snapshot = { domain: domain.result, objects: query.objects, byId, children: index, revision: query.directoryRevision, guard };
+        snapshot = { domain: query.domain, objects: query.objects, byId, children: index, revision: query.directoryRevision, guard };
         message = 'Directory Revision ' + snapshot.revision;
       } catch (cause) {
         if (!closed && id === generation) { closeDialogs(); snapshot = null; message = errorText(cause); }

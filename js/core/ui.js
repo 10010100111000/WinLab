@@ -83,7 +83,7 @@
       if (!frame.isTop() || openMenus.length) return; // only the top-most dialog handles keys
       if (frame.onKey && frame.onKey(e) === false) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); frame.onEscape ? frame.onEscape() : frame.close(closeValue); }
-      else if (e.key === 'Enter' && frame.onEnter && !['TEXTAREA', 'BUTTON'].includes(e.target.tagName) && !e.target.isContentEditable && !e.target.closest('.lv, .tv')) {
+      else if (e.key === 'Enter' && frame.onEnter && !['TEXTAREA', 'BUTTON', 'SELECT'].includes(e.target.tagName) && !e.target.isContentEditable && !e.target.closest('.lv, .tv')) {
         e.preventDefault(); e.stopPropagation(); frame.onEnter();
       }
     }

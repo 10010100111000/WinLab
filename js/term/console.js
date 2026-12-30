@@ -400,6 +400,10 @@
   }
 
   WS.term = WS.term || {};
+  WS.term.profileTitle = kind => {
+    const title = kind === 'cmd' ? 'Command Prompt' : 'Windows PowerShell';
+    return WS.session?.uac?.currentToken?.isElevated ? 'Administrator: ' + title : title;
+  };
   WS.term.Console = Console;
   WS.term.TextConsole = TextConsole;
   WS.term.COLORS = COLORS;

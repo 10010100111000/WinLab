@@ -531,8 +531,7 @@
       .catch(error => console.error('User Group Policy processing failed at sign-in', error));
     if (shellUp) { renderDesktop(); renderTaskbar(); }
     // Server Manager opens at sign-in, as on a real server (unless its Properties or Group Policy say not to)
-    const kind = WS.runtime?.initPayload?.machineKind;
-    if ((!kind || kind === 'windows-server') && !WS.store.desktopPreferences('servermanager')?.noAutoStart
+    if (serverDesktop() && !WS.store.desktopPreferences('servermanager')?.noAutoStart
       && !gpOn('computer', 'DoNotOpenAtLogon')) WS.apps.launch('servermanager');
   }
 
@@ -680,7 +679,12 @@
   WS.store.on('change:fs', () => { if (WS.session && WS.session.loggedIn && !document.querySelector('.desk-rename')) renderDesktop(); });
 
   /* ---------------- taskbar ---------------- */
-  const PINNED = ['servermanager', 'explorer', 'powershell'];
+  function serverDesktop() {
+    const kind = WS.runtime.initPayload.machineKind;
+    return !kind || kind === 'windows-server';
+  }
+  const pinnedApps = apps => serverDesktop() ? ['servermanager', ...apps] : apps;
+  const PINNED = pinnedApps(['explorer', 'powershell']);
   let clockTimer = null;
 
   function renderTaskbar() {
@@ -910,7 +914,7 @@
     if (fly && fly.firstChild && !fly.contains(e.target) && !e.target.closest('#taskbar') && !e.target.closest('.menu.ctx')) closeFlyouts();
   });
 
-  const START_PINNED = ['servermanager', 'explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr'];
+  const START_PINNED = pinnedApps(['explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr']);
   function toggleStart() {
     const fly = document.getElementById('flyouts');
     if (fly.querySelector('.start-menu')) return closeFlyouts();

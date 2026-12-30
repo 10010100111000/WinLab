@@ -87,7 +87,7 @@
     async repl() {
       if (this.disabledByPolicy()) return this.refuse();
       while (!this.exited) {
-        if (this.console.setTitle) this.console.setTitle('Administrator: Command Prompt');
+        if (this.console.setTitle) this.console.setTitle(WS.term.profileTitle('cmd'));
         const line = await this.console.readLine({ prompt: this.prompt(), history: this.lineHistory, complete: (l, c, r, st) => this.complete(l, c, r, st) });
         if (line === null) { if (this.console.disposed || this.console instanceof WS.term.TextConsole) { this.exited = true; break; } continue; }
         if (!line.trim()) continue;

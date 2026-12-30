@@ -61,7 +61,7 @@
       finally { busy = false; }
     };
     frame.footer.append(h('button.btn.primary', { onClick: submit }, o.okLabel || 'OK'), h('button.btn', { onClick: () => frame.close(null) }, 'Cancel'));
-    frame.onEnter = e => { if (!(e && e.target && e.target.tagName === 'TEXTAREA')) submit(); };
+    if (!o.explicitConfirm) frame.onEnter = e => { if (!(e && e.target && e.target.tagName === 'TEXTAREA')) submit(); };
     frame.onEscape = () => frame.close(null);
     if (o.onCreate) o.onCreate(frame);
     WS.ui.focusFirst(frame);
@@ -224,14 +224,14 @@
         return;
       }
       const pick = field('gpo', F.select(candidates.map(entry => ({ value: entry.object.id, label: gpoName(entry) })), candidates[0].object.id, { width: 330 }));
-      const result = await formDialog({ title: 'Select GPO', width: 430,
+      pick.size = Math.min(10, Math.max(4, candidates.length));
+      pick.style.height = 'auto';
+      const selectedId = await formDialog({ title: 'Select GPO', width: 430, explicitConfirm: true,
         content: h('div', F.note('Look in: ' + state.domain.dnsName), F.stack('Group Policy Objects:', pick)),
-        submit: async () => {
-          const domain = await D.domain();
-          return D.mutateGpoLink({ action: 'link', scopeObjectId: scope.id, gpoObjectId: pick.value,
-            expectedRevision: domain.directoryRevision }, domain.directoryRevision);
-        } });
-      if (result) await refresh();
+        submit: () => pick.value || false });
+      if (!selectedId || closed) return;
+      await mutate(revision => D.mutateGpoLink({ action: 'link', scopeObjectId: scope.id,
+        gpoObjectId: selectedId, expectedRevision: revision }, revision));
     };
     const createAndLink = async scope => {
       const name = field('name', F.text({ value: 'New Group Policy Object', width: 330 }));

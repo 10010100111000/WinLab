@@ -102,6 +102,59 @@
     notify();
     return response;
   }
+  // CreateChild, Reset Password and WriteProperty each have their own ACL.
+  // Publish once, after the last committed step. Never retry a partial creation.
+  async function createUser(args, expectedRevision, { password, enabled = false } = {}) {
+    const guard = captureIdentityGuard();
+    guard();
+    if ((enabled && !password) || (password != null && typeof password !== 'string')) {
+      throw error('PASSWORD_POLICY_VIOLATION', 'An enabled account requires a password.');
+    }
+    const attributes = { ...args.attributes, userAccountControl: [{ type: 'integer', value: 514 }] };
+    const created = await read('object.create', revisionArgs({ ...args, objectClass: 'user', attributes }, expectedRevision));
+    const id = created.result.id;
+    try {
+      if (!password) return created;
+      guard();
+      const reset = await request('auth', 'password.reset', revisionArgs({ userObjectId: id, password }, created.directoryRevision));
+      if (!reset.result.configured || reset.result.userObjectId !== id || reset.result.reauthenticationRequired) {
+        throw error('AuthenticationRequired', 'Password setup could not be confirmed in this session.');
+      }
+      guard();
+      const current = await read('object.get', { partitionId: args.partitionId, objectId: id });
+      if (!enabled) return current;
+      const flags = attribute(current.result, 'userAccountControl')[0];
+      if (current.result.id !== id || !Number.isSafeInteger(flags) || !(flags & 2)) {
+        throw error('DIRECTORY_REVISION_CONFLICT', 'The account changed during creation.');
+      }
+      guard();
+      return await read('object.update', revisionArgs({ objectId: id,
+        attributes: { userAccountControl: [{ type: 'integer', value: (flags & ~2) >>> 0 }] }
+      }, current.directoryRevision));
+    } catch (cause) {
+      throw Object.assign(error(cause.code, 'The account was created, but setup did not finish. ' +
+        cause.message + ' Check the existing account before continuing.'), { createdObjectId: id });
+    } finally {
+      notify();
+    }
+  }
+  // A domain lookup and all search pages must describe the same revision.
+  // Restart only the read, and only while the original session is current.
+  async function readDomainView() {
+    const guard = captureIdentityGuard();
+    for (let attempt = 0; ; attempt++) {
+      guard();
+      try {
+        const domain = await read('domain.get', {});
+        const query = await searchAll({ partitionId: domain.result.namingContextPartitionId, scope: 'subtree' });
+        guard();
+        if (domain.directoryRevision === query.directoryRevision) return { domain: domain.result, ...query };
+        throw error('DIRECTORY_REVISION_CONFLICT', 'The directory changed while reading the domain.');
+      } catch (cause) {
+        if (attempt >= 2 || cause.code !== 'DIRECTORY_REVISION_CONFLICT') throw cause;
+      }
+    }
+  }
   async function searchAll(args = {}) {
     const { pageSize = 200, ...search } = args;
     if ('offset' in search) throw error('InvalidMessage', 'searchAll does not accept an offset.');
@@ -374,7 +427,7 @@
   });
 
   WS.directory = {
-    available, read, mutate, searchAll, organizationalUnitNames, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
+    available, read, mutate, searchAll, readDomainView, organizationalUnitNames, findIdentity, findIdentityWithRevision, captureIdentityGuard, attribute, structuralClass,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     domain: args => read('domain.get', args || {}),
     domains: args => read('domain.list', args || {}),
@@ -445,6 +498,7 @@
     updateGpoStatus: (args, expectedRevision) => mutate('gpo.status.update', args, expectedRevision),
     deleteGpo: (gpoObjectId, expectedRevision) => mutate('gpo.delete', { gpoObjectId }, expectedRevision),
     mutateGpoLink: (args, expectedRevision) => mutate('gpo.link.mutate', args, expectedRevision),
+    createUser,
     create: (args, expectedRevision) => mutate('object.create', args, expectedRevision),
     update: (objectId, attributes, expectedRevision) => mutate('object.update', { objectId, attributes }, expectedRevision),
     rename: (objectId, rdnValue, expectedRevision) => mutate('object.rename', { objectId, rdnValue }, expectedRevision),
