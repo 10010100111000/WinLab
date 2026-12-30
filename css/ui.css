@@ -29,6 +29,58 @@ select.inp { padding: 0 2px; }
 .chk { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
 .chk input { margin: 0; }
 .chk.disabled { color: #8a8a8a; }
+/* Classic Win32 check boxes / radio buttons as the property sheets draw them:
+   white box, grey border, blue check; disabled goes flat grey. The browser's
+   native rendering (accent-coloured, oversized) never appears in a dialog. */
+.chk input[type="checkbox"], .chk input[type="radio"],
+.w32 input[type="checkbox"], .w32 input[type="radio"],
+.dlg input[type="checkbox"], .dlg input[type="radio"],
+.mmc input[type="checkbox"], .mmc input[type="radio"] {
+  appearance: none; -webkit-appearance: none; flex: none;
+  width: 13px; height: 13px; margin: 0; padding: 0;
+  border: 1px solid #7a7a7a; background: #fff; cursor: default;
+  vertical-align: -2px;
+}
+.chk input[type="radio"], .w32 input[type="radio"],
+.dlg input[type="radio"], .mmc input[type="radio"] { border-radius: 50%; }
+.chk input[type="checkbox"]:hover:not(:disabled), .w32 input[type="checkbox"]:hover:not(:disabled),
+.dlg input[type="checkbox"]:hover:not(:disabled), .mmc input[type="checkbox"]:hover:not(:disabled),
+.chk input[type="radio"]:hover:not(:disabled), .w32 input[type="radio"]:hover:not(:disabled),
+.dlg input[type="radio"]:hover:not(:disabled), .mmc input[type="radio"]:hover:not(:disabled) {
+  border-color: #0067c0; background-color: #e5f1fb;
+}
+.chk input[type="checkbox"]:checked, .w32 input[type="checkbox"]:checked,
+.dlg input[type="checkbox"]:checked, .mmc input[type="checkbox"]:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath d='M2.5 7l3 3 5-6' fill='none' stroke='%230067c0' stroke-width='1.8'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center;
+}
+.chk input[type="checkbox"]:indeterminate, .w32 input[type="checkbox"]:indeterminate,
+.dlg input[type="checkbox"]:indeterminate, .mmc input[type="checkbox"]:indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Crect x='3' y='3' width='7' height='7' fill='%230067c0'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center;
+}
+.chk input[type="radio"]:checked, .w32 input[type="radio"]:checked,
+.dlg input[type="radio"]:checked, .mmc input[type="radio"]:checked {
+  background-image: radial-gradient(circle at center, #0067c0 0 3.2px, transparent 3.7px);
+}
+.chk input[type="checkbox"]:disabled, .w32 input[type="checkbox"]:disabled,
+.dlg input[type="checkbox"]:disabled, .mmc input[type="checkbox"]:disabled,
+.chk input[type="radio"]:disabled, .w32 input[type="radio"]:disabled,
+.dlg input[type="radio"]:disabled, .mmc input[type="radio"]:disabled {
+  border-color: #c8c8c8; background-color: #f0f0f0;
+}
+.chk input[type="checkbox"]:checked:disabled, .w32 input[type="checkbox"]:checked:disabled,
+.dlg input[type="checkbox"]:checked:disabled, .mmc input[type="checkbox"]:checked:disabled {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath d='M2.5 7l3 3 5-6' fill='none' stroke='%23a0a0a0' stroke-width='1.8'/%3E%3C/svg%3E");
+}
+.chk input[type="radio"]:checked:disabled, .w32 input[type="radio"]:checked:disabled,
+.dlg input[type="radio"]:checked:disabled, .mmc input[type="radio"]:checked:disabled {
+  background-image: radial-gradient(circle at center, #a0a0a0 0 3.2px, transparent 3.7px);
+}
+.chk input:focus-visible, .w32 input[type="checkbox"]:focus-visible, .w32 input[type="radio"]:focus-visible,
+.dlg input[type="checkbox"]:focus-visible, .dlg input[type="radio"]:focus-visible {
+  outline: 1px dotted #1b1b1b; outline-offset: 1px;
+}
 .frow { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
 .frow .flabel { flex: none; }
 .frow .fctl { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center; }
@@ -125,6 +177,77 @@ body.show-keys u.mn { text-decoration: underline; }
 .ps-page .ps-headline { display: flex; align-items: center; gap: 12px; margin: 2px 0 10px; }
 .ps-page .ps-headline svg { width: 32px; height: 32px; }
 .ps-page .grp legend { color: #1b1b1b; }
+
+/* ---------------- Security (ACL) property page ----------------
+   The classic sheet: principal list box with object icons, Edit... under it,
+   then the Permission / Allow / Deny check-box grid. */
+.acl { font: var(--w32-font); color: #1b1b1b; }
+.acl-label { margin: 8px 0 3px; }
+.acl-label:first-child { margin-top: 0; }
+.acl-list { border: 1px solid #828790; background: #fff; height: 92px; overflow: auto; padding: 2px; }
+.acl-item { display: flex; align-items: center; gap: 5px; height: 20px; padding: 0 4px; white-space: nowrap; border: 1px solid transparent; cursor: default; }
+.acl-item:hover { background: var(--w32-hot); }
+.acl-item.sel { background: var(--w32-sel); border-color: var(--w32-sel-border); }
+.acl-item.dim { color: #6d6d6d; }
+.acl-item .ic { width: 16px; height: 16px; flex: none; }
+.acl-item .ic svg { width: 16px; height: 16px; display: block; }
+.acl-btnrow { display: flex; gap: 6px; margin: 6px 0 2px; }
+.acl-btnrow.right { justify-content: flex-end; }
+.acl-perm { border-collapse: collapse; width: 100%; margin-top: 2px; }
+.acl-perm th { font-weight: 400; text-align: left; padding: 1px 4px; border-bottom: 1px solid #dcdcdc; }
+.acl-perm th.c, .acl-perm td.c { width: 52px; text-align: center; }
+.acl-perm td { padding: 2px 4px; height: 20px; }
+.acl-perm td.c .chk { justify-content: center; margin: 0; }
+.acl-perm tr:hover td { background: var(--w32-hot); }
+.acl-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.acl-foot .acl-note { flex: 1; }
+.acl-note { color: #1b1b1b; margin: 6px 0; }
+.acl-entries { border: 1px solid #828790; background: #fff; max-height: 168px; overflow: auto; }
+.acl-entries table { border-collapse: collapse; width: 100%; }
+.acl-entries th { position: sticky; top: 0; background: #fff; font-weight: 400; text-align: left; color: #4c607a;
+  padding: 3px 6px; border-right: 1px solid #e5e5e5; border-bottom: 1px solid #e5e5e5; white-space: nowrap; }
+.acl-entries td { padding: 2px 6px; height: 20px; white-space: nowrap; border: 1px solid transparent; }
+.acl-entries tr:hover td { background: var(--w32-hot); }
+.acl-entries td .ic { display: inline-block; width: 16px; height: 16px; vertical-align: -3px; margin-right: 5px; }
+.acl-entries td .ic svg { width: 16px; height: 16px; display: block; }
+.acl-eff { margin-top: 4px; }
+.acl-eff-row { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0 4px; }
+.acl-eff-row .mark { width: 16px; text-align: center; font-size: 11px; }
+.acl-eff-row .mark.ok { color: #107c10; }
+.acl-eff-row .mark.no { color: #c42b1c; }
+
+/* ---------------- User Account Control ----------------
+   Secure desktop: the whole screen dims behind acrylic blur, the consent
+   dialog sits centred with its Yes/No bar along the bottom. */
+.dlg-shade:has(> .uac-dlg) { background: rgba(20, 24, 30, .38);
+  backdrop-filter: blur(22px) saturate(1.25); -webkit-backdrop-filter: blur(22px) saturate(1.25); }
+.uac-dlg { border-radius: 8px; border-color: rgba(0,0,0,.25);
+  box-shadow: 0 18px 60px rgba(0,0,0,.45), 0 2px 10px rgba(0,0,0,.3); }
+.uac-dlg .dlg-title { background: #fff; height: 36px; padding-left: 16px; font-size: 12px; color: #1b1b1b; }
+.uac-dlg .dlg-body { padding: 6px 24px 20px; background: #fff; }
+.uac-q { font-size: 19px; font-weight: 600; line-height: 1.3; color: #1b1b1b; margin: 2px 0 18px; }
+.uac-app { display: flex; align-items: center; gap: 12px; }
+.uac-app .ic { width: 36px; height: 36px; flex: none; position: relative; }
+.uac-app .ic svg { width: 36px; height: 36px; display: block; }
+.uac-app .shield { position: absolute; right: -5px; bottom: -4px; width: 18px; height: 18px; }
+.uac-app .shield svg { width: 18px; height: 18px; display: block; filter: drop-shadow(0 1px 1px rgba(0,0,0,.35)); }
+.uac-name { font-size: 15px; font-weight: 600; color: #1b1b1b; }
+.uac-meta { font-size: 12px; color: #444; margin-top: 14px; line-height: 1.55; }
+.uac-meta b { font-weight: 600; color: #1b1b1b; }
+.uac-cred-note { font-size: 13px; color: #1b1b1b; margin: 14px 0 10px; }
+.uac-field { margin: 0 0 8px; }
+.uac-field .inp { width: 100%; height: 32px; font-size: 14px; padding: 0 10px;
+  border: 1px solid #8a8a8a; border-radius: 4px; background: #fff; }
+.uac-field .inp:focus { border-color: #0067c0; box-shadow: inset 0 -2px 0 #0067c0; }
+.uac-error { color: #c42b1c; font-size: 12.5px; margin: 8px 0 2px; min-height: 16px; }
+.uac-dlg .dlg-buttons { background: #f0f0f0; border-top: 1px solid #e3e3e3;
+  padding: 16px 24px; gap: 8px; }
+.uac-dlg .dlg-buttons .btn { flex: 1; height: 34px; min-width: 0; font-size: 14px;
+  background: #fdfdfd; color: #1b1b1b; border: 1px solid #d0d0d0; border-radius: 4px; }
+.uac-dlg .dlg-buttons .btn:hover:not(:disabled) { background: #e5f1fb; border-color: #b8d6f0; }
+.uac-dlg .dlg-buttons .btn:active:not(:disabled) { background: #cce4f7; }
+.uac-dlg .dlg-buttons .btn.primary { border-color: #0067c0; box-shadow: inset 0 0 0 1px #0067c0; }
+.uac-dlg .dlg-buttons .btn:disabled { background: #f5f5f5; color: #a0a0a0; border-color: #e0e0e0; box-shadow: none; }
 
 /* ---------------- wizards ---------------- */
 .wz-dlg .dlg-body { padding: 0; background: #fff; display: flex; flex-direction: column; flex: 1; min-height: 0; }

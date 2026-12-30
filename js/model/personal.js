@@ -29,19 +29,34 @@
   /** Settings > System > Multitasking (HKCU\Control Panel\Desktop WindowArrangementActive and the Snap* values under Explorer\Advanced). */
   const SNAP_DEFAULTS = { enabled: true, hoverMax: true, dragTop: true, groups: true, assist: true, nearEdge: true, shake: false };
 
-  WS.store.init('personal', s => {
-    s.personal = {
-      mode: 'light', appMode: 'light', accent: DEFAULT_ACCENT, accentOnTaskbar: false, transparency: true,
-      taskbarAlign: 'left', taskbarSearch: 'box',
-      background: { kind: 'picture', picture: 'img0', color: '#0063b1' },
-      desktop: { showIcons: true, iconSize: 'medium', sortBy: 'name', autoArrange: true },
-      notifications: true, dnd: false, runMru: [], snap: { ...SNAP_DEFAULTS },
-      explorer: { showHidden: false, showExtensions: false }
-    };
+  const defaults = () => ({
+    mode: 'light', appMode: 'light', accent: DEFAULT_ACCENT, accentOnTaskbar: false, transparency: true,
+    taskbarAlign: 'left', taskbarSearch: 'box',
+    background: { kind: 'picture', picture: 'img0', color: '#0063b1' },
+    desktop: { showIcons: true, iconSize: 'medium', sortBy: 'name', autoArrange: true },
+    notifications: true, dnd: false, runMru: [], snap: { ...SNAP_DEFAULTS },
+    explorer: { showHidden: false, showExtensions: false }
   });
+  // HKCU is per user: preferences live under the signed-in principal's SID,
+  // so one account's theme, wallpaper, Explorer view and Run history never
+  // appear in another account's session. Older saves kept one flat object;
+  // it becomes the seed for the first account that signs in, then is gone.
+  WS.store.init('personal', s => { s.personal = { byUser: {} }; });
 
   const POWER_DEFAULTS = { screen: '10', sleep: 'never' };
-  const P = () => WS.store.machineDomain('personal');
+  const P = () => {
+    const root = WS.store.machineDomain('personal');
+    if (!root.byUser) { root.byUser = {}; root.legacy = { ...root }; delete root.legacy.byUser; }
+    const sid = WS.session && WS.session.principalSid;
+    if (!sid) return defaults();
+    const key = String(sid).toLowerCase();
+    if (!root.byUser[key]) {
+      root.byUser[key] = { ...defaults(), ...(root.legacy || {}) };
+      delete root.legacy;
+      for (const k of Object.keys(root)) if (k !== 'byUser') delete root[k];
+    }
+    return root.byUser[key];
+  };
   const pol = (key, side = 'user') => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   /** Group Policy that locks a preference (Settings shows "Some of these settings are managed by your organization"). */
   function managed(key) {

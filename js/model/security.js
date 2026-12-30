@@ -579,6 +579,64 @@
    * through the real logon engine, and the elevated identity is that
    * administrator. Returns null when elevation is refused/cancelled.
    */
+  /** The consent / credential prompt as Windows draws it on the secure
+   *  desktop: acrylic-dimmed screen, shield-badged app, publisher and
+   *  origin lines, Yes/No bar. credentials=true adds the admin user name
+   *  and password fields; verify(user, pass) -> error string or null. */
+  function uacPrompt(appName, credentials, verify) {
+    const h = WS.util.h, I = WS.icons || {};
+    const appIcons = { 'File Explorer': I.explorer, 'Windows PowerShell': I.powershell,
+      'PowerShell': I.powershell, 'Registry Editor': I.gear };
+    const shield = '<svg viewBox="0 0 24 24"><path d="M12 1.8l8.2 2.9v6.1c0 5.2-3.5 9.4-8.2 11.4C7.3 20.2 3.8 16 3.8 10.8V4.7z" fill="#1f6fc4" stroke="#0d3f86" stroke-width="1"/><path d="M12 1.8l8.2 2.9v6.1c0 5.2-3.5 9.4-8.2 11.4z" fill="#f9c74f" opacity=".92"/><path d="M8.2 12.2l2.6 2.6 4.8-5.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const frame = WS.ui.modal({ title: 'User Account Control', width: 452,
+      className: 'uac-dlg', closeValue: false });
+    const userIn = h('input.inp', { placeholder: 'User name', spellcheck: false, autocomplete: 'off' });
+    const passIn = h('input.inp', { type: 'password', placeholder: 'Password', autocomplete: 'off' });
+    const error = h('div.uac-error');
+    frame.body.appendChild(h('div',
+      h('div.uac-q', 'Do you want to allow this app to make changes to your device?'),
+      h('div.uac-app',
+        h('span.ic', { html: appIcons[appName] || I.gear || '' },
+          h('span.shield', { html: shield })),
+        h('div.uac-name', appName || 'Windows')),
+      h('div.uac-meta',
+        h('div', h('b', 'Verified publisher: '), 'Microsoft Windows'),
+        h('div', h('b', 'File origin: '), 'Hard drive on this computer')),
+      credentials ? h('div',
+        h('div.uac-cred-note', 'To continue, enter an admin user name and password.'),
+        h('div.uac-field', userIn),
+        h('div.uac-field', passIn),
+        error) : null));
+    const yes = h('button.btn.primary', 'Yes');
+    const no = h('button.btn', 'No');
+    frame.footer.append(yes, no);
+    const syncYes = () => { yes.disabled = credentials && !(userIn.value.trim() && passIn.value); };
+    if (credentials) {
+      userIn.addEventListener('input', syncYes);
+      passIn.addEventListener('input', syncYes);
+      syncYes();
+    }
+    let busy = false;
+    const submit = async () => {
+      if (busy || yes.disabled) return;
+      if (!credentials) { frame.close(true); return; }
+      busy = true; yes.disabled = true; error.textContent = '';
+      const problem = await verify(userIn.value.trim(), passIn.value);
+      busy = false;
+      if (!problem) { frame.close(true); return; }
+      error.textContent = problem;
+      passIn.value = '';
+      syncYes();
+      passIn.focus();
+    };
+    yes.addEventListener('click', submit);
+    no.addEventListener('click', () => frame.close(false));
+    frame.onEscape = () => frame.close(false);
+    frame.onEnter = submit;
+    setTimeout(() => (credentials ? userIn : yes).focus(), 30);
+    return frame.promise;
+  }
+
   async function requestElevation(appName) {
     const session = WS.session;
     if (!session || !session.principalSid) return null;
@@ -586,35 +644,20 @@
     if (current && current.isElevated) return session;
     const linked = session.uac && session.uac.linkedToken;
     if (linked) {
-      const answer = await WS.ui.msgbox({
-        title: 'User Account Control', icon: 'warning',
-        message: `Do you want to allow this app to make changes to your device?\n\n${appName || 'Windows'}`,
-        buttons: ['Yes', 'No']
-      });
-      if (answer !== 'Yes') return null;
+      if (!await uacPrompt(appName, false)) return null;
       return { ...session, uac: { ...session.uac, currentToken: linked, elevationType: 'Full' } };
     }
-    const username = await WS.ui.inputBox({
-      title: 'User Account Control',
-      prompt: `To continue, enter an admin user name and password.\n\n${appName || 'Windows'}\n\nUser name:`
+    let response = null;
+    const ok = await uacPrompt(appName, true, async (username, password) => {
+      try {
+        response = await WS.runtime.requestEngine({
+          engine: 'auth', operation: 'interactive.logon',
+          arguments: { username: '.\\' + username.split('\\').pop(), password }
+        });
+      } catch (e) { response = { ok: false }; }
+      return response.ok ? null : 'The user name or password is incorrect.';
     });
-    if (!username) return null;
-    const password = await WS.ui.inputBox({
-      title: 'User Account Control', prompt: `Password for ${username}:`, password: true
-    });
-    if (password == null) return null;
-    let response;
-    try {
-      response = await WS.runtime.requestEngine({
-        engine: 'auth', operation: 'interactive.logon',
-        arguments: { username: '.\\' + username.split('\\').pop(), password }
-      });
-    } catch (e) { response = { ok: false }; }
-    if (!response.ok) {
-      await WS.ui.msgbox({ title: 'User Account Control', icon: 'error',
-        message: 'The user name or password is incorrect.' });
-      return null;
-    }
+    if (!ok || !response || !response.ok) return null;
     const { principal } = response.result;
     const identity = {
       loggedIn: true, principalSid: principal.sid,

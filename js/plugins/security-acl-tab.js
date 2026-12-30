@@ -3,16 +3,35 @@
  *   - 'aduc.object.properties' (Active Directory Users and Computers)
  *   - 'fs.item.properties'     (File Explorer file/folder Properties)
  * Uses real object/session facts and avoids duplicating Security UI across apps.
- */
+ * Layout follows the classic Windows security page: principal list box with
+ * object icons, Edit... under it, then the Permission / Allow / Deny grid
+ * (styles: .acl-* in css/ui.css). */
 (function () {
   'use strict';
   const WS = window.WS;
   if (!WS || !WS.plugins || typeof WS.plugins.registerSlot !== 'function') return;
 
+  const h = () => WS.util.h;
+  /** User or group icon for a principal SID, as the list box draws it. */
+  function principalIcon(sid) {
+    const I = WS.icons || {};
+    const s = String(sid || '').toUpperCase();
+    const wellKnownGroup = /^S-1-5-32-/.test(s)
+      || ['S-1-1-0', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1', 'S-1-5-7'].includes(s);
+    const samGroup = WS.sam && typeof WS.sam.groups === 'function'
+      && WS.sam.groups().some(g => String(g.sid).toLowerCase() === s.toLowerCase());
+    return (wellKnownGroup || samGroup) ? (I.adGroup || '') : (I.adUser || '');
+  }
+  function principalItem(sid, label, o = {}) {
+    const el = h()('div.acl-item' + (o.selected ? '.sel' : '') + (o.dim ? '.dim' : ''),
+      o.onClick ? { onClick: o.onClick } : null,
+      h()('span.ic', { html: principalIcon(sid) }), h()('span', label));
+    return el;
+  }
+
   function renderSecurityView(config) {
-    const h = WS.util.h;
     const F = WS.ui && WS.ui.f;
-    if (!h || !F) return document.createElement('div');
+    if (!WS.util.h || !F) return document.createElement('div');
     const lw = { labelWidth: 115 };
     const rows = [];
     if (config.objectName) rows.push(F.row('Object name:', F.value(config.objectName), lw));
@@ -20,24 +39,14 @@
     if (config.owner) rows.push(F.row('Owner:', F.value(config.owner), lw));
     if (config.dn) rows.push(F.row('Distinguished name:', F.value(config.dn), lw));
     if (Array.isArray(config.entries) && config.entries.length > 0) {
-      rows.push(F.sep());
-      rows.push(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' }, 'Group or user permissions:'));
-      const list = h('div', {
-        style: 'border:1px solid #c6c6c6;background:#fff;max-height:160px;overflow:auto;padding:4px 6px;font-size:12px'
-      });
-      for (const entry of config.entries) {
-        list.appendChild(h('div', { style: 'display:flex;justify-content:space-between;gap:8px;padding:2px 0;border-bottom:1px solid #efefef' },
-          h('span', { style: 'font-weight:500' }, entry.principal),
-          h('span', { style: 'color:#444' }, entry.rights)
-        ));
-      }
+      rows.push(h()('div.acl-label', 'Group or user names:'));
+      const list = h()('div.acl-list');
+      for (const entry of config.entries)
+        list.appendChild(principalItem(entry.sid, `${entry.principal}  (${entry.rights})`));
       rows.push(list);
     }
-    if (config.note) {
-      rows.push(F.sep());
-      rows.push(h('div', { style: 'font-size:11.5px;color:#555;line-height:1.45' }, config.note));
-    }
-    return h('div.aduc-form', ...rows);
+    if (config.note) rows.push(h()('div.acl-note', config.note));
+    return h()('div.acl', ...rows);
   }
 
   // Slot 1: ADUC Object Properties -> Security tab
@@ -55,6 +64,7 @@
       if (Array.isArray(o.acl)) {
         for (const ace of o.acl) {
           entries.push({
+            sid: ace.trusteeSid || '',
             principal: String(ace.trustee || ace.trusteeSid || 'Unknown'),
             rights: `${ace.type || 'Allow'}: ${ace.rights || ace.accessMask || ''}`
           });
@@ -85,9 +95,8 @@
   const COVER = { F: ['F', 'M', 'RX', 'R', 'W'], M: ['M', 'RX', 'R', 'W'], RX: ['RX', 'R'], R: ['R'], W: ['W'] };
 
   function fsSecurityTab(ctx) {
-    const h = WS.util.h;
     const F = WS.ui.f;
-    const root = h('div.aduc-form');
+    const root = h()('div.acl');
     let selectedSid = null;
 
     const load = () => {
@@ -111,6 +120,17 @@
       if (canWriteDac()) return WS.session;
       return WS.sec.requestElevation('File Explorer');
     };
+    /** Permission / Allow / Deny grid; boxFor(key, 'allow'|'deny') -> checkbox control. */
+    const permGrid = boxFor => {
+      const table = h()('table.acl-perm',
+        h()('tr', h()('th', 'Permission'), h()('th.c', 'Allow'), h()('th.c', 'Deny')));
+      for (const [key, label] of RIGHTS)
+        table.appendChild(h()('tr',
+          h()('td', label),
+          h()('td.c', boxFor(key, 'allow')),
+          h()('td.c', boxFor(key, 'deny'))));
+      return table;
+    };
 
     function refresh() {
       root.replaceChildren();
@@ -125,42 +145,27 @@
       if (!principals.some(sid => sid.toLowerCase() === String(selectedSid).toLowerCase()))
         selectedSid = principals[0] || null;
       root.appendChild(F.row('Object name:', F.value(ctx.path), { labelWidth: 115 }));
-      root.appendChild(F.row('Owner:', F.value(WS.fs.sidName(security.owner)), { labelWidth: 115 }));
-      root.appendChild(F.sep());
-      root.appendChild(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' }, 'Group or user names:'));
-      const list = h('div', { style: 'border:1px solid #c6c6c6;background:#fff;max-height:120px;overflow:auto;padding:4px 6px;font-size:12px' });
-      for (const sid of principals) {
-        const row = h('div', {
-          style: 'padding:2px 4px;cursor:pointer;' + (sid === selectedSid ? 'background:#cce8ff' : ''),
+      root.appendChild(h()('div.acl-label', 'Group or user names:'));
+      const list = h()('div.acl-list');
+      for (const sid of principals)
+        list.appendChild(principalItem(sid, WS.fs.sidName(sid), {
+          selected: sid === selectedSid,
           onClick: () => { selectedSid = sid; refresh(); }
-        }, WS.fs.sidName(sid));
-        list.appendChild(row);
-      }
+        }));
       root.appendChild(list);
-      const editBtn = F.button('Edit...', () => editPermissions());
-      root.appendChild(h('div', { style: 'display:flex;justify-content:flex-end;margin:6px 0' }, editBtn));
+      root.appendChild(h()('div.acl-btnrow.right',
+        F.button('Edit...', () => editPermissions())));
       if (selectedSid) {
-        root.appendChild(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' },
+        root.appendChild(h()('div.acl-label',
           `Permissions for ${WS.fs.sidName(selectedSid)}`));
-        const table = h('div', { style: 'font-size:12px' });
-        const head = h('div', { style: 'display:flex;gap:8px;font-weight:600' },
-          h('span', { style: 'flex:1' }, 'Permission'), h('span', { style: 'width:52px' }, 'Allow'),
-          h('span', { style: 'width:52px' }, 'Deny'));
-        table.appendChild(head);
         const aces = security.aces.filter(ace => ace.sid.toLowerCase() === selectedSid.toLowerCase());
-        for (const [key, label] of RIGHTS) {
-          const allow = aces.some(ace => ace.type === 'allow' && (COVER[ace.rights] || []).includes(key));
-          const deny = aces.some(ace => ace.type === 'deny' && (COVER[ace.rights] || []).includes(key));
-          table.appendChild(h('div', { style: 'display:flex;gap:8px;align-items:center' },
-            h('span', { style: 'flex:1' }, label),
-            h('span', { style: 'width:52px' }, F.checkbox('', allow, { disabled: true })),
-            h('span', { style: 'width:52px' }, F.checkbox('', deny, { disabled: true }))));
-        }
-        root.appendChild(table);
+        root.appendChild(permGrid((key, type) => F.checkbox('',
+          aces.some(ace => ace.type === type && (COVER[ace.rights] || []).includes(key)),
+          { disabled: true })));
       }
       if (security.protected) root.appendChild(F.note('Inheritance is disabled for this object.'));
-      root.appendChild(F.sep());
-      root.appendChild(h('div', { style: 'display:flex;justify-content:flex-end' },
+      root.appendChild(h()('div.acl-foot',
+        h()('div.acl-note', 'For special permissions or advanced settings, click Advanced.'),
         F.button('Advanced', () => advanced())));
     }
 
@@ -187,18 +192,18 @@
       }
       let current = selectedSid && work.has(selectedSid.toLowerCase())
         ? selectedSid : [...work.values()][0]?.sid;
-      const body = h('div.w32');
+      const body = h()('div.acl');
       const renderBody = () => {
         body.replaceChildren();
-        body.appendChild(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' }, 'Group or user names:'));
-        const list = h('div', { style: 'border:1px solid #c6c6c6;background:#fff;max-height:120px;overflow:auto;padding:4px 6px;font-size:12px' });
-        for (const e of work.values()) {
-          list.appendChild(h('div', {
-            style: 'padding:2px 4px;cursor:pointer;' + (e.sid === current ? 'background:#cce8ff' : '')
-              + (e.inheritedOnly ? ';color:#777' : ''),
-            onClick: () => { current = e.sid; renderBody(); }
-          }, WS.fs.sidName(e.sid) + (e.inheritedOnly ? ' (inherited)' : '')));
-        }
+        body.appendChild(h()('div.acl-label', 'Group or user names:'));
+        const list = h()('div.acl-list');
+        for (const e of work.values())
+          list.appendChild(principalItem(e.sid,
+            WS.fs.sidName(e.sid) + (e.inheritedOnly ? ' (inherited)' : ''), {
+              selected: e.sid === current,
+              dim: e.inheritedOnly,
+              onClick: () => { current = e.sid; renderBody(); }
+            }));
         body.appendChild(list);
         const addBtn = F.button('Add...', async () => {
           const name = await WS.ui.inputBox({ title: 'Select Users or Groups',
@@ -224,29 +229,21 @@
           current = [...work.values()][0]?.sid;
           renderBody();
         });
-        body.appendChild(h('div', { style: 'display:flex;gap:6px;margin:6px 0' }, addBtn, removeBtn));
+        body.appendChild(h()('div.acl-btnrow', addBtn, removeBtn));
         const e = work.get(String(current).toLowerCase());
         if (e) {
-          body.appendChild(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' },
+          body.appendChild(h()('div.acl-label',
             `Permissions for ${WS.fs.sidName(e.sid)}`));
-          for (const [key, label] of RIGHTS) {
-            const allowBox = F.checkbox('', e.allow && (COVER[e.allow] || []).includes(key),
+          body.appendChild(permGrid((key, type) => {
+            const box = F.checkbox('',
+              e[type] && (COVER[e[type]] || []).includes(key),
               { disabled: e.inheritedOnly });
-            const denyBox = F.checkbox('', e.deny && (COVER[e.deny] || []).includes(key),
-              { disabled: e.inheritedOnly });
-            allowBox.input.addEventListener('change', () => {
-              e.allow = allowBox.checked ? key : null;
+            box.input.addEventListener('change', () => {
+              e[type] = box.checked ? key : null;
               renderBody();
             });
-            denyBox.input.addEventListener('change', () => {
-              e.deny = denyBox.checked ? key : null;
-              renderBody();
-            });
-            body.appendChild(h('div', { style: 'display:flex;gap:8px;align-items:center;font-size:12px' },
-              h('span', { style: 'flex:1' }, label),
-              h('span', { style: 'width:52px' }, allowBox),
-              h('span', { style: 'width:52px' }, denyBox)));
-          }
+            return box;
+          }));
           if (e.inheritedOnly)
             body.appendChild(F.note('This permission is inherited from the parent object. To change it, edit the parent or disable inheritance in Advanced.'));
         }
@@ -254,6 +251,7 @@
       renderBody();
       const result = await WS.ui.dialog({
         title: `Permissions for ${ctx.path.split('\\').pop()}`, content: body, width: 460,
+        className: 'w32-dlg',
         buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }]
       });
       if (result !== 'OK') return;
@@ -282,27 +280,28 @@
     async function advanced() {
       const security = load();
       if (security.error) return;
-      const body = h('div.w32');
+      const body = h()('div.acl');
+      const parentPath = ctx.path.replace(/\\[^\\]+$/, '').replace(/^([A-Z]:)$/i, '$1\\');
       const renderBody = () => {
         const sec = load();
         body.replaceChildren();
         if (sec.error) { body.appendChild(F.note('The security descriptor could not be read.')); return; }
         body.appendChild(F.row('Owner:', F.value(WS.fs.sidName(sec.owner)), { labelWidth: 115 }));
-        body.appendChild(F.sep());
-        body.appendChild(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' }, 'Permission entries:'));
-        const table = h('div', { style: 'border:1px solid #c6c6c6;background:#fff;max-height:160px;overflow:auto;padding:4px 6px;font-size:12px' });
-        for (const ace of sec.aces) {
-          table.appendChild(h('div', { style: 'display:flex;gap:8px;padding:2px 0;border-bottom:1px solid #efefef' },
-            h('span', { style: 'width:44px' }, ace.type === 'deny' ? 'Deny' : 'Allow'),
-            h('span', { style: 'flex:1' }, WS.fs.sidName(ace.sid)),
-            h('span', {}, rightsLabel(ace.rights)),
-            h('span', { style: 'color:#555' }, ace.inherited ? 'Inherited' : 'Explicit'),
-            h('span', { style: 'color:#555' },
-              ace.oi && ace.ci ? 'This folder, subfolders and files'
-                : ace.ci ? 'This folder and subfolders'
-                : ace.oi ? 'This folder and files' : 'This folder only')));
-        }
-        body.appendChild(table);
+        body.appendChild(h()('div.acl-label', 'Permission entries:'));
+        const table = h()('table',
+          h()('tr',
+            h()('th', 'Type'), h()('th', 'Principal'), h()('th', 'Access'),
+            h()('th', 'Inherited from'), h()('th', 'Applies to')));
+        for (const ace of sec.aces)
+          table.appendChild(h()('tr',
+            h()('td', ace.type === 'deny' ? 'Deny' : 'Allow'),
+            h()('td', h()('span.ic', { html: principalIcon(ace.sid) }), WS.fs.sidName(ace.sid)),
+            h()('td', rightsLabel(ace.rights)),
+            h()('td', ace.inherited ? parentPath : 'None'),
+            h()('td', ace.oi && ace.ci ? 'This folder, subfolders and files'
+              : ace.ci ? 'This folder and subfolders'
+              : ace.oi ? 'This folder and files' : 'This folder only')));
+        body.appendChild(h()('div.acl-entries', table));
         const inheritBtn = F.button(sec.protected ? 'Enable inheritance' : 'Disable inheritance', async () => {
           const identity = await elevatedIdentity();
           if (!identity) return;
@@ -327,9 +326,9 @@
           renderBody();
           refresh();
         });
-        body.appendChild(h('div', { style: 'display:flex;justify-content:flex-start;margin:6px 0' }, inheritBtn));
+        body.appendChild(h()('div.acl-btnrow', inheritBtn));
         body.appendChild(F.sep());
-        body.appendChild(h('div', { style: 'font-weight:600;margin-bottom:6px;font-size:12px' }, 'Effective Access'));
+        body.appendChild(h()('div.acl-label', 'Effective Access'));
         const users = WS.sam ? WS.sam.users() : [];
         const groups = WS.sam ? WS.sam.groups() : [];
         const options = [
@@ -337,7 +336,7 @@
           ...groups.map(g => ({ value: g.sid, label: `${g.builtin ? 'BUILTIN' : WS.sys.name}\\${g.name}` }))
         ];
         const select = F.select(options, options[0]?.value, { width: 260 });
-        const resultBox = h('div', { style: 'font-size:12px;margin-top:6px' });
+        const resultBox = h()('div.acl-eff');
         const viewBtn = F.button('View effective access', () => {
           const sid = select.value;
           const user = users.find(u => u.sid === sid);
@@ -356,19 +355,19 @@
             ['Change permissions', eff.writeDac]
           ];
           resultBox.replaceChildren(...rows.map(([label, ok]) =>
-            h('div', { style: 'display:flex;gap:8px' },
-              h('span', { style: 'width:18px;color:' + (ok ? '#107c10' : '#c42b1c') }, ok ? '✓' : '✗'),
-              h('span', {}, label))));
+            h()('div.acl-eff-row',
+              h()('span.mark' + (ok ? '.ok' : '.no'), ok ? '✓' : '✗'),
+              h()('span', label))));
           resultBox.appendChild(F.note(
             'Calculated from the DACL, group membership and owner. Token privileges, integrity level and share permissions can still change the actual result.'));
         });
-        body.appendChild(h('div', { style: 'display:flex;gap:6px;align-items:center' }, select, viewBtn));
+        body.appendChild(h()('div.acl-btnrow', select, viewBtn));
         body.appendChild(resultBox);
       };
       renderBody();
       await WS.ui.dialog({
         title: `Advanced Security Settings for ${ctx.path.split('\\').pop()}`,
-        content: body, width: 560,
+        content: body, width: 640, className: 'w32-dlg',
         buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }]
       });
       refresh();
