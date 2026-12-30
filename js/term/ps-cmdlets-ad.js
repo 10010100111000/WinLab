@@ -172,7 +172,8 @@
     }
     if (typeof fields.UserAccountControl === 'number') fields.Enabled = (fields.UserAccountControl & 2) === 0;
     const lockoutTime = Number(fields.AccountLockoutTime || 0);
-    fields.LockedOut = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+    const lockoutMinutes = Number(D.accountLockoutPolicy?.lockoutDurationMinutes ?? o.lockoutDurationMinutes ?? 15);
+    fields.LockedOut = lockoutTime > 0 && (lockoutMinutes <= 0 || Date.now() - lockoutTime < lockoutMinutes * 60 * 1000);
     fields.AccountLockoutTime = lockoutTime > 0 ? new Date(lockoutTime) : null;
     if (fields.BadLogonCount == null) fields.BadLogonCount = 0;
     if (typeof fields.GroupType === 'number') {
