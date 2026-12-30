@@ -1,3 +1,4 @@
+import { IndexedDbConnection } from './IndexedDbConnection';
 import type { SecretPurpose, SecretRef } from '../types';
 export type { SecretPurpose, SecretRef } from '../types';
 
@@ -43,45 +44,28 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 export class IndexedDbSecretVaultStorage implements SecretVaultStorage {
-  private database: Promise<IDBDatabase> | null = null;
+  private readonly database: IndexedDbConnection;
 
-  constructor(private readonly factory?: IDBFactory) {}
-
-  private open(): Promise<IDBDatabase> {
-    if (this.database) return this.database;
-    this.database = new Promise((resolve, reject) => {
-      const factory = this.factory || globalThis.indexedDB;
-      if (!factory) {
-        reject(new Error('IndexedDB is unavailable in this environment.'));
-        return;
+  constructor(factory?: IDBFactory) {
+    this.database = new IndexedDbConnection(DATABASE_NAME, DATABASE_VERSION, database => {
+      if (!database.objectStoreNames.contains(STORE_NAME)) {
+        database.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
-      const request = factory.open(DATABASE_NAME, DATABASE_VERSION);
-      request.onupgradeneeded = () => {
-        const database = request.result;
-        if (!database.objectStoreNames.contains(STORE_NAME)) {
-          database.createObjectStore(STORE_NAME, { keyPath: 'id' });
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('Secret Vault database could not be opened.'));
-      request.onblocked = () => reject(new Error('Secret Vault database upgrade is blocked.'));
-    });
-    return this.database;
+    }, factory);
   }
 
   async get(id: string): Promise<SecretVaultRecord | null> {
-    const database = await this.open();
+    const transaction = await this.database.transaction(STORE_NAME, 'readonly');
     return new Promise((resolve, reject) => {
-      const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(id);
+      const request = transaction.objectStore(STORE_NAME).get(id);
       request.onsuccess = () => resolve((request.result as SecretVaultRecord | undefined) || null);
       request.onerror = () => reject(request.error || new Error('Secret Vault record could not be read.'));
     });
   }
 
   async put(record: SecretVaultRecord): Promise<void> {
-    const database = await this.open();
+    const transaction = await this.database.transaction(STORE_NAME, 'readwrite');
     return new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE_NAME, 'readwrite');
       transaction.objectStore(STORE_NAME).put(record);
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error || new Error('Secret Vault record could not be saved.'));
@@ -90,9 +74,8 @@ export class IndexedDbSecretVaultStorage implements SecretVaultStorage {
   }
 
   async delete(id: string): Promise<void> {
-    const database = await this.open();
+    const transaction = await this.database.transaction(STORE_NAME, 'readwrite');
     return new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE_NAME, 'readwrite');
       transaction.objectStore(STORE_NAME).delete(id);
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error || new Error('Secret Vault record could not be deleted.'));
@@ -101,9 +84,8 @@ export class IndexedDbSecretVaultStorage implements SecretVaultStorage {
   }
 
   async clearLab(labId: string): Promise<void> {
-    const database = await this.open();
+    const transaction = await this.database.transaction(STORE_NAME, 'readwrite');
     return new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE_NAME, 'readwrite');
       const store = transaction.objectStore(STORE_NAME);
       const req = store.openCursor();
       req.onsuccess = () => {

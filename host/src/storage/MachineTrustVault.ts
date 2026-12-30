@@ -1,3 +1,4 @@
+import { IndexedDbConnection } from './IndexedDbConnection';
 // Machine trust credentials are intentionally separate from user/DSRM
 // PBKDF2 password verifiers. NRPC needs shared password-derived material.
 // This store protects against accidental disclosure through Lab/Runtime
@@ -44,28 +45,19 @@ const STORE = 'machine-credential-pairs';
 const DATABASE = 'ad-lab-machine-trust-v1';
 
 export class IndexedDbMachineTrustStorage implements MachineTrustStorage {
-  private database: Promise<IDBDatabase> | undefined;
-  constructor(private readonly factory?: IDBFactory) {}
-  private open(): Promise<IDBDatabase> {
-    if (!this.database) {
-      this.database = new Promise<IDBDatabase>((resolve, reject) => {
-        const factory = this.factory || globalThis.indexedDB;
-        if (!factory) { reject(new Error('IndexedDB is unavailable.')); return; }
-        const request = factory.open(DATABASE, 1);
-        request.onupgradeneeded = () => {
-          if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE, { keyPath: 'pairId' });
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error || new Error('Machine Trust database open failed.'));
-        request.onblocked = () => reject(new Error('Machine Trust database open blocked.'));
-      });
-    }
-    return this.database;
+  private readonly database: IndexedDbConnection;
+
+  constructor(factory?: IDBFactory) {
+    this.database = new IndexedDbConnection(DATABASE, 1, database => {
+      if (!database.objectStoreNames.contains(STORE)) {
+        database.createObjectStore(STORE, { keyPath: 'pairId' });
+      }
+    }, factory);
   }
+
   async get(pairId: string): Promise<MachineTrustRecord | null> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readonly');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
       const request = tx.objectStore(STORE).get(pairId);
       request.onsuccess = () => resolve((request.result as MachineTrustRecord | undefined) || null);
       request.onerror = () => reject(request.error || new Error('Machine Trust record read failed.'));
@@ -75,9 +67,8 @@ export class IndexedDbMachineTrustStorage implements MachineTrustStorage {
   // Both endpoint envelopes are persisted as one record, in one transaction.
   // add (not put) prevents accidental replacement of an immutable generation.
   async add(record: MachineTrustRecord): Promise<void> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readwrite');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
       tx.objectStore(STORE).add(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Machine Trust write failed.'));
@@ -85,9 +76,8 @@ export class IndexedDbMachineTrustStorage implements MachineTrustStorage {
     });
   }
   async delete(pairId: string): Promise<void> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readwrite');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
       tx.objectStore(STORE).delete(pairId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Machine Trust delete failed.'));
@@ -95,9 +85,8 @@ export class IndexedDbMachineTrustStorage implements MachineTrustStorage {
     });
   }
   async clearLab(labId: string): Promise<void> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readwrite');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
       const req = tx.objectStore(STORE).openCursor();
       req.onsuccess = () => {
         const cursor = req.result;

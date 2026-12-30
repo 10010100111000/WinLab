@@ -1,3 +1,4 @@
+import { IndexedDbConnection } from './IndexedDbConnection';
 // Host-only, encrypted storage for long-term Kerberos principal keys.
 // Key material is never copied into LabRecord or Runtime snapshots. The
 // wrapping CryptoKey is non-extractable and scoped to the Lab / Domain / SID.
@@ -168,35 +169,19 @@ function concat(left: Uint8Array, right: Uint8Array): Uint8Array {
 }
 
 export class IndexedDbKerberosKeyVaultStorage implements KerberosKeyVaultStorage {
-  private database: Promise<IDBDatabase> | undefined;
-  constructor(private readonly factory?: IDBFactory) {}
+  private readonly database: IndexedDbConnection;
 
-  private open(): Promise<IDBDatabase> {
-    if (!this.database) {
-      this.database = new Promise<IDBDatabase>((resolve, reject) => {
-        const factory = this.factory || globalThis.indexedDB;
-        if (!factory) {
-          reject(new Error('IndexedDB is unavailable.'));
-          return;
-        }
-        const request = factory.open(DATABASE, 1);
-        request.onupgradeneeded = () => {
-          if (!request.result.objectStoreNames.contains(STORE)) {
-            request.result.createObjectStore(STORE, { keyPath: 'id' });
-          }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error || new Error('Kerberos Key Vault database open failed.'));
-        request.onblocked = () => reject(new Error('Kerberos Key Vault database open blocked.'));
-      });
-    }
-    return this.database;
+  constructor(factory?: IDBFactory) {
+    this.database = new IndexedDbConnection(DATABASE, 1, database => {
+      if (!database.objectStoreNames.contains(STORE)) {
+        database.createObjectStore(STORE, { keyPath: 'id' });
+      }
+    }, factory);
   }
 
   async get(id: string): Promise<KerberosKeyVaultRecord | null> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readonly');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
       const request = tx.objectStore(STORE).get(id);
       request.onsuccess = () => resolve((request.result as KerberosKeyVaultRecord | undefined) || null);
       request.onerror = () => reject(request.error || new Error('Kerberos Key Vault read failed.'));
@@ -205,9 +190,8 @@ export class IndexedDbKerberosKeyVaultStorage implements KerberosKeyVaultStorage
   }
 
   async add(record: KerberosKeyVaultRecord): Promise<void> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readwrite');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
       tx.objectStore(STORE).add(record);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Kerberos Key Vault write failed.'));
@@ -216,9 +200,8 @@ export class IndexedDbKerberosKeyVaultStorage implements KerberosKeyVaultStorage
   }
 
   async list(labId: string, domainId: string, principalSid: string): Promise<KerberosKeyVaultRecord[]> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readonly');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readonly');
       const request = tx.objectStore(STORE).getAll();
       request.onsuccess = () => resolve((request.result as KerberosKeyVaultRecord[]).filter(record =>
         record.scope.labId === labId
@@ -230,13 +213,29 @@ export class IndexedDbKerberosKeyVaultStorage implements KerberosKeyVaultStorage
   }
 
   async delete(id: string): Promise<void> {
-    const db = await this.open();
+    const tx = await this.database.transaction(STORE, 'readwrite');
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
       tx.objectStore(STORE).delete(id);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Kerberos Key Vault delete failed.'));
       tx.onabort = () => reject(tx.error || new Error('Kerberos Key Vault delete aborted.'));
+    });
+  }
+
+  async clearLab(labId: string): Promise<void> {
+    const tx = await this.database.transaction(STORE, 'readwrite');
+    return new Promise((resolve, reject) => {
+      const request = tx.objectStore(STORE).openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const record = cursor.value as KerberosKeyVaultRecord;
+        if (record.scope.labId === labId) cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Kerberos Key Vault cleanup failed.'));
+      tx.onabort = () => reject(tx.error || new Error('Kerberos Key Vault cleanup was aborted.'));
     });
   }
 }
