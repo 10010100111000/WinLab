@@ -707,14 +707,32 @@
 
   /* ---- domain, forest, DC, password policy ---- */
   adCmd({ name: 'Get-ADDomain', synopsis: 'Gets an Active Directory domain.', params: { Identity: { type: 'object', pos: 0 }, Current: {} } });
-  adCmd({ name: 'Get-ADForest', params: { Identity: { type: 'object', pos: 0 } } });
-  adCmd({ name: 'Get-ADDomainController', params: { Identity: { type: 'object', pos: 0 }, Discover: { type: 'switch' }, Filter: { type: 'object' } } });
+  cmdlet({ name: 'Get-ADForest', module: 'ActiveDirectory', params: { Identity: { type: 'object', pos: 0 } },
+    async process(ctx) {
+      if (!WS.directory?.forest) ctx.throw({ message: 'Get-ADForest requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryUnavailable,Get-ADForest' });
+      const res = await WS.directory.forest();
+      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query AD forest.', category: 'OperationStopped', exception: 'ADException', id: 'ForestQueryFailed,Get-ADForest' });
+      ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADForest', res.result || res));
+    } });
+  cmdlet({ name: 'Get-ADDomainController', module: 'ActiveDirectory', params: { Identity: { type: 'object', pos: 0 }, Discover: { type: 'switch' }, Filter: { type: 'object' } },
+    async process(ctx) {
+      if (!WS.directory?.controllers) ctx.throw({ message: 'Get-ADDomainController requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryUnavailable,Get-ADDomainController' });
+      const res = await WS.directory.controllers();
+      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query domain controllers.', category: 'OperationStopped', exception: 'ADException', id: 'ControllerQueryFailed,Get-ADDomainController' });
+      for (const dc of (res.result?.controllers || res.controllers || [])) ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDomainController', dc));
+    } });
   const span = m => `${m >= 1440 ? Math.floor(m / 1440) + '.' : ''}${U.pad(Math.floor(m % 1440 / 60))}:${U.pad(m % 60)}:00`;
   adCmd({ name: 'Get-ADDefaultDomainPasswordPolicy', params: { Identity: { type: 'object', pos: 0 }, Current: {} } });
   const spanMinutes = v => { const m = toStr(v).match(/^(?:(\d+)\.)?(\d+):(\d\d)(?::\d\d)?$/); return m ? (+m[1] || 0) * 1440 + (+m[2]) * 60 + (+m[3]) : Math.round(PS.toNum(v)); };
   const spanDays = v => { const s = toStr(v); const m = s.match(/^(\d+)(?:\.(\d\d):\d\d:\d\d)?$/); return m ? +m[1] : Math.round(PS.toNum(s)); };
   adCmd({ name: 'Set-ADDefaultDomainPasswordPolicy', shouldProcess: true, params: { Identity: { type: 'object', pos: 0 }, MinPasswordLength: { type: 'int' }, ComplexityEnabled: { type: 'bool' }, MaxPasswordAge: {}, MinPasswordAge: {}, PasswordHistoryCount: { type: 'int' }, LockoutThreshold: { type: 'int' }, LockoutDuration: {}, LockoutObservationWindow: {}, ReversibleEncryptionEnabled: { type: 'bool' }, PassThru: { type: 'switch' } } });
-  adCmd({ name: 'Get-ADRootDSE' });
+  cmdlet({ name: 'Get-ADRootDSE', module: 'ActiveDirectory',
+    async process(ctx) {
+      if (!WS.protocol?.ldap?.rootDse) ctx.throw({ message: 'Get-ADRootDSE requires an active LDAP connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'LdapUnavailable,Get-ADRootDSE' });
+      const res = await WS.protocol.ldap.rootDse();
+      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query RootDSE.', category: 'OperationStopped', exception: 'ADException', id: 'RootDseQueryFailed,Get-ADRootDSE' });
+      ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADRootDSE', res.result || res));
+    } });
 
   /* ================================================================ ADDSDeployment */
   const DEP = 'ADDSDeployment';
@@ -940,10 +958,8 @@
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DHCP/DhcpServerInDC', { table: { columns: [{ label: 'IPAddress', width: 15, value: 'IPAddress' }, { label: 'DnsName', value: 'DnsName' }] } });
   dhcpCmd({ name: 'Add-DhcpServerInDC', shouldProcess: true, synopsis: 'Adds the computer that runs the DHCP server service to the list of authorized DHCP server services in Active Directory.', params: { DnsName: { pos: 0 }, IPAddress: { pos: 1 }, PassThru: { type: 'switch' } },
-    async process(ctx, p) {
-      if (!(await ctx.confirm('Add', WS.sys.fqdn()))) return;
-      const r = WS.dhcp.authorize();
-      if (!r.ok) return dhcpErr(ctx, `Failed to add DHCP server ${WS.sys.fqdn()} in DS. This computer is not joined to an Active Directory domain.`, 20070, 'NotSpecified');
+    async process(ctx) {
+      ctx.throw({ message: 'NotSupported: DHCP server authorization in Active Directory (dHCPClass) is not modeled in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Add-DhcpServerInDC' });
     } });
   dhcpCmd({ name: 'Get-DhcpServerInDC', process(ctx) { if (WS.dhcp.authorized) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DHCP/DhcpServerInDC', { IPAddress: WS.net.primaryIp(), DnsName: WS.sys.fqdn().toLowerCase() })); } });
   dhcpCmd({ name: 'Remove-DhcpServerInDC', shouldProcess: true, params: { DnsName: { pos: 0 }, IPAddress: { pos: 1 } }, async process(ctx) { if (await ctx.confirm('Remove', WS.sys.fqdn())) WS.dhcp.unauthorize(); } });

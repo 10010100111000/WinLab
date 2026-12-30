@@ -1266,11 +1266,11 @@
   cmdlet({ name: 'Add-Computer', module: MGMT, shouldProcess: true, params: { DomainName: { pos: 0, mandatory: true, alias: ['DN', 'Domain'] }, Credential: { type: 'object' }, Restart: { type: 'switch' }, Force: { type: 'switch' }, OUPath: {} },
     async process(ctx, p) {
       if (WS.sys.isDC()) ctx.throw({ message: `Cannot add computer '${WS.sys.name}' to domain '${p.DomainName}' because it is already a domain controller.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
-      if (p.OUPath) ctx.throw({ message: 'The hosted Domain Join workflow currently places new Computer accounts in the default Computers container; -OUPath is not implemented.', category: 'NotImplemented', target: p.OUPath, exception: 'NotSupportedException', id: 'AddComputerOUPathNotSupported,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if (p.OUPath) ctx.throw({ message: 'The Domain Join workflow currently places new Computer accounts in the default Computers container; -OUPath is not implemented.', category: 'NotImplemented', target: p.OUPath, exception: 'NotSupportedException', id: 'AddComputerOUPathNotSupported,Microsoft.PowerShell.Commands.AddComputerCommand' });
       if (WS.sys.view().domain && WS.sys.view().domain.toLowerCase() === String(p.DomainName).toLowerCase()) {
         ctx.throw({ message: `The computer '${WS.sys.name}' is already joined to domain '${p.DomainName}'.`, category: 'InvalidOperation', target: WS.sys.name, exception: 'InvalidOperationException', id: 'AddComputerToSameDomain,Microsoft.PowerShell.Commands.AddComputerCommand' });
       }
-      if ((!WS.directory.available())) ctx.throw({ message: 'Domain Join requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.AddComputerCommand' });
+      if ((!WS.directory.available())) ctx.throw({ message: 'Domain Join requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.AddComputerCommand' });
       const credential = p.Credential;
       const username = credential && credential.UserName;
       const password = credential && credential.Password && credential.Password.value;
@@ -1278,17 +1278,11 @@
         ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -Credential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.AddComputerCommand' });
       }
       try {
-        const preflight = await WS.directory.joinPreflight({ domainDnsName: p.DomainName });
-        const common = { domainDnsName: p.DomainName, expectedDomainGuid: preflight.domainGuid, username, password };
-        const prepared = await WS.directory.prepareJoin({ ...common, expectedRevision: preflight.directoryRevision });
-        const enabled = await WS.directory.enableJoinAccount({ ...common, expectedRevision: prepared.directoryRevision });
-        const joined = await WS.directory.joinDomain({ ...common, expectedRevision: enabled.directoryRevision });
-        const local = WS.sys.setDomainMembership(p.DomainName);
-        if (!local.ok) ctx.throw({ message: local.error, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'SetDomainMembershipFailed,Microsoft.PowerShell.Commands.AddComputerCommand' });
+        const joined = await WS.domain.joinDomain(p.DomainName, { username, password });
         ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
           HasSucceeded: true, ComputerName: WS.sys.name, Domain: p.DomainName,
-          Joined: !!joined.joined, SecureChannelEstablished: !!joined.trustEstablished,
-          RestartRequired: true, ComputerObjectId: joined.computerObjectId || prepared.computerObjectId
+          Joined: joined ? !!joined.joined : true, SecureChannelEstablished: joined ? !!joined.trustEstablished : true,
+          RestartRequired: true, ComputerObjectId: joined && joined.computerObjectId
         }));
         if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
         else ctx.warn(`The computer ${WS.sys.name} was joined to ${p.DomainName}. Restart is required for the domain membership to take effect.`);
@@ -1300,7 +1294,7 @@
     async process(ctx, p) {
       if (WS.sys.isDC()) ctx.throw({ message: 'A Domain Controller cannot be removed from its own Domain by Remove-Computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'RemoveDomainController,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
       if (!WS.sys.view().domain) ctx.throw({ message: `The computer '${WS.sys.name}' is not joined to a domain.`, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'ComputerNotInDomain,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
-      if ((!WS.directory.available())) ctx.throw({ message: 'Domain Leave requires an active Hosted Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+      if ((!WS.directory.available())) ctx.throw({ message: 'Domain Leave requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryRuntimeUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
       const credential = p.UnjoinDomainCredential;
       const username = credential && credential.UserName;
       const password = credential && credential.Password && credential.Password.value;
@@ -1308,24 +1302,10 @@
         ctx.throw({ message: 'A domain administrator PSCredential is required. Use Get-Credential and specify -UnjoinDomainCredential.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDomainCredential,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
       }
       try {
-        const membership = await WS.directory.joinStatus();
-        if (!membership || !membership.joined || !membership.domainId) {
-          ctx.throw({ message: 'The Host does not report an established domain membership for this computer.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'DomainMembershipNotEstablished,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
-        }
-        const domainResponse = await WS.directory.domain({ domainId: membership.domainId });
-        const domain = domainResponse && domainResponse.result;
-        if (!domain || !domain.domainGuid || !domain.dnsName) {
-          ctx.throw({ message: 'The joined Domain identity could not be resolved.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DomainIdentityUnavailable,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
-        }
-        const result = await WS.directory.leaveDomain({
-          domainDnsName: domain.dnsName, expectedDomainGuid: domain.domainGuid,
-          expectedRevision: domainResponse.directoryRevision, username, password
-        });
-        const local = WS.sys.leaveDomainMembership(p.WorkgroupName);
-        if (!local.ok) ctx.throw({ message: local.error, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'LeaveDomainMembershipFailed,Microsoft.PowerShell.Commands.RemoveComputerCommand' });
+        const result = await WS.domain.leaveDomain({ username, password }, p.WorkgroupName);
         if (p.PassThru) ctx.out(psobj('Microsoft.PowerShell.Commands.ComputerChangeInfo', {
           HasSucceeded: true, ComputerName: WS.sys.name, Workgroup: p.WorkgroupName,
-          ComputerAccountRetained: !!result.computerAccountRetained, RestartRequired: true
+          ComputerAccountRetained: !!(result && result.computerAccountRetained), RestartRequired: true
         }));
         if (p.Restart) setTimeout(() => WS.shell.restart(), 300);
         else ctx.warn(`The computer ${WS.sys.name} was removed from the domain. Restart is required for the change to take effect.`);
