@@ -305,17 +305,16 @@
     function localServer() {
       const s = WS.sys.view();
       const nicRow = () => {
-        {
-          const label = h('span.sm-nic', 'Loading…');
-          WS.net.shared.listInterfaces().then(({ interfaces }) => {
-            label.textContent = interfaces.map(({ definition, configuration: config, attachment }) => {
-              const state = !config ? 'Unavailable' : config.adminState !== 'up' ? 'Disabled'
-                : !attachment?.enabled ? 'Not connected' : config.addresses.map(a => a.address).join(', ') || 'No address';
-              return definition.name + ': ' + state;
-            }).join(' · ') || 'No network adapters';
-          }).catch(() => { label.textContent = 'Unavailable'; });
-          return ['Network adapters', label, () => WS.apps.launch('ncpa')];
-        }
+        const label = h('span.sm-nic', 'Loading…');
+        WS.net.shared.listInterfaces().then(({ interfaces }) => {
+          label.textContent = interfaces.map(({ definition, configuration: config, attachment }) => {
+            const state = !config ? 'Unavailable' : config.adminState !== 'up' ? 'Disabled'
+              : !attachment?.enabled ? 'Not connected'
+              : `${config.dhcp.enabled ? 'DHCP' : 'Static'}: ${config.addresses.map(a => a.address).join(', ') || 'No address'}`;
+            return definition.name + ': ' + state;
+          }).join(' · ') || 'No network adapters';
+        }).catch(() => { label.textContent = 'Unavailable'; });
+        return ['Network adapters', label, () => WS.apps.launch('ncpa')];
       };
       const prof = WS.fw.activeProfile();
       const sysdm = tab => () => WS.apps.launch('sysdm', { tab });

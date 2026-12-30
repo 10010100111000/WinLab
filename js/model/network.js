@@ -217,7 +217,7 @@
     const s = WS.sys.view();
     return {
       hostName: s.computerName, primarySuffix: s.domain || '', nodeType: 'Hybrid', ipRouting: false, winsProxy: false,
-      searchList: [...new Set(WS.kvm.machine().net.listNics().flatMap(nic => nic.searchSuffixes))],
+      searchList: [...new Set([s.domain, ...WS.kvm.machine().net.listNics().flatMap(nic => nic.searchSuffixes)].filter(Boolean))],
       // an adapter with no IP protocol bound (the physical NIC under an external virtual switch) is not listed
       adapters: net().adapters.filter(a => bound(a, 'ms_tcpip') || a.ipv6 !== false).map(a => ({ ...a, status: status(a), mask: U.prefixToMask(a.prefix) }))
     };

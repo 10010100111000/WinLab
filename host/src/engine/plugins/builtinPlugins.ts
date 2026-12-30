@@ -142,6 +142,9 @@ export const BUILTIN_WINDOWS_FIREWALL_PLUGIN: NetworkPluginDefinition = {
   createHook: createWindowsFirewallHook
 };
 
+// Workgroup machines can install AD DS binaries without starting directory services.
+const AD_DS_PROMOTION_SERVICES = ['NTDS', 'Kdc', 'ADWS', 'Netlogon'] as const;
+
 export function createBuiltinRolePlugins(): RegisteredRolePlugin[] {
   return [
     {
@@ -176,6 +179,12 @@ export function createBuiltinRolePlugins(): RegisteredRolePlugin[] {
       aliases: ['AD-Domain-Services', 'ADDS'],
       displayName: 'Active Directory Domain Services',
       description: 'AD DS role providing NTDS (LDAP 389/636), Kerberos KDC (88), and Netlogon.',
+      onInstall(machine) {
+        if (machine.identity.domain) return;
+        for (const name of AD_DS_PROMOTION_SERVICES) {
+          if (machine.services.get(name)?.startupType === 'auto') machine.services.setStartupType(name, 'manual');
+        }
+      },
       services: [
         {
           name: 'NTDS',

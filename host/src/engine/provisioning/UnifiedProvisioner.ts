@@ -150,7 +150,7 @@ export class UnifiedProvisioner {
           prefixLength: nicSpec.prefixLength,
           gateway: nicSpec.gateway ?? seg.gateway ?? null,
           dnsServers: [...nicSpec.dns],
-          searchSuffixes: spec.domain ? [spec.domain] : []
+          searchSuffixes: []
         });
       });
 

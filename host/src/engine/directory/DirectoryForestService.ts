@@ -722,6 +722,7 @@ function createForest(
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainAdmins.id, administrator.id, 'member', {}, now);
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, enterpriseAdmins.id, administrator.id, 'member', {}, now);
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, schemaAdmins.id, administrator.id, 'member', {}, now);
+  addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, administrator.id, 'member', {}, now);
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, domainAdmins.id, 'member', {}, now);
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, builtinAdministrators.id, enterpriseAdmins.id, 'member', {}, now);
   addLinkedValue(domainReplica, domainPartitionId, invocationId, usnAllocator, domainControllers.id, computer.id, 'member', {}, now);

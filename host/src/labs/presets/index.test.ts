@@ -77,7 +77,9 @@ describe('lab preset registry', () => {
             id: 'ou1',
             lifecycle: 'live',
             objectClasses: ['top', 'organizationalUnit'],
-            attributes: { ou: [{ type: 'string', value: 'Staff' }] },
+            rdnAttribute: 'OU',
+            rdnValue: 'Staff',
+            attributes: {},
             distinguishedName: 'OU=Staff,DC=contoso,DC=local'
           }
         },

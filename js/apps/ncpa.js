@@ -60,11 +60,29 @@
   }
 
   /* ================================================================ status, details, diagnose */
+  async function pingReachable(address) {
+    try {
+      const result = await N.shared.ping(address, 1);
+      return Boolean(result.replies?.length);
+    } catch (error) {
+      if (['NO_ROUTE', 'HOST_UNREACHABLE', 'FIREWALL_BLOCKED', 'NoRoute', 'HostUnreachable',
+        'GatewayUnreachable', 'InterfaceDown'].includes(error.code)) return false;
+      throw error;
+    }
+  }
   function connectivity(a) {
-    if (!a.enabled) return 'Disabled';
-    if (!N.usable(a) || !a.ip || /^169\.254\./.test(a.ip) || a.ip === '0.0.0.0') return 'No network access';
-    if (N.ping('8.8.8.8', 1).ok) return 'Internet';
-    return 'No Internet access';
+    if (!a.enabled) return h('span', 'Disabled');
+    if (!N.usable(a) || !a.ip || /^169\.254\./.test(a.ip) || a.ip === '0.0.0.0') {
+      return h('span', 'No network access');
+    }
+    const label = h('span', 'Checking…');
+    pingReachable('8.8.8.8').then(reachable => {
+      label.textContent = reachable ? 'Internet' : 'No Internet access';
+    }).catch(error => {
+      label.textContent = 'Connectivity unavailable';
+      WS.runtime.reportError(error);
+    });
+    return label;
   }
   /** The network name Windows shows under the connection name. */
   function networkName(a) {
@@ -73,21 +91,25 @@
     if (!N.usable(a) || !a.ip || /^169\.254\./.test(a.ip)) return 'Unidentified network';
     return WS.sys.isDC() && WS.sys.view().domain ? WS.sys.view().domain : 'Network';
   }
-  const uptime = () => Math.max(1, Math.floor((Date.now() - new Date(WS.sys.view().lastBoot || Date.now() - 600e3)) / 1000));
+  const uptime = () => {
+    const boot = Date.parse(WS.sys.view().lastBoot);
+    return Number.isFinite(boot) ? Math.max(0, Math.floor((Date.now() - boot) / 1000)) : null;
+  };
   const hms = s => { const d = Math.floor(s / 86400), r = s % 86400; const t = [Math.floor(r / 3600), Math.floor(r % 3600 / 60), r % 60].map(x => String(x).padStart(2, '0')).join(':'); return d ? `${d} day${d > 1 ? 's' : ''} ${t}` : t; };
   function status(name, opts = {}) {
     const a = N.adapter(name);
     if (!a) return Promise.resolve(null);
     const frame = WS.ui.modal({ title: `${a.name} Status`, width: 380, className: 'w32-dlg nc-dlg psheet', closeValue: null });
-    const s = uptime(), sent = 182340 + s * 913, recv = 524117 + s * 2287;
+    const secondsUp = uptime();
     const v6 = 'No network access';   // the lab network has no IPv6 router
-    const row = (k, v) => h('div.nc-kv', h('span', k), h('span', v));
+    const row = (k, v) => h('div.nc-kv', h('span', k), typeof v === 'string' ? h('span', v) : v);
     const content = h('div.w32.ps', h('div.ps-tabs', h('div.ps-tab.sel', 'General')), h('div.ps-pages', h('div.ps-page',
       F.group('Connection', row('IPv4 Connectivity:', connectivity(a)), row('IPv6 Connectivity:', v6), row('Media State:', a.enabled ? 'Enabled' : 'Disabled'),
-        row('Duration:', hms(s)), row('Speed:', String(a.linkSpeed || '10 Gbps').replace(/^(\d+) /, '$1.0 ')),
+        row('Duration:', secondsUp === null ? 'Unavailable' : hms(secondsUp)),
+        row('Speed:', a.linkSpeed || 'Unavailable'),
         h('div.nc-btnrow', field('details', F.button('Details...', () => details(a.name, opts))))),
       F.group('Activity', h('div.nc-activity', h('span', 'Sent'), h('span.nc-actic', { html: ICON.sent }), h('span', 'Received')),
-        h('div.nc-activity', h('span', 'Bytes:'), h('span', sent.toLocaleString('en-US')), h('span', recv.toLocaleString('en-US')))),
+        h('div.nc-activity', h('span', 'Bytes:'), h('span', 'Unavailable'), h('span', 'Unavailable'))),
       h('div.nc-btnrow.left', field('properties', h('button.btn.btn-sm', { onClick: () => { frame.close('properties'); properties(a.name, opts); } }, h('span.nc-uac', { html: ICON.shield }), 'Properties')),
         field('disable', h('button.btn.btn-sm', { onClick: () => { N.setEnabled(a.name, false); frame.close('disabled'); } }, h('span.nc-uac', { html: ICON.shield }), 'Disable')),
         field('diagnose', F.button('Diagnose', () => diagnose(a.name)))))));
@@ -121,14 +143,15 @@
     return frame.promise;
   }
   /** Windows Network Diagnostics, reduced to its verdict for the lab network. */
-  function verdict(a) {
+  async function verdict(a) {
     if (!a.enabled) return [`${a.name} is disabled`, `Enable the network adapter "${a.name}".`];
     if (!N.bound(a, 'ms_tcpip')) return [`The "Internet Protocol Version 4 (TCP/IPv4)" item is not enabled for ${a.name}`, 'Enable TCP/IPv4 in the connection\'s properties.'];
     if (N.status(a) === 'Duplicate') return ['An IP address conflict was detected', `Another computer on the network is using ${a.ip}. Use a different IP address.`];
     if (!a.ip || /^169\.254\./.test(a.ip)) return [`"${a.name}" doesn't have a valid IP configuration`, a.dhcp ? 'Windows could not get an address from a DHCP server.' : 'Check the IP address and subnet mask.'];
-    if (!a.gateway || !N.ping(a.gateway, 1).ok) return ['The default gateway is not available', a.gateway ? `${a.gateway} is not responding.` : 'No default gateway is configured.'];
+    if (!a.gateway || !await pingReachable(a.gateway)) return ['The default gateway is not available', a.gateway ? `${a.gateway} is not responding.` : 'No default gateway is configured.'];
     if (!(a.dnsServers || []).length) return ["Your computer appears to be correctly configured, but the device or resource (DNS server) is not responding", 'No DNS servers are configured for this connection.'];
-    if (!N.resolve('www.microsoft.com').ok) return ["Your computer appears to be correctly configured, but the device or resource (DNS server) is not responding", `The DNS server ${a.dnsServers[0]} did not answer.`];
+    const resolved = await N.resolve('www.microsoft.com');
+    if (!resolved.ok) return ["Your computer appears to be correctly configured, but the device or resource (DNS server) is not responding", `The DNS server ${a.dnsServers[0]} did not answer.`];
     return null;
   }
   async function diagnose(name, opts = {}) {
@@ -136,7 +159,12 @@
     const p = WS.ui.progress({ title: 'Windows Network Diagnostics', text: 'Detecting problems...' });
     for (const pct of [30, 70, 100]) { p.set(pct); await U.sleep(150); }
     p.close();
-    const v = verdict(a);
+    let v;
+    try {
+      v = await verdict(a);
+    } catch (error) {
+      v = ['Network diagnostics could not complete', error.message];
+    }
     await WS.ui.msgbox({ title: 'Windows Network Diagnostics', icon: v ? 'warning' : 'info', message: v ? `Problems found\n\n${v[0]}` : "Troubleshooting couldn't identify the problem", detail: v ? v[1] : 'The network connection appears to be working.' });
     return v;
   }
@@ -435,7 +463,7 @@
       main.append(h('h1.cp-h1', 'View your basic network information and set up connections'),
         h('div.nc-sech', 'View your active networks'),
         connected ? h('div.nc-active', h('div', h('b', networkName(a)), h('div', kind)),
-          h('div.nc-acc', h('div.nc-kv', h('span', 'Access type:'), h('span', connectivity(a))), h('div.nc-kv', h('span', 'Connections:'), h('span', F.link(a.name, () => status(a.name))))))
+          h('div.nc-acc', h('div.nc-kv', h('span', 'Access type:'), connectivity(a)), h('div.nc-kv', h('span', 'Connections:'), h('span', F.link(a.name, () => status(a.name))))))
           : h('p', 'You are currently not connected to any networks.'),
         h('div.nc-sech', 'Change your networking settings'),
         h('div.nc-task', link('Set up a new connection or network', () => WS.apps.notImplemented('Set Up a Connection or Network')), h('div.nc-dim', 'Set up a broadband, dial-up, or VPN connection; or set up a router or access point.')),

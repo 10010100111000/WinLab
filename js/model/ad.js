@@ -128,9 +128,9 @@
       WS.kvm.machine().setDomain(domain.dnsName);
       WS.sys.update({ dcPromotion: promotion });
       WS.store.machineDomain('firewall').networkCategory = 'DomainAuthenticated';
-      const netlogon = WS.svc.setStartup('Netlogon', 'Automatic');
-      if (!netlogon.ok) throw new Error(netlogon.error);
       for (const name of ['NTDS', 'Kdc', 'ADWS', 'Netlogon']) {
+        const startup = WS.svc.setStartup(name, 'Automatic');
+        if (!startup.ok) throw new Error(startup.error);
         const result = await WS.svc.start(name);
         if (!result.ok) throw new Error(result.error || ('Could not start ' + name));
       }
