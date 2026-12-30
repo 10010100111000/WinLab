@@ -182,7 +182,9 @@ export class LabServices {
       );
       const credential = local.find(c => c.administrator) ?? local[0];
       const extraUsers = local.filter(c => c !== credential);
-      await this.machineSamEngine.ensureDefaultSam(spec.id, machineSpec.id, credential, extraUsers);
+      const presetGroups = (spec.localGroups ?? []).filter(g =>
+        [machineSpec.displayName, machineSpec.id].some(name => name.toLowerCase() === g.machine.toLowerCase()));
+      await this.machineSamEngine.ensureDefaultSam(spec.id, machineSpec.id, credential, extraUsers, presetGroups);
     }
   }
 

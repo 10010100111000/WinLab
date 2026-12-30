@@ -154,6 +154,34 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     }
   });
 
+  it('seeds preset local groups with members, and never repairs membership edits back', async () => {
+    const repo = new MemoryLabRepository();
+    repo.lab.blueprint.machines['server-01'].kind = 'windows-workstation';
+    repo.lab.blueprint.machines['server-01'].osProfileId = 'windows-11-workstation';
+    const samEngine = new MachineSamEngine(
+      repo as any, new SecretVault(new MemorySecretVaultStorage(), globalThis.crypto, () => 1_800_000_000_000),
+      new LsassSessionEngine()
+    );
+    const seed = () => samEngine.ensureDefaultSam(labId, 'server-01',
+      { username: 'labadmin', password: 'Password123!' },
+      [{ username: 'alice', password: 'WinLab2026!' }, { username: 'bob', password: 'WinLab2026!' }],
+      [{ name: 'ResearchReaders', description: 'readers', members: ['bob'] },
+       { name: 'ResearchEditors', description: 'editors', members: ['alice'] }]);
+    const sam = await seed();
+    const bob = sam.users.find(u => u.name === 'bob')!;
+    const alice = sam.users.find(u => u.name === 'alice')!;
+    const readers = sam.groups.find(g => g.name === 'ResearchReaders')!;
+    const editors = sam.groups.find(g => g.name === 'ResearchEditors')!;
+    expect(readers.members).toEqual([bob.sid]);
+    expect(editors.members).toEqual([alice.sid]);
+    expect(readers.sid).not.toBe(editors.sid);
+    // Learner removes bob from ResearchReaders: re-seeding must not undo it.
+    await samEngine.removeGroupMember(labId, 'server-01', 'ResearchReaders', 'bob');
+    const again = await seed();
+    expect(again.groups.find(g => g.name === 'ResearchReaders')!.members).toEqual([]);
+    expect(again.groups.find(g => g.name === 'ResearchReaders')!.sid).toBe(readers.sid);
+  });
+
   it('preset labadmin/alice/bob authenticate with the published passwords (runas path)', async () => {
     const repo = new MemoryLabRepository();
     repo.lab.blueprint.machines['server-01'].kind = 'windows-workstation';

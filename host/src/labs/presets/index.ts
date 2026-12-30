@@ -2,6 +2,7 @@ import type { LabPackageSpec } from '../schema';
 import { WINDOWS_USERS_GROUPS_LAB } from './windows-users-groups';
 import { WINDOWS_SID_LAB } from './windows-sid';
 import { WINDOWS_FILESYSTEM_LAB } from './windows-filesystem';
+import { WINDOWS_ACCESS_LAB } from './windows-access';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -12,7 +13,8 @@ import { WINDOWS_FILESYSTEM_LAB } from './windows-filesystem';
 export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_USERS_GROUPS_LAB,
   WINDOWS_SID_LAB,
-  WINDOWS_FILESYSTEM_LAB
+  WINDOWS_FILESYSTEM_LAB,
+  WINDOWS_ACCESS_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

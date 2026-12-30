@@ -164,10 +164,58 @@ loopback                 127
     root.children.winlab = D('WinLab', D('Filesystem', review));
   }
 
+  /** Lab 04 (windows-access) seed: C:\WinLab\Research (protected DACL,
+   *  owner Administrators, SYSTEM/Administrators Full control, Users
+   *  Read & execute inherited by note.txt) and the Task 9 review
+   *  fixture C:\WinLab\Review. Only well-known SIDs are known at fs
+   *  creation; Bob's ACEs on the review files are added by
+   *  ensureLabFixtures() once the SAM projection resolves his real
+   *  SID. The checker (host AccessLabCheck) verifies this fixture. */
+  const ace = (sid, rights, oi, ci, inherited) =>
+    ({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, inherited: !!inherited });
+  const ADMIN_SID = 'S-1-5-32-544', SYSTEM_SID = 'S-1-5-18', USERS_SID = 'S-1-5-32-545';
+  function seedAccessLab(root) {
+    const note = F('note.txt', 'Research draft\r\n');
+    note.security = { owner: ADMIN_SID, protected: false, aces: [
+      ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true),
+      ace(USERS_SID, 'RX', false, false, true)] };
+    const research = D('Research', note);
+    research.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', true, true)] };
+    const reviewFile = (name, content) => {
+      const f = F(name, content);
+      f.security = { owner: ADMIN_SID, protected: true, aces: [
+        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')] };
+      return f;
+    };
+    const old = F('old.txt', 'archived review content\r\n');
+    old.security = { owner: ADMIN_SID, protected: false, aces: [
+      ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true)] };
+    const archive = D('archive', old);
+    archive.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
+    const review = D('Review',
+      reviewFile('public.txt', 'public review content\r\n'),
+      reviewFile('draft.txt', 'draft review content\r\n'),
+      archive);
+    // Bob may list/traverse Review itself; his file ACEs are explicit
+    // on public.txt (Read) and draft.txt (Modify), added after SAM
+    // refresh. The Review ACE does not inherit to files (oi/ci false).
+    review.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
+    const winlab = D('WinLab', research, review);
+    winlab.security = { owner: ADMIN_SID, protected: false, aces: [
+      ace(ADMIN_SID, 'F', true, true, true), ace(SYSTEM_SID, 'F', true, true, true),
+      ace(USERS_SID, 'RX', true, true, true)] };
+    root.children.winlab = winlab;
+  }
+
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
     if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
+    if (WS.context && WS.context.labId === 'windows-access') seedAccessLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -387,8 +435,13 @@ loopback                 127
     identityOverride = identity || null;
     try { return await fn(); } finally { identityOverride = previous; }
   }
-  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete'], M: ['read', 'write', 'execute', 'delete'],
-    RX: ['read', 'execute'], R: ['read'], W: ['write'] };
+  // Basic rights as access-mask bundles: every bundle carries
+  // READ_CONTROL (Read permissions); only Full control carries
+  // WRITE_DAC (Change permissions) and WRITE_OWNER. Modify is not
+  // Full control precisely because it lacks those two.
+  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'],
+    M: ['read', 'write', 'execute', 'delete', 'readControl'],
+    RX: ['read', 'execute', 'readControl'], R: ['read', 'readControl'], W: ['write', 'readControl'] };
   function tokenOf(identity) {
     const token = identity && identity.uac && identity.uac.currentToken;
     const sids = (token && token.tokenSids) || (identity && identity.tokenSids)
@@ -407,14 +460,24 @@ loopback                 127
     if ((right === 'readControl' || right === 'writeDac')
       && sec.owner && sec.owner.toLowerCase() === id.principalSid.toLowerCase()) return true;
     const token = tokenOf(id);
-    let allowed = false;
-    for (const ace of sec.aces || []) {
+    // A group-owned object (owner Administrators) still lets a member
+    // read the DACL with a filtered token; changing it needs the
+    // enabled group (elevation), so writeDac is not granted here.
+    if (right === 'readControl' && sec.owner && token.all.has(sec.owner.toLowerCase())) return true;
+    // Canonical DACL order: explicit deny, explicit allow, then
+    // inherited deny/allow by generation. The check stops at the
+    // first ACE that decides the requested right, so an explicit
+    // allow is not undone by an inherited deny, and a deny of Write
+    // never blocks Read (rights are checked per requested bit).
+    const ordered = [...(sec.aces || [])].sort((a, b) =>
+      (a.inherited ? 1 : 0) - (b.inherited ? 1 : 0)
+      || (a.type === 'deny' ? 0 : 1) - (b.type === 'deny' ? 0 : 1));
+    for (const ace of ordered) {
       if (!(RIGHTS_COVER[ace.rights] || []).includes(right)) continue;
       const sid = ace.sid.toLowerCase();
       if (ace.type === 'deny' && token.all.has(sid)) return false;
-      if (ace.type === 'allow' && token.enabled.has(sid)) allowed = true;
+      if (ace.type === 'allow' && token.enabled.has(sid)) return true;
     }
-    if (allowed) return true;
     // Administrators enabled in the token (elevated) can always read the DACL.
     if ((right === 'readControl' || right === 'writeDac') && token.enabled.has('s-1-5-32-544')) return true;
     return false;
@@ -448,7 +511,7 @@ loopback                 127
   function sddlOf(security) {
     const aces = (security.aces || []).map(ace =>
       `(${ace.type === 'deny' ? 'D' : 'A'};${ace.oi ? 'OI' : ''}${ace.ci ? 'CI' : ''}${ace.inherited ? 'ID' : ''};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
-    return `D:${security.protected ? 'P' : ''}${aces}`;
+    return `O:${security.owner || 'S-1-5-32-544'}D:${security.protected ? 'P' : ''}${aces}`;
   }
   const WELL_KNOWN_NAMES = {
     'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
@@ -648,10 +711,19 @@ loopback                 127
       for (const c of Object.values(entry.children)) releaseEntry(c);
     }
   }
+  /** Delete needs DELETE on the object or Delete Child (Modify/Full
+   *  control) on the parent directory; either one is enough. */
+  function requireDelete(w) {
+    if (!w.node.security && !(w.parent && w.parent.security)) return;
+    if (accessAllowed(w.node, 'delete')) return;
+    if (w.parent && accessAllowed(w.parent, 'delete')) return;
+    throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+  }
   function remove(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.p.stream) { removeStream(path, w.p.stream, cwd); return; } // del file.txt:training deletes the stream only
+    requireDelete(w);
     const entry = w.entry || w.node;
     const entryAttrs = entry.junction ? entry.attrs : w.node.attrs;
     if (!w.p.parts.length || isProtected(w.p) || /S/.test(entryAttrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
@@ -670,6 +742,7 @@ loopback                 127
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.entry && w.entry.mount) { remove(path, cwd); return null; }
+    requireDelete(w);
     const entry = w.entry || w.node; // a junction/hard link recycles as its own name; the target/record stays
     if (!w.p.parts.length || isProtected(w.p) || /S/.test((entry.junction ? entry.attrs : w.node.attrs) || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     const origin = fmt({ drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
@@ -703,6 +776,7 @@ loopback                 127
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (!w.p.parts.length || isProtected(w.p)) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    requireDelete(w);
     checkName(newName);
     const key = w.p.parts[w.p.parts.length - 1].toLowerCase();
     if (newName.toLowerCase() !== key && w.parent.children[newName.toLowerCase()]) throw new FsError('Exists', `Cannot create a file when that file already exists.`, newName);
@@ -857,8 +931,30 @@ loopback                 127
     return 'C:\\Users\\' + users.children[key].name;
   }
 
+  /** Lab fixtures that need real SAM SIDs, completed after the SAM
+   *  projection loads (js/main.js). Idempotent: Bob's review ACEs are
+   *  seeded once, marked on the Review node; later DACL edits by the
+   *  learner are never overwritten. A save from before the fixture
+   *  existed gets the whole tree seeded here. */
+  function ensureLabFixtures() {
+    if (!WS.context || WS.context.labId !== 'windows-access') return;
+    let rootNode;
+    try { rootNode = walk('C:\\').node; } catch (e) { return; }
+    if (!rootNode) return;
+    if (!rootNode.children.winlab) { seedAccessLab(rootNode); changed(); }
+    const review = rootNode.children.winlab.children.review;
+    if (!review || review.labSeeded) return;
+    const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+    if (!bob) return;
+    review.security.aces.push(ace(bob.sid, 'RX', false, false));
+    review.children['public.txt'].security.aces.push(ace(bob.sid, 'R', false, false));
+    review.children['draft.txt'].security.aces.push(ace(bob.sid, 'M', false, false));
+    review.labSeeded = true;
+    changed();
+  }
+
   WS.fs = {
-    ensureProfile,
+    ensureProfile, ensureLabFixtures,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction,
@@ -887,8 +983,27 @@ loopback                 127
       return { files, folders, size: sizeOf(w.node) };
     },
     withIdentity, currentIdentity, accessAllowed,
-    /** { path, owner, protected, aces } for icacls / Get-Acl / Explorer Security tab. */
-    getSecurity: (path, cwd) => { const r = securityOf(path, cwd); return { path: r.path, ...r.security }; },
+    /** { path, owner, protected, aces } for icacls / Get-Acl / Explorer Security tab.
+     *  Reading a DACL requires READ_CONTROL, as on Windows: a principal
+     *  with no ACE on the object cannot inspect its security descriptor. */
+    getSecurity: (path, cwd) => {
+      const r = securityOf(path, cwd);
+      if (r.node.security) requireAccess(r.node, 'readControl', parse(path, cwd));
+      return { path: r.path, ...r.security };
+    },
+    /** Effective access for a principal: the rights the DACL grants the
+     *  given token SIDs (user + groups), evaluated by the same access
+     *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and
+     *  enabled Administrators are included; privileges, integrity level
+     *  and share permissions are not part of this calculation. */
+    effectiveAccess: (path, cwd, sids, principalSid) => {
+      const r = securityOf(path, cwd);
+      const identity = { principalSid: principalSid || (sids || [])[0], tokenSids: sids || [] };
+      const rights = {};
+      for (const right of ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'])
+        rights[right] = accessAllowed(r.node, right, identity);
+      return rights;
+    },
     sddl: (path, cwd) => sddlOf(securityOf(path, cwd).security),
     sidName,
     /** icacls /inheritance:r — protect the DACL and drop inherited ACEs. */
@@ -900,7 +1015,50 @@ loopback                 127
     grantAccess: (path, cwd, sid, rights, oi, ci, replace) => modifySecurity(path, cwd, node => {
       if (replace) node.security.aces = node.security.aces.filter(ace =>
         !(ace.type === 'allow' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
+      // /grant without :r merges into an existing explicit allow ACE
+      // for the same principal and inheritance flags: the wider bundle
+      // wins, a narrower grant changes nothing.
+      const existing = !replace && node.security.aces.find(ace =>
+        ace.type === 'allow' && !ace.inherited && ace.sid.toLowerCase() === sid.toLowerCase()
+        && !!ace.oi === !!oi && !!ace.ci === !!ci);
+      if (existing) {
+        const cover = r => RIGHTS_COVER[r] || [];
+        if (cover(rights).every(r => cover(existing.rights).includes(r))) return;
+        if (cover(existing.rights).every(r => cover(rights).includes(r))) { existing.rights = rights; return; }
+      }
       node.security.aces.push({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, inherited: false });
+    }),
+    /** icacls /deny[:r] *SID:(OI)(CI)W — add or replace a deny ACE. */
+    denyAccess: (path, cwd, sid, rights, oi, ci, replace) => modifySecurity(path, cwd, node => {
+      if (replace) node.security.aces = node.security.aces.filter(ace =>
+        !(ace.type === 'deny' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
+      node.security.aces.push({ sid, type: 'deny', rights, oi: !!oi, ci: !!ci, inherited: false });
+    }),
+    /** icacls /remove[:g|:d] principal — drop explicit ACEs for a SID
+     *  (kind 'allow' | 'deny' | null for both). Inherited ACEs cannot be
+     *  removed on the child; they belong to the parent. */
+    removeAccess: (path, cwd, sid, kind) => modifySecurity(path, cwd, node => {
+      node.security.aces = node.security.aces.filter(ace =>
+        ace.inherited || ace.sid.toLowerCase() !== sid.toLowerCase()
+        || (kind && ace.type !== kind));
+    }),
+    /** Inheritance switch, as in Advanced Security Settings and
+     *  icacls /inheritance:e|d|r: 'enable' re-inherits from the parent,
+     *  'disable-convert' protects the DACL and turns inherited ACEs
+     *  into explicit ones (permissions stay), 'disable-remove'
+     *  protects it and drops inherited ACEs. */
+    setInheritance: (path, cwd, mode) => modifySecurity(path, cwd, (node, w) => {
+      if (mode === 'enable') {
+        node.security.protected = false;
+        const fresh = inheritSecurity(w.parent, node.type === 'dir');
+        node.security.aces = [...node.security.aces.filter(ace => !ace.inherited), ...fresh.aces];
+      } else if (mode === 'disable-convert') {
+        node.security.protected = true;
+        node.security.aces = node.security.aces.map(ace => ({ ...ace, inherited: false }));
+      } else if (mode === 'disable-remove') {
+        node.security.protected = true;
+        node.security.aces = node.security.aces.filter(ace => !ace.inherited);
+      } else throw new FsError('InvalidName', `Unknown inheritance mode: ${mode}`, fmt(w.p));
     }),
     /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
     resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {

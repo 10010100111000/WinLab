@@ -331,9 +331,11 @@
       catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path, { id: e.code === 'Exists' ? 'RenameItemIOError' : undefined }); else throw e; }
     } });
   cmdlet({ name: 'Get-Acl', module: MGMT, synopsis: 'Gets the security descriptor for a resource, such as a file or registry key.',
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName', 'PSPath'] } },
+    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName', 'PSPath'], set: 'Path' }, LiteralPath: { type: 'string[]', set: 'LiteralPath' } },
     process(ctx, p) {
-      for (const raw of p.Path && p.Path.length ? p.Path : ['.']) {
+      const paths = p.LiteralPath && p.LiteralPath.length ? p.LiteralPath
+        : p.Path && p.Path.length ? p.Path : ['.'];
+      for (const raw of paths) {
         const path = resolve(ctx, raw);
         let security;
         try { security = WS.fs.getSecurity(path); }
@@ -351,7 +353,8 @@
           Owner: WS.fs.sidName(security.owner),
           Group: 'BUILTIN\\Administrators',
           Access: access,
-          AreAccessRulesProtected: !!security.protected
+          AreAccessRulesProtected: !!security.protected,
+          Sddl: WS.fs.sddl(path)
         }, { str: security.path, methods: {
           GetSecurityDescriptorSddlForm: () => WS.fs.sddl(path)
         } }));
@@ -1693,10 +1696,20 @@
   cmdlet({ name: 'Start-Process', module: MGMT, synopsis: 'Starts one or more processes on the local computer.',
     params: { FilePath: { type: 'string', pos: 0, mandatory: true, alias: ['PSPath', 'Path'] }, ArgumentList: { type: 'string[]', pos: 1, alias: ['Args'] }, PassThru: { type: 'switch' }, Verb: { type: 'string' },
       WindowStyle: { type: 'string' }, Wait: { type: 'switch' }, NoNewWindow: { type: 'switch' }, WorkingDirectory: { type: 'string' }, Credential: { type: 'object' } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const text = p.FilePath + (p.ArgumentList ? ' ' + p.ArgumentList.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ') : '');
       const r = WS.term.resolveLaunch(/\s/.test(p.FilePath) && !p.ArgumentList ? `"${p.FilePath}"` : text, ctx.session.cwd);
       if (!r) ctx.throw({ message: 'This command cannot be run due to the error: The system cannot find the file specified.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand' });
+      if (p.Verb && !/^runas$/i.test(p.Verb))
+        ctx.throw({ message: `This command cannot be run due to the error: The specified verb '${p.Verb}' is not supported in the lab simulator.`, category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand' });
+      if (p.Verb) {
+        // -Verb RunAs: UAC consent (or admin credentials for a standard
+        // user), then the new process carries the elevated identity.
+        const identity = await WS.sec.requestElevation(r.label || p.FilePath);
+        if (!identity)
+          ctx.throw({ message: 'This command cannot be run due to the error: The operation was canceled by the user.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand' });
+        r.args = { ...(r.args || {}), identity };
+      }
       const before = new Set(WS.proc.list().map(x => x.pid));
       WS.term.launchResolved(r);
       if (!p.PassThru) return;
