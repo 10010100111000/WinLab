@@ -20,6 +20,14 @@
   };
   const pct = f => (Math.round(f * 1e5) / 1e3) + '%';
 
+  /** Caption-button tooltip in the guest language, re-bound so a language
+   * switch re-renders the current Maximize / Restore Down state. */
+  function setMaxTitle(win) {
+    const key = win.maximized ? 'Restore Down' : 'Maximize';
+    win.btnMax.title = win.englishOnly || !WS.i18n ? key : WS.i18n.t(key);
+    if (!win.englishOnly && WS.i18n && WS.i18n.bindAttr) WS.i18n.bindAttr(win.btnMax, 'title', key);
+  }
+
   const wm = {
     windows: [],
     active: null,
@@ -69,12 +77,12 @@
         /** Maximize, or go back to where the window was: its snap zone if it was snapped, else its floating size. */
         toggleMax() {
           if (win.maximized) {
-            win.maximized = false; el.classList.remove('max'); btnMax.innerHTML = GLYPH.max; btnMax.title = 'Maximize';
+            win.maximized = false; el.classList.remove('max'); btnMax.innerHTML = GLYPH.max; setMaxTitle(win);
             if (win.snap) place(win, win.snap); else Object.assign(el.style, win.prev);
           } else {
             saveFloat(win);
             Object.assign(el.style, { left: '0px', top: '0px', width: '100%', height: '100%' });
-            win.maximized = true; el.classList.add('max'); btnMax.innerHTML = GLYPH.restore; btnMax.title = 'Restore Down';
+            win.maximized = true; el.classList.add('max'); btnMax.innerHTML = GLYPH.restore; setMaxTitle(win);
           }
           wm.emit();
         },
@@ -150,7 +158,7 @@
     snap(win, rect) {
       if (!win.resizable) return false;
       saveFloat(win);
-      if (win.maximized) { win.maximized = false; win.el.classList.remove('max'); win.btnMax.innerHTML = GLYPH.max; win.btnMax.title = 'Maximize'; }
+      if (win.maximized) { win.maximized = false; win.el.classList.remove('max'); win.btnMax.innerHTML = GLYPH.max; setMaxTitle(win); }
       if (win.minimized) { win.minimized = false; win.el.classList.remove('min'); }
       win.snap = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
       place(win, win.snap);
@@ -159,7 +167,7 @@
     },
     /** Back to the floating size and position the window had before it was snapped or maximized. */
     unsnap(win) {
-      if (win.maximized) { win.maximized = false; win.el.classList.remove('max'); win.btnMax.innerHTML = GLYPH.max; win.btnMax.title = 'Maximize'; }
+      if (win.maximized) { win.maximized = false; win.el.classList.remove('max'); win.btnMax.innerHTML = GLYPH.max; setMaxTitle(win); }
       win.snap = null;
       win.el.classList.remove('snapped');
       if (win.prev) Object.assign(win.el.style, win.prev);

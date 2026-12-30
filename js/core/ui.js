@@ -167,17 +167,42 @@
   }
 
   /* ---------------------------------------------------------------- menus */
-  /** '&File' -> <u>F</u>ile; '&&' is a literal ampersand. */
-  function mnemonicLabel(label) {
+  /** '&File' -> <u>F</u>ile; '&&' is a literal ampersand. In a Chinese guest
+   * the whole label goes through the dictionary first (per-character
+   * rendering never matched it, so menu bars and context menus stayed
+   * English); the accelerator is kept the zh-CN Windows way, as a
+   * parenthesised underlined letter before any trailing ellipsis:
+   * 'New &User...' -> 新用户(<u>U</u>)... . englishOnly scopes keep the
+   * English rendering. */
+  function mnemonicLabel(label, englishOnly) {
     const s = String(label == null ? '' : label);
     const frag = document.createDocumentFragment();
     let key = null;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '&' && s[i + 1] === '&') i++;
+      else if (s[i] === '&' && i + 1 < s.length && key == null) { key = s[i + 1].toLowerCase(); i++; }
+    }
+    const text = s.replace(/&&/g, '\u0000').replace(/&/g, '').replace(/\u0000/g, '&');
+    const translated = !englishOnly && WS.i18n ? WS.i18n.t(s) : s;
+    if (translated !== s) {
+      const dots = translated.endsWith('...') ? '...' : '';
+      const body = dots ? translated.slice(0, -3) : translated;
+      frag.appendChild(document.createTextNode(body));
+      if (key) {
+        frag.appendChild(document.createTextNode('('));
+        frag.appendChild(h('u.mn', key.toUpperCase()));
+        frag.appendChild(document.createTextNode(')'));
+      }
+      if (dots) frag.appendChild(document.createTextNode(dots));
+      return { frag, key, text };
+    }
+    key = null;
     for (let i = 0; i < s.length; i++) {
       if (s[i] === '&' && s[i + 1] === '&') { frag.appendChild(document.createTextNode('&')); i++; }
       else if (s[i] === '&' && i + 1 < s.length && key == null) { key = s[i + 1].toLowerCase(); frag.appendChild(h('u.mn', s[i + 1])); i++; }
       else frag.appendChild(document.createTextNode(s[i]));
     }
-    return { frag, key, text: s.replace(/&&/g, '\u0000').replace(/&/g, '').replace(/\u0000/g, '&') };
+    return { frag, key, text };
   }
   const plain = label => mnemonicLabel(label).text;
 
@@ -192,12 +217,12 @@
 
   function resolveItems(items) { return (typeof items === 'function' ? items() : items || []).filter(Boolean); }
 
-  function buildMenu(items, level) {
+  function buildMenu(items, level, englishOnly) {
     const el = h('div.menu.ctx');
     const entry = { el, items, index: -1, rows: [], level };
     items.forEach((it, i) => {
       if (it.separator) { el.appendChild(h('div.menu-sep')); entry.rows.push(null); return; }
-      const lbl = mnemonicLabel(it.label);
+      const lbl = mnemonicLabel(it.label, englishOnly);
       const mark = it.checked ? (it.radio ? WS.icons.dot : WS.icons.check) : (it.icon || '');
       const row = h('div.menu-item' + (it.disabled ? '.disabled' : '') + (it.default ? '.default' : ''),
         h('span.mi-icon', { html: mark }), h('span.mi-label', lbl.frag),
@@ -252,11 +277,10 @@
     setIndex(entry, i);
   }
   function showMenu(items, x, y, level, opt = {}) {
-    const entry = buildMenu(items, level);
+    const entry = buildMenu(items, level, opt.englishOnly);
     entry.englishOnly = !!opt.englishOnly;
-    // Menu labels are built per character and never matched the
-    // dictionary, but mark the scope anyway so chrome attributes and
-    // any future whole-label rendering stay English with the tool.
+    // Mark the scope so chrome attributes stay English with the tool;
+    // the labels themselves were rendered English by buildMenu above.
     if (entry.englishOnly && WS.i18n && WS.i18n.markEnglishOnly) WS.i18n.markEnglishOnly(entry.el);
     dialogLayer().appendChild(entry.el);
     const W = window.innerWidth, H = window.innerHeight;
@@ -355,7 +379,7 @@
     const el = h('div.menubar');
     const bar = { el, openIndex: -1, menus };
     const titles = menus.map((m, i) => {
-      const lbl = mnemonicLabel(m.label);
+      const lbl = mnemonicLabel(m.label, englishContext());
       const t = h('div.mb-item', lbl.frag);
       t.dataset.key = lbl.key || '';
       t.addEventListener('pointerdown', e => { e.preventDefault(); if (bar.openIndex === i) close(); else open(i); });

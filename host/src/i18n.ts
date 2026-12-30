@@ -27,6 +27,7 @@ const ZH: Record<string, string> = {
   'Domain': '域', 'User': '用户', 'Group': '组', 'Server': '服务器', 'Workstation': '工作站',
   'Membership': '成员关系', 'Sessions': '会话', 'Structure': '结构', 'Replication': '复制',
   'Lab reset to baseline.': '实验已重置到初始状态。', 'Verification failed': '验证失败',
+  'Task verified!': '任务已验证！',
   "Fullscreen isn't available here.": '此处无法全屏。',
   // lab titles & summaries
   'Lab: Create Your First Domain': '实验：创建你的第一个域',

@@ -23,6 +23,14 @@
   const err = (r, title = TITLE) => WS.ui.msgbox({ title, icon: 'error', message: typeof r === 'string' ? r : r.error || r.message, detail: r.detail });
   const SEP = { separator: true };
   const lw = { labelWidth: 110 };
+  const tr = s => (WS.i18n ? WS.i18n.t(s) : s);
+  /* Built-in full names/descriptions are canonical English SAM data; the
+   * list cells already render them through the dictionary （来宾， 管理计算机
+   * (域）的内置帐户）. Property fields show the same translated text, and an
+   * unchanged field writes the canonical value back, so applying the sheet
+   * never rewrites SAM data (or net user output) into Chinese. */
+  const shown = orig => tr(orig || '');
+  const unshown = (orig, val) => (val === shown(orig) ? (orig || '') : val);
 
   /** A dialog with Create/Close: create() returns an error to keep the form, anything else counts one and resets it. */
   function createDialog(o) {
@@ -148,7 +156,7 @@
     let membership = L.groupsOf(u.sid);
     const tabs = [
       { label: 'General', render: () => {
-        g = { full: field('fullName', F.text({ value: u.fullName })), desc: field('description', F.text({ value: u.description })) };
+        g = { full: field('fullName', F.text({ value: shown(u.fullName) })), desc: field('description', F.text({ value: shown(u.description) })) };
         checks = accountChecks(u, { locked: true });
         return h('div', h('div.lu-head', h('span.lu-hic', { html: u.enabled ? ICON.user : ICON.userOff }), h('span', u.name)), F.sep(),
           F.row('Full name:', g.full, lw), F.row('Description:', g.desc, lw), checks.el);
@@ -156,7 +164,7 @@
       apply: () => {
         const v = checks.values();
         if (v.mustChange && v.neverExpires) return 'You have selected Password never expires. The user will not be required to change the password at next logon.';
-        return L.setUser(u.sid, { fullName: g.full.value, description: g.desc.value, ...v });
+        return L.setUser(u.sid, { fullName: unshown(u.fullName, g.full.value), description: unshown(u.description, g.desc.value), ...v });
       } },
       { label: 'Member Of', render: sh => {
         mem = memberList(membership, { key: 'memberof', types: ['group'], pickTitle: 'Select Groups', icon: () => ICON.group, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
@@ -205,58 +213,24 @@
   function groupProperties(name, opts = {}) {
     const gr = L.group(name);
     if (!gr) return Promise.resolve(false);
-    let desc = null, mem = null, domainBox = null, selectedDomainSid = null;
-    let membership = gr.members;
-    const paintDomainMembers = () => {
-      if (!domainBox) return;
-      U.clear(domainBox);
-      for (const item of L.group(gr.sid)?.domainMembers || []) {
-        domainBox.appendChild(h('div.lu-mem' + (selectedDomainSid === item.sid ? '.sel' : ''), {
-          dataset: { sid: item.sid }, onPointerdown: () => { selectedDomainSid = item.sid; paintDomainMembers(); }
-        }, h('span.lu-mic', { html: ICON.group }), h('span', item.name)));
-      }
-    };
-    const addDomainPrincipal = async () => {
-      if ((!WS.sys.view().domain)) {
-        await err('Join this computer to a Domain before adding Domain principals.');
-        return;
-      }
-      const defaultName = WS.sys.view().domain.split('.')[0].toUpperCase() + String.fromCharCode(92) + 'Domain Admins';
-      const input = await WS.ui.inputBox({ title: 'Add Domain Principal', prompt: 'Enter a Domain user or security group:', value: defaultName });
-      if (!input) return;
-      try {
-        const qualified = input.includes('\\') ? input : WS.sys.netbiosDomain() + '\\' + input;
-        const result = await L.addMember(gr.sid, qualified);
-        if (!result.ok) { await err(result); return; }
-        paintDomainMembers();
-      } catch (cause) { await err(cause); }
-    };
-    const removeDomainPrincipal = async () => {
-      if (!selectedDomainSid) return;
-      const result = await L.removeDomainMember(gr.sid, selectedDomainSid);
-      if (!result.ok) { await err(result); return; }
-      selectedDomainSid = null;
-      paintDomainMembers();
-    };
+    let desc = null, mem = null;
+    // Real lusrmgr group properties have one Members list; domain
+    // principals in the group show there too, with no separate section.
+    let membership = [...gr.members, ...(gr.domainMembers || []).map(m => m.name)];
     return WS.ui.propertySheet({ title: `${gr.name} Properties`, width: 430, errorTitle: TITLE, onCreate: sh => { if (opts.onCreate) opts.onCreate(sh, () => mem); },
       tabs: [{ label: 'General', render: sh => {
-        desc = field('description', F.text({ value: gr.description, readOnly: false }));
+        desc = field('description', F.text({ value: shown(gr.description), readOnly: false }));
         mem = memberList(membership, { key: 'members', types: ['user'], pickTitle: 'Select Users', icon: memberIcon, label: n => n, onChange: () => sh.setDirty(), onPicker: opts.onPicker });
-        domainBox = h('div.lu-members', { style: 'min-height:42px' });
-        paintDomainMembers();
         return h('div', h('div.lu-head', h('span.lu-hic', { html: ICON.group }), h('span', gr.name)), F.sep(),
-          F.row('Description:', desc, lw), h('div', 'Local members:'), mem.el,
-          h('div', { style: 'margin-top:10px;font-weight:600' }, 'Domain members:'),
-          domainBox,
-          h('div.lu-mbtns', F.button('Add Domain Principal...', addDomainPrincipal),
-            F.button('Remove', removeDomainPrincipal)),
+          F.row('Description:', desc, lw), h('div', 'Members:'), mem.el,
           h('p.lu-note', MEMBERSHIP_NOTE));
       },
       apply: async () => {
         const current = L.group(gr.sid);
         if (!current) return 'The selected group no longer exists.';
-        if (desc.value !== gr.description) {
-          const result = await L.setGroup(gr.sid, { description: desc.value });
+        const description = unshown(gr.description, desc.value);
+        if (description !== gr.description) {
+          const result = await L.setGroup(gr.sid, { description });
           if (!result.ok) return result;
         }
         const next = mem.items();

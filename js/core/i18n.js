@@ -172,6 +172,37 @@
     'Getting Windows ready': '正在准备 Windows', 'Restarting': '正在重新启动',
     'Shutting down': '正在关机', 'Welcome': '欢迎', 'Preparing your desktop': '正在准备桌面',
     'Lab Guide': '实验指南', 'Windows Server 2025': 'Windows Server 2025',
+    // window caption buttons, terminal tabs, Run box, Server Manager counts,
+    // MMC menu labels without & markers (actions pane), built-in SAM descriptions
+    'Minimize': '最小化',
+    'Maximize': '最大化',
+    'Restore Down': '向下还原',
+    'Close tab': '关闭标签页',
+    'New PowerShell tab': '新建 PowerShell 标签页',
+    'New PowerShell tab (Ctrl+Shift+T)': '新建 PowerShell 标签页 (Ctrl+Shift+T)',
+    'Select profile': '选择配置文件',
+    'Select terminal profile': '选择终端配置文件',
+    'Terminal profiles': '终端配置文件',
+    'Copy selected text (Ctrl+Shift+C)': '复制所选文本 (Ctrl+Shift+C)',
+    'Paste (Ctrl+V or Ctrl+Shift+V)': '粘贴 (Ctrl+V 或 Ctrl+Shift+V)',
+    'Open:': '打开(O):',
+    'This task will be created with administrative privileges.': '将使用管理权限创建此任务。',
+    'Server groups': '服务器组',
+    'Servers total': '服务器总数',
+    'New User...': '新用户...',
+    'New Group...': '新组...',
+    'Set Password...': '设置密码...',
+    'Export List...': '导出列表...',
+    'Add to Group...': '添加到组...',
+    'New Window from Here': '从此处新建窗口',
+    'Built-in account for administering the computer/domain': '管理计算机(域)的内置帐户',
+    'Built-in account for guest access to the computer/domain': '供来宾访问计算机或访问域的内置帐户',
+    'Administrators have complete and unrestricted access to the computer/domain': '管理员对计算机/域有不受限制的完全访问权',
+    'Users are prevented from making accidental or intentional system-wide changes': '用户无法进行有意或无意的全系统更改',
+    'Guests have the same access as members of the Users group by default, except for the Guest account which is further restricted': '按默认值，来宾跟用户组成员有同等访问权，但来宾帐户的限制更多',
+    'Members in this group are granted the right to logon remotely': '此组中的成员被授予远程登录的权限',
+    'Backup Operators can override security restrictions for the sole purpose of backing up or restoring files': '备份操作员为了备份或还原文件可替代安全限制',
+    'Members of this group can read event logs from local machine': '此组中的成员可以读取本地计算机上的事件日志',
     // management tools (MMC consoles, Server Manager, wizards) — full coverage
     '  Create DNS Delegation: No': '  创建 DNS 委派：否',
     '  DNS Server:': '  DNS 服务器：',
@@ -1234,8 +1265,8 @@
     'Full': '完全控制',
     'Full Control': '完全控制',
     'Full Name': '全名',
-    'Full Name:': '全名:',
-    'Full name:': '全名:',
+    'Full Name:': '全名：',
+    'Full name:': '全名：',
     'Fully qualified domain name (FQDN) for target host:': '目标主机的完全限定域名(FQDN)：',
     'Fully qualified domain name (FQDN) of mail server:': '邮件服务器的完全限定域名(FQDN)：',
     'Fully qualified domain name (FQDN) of name server:': '名称服务器的完全限定域名(FQDN)：',
@@ -1269,7 +1300,7 @@
     'Group Policy changed while loading the editor. Open it again to refresh.': '加载编辑器时组策略已更改。请重新打开以刷新。',
     'Group by: Area': '分组依据: 区域',
     'Group by: No Grouping': '分组依据: 不分组',
-    'Group name:': '组名:',
+    'Group name:': '组名：',
     'Group or user names:': '组或用户名：',
     'Group scope:': '组作用域：',
     'Group type:': '组类型：',
@@ -1454,7 +1485,7 @@
     'Local Security Setting': '本地安全设置',
     'Local System': '本地系统',
     'Local System account': '本地系统帐户',
-    'Local Users and Groups (Local)': '本地用户和组(本地)',
+    'Local Users and Groups (Local)': '本地用户和组 (本地)',
     'Local members:': '本地成员:',
     'Local path to share:': '共享的本地路径：',
     'Local path:': '本地路径:',
@@ -1583,14 +1614,14 @@
     'New &Alias (CNAME)...': '新建别名(CNAME)...',
     'New &Exclusion Range...': '新建排除范围...',
     'New &Filter...': '新建筛选器...',
-    'New &Group...': '新建组...',
+    'New &Group...': '新组...',
     'New &Host (A or AAAA)...': '新建主机(A 或 AAAA)...',
     'New &Mirrored Volume...': '新建镜像卷...',
     'New &Multicast Scope...': '新建多播作用域...',
     'New &Policy...': '新建策略...',
     'New &Reservation...': '新建保留...',
     'New &Share...': '新建共享...',
-    'New &User...': '新建用户...',
+    'New &User...': '新用户...',
     'New &Window from Here': '从此处新建窗口',
     'New &Zone...': '新建区域...',
     'New Connection Security Rule Wizard': '新建连接安全规则向导',
@@ -1599,7 +1630,7 @@
     'New Folder': '新建文件夹',
     'New GPO': '新建 GPO',
     'New GPO name:': '新 GPO 名称：',
-    'New Group': '新建组',
+    'New Group': '新组',
     'New Host': '新建主机',
     'New Inbound Rule Wizard': '新建入站规则向导',
     'New Mail E&xchanger (MX)...': '新建邮件交换器(MX)...',
@@ -1625,7 +1656,7 @@
     'New Superscope Wizard': '新建超级作用域向导',
     'New Sync Share Wizard': '新建同步共享向导',
     'New Sync Share...': '新建同步共享...',
-    'New User': '新建用户',
+    'New User': '新用户',
     'New Virtual Disk Wizard': '新建虚拟磁盘向导',
     'New Virtual Disk...': '新建虚拟磁盘...',
     'New Volume': '新建卷',
@@ -2904,7 +2935,7 @@
     'iSCSI VIRTUAL DISKS': 'iSCSI 虚拟磁盘',
     'is Active': '处于活动状态',
     'item selected': '个项目被选中',
-    'lusrmgr - [Local Users and Groups (Local)]': 'lusrmgr - [本地用户和组(本地)]',
+    'lusrmgr - [Local Users and Groups (Local)]': 'lusrmgr - [本地用户和组 (本地)]',
     'organizational unit': '组织单位',
     'start the Add Roles and Features Wizard': '启动添加角色和功能向导',
     'start the New Share Wizard': '启动新建共享向导',
@@ -2918,6 +2949,19 @@
     'used': '已用',
   };
 
+  // Composite titles built by concatenation, which no whole-string entry
+  // can cover: '<name> Properties' property sheets and the elevated
+  // terminal title 'Administrator: <profile>'. The name segment itself
+  // goes through the dictionary (Guest -> 来宾); unknown names pass through.
+  function patternZh(s) {
+    const seg = x => ZH[x] || x;
+    if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
+    if (s.endsWith(' Properties') && s.length > ' Properties'.length) {
+      return seg(s.slice(0, -' Properties'.length)) + ' 属性';
+    }
+    return null;
+  }
+
   function has(s) {
     if (typeof s !== 'string') return false;
     if (ZH[s]) return true;
@@ -2925,7 +2969,7 @@
       const plain = s.replace(/&(?=[A-Za-z])/, '');
       if (ZH[plain]) return true;
     }
-    return false;
+    return patternZh(s) != null;
   }
 
   function t(s) {
@@ -2937,13 +2981,16 @@
       const plain = s.replace(/&(?=[A-Za-z])/, '');
       if (ZH[plain]) return ZH[plain];
     }
-    return s;
+    return patternZh(s) ?? s;
   }
 
   // Reverse map for already-rendered text that was never bound (direct
-  // textContent / innerHTML writes). First key wins on duplicate values;
+  // textContent / innerHTML writes). First key wins on duplicate values,
+  // except &-mnemonic keys ('&File') never beat their plain form ('File'),
+  // so rendered Chinese never switches back to a label with a raw & in it;
   // bound nodes below keep their exact key and never go through this map.
   const EN = {};
+  for (const k of Object.keys(ZH)) if (!k.includes('&') && !(ZH[k] in EN)) EN[ZH[k]] = k;
   for (const k of Object.keys(ZH)) if (!(ZH[k] in EN)) EN[ZH[k]] = k;
 
   // Bound text nodes / attributes, registered by the element builder for
@@ -2964,9 +3011,14 @@
   }
   function bindAttr(el, attr, key) {
     if (el && has(key)) {
-      boundAttr.add({ ref: new WeakRef(el), attr, key });
       const byAttr = boundAttrByEl.get(el) || {};
-      byAttr[attr] = key;
+      // Re-binding the same attribute (a caption button flipping between
+      // Maximize and Restore Down) replaces the old entry, so a language
+      // switch cannot resurrect the stale key.
+      if (byAttr[attr]) boundAttr.delete(byAttr[attr].entry);
+      const entry = { ref: new WeakRef(el), attr, key };
+      boundAttr.add(entry);
+      byAttr[attr] = { key, entry };
       boundAttrByEl.set(el, byAttr);
     }
   }
@@ -2986,6 +3038,17 @@
     const one = part => {
       if (ZH[part]) return target === 'zh' ? ZH[part] : part;
       if (EN[part]) return target === 'zh' ? part : EN[part];
+      // Composite titles (see patternZh), in both directions, for titles
+      // rendered by direct textContent writes (window caption, setTitle).
+      if (target === 'zh') return patternZh(part);
+      if (part.startsWith('管理员: ')) {
+        const rest = part.slice('管理员: '.length);
+        return 'Administrator: ' + (EN[rest] || rest);
+      }
+      if (part.endsWith(' 属性') && part.length > ' 属性'.length) {
+        const name = part.slice(0, -' 属性'.length);
+        return (EN[name] || name) + ' Properties';
+      }
       return null;
     };
     const direct = one(core);
@@ -3055,7 +3118,7 @@
       const byAttr = boundAttrByEl.get(node);
       if (byAttr) {
         for (const attr of Object.keys(byAttr)) {
-          if (node[attr] !== byAttr[attr]) node[attr] = byAttr[attr];
+          if (node[attr] !== byAttr[attr].key) node[attr] = byAttr[attr].key;
         }
       }
       const key = node.getAttribute('data-i18n');
