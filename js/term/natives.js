@@ -1575,7 +1575,7 @@
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
-  async function hostedNetShare(unc, io, connect) {
+  async function connectRemoteShare(unc, io, connect, dev, persistent) {
     const parts = /^\\\\([^\\/\s]+)(?:\\([^\\/\s]+))?$/.exec(unc || '');
     if (!parts || Boolean(parts[2]) !== connect) return netErr(io, 'Invalid network path.', 67);
     const domain = WS.sys.view().domain;
@@ -1585,7 +1585,16 @@
       const address = dns.answers.find(answer => answer.type === 'A')?.data.address;
       if (!address || dns.responseCode !== 0) return netErr(io, 'Host lookup failed.', 53);
       const result = await WS.protocol.smb.accessShares(address, host, parts[2]);
-      if (!connect) for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
+      if (!connect) {
+        for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
+        return netOk(io);
+      }
+      if (dev) {
+        const letter = dev === '*' ? null : dev.replace(/:$/, '');
+        const mapped = WS.netuse.connect(letter, unc, { persistent: !!persistent });
+        if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
+        if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${unc}.`);
+      }
       return netOk(io);
     } catch (cause) { return netErr(io, cause.message, 53); }
   }
@@ -1611,9 +1620,8 @@
     }
     const dev = args[0] && /^([a-z]:|\*)$/i.test(args[0]) ? args[0] : null;
     const remote = args.find(a => /^\\\\/.test(a));
-    if ((remote) && !del) {
-      if (dev || args.length !== 1 || flags.length) return netErr(io, 'Hosted share connections require a UNC path with cached credentials.', 50);
-      return hostedNetShare(remote, io, true);
+    if (remote && !del) {
+      return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember);
     }
     if (del) {
       if (dev === '*') {
@@ -1656,7 +1664,7 @@
       case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
       case 'session': return netErr(io, 'SMB session enumeration is not supported.', 50);
-      case 'view': return hostedNetShare(rest[0], io, false);
+      case 'view': return connectRemoteShare(rest[0], io, false);
       case 'helpmsg': io.writeLine(`\n${{ 2221: 'The user name could not be found.', 2224: 'The account already exists.', 2245: 'The password does not meet the password policy requirements.', 2182: 'The requested service has already been started.', 3521: '*** service is not started.' }[argv[1]] || 'The message number is not valid.'}\n`); return 0;
       default:
         io.writeLine('The syntax of this command is:\n\nNET\n    [ ACCOUNTS | COMPUTER | CONFIG | CONTINUE | FILE | GROUP | HELP |\n      HELPMSG | LOCALGROUP | PAUSE | SESSION | SHARE | START |\n      STATISTICS | STOP | TIME | USE | USER | VIEW ]\n');

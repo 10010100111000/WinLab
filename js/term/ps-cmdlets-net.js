@@ -1642,7 +1642,20 @@
     } });
   cmdlet({ name: 'New-SmbMapping', module: SMB, version: '2.0.0.0', shouldProcess: true, synopsis: 'Creates an SMB mapping.',
     params: { LocalPath: { pos: 0 }, RemotePath: { pos: 1, mandatory: true }, UserName: {}, Password: {}, Persistent: { type: 'bool' }, SaveCredentials: { type: 'switch' }, HomeFolder: { type: 'switch' }, RequireIntegrity: { type: 'bool' }, RequirePrivacy: { type: 'bool' }, UseWriteThrough: { type: 'bool' } },
-    process(ctx, p) {
+    async process(ctx, p) {
+      const parts = /^\\\\([^\\/\s]+)\\([^\\/\s]+)$/.exec(p.RemotePath || '');
+      if (parts && WS.protocol?.smb?.accessShares && WS.protocol?.dns?.resolve) {
+        const domain = WS.sys.view().domain;
+        const host = !parts[1].includes('.') && domain ? parts[1] + '.' + domain : parts[1];
+        try {
+          const dns = await WS.protocol.dns.resolve(host, 'A');
+          const address = dns.answers?.find(answer => answer.type === 'A')?.data?.address;
+          if (!address || dns.responseCode !== 0) return mapErr(ctx, { error: 'The network path was not found.', code: 'NotFound', sys: 53 });
+          await WS.protocol.smb.accessShares(address, host, parts[2]);
+        } catch (cause) {
+          return mapErr(ctx, { error: cause.message || String(cause), code: 'NotFound', sys: 53 });
+        }
+      }
       const letter = p.LocalPath ? String(p.LocalPath).replace(/:$/, '') : null;
       const r = WS.netuse.connect(letter, p.RemotePath, { persistent: !!p.Persistent });
       if (!r.ok) return mapErr(ctx, r);
