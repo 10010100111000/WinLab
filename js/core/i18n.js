@@ -1304,7 +1304,6 @@
     'Group or user names:': '组或用户名：',
     'Group scope:': '组作用域：',
     'Group type:': '组类型：',
-    'Guest': '来宾',
     'Guest or public networks': '来宾或公用网络',
     'HID-compliant mouse': '符合 HID 标准的鼠标',
     'HTTP Response Headers': 'HTTP 响应标头',
@@ -2952,7 +2951,7 @@
   // Composite titles built by concatenation, which no whole-string entry
   // can cover: '<name> Properties' property sheets and the elevated
   // terminal title 'Administrator: <profile>'. The name segment itself
-  // goes through the dictionary (Guest -> 来宾); unknown names pass through.
+  // goes through the dictionary; account names like Guest are data and pass through.
   function patternZh(s) {
     const seg = x => ZH[x] || x;
     if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
