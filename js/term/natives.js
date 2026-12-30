@@ -1065,34 +1065,29 @@
   });
 
   /* ================================================================ icacls / runas */
-  // icacls rights spec -> basic bundle. Advanced codes (WD write data,
-  // AD append data, RD read data, X execute, DE delete, DC delete child,
-  // WO write owner, WDAC write DACL, ...) union into the narrowest
-  // bundle covering them, so /deny bob:(WD,AD) denies Write only.
+  // icacls rights spec -> stored ACE rights. A single basic bundle
+  // (F/M/RX/R/W) stays a bundle; advanced codes (WD write data, AD
+  // append data, RD read data, X execute, DE delete, DC delete child,
+  // WO write owner, WDAC write DACL, ...) are preserved exactly as a
+  // comma list, never rounded up to the nearest bundle: /deny
+  // bob:(WD,AD) denies write-data/append only, not all of Write.
   const icaclsRightsBundle = spec => {
     const parts = spec.toUpperCase().split(',').map(x => x.trim()).filter(Boolean);
     if (parts.length === 1 && /^(F|M|RX|R|W)$/.test(parts[0])) return parts[0];
-    const bits = { read: false, write: false, execute: false, del: false, dac: false };
-    const code = {
-      F: ['read', 'write', 'execute', 'del', 'dac'], M: ['read', 'write', 'execute', 'del'],
-      RX: ['read', 'execute'], R: ['read'], W: ['write'],
-      RD: ['read'], REA: ['read'], RA: ['read'], RC: ['read'],
-      WD: ['write'], AD: ['write'], WEA: ['write'], WA: ['write'],
-      X: ['execute'], DE: ['del'], DC: ['del'], WO: ['dac'], WDAC: ['dac']
-    };
+    const BUNDLE_CODES = { F: ['RD', 'WD', 'AD', 'REA', 'WEA', 'X', 'DC', 'RA', 'WA', 'DE', 'RC', 'WDAC', 'WO'],
+      M: ['RD', 'WD', 'AD', 'REA', 'WEA', 'X', 'DC', 'RA', 'WA', 'DE', 'RC'],
+      RX: ['RD', 'REA', 'X', 'RA', 'RC'], R: ['RD', 'REA', 'RA', 'RC'],
+      W: ['WD', 'AD', 'WEA', 'WA', 'RC'] };
+    const SPECIAL = ['RD', 'WD', 'AD', 'REA', 'WEA', 'X', 'DC', 'RA', 'WA', 'DE', 'RC', 'WDAC', 'WO'];
+    const codes = [];
     for (const part of parts) {
-      if (!code[part]) return null;
-      for (const bit of code[part]) bits[bit] = true;
+      if (BUNDLE_CODES[part]) codes.push(...BUNDLE_CODES[part]);
+      else if (SPECIAL.includes(part)) codes.push(part);
+      else return null;
     }
-    if (bits.dac) return 'F';
-    if (bits.del && bits.read && bits.write) return 'M';
-    if (bits.read && bits.execute && !bits.write) return 'RX';
-    if (bits.write && !bits.read) return 'W';
-    if (bits.read && !bits.write) return bits.execute ? 'RX' : 'R';
-    if (bits.read && bits.write) return 'M';
-    return null;
+    return [...new Set(codes)].join(',');
   };
-  const icaclsRightsText = ace => `${ace.oi ? '(OI)' : ''}${ace.ci ? '(CI)' : ''}${ace.io ? '(IO)' : ''}${ace.inherited ? '(I)' : ''}(${ace.rights})`;
+  const icaclsRightsText = ace => `${ace.oi ? '(OI)' : ''}${ace.ci ? '(CI)' : ''}${ace.np ? '(NP)' : ''}${ace.io ? '(IO)' : ''}${ace.inherited ? '(I)' : ''}(${ace.rights})`;
   defineNative('icacls', async (argv, io) => {
     const args = argv.slice();
     const path = args.find(a => !a.startsWith('/'));
@@ -1130,7 +1125,7 @@
           const sid = await resolveSid(m[1]);
           if (!sid) { io.writeLine(`${m[1]}: No mapping between account names and security IDs was done.`); return 1; }
           const flags = spec.slice(spec.indexOf(':'));
-          apply(path, io.cwd, sid, rights, /\(OI\)/.test(flags), /\(CI\)/.test(flags), replace, /\(IO\)/.test(flags));
+          apply(path, io.cwd, sid, rights, /\(OI\)/.test(flags), /\(CI\)/.test(flags), replace, /\(IO\)/.test(flags), /\(NP\)/.test(flags));
         }
       }
       for (const { spec, kind } of removes) {

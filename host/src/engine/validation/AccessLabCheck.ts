@@ -154,7 +154,7 @@ export const checkAccessLab: CustomCheckHandler = async (input, { lab, world }) 
         'Add bob to ResearchEditors and sign bob in again so the new token carries the group SID; check before cleanup.');
       item('note.txt has an explicit Deny Write ACE for bob',
         !!bob && acesOf(note).some(ace => ace.type === 'deny' && same(ace.sid, bob.sid)
-          && ace.rights === 'W' && !ace.inherited),
+          && (ace.rights === 'W' || ace.rights.split(',').includes('WD')) && !ace.inherited),
         'Add an explicit deny of Write for bob on note.txt (icacls /deny bob:W or Security tab Edit).');
       item('bob still has a Read path to note.txt (deny Write does not deny Read)',
         !!bob && (allow(note, bob.sid) || allow(note, group('ResearchReaders')?.sid, 'RX')),

@@ -214,6 +214,28 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     expect((await samEngine.authenticateLocal(labId, 'server-01', 'anna', 'WinLab2026!')).ok).toBe(true);
   });
 
+  it('switch user from lock screen: bob/alice fresh logon works, resume id is account-bound', async () => {
+    const repo = new MemoryLabRepository();
+    repo.lab.blueprint.machines['server-01'].kind = 'windows-workstation';
+    repo.lab.blueprint.machines['server-01'].osProfileId = 'windows-11-workstation';
+    const samEngine = new MachineSamEngine(
+      repo as any, new SecretVault(new MemorySecretVaultStorage(), globalThis.crypto, () => 1_800_000_000_000),
+      new LsassSessionEngine()
+    );
+    await samEngine.ensureDefaultSam(labId, 'server-01',
+      { username: 'labadmin', password: 'Password123!' },
+      [{ username: 'alice', password: 'WinLab2026!' }, { username: 'bob', password: 'WinLab2026!' }]);
+    const admin = await samEngine.authenticateLocal(labId, 'server-01', 'labadmin', 'Password123!');
+    expect(admin.ok).toBe(true);
+    const resumeLogonId = admin.ok ? admin.session.logonId : '';
+    // Unlocking the locked labadmin session with bob's credentials is
+    // rejected; switching user (fresh logon, no resume id) succeeds.
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'bob', 'WinLab2026!', resumeLogonId)).ok).toBe(false);
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'bob', 'WinLab2026!')).ok).toBe(true);
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'alice', 'WinLab2026!')).ok).toBe(true);
+    expect((await samEngine.authenticateLocal(labId, 'server-01', 'labadmin', 'Password123!')).ok).toBe(true);
+  });
+
   it('rejects local SAM interactive logon on an active Domain Controller', async () => {
     const now = 1_800_000_000_000;
     const repo = new MemoryLabRepository();

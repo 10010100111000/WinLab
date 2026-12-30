@@ -136,6 +136,7 @@
       logonType: WS.sec.LOGON_TYPES.Interactive, logonTypeName: 'Interactive' };
   }
 
+  let chooseUserNext = false;
   function login() {
     // This is the simulated Windows sign-in UI. Keep browser password managers
     // from injecting web credentials into local or domain logon prompts.
@@ -149,7 +150,14 @@
     // The DNS name is a valid fallback qualifier, unlike its first label.
     let domainAuthority = system.domain && (domainMember ? system.domain
       : WS.sys.netbiosDomain());
-    let defaultUser = domainAuthority ? domainAuthority + '\\Administrator' : 'Administrator';
+    // Locked session: the lock screen names the locked account, not a
+    // hard-coded Administrator. Fresh sign-in defaults to the lab's
+    // preset account for this machine when one is known.
+    const lockedUser = WS.session.resume && WS.session.principalSid
+      ? (WS.session.principalName || WS.session.user) : null;
+    const presetUser = WS.runtime.autoLogon && WS.runtime.autoLogon.username;
+    let defaultUser = domainAuthority ? domainAuthority + '\\Administrator'
+      : (lockedUser || presetUser || 'Administrator');
     const logonTo = h('div.logon-to');
     const paintLogonTo = () => {
       // Real Windows shows the default logon authority under the user name
@@ -165,7 +173,9 @@
       type: 'text', placeholder: 'User name', spellcheck: false, autocomplete: 'off',
       value: hideLast ? '' : defaultUser
     });
-    let otherUser = isMember || hideLast;
+    let otherUser = isMember || hideLast || chooseUserNext;
+    let switchUser = false;
+    chooseUserNext = false;
     // The Host knows the member's joined domain even if its simulated DC is
     // offline. Do not replace input the learner has already started editing.
     let editedName = false;
@@ -278,7 +288,16 @@
         return;
       }
 
-      const resuming = WS.session.resume === true && !!WS.session.principalSid && !!WS.session.authenticationId;
+      const attemptedLocal = attemptedName.includes('\\')
+        ? attemptedName.slice(attemptedName.indexOf('\\') + 1) : attemptedName;
+      const lockedName = WS.session.principalName || WS.session.user || '';
+      const sameAsLocked = !otherUser || attemptedLocal.toLowerCase() === lockedName.toLowerCase();
+      // Signing in as a different account from the lock screen is a
+      // switch-user fresh logon. Passing the locked session's
+      // resumeLogonId for bob/alice made the engine reject correct
+      // credentials as "user name or password is incorrect".
+      const resuming = WS.session.resume === true && !!WS.session.principalSid
+        && !!WS.session.authenticationId && !switchUser && sameAsLocked;
       const resumeLogonId = resuming && WS.session.logonId;
       const prefix = attemptedName.split('\\')[0].toLowerCase();
       const explicitLocal = attemptedName.includes('\\') && (prefix === '.' || prefix === WS.sys.name.toLowerCase());
@@ -434,7 +453,9 @@
       }
       recordLogon(4624, accountName, accountDomain, identity);
       msg.textContent = identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome';
-      if (WS.session.resume) { resumeSession(); return; }
+      // Switch-user fresh logon replaces the locked session; it must
+      // not fall into resumeSession() for the previous account.
+      WS.session.resume = false;
       startSession(accountName, identity);
       if (WS.sys.view().unexpectedShutdown && WS.shell.unexpectedShutdownTracker) setTimeout(() => WS.shell.unexpectedShutdownTracker(), 600);
     };
@@ -448,12 +469,13 @@
       const label = h('div.name', defaultUser);
       const other = h('div.other-user', { onClick: () => {
         otherUser = true;
+        switchUser = true;
         if (label.style) label.style.display = 'none';
         if (other.style) other.style.display = 'none';
         if (nameRow.style) nameRow.style.display = '';
         name.value = '';
         name.focus();
-      } }, 'Other user');
+      } }, lockedUser ? 'Switch user' : 'Other user');
       if (otherUser) { if (label.style) label.style.display = 'none'; if (other.style) other.style.display = 'none'; }
       else if (nameRow.style) nameRow.style.display = 'none';
       paintLogonTo();
@@ -1024,16 +1046,21 @@
     lock();
   }
   async function signOut() {
+    // Directory sign-out is best-effort: a local session must still end
+    // even if the directory logout fails. Aborting here left the user
+    // signed back into the desktop they just signed out of.
     try { await WS.directory.signOut(); }
     catch (error) {
-      await WS.ui.msgbox({ title: 'Sign out', message: error.message, icon: 'error' });
-      return;
+      if (WS.evt) WS.evt.write('System', { source: 'Winlogon', level: 'Warning',
+        message: 'Directory sign-out failed during logoff: ' + error.message });
     }
     teardownSession();
     WS.proc?.onLogoff();
     WS.netuse?.onLogoff();
-    WS.session = { loggedIn: false, user: null, domain: null, logonTime: null };
+    WS.session = { loggedIn: false, user: null, domain: null, logonTime: null, resume: false };
     document.getElementById('taskbar').style.display = 'none';
+    // Stop at the sign-in screen to choose a user; never auto-logon.
+    chooseUserNext = true;
     lock();
   }
 

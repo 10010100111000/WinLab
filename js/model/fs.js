@@ -423,8 +423,8 @@ loopback                 127
 
   /* ---------------- NTFS security descriptors ----------------
    * node.security = { owner: sid, protected: bool, aces: [{ sid, type: 'allow'|'deny',
-   * rights: 'F'|'M'|'RX'|'R'|'W', oi, ci, io, inherited }],
-   * saclProtected: bool, sacl: [{ sid, type: 'success'|'failure', rights, oi, ci, io,
+   * rights: 'F'|'M'|'RX'|'R'|'W', oi, ci, io, np, inherited }],
+   * saclProtected: bool, sacl: [{ sid, type: 'success'|'failure', rights, oi, ci, io, np,
    * inherited }] }. Nodes from the default
    * tree carry no descriptor and are unrestricted (their real ACLs are not
    * modelled); every node created at runtime gets one by inheritance, and
@@ -444,6 +444,27 @@ loopback                 127
   const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'],
     M: ['read', 'write', 'execute', 'delete', 'readControl'],
     RX: ['read', 'execute', 'readControl'], R: ['read', 'readControl'], W: ['write', 'readControl'] };
+  // Special (advanced) permission codes, as icacls names them. An ACE
+  // rights value is either a basic bundle (F/M/RX/R/W) or a comma list
+  // of these codes (e.g. 'WD,AD'); the list is stored as-is, never
+  // rounded up to a bundle. Each code covers exactly one coarse bit,
+  // and a coarse request is decided by its defining code: write data
+  // (WD) for Write, so denying WA alone does not block writing a file
+  // and denying WD,AD does not deny Read.
+  const SPECIAL_COVER = { RD: 'read', REA: 'read', RA: 'read', X: 'execute',
+    WD: 'write', AD: 'write', WEA: 'write', WA: 'write',
+    DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeDac' };
+  const REQUEST_CODE = { read: 'RD', write: 'WD', execute: 'X', delete: 'DE',
+    readControl: 'RC', writeDac: 'WDAC' };
+  const isSpecialRights = rights => typeof rights === 'string' && rights.includes(',');
+  function aceCovers(ace, right) {
+    if (!isSpecialRights(ace.rights))
+      return (RIGHTS_COVER[ace.rights] || []).includes(right);
+    return ace.rights.split(',').includes(REQUEST_CODE[right]);
+  }
+  const coverOf = rights => isSpecialRights(rights)
+    ? [...new Set(rights.split(',').map(code => SPECIAL_COVER[code]).filter(Boolean))]
+    : (RIGHTS_COVER[rights] || []);
   function tokenOf(identity) {
     const token = identity && identity.uac && identity.uac.currentToken;
     const sids = (token && token.tokenSids) || (identity && identity.tokenSids)
@@ -476,7 +497,7 @@ loopback                 127
       || (a.type === 'deny' ? 0 : 1) - (b.type === 'deny' ? 0 : 1));
     for (const ace of ordered) {
       if (ace.io) continue; // (IO) inherit-only: applies to children, not this object
-      if (!(RIGHTS_COVER[ace.rights] || []).includes(right)) continue;
+      if (!aceCovers(ace, right)) continue;
       const sid = ace.sid.toLowerCase();
       if (ace.type === 'deny' && token.all.has(sid)) return false;
       if (ace.type === 'allow' && token.enabled.has(sid)) return true;
@@ -500,7 +521,8 @@ loopback                 127
     const inherit = list => (list || [])
       .filter(ace => (isDir ? ace.ci : ace.oi))
       .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
-        oi: isDir ? !!ace.oi : false, ci: isDir ? !!ace.ci : false, inherited: true }));
+        oi: isDir && !ace.np ? !!ace.oi : false, ci: isDir && !ace.np ? !!ace.ci : false,
+        io: false, inherited: true }));
     const saclSource = parent && parent.security ? parent.security.sacl : [];
     return { owner: creator, protected: false, aces: inherit(source),
       saclProtected: false, sacl: inherit(saclSource) };
@@ -513,12 +535,16 @@ loopback                 127
       security: { owner: 'S-1-5-32-544', protected: false, aces: defaultAces() } };
   }
   const SDDL_RIGHTS = { F: 'FA', M: '0x1301bf', RX: '0x1200a9', R: '0x120089', W: '0x100116' };
+  const SPECIAL_MASK = { RD: 0x1, WD: 0x2, AD: 0x4, REA: 0x8, WEA: 0x10, X: 0x20,
+    DC: 0x40, RA: 0x80, WA: 0x100, DE: 0x10000, RC: 0x20000, WDAC: 0x40000, WO: 0x80000 };
+  const sddlRights = rights => SDDL_RIGHTS[rights]
+    || '0x' + rights.split(',').reduce((mask, code) => mask | (SPECIAL_MASK[code] || 0), 0).toString(16);
   function sddlOf(security) {
-    const flags = ace => `${ace.oi ? 'OI' : ''}${ace.ci ? 'CI' : ''}${ace.io ? 'IO' : ''}${ace.inherited ? 'ID' : ''}`;
+    const flags = ace => `${ace.oi ? 'OI' : ''}${ace.ci ? 'CI' : ''}${ace.np ? 'NP' : ''}${ace.io ? 'IO' : ''}${ace.inherited ? 'ID' : ''}`;
     const aces = (security.aces || []).map(ace =>
-      `(${ace.type === 'deny' ? 'D' : 'A'};${flags(ace)};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
+      `(${ace.type === 'deny' ? 'D' : 'A'};${flags(ace)};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
     const sacl = (security.sacl || []).map(ace =>
-      `(AU;${flags(ace)}${ace.type === 'failure' ? 'FA' : 'SA'};${SDDL_RIGHTS[ace.rights] || ace.rights};;;${ace.sid})`).join('');
+      `(AU;${flags(ace)}${ace.type === 'failure' ? 'FA' : 'SA'};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
     return `O:${security.owner || 'S-1-5-32-544'}G:${security.group || 'S-1-5-32-544'}D:${security.protected ? 'P' : ''}${aces}`
       + (sacl || security.saclProtected ? `S:${security.saclProtected ? 'P' : ''}${sacl}` : '');
   }
@@ -549,7 +575,8 @@ loopback                 127
       const inherit = list => (list || [])
         .filter(ace => (entry.type === 'dir' ? ace.ci : ace.oi))
         .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
-          oi: entry.type === 'dir' ? !!ace.oi : false, ci: entry.type === 'dir' ? !!ace.ci : false, inherited: true }));
+          oi: entry.type === 'dir' && !ace.np ? !!ace.oi : false,
+          ci: entry.type === 'dir' && !ace.np ? !!ace.ci : false, io: false, inherited: true }));
       if (!child.security.protected)
         child.security.aces = [...child.security.aces.filter(ace => !ace.inherited), ...inherit(node.security.aces)];
       if (!child.security.saclProtected)
@@ -1024,7 +1051,7 @@ loopback                 127
       node.security.aces = node.security.aces.filter(ace => !ace.inherited);
     }),
     /** icacls /grant[:r] *SID:(OI)(CI)RX — replace or add an allow ACE. */
-    grantAccess: (path, cwd, sid, rights, oi, ci, replace, io) => modifySecurity(path, cwd, node => {
+    grantAccess: (path, cwd, sid, rights, oi, ci, replace, io, np) => modifySecurity(path, cwd, node => {
       if (replace) node.security.aces = node.security.aces.filter(ace =>
         !(ace.type === 'allow' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
       // /grant without :r merges into an existing explicit allow ACE
@@ -1034,17 +1061,17 @@ loopback                 127
         ace.type === 'allow' && !ace.inherited && ace.sid.toLowerCase() === sid.toLowerCase()
         && !!ace.oi === !!oi && !!ace.ci === !!ci && !!ace.io === !!io);
       if (existing) {
-        const cover = r => RIGHTS_COVER[r] || [];
+        const cover = r => coverOf(r);
         if (cover(rights).every(r => cover(existing.rights).includes(r))) return;
         if (cover(existing.rights).every(r => cover(rights).includes(r))) { existing.rights = rights; return; }
       }
-      node.security.aces.push({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, io: !!io, inherited: false });
+      node.security.aces.push({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, io: !!io, np: !!np, inherited: false });
     }),
     /** icacls /deny[:r] *SID:(OI)(CI)W — add or replace a deny ACE. */
-    denyAccess: (path, cwd, sid, rights, oi, ci, replace, io) => modifySecurity(path, cwd, node => {
+    denyAccess: (path, cwd, sid, rights, oi, ci, replace, io, np) => modifySecurity(path, cwd, node => {
       if (replace) node.security.aces = node.security.aces.filter(ace =>
         !(ace.type === 'deny' && ace.sid.toLowerCase() === sid.toLowerCase() && !ace.inherited));
-      node.security.aces.push({ sid, type: 'deny', rights, oi: !!oi, ci: !!ci, io: !!io, inherited: false });
+      node.security.aces.push({ sid, type: 'deny', rights, oi: !!oi, ci: !!ci, io: !!io, np: !!np, inherited: false });
     }),
     /** icacls /remove[:g|:d] principal — drop explicit ACEs for a SID
      *  (kind 'allow' | 'deny' | null for both). Inherited ACEs cannot be
@@ -1086,7 +1113,8 @@ loopback                 127
       const fresh = inheritSecurity(w.parent, isDir);
       const explicit = list => (list || []).filter(ace => !ace.inherited)
         .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
-          oi: isDir ? !!ace.oi : false, ci: isDir ? !!ace.ci : false, io: isDir ? !!ace.io : false, inherited: false }));
+          oi: isDir ? !!ace.oi : false, ci: isDir ? !!ace.ci : false, io: isDir ? !!ace.io : false,
+          np: isDir ? !!ace.np : false, inherited: false }));
       node.security = {
         owner: next.owner || node.security.owner,
         protected: !!next.protected,
