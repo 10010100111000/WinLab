@@ -15,7 +15,9 @@ import type { DrsuapiClientService } from "../../protocol/DrsuapiClientService";
 import type { HttpServiceEngine } from "../../protocol/HttpServiceEngine";
 import type { RpcEngine } from "../../protocol/RpcEngine";
 import type { SmbServiceEngine } from "../../protocol/SmbServiceEngine";
+import type { DhcpServiceEngine } from "../../protocol/DhcpServiceEngine";
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from "../../security/LsassSessionEngine";
+import type { MachineKernel } from "../../machine/MachineKernel";
 import type { MachineStateEngine } from "../../machine/MachineStateEngine";
 import type { MachineSamEngine } from "../../machine/MachineSamEngine";
 import type { InteractiveLogonEngine } from "../../security/InteractiveLogonEngine";
@@ -42,6 +44,7 @@ export interface RuntimeIdentity {
 export interface RuntimeHandlerContext {
   readonly identity: RuntimeIdentity;
   readonly mountedMachineDisplayName: string;
+  readonly machine?: MachineKernel;
   readonly requestId: string | undefined;
   readonly requestCorrelationId: string;
   readonly repository: LabRepository;
@@ -65,6 +68,7 @@ export interface RuntimeHandlerContext {
   readonly httpServiceEngine: HttpServiceEngine;
   readonly rpcEngine: RpcEngine;
   readonly smbServiceEngine: SmbServiceEngine;
+  readonly dhcpServiceEngine?: DhcpServiceEngine;
   sendResponse(payload: unknown): void;
   getAuthSessionId(): string | null;
   setAuthSessionId(id: string | null): void;

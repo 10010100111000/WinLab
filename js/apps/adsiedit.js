@@ -186,7 +186,7 @@
       onRefresh: refresh,
       onClose: () => { closed = true; ++generation; snapshot = null; unsubscribe(); }
     });
-    mmc.win.body.classList.add('hosted-adsiedit');
+    mmc.win.body.classList.add('adsiedit-window');
     const unsubscribe = D.subscribe(() => { if (!loading) void refresh(); });
     mmc.win.adsiedit = { mmc, refresh };
     if (opts.onCreate) opts.onCreate(mmc.win.adsiedit);

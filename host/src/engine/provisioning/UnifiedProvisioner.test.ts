@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createPluginRegistry } from '../plugins/PluginRegistry';
 import { registerBuiltinPlugins, type FirewallRule } from '../plugins/builtinPlugins';
 import { InMemoryPersistenceDriver } from '../world/PersistenceQueue';
-import type { WorldPersistentSnapshot } from '../world/LabWorld';
-import { baselineKeyFor, UnifiedProvisioner } from './UnifiedProvisioner';
+import { LabWorld, type WorldPersistentSnapshot } from '../world/LabWorld';
+import { baselineKeyFor, reattachRolePlugins, UnifiedProvisioner } from './UnifiedProvisioner';
 import { FIRST_DOMAIN_LAB } from '../../labs/presets/first-domain';
 import { ADD_SECOND_DC_LAB } from '../../labs/presets/add-second-dc';
 import { LabPackageSpecSchema } from '../../labs/schema';
@@ -170,5 +170,58 @@ describe('UnifiedProvisioner', () => {
     await expect(provisioner.provision(brokenSpec, { persistenceDriver: driver })).rejects.toThrow(/NotSupported/);
     expect((await driver.load('broken-lab'))?.name).toBe('Existing Good Snapshot');
     expect(await driver.load(baselineKeyFor('broken-lab'))).toBeNull();
+  });
+
+  it('restores snapshots containing non-plugin feature IDs (fileandstorage-services, rsat-ad-tools) without throwing', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+
+    const legacySnapshot: WorldPersistentSnapshot = {
+      schemaVersion: 1,
+      id: 'legacy-bricked-lab',
+      name: 'Legacy Bricked Snapshot',
+      capabilities: ['dns', 'ad'],
+      segments: [{ id: 'seg-lan', name: 'LAN', cidr: '192.168.10.0/24', gateway: '192.168.10.1' }],
+      machines: {
+        dc01: {
+          id: 'dc01',
+          displayName: 'DC01',
+          kind: 'windows-server',
+          osProfileId: 'ws2025',
+          identity: { computerName: 'DC01', workgroup: 'WORKGROUP', domain: null },
+          installedRoles: ['dns', 'fileandstorage-services', 'rsat-ad-tools'],
+          network: {
+            nics: [
+              {
+                id: 'nic-dc01-0',
+                name: 'Ethernet',
+                macAddress: '02-AD-00-00-00-01',
+                segmentId: 'seg-lan',
+                enabled: true,
+                dhcp: false,
+                ip: '192.168.10.10',
+                prefixLength: 24,
+                gateway: '192.168.10.1',
+                dnsServers: ['127.0.0.1'],
+                searchSuffixes: []
+              }
+            ],
+            routes: []
+          },
+          services: {},
+          extensions: {}
+        }
+      },
+      updatedAt: Date.now()
+    };
+
+    const world = new LabWorld({ id: 'legacy-bricked-lab', name: 'Legacy Bricked Snapshot', capabilities: ['dns', 'ad'] });
+    await world.restoreFromSnapshot(legacySnapshot);
+    await expect(reattachRolePlugins(world, registry)).resolves.toBeUndefined();
+
+    const dc01 = world.requireMachine('dc01');
+    expect(dc01.listRoles()).toEqual(['dns', 'fileandstorage-services', 'rsat-ad-tools']);
+    await dc01.boot();
+    expect(dc01.ports.isListening('udp', 53)).toBe(true);
   });
 });

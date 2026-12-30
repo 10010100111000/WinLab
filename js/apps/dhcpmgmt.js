@@ -197,15 +197,9 @@
 
   /* ---------------- IP address array editor (options Data entry, wizard Router / DNS / WINS pages) ---------------- */
   async function dnsAnswers(ip) {
-    const name = WS.sys.view().domain || 'www.microsoft.com';
-
-    try {
-      await WS.protocol.dns.resolve(name, 'A', ip);
-      return true;
-    } catch (error) {
-      await err(error.message, TITLE);
-      return false;
-    }
+    const r = await WS.dhcp.validateDnsServer(ip);
+    if (!r.ok) { await err(r.error, TITLE); return false; }
+    return true;
   }
   function ipList(values, o = {}) {
     const list = values.slice(), k = o.key || 'ip', title = o.title || TITLE;

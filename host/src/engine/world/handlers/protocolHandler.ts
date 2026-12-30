@@ -36,6 +36,24 @@ export async function handleProtocolEngineRequest(
       return true;
     }
 
+    if (req.engine === 'protocol' && (req.operation === 'dhcp.lease.request' || req.operation === 'dhcp.lease.release')) {
+      if (!ctx.dhcpServiceEngine) {
+        ctx.sendResponse({ ok: false, error: { code: 'NotSupported', message: 'DHCP Service Engine is unavailable.', retryable: false } });
+        return true;
+      }
+      const interfaceId = typeof req.arguments.interfaceId === 'string' ? req.arguments.interfaceId : undefined;
+      if (req.operation === 'dhcp.lease.request') {
+        const result = await ctx.dhcpServiceEngine.requestLease(ctx.identity.machineId, interfaceId);
+        ctx.sendResponse(result.ok
+          ? { ok: true, result }
+          : { ok: false, error: { code: result.code, message: result.message, retryable: true } });
+      } else {
+        const released = await ctx.dhcpServiceEngine.releaseLease(ctx.identity.machineId, interfaceId);
+        ctx.sendResponse({ ok: true, result: { released } });
+      }
+      return true;
+    }
+
     if (req.engine === 'protocol' && ['domain.join.preflight', 'domain.join.prepare', 'domain.join.enable', 'domain.join.status', 'domain.join', 'domain.leave'].includes(req.operation)) {
       if (req.target?.serviceInstanceId || req.target?.domainId) {
         ctx.sendResponse({ ok: false, error: { code: 'InvalidReference', message: 'Join preparation uses the calling Machine and selected network DC.', retryable: false } });

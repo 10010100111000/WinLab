@@ -4,7 +4,7 @@
   const WS = window.WS, CAT = WS.gpoCatalog;
 
   WS.store.init('gp', s => {
-    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null, users: {} }, prefs: {}, hostedBaseline: null };
+    s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null, users: {} }, prefs: {}, computerBaseline: null };
   });
 
   const WK = {
@@ -183,8 +183,8 @@
   }
   function restoreHostedComputerBaseline() {
     const gp = WS.store.machineDomain('gp');
-    if (!gp.hostedBaseline) gp.hostedBaseline = captureHostedComputerBaseline();
-    const baseline = gp.hostedBaseline;
+    if (!gp.computerBaseline) gp.computerBaseline = captureHostedComputerBaseline();
+    const baseline = gp.computerBaseline;
     if (WS.store.machineDomain('security')) {
       if (baseline.securityPolicy) WS.store.machineDomain('security').policy = clonePolicyState(baseline.securityPolicy);
       WS.store.machineDomain('security').userRights = clonePolicyState(baseline.userRights || {});
@@ -296,7 +296,7 @@
     return applied.users;
   }
 
-  function applyHostedResultantPolicy(side, result, userSid = null) {
+  function applyResultantPolicy(side, result, userSid = null) {
 
     if (!['computer', 'user'].includes(side) || !result || result.category !== side
       || typeof result.targetObjectId !== 'string' || !Array.isArray(result.resultantPolicy)
@@ -432,7 +432,7 @@
       registryValues: registry.length
     };
   }
-  function activateHostedUserPolicy(userSid = null) {
+  function activateUserPolicy(userSid = null) {
     const applied = WS.store.machineDomain('gp').applied;
     const users = ensureHostedUserRecords(applied);
     const key = typeof userSid === 'string' && userSid ? userSid : null;
@@ -588,5 +588,5 @@
   });
 
   WS.gpo = { local, isLocal, definition, setSetting, display, loggedRsop,
-    applyLocalPolicy, applyHostedResultantPolicy, activateHostedUserPolicy, effective, policyEnabled, policyOption };
+    applyLocalPolicy, applyResultantPolicy, activateUserPolicy, effective, policyEnabled, policyOption };
 })();

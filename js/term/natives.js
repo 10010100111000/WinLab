@@ -232,14 +232,41 @@
       return 0;
     }
     if (flag === '/?' || flag === '-?') { io.writeLine('\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n                                 /renew [adapter] | /release [adapter] |\n                                 /renew6 [adapter] | /release6 [adapter] |\n                                 /flushdns | /displaydns | /registerdns |\n                                 /showclassid adapter |\n                                 /setclassid adapter [classid] |\n                                 /showclassid6 adapter |\n                                 /setclassid6 adapter [classid] ]\n'); return 0; }
-    if (flag === '/flushdns') { io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.'); return 0; }
-    if (flag === '/registerdns') { io.writeLine('\nWindows IP Configuration\n\nRegistration of the DNS resource records for all adapters of this computer has been initiated. Any errors will be reported in the Event Viewer in 15 minutes.'); return 0; }
-    if (flag === '/displaydns') { io.writeLine('\nWindows IP Configuration\n\n    localhost\n    ----------------------------------------\n    Record Name . . . . . : localhost\n    Record Type . . . . . : 1\n    Time To Live  . . . . : 604800\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : 127.0.0.1\n'); return 0; }
+    if (flag === '/flushdns') {
+      WS.kvm?.machine()?.net?.clearDnsCache?.();
+      io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.');
+      return 0;
+    }
+    if (flag === '/registerdns') {
+      io.writeLine('\nERROR: Dynamic DNS registration (ipconfig /registerdns) is not implemented.');
+      return 1;
+    }
+    if (flag === '/displaydns') {
+      const net = WS.kvm?.machine()?.net;
+      const entries = typeof net?.getDnsCache === 'function' ? net.getDnsCache() : [];
+      io.writeLine('\nWindows IP Configuration\n');
+      if (!entries.length) {
+        io.writeLine('    Could not display the DNS Resolver Cache (cache is empty).');
+      } else {
+        for (const e of entries) {
+          io.writeLine(`    ${e.name || e.Entry || ''}\n    ----------------------------------------\n    Record Name . . . . . : ${e.name || e.Entry || ''}\n    Record Type . . . . . : ${e.type || e.Type || 1}\n    Time To Live  . . . . : ${e.ttl ?? e.TimeToLive ?? 0}\n    A (Host) Record . . . : ${e.data || e.Data || ''}\n`);
+        }
+      }
+      return 0;
+    }
     if (flag === '/release' || flag === '/renew') {
-      {
-        io.writeLine('DHCP Client operations are not supported until the DHCP Engine is implemented.');
+      const adapterName = argv.find(x => !/^[/-]/.test(x));
+      const res = await (flag === '/renew' ? WS.net.renew(adapterName) : WS.net.release(adapterName));
+      if (!res || !res.ok) {
+        io.writeLine('\nWindows IP Configuration\n\n' + (res?.error || `DHCP ${flag.slice(1)} failed.`));
         return 1;
       }
+      if (flag === '/renew') {
+        io.writeLine(`\nWindows IP Configuration\n\n   IPv4 Address. . . . . . . . . . . : ${res.ip}\n   Default Gateway . . . . . . . . . : ${res.gateway || ''}`);
+      } else {
+        io.writeLine('\nWindows IP Configuration\n\nDHCP lease released.');
+      }
+      return 0;
     }
     io.writeLine('Error: unrecognized or incomplete command line.\n\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all | /renew [adapter] | /release [adapter] | /flushdns | /displaydns | /registerdns ]');
     return 1;
@@ -261,12 +288,18 @@
     }
     if (!target) { io.writeLine('IP address must be specified.'); return 1; }
     {
+      let destIp = target;
       if (!U.isValidIp(target)) {
-        io.writeLine(`Ping request could not find host ${target}. DNS resolution is not implemented in Network Engine v1.`);
-        return 1;
+        const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
+        const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
+        if (!addr) {
+          io.writeLine(`Ping request could not find host ${target}. Please check the name and try again.`);
+          return 1;
+        }
+        destIp = addr;
       }
       io.writeLine('');
-      io.writeLine(`Pinging ${target} with ${size} bytes of data:`);
+      io.writeLine(`Pinging ${target}${destIp !== target ? ` [${destIp}]` : ''} with ${size} bytes of data:`);
       let sent = 0, recv = 0;
       const times = [];
       let stopped = false;
@@ -274,7 +307,7 @@
       for (let i = 0; i < limit; i++) {
         let reply = null;
         try {
-          const result = await WS.net.shared.ping(target, 1);
+          const result = await WS.net.shared.ping(destIp, 1);
           reply = result.replies && result.replies[0];
         } catch (error) {
           const code = error && error.code;
@@ -1542,7 +1575,7 @@
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
-  async function hostedNetShare(unc, io, connect) {
+  async function connectRemoteShare(unc, io, connect, dev, persistent) {
     const parts = /^\\\\([^\\/\s]+)(?:\\([^\\/\s]+))?$/.exec(unc || '');
     if (!parts || Boolean(parts[2]) !== connect) return netErr(io, 'Invalid network path.', 67);
     const domain = WS.sys.view().domain;
@@ -1552,7 +1585,16 @@
       const address = dns.answers.find(answer => answer.type === 'A')?.data.address;
       if (!address || dns.responseCode !== 0) return netErr(io, 'Host lookup failed.', 53);
       const result = await WS.protocol.smb.accessShares(address, host, parts[2]);
-      if (!connect) for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
+      if (!connect) {
+        for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
+        return netOk(io);
+      }
+      if (dev) {
+        const letter = dev === '*' ? null : dev.replace(/:$/, '');
+        const mapped = WS.netuse.connect(letter, unc, { persistent: !!persistent });
+        if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
+        if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${unc}.`);
+      }
       return netOk(io);
     } catch (cause) { return netErr(io, cause.message, 53); }
   }
@@ -1578,9 +1620,8 @@
     }
     const dev = args[0] && /^([a-z]:|\*)$/i.test(args[0]) ? args[0] : null;
     const remote = args.find(a => /^\\\\/.test(a));
-    if ((remote) && !del) {
-      if (dev || args.length !== 1 || flags.length) return netErr(io, 'Hosted share connections require a UNC path with cached credentials.', 50);
-      return hostedNetShare(remote, io, true);
+    if (remote && !del) {
+      return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember);
     }
     if (del) {
       if (dev === '*') {
@@ -1623,7 +1664,7 @@
       case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
       case 'session': return netErr(io, 'SMB session enumeration is not supported.', 50);
-      case 'view': return hostedNetShare(rest[0], io, false);
+      case 'view': return connectRemoteShare(rest[0], io, false);
       case 'helpmsg': io.writeLine(`\n${{ 2221: 'The user name could not be found.', 2224: 'The account already exists.', 2245: 'The password does not meet the password policy requirements.', 2182: 'The requested service has already been started.', 3521: '*** service is not started.' }[argv[1]] || 'The message number is not valid.'}\n`); return 0;
       default:
         io.writeLine('The syntax of this command is:\n\nNET\n    [ ACCOUNTS | COMPUTER | CONFIG | CONTINUE | FILE | GROUP | HELP |\n      HELPMSG | LOCALGROUP | PAUSE | SESSION | SHARE | START |\n      STATISTICS | STOP | TIME | USE | USER | VIEW ]\n');
@@ -1658,15 +1699,17 @@
       }
       const dsgetdcArg = argv.find(a => /^\/dsgetdc(?::|$)/i.test(a));
       if (dsgetdcArg) {
-        const dcs = await WS.domain.listDomainControllers();
-        const dc = dcs[0];
+        const domainName = dsgetdcArg.includes(':') ? dsgetdcArg.split(':')[1] : info.dnsName;
+        const disc = WS.directory?.discoverControllers ? await WS.directory.discoverControllers(domainName) : null;
+        const dc = disc?.ok && disc.result?.controller ? disc.result.controller : (await WS.domain.listDomainControllers())[0];
         if (!dc) { io.writeLine('Getting DC name failed: Status = 1355 0x54b ERROR_NO_SUCH_DOMAIN'); return 1; }
+        const flags = Array.isArray(dc.flags) ? dc.flags.join(' ') : [dc.isPrimary ? 'PDC' : '', dc.isGc ? 'GC' : '', 'DS'].filter(Boolean).join(' ');
         io.writeLine(`           DC: \\\\${dc.fqdn || dc.name}`);
-        io.writeLine(`      Address: \\\\${dc.ipv4 || '127.0.0.1'}`);
-        io.writeLine(`     Dom Name: ${info.dnsName}`);
-        io.writeLine(`  Forest Name: ${info.forestName}`);
-        io.writeLine(` Dc Site Name: ${dc.site}`);
-        io.writeLine(`        Flags: PDC ${dc.isGc ? 'GC ' : ''}DS LDAP KDC TIMESERV WRITABLE DNS_DC DNS_DOMAIN DNS_FOREST`);
+        io.writeLine(`      Address: \\\\${dc.ipv4 || dc.address || ''}`);
+        io.writeLine(`     Dom Name: ${dc.domainDnsName || info.dnsName}`);
+        io.writeLine(`  Forest Name: ${dc.forestDnsName || info.forestName}`);
+        io.writeLine(` Dc Site Name: ${dc.site || dc.dcSiteName || ''}`);
+        io.writeLine(`        Flags: ${flags}`);
         io.writeLine('The command completed successfully');
         return 0;
       }
@@ -1738,35 +1781,21 @@
       const hit = procs.find(p => Array.isArray(p.services) && p.services.some(s => lc(s) === lc(svcName)));
       return hit ? hit.pid : (procs.find(p => p.key === 'lsass')?.pid || 4);
     };
-    const running = name => WS.svc?.isRunning ? WS.svc.isRunning(name) : false;
-    const SERVICE_PORTS = [
-      { svc: 'DNS', proto: 'TCP', port: 53 },
-      { svc: 'DNS', proto: 'UDP', port: 53 },
-      { svc: 'W3SVC', proto: 'TCP', port: 80 },
-      { svc: 'Kdc', proto: 'TCP', port: 88 },
-      { svc: 'Kdc', proto: 'UDP', port: 88 },
-      { svc: 'RpcSs', proto: 'TCP', port: 135 },
-      { svc: 'NTDS', proto: 'TCP', port: 389 },
-      { svc: 'NTDS', proto: 'UDP', port: 389 },
-      { svc: 'LanmanServer', proto: 'TCP', port: 445 },
-      { svc: 'NTDS', proto: 'TCP', port: 636 },
-      { svc: 'NTDS', proto: 'TCP', port: 3268 },
-      { svc: 'TermService', proto: 'TCP', port: 3389 },
-      { svc: 'WinRM', proto: 'TCP', port: 5985 }
-    ];
+    const bindings = WS.kvm?.machine()?.ports?.list ? WS.kvm.machine().ports.list() : [];
+    const sorted = bindings.slice().sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
     io.writeLine('\nActive Connections\n');
     io.writeLine(showPid
       ? '  Proto  Local Address          Foreign Address        State           PID'
       : '  Proto  Local Address          Foreign Address        State');
     const hostAddr = numeric ? '0.0.0.0' : (WS.sys?.name || '0.0.0.0');
     const foreignAddr = numeric ? '0.0.0.0:0' : `${hostAddr}:0`;
-    for (const item of SERVICE_PORTS) {
-      if (!running(item.svc)) continue;
+    for (const item of sorted) {
+      const proto = String(item.protocol).toUpperCase();
       const local = `${hostAddr}:${item.port}`;
-      const state = item.proto === 'TCP' ? 'LISTENING' : '';
-      const pid = showPid ? String(pidForService(item.svc)) : '';
+      const state = proto === 'TCP' ? 'LISTENING' : '';
+      const pid = showPid ? String(pidForService(item.serviceName || '')) : '';
       io.writeLine(
-        `  ${item.proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
+        `  ${proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
       );
     }
     return 0;
@@ -2052,7 +2081,7 @@
     if (ctx === 'interface' || ctx === 'int') return netshInterface(args.slice(1), io);
     if (ctx === 'advfirewall') return netshAdvfirewall(args.slice(1), io);
     if (ctx === 'firewall') { io.writeLine('\nIMPORTANT: Command executed successfully.\nHowever, "netsh firewall" is deprecated;\nuse "netsh advfirewall firewall" instead.\nFor more information on using "netsh advfirewall firewall" commands\ninstead of "netsh firewall", see KB article 947709\nat https://go.microsoft.com/fwlink/?linkid=121488 .\n'); return 0; }
-    if (ctx === 'winsock' && lc(args[1] || '') === 'reset') { io.writeLine('\nSucessfully reset the Winsock Catalog.\nYou must restart the computer in order to complete the reset.\n'); return 0; }
+    if (ctx === 'winsock' && lc(args[1] || '') === 'reset') { io.writeLine('NotSupported: netsh winsock reset is not implemented in this simulation.'); return 1; }
     if (ctx === '/?' || ctx === '?' || ctx === 'help') { io.writeLine('\nUsage: netsh [-a AliasFile] [-c Context] [-r RemoteMachine] [-u [DomainName\\]UserName] [-p Password | *]\n             [Command | -f ScriptFile]\n\nThe following commands are available:\n\nCommands in this context:\n?              - Displays a list of commands.\nadvfirewall    - Changes to the `netsh advfirewall\' context.\ninterface      - Changes to the `netsh interface\' context.\nwinsock        - Changes to the `netsh winsock\' context.\n'); return 0; }
     io.writeLine(`The following command was not found: ${args.join(' ')}.`);
     return 1;

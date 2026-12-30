@@ -49,7 +49,6 @@
     try { resolved = await WS.net.resolve(host); }
     catch (cause) { return error(cause.code || 'DNS_PROBE_FINISHED_BAD_CONFIG', host, 'Name resolution failed', [esc(cause.message)]); }
     if (!resolved.ok) return error('DNS_PROBE_FINISHED_NXDOMAIN', host, 'Name resolution failed', [esc(host)]);
-    if (WS.net.isLocalHost(resolved.ip)) return iis(u, resolved, o);
 
     if (u.protocol !== 'http:' || (u.port && u.port !== '80')) {
       return error('NotSupported', host, 'Connection unavailable', ['Remote HTTP is supported on TCP port 80.']);

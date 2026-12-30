@@ -467,7 +467,12 @@ export async function evaluateWorldCheckRule(
         };
       }
       const canonical = hostPlugins.getRolePlugin(rule.featureId, world.capabilities)?.id ?? rule.featureId;
-      const passed = machine.hasRole(rule.featureId) || machine.hasRole(canonical);
+      const osFeatures = machine.getExtensionState<string[]>('os.features') ?? [];
+      const targetLower = rule.featureId.trim().toLowerCase();
+      const passed =
+        machine.hasRole(rule.featureId) ||
+        machine.hasRole(canonical) ||
+        osFeatures.some(f => f.toLowerCase() === targetLower);
       return {
         passed,
         items: [
@@ -476,7 +481,7 @@ export async function evaluateWorldCheckRule(
             passed,
             detail: passed
               ? undefined
-              : `Role/feature "${rule.featureId}" is not installed on ${rule.machine} (installed: [${machine.listRoles().join(', ')}]).`
+              : `Role/feature "${rule.featureId}" is not installed on ${rule.machine} (installed: [${[...machine.listRoles(), ...osFeatures].join(', ')}]).`
           }
         ]
       };

@@ -66,7 +66,6 @@
 
   const notFound = name => ({ ok: false, code: 'NoServiceFoundForGivenName', error: `Cannot find any service with service name '${name}'.` });
   const statusHooks = [];
-  const serviceLogonSessions = new Map();
   const unsupported = () => ({ ok: false, code: 'NotSupported', error: 'This service operation is unavailable in MachineKernel.' });
 
   function start(name) {
@@ -84,77 +83,22 @@
 
   /** type: Automatic | AutomaticDelayedStart | Manual | Disabled, or a services.msc label. */
   function setStartup(name, type) {
-    {
-      try {
-        const startup = { Automatic: 'auto', AutomaticDelayedStart: 'auto', Manual: 'manual', Disabled: 'disabled' }[type];
-        if (!startup) return { ok: false, error: 'Invalid service startup type.' };
-        manager().setStartupType(name, startup);
-        WS.store.changed('services');
-        return { ok: true };
-      } catch (error) { return { ok: false, code: error.code, error: error.message }; }
-    }
+    try {
+      const startup = { Automatic: 'auto', AutomaticDelayedStart: 'auto', Manual: 'manual', Disabled: 'disabled' }[type];
+      if (!startup) return { ok: false, error: 'Invalid service startup type.' };
+      manager().setStartupType(name, startup);
+      WS.store.changed('services');
+      return { ok: true };
+    } catch (error) { return { ok: false, code: error.code, error: error.message }; }
   }
 
   WS.svc = {
     list, find, pathOf, crash: unsupported, define: unsupported, configureLogonAccount: unsupported,
-    logonToken: name => {
-      const token = serviceLogonSessions.get((cat(name) || {}).name || String(name));
-      return token ? { ...token, tokenSids: token.tokenSids.slice(),
-        authenticationId: { ...token.authenticationId },
-        privileges: token.privileges.map(item => ({ ...item })) } : null;
-    },
-    /**
-     * Model permission to launch a service-owned child using the primary token
-     * of another running service. Both tokens come from SCM sessions, rather
-     * than a caller-supplied SID or credentials.
-     */
-    /**
-     * Local authenticated service-to-service call. Identity comes only from
-     * SCM-issued logon sessions. No arbitrary caller-provided SID is accepted.
-     */
-    impersonateServiceClient(serverName, clientName, level = 'Impersonation') {
-      const server = find(serverName), client = find(clientName);
-      if (!server || !client) return { ok: false, code: 'ServiceNotFound' };
-      if (!WS.svc.isRunning(server.name) || !WS.svc.isRunning(client.name)) {
-        return { ok: false, code: 'ServiceNotRunning' };
-      }
-      const serverToken = serviceLogonSessions.get(server.name);
-      const clientToken = serviceLogonSessions.get(client.name);
-      if (!serverToken || !clientToken) return { ok: false, code: 'ServiceNotRunning' };
-      return WS.sec.createServiceImpersonationToken(serverToken, clientToken, level);
-    },
-    /**
-     * Run a local service request under an authenticated client's thread token.
-     * The impersonation scope is restored on success, failure, or rejection.
-     */
-    async withClientImpersonation(serverName, clientName, level, action) {
-      if (typeof action !== 'function') return { ok: false, code: 'InvalidAction' };
-      const issued = this.impersonateServiceClient(serverName, clientName, level);
-      if (!issued.ok) return issued;
-      const server = find(serverName);
-      return WS.sec.withServiceThreadImpersonation(server.name, issued.token, action);
-    },
-    checkClientLocalAccess(serverName, allowedSids, requestContext) {
-      const server = find(serverName);
-      if (!server || !this.isRunning(server.name)) return { ok: false, code: 'ServiceNotRunning' };
-      const token = WS.sec.currentServiceThreadToken(server.name, requestContext);
-      if (!token) return { ok: false, code: 'NotImpersonating' };
-      return WS.sec.authorizeImpersonatedLocalAccess(token, allowedSids);
-    },
-    authorizeProcessAsUser(sourceName, targetName) {
-      const source = find(sourceName), target = find(targetName);
-      if (!source || !target) return { ok: false, code: 'ServiceNotFound' };
-      const caller = serviceLogonSessions.get(source.name);
-      const targetToken = serviceLogonSessions.get(target.name);
-      if (!caller || !targetToken || !WS.svc.isRunning(source.name) || !WS.svc.isRunning(target.name)) {
-        return { ok: false, code: 'ServiceNotRunning', error: 'Both service logon sessions must be active.' };
-      }
-      if (caller.principalSid === targetToken.principalSid) {
-        return { ok: true, sourceToken: caller, targetToken, privilegesUsed: [] };
-      }
-      const check = WS.sec.authorizeServicePrimaryToken(caller, targetToken);
-      return check.ok ? { ...check, sourceToken: caller, targetToken } : check;
-    },
+    logonToken: () => null,
+    impersonateServiceClient: unsupported,
+    withClientImpersonation: async () => unsupported(),
+    checkClientLocalAccess: unsupported,
+    authorizeProcessAsUser: unsupported,
     timeScale: 1,
     /** How many times a service terminated unexpectedly since the last boot. */
     failures: () => 0,

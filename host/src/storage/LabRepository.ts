@@ -394,7 +394,7 @@ export class LabRepository {
 
   private openDb(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
-    this.dbPromise = new Promise((resolve, reject) => {
+    const promise = new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
@@ -403,17 +403,28 @@ export class LabRepository {
         if (!db.objectStoreNames.contains('labs-v2')) db.createObjectStore('labs-v2', { keyPath: 'metadata.id' });
         if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'key' });
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onclose = () => {
+          if (this.dbPromise === promise) this.dbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          if (this.dbPromise === promise) this.dbPromise = null;
+        };
+        resolve(db);
+      };
       request.onerror = () => {
-        this.dbPromise = null;
+        if (this.dbPromise === promise) this.dbPromise = null;
         reject(request.error || new Error('Could not open AD Lab IndexedDB.'));
       };
       request.onblocked = () => {
-        this.dbPromise = null;
+        if (this.dbPromise === promise) this.dbPromise = null;
         reject(new Error('AD Lab IndexedDB upgrade is blocked by another open tab.'));
       };
     });
-    return this.dbPromise;
+    this.dbPromise = promise;
+    return promise;
   }
 
   async loadOrCreateDefault(): Promise<LabRecord> {

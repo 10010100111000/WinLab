@@ -61,9 +61,9 @@ export async function reattachRolePlugins(
     for (const roleId of machine.listRoles()) {
       const plugin = registry.getRolePlugin(roleId, capabilities);
       if (!plugin) {
-        throw new Error(
-          `Cannot reattach role plugin "${roleId}" on machine "${machine.id}": plugin is missing or disabled.`
-        );
+        // Non-plugin Windows features or legacy role IDs preserved in snapshots:
+        // skip mounting without throwing so persisted worlds always recover cleanly.
+        continue;
       }
       await machine.installRole(plugin);
     }

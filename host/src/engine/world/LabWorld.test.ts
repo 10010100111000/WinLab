@@ -54,6 +54,23 @@ describe('PersistenceQueue', () => {
     await driver.delete('lab-1');
     expect(await driver.load('lab-1')).toBeNull();
   });
+
+  it('recovers transparently when IndexedDB connection is closed between or during operations', async () => {
+    const driver = new IndexedDbPersistenceDriver<{ step: number }>('winlab-test-idb-close-db');
+    await driver.save('lab-close', { step: 1 });
+    // Force-close the cached IDBDatabase handle directly to simulate browser closing the connection
+    const internal = driver as unknown as { dbPromise: Promise<IDBDatabase> | null };
+    const db = await internal.dbPromise;
+    db?.close();
+
+    // Subsequent concurrent writes and reads must reopen transparently without throwing InvalidStateError
+    await Promise.all([
+      driver.save('lab-close', { step: 2 }),
+      driver.save('lab-close', { step: 3 })
+    ]);
+    expect(await driver.load('lab-close')).toEqual({ step: 3 });
+    await driver.close();
+  });
 });
 
 describe('LabWorld + VirtualNetwork end-to-end', () => {

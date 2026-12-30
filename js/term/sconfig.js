@@ -66,9 +66,17 @@
           if (WS.sys.isDC()) io.writeLine('The domain membership of a domain controller cannot be changed.');
           else {
             const mode = (await read('Join (D)omain or (W)orkgroup: ')).toUpperCase();
-            if (mode === 'W') { if (report(WS.sys.setWorkgroup(await read('Enter workgroup name: '))) && await restart()) return 0; }
-            else if (mode === 'D') io.writeLine('Joining an existing domain is not modeled yet. To create a new forest, install AD DS and use Install-ADDSForest.');
-            else io.writeLine('Invalid selection.');
+            if (mode === 'W') {
+              const wg = await read('Enter workgroup name: ');
+              const res = s.domain && WS.domain?.leaveDomain ? await WS.domain.leaveDomain({ workgroup: wg }) : WS.sys.setWorkgroup(wg);
+              if (report(res) && await restart()) return 0;
+            } else if (mode === 'D') {
+              const domain = await read('Enter name of domain to join: ');
+              const user = await read('Authorized domain user: ');
+              const pass = await read('Password: ');
+              const res = WS.domain?.joinDomain ? await WS.domain.joinDomain({ domainName: domain, username: user, password: pass }) : { ok: false, error: 'Domain join engine is unavailable.' };
+              if (report(res) && await restart()) return 0;
+            } else io.writeLine('Invalid selection.');
           }
         } else if (item === '2') {
           if (report(WS.sys.rename(await read('Enter new computer name: '))) && await restart()) return 0;

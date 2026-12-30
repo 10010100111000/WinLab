@@ -15,7 +15,7 @@
   const adCls = n => 'Microsoft.ActiveDirectory.Management.Commands.' + n.replace('-', '');
   const adCmd = def => cmdlet({ module: AD, version: '1.0.1.0', feature: ADF, cls: adCls(def.name), ...def,
     async process(ctx, p, item) {
-      return hostedAdProcess(def.name, ctx, p);
+      return adProcess(def.name, ctx, p);
     }
   });
   const TYPE_CLASS = { user: 'ADUser', group: 'ADGroup', organizationalUnit: 'ADOrganizationalUnit', computer: 'ADComputer' };
@@ -29,11 +29,11 @@
     object: ['DistinguishedName', 'Name', 'ObjectClass', 'ObjectGUID']
   };
   const getParams = extra => ({ Identity: { type: 'object', pos: 0, pipe: 'value', set: 'Identity' }, Filter: { type: 'object', mandatory: true, set: 'Filter' }, LDAPFilter: { set: 'LdapFilter' }, Properties: { type: 'string[]', alias: ['Property'] }, SearchBase: {}, SearchScope: { type: 'enum', values: ['Base', 'OneLevel', 'Subtree'] }, ResultSetSize: { type: 'int' }, Server: {}, Credential: { type: 'object' }, ...extra });
-  const HOSTED_QUERY_TYPES = {
+  const AD_QUERY_TYPES = {
     'Get-ADUser': 'user', 'Get-ADGroup': 'group', 'Get-ADComputer': 'computer',
     'Get-ADOrganizationalUnit': 'organizationalUnit', 'Get-ADObject': 'object'
   };
-  const HOSTED_ATTRIBUTES = {
+  const AD_ATTRIBUTES = {
     name: ['name', 'string'], cn: ['cn', 'string'], ou: ['ou', 'string'],
     objectclass: ['objectClass', 'string'], objectcategory: ['objectCategory', 'string'], distinguishedname: ['distinguishedName', 'dn'],
     objectguid: ['objectGUID', 'guid'], objectsid: ['objectSid', 'sid'], sid: ['objectSid', 'sid'],
@@ -46,11 +46,11 @@
     serviceprincipalname: ['servicePrincipalName', 'string'],
     member: ['member', 'dn'], memberof: ['memberOf', 'dn']
   };
-  const hostedError = (message, code = 'DIRECTORY_NOT_SUPPORTED') => Object.assign(new Error(message), { code });
-  function parseHostedLdapFilter(source) {
+  const adError = (message, code = 'DIRECTORY_NOT_SUPPORTED') => Object.assign(new Error(message), { code });
+  function parseLdapFilter(source) {
     const text = String(source || '').trim();
     let offset = 0, nodes = 0;
-    const invalid = () => { throw hostedError('The LDAP filter is invalid or exceeds the supported query complexity.', 'DIRECTORY_FILTER_INVALID'); };
+    const invalid = () => { throw adError('The LDAP filter is invalid or exceeds the supported query complexity.', 'DIRECTORY_FILTER_INVALID'); };
     const readValue = () => {
       let value = '';
       while (offset < text.length && text[offset] !== ')') {
@@ -90,8 +90,8 @@
       offset = equals + 1;
       const raw = readValue();
       if (text[offset++] !== ')') invalid();
-      const spec = HOSTED_ATTRIBUTES[field.toLowerCase()];
-      if (!spec) throw hostedError('Unsupported Hosted LDAP filter attribute: ' + field, 'DIRECTORY_FILTER_INVALID');
+      const spec = AD_ATTRIBUTES[field.toLowerCase()];
+      if (!spec) throw adError('Unsupported LDAP filter attribute: ' + field, 'DIRECTORY_FILTER_INVALID');
       const [attribute, type] = spec;
       const parts = [];
       let current = '';
@@ -121,33 +121,33 @@
     return filter;
   }
 
-  function hostedFilter(p) {
+  function adFilter(p) {
     if (p.Filter == null && !p.LDAPFilter) return undefined;
     const text = toStr(p.LDAPFilter || p.Filter).trim();
     if (!p.LDAPFilter && text === '*') return undefined;
-    if (p.LDAPFilter) return parseHostedLdapFilter(text);
+    if (p.LDAPFilter) return parseLdapFilter(text);
     const match = /^([a-z][a-z0-9]*)\s+-(eq|like)\s+(?:'([^']*)'|"([^"]*)"|(-?\d+))$/i.exec(text);
-    if (!match) throw hostedError('Hosted Filter currently supports *, literal -eq and prefix -like conditions.');
+    if (!match) throw adError('Filter currently supports *, literal -eq and prefix -like conditions.');
     const [, field, op] = match;
     const value = match[3] ?? match[4] ?? match[5];
-    if (match[4] !== undefined && value.includes(String.fromCharCode(36))) throw hostedError('Variable expansion in Hosted filters is not supported.');
-    const spec = HOSTED_ATTRIBUTES[field.toLowerCase()];
-    if (!spec) throw hostedError('Unsupported Hosted filter attribute: ' + field);
+    if (match[4] !== undefined && value.includes(String.fromCharCode(36))) throw adError('Variable expansion in filters is not supported.');
+    const spec = AD_ATTRIBUTES[field.toLowerCase()];
+    if (!spec) throw adError('Unsupported filter attribute: ' + field);
     const [attribute, type] = spec;
     if (op.toLowerCase() === 'like') {
       if (value === '*') return { op: 'present', attribute };
       if (type !== 'string' || !value.endsWith('*') || value.slice(0, -1).includes('*') || /[?[\]]/.test(value)) {
-        throw hostedError('Only a trailing wildcard on a string attribute is supported.');
+        throw adError('Only a trailing wildcard on a string attribute is supported.');
       }
       return { op: 'prefix', attribute, value: value.slice(0, -1) };
     }
     if (type === 'integer' && (!/^-?\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) {
-      throw hostedError('The filter attribute requires an integer value.');
+      throw adError('The filter attribute requires an integer value.');
     }
     return { op: 'eq', attribute, value: { type, value: type === 'integer' ? Number(value) : value } };
   }
 
-  function hostedAdObject(o, props, type) {
+  function adObject(o, props, type) {
     const D = WS.directory;
     const objectClass = D.structuralClass(o);
     const fields = {
@@ -172,7 +172,8 @@
     }
     if (typeof fields.UserAccountControl === 'number') fields.Enabled = (fields.UserAccountControl & 2) === 0;
     const lockoutTime = Number(fields.AccountLockoutTime || 0);
-    fields.LockedOut = lockoutTime > 0 && Date.now() - lockoutTime < 15 * 60 * 1000;
+    const lockoutMinutes = Number(D.accountLockoutPolicy?.lockoutDurationMinutes ?? o.lockoutDurationMinutes ?? 15);
+    fields.LockedOut = lockoutTime > 0 && (lockoutMinutes <= 0 || Date.now() - lockoutTime < lockoutMinutes * 60 * 1000);
     fields.AccountLockoutTime = lockoutTime > 0 ? new Date(lockoutTime) : null;
     if (fields.BadLogonCount == null) fields.BadLogonCount = 0;
     if (typeof fields.GroupType === 'number') {
@@ -192,52 +193,52 @@
 
   // Only the implemented Directory Engine write subset is exposed. Each
   // command submits one authorized mutation with an exact read revision.
-  const HOSTED_NEW_TYPES = {
+  const AD_NEW_TYPES = {
     'New-ADUser': 'user', 'New-ADGroup': 'group',
     'New-ADComputer': 'computer', 'New-ADOrganizationalUnit': 'organizationalUnit'
   };
-  const HOSTED_SET_TYPES = {
+  const AD_SET_TYPES = {
     'Set-ADUser': 'user', 'Set-ADGroup': 'group',
     'Set-ADOrganizationalUnit': 'organizationalUnit', 'Set-ADObject': 'object'
   };
-  const HOSTED_REMOVE_TYPES = {
+  const AD_REMOVE_TYPES = {
     'Remove-ADUser': 'user', 'Remove-ADGroup': 'group', 'Remove-ADComputer': 'computer',
     'Remove-ADOrganizationalUnit': 'organizationalUnit', 'Remove-ADObject': 'object'
   };
-  const HOSTED_WRITE_NAMES = new Set([
-    ...Object.keys(HOSTED_NEW_TYPES), ...Object.keys(HOSTED_SET_TYPES), ...Object.keys(HOSTED_REMOVE_TYPES),
+  const AD_WRITE_NAMES = new Set([
+    ...Object.keys(AD_NEW_TYPES), ...Object.keys(AD_SET_TYPES), ...Object.keys(AD_REMOVE_TYPES),
     'Enable-ADAccount', 'Disable-ADAccount', 'Unlock-ADAccount', 'Set-ADAccountPassword',
     'Set-ADDefaultDomainPasswordPolicy',
     'Rename-ADObject', 'Move-ADObject', 'Add-ADGroupMember', 'Remove-ADGroupMember', 'Add-ADPrincipalGroupMembership'
   ]);
-  const HOSTED_WRITE_FIELDS = new Map([
+  const AD_WRITE_FIELDS = new Map([
     ['givenname', 'givenName'], ['surname', 'sn'], ['sn', 'sn'],
     ['displayname', 'displayName'], ['description', 'description'],
     ['samaccountname', 'sAMAccountName'], ['userprincipalname', 'userPrincipalName'],
     ['dnshostname', 'dNSHostName'], ['serviceprincipalname', 'servicePrincipalName']
   ]);
-  const HOSTED_COMMON = new Set([
+  const AD_COMMON_PARAMS = new Set([
     'WhatIf', 'Confirm', 'Verbose', 'Debug', 'ErrorAction', 'WarningAction',
     'InformationAction', 'ErrorVariable', 'WarningVariable', 'InformationVariable',
     'OutVariable', 'OutBuffer', 'PipelineVariable'
   ]);
-  function requireHostedParams(p, allowed) {
+  function requireAdParams(p, allowed) {
     for (const key of Object.keys(p)) {
-      if (p[key] != null && !HOSTED_COMMON.has(key) && !allowed.includes(key)) {
-        throw hostedError('Parameter -' + key + ' is not supported for this Hosted command.');
+      if (p[key] != null && !AD_COMMON_PARAMS.has(key) && !allowed.includes(key)) {
+        throw adError('Parameter -' + key + ' is not supported for this command.');
       }
     }
   }
-  function hostedWriteAttributes(p, direct, tables = [], allowClear = false) {
+  function adWriteAttributes(p, direct, tables = [], allowClear = false) {
     const bag = {};
     function assign(key, value, clear = false) {
-      const name = HOSTED_WRITE_FIELDS.get(String(key).toLowerCase());
-      if (!name) throw hostedError('The attribute ' + key + ' is not supported for Hosted writes.');
-      if (Object.prototype.hasOwnProperty.call(bag, name)) throw hostedError('Duplicate change for attribute ' + name + '.');
+      const name = AD_WRITE_FIELDS.get(String(key).toLowerCase());
+      if (!name) throw adError('The attribute ' + key + ' is not supported for directory writes.');
+      if (Object.prototype.hasOwnProperty.call(bag, name)) throw adError('Duplicate change for attribute ' + name + '.');
       const values = clear ? [] : toArray(value);
       if (values.some(item => typeof item !== 'string') || (!clear && !values.length)
         || (name !== 'servicePrincipalName' && values.length > 1)) {
-        throw hostedError('Invalid value for attribute ' + name + '.', 'DIRECTORY_SCHEMA_VIOLATION');
+        throw adError('Invalid value for attribute ' + name + '.', 'DIRECTORY_SCHEMA_VIOLATION');
       }
       bag[name] = values.map(value => ({ type: 'string', value }));
     }
@@ -249,26 +250,26 @@
     return bag;
   }
 
-  async function hostedWriteProcess(name, ctx, p, session, guard) {
+  async function adWriteProcess(name, ctx, p, session, guard) {
     const D = WS.directory;
     const domainResponse = await D.domain();
     const domain = domainResponse.result;
     const partitionId = domain.namingContextPartitionId;
     const revision = domainResponse.directoryRevision;
-    const type = HOSTED_NEW_TYPES[name] || HOSTED_SET_TYPES[name] || HOSTED_REMOVE_TYPES[name];
+    const type = AD_NEW_TYPES[name] || AD_SET_TYPES[name] || AD_REMOVE_TYPES[name];
     const text = value => toStr(value);
     const integer = value => [{ type: 'integer', value }];
     const string = value => [{ type: 'string', value }];
     const assertRevision = actual => {
       guard();
-      if (actual !== revision) throw hostedError('The Directory changed while resolving this command. Repeat the command.', 'DIRECTORY_REVISION_CONFLICT');
+      if (actual !== revision) throw adError('The Directory changed while resolving this command. Repeat the command.', 'DIRECTORY_REVISION_CONFLICT');
     };
     const resolve = async (identity, expectedType = null) => {
       const id = identity?.__hidden?.__adid || text(identity);
       const result = await D.findIdentityWithRevision(id, typeof expectedType === 'string' && expectedType !== 'object' ? expectedType : null, partitionId);
       guard();
       if (!result || (Array.isArray(expectedType) && !expectedType.includes(D.structuralClass(result.object)))) {
-        throw hostedError('Cannot find an object with identity: ' + text(identity), 'DIRECTORY_NOT_FOUND');
+        throw adError('Cannot find an object with identity: ' + text(identity), 'DIRECTORY_NOT_FOUND');
       }
       assertRevision(result.directoryRevision);
       return result.object;
@@ -289,18 +290,18 @@
         ctx.warn('The operation completed, but the resulting object is not readable in the current session.');
         return;
       }
-      ctx.out(hostedAdObject(response.result, [], kind || D.structuralClass(response.result)));
+      ctx.out(adObject(response.result, [], kind || D.structuralClass(response.result)));
     };
     const uac = (object, enabled) => {
       const values = D.attribute(object, 'userAccountControl');
       if (values.length !== 1 || !Number.isSafeInteger(values[0])) {
-        throw hostedError('The current userAccountControl value is not readable.', 'DIRECTORY_NOT_AUTHORIZED');
+        throw adError('The current userAccountControl value is not readable.', 'DIRECTORY_NOT_AUTHORIZED');
       }
       return integer((enabled ? (values[0] & ~2) : (values[0] | 2)) >>> 0);
     };
 
     if (name === 'Set-ADDefaultDomainPasswordPolicy') {
-      requireHostedParams(p, ['Identity', 'MinPasswordLength', 'ComplexityEnabled', 'MaxPasswordAge',
+      requireAdParams(p, ['Identity', 'MinPasswordLength', 'ComplexityEnabled', 'MaxPasswordAge',
         'MinPasswordAge', 'PasswordHistoryCount', 'LockoutThreshold', 'LockoutDuration',
         'LockoutObservationWindow', 'ReversibleEncryptionEnabled', 'PassThru']);
       const inventory = await D.gpos({});
@@ -308,7 +309,7 @@
       const defaultPolicy = inventory.result.find(entry => entry.partitionId === partitionId
         && entry.object?.attributes?.displayName?.some(value => value.type === 'string'
           && value.value === 'Default Domain Policy'));
-      if (!defaultPolicy) throw hostedError('The Default Domain Policy GPO was not found.', 'DIRECTORY_NOT_FOUND');
+      if (!defaultPolicy) throw adError('The Default Domain Policy GPO was not found.', 'DIRECTORY_NOT_FOUND');
       const currentGpt = await D.readGpoPolicy(defaultPolicy.object.id, 'computer');
       assertRevision(currentGpt.directoryRevision);
       const updates = {};
@@ -316,7 +317,7 @@
         if (p[parameter] == null) return;
         const value = convert(p[parameter]);
         if (!Number.isSafeInteger(value) || value < min || value > max) {
-          throw hostedError(parameter + ' is outside the supported domain policy range.', 'DIRECTORY_SCHEMA_VIOLATION');
+          throw adError(parameter + ' is outside the supported domain policy range.', 'DIRECTORY_SCHEMA_VIOLATION');
         }
         updates[key] = String(value);
       };
@@ -328,20 +329,20 @@
       setInteger('LockoutDuration', 'LockoutDuration', 0, 99999, spanMinutes);
       setInteger('LockoutObservationWindow', 'ResetLockoutCount', 1, 99999, spanMinutes);
       if (p.ComplexityEnabled != null) {
-        if (typeof p.ComplexityEnabled !== 'boolean') throw hostedError('ComplexityEnabled must be Boolean.');
+        if (typeof p.ComplexityEnabled !== 'boolean') throw adError('ComplexityEnabled must be Boolean.');
         updates.PasswordComplexity = p.ComplexityEnabled ? '1' : '0';
       }
       if (p.ReversibleEncryptionEnabled != null) {
-        if (typeof p.ReversibleEncryptionEnabled !== 'boolean') throw hostedError('ReversibleEncryptionEnabled must be Boolean.');
+        if (typeof p.ReversibleEncryptionEnabled !== 'boolean') throw adError('ReversibleEncryptionEnabled must be Boolean.');
         updates.ClearTextPassword = p.ReversibleEncryptionEnabled ? '1' : '0';
       }
-      if (!Object.keys(updates).length) throw hostedError('Specify at least one domain password or lockout policy setting.');
+      if (!Object.keys(updates).length) throw adError('Specify at least one domain password or lockout policy setting.');
       const readExisting = key => Number(currentGpt.result.securityTemplateEntries?.find(entry =>
         entry.section.toLowerCase() === 'system access' && entry.name.toLowerCase() === key.toLowerCase())?.value ?? 0);
       const maxAge = updates.MaximumPasswordAge != null ? Number(updates.MaximumPasswordAge) : readExisting('MaximumPasswordAge');
       const minAge = updates.MinimumPasswordAge != null ? Number(updates.MinimumPasswordAge) : readExisting('MinimumPasswordAge');
       if (maxAge > 0 && minAge >= maxAge) {
-        throw hostedError('MinimumPasswordAge must be less than MaximumPasswordAge unless MaximumPasswordAge is zero.');
+        throw adError('MinimumPasswordAge must be less than MaximumPasswordAge unless MaximumPasswordAge is zero.');
       }
       if (!await confirm('Set Default Domain Policy', defaultPolicy.object.distinguishedName)) return;
       const sections = new Map();
@@ -390,19 +391,19 @@
       }
       return;
     }
-    if (HOSTED_NEW_TYPES[name]) {
+    if (AD_NEW_TYPES[name]) {
       const direct = type === 'user'
         ? ['GivenName', 'Surname', 'DisplayName', 'SamAccountName', 'UserPrincipalName', 'Description']
         : type === 'group' || type === 'computer' ? ['Description', 'SamAccountName'] : ['Description'];
-      requireHostedParams(p, ['Name', 'Path', 'PassThru', ...direct,
+      requireAdParams(p, ['Name', 'Path', 'PassThru', ...direct,
         ...(type === 'group' ? ['GroupScope', 'GroupCategory'] : []),
         ...(type === 'user' || type === 'computer' ? ['Enabled'] : [])]);
       if (type === 'user' && p.Enabled === true) {
-        throw hostedError('Create the User disabled, set its password with Set-ADAccountPassword -Reset, then enable the account.');
+        throw adError('Create the User disabled, set its password with Set-ADAccountPassword -Reset, then enable the account.');
       }
-      const attributes = hostedWriteAttributes(p, direct);
+      const attributes = adWriteAttributes(p, direct);
       const objectName = text(p.Name);
-      if (!objectName.trim()) throw hostedError('The object Name is required.', 'DIRECTORY_SCHEMA_VIOLATION');
+      if (!objectName.trim()) throw adError('The object Name is required.', 'DIRECTORY_SCHEMA_VIOLATION');
       if (type === 'user' || type === 'group' || type === 'computer') {
         const sam = p.SamAccountName != null ? text(p.SamAccountName) : type === 'computer' ? objectName + '$' : objectName;
         attributes.sAMAccountName = string(sam);
@@ -411,7 +412,7 @@
       if (type === 'computer') attributes.userAccountControl = integer(p.Enabled === false ? 4098 : 4096);
       if (type === 'group') {
         const scope = ({ Global: 2, DomainLocal: 4, Universal: 8 })[p.GroupScope];
-        if (!scope) throw hostedError('A supported GroupScope is required.');
+        if (!scope) throw adError('A supported GroupScope is required.');
         attributes.groupType = integer(p.GroupCategory === 'Distribution' ? scope : (scope | 0x80000000));
       }
       const root = await read({ objectId: domain.rootObjectId });
@@ -422,28 +423,28 @@
       pass(await D.create({ partitionId, parentObjectId: parent.id, objectClass: type, rdnValue: objectName, attributes }, revision), type);
       return;
     }
-    if (HOSTED_SET_TYPES[name]) {
+    if (AD_SET_TYPES[name]) {
       const direct = type === 'user' ? ['GivenName', 'Surname', 'DisplayName', 'SamAccountName', 'UserPrincipalName', 'Description']
         : type === 'object' ? ['Description', 'DisplayName'] : ['Description'];
       const tableFields = type === 'user' || type === 'object' ? ['Replace', 'Clear'] : [];
-      requireHostedParams(p, ['Identity', 'PassThru', ...direct, ...tableFields, ...(type === 'user' ? ['Enabled'] : [])]);
+      requireAdParams(p, ['Identity', 'PassThru', ...direct, ...tableFields, ...(type === 'user' ? ['Enabled'] : [])]);
       const target = await resolve(p.Identity, type);
-      const attributes = hostedWriteAttributes(p, direct, tableFields.includes('Replace') ? ['Replace'] : [], tableFields.includes('Clear'));
+      const attributes = adWriteAttributes(p, direct, tableFields.includes('Replace') ? ['Replace'] : [], tableFields.includes('Clear'));
       if (type === 'user' && p.Enabled != null) attributes.userAccountControl = uac(target, p.Enabled);
       if (!(await confirm('Set', target.distinguishedName))) return;
       if (Object.keys(attributes).length) pass(await D.update(target.id, attributes, revision), type);
-      else if (p.PassThru) ctx.out(hostedAdObject(target, [], type));
+      else if (p.PassThru) ctx.out(adObject(target, [], type));
       return;
     }
-    if (HOSTED_REMOVE_TYPES[name]) {
-      requireHostedParams(p, ['Identity', 'Recursive']);
-      if (p.Recursive) throw hostedError('Recursive deletion is not implemented by the Host Directory Engine.');
+    if (AD_REMOVE_TYPES[name]) {
+      requireAdParams(p, ['Identity', 'Recursive']);
+      if (p.Recursive) throw adError('Recursive deletion is not implemented by the Host Directory Engine.');
       const target = await resolve(p.Identity, type);
       if (await confirm('Remove', target.distinguishedName, true)) await D.remove(target.id, revision);
       return;
     }
     if (name === 'Unlock-ADAccount') {
-      requireHostedParams(p, ['Identity']);
+      requireAdParams(p, ['Identity']);
       const target = await resolve(p.Identity, 'user');
       if (await confirm('Unlock', target.distinguishedName)) {
         await D.unlockAccount(target.id, revision);
@@ -451,14 +452,14 @@
       return;
     }
     if (name === 'Enable-ADAccount' || name === 'Disable-ADAccount') {
-      requireHostedParams(p, ['Identity', 'PassThru']);
+      requireAdParams(p, ['Identity', 'PassThru']);
       const target = await resolve(p.Identity, ['user', 'computer']);
       const attributes = { userAccountControl: uac(target, name === 'Enable-ADAccount') };
       if (await confirm('Set', target.distinguishedName)) pass(await D.update(target.id, attributes, revision));
       return;
     }
     if (name === 'Move-ADObject' || name === 'Rename-ADObject') {
-      requireHostedParams(p, ['Identity', 'PassThru', name === 'Move-ADObject' ? 'TargetPath' : 'NewName']);
+      requireAdParams(p, ['Identity', 'PassThru', name === 'Move-ADObject' ? 'TargetPath' : 'NewName']);
       const target = await resolve(p.Identity);
       if (name === 'Move-ADObject') {
         const parent = await read({ distinguishedName: text(p.TargetPath) });
@@ -470,9 +471,9 @@
     }
     if (name === 'Add-ADGroupMember' || name === 'Remove-ADGroupMember' || name === 'Add-ADPrincipalGroupMembership') {
       const principalFirst = name === 'Add-ADPrincipalGroupMembership';
-      requireHostedParams(p, ['Identity', principalFirst ? 'MemberOf' : 'Members', 'PassThru']);
+      requireAdParams(p, ['Identity', principalFirst ? 'MemberOf' : 'Members', 'PassThru']);
       const values = toArray(principalFirst ? p.MemberOf : p.Members);
-      if (values.length !== 1) throw hostedError('Hosted membership writes require exactly one member/group per command; batch writes are not atomic.');
+      if (values.length !== 1) throw adError('Membership writes require exactly one member/group per command; batch writes are not atomic.');
       const group = await resolve(principalFirst ? values[0] : p.Identity, 'group');
       const member = await resolve(principalFirst ? p.Identity : values[0], ['user', 'group', 'computer']);
       const removing = name === 'Remove-ADGroupMember';
@@ -486,22 +487,22 @@
       return;
     }
     if (name === 'Set-ADAccountPassword') {
-      requireHostedParams(p, ['Identity', 'Reset', 'NewPassword', 'OldPassword']);
+      requireAdParams(p, ['Identity', 'Reset', 'NewPassword', 'OldPassword']);
       const target = await resolve(p.Identity, 'user');
       if (!p.Reset && target.objectSid !== session.principalSid) {
-        throw hostedError('Password change is limited to the signed-in account. Administrative recovery requires -Reset.', 'DIRECTORY_NOT_AUTHORIZED');
+        throw adError('Password change is limited to the signed-in account. Administrative recovery requires -Reset.', 'DIRECTORY_NOT_AUTHORIZED');
       }
-      if (p.Reset && p.OldPassword != null) throw hostedError('Do not supply -OldPassword with -Reset.');
+      if (p.Reset && p.OldPassword != null) throw adError('Do not supply -OldPassword with -Reset.');
       if (!await confirm('Set-ADAccountPassword', target.distinguishedName)) return;
       let old = p.OldPassword?.value, next = p.NewPassword?.value;
       if (!p.Reset && old === undefined) old = await ctx.prompt('Current password: ', { secure: true });
       if (next === undefined) {
         next = await ctx.prompt('New password: ', { secure: true });
         const repeat = await ctx.prompt('Confirm new password: ', { secure: true });
-        if (next !== repeat) throw hostedError('The passwords do not match.', 'PASSWORD_POLICY_VIOLATION');
+        if (next !== repeat) throw adError('The passwords do not match.', 'PASSWORD_POLICY_VIOLATION');
       }
       guard();
-      if (typeof next !== 'string' || (!p.Reset && typeof old !== 'string')) throw hostedError('Password entry cancelled.');
+      if (typeof next !== 'string' || (!p.Reset && typeof old !== 'string')) throw adError('Password entry cancelled.');
       try {
         if (p.Reset) await D.resetPassword(target.id, next, revision);
         else await D.changePassword(old, next, revision);
@@ -509,23 +510,23 @@
       if (!p.Reset || target.objectSid === session.principalSid) ctx.warn('Sign in again before running another directory command.');
       return;
     }
-    throw hostedError(name + ' has not yet been migrated to the Host Directory Engine.');
+    throw adError(name + ' has not yet been migrated to the Host Directory Engine.');
   }
 
-  async function hostedAdProcess(name, ctx, p) {
+  async function adProcess(name, ctx, p) {
     const D = WS.directory;
     try {
       if (p.Server != null || p.Credential != null || p.IncludeDeletedObjects) {
-        throw hostedError('Hosted ActiveDirectory uses the current Host domain session; Server, Credential and deleted-object options are not supported.');
+        throw adError('ActiveDirectory uses the current Host domain session; Server, Credential and deleted-object options are not supported.');
       }
       const guard = D.captureIdentityGuard();
-      const type = HOSTED_QUERY_TYPES[name];
+      const type = AD_QUERY_TYPES[name];
       const session = await D.session();
       guard();
-      if (!session.authenticated) throw hostedError('Sign in to Host Directory in Active Directory Users and Computers first.', 'AuthenticationRequired');
-      if (HOSTED_WRITE_NAMES.has(name)) return await hostedWriteProcess(name, ctx, p, session, guard);
+      if (!session.authenticated) throw adError('Sign in to Host Directory in Active Directory Users and Computers first.', 'AuthenticationRequired');
+      if (AD_WRITE_NAMES.has(name)) return await adWriteProcess(name, ctx, p, session, guard);
       if (name === 'Get-ADDefaultDomainPasswordPolicy') {
-        requireHostedParams(p, ['Identity', 'Current']);
+        requireAdParams(p, ['Identity', 'Current']);
         const domainResponse = await D.domain();
         const domain = domainResponse.result;
         const root = await D.get({ partitionId: domain.namingContextPartitionId, objectId: domain.rootObjectId });
@@ -547,12 +548,12 @@
         return;
       }
       if (name === 'Search-ADAccount') {
-        requireHostedParams(p, ['LockedOut', 'AccountDisabled', 'PasswordNeverExpires',
+        requireAdParams(p, ['LockedOut', 'AccountDisabled', 'PasswordNeverExpires',
           'AccountInactive', 'PasswordExpired', 'UsersOnly', 'ComputersOnly', 'SearchBase']);
         if (p.AccountInactive) {
-          throw hostedError('Hosted Search-ADAccount does not yet model inactivity evaluation.');
+          throw adError('Search-ADAccount does not yet model inactivity evaluation.');
         }
-        if (p.UsersOnly && p.ComputersOnly) throw hostedError('UsersOnly and ComputersOnly cannot be used together.');
+        if (p.UsersOnly && p.ComputersOnly) throw adError('UsersOnly and ComputersOnly cannot be used together.');
         const domain = (await D.domain()).result;
         const lockoutPolicy = await D.accountLockoutPolicy();
         const passwordPolicy = p.PasswordExpired ? await D.domainPasswordPolicy() : null;
@@ -585,7 +586,7 @@
           return true;
         });
         for (const o of objects) {
-          const base = hostedAdObject(o, ['DistinguishedName', 'Name', 'SamAccountName', 'SID'], D.structuralClass(o));
+          const base = adObject(o, ['DistinguishedName', 'Name', 'SamAccountName', 'SID'], D.structuralClass(o));
           const uac = Number(D.attribute(o, 'userAccountControl')[0] || 0);
           const lockoutTime = Number(D.attribute(o, 'lockoutTime')[0] || 0);
           const locked = isLocked(lockoutTime);
@@ -611,11 +612,11 @@
         if (p.Identity != null) {
           const id = p.Identity && p.Identity.__hidden && p.Identity.__hidden.__adid || toStr(p.Identity);
           const object = await D.findIdentity(id, type === 'object' ? null : type, partitionId);
-          if (!object) throw hostedError('Cannot find an object with identity: ' + toStr(p.Identity), 'DIRECTORY_NOT_FOUND');
-          ctx.out(hostedAdObject(object, p.Properties, type));
+          if (!object) throw adError('Cannot find an object with identity: ' + toStr(p.Identity), 'DIRECTORY_NOT_FOUND');
+          ctx.out(adObject(object, p.Properties, type));
           return;
         }
-        const filter = hostedFilter(p);
+        const filter = adFilter(p);
         const classFilter = type === 'object' ? undefined : { op: 'eq', attribute: 'objectClass', value: { type: 'string', value: type } };
         const combined = filter && classFilter ? { op: 'and', filters: [classFilter, filter] } : filter || classFilter;
         const scope = ({ Base: 'base', OneLevel: 'one-level', Subtree: 'subtree' })[p.SearchScope] || 'subtree';
@@ -623,7 +624,7 @@
           ...(combined ? { filter: combined } : {}) });
         const objects = query.objects.filter(o => type === 'object' || D.structuralClass(o) === type);
         const limit = p.ResultSetSize == null ? objects.length : Math.max(0, p.ResultSetSize);
-        for (const object of objects.slice(0, limit)) ctx.out(hostedAdObject(object, p.Properties, type));
+        for (const object of objects.slice(0, limit)) ctx.out(adObject(object, p.Properties, type));
         return;
       }
       if (name === 'Get-ADGroupMember' || name === 'Get-ADPrincipalGroupMembership') {
@@ -631,17 +632,17 @@
         const groupMembers = name === 'Get-ADGroupMember';
         const id = p.Identity && p.Identity.__hidden && p.Identity.__hidden.__adid || toStr(p.Identity);
         const object = await D.findIdentity(id, groupMembers ? 'group' : null, domain.namingContextPartitionId);
-        if (!object) throw hostedError('Directory object not found.', 'DIRECTORY_NOT_FOUND');
+        if (!object) throw adError('Directory object not found.', 'DIRECTORY_NOT_FOUND');
         const response = groupMembers ? await D.members(object.id, !!p.Recursive) : await D.memberOf(object.id);
         for (const row of groupMembers ? response.result.members : response.result.groups) {
-          ctx.out(hostedAdObject(groupMembers ? row.object : row.group, ['SamAccountName'], 'object'));
+          ctx.out(adObject(groupMembers ? row.object : row.group, ['SamAccountName'], 'object'));
         }
         return;
       }
       if (name === 'Get-ADDomain') {
         const domain = (await D.domain()).result;
         if (p.Identity != null && ![domain.dnsName, domain.netbiosName, domain.domainGuid, domain.domainSid].some(v => String(v).toLowerCase() === toStr(p.Identity).toLowerCase())) {
-          throw hostedError('Directory domain not found.', 'DIRECTORY_NOT_FOUND');
+          throw adError('Directory domain not found.', 'DIRECTORY_NOT_FOUND');
         }
         const root = (await D.get({ partitionId: domain.namingContextPartitionId, objectId: domain.rootObjectId })).result;
         ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDomain', {
@@ -650,7 +651,7 @@
         }, { str: root.distinguishedName }));
         return;
       }
-      throw hostedError(name + ' has not yet been migrated to the Host Directory Engine.');
+      throw adError(name + ' has not yet been migrated to the Host Directory Engine.');
     } catch (cause) {
       const code = cause.code || 'DirectoryEngineUnavailable';
       ctx.throw({ message: cause.message || String(cause), category: code === 'DIRECTORY_NOT_FOUND' ? 'ObjectNotFound'
@@ -706,14 +707,32 @@
 
   /* ---- domain, forest, DC, password policy ---- */
   adCmd({ name: 'Get-ADDomain', synopsis: 'Gets an Active Directory domain.', params: { Identity: { type: 'object', pos: 0 }, Current: {} } });
-  adCmd({ name: 'Get-ADForest', params: { Identity: { type: 'object', pos: 0 } } });
-  adCmd({ name: 'Get-ADDomainController', params: { Identity: { type: 'object', pos: 0 }, Discover: { type: 'switch' }, Filter: { type: 'object' } } });
+  cmdlet({ name: 'Get-ADForest', module: 'ActiveDirectory', params: { Identity: { type: 'object', pos: 0 } },
+    async process(ctx) {
+      if (!WS.directory?.forest) ctx.throw({ message: 'Get-ADForest requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryUnavailable,Get-ADForest' });
+      const res = await WS.directory.forest();
+      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query AD forest.', category: 'OperationStopped', exception: 'ADException', id: 'ForestQueryFailed,Get-ADForest' });
+      ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADForest', res.result || res));
+    } });
+  cmdlet({ name: 'Get-ADDomainController', module: 'ActiveDirectory', params: { Identity: { type: 'object', pos: 0 }, Discover: { type: 'switch' }, Filter: { type: 'object' } },
+    async process(ctx) {
+      if (!WS.directory?.controllers) ctx.throw({ message: 'Get-ADDomainController requires an active Directory connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'DirectoryUnavailable,Get-ADDomainController' });
+      const res = await WS.directory.controllers();
+      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query domain controllers.', category: 'OperationStopped', exception: 'ADException', id: 'ControllerQueryFailed,Get-ADDomainController' });
+      for (const dc of (res.result?.controllers || res.controllers || [])) ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADDomainController', dc));
+    } });
   const span = m => `${m >= 1440 ? Math.floor(m / 1440) + '.' : ''}${U.pad(Math.floor(m % 1440 / 60))}:${U.pad(m % 60)}:00`;
   adCmd({ name: 'Get-ADDefaultDomainPasswordPolicy', params: { Identity: { type: 'object', pos: 0 }, Current: {} } });
   const spanMinutes = v => { const m = toStr(v).match(/^(?:(\d+)\.)?(\d+):(\d\d)(?::\d\d)?$/); return m ? (+m[1] || 0) * 1440 + (+m[2]) * 60 + (+m[3]) : Math.round(PS.toNum(v)); };
   const spanDays = v => { const s = toStr(v); const m = s.match(/^(\d+)(?:\.(\d\d):\d\d:\d\d)?$/); return m ? +m[1] : Math.round(PS.toNum(s)); };
   adCmd({ name: 'Set-ADDefaultDomainPasswordPolicy', shouldProcess: true, params: { Identity: { type: 'object', pos: 0 }, MinPasswordLength: { type: 'int' }, ComplexityEnabled: { type: 'bool' }, MaxPasswordAge: {}, MinPasswordAge: {}, PasswordHistoryCount: { type: 'int' }, LockoutThreshold: { type: 'int' }, LockoutDuration: {}, LockoutObservationWindow: {}, ReversibleEncryptionEnabled: { type: 'bool' }, PassThru: { type: 'switch' } } });
-  adCmd({ name: 'Get-ADRootDSE' });
+  cmdlet({ name: 'Get-ADRootDSE', module: 'ActiveDirectory',
+    async process(ctx) {
+      if (!WS.protocol?.ldap?.rootDse) ctx.throw({ message: 'Get-ADRootDSE requires an active LDAP connection.', category: 'ResourceUnavailable', exception: 'InvalidOperationException', id: 'LdapUnavailable,Get-ADRootDSE' });
+      const res = await WS.protocol.ldap.rootDse();
+      if (!res?.ok) ctx.throw({ message: res?.error?.message || 'Failed to query RootDSE.', category: 'OperationStopped', exception: 'ADException', id: 'RootDseQueryFailed,Get-ADRootDSE' });
+      ctx.out(psobj('Microsoft.ActiveDirectory.Management.ADRootDSE', res.result || res));
+    } });
 
   /* ================================================================ ADDSDeployment */
   const DEP = 'ADDSDeployment';
@@ -772,10 +791,10 @@
   /* ================================================================ DnsServer */
   const DNSM = 'DnsServer';
   // ps-cmdlets-net.js registers the Host-owned DNS commands before this file loads.
-  // Do not let the legacy WS.dns definitions below overwrite those Hosted handlers.
-  // Other DnsServer commands remain discoverable in Hosted mode but fail explicitly
+  // Do not let the legacy WS.dns definitions below overwrite those handlers.
+  // Other DnsServer commands remain discoverable but fail explicitly
   // until their Host Protocol Service operations are implemented.
-  const HOSTED_DNS_CMDLETS = new Set([
+  const NET_DNS_CMDLETS = new Set([
     'Get-DnsServerZone',
     'Add-DnsServerPrimaryZone',
     'Remove-DnsServerZone',
@@ -787,27 +806,79 @@
     'Remove-DnsServerResourceRecord'
   ]);
   const dnsCmd = def => {
-    {
-      if (HOSTED_DNS_CMDLETS.has(def.name)) return;
-      return cmdlet({
-        name: def.name,
-        module: DNSM,
-        version: '2.0.0.0',
-        cls: def.cls || def.name,
-        synopsis: def.synopsis,
-        params: def.params,
-        shouldProcess: def.shouldProcess,
-        process(ctx) {
-          ctx.throw({
-            message: `${def.name} is not implemented by the Hosted DNS Service.`,
-            category: 'NotImplemented',
-            exception: 'NotSupportedException',
-            id: `NotSupported,${def.name}`
-          });
-        }
+    if (NET_DNS_CMDLETS.has(def.name)) return;
+    return cmdlet({
+      name: def.name,
+      module: DNSM,
+      version: '2.0.0.0',
+      cls: def.cls || def.name,
+      synopsis: def.synopsis,
+      params: def.params,
+      shouldProcess: def.shouldProcess,
+      impact: def.impact,
+      process: def.process || (ctx => {
+        ctx.throw({
+          message: `${def.name} is not implemented by the DNS Service.`,
+          category: 'NotImplemented',
+          exception: 'NotSupportedException',
+          id: `NotSupported,${def.name}`
+        });
+      })
+    });
+  };
+  const dnsErr = (ctx, error, target) => ctx.throw({
+    message: error && error.message ? error.message : String(error),
+    category: 'NotSpecified',
+    target: target || WS.sys.name,
+    exception: 'CimException',
+    id: `${(error && error.code) || 'DNS_ERROR'},${ctx.name}`
+  });
+  async function dnsService(ctx) {
+    let services;
+    try { services = await WS.protocol.dns.listServices(); }
+    catch (error) { dnsErr(ctx, error, 'DnsServer'); }
+    const service = (services || []).find(item => item.serviceType === 'dns');
+    if (!service) {
+      ctx.throw({
+        message: 'The DNS Server role has no registered Protocol Service Instance on this Machine.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVER_NOT_CONFIGURED,' + ctx.name
       });
     }
-  };
+    if (service.status !== 'running') {
+      ctx.throw({
+        message: 'The DNS Server service is not running.',
+        category: 'ResourceUnavailable',
+        exception: 'CimException',
+        id: 'DNS_SERVICE_STOPPED,' + ctx.name
+      });
+    }
+    return service;
+  }
+  const forwarderObj = (ips, useRootHint = true) => psobj(
+    'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerForwarder',
+    {
+      UseRootHint: useRootHint,
+      'Timeout(s)': 3,
+      EnableReordering: true,
+      IPAddress: [...ips],
+      ReorderedIPAddress: [...ips]
+    }
+  );
+  const cfZoneObj = (name, servers) => psobj(
+    'Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerConditionalForwarderZone',
+    {
+      ZoneName: name,
+      ZoneType: 'Forwarder',
+      IsAutoCreated: false,
+      IsDsIntegrated: false,
+      IsReverseLookupZone: false,
+      IsSigned: false,
+      MasterServers: [...servers]
+    },
+    { str: name }
+  );
   const ZONE_TABLE = { table: { columns: [{ label: 'ZoneName', width: 32, value: 'ZoneName' }, { label: 'ZoneType', width: 10, value: 'ZoneType' }, { label: 'IsAutoCreated', width: 13, value: 'IsAutoCreated' }, { label: 'IsDsIntegrated', width: 14, value: 'IsDsIntegrated' }, { label: 'IsReverseLookupZone', width: 19, value: 'IsReverseLookupZone' }, { label: 'IsSigned', value: 'IsSigned' }] } };
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerPrimaryZone', ZONE_TABLE);
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerConditionalForwarderZone', ZONE_TABLE);
@@ -817,8 +888,27 @@
   dnsCmd({ name: 'Remove-DnsServerZone', shouldProcess: true, impact: 'High', params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, Force: { type: 'switch' }, PassThru: { type: 'switch' } } });
   dnsCmd({ name: 'Set-DnsServerPrimaryZone', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, DynamicUpdate: { type: 'enum', values: ['None', 'Secure', 'NonsecureAndSecure'] }, PassThru: { type: 'switch' } } });
   dnsCmd({ name: 'Add-DnsServerConditionalForwarderZone', shouldProcess: true, synopsis: 'Adds a conditional forwarder to a DNS server.',
-    params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]', pos: 1, mandatory: true }, ReplicationScope: { type: 'enum', values: ['Forest', 'Domain', 'Legacy', 'Custom'] }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' }, ComputerName: {} } });
-  dnsCmd({ name: 'Set-DnsServerConditionalForwarderZone', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]' }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' } } });
+    params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]', pos: 1, mandatory: true }, ReplicationScope: { type: 'enum', values: ['Forest', 'Domain', 'Legacy', 'Custom'] }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' }, ComputerName: {} },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!(await ctx.confirm('Add', p.Name))) return;
+      try {
+        const result = await WS.protocol.dns.setConditionalForwarder(service.id, p.Name, p.MasterServers);
+        if (p.PassThru) ctx.out(cfZoneObj(result.domainName || p.Name, result.servers || p.MasterServers));
+      } catch (error) { dnsErr(ctx, error, p.Name); }
+    } });
+  dnsCmd({ name: 'Set-DnsServerConditionalForwarderZone', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, alias: ['ZoneName'] }, MasterServers: { type: 'string[]' }, ForwarderTimeout: { type: 'int' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!p.MasterServers || !p.MasterServers.length) {
+        ctx.throw({ message: 'Specify -MasterServers to update a conditional forwarder zone.', category: 'InvalidArgument', target: p.Name, exception: 'ArgumentException', id: 'InvalidArgument,' + ctx.name });
+      }
+      if (!(await ctx.confirm('Set', p.Name))) return;
+      try {
+        const result = await WS.protocol.dns.setConditionalForwarder(service.id, p.Name, p.MasterServers);
+        if (p.PassThru) ctx.out(cfZoneObj(result.domainName || p.Name, result.servers || p.MasterServers));
+      } catch (error) { dnsErr(ctx, error, p.Name); }
+    } });
   const TYPE_NUM = { A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16, AAAA: 28, SRV: 33 };
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerResourceRecord', { table: { columns: [{ label: 'HostName', width: 25, value: 'HostName' }, { label: 'RecordType', width: 10, value: 'RecordType' }, { label: 'Type', width: 10, value: 'Type' }, { label: 'Timestamp', width: 20, value: 'Timestamp' }, { label: 'TimeToLive', width: 15, value: 'TimeToLive' }, { label: 'RecordData', value: 'RecordData' }] } });
   dnsCmd({ name: 'Get-DnsServerResourceRecord', synopsis: 'Gets resource records from a specified DNS zone.', params: { ZoneName: { pos: 0, mandatory: true }, Name: { pos: 1 }, RRType: { type: 'enum', values: Object.keys(TYPE_NUM) } } });
@@ -830,10 +920,46 @@
   dnsCmd({ name: 'Add-DnsServerResourceRecord', shouldProcess: true, params: { ...rrBase, A: { type: 'switch' }, CName: { type: 'switch' }, Ptr: { type: 'switch' }, MX: { type: 'switch' }, Txt: { type: 'switch' }, IPv4Address: {}, HostNameAlias: {}, PtrDomainName: {}, MailExchange: {}, Preference: { type: 'int' }, DescriptiveText: {}, CreatePtr: { type: 'switch' } } });
   dnsCmd({ name: 'Remove-DnsServerResourceRecord', shouldProcess: true, impact: 'High', params: { ZoneName: { pos: 0, mandatory: true }, Name: { pos: 1 }, RRType: { type: 'enum', values: Object.keys(TYPE_NUM), pos: 2 }, RecordData: { type: 'string[]' }, Force: { type: 'switch' } } });
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DNS/DnsServerForwarder', { list: ['UseRootHint', 'Timeout(s)', 'EnableReordering', 'IPAddress', 'ReorderedIPAddress'] });
-  dnsCmd({ name: 'Get-DnsServerForwarder' });
-  dnsCmd({ name: 'Set-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0 }, UseRootHint: { type: 'bool' }, PassThru: { type: 'switch' } } });
-  dnsCmd({ name: 'Add-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, PassThru: { type: 'switch' } } });
-  dnsCmd({ name: 'Remove-DnsServerForwarder', shouldProcess: true, impact: 'High', params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, Force: { type: 'switch' } } });
+  dnsCmd({ name: 'Get-DnsServerForwarder',
+    async process(ctx) {
+      const service = await dnsService(ctx);
+      try {
+        const list = await WS.protocol.dns.listForwarders(service.id);
+        ctx.out(forwarderObj(list || []));
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
+  dnsCmd({ name: 'Set-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0 }, UseRootHint: { type: 'bool' }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!(await ctx.confirm('Set', 'forwarders'))) return;
+      try {
+        const ips = p.IPAddress != null ? p.IPAddress : await WS.protocol.dns.listForwarders(service.id);
+        const result = await WS.protocol.dns.setForwarders(service.id, ips);
+        if (p.PassThru) ctx.out(forwarderObj(result.forwarders || ips, p.UseRootHint !== false));
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
+  dnsCmd({ name: 'Add-DnsServerForwarder', shouldProcess: true, params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, PassThru: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!(await ctx.confirm('Add', p.IPAddress.join(', ')))) return;
+      try {
+        const current = await WS.protocol.dns.listForwarders(service.id);
+        const next = [...new Set([...(current || []), ...p.IPAddress])];
+        const result = await WS.protocol.dns.setForwarders(service.id, next);
+        if (p.PassThru) ctx.out(forwarderObj(result.forwarders || next));
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
+  dnsCmd({ name: 'Remove-DnsServerForwarder', shouldProcess: true, impact: 'High', params: { IPAddress: { type: 'string[]', pos: 0, mandatory: true }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      const service = await dnsService(ctx);
+      if (!p.Force && !(await ctx.confirm('Remove', p.IPAddress.join(', '), { impact: 'High' }))) return;
+      try {
+        const current = await WS.protocol.dns.listForwarders(service.id);
+        const removeSet = new Set(p.IPAddress);
+        const next = (current || []).filter(ip => !removeSet.has(ip));
+        await WS.protocol.dns.setForwarders(service.id, next);
+      } catch (error) { dnsErr(ctx, error, 'DnsServerForwarder'); }
+    } });
   dnsCmd({ name: 'Clear-DnsServerCache', shouldProcess: true, params: { Force: { type: 'switch' } } });
 
   /* ================================================================ DhcpServer */
@@ -912,8 +1038,8 @@
       if (!(await ctx.confirm('Set', sid || 'server options'))) return;
       if (p.DnsServer && !p.Force) {
         for (const d of p.DnsServer) {
-          try { await WS.protocol.dns.resolve(p.DnsDomain || WS.sys.fqdn(), 'A', d); }
-          catch (error) { return dhcpErr(ctx, error.message, 87); }
+          const v = await WS.dhcp.validateDnsServer(d);
+          if (!v.ok) return dhcpErr(ctx, v.error, 87);
         }
       }
       const sets = [[3, p.Router], [6, p.DnsServer], [15, p.DnsDomain], [44, p.WinsServer]];
@@ -939,10 +1065,8 @@
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DHCP/DhcpServerInDC', { table: { columns: [{ label: 'IPAddress', width: 15, value: 'IPAddress' }, { label: 'DnsName', value: 'DnsName' }] } });
   dhcpCmd({ name: 'Add-DhcpServerInDC', shouldProcess: true, synopsis: 'Adds the computer that runs the DHCP server service to the list of authorized DHCP server services in Active Directory.', params: { DnsName: { pos: 0 }, IPAddress: { pos: 1 }, PassThru: { type: 'switch' } },
-    async process(ctx, p) {
-      if (!(await ctx.confirm('Add', WS.sys.fqdn()))) return;
-      const r = WS.dhcp.authorize();
-      if (!r.ok) return dhcpErr(ctx, `Failed to add DHCP server ${WS.sys.fqdn()} in DS. This computer is not joined to an Active Directory domain.`, 20070, 'NotSpecified');
+    async process(ctx) {
+      ctx.throw({ message: 'NotSupported: DHCP server authorization in Active Directory (dHCPClass) is not modeled in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Add-DhcpServerInDC' });
     } });
   dhcpCmd({ name: 'Get-DhcpServerInDC', process(ctx) { if (WS.dhcp.authorized) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DHCP/DhcpServerInDC', { IPAddress: WS.net.primaryIp(), DnsName: WS.sys.fqdn().toLowerCase() })); } });
   dhcpCmd({ name: 'Remove-DhcpServerInDC', shouldProcess: true, params: { DnsName: { pos: 0 }, IPAddress: { pos: 1 } }, async process(ctx) { if (await ctx.confirm('Remove', WS.sys.fqdn())) WS.dhcp.unauthorize(); } });

@@ -31,7 +31,7 @@
     return new RegExp('^' + escaped + '$', 'i');
   }
 
-  function mapHostedUser(obj) {
+  function mapUser(obj) {
     const uac = Number(attrOne(obj, 'userAccountControl', 512)) || 0;
     return {
       id: obj.id,
@@ -48,7 +48,7 @@
     };
   }
 
-  function mapHostedGroup(obj) {
+  function mapGroup(obj) {
     const groupType = Number(attrOne(obj, 'groupType', 0)) || 0;
     const builtin = (groupType & 0x1) !== 0 || /cn=builtin,/i.test(obj.distinguishedName || '');
     const scope = (groupType & 0x8) !== 0 ? 'Universal' : (groupType & 0x4) !== 0 ? 'DomainLocal' : 'Global';
@@ -66,50 +66,44 @@
   }
 
   async function getDomainInfo() {
-    {
-      const domain = (await WS.directory.domain()).result;
-      let forestName = domain.dnsName;
-      const forest = (await WS.directory.forest()).result;
-      if (forest?.rootDomainDnsName) forestName = forest.rootDomainDnsName;
-      return {
-        id: domain.id,
-        dnsName: domain.dnsName,
-        netbiosName: domain.netbiosName,
-        forestName,
-        distinguishedName: domain.distinguishedName || '',
-        domainSid: domain.domainSid || '',
-        partitionId: domain.namingContextPartitionId
-      };
-    }
+    const domain = (await WS.directory.domain()).result;
+    let forestName = domain.dnsName;
+    const forest = (await WS.directory.forest()).result;
+    if (forest?.rootDomainDnsName) forestName = forest.rootDomainDnsName;
+    return {
+      id: domain.id,
+      dnsName: domain.dnsName,
+      netbiosName: domain.netbiosName,
+      forestName,
+      distinguishedName: domain.distinguishedName || '',
+      domainSid: domain.domainSid || '',
+      partitionId: domain.namingContextPartitionId
+    };
   }
 
   async function listUsers() {
-    {
-      const domain = await getDomainInfo();
-      const query = await WS.directory.searchAll({
-        partitionId: domain.partitionId,
-        scope: 'subtree',
-        filter: { op: 'eq', attribute: 'objectClass', value: { type: 'string', value: 'user' } }
-      });
-      return query.objects
-        .filter(obj => WS.directory.structuralClass(obj) === 'user')
-        .map(mapHostedUser)
-        .sort((a, b) => a.sam.localeCompare(b.sam));
-    }
+    const domain = await getDomainInfo();
+    const query = await WS.directory.searchAll({
+      partitionId: domain.partitionId,
+      scope: 'subtree',
+      filter: { op: 'eq', attribute: 'objectClass', value: { type: 'string', value: 'user' } }
+    });
+    return query.objects
+      .filter(obj => WS.directory.structuralClass(obj) === 'user')
+      .map(mapUser)
+      .sort((a, b) => a.sam.localeCompare(b.sam));
   }
 
   async function getUser(identity) {
-    {
-      const obj = await WS.directory.findIdentity(identity, 'user');
-      if (!obj) return null;
-      const user = mapHostedUser(obj);
-      let groups = [];
-      const res = await WS.directory.memberOf(obj.id, false);
-      const list = Array.isArray(res?.result?.groups) ? res.result.groups
-        : Array.isArray(res?.result) ? res.result : [];
-      groups = list.map(g => String(attrOne(g, 'sAMAccountName', g.rdnValue || g.name || g.distinguishedName || '')));
-      return { ...user, groups };
-    }
+    const obj = await WS.directory.findIdentity(identity, 'user');
+    if (!obj) return null;
+    const user = mapUser(obj);
+    let groups = [];
+    const res = await WS.directory.memberOf(obj.id, false);
+    const list = Array.isArray(res?.result?.groups) ? res.result.groups
+      : Array.isArray(res?.result) ? res.result : [];
+    groups = list.map(g => String(attrOne(g, 'sAMAccountName', g.rdnValue || g.name || g.distinguishedName || '')));
+    return { ...user, groups };
   }
 
   async function listGroups(options = {}) {
@@ -130,82 +124,109 @@
   }
 
   async function getGroup(identity) {
-    {
-      const obj = await WS.directory.findIdentity(identity, 'group');
-      if (!obj) return null;
-      const group = mapHostedGroup(obj);
-      let members = [];
-      const res = await WS.directory.members(obj.id, false);
-      const list = Array.isArray(res?.result?.members) ? res.result.members
-        : Array.isArray(res?.result) ? res.result : [];
-      members = list.map(m => String(attrOne(m, 'sAMAccountName', m.rdnValue || m.name || m.distinguishedName || '')));
-      return { ...group, members };
-    }
+    const obj = await WS.directory.findIdentity(identity, 'group');
+    if (!obj) return null;
+    const group = mapGroup(obj);
+    let members = [];
+    const res = await WS.directory.members(obj.id, false);
+    const list = Array.isArray(res?.result?.members) ? res.result.members
+      : Array.isArray(res?.result) ? res.result : [];
+    members = list.map(m => String(attrOne(m, 'sAMAccountName', m.rdnValue || m.name || m.distinguishedName || '')));
+    return { ...group, members };
   }
 
   async function listDomainControllers() {
-    {
-      const res = await WS.directory.controllers();
-      const list = Array.isArray(res?.result?.controllers) ? res.result.controllers
-        : Array.isArray(res?.result) ? res.result : [];
-      return list.map(dc => ({
-        id: dc.id,
-        name: dc.hostName || dc.computerName || dc.dnsHostName?.split('.')[0] || dc.id,
-        fqdn: dc.dnsHostName || dc.hostName || '',
-        site: dc.siteName || 'Default-First-Site-Name',
-        isGc: Boolean(dc.isGlobalCatalog),
-        ipv4: dc.ipv4Address || dc.address || '',
-        isPrimary: Boolean(dc.isPdcEmulator || dc.fsmoRoles?.includes?.('PdcEmulator'))
-      }));
-    }
+    const res = await WS.directory.controllers();
+    const list = Array.isArray(res?.result?.controllers) ? res.result.controllers
+      : Array.isArray(res?.result) ? res.result : [];
+    return list.map(dc => ({
+      id: dc.id,
+      name: dc.hostName || dc.computerName || dc.dnsHostName?.split('.')[0] || dc.id,
+      fqdn: dc.dnsHostName || dc.hostName || '',
+      site: dc.siteName || 'Default-First-Site-Name',
+      isGc: Boolean(dc.isGlobalCatalog),
+      ipv4: dc.ipv4Address || dc.address || '',
+      isPrimary: Boolean(dc.isPdcEmulator || dc.fsmoRoles?.includes?.('PdcEmulator'))
+    }));
   }
 
   async function listSpns(options = {}) {
     const accountFilter = options.account ? String(options.account).toLowerCase() : null;
     const spnRegex = options.pattern ? wildcardToRegExp(options.pattern) : null;
-    {
-      const domain = await getDomainInfo();
-      const query = await WS.directory.searchAll({
-        partitionId: domain.partitionId,
-        scope: 'subtree',
-        filter: { op: 'present', attribute: 'servicePrincipalName' }
-      });
-      const results = [];
-      for (const obj of query.objects) {
-        const sam = String(attrOne(obj, 'sAMAccountName', obj.rdnValue || ''));
-        if (accountFilter && sam.toLowerCase() !== accountFilter && sam.toLowerCase() !== accountFilter + '$') {
-          continue;
-        }
-        const spns = attrList(obj, 'servicePrincipalName').map(String).filter(s => !spnRegex || spnRegex.test(s));
-        if (spns.length || accountFilter) {
-          results.push({
-            account: sam,
-            dn: obj.distinguishedName || '',
-            type: WS.directory.structuralClass(obj),
-            spns
-          });
-        }
+    const domain = await getDomainInfo();
+    const query = await WS.directory.searchAll({
+      partitionId: domain.partitionId,
+      scope: 'subtree',
+      filter: { op: 'present', attribute: 'servicePrincipalName' }
+    });
+    const results = [];
+    for (const obj of query.objects) {
+      const sam = String(attrOne(obj, 'sAMAccountName', obj.rdnValue || ''));
+      if (accountFilter && sam.toLowerCase() !== accountFilter && sam.toLowerCase() !== accountFilter + '$') {
+        continue;
       }
-      return results;
+      const spns = attrList(obj, 'servicePrincipalName').map(String).filter(s => !spnRegex || spnRegex.test(s));
+      if (spns.length || accountFilter) {
+        results.push({
+          account: sam,
+          dn: obj.distinguishedName || '',
+          type: WS.directory.structuralClass(obj),
+          spns
+        });
+      }
     }
+    return results;
   }
 
   async function getPasswordPolicy() {
-    {
-      let pwd = {};
-      let lock = {};
-      pwd = (await WS.directory.domainPasswordPolicy()) || {};
-      lock = (await WS.directory.accountLockoutPolicy()) || {};
-      return {
-        minAgeDays: pwd.minPasswordAgeDays ?? 1,
-        maxAgeDays: pwd.maxPasswordAgeDays ?? 42,
-        minLength: pwd.minPasswordLength ?? 7,
-        history: pwd.passwordHistoryCount ?? 24,
-        lockoutThreshold: lock.lockoutThreshold ?? 0,
-        lockoutMinutes: lock.lockoutDurationMinutes ?? 30,
-        lockoutWindowMinutes: lock.lockoutObservationWindowMinutes ?? 30
-      };
+    const pwd = (await WS.directory.domainPasswordPolicy()) || {};
+    const lock = (await WS.directory.accountLockoutPolicy()) || {};
+    return {
+      minAgeDays: pwd.minPasswordAgeDays ?? 1,
+      maxAgeDays: pwd.maxPasswordAgeDays ?? 42,
+      minLength: pwd.minPasswordLength ?? 7,
+      history: pwd.passwordHistoryCount ?? 24,
+      lockoutThreshold: lock.lockoutThreshold ?? 0,
+      lockoutMinutes: lock.lockoutDurationMinutes ?? 30,
+      lockoutWindowMinutes: lock.lockoutObservationWindowMinutes ?? 30
+    };
+  }
+
+  async function joinDomain({ domainName, username, password, ouPath, serverAddress }) {
+    const preflight = await WS.directory.joinPreflight({ domainDnsName: domainName });
+    const prepared = await WS.directory.prepareJoin({
+      domainDnsName: domainName,
+      username,
+      password,
+      ...(ouPath ? { ouPath } : {}),
+      ...(serverAddress ? { serverAddress } : {})
+    });
+    const computerObjectId = prepared?.result?.computerObjectId;
+    if (computerObjectId) {
+      await WS.directory.enableJoinAccount({ computerObjectId });
     }
+    const joined = await WS.directory.joinDomain({
+      domainDnsName: domainName,
+      username,
+      password,
+      ...(serverAddress ? { serverAddress } : {})
+    });
+    if (WS.sys?.setDomainMembership) {
+      WS.sys.setDomainMembership(domainName, joined?.result);
+    }
+    return { preflight: preflight?.result, prepared: prepared?.result, joined: joined?.result };
+  }
+
+  async function leaveDomain({ username, password, workgroup = 'WORKGROUP' } = {}) {
+    const status = await WS.directory.joinStatus();
+    const left = await WS.directory.leaveDomain({
+      ...(username ? { username } : {}),
+      ...(password ? { password } : {})
+    });
+    if (WS.sys?.leaveDomainMembership) {
+      WS.sys.leaveDomainMembership(workgroup);
+    }
+    return { status: status?.result, left: left?.result };
   }
 
   WS.domain = {
@@ -216,6 +237,8 @@
     getGroup,
     listDomainControllers,
     listSpns,
-    getPasswordPolicy
+    getPasswordPolicy,
+    joinDomain,
+    leaveDomain
   };
 })();

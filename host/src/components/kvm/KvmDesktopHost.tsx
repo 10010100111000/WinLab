@@ -21,13 +21,19 @@ function MachineDesktop({ machine, visible, world, registry, labServices, creden
   const host = useRef<HTMLDivElement>(null);
   const [requested, setRequested] = useState(visible);
   const [powerState, setPowerState] = useState(machine.powerState);
+  const [bootGeneration, setBootGeneration] = useState(0);
 
-  useEffect(() => machine.events.on('power:changed', ({ to: current }) => setPowerState(current)), [machine]);
+  useEffect(() => machine.events.on('power:changed', ({ to: current }) => {
+    setPowerState(current);
+    if (current === 'running') {
+      setBootGeneration(n => n + 1);
+    }
+  }), [machine]);
   useEffect(() => { if (visible) setRequested(true); }, [visible]);
   useEffect(() => {
     if (!requested || powerState !== 'running' || !host.current) return;
     return mountMachineDesktop(host.current, { world, machine, registry, labServices, credentials, reportError: onError });
-  }, [requested, powerState, world, machine, registry, labServices, credentials, onError]);
+  }, [requested, powerState, bootGeneration, world, machine, registry, labServices, credentials, onError]);
 
   return <div ref={host} hidden={!visible || powerState !== 'running'}
     className="kvm-screen-host" style={{ position: 'absolute', inset: 0 }} />;

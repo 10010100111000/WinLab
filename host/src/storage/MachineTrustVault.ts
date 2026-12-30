@@ -37,6 +37,7 @@ export interface MachineTrustStorage {
   get(pairId: string): Promise<MachineTrustRecord | null>;
   add(record: MachineTrustRecord): Promise<void>;
   delete(pairId: string): Promise<void>;
+  clearLab?(labId: string): Promise<void>;
 }
 
 const STORE = 'machine-credential-pairs';
@@ -91,6 +92,24 @@ export class IndexedDbMachineTrustStorage implements MachineTrustStorage {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('Machine Trust delete failed.'));
       tx.onabort = () => reject(tx.error || new Error('Machine Trust delete aborted.'));
+    });
+  }
+  async clearLab(labId: string): Promise<void> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const req = tx.objectStore(STORE).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const record = cursor.value as MachineTrustRecord;
+        if (record.scope.labId === labId) cursor.delete();
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error || new Error('Machine Trust clear failed.'));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Machine Trust clear failed.'));
+      tx.onabort = () => reject(tx.error || new Error('Machine Trust clear aborted.'));
     });
   }
 }
@@ -217,5 +236,8 @@ export class MachineTrustVault {
       || !sameReference(record.dc.reference, pair.dc)) return false;
     await this.storage.delete(record.pairId);
     return true;
+  }
+  async clearLab(labId: string): Promise<void> {
+    await this.storage.clearLab?.(labId);
   }
 }

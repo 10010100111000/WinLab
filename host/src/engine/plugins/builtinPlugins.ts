@@ -22,45 +22,115 @@ export interface FirewallRule {
 
 const UNSUPPORTED_ROLES = new Set(['hyper-v', 'hyper-v-tools', 'hyper-v-powershell', 'rsat-hyper-v-tools']);
 
+interface OsFirewallProfile {
+  readonly enabled?: boolean;
+  readonly inbound?: string;
+  readonly outbound?: string;
+  readonly blockAll?: boolean;
+}
+
+interface OsFirewallRule {
+  readonly name?: string;
+  readonly display?: string;
+  readonly direction?: string;
+  readonly protocol?: string;
+  readonly localPort?: string | number;
+  readonly remotePort?: string | number;
+  readonly profile?: string;
+  readonly action?: string;
+  readonly enabled?: boolean;
+}
+
+interface OsFirewallState {
+  readonly networkCategory?: string;
+  readonly profiles?: Record<string, OsFirewallProfile>;
+  readonly rules?: readonly OsFirewallRule[];
+}
+
+function osPortMatches(spec: string | number | undefined, port: number): boolean {
+  if (spec === undefined || spec === null || spec === '' || String(spec).toLowerCase() === 'any') return true;
+  return String(spec).split(',').some(part => {
+    const trimmed = part.trim();
+    if (!trimmed) return false;
+    const [startStr, endStr] = trimmed.split('-');
+    const start = Number(startStr);
+    const end = endStr !== undefined ? Number(endStr) : start;
+    return Number.isFinite(start) && Number.isFinite(end) && port >= start && port <= end;
+  });
+}
+
+function evaluateFirewall(
+  machine: MachineKernel,
+  direction: 'inbound' | 'outbound',
+  protocol: string,
+  port: number
+): { allowed: boolean; ruleId?: string; reason?: string } {
+  const rules = machine.getExtensionState<FirewallRule[]>('firewall.rules') ?? [];
+  for (const rule of rules) {
+    if (!rule.enabled || rule.direction !== direction) continue;
+    const protoMatch = rule.protocol === 'any' || rule.protocol === protocol;
+    const portMatch = rule.port === 'any' || rule.port === port;
+    if (protoMatch && portMatch) {
+      return rule.action === 'allow'
+        ? { allowed: true, ruleId: rule.id }
+        : {
+            allowed: false,
+            ruleId: rule.id,
+            reason: `Blocked by Windows Firewall ${direction} rule "${rule.id}" (${protocol}/${port}).`
+          };
+    }
+  }
+
+  const osFw = machine.getExtensionState<OsFirewallState>('os.firewall');
+  if (osFw?.rules?.length) {
+    const activeCat = (osFw.networkCategory || 'Public').toLowerCase();
+    const activeProfileName = activeCat.startsWith('domain')
+      ? 'Domain'
+      : activeCat.startsWith('private')
+        ? 'Private'
+        : 'Public';
+    const profile = osFw.profiles?.[activeProfileName];
+    if (profile?.enabled !== false) {
+      const targetDir = direction === 'inbound' ? 'inbound' : 'outbound';
+      let matchedAllow: OsFirewallRule | undefined;
+      for (const rule of osFw.rules) {
+        if (!rule.enabled) continue;
+        if ((rule.direction || '').toLowerCase() !== targetDir) continue;
+        const ruleProf = (rule.profile || 'Any').toLowerCase();
+        if (ruleProf !== 'any' && ruleProf !== 'all' && !ruleProf.split(/[,\s]+/).includes(activeProfileName.toLowerCase())) {
+          continue;
+        }
+        const ruleProto = (rule.protocol || 'Any').toLowerCase();
+        if (ruleProto !== 'any' && ruleProto !== protocol.toLowerCase()) continue;
+        const rulePort = direction === 'inbound' ? rule.localPort : rule.remotePort;
+        if (!osPortMatches(rulePort, port)) continue;
+        const action = (rule.action || '').toLowerCase();
+        if (action === 'block') {
+          const ruleId = rule.name || rule.display || 'unnamed-rule';
+          return {
+            allowed: false,
+            ruleId,
+            reason: `Blocked by Windows Firewall ${direction} rule "${rule.display || ruleId}" (${protocol}/${port}).`
+          };
+        }
+        if (action === 'allow' && !matchedAllow) matchedAllow = rule;
+      }
+      if (matchedAllow) return { allowed: true, ruleId: matchedAllow.name || matchedAllow.display };
+    }
+  }
+
+  return { allowed: true };
+}
+
 function createWindowsFirewallHook(machine: MachineKernel): NetworkHookPlugin {
   return {
     id: 'windows-firewall',
     priority: 50,
     onInbound(packet) {
-      const rules = machine.getExtensionState<FirewallRule[]>('firewall.rules') ?? [];
-      for (const rule of rules) {
-        if (!rule.enabled || rule.direction !== 'inbound') continue;
-        const protoMatch = rule.protocol === 'any' || rule.protocol === packet.protocol;
-        const portMatch = rule.port === 'any' || rule.port === packet.dstPort;
-        if (protoMatch && portMatch) {
-          return rule.action === 'allow'
-            ? { allowed: true, ruleId: rule.id }
-            : {
-                allowed: false,
-                ruleId: rule.id,
-                reason: `Blocked by Windows Firewall rule "${rule.id}" (${packet.protocol}/${packet.dstPort}).`
-              };
-        }
-      }
-      return { allowed: true };
+      return evaluateFirewall(machine, 'inbound', packet.protocol, packet.dstPort);
     },
     onOutbound(packet) {
-      const rules = machine.getExtensionState<FirewallRule[]>('firewall.rules') ?? [];
-      for (const rule of rules) {
-        if (!rule.enabled || rule.direction !== 'outbound') continue;
-        const protoMatch = rule.protocol === 'any' || rule.protocol === packet.protocol;
-        const portMatch = rule.port === 'any' || rule.port === packet.dstPort;
-        if (protoMatch && portMatch) {
-          return rule.action === 'allow'
-            ? { allowed: true, ruleId: rule.id }
-            : {
-                allowed: false,
-                ruleId: rule.id,
-                reason: `Blocked by Windows Firewall outbound rule "${rule.id}" (${packet.protocol}/${packet.dstPort}).`
-              };
-        }
-      }
-      return { allowed: true };
+      return evaluateFirewall(machine, 'outbound', packet.protocol, packet.dstPort);
     }
   };
 }

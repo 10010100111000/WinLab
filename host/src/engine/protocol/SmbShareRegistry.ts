@@ -32,9 +32,19 @@ export function smbServiceRunning(state: LabRuntimeState, service: SmbServiceIns
 }
 
 // Network delivery and access checks remain the responsibility of the SMB engine.
-export function reachableShares(state: LabRuntimeState, machineId: string): SmbShare[] {
+export function reachableShares(state: LabRuntimeState, machineId: string, userShares?: readonly SmbShare[]): SmbShare[] {
   const services = Object.values(state.services).filter((item): item is SmbServiceInstanceState =>
     item.hostMachineId === machineId && item.serviceType === 'smb');
   if (services.length !== 1 || !smbServiceRunning(state, services[0])) return [];
-  return registeredShares(state, machineId);
+  const base = registeredShares(state, machineId);
+  if (!userShares?.length) return base;
+  const seen = new Set(base.map(s => s.name.toUpperCase()));
+  const merged = [...base];
+  for (const share of userShares) {
+    if (!seen.has(share.name.toUpperCase())) {
+      merged.push(share);
+      seen.add(share.name.toUpperCase());
+    }
+  }
+  return merged;
 }

@@ -162,32 +162,7 @@
           continue;
         }
         try {
-          const status = await WS.directory.joinStatus();
-          let domainGuid, expectedRevision;
-          if (status.kind === 'account-provisioned') {
-            if (String(status.domainDnsName).toLowerCase() !== d.toLowerCase()) {
-              throw Object.assign(new Error('A different Domain Join operation is already prepared. Complete it before selecting another domain.'), { code: 'DOMAIN_JOIN_ALREADY_PREPARED' });
-            }
-            domainGuid = status.domainGuid;
-            expectedRevision = status.directoryRevision;
-          } else if (status.joined) {
-            throw Object.assign(new Error('This computer is already joined to ' + status.domainDnsName + '.'), { code: 'DOMAIN_JOIN_ALREADY_PREPARED' });
-          } else {
-            const preflight = await WS.directory.joinPreflight({ domainDnsName: d });
-            if (!preflight.readyForPreparation) throw new Error('The selected Domain Controller is not ready for a computer join.');
-            domainGuid = preflight.domainGuid;
-            expectedRevision = preflight.directoryRevision;
-            const prepared = await WS.directory.prepareJoin({ domainDnsName: d, expectedDomainGuid: domainGuid,
-              expectedRevision, username: username.value.trim(), password: password.value });
-            expectedRevision = prepared.directoryRevision;
-          }
-          const joined = await WS.directory.joinDomain({ domainDnsName: d, expectedDomainGuid: domainGuid,
-            expectedRevision, username: username.value.trim(), password: password.value });
-          if (!joined.joined || !joined.trustEstablished || joined.secureChannelState !== 'established') {
-            throw new Error('The Domain Join did not establish the machine secure channel.');
-          }
-          const local = WS.sys.setDomainMembership(d);
-          if (!local.ok) throw new Error(local.error);
+          await WS.domain.joinDomain({ domainName: d, username: username.value.trim(), password: password.value });
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'info',
             message: 'Welcome to the ' + d + ' domain.',
             detail: 'The computer must restart before the domain membership change takes effect.' });
@@ -202,7 +177,7 @@
       if (leavingDomain) {
         if (!((WS.directory.available()))) {
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes', icon: 'error',
-            message: 'Domain leave requires an active Hosted Directory connection.' });
+            message: 'Domain leave requires an active Directory connection.' });
           continue;
         }
         const username = F().text(), password = F().text({ password: true });
@@ -220,16 +195,7 @@
           continue;
         }
         try {
-          const status = await WS.directory.joinStatus();
-          if (!status.joined || !status.domainGuid || !Number.isSafeInteger(status.directoryRevision)) {
-            throw new Error('The current Domain membership or its revision could not be verified.');
-          }
-          const left = await WS.directory.leaveDomain({ domainDnsName: status.domainDnsName,
-            expectedDomainGuid: status.domainGuid, expectedRevision: status.directoryRevision,
-            username: username.value.trim(), password: password.value });
-          if (left.joined || left.trustEstablished) throw new Error('The Host did not confirm that this computer left the Domain.');
-          const local = WS.sys.leaveDomainMembership(newWg || 'WORKGROUP');
-          if (!local.ok) throw new Error(local.error);
+          await WS.domain.leaveDomain({ username: username.value.trim(), password: password.value, workgroup: newWg || 'WORKGROUP' });
           await WS.ui.msgbox({ title: 'Computer Name/Domain Changes',
             message: 'This computer has left the ' + s.domain + ' domain and joined the ' + (newWg || 'WORKGROUP') + ' workgroup.',
             detail: 'The computer must restart before the membership change takes effect.' });

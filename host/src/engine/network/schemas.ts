@@ -194,6 +194,7 @@ export const NetworkEngineRequestSchema = z.discriminatedUnion('operation', [
   z.object({ engine: z.literal('network'), operation: z.literal('arp.remove'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id, address: ipv4Text }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('arp.clear'), target: NetworkTargetSchema, arguments: z.object({ interfaceId: id.optional() }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('icmp.echo'), target: NetworkTargetSchema, arguments: z.object({ destination: ipv4Text, count: z.number().int().min(1).max(4).optional() }).strict() }),
+  z.object({ engine: z.literal('network'), operation: z.literal('tcp.probe'), target: NetworkTargetSchema, arguments: z.object({ destination: ipv4Text, port: z.number().int().min(1).max(65535) }).strict() }),
   z.object({ engine: z.literal('network'), operation: z.literal('topology.validate'), target: NetworkTargetSchema, arguments: EmptyArgsSchema })
 ]);
 

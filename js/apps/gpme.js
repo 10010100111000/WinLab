@@ -36,7 +36,7 @@
     return G.display(def, t.get(side, def.key));
   };
 
-  /* Hosted Administrative Templates adapter. The editor keeps a decoded view
+  /* Directory Administrative Templates adapter. The editor keeps a decoded view
    * of Registry.pol, but Host remains the only persistence authority. */
   const sameRegName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   function registryTypeFor(value) {
@@ -44,7 +44,7 @@
     if (typeof value === 'bigint') return 'REG_QWORD';
     return 'REG_SZ';
   }
-  function hostedOptionValue(op, raw) {
+  function policyOptionValue(op, raw) {
     if (op.type === 'number') {
       const value = Number(raw);
       if (!Number.isInteger(value) || (op.min != null && value < op.min) || (op.max != null && value > op.max)) {
@@ -58,10 +58,10 @@
       if (!choice) throw new Error('"' + raw + '" is not a valid choice for "' + op.label.replace(/:$/, '') + '".');
       return choice.value;
     }
-    if (op.type === 'list') throw new Error('This policy uses a list-based Registry.pol representation that is not supported by the first Hosted GP Editor release.');
+    if (op.type === 'list') throw new Error('This policy uses a list-based Registry.pol representation that is not supported by the GP Editor.');
     return raw == null ? '' : String(raw);
   }
-  function decodeHostedPolicySettings(side, entries) {
+  function decodePolicySettings(side, entries) {
     const settings = {};
     for (const def of CAT.settings.filter(item => item.side === side && item.kind === 'policy')) {
       const reg = CAT.splitReg(def.reg);
@@ -89,7 +89,7 @@
             const entry = entries.find(item => sameRegName(item.key, reg.key) && sameRegName(item.value, op.id));
             raw = entry ? entry.data : op.dflt;
           }
-          try { options[op.id] = hostedOptionValue(op, raw); }
+          try { options[op.id] = policyOptionValue(op, raw); }
           catch (_) { options[op.id] = op.dflt; }
         }
       }
@@ -97,7 +97,7 @@
     }
     return settings;
   }
-  function normalizeHostedPolicy(def, input) {
+  function normalizePolicy(def, input) {
     if (input == null) return null;
     if (!input || (input.state !== 'Enabled' && input.state !== 'Disabled')) {
       throw new Error('Select Not Configured, Enabled or Disabled.');
@@ -108,13 +108,13 @@
     }
     const options = {};
     for (const op of def.options || []) {
-      if (op.type === 'list') throw new Error('This policy uses a list-based Registry.pol representation that is not supported by the first Hosted GP Editor release.');
+      if (op.type === 'list') throw new Error('This policy uses a list-based Registry.pol representation that is not supported by the GP Editor.');
       const raw = input.options && Object.prototype.hasOwnProperty.call(input.options, op.id) ? input.options[op.id] : op.dflt;
-      options[op.id] = hostedOptionValue(op, raw);
+      options[op.id] = policyOptionValue(op, raw);
     }
     return { state: 'Enabled', options, comment: '' };
   }
-  function registryValuesForHostedPolicy(def, value) {
+  function registryValuesForPolicy(def, value) {
     if (!value) return [];
     const reg = CAT.splitReg(def.reg);
     if (value.state === 'Disabled') {
@@ -130,7 +130,7 @@
     }
     return entries;
   }
-  function createHostedPolicyTarget(gpoId, object, reads) {
+  function createDirectoryPolicyTarget(gpoId, object, reads) {
     const cache = {};
     const settings = {};
     for (const side of ['computer', 'user']) {
@@ -143,12 +143,12 @@
         gpcVersion: data.gpcVersion, gptIniVersion: data.gptIniVersion,
         fileVersion: data.fileVersion, sysvolReplicaVersion: data.sysvolReplicaVersion
       };
-      settings[side] = decodeHostedPolicySettings(side, entries);
+      settings[side] = decodePolicySettings(side, entries);
     }
     const displayName = object.attributes.displayName?.find(value => value.type === 'string')?.value || object.rdnValue;
     const state = { directoryRevision: reads.computer.directoryRevision };
     const target = {
-      kind: 'hosted',
+      kind: 'directory',
       id: gpoId,
       obj: object,
       title: 'Group Policy Management Editor',
@@ -159,7 +159,7 @@
         const def = CAT.get(side, key);
         if (!def || def.kind !== 'policy') return { ok: false, error: 'The selected setting is not a supported Administrative Template policy.' };
         let normalized;
-        try { normalized = normalizeHostedPolicy(def, input); }
+        try { normalized = normalizePolicy(def, input); }
         catch (cause) { return { ok: false, error: cause.message || 'The policy value is invalid.' }; }
         const reg = CAT.splitReg(def.reg);
         const hasListOption = (def.options || []).some(op => op.type === 'list');
@@ -168,7 +168,7 @@
         const isOwnedEntry = entry => sameRegName(entry.key, reg.key)
           && (ownedNames.has(String(entry.value).toLowerCase())
             || (normalized === null && hasListOption && /^\d+$/.test(String(entry.value))));
-        const replacementEntries = registryValuesForHostedPolicy(def, normalized);
+        const replacementEntries = registryValuesForPolicy(def, normalized);
         const nextEntries = [];
         let replacedAtOriginalPosition = false;
         for (const entry of cache[side].entries) {
@@ -251,8 +251,8 @@
       const v = t.get(side, def.key);
       state = v ? v.state : 'Not Configured';
       const radios = ['Not Configured', 'Enabled', 'Disabled'].map(s => field(s === 'Not Configured' ? 'notConfigured' : s.toLowerCase(), F.radio('gpme-state', s, state === s, { disabled: !!t.readOnly, onChange: on => { if (on) { state = s; paintOptions(); markDirty(); } } })));
-      const hostedComment = t.kind === 'hosted';
-      comment = field('comment', F.textarea({ value: v ? v.comment || '' : '', rows: 3, readOnly: !!t.readOnly || hostedComment }));
+      const readOnlyComment = t.kind === 'directory';
+      comment = field('comment', F.textarea({ value: v ? v.comment || '' : '', rows: 3, readOnly: !!t.readOnly || readOnlyComment }));
       comment.addEventListener('input', markDirty);
       optEls = {};
       const opts = h('div.gpme-opts');
@@ -274,7 +274,7 @@
       host.append(
         h('div.gpme-polhead', h('span', { html: ICON.setting }), h('span.gpme-pname', def.name), prev, next),
         h('div.gpme-top', h('div.gpme-radios', ...radios), h('div.gpme-right', h('div', 'Comment:'), comment,
-          hostedComment ? F.note('Per-policy comments are not stored in Registry.pol and are read-only in Hosted mode.') : null,
+          readOnlyComment ? F.note('Per-policy comments are not stored in Registry.pol and are read-only for directory GPOs.') : null,
           h('div', 'Supported on:'), h('div.gpme-supported', def.supported))),
         h('div.gpme-bottom', h('div', { style: 'flex:1;display:flex;flex-direction:column' }, h('div.gpme-cap', 'Options:'), opts), h('div', { style: 'flex:1;display:flex;flex-direction:column' }, h('div.gpme-cap', 'Help:'), h('div.gpme-help', def.explain))));
       paintOptions();
@@ -408,7 +408,7 @@
       if (computer.directoryRevision !== user.directoryRevision || object.directoryRevision !== computer.directoryRevision) {
         throw new Error('Group Policy changed while loading the editor. Open it again to refresh.');
       }
-      const editor = createHostedPolicyTarget(objectId, object.result, { computer, user });
+      const editor = createDirectoryPolicyTarget(objectId, object.result, { computer, user });
       editor.onChanged = opts.onChanged;
       return openEditor(editor, opts);
     } catch (cause) {
@@ -433,7 +433,7 @@
     const pathTo = id => { const out = []; for (let n = CAT.node(id.replace(/^gpme:/, '')); n; n = CAT.parent(n.id)) if (keep(n)) out.unshift('gpme:' + n.id); return ['gpme-root', ...out]; };
     /** Which catalog nodes this editor shows (the local GPO has no Policies/Preferences level; Starter GPOs only Administrative Templates). */
     function keep(n) {
-      if (t.kind === 'hosted') return /^[cu](?:\.pol)?$/.test(n.id) || /\.adm/.test(n.id);
+      if (t.kind === 'directory') return /^[cu](?:\.pol)?$/.test(n.id) || /\.adm/.test(n.id);
       if (t.kind === 'local') return !/^[cu]\.pol$/.test(n.id) && !/\.pref/.test(n.id) && !LOCAL_SKIP.has(n.id);
       return true;
     }
@@ -481,7 +481,7 @@
     mmc = WS.mmc.create({ app: 'gpme', title: t.title, icon: ICON.security, width: 1080, height: 680, treeWidth: 330, topics: ['gpo', 'gp', 'services'],
       select: 'gpme-root',
       nodes: () => [{ id: 'gpme-root', label: t.root, icon: t.kind === 'local' ? ICON.computer : ICON.setting, expanded: true, children: roots,
-        properties: t.kind === 'hosted' ? undefined : localProperties, view: { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => CAT.tree.filter(keep).map(n => ({ id: n.id, name: n.label, node: n })), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) } }],
+        properties: t.kind === 'directory' ? undefined : localProperties, view: { columns: [{ key: 'name', label: 'Name', width: 380 }], rows: () => CAT.tree.filter(keep).map(n => ({ id: n.id, name: n.label, node: n })), getId: r => r.id, icon: r => icon(r.node), multi: false, onActivate: r => ctl.open('gpme:' + r.id) } }],
       onClose: () => open.delete(t.id) });
     mmc.win.gpme = ctl;
     open.set(t.id, mmc.win);

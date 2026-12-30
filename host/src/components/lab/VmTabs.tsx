@@ -3,13 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { MachineRecord } from '../../types';
 import { ChevronDownIcon, FullscreenIcon, KeyboardIcon } from './icons';
 
-export type MachineMenuAction = 'save' | 'lock' | 'restart' | 'clipboard' | 'stop';
+export type MachineMenuAction = 'lock' | 'restart' | 'clipboard' | 'stop';
 
 interface VmTabsProps {
   machines: MachineRecord[];
   activeMachineId: string;
   disabled: boolean;
-  canSaveActive: boolean;
   canLockActive: boolean;
   onSelectMachine: (machineId: string) => void;
   onMachineAction: (machine: MachineRecord, action: MachineMenuAction) => void;
@@ -37,7 +36,6 @@ export function VmTabs({
   machines,
   activeMachineId,
   disabled,
-  canSaveActive,
   canLockActive,
   onSelectMachine,
   onMachineAction,
@@ -159,16 +157,6 @@ export function VmTabs({
             <b>{menuMachine.displayName}</b>
             <span>{powerStateText(menuMachine.powerState)}</span>
           </div>
-          <button
-            type="button"
-            disabled={menuMachine.id !== activeMachineId || !canSaveActive}
-            onClick={() => {
-              setMenuState(null);
-              onMachineAction(menuMachine, 'save');
-            }}
-          >
-            {t('Take snapshot')}
-          </button>
           <button
             type="button"
             disabled={menuMachine.id !== activeMachineId || !canLockActive}

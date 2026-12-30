@@ -37,7 +37,7 @@
 
   function launch(opts = {}) {
     const D = WS.directory;
-    const rootId = 'hosted-aduc-root';
+    const rootId = 'aduc-root';
     const dialogs = new Map();
     let mmc, snapshot = null, generation = 0, closed = false, loading = false;
     let message = 'Sign in with a domain account to read the directory.';
@@ -375,7 +375,7 @@
         for (const [index, ace] of projection.inherited[section].entries()) entries.push({ id: section + ':inherited:' + index, section, index, source: 'Inherited', ace });
       }
       const frame = WS.ui.modal({ title: advanced ? 'Advanced Security Settings for ' + o.rdnValue : o.rdnValue + ' - Security',
-        width: 780, className: 'w32-dlg hosted-aduc-security', closeValue: null });
+        width: 780, className: 'w32-dlg aduc-security', closeValue: null });
       frame.box.style.maxWidth = 'calc(100vw - 24px)';
       frame.box.style.maxHeight = 'calc(100vh - 48px)';
       frame.body.style.minHeight = '0';
@@ -404,7 +404,7 @@
         rows: () => entries, getId: row => row.id, multi: false, sortKey: null,
         onSelect: rows => select(rows[0]), onActivate: select
       });
-      list.el.classList.add('hosted-acl-entries');
+      list.el.classList.add('aduc-acl-entries');
       list.el.style.height = '205px';
       list.el.style.minHeight = '100px';
       const close = () => frame.close(null);
@@ -492,7 +492,7 @@
       const mask = maskField('effectiveMask', '0x00000020');
       const objectGuid = field('effectiveObjectTypeGuid', F.text());
       const checkResult = F.textarea({ rows: 4, readOnly: true });
-      checkResult.classList.add('hosted-effective-access-result');
+      checkResult.classList.add('aduc-effective-access-result');
       const check = action(async () => {
         ctx.guard();
         checkResult.value = 'Checking…';
@@ -655,7 +655,7 @@
       fileMenu: () => [{ label: 'Sign in…', action: signIn }, { label: 'Sign out', action: signOut }],
       onRefresh: refresh, onClose: () => { closed = true; ++generation; closeDialogs(); snapshot = null; unsubscribe(); }
     });
-    mmc.win.body.classList.add('hosted-aduc');
+    mmc.win.body.classList.add('aduc');
     const unsubscribe = D.subscribe(refresh);
     const controller = { mmc, refresh, locate };
     mmc.win.aduc = controller;

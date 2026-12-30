@@ -16,8 +16,8 @@
   }
   const defaultNetbios = domain => String(domain).split('.')[0].toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 15);
 
-  const promotionPending = () => (WS.sys.view().hostedPromotion?.status === 'pending');
-  let hostedPromotionBusy = false;
+  const promotionPending = () => (WS.sys.view().dcPromotion?.status === 'pending');
+  let dcPromotionBusy = false;
 
   /** The wizard's Prerequisites Check page: { errors[], warnings[] } */
   function prereqCheck(o = {}) {
@@ -72,7 +72,7 @@
     try {
       await WS.runtime.publishMachineFactsAndWait();
       const preflight = await WS.directory.preflight(request);
-      const pending = WS.sys.view().hostedPromotion;
+      const pending = WS.sys.view().dcPromotion;
       if (preflight.result.mode === 'resume') {
         const { domain, domainController: dc } = preflight.result;
         if (dc.promotionState === 'active' && !promotionPending()) {
@@ -102,8 +102,8 @@
   }
 
   async function installForest(o) {
-    if (hostedPromotionBusy) return { ok: false, code: 'PromotionInProgress', error: 'A promotion is already running.' };
-    hostedPromotionBusy = true;
+    if (dcPromotionBusy) return { ok: false, code: 'PromotionInProgress', error: 'A promotion is already running.' };
+    dcPromotionBusy = true;
     const administratorPassword = promotionAdministratorPassword();
     try {
       const check = await checkForestPrerequisites(o);
@@ -126,7 +126,7 @@
         dnsName: domain.dnsName, netbiosName: domain.netbiosName
       };
       WS.kvm.machine().setDomain(domain.dnsName);
-      WS.sys.update({ hostedPromotion: promotion });
+      WS.sys.update({ dcPromotion: promotion });
       WS.store.machineDomain('firewall').networkCategory = 'DomainAuthenticated';
       const netlogon = WS.svc.setStartup('Netlogon', 'Automatic');
       if (!netlogon.ok) throw new Error(netlogon.error);
@@ -180,12 +180,12 @@
 
       WS.features.completePostTask('adds');
       promotion.status = 'complete';
-      WS.sys.update({ hostedPromotion: promotion });
+      WS.sys.update({ dcPromotion: promotion });
       WS.sys.requireReboot('adds');
       WS.store.changed('system', 'features', 'services');
       if (await WS.store.save() === false) {
         promotion.status = 'pending';
-        WS.sys.update({ hostedPromotion: promotion, pendingReboot: WS.sys.view().pendingReboot.filter(tag => tag !== 'adds') });
+        WS.sys.update({ dcPromotion: promotion, pendingReboot: WS.sys.view().pendingReboot.filter(tag => tag !== 'adds') });
         throw new Error('The Host could not persist the completed Machine configuration. Resume promotion to verify the existing Forest.');
       }
       if (!o.noReboot) setTimeout(() => WS.shell.restart(), 0);
@@ -194,7 +194,7 @@
       WS.store.changed('system', 'services', 'firewall');
       return { ok: false, code: cause.code || 'PromotionFailed', error: cause.message || 'Host promotion failed.' };
     } finally {
-      hostedPromotionBusy = false;
+      dcPromotionBusy = false;
     }
   }
 
