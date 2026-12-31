@@ -175,8 +175,10 @@
       if (item) services[name] = { startup: item.startup, status: item.status };
     }
     return {
-      securityPolicy: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').policy),
-      userRights: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').userRights || {}),
+      // SECURITY-owned policy: capture the host projection/overrides,
+      // restore writes back through the host entry below.
+      securityPolicy: clonePolicyState(WS.sec.policy()),
+      userRights: clonePolicyState(WS.sec.userRights()),
       auditPolicy: clonePolicyState(WS.store.machineDomain('events') && WS.store.machineDomain('events').auditPolicy || {}),
       logs, services,
       system: { rdpEnabled: !!WS.sys.view().rdpEnabled, rdpNla: !!WS.sys.view().rdpNla },
@@ -189,11 +191,8 @@
     const gp = WS.store.machineDomain('gp');
     if (!gp.computerBaseline) gp.computerBaseline = captureHostedComputerBaseline();
     const baseline = gp.computerBaseline;
-    if (WS.store.machineDomain('security')) {
-      if (baseline.securityPolicy) WS.store.machineDomain('security').policy = clonePolicyState(baseline.securityPolicy);
-      WS.store.machineDomain('security').userRights = clonePolicyState(baseline.userRights || {});
-      WS.store.changed('security');
-    }
+    if (baseline.securityPolicy) WS.sec.setPolicy(clonePolicyState(baseline.securityPolicy));
+    WS.sec.replaceUserRights(clonePolicyState(baseline.userRights || {}));
     if (WS.store.machineDomain('events')) {
       WS.store.machineDomain('events').auditPolicy = clonePolicyState(baseline.auditPolicy || {});
       WS.store.changed('events');
@@ -448,12 +447,11 @@
   function applyComputer(rs, preserveUnspecified = false) {
     const S = k => (rs.settings[k] ? rs.settings[k].value : undefined);
     if (!WS.sys.isDC() && !WS.sys.view().domain) {
-      const p = WS.store.machineDomain('security').policy;
-      for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) p[f] = S(k);
-      WS.store.changed('security');
+      const update = {};
+      for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) update[f] = S(k);
+      if (Object.keys(update).length) WS.sec.setPolicy(update);
     }
-    const userRights = preserveUnspecified
-      ? clonePolicyState(WS.store.machineDomain('security').userRights || {}) : {};
+    const userRights = preserveUnspecified ? clonePolicyState(WS.sec.userRights()) : {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
@@ -468,8 +466,7 @@
         });
       }
     }
-    WS.store.machineDomain('security').userRights = userRights;
-    WS.store.changed('security');
+    WS.sec.replaceUserRights(userRights);
     const previousAuditPolicy = clonePolicyState(WS.store.machineDomain('events').auditPolicy || {});
     const auditPolicy = preserveUnspecified
       ? clonePolicyState(WS.store.machineDomain('events').auditPolicy || {}) : {};

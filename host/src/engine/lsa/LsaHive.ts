@@ -1,6 +1,8 @@
 import { RegistryHive, type HiveState, type RegistryKey } from '../objects/registry/RegistryHive';
 import type { RegistryValue } from '../objects/registry/RegistryValue';
-import { validateCachedLogon, validLsaSecretName, type CachedDomainLogonRecord } from './LsaPolicy';
+import { DEFAULT_LSA_ACCOUNT_POLICY, validateCachedLogon, validateStoredAccountPolicy,
+  validateUserRights, validLsaSecretName, type CachedDomainLogonRecord,
+  type LsaAccountPolicy, type LsaUserRights } from './LsaPolicy';
 
 /**
  * Dedicated LSA persistence over os.registry.security; NO second os.lsa slice.
@@ -50,6 +52,34 @@ export class LsaHive {
   replaceCachedLogonPolicyLimit(limit: number): void {
     this.set(['Policy'], 'CachedLogonsCount',
       {type:'REG_DWORD', data:Math.max(0, Math.min(50, Math.trunc(limit)))});
+  }
+
+  /** Local account (password/lockout) policy, owned by SECURITY. Absent
+   * means the defaults; the guest os.security slice is never consulted. */
+  accountPolicy(): LsaAccountPolicy {
+    const stored = this.value(['Policy'], 'AccountPolicy');
+    if (!stored) return { ...DEFAULT_LSA_ACCOUNT_POLICY };
+    if (stored.type !== 'REG_SZ') throw new Error('Corrupt LSA account policy type.');
+    return validateStoredAccountPolicy(JSON.parse(stored.data));
+  }
+
+  replaceAccountPolicy(policy: LsaAccountPolicy): void {
+    const checked = validateStoredAccountPolicy(policy);
+    this.set(['Policy'], 'AccountPolicy', {type:'REG_SZ', data:JSON.stringify(checked)});
+  }
+
+  /** User Rights Assignment overrides, owned by SECURITY. Absent means no
+   * overrides (TokenPolicy defaults apply at logon/token construction). */
+  userRights(): LsaUserRights {
+    const stored = this.value(['Policy'], 'UserRights');
+    if (!stored) return {};
+    if (stored.type !== 'REG_SZ') throw new Error('Corrupt LSA user rights type.');
+    return validateUserRights(JSON.parse(stored.data));
+  }
+
+  replaceUserRights(rights: LsaUserRights): void {
+    const checked = validateUserRights(rights);
+    this.set(['Policy'], 'UserRights', {type:'REG_SZ', data:JSON.stringify(checked)});
   }
 
   cachedLogons(): CachedDomainLogonRecord[] {

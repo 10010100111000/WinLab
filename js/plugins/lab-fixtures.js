@@ -7,9 +7,10 @@
   const system = () => WS.sec.systemIdentity();
 
   function seedPrivileges() {
-    const sec = WS.store.machineDomain('security');
-    sec.userRights ??= {};
-    sec.userRights.SeTimeZonePrivilege ??= ['*S-1-5-32-544', '*S-1-5-19'];
+    // User rights are SECURITY-owned; seed through the host entry only
+    // when no override exists yet (a student edit must survive).
+    if (!WS.sec.userRights().SeTimeZonePrivilege)
+      WS.sec.updateUserRights({ SeTimeZonePrivilege: ['*S-1-5-32-544', '*S-1-5-19'] });
   }
 
   function seedLogonTypes({ DEFAULT_LOGON_RIGHT_ASSIGNMENTS }) {
@@ -21,16 +22,18 @@
     if (!batch || !svc || !alice) throw new Error('Missing SAM principals for ' + WS.context.labId);
     const sec = WS.store.machineDomain('security');
     if (!sec.logonTypesSeeded) {
-      sec.userRights = { ...(sec.userRights || {}) };
+      const overrides = WS.sec.userRights();
+      const update = {};
       const seedRight = (name, sid) => {
-        const cur = Array.isArray(sec.userRights[name]) ? sec.userRights[name].slice()
+        const cur = Array.isArray(overrides[name]) ? overrides[name].slice()
           : (DEFAULT_LOGON_RIGHT_ASSIGNMENTS[name] || []).slice();
         if (!cur.some(x => String(x).replace(/^\*/, '').toLowerCase() === sid.toLowerCase()))
           cur.push('*' + sid);
-        sec.userRights[name] = cur;
+        update[name] = cur;
       };
       seedRight('SeBatchLogonRight', batch.sid);
       seedRight('SeServiceLogonRight', svc.sid);
+      WS.sec.updateUserRights(update);
       sec.logonTypesSeeded = true;
       WS.store.changed('security');
     }

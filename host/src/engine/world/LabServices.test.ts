@@ -9,6 +9,7 @@ import { UnifiedProvisioner } from '../provisioning/UnifiedProvisioner';
 import { InMemoryPersistenceDriver } from './PersistenceQueue';
 import type { WorldConfiguration } from './LabWorld';
 import { LabServices } from './LabServices';
+import { LsaProvider } from '../lsa/LsaProvider';
 
 describe('LabServices machine-bound clients', () => {
   it('authorizes before committing an interactive session and reuses it on unlock', async () => {
@@ -24,15 +25,19 @@ describe('LabServices machine-bound clients', () => {
     const login = { operation: 'interactive.logon', arguments: { ...credentials, username: '.\\labadmin' } };
     const sessions = () => services.lsassSessionEngine.listSessions(world.id, machine.id)
       .filter(item => item.logonType === 'Interactive');
-    machine.setExtensionState('os.security', { userRights: {
+    const lsa = new LsaProvider(machine);
+    lsa.replaceUserRights({
       SeInteractiveLogonRight: ['*S-1-5-32-544'], SeDenyInteractiveLogonRight: ['*S-1-5-11']
-    } });
+    });
     expect(await client.auth({ operation: 'local.authenticate', arguments: credentials })).toMatchObject({ ok: true });
     expect(await client.auth(login)).toMatchObject({ ok: false, error: { code: 'LOGON_TYPE_NOT_GRANTED' } });
     expect(sessions()).toHaveLength(0);
-    machine.setExtensionState('os.security', { userRights: { SeInteractiveLogonRight: [] } });
+    lsa.replaceUserRights({ SeInteractiveLogonRight: [] });
     expect((await client.auth(login)).ok).toBe(false);
+    // A guest os.security copy is not authority and must not reopen logon.
     machine.setExtensionState('os.security', { userRights: {} });
+    expect((await client.auth(login)).ok).toBe(false);
+    lsa.replaceUserRights({});
     const first = await client.auth(login);
     expect(first.ok).toBe(true);
     const { logonId } = first.result as { logonId: string };

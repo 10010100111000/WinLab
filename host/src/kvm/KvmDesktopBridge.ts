@@ -169,6 +169,18 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
           }, password, lsaProvider.cachedLogonPolicyLimit());
         }
       },
+      // Account policy / user rights live in the SECURITY container. The
+      // desktop gets frozen read projections; edits (secpol/gpedit/GPO
+      // application, lab fixtures) write only through these host entries.
+      securityPolicy: {
+        accountPolicy: () => Object.freeze(lsaProvider.accountPolicy()),
+        updateAccountPolicy: (update: Record<string, unknown>) =>
+          Object.freeze(lsaProvider.updateAccountPolicy(update)),
+        userRights: () => Object.freeze(Object.fromEntries(Object.entries(lsaProvider.userRights())
+          .map(([name, entries]) => [name, Object.freeze(entries)]))),
+        replaceUserRights: (rights: Record<string, string[]>) => lsaProvider.replaceUserRights(rights),
+        updateUserRights: (update: Record<string, string[] | null>) => lsaProvider.updateUserRights(update)
+      },
       machine, labId: world.id, capabilities: world.capabilities, registry, credentials,
       client: labServices.clientFor(machine), signal, decodeHttpResponse,
       flush: () => world.persistence.flush(),

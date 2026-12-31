@@ -4,16 +4,31 @@
   const WS = window.WS;
   const U = WS.util;
 
-  WS.store.init('security', s => {
-    s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
-    s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
-    if (!Number.isSafeInteger(s.security.policy.cachedLogonsCount)) s.security.policy.cachedLogonsCount = 10;
-  });
+  // Account policy and User Rights Assignment are owned by the host
+  // SECURITY container (WS.context.securityPolicy). The guest
+  // os.security slice keeps only lab-fixture flags; it is not policy
+  // authority and writing policy/userRights into it changes nothing.
 
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
   function policy() {
-    return WS.store.machineDomain('security').policy;
+    // Frozen read-only projection of the SECURITY account policy.
+    return WS.context.securityPolicy.accountPolicy();
+  }
+  function userRights() {
+    // Frozen User Rights Assignment overrides from SECURITY (absent
+    // rights use the host defaults; see effectiveUserRights()).
+    return WS.context.securityPolicy.userRights();
+  }
+  function replaceUserRights(rights) {
+    const result = WS.context.securityPolicy.replaceUserRights(rights || {});
+    WS.store.changed('security');
+    return result;
+  }
+  function updateUserRights(update) {
+    const result = WS.context.securityPolicy.updateUserRights(update || {});
+    WS.store.changed('security');
+    return result;
   }
   function checkPassword(pw, ctx = {}) {
     const p = policy();
@@ -1756,9 +1771,16 @@
       return { ...decision, logonType: LOGON_TYPES[typeName], logonTypeName: typeName,
         principalSid: identity?.uac?.currentToken?.principalSid };
     },
+    userRights, replaceUserRights, updateUserRights,
     setPolicy(props) {
-      const p = WS.store.machineDomain('security').policy;
-      for (const k of Object.keys(p)) if (k in props) p[k] = typeof p[k] === 'boolean' ? !!props[k] : Math.max(0, +props[k] || 0);
+      const booleans = new Set(['complexity', 'reversible']);
+      const fields = ['minLength', 'complexity', 'maxAgeDays', 'minAgeDays', 'history',
+        'lockoutThreshold', 'lockoutMinutes', 'lockoutWindowMinutes', 'reversible',
+        'cachedLogonsCount'];
+      const update = {};
+      for (const k of fields) if (k in props)
+        update[k] = booleans.has(k) ? !!props[k] : Math.max(0, +props[k] || 0);
+      WS.context.securityPolicy.updateAccountPolicy(update);
       WS.store.changed('security');
       return { ok: true };
     }

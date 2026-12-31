@@ -1,7 +1,8 @@
 import { ensureRegistryState } from '../objects/registry/RegistryEngine';
 import { loadSamFromHive } from '../sam/SamHive';
 import { interactiveGroups } from './InteractiveLogonPolicy';
-import { effectiveUserRights, type UserRights } from './TokenPolicy';
+import { effectiveUserRights } from './TokenPolicy';
+import { LsaProvider } from '../lsa/LsaProvider';
 import { logonLuid } from './LogonTokenFactory';
 import { GroupAttributes, PrivilegeAttributes, TokenAccess, isEnabledGroup,
   type AccessToken, type TokenHandle, type TokenKind, type TokenPrivilege, type IntegrityLevel } from './TokenManager';
@@ -104,7 +105,7 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
     });
   }
 
-  const rights = () => machine.getExtensionState<{ userRights?: UserRights }>('os.security')?.userRights ?? {};
+  const rights = () => new LsaProvider(machine).userRights();
   function privilegedOperation<T>(projection: object, call: (handle: TokenHandle) => T) {
     try {
       const handle = handles.get(projection);

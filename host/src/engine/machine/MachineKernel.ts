@@ -401,6 +401,13 @@ export class MachineKernel {
       if (key === 'os.settings' && value && typeof value === 'object' && 'adminPassword' in value) {
         delete value.adminPassword;
       }
+      if (key === 'os.security' && value && typeof value === 'object') {
+        // Account policy and user rights moved into the SECURITY hive;
+        // a legacy guest copy is discarded, never migrated or read back.
+        // Unrelated fixture flags in the slice are preserved.
+        delete (value as Record<string, unknown>).policy;
+        delete (value as Record<string, unknown>).userRights;
+      }
       this.persistentExtensions.set(key, value);
     }
   }

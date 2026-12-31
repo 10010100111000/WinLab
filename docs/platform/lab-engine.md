@@ -123,7 +123,7 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 ### 本地 SAM 与账户策略
 
 - 新建 SAM 时生成并持久化本机 SID。读档沿用已有 SID。用户与自定义组共享递增 RID，改名保留 SID，删除后重新创建分配新 RID。
-- `MachineSamEngine` 从目标机器的 `os.security.policy` 读取策略，以机器时钟判断密码期限和锁定窗口。失败记录与密码历史引用随本机账户持久化。管理工具只能获取投影，不能读取凭据引用或历史引用。
+- 本地账户策略（密码/锁定）与用户权利分配的唯一权威是目标机器 SECURITY 容器内的 LSA 策略（`LsaProvider`，`WinLab\LSA\Policy` 的 `AccountPolicy`/`UserRights`/`CachedLogonsCount`）；`MachineSamEngine` 改密校验、登录权利检查与 `LogonTokenFactory` 令牌特权都在登录/改密时读它，已发令牌不随策略变更。guest 只拿冻结只读投影，secpol/gpedit/GPO 应用与 lab fixture 经 host 入口（`WS.context.securityPolicy`）写入；guest `os.security` 只剩 fixture 标志，旧存档中的 `policy`/`userRights` 副本读档时丢弃、不迁移不回退。普通注册表 API 对 SECURITY 值一律遮蔽且拒绝写入。`MachineSamEngine` 以机器时钟判断密码期限和锁定窗口；失败记录与密码历史引用随本机账户持久化，管理工具只能获取投影，不能读取凭据引用或历史引用。
 - 用户改密通过 `machine.sam.user.change-password` 校验原密码、改密权、最短期限及历史。强制首次改密不受最短期限限制。管理员重置走 `machine.sam.user.set-password`，仍检查长度和复杂度。重置密码与解除锁定是独立操作。
 - 账户数据库的唯一权威是机器注册表 `os.registry` 的 sam Hive 容器（`HKLM\SAM\Domains\Account\Users\<RID hex>` 等键，`SamDatabase`/`SamHive` 负责加载、持久化与迁移）；SAMR 与注册表视图读同一容器，无双写。普通注册表写操作对 SAM/SECURITY 容器一律拒绝，账户只能经 SAMR 修改。`LabRecord.localSam` 只是读时投影（剥离凭据字段），供旧 checker/认证消费方使用，不是权威。
 - 新密码以真实 NT 哈希（NTOWFv1，MD4/UTF-16LE，16 字节）存于 SAM 容器内的用户键。旧账户的 SecretVault PBKDF2 验证器不可逆转、不能冒充 NTLM 材料；用户以原密码成功登录或改密时升级为 NT 哈希并退役旧验证器。不伪造 F/V 二进制记录。

@@ -1,8 +1,8 @@
 import { RegistryEngine } from '../objects/registry/RegistryEngine';
 import { SYSTEM } from '../objects/registry/RegistryAccess';
 import { cachedInteractiveLogon } from '../security/CachedInteractiveLogon';
-import { InteractiveLogonPolicy, type UserRights } from '../security/InteractiveLogonPolicy';
-import type { LocalAccountPolicy } from '../machine/LocalAccountPolicy';
+import { InteractiveLogonPolicy } from '../security/InteractiveLogonPolicy';
+import { LsaProvider } from '../lsa/LsaProvider';
 import type { LabPackageSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
 import { SecretVault } from '../../storage/SecretVault';
@@ -94,11 +94,13 @@ export class LabServices {
     this.secretVault = new SecretVault();
     this.kerberosKeyVault = new KerberosKeyVault();
     this.machineTrustVault = new MachineTrustVault();
-    const logonPolicy = new InteractiveLogonPolicy(id =>
-      world.requireMachine(id).getExtensionState<{ userRights?: UserRights }>('os.security')?.userRights ?? {});
+    // Account policy and user rights are owned by each machine's SECURITY
+    // container; a fresh provider per read can never serve a stale hive.
+    const lsa = (id: string) => new LsaProvider(world.requireMachine(id));
+    const logonPolicy = new InteractiveLogonPolicy(id => lsa(id).userRights());
     this.lsassSessionEngine = new LsassSessionEngine(Date.now, logonPolicy, ({ machineId }) => {
       const machine = world.requireMachine(machineId);
-      const rights = machine.getExtensionState<{ userRights?: UserRights }>('os.security')?.userRights;
+      const rights = new LsaProvider(machine).userRights();
       const registry = new RegistryEngine(machine);
       const path = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
       const caller = { subject: SYSTEM, userSid: null };
@@ -111,7 +113,7 @@ export class LabServices {
     this.machineStateEngine = new MachineStateEngine(repository);
     this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine, {
       now: id => world.requireMachine(id).clock.now().getTime(),
-      policy: id => world.requireMachine(id).getExtensionState<{ policy?: Partial<LocalAccountPolicy> }>('os.security')?.policy ?? {},
+      policy: id => lsa(id).accountPolicy(),
       machine: id => world.getMachine(id)
     });
     this.networkEngine = new NetworkEngine(repository, undefined, world.network);

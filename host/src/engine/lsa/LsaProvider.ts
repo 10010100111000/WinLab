@@ -1,7 +1,8 @@
 import type { MachineKernel } from '../machine/MachineKernel';
 import { ensureRegistryState } from '../objects/registry/RegistryEngine';
 import { LsaHive } from './LsaHive';
-import { cachedLogonLimit, type CachedDomainLogonRecord } from './LsaPolicy';
+import { cachedLogonLimit, normalizeAccountPolicyUpdate, validateUserRights,
+  type CachedDomainLogonRecord, type LsaAccountPolicyProjection, type LsaUserRights } from './LsaPolicy';
 
 /** Only this host service owns the simulated HKLM\SECURITY LSA data.
  * Regular RegistryEngine access is DACL protected, read-redacted and
@@ -25,6 +26,44 @@ export class LsaProvider {
     this.hive.replaceCachedLogonPolicyLimit(limit);
     return this.trimCachedDomainLogons(limit);
   }
+  /** Read-only account-policy projection for the guest and for SAM/token
+   * evaluation. Mutating the returned copy cannot write the authority. */
+  accountPolicy(): LsaAccountPolicyProjection {
+    return { ...this.hive.accountPolicy(), cachedLogonsCount: this.cachedLogonPolicyLimit() };
+  }
+  /** The only account-policy write path. A cachedLogonsCount change goes
+   * through the same SECURITY enforcement (trim) as GPO application. */
+  updateAccountPolicy(update: Record<string, unknown>): LsaAccountPolicyProjection {
+    const { cachedLogonsCount, ...rest } = update ?? {};
+    const fields = normalizeAccountPolicyUpdate(rest);
+    if (Object.keys(fields).length)
+      this.hive.replaceAccountPolicy({ ...this.hive.accountPolicy(), ...fields });
+    if (cachedLogonsCount !== undefined) {
+      if (typeof cachedLogonsCount !== 'number' || !Number.isFinite(cachedLogonsCount))
+        throw new TypeError('Invalid LSA account policy cachedLogonsCount');
+      this.applyCachedLogonPolicy(cachedLogonsCount);
+    }
+    return this.accountPolicy();
+  }
+
+  /** User Rights Assignment overrides (copy). Token construction and logon
+   * evaluation read this at logon time; issued tokens never change. */
+  userRights(): LsaUserRights { return this.hive.userRights(); }
+  replaceUserRights(rights: LsaUserRights): LsaUserRights {
+    this.hive.replaceUserRights(validateUserRights(rights));
+    return this.userRights();
+  }
+  /** Merge single-right changes (lab fixtures); a null value removes the
+   * override so the TokenPolicy default applies again. */
+  updateUserRights(update: Record<string, string[] | null>): LsaUserRights {
+    const next = this.userRights();
+    for (const [name, entries] of Object.entries(update ?? {})) {
+      if (entries === null) delete next[name];
+      else next[name] = entries;
+    }
+    return this.replaceUserRights(next);
+  }
+
   trimCachedDomainLogons(maximum: number): number {
     const list = this.cachedDomainLogons();
     const limit = cachedLogonLimit(maximum);
