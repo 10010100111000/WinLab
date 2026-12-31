@@ -73,13 +73,15 @@ input, textarea, select, button { font: inherit; color: inherit; }
 
 /* ---------- taskbar ---------- */
 /* Auto-hide (Windows 11 behaviour): only a 3px sliver stays at the bottom
-   edge; hovering the edge slides the bar up, moving away slides it back.
-   It stays up while it has focus or a Start menu / flyout / context menu
-   is open. */
+   edge; sweeping the edge slides the bar up at once, and it stays up
+   while hovered. Moving away hides it after a 300ms grace delay so
+   brief excursions do not make it jitter. Focus / open Start menu,
+   flyout or context menu also keep it up. */
 #taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--taskbar-h); display: flex; align-items: center; padding: 0 4px; background: var(--taskbar-bg); backdrop-filter: blur(30px) saturate(1.4); border-top: 1px solid rgba(0,0,0,.08); z-index: 9000;
-  transform: translateY(calc(100% - 3px)); transition: transform .25s ease; }
-#taskbar:hover, #taskbar:focus-within,
-#screen:has(.start-menu) #taskbar, #screen:has(.flyout) #taskbar, #screen:has(.menu.ctx) #taskbar { transform: translateY(0); }
+  transform: translateY(calc(100% - 3px)); transition: transform .25s ease .3s; }
+#taskbar:hover { transform: translateY(0); transition-delay: 0s; }
+#taskbar:focus-within,
+#screen:has(.start-menu) #taskbar, #screen:has(.flyout) #taskbar, #screen:has(.menu.ctx) #taskbar { transform: translateY(0); transition-delay: 0s; }
 .tb-btn { position: relative; width: 34px; height: 34px; margin: 0 2px; border-radius: 4px; display: grid; place-items: center; border: 0; background: transparent; }
 .tb-btn:hover { background: var(--hover); }
 .tb-btn.active-app { background: rgba(255,255,255,.6); }

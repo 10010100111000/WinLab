@@ -381,7 +381,7 @@
         cell(mbps(l ? l.net : 0), l ? l.net / 10 : 0));
       tr.addEventListener('mousedown', () => selectProc(n.id));
       tr.addEventListener('dblclick', () => { if (n.kind === 'window') switchTo(n); else if (hasKids) toggle(n.id); });
-      tr.addEventListener('contextmenu', e => { if (e.shiftKey) return; e.preventDefault(); e.stopPropagation(); selectProc(n.id); WS.ui.contextMenu(e.clientX, e.clientY, procMenu(n)); });
+      tr.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); selectProc(n.id); WS.ui.contextMenu(e.clientX, e.clientY, procMenu(n)); });
       return tr;
     }
     function selectProc(id) { tm.sel.processes = id; body.querySelectorAll('.tm-row').forEach(r => r.classList.toggle('sel', r.dataset.id === id)); setCommands(procCommands()); }
@@ -605,7 +605,7 @@
             h('span.tm-rowico', { html: n.icon }), h('span.tm-rowname', n.name + (n.count ? ` (${n.count})` : '')))),
           h('td.tm-statcol', ''), h('td.tm-num', { style: heat(l.cpu / 40) }, pct1(l.cpu)), h('td.tm-num', { style: heat(l.mem / 400000) }, mb(l.mem)), h('td.tm-num', { style: heat(l.disk / 10) }, mbs(l.disk)), h('td.tm-num', { style: heat(l.net / 10) }, mbps(l.net)));
         tr.addEventListener('mousedown', () => { tm.sel.users = n.id; body.querySelectorAll('.tm-row').forEach(r => r.classList.toggle('sel', r.dataset.id === n.id)); setCommands(userCommands()); });
-        tr.addEventListener('contextmenu', e => { if (e.shiftKey) return; e.preventDefault(); e.stopPropagation(); tm.sel.users = n.id; WS.ui.contextMenu(e.clientX, e.clientY, n.children ? userMenu(n) : (n.proc ? procMenu({ kind: 'process', proc: n.proc, name: n.name }) : [])); });
+        tr.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); tm.sel.users = n.id; WS.ui.contextMenu(e.clientX, e.clientY, n.children ? userMenu(n) : (n.proc ? procMenu({ kind: 'process', proc: n.proc, name: n.name }) : [])); });
         rows.push(tr);
         if (n.children && open) n.children.forEach(c => row(c, 1));
       };
@@ -697,7 +697,7 @@
         const g = prefs().cpuGraph === 'logical'
           ? h('div.tm-cores', ...tm.hist.cores.map(c => graph(c, COLORS.cpu, 100)))
           : graph(tm.hist.cpu, COLORS.cpu, 100);
-        g.addEventListener('contextmenu', e => { if (e.shiftKey) return; e.preventDefault(); WS.ui.contextMenu(e.clientX, e.clientY, [{ label: 'Change graph to', items: [
+        g.addEventListener('contextmenu', e => { e.preventDefault(); WS.ui.contextMenu(e.clientX, e.clientY, [{ label: 'Change graph to', items: [
           { label: 'Overall utilization', radio: true, checked: prefs().cpuGraph !== 'logical', action: () => { prefs().cpuGraph = 'overall'; renderPerformance(); } },
           { label: 'Logical processors', radio: true, checked: prefs().cpuGraph === 'logical', action: () => { prefs().cpuGraph = 'logical'; renderPerformance(); } }] }]); });
         return h('div', titleRow('CPU', 'Intel(R) Xeon(R) CPU E5-2673 v4 @ 2.30GHz'), axis('% Utilization', '100%'), g, axis('60 seconds', '0'),

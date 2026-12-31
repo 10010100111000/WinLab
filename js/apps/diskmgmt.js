@@ -721,7 +721,7 @@
       const hit = e => e.target.closest('[data-id]');
       el.addEventListener('pointerdown', e => { const t = hit(e); if (t && e.button <= 2) select(t.dataset.id); });
       el.addEventListener('dblclick', e => { const t = hit(e); if (t) activate(t.dataset.id); });
-      el.addEventListener('contextmenu', e => { if (e.shiftKey) return; e.preventDefault(); const t = hit(e); if (t) popup(t.dataset.id, e.clientX, e.clientY); });
+      el.addEventListener('contextmenu', e => { e.preventDefault(); const t = hit(e); if (t) popup(t.dataset.id, e.clientX, e.clientY); });
       el.addEventListener('keydown', e => {
         if (WS.ui.menusOpen()) return;
         if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && ctl.sel) {

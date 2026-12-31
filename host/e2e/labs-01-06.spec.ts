@@ -3379,3 +3379,94 @@ test('Start menu Run as administrator', async ({ page }) => {
   expect(colors["'alice'"]).toBeTruthy();
   expect(new Set([colors['Get-LocalUser'], colors['-Name'], colors["'alice'"]]).size).toBe(3);
 });
+
+test('right-click never leaks the browser menu inside the guest window', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openLab(page, 'windows-users-groups');
+
+  // Dispatch a real-shaped contextmenu (bubbles + composed, as the browser
+  // sends it) on a target and report whether anything prevented the
+  // browser menu. Guest handlers run first; the host display boundary
+  // must catch whatever they leave.
+  const prevented = (loc: Locator, shiftKey = false) => loc.evaluate((el, shift) => {
+    const e = new MouseEvent('contextmenu',
+      { bubbles: true, cancelable: true, composed: true, button: 2, shiftKey: shift });
+    el.dispatchEvent(e);
+    return e.defaultPrevented;
+  }, shiftKey);
+
+  // Desktop background: guest menu opens, browser menu suppressed.
+  expect(await prevented(page.locator('#desktop'))).toBe(true);
+  await expect(page.locator('.menu.ctx')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Shift+right-click is a guest right-click too, not a browser pass-through.
+  expect(await prevented(page.locator('#desktop'), true)).toBe(true);
+  await expect(page.locator('.menu.ctx')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Areas with no guest menu: taskbar, overlays layer, flyouts layer.
+  expect(await prevented(page.locator('#taskbar'))).toBe(true);
+  expect(await prevented(page.locator('#overlays'))).toBe(true);
+  expect(await prevented(page.locator('#flyouts'))).toBe(true);
+
+  // Inside an app window (no menu bound on the window body / terminal).
+  await openPowerShell(page);
+  expect(await prevented(page.locator('.win:visible').last())).toBe(true);
+  expect(await prevented(term(page))).toBe(true);
+  expect(await prevented(term(page).locator('.term-kbd'))).toBe(true);
+
+  // Start menu search input.
+  await revealTaskbar(page);
+  await page.locator('.tb-start').click();
+  const search = page.locator('.start-menu input');
+  await expect(search).toBeVisible({ timeout: 30_000 });
+  expect(await prevented(search)).toBe(true);
+  await page.locator('.tb-start').click();
+  await expect(page.locator('.start-menu')).toHaveCount(0);
+
+  // Real right-click on empty taskbar space still opens the guest menu.
+  await revealTaskbar(page);
+  const spacer = await page.locator('.tb-spacer').boundingBox();
+  if (!spacer) throw new Error('taskbar spacer not found');
+  await page.mouse.click(spacer.x + spacer.width / 2, spacer.y + spacer.height / 2,
+    { button: 'right' });
+  await expect(page.locator('.menu.ctx')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Host UI outside the guest window keeps the browser menu.
+  expect(await prevented(page.locator('.brand-name'))).toBe(false);
+});
+
+test('taskbar auto-hide reveals on sweep, hides after a grace delay', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openLab(page, 'windows-users-groups');
+  const screen = await page.locator('#screen').boundingBox();
+  if (!screen) throw new Error('guest screen not found');
+  const bottom = screen.y + screen.height;
+  const barTop = async () => (await page.locator('#taskbar').boundingBox())!.y;
+  const center = { x: screen.x + screen.width / 2, y: screen.y + screen.height / 2 };
+  const edge = { x: screen.x + screen.width / 2, y: bottom - 2 };
+
+  // Start hidden: only the 3px sliver shows.
+  await page.mouse.click(center.x, center.y);
+  await page.waitForTimeout(900);
+  expect(await barTop()).toBeGreaterThan(bottom - 6);
+
+  // Sweeping the sliver reveals the bar at once, no dwell needed.
+  await page.mouse.move(edge.x, edge.y);
+  await page.waitForTimeout(500);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+
+  // Hovering the bar itself keeps it up.
+  await page.mouse.move(edge.x, bottom - 20);
+  await page.waitForTimeout(800);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+
+  // Moving away hides it again, but only after the short grace delay.
+  await page.mouse.move(center.x, center.y);
+  await page.waitForTimeout(150);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+  await page.waitForTimeout(900);
+  expect(await barTop()).toBeGreaterThan(bottom - 6);
+});
