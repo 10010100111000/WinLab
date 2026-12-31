@@ -77,13 +77,18 @@
     return { principalSid, sids: sids.map(s => String(s).toUpperCase()), denyOnly };
   }
   WS.store.init('registry', state => { state.registry = { machine: {}, users: {}, audit: [] }; });
+  // Reads never provision, repair or recreate registry state. Provisioning is
+  // invoked explicitly once after SAM is ready during desktop startup.
   function ensureState() {
-    const state = WS.store.machineDomain('registry');
+    return WS.store.machineDomain('registry');
+  }
+  function initialize() {
+    const state = ensureState();
     if (!state.audit) state.audit = [];
     seedDefaults(state);
     seedLab08(state);
     seedLab16(state);
-    return state;
+    publish();
   }
   function resolve(path, opts) {
     if (typeof path !== 'string' || !path.trim()) throw new TypeError('A registry key path is required.');
@@ -137,7 +142,6 @@
     if (!entry && create) {
       entry = root[id] = { path: norm(ref.path), values: {}, security: defaultSecurity(ref) };
     }
-    if (entry && !entry.security) entry.security = defaultSecurity(ref);
     return { root, id, entry, state };
   }
   function ensureKeyPath(ref) {
@@ -158,15 +162,25 @@
       if (map && map.entry) chain.push(map.entry);
     }
     const target = chain[chain.length - 1];
-    if (target) { owner = target.security.owner; protectedFlag = !!target.security.protected; }
+    if (target) {
+      const descriptor = target.security || defaultSecurity(ref);
+      owner = descriptor.owner;
+      protectedFlag = !!descriptor.protected;
+    }
+    // A protected ancestor also stops inheritance from keys above it.
+    // The descendant still inherits inheritable ACEs below that boundary.
     const aces = [];
-    chain.forEach((entry, index) => {
+    let inheritanceStart = 0;
+    for (let index = 0; index < chain.length; index++) {
+      if (chain[index].security?.protected) inheritanceStart = index;
+    }
+    for (let index = inheritanceStart; index < chain.length; index++) {
       const isTarget = index === chain.length - 1;
-      if (!isTarget && protectedFlag) return;
-      for (const ace of entry.security.aces || []) {
+      const descriptor = chain[index].security || defaultSecurity(ref);
+      for (const ace of descriptor.aces || []) {
         aces.push({ sid: ace.sid, type: ace.type, rights: [...ace.rights], inherited: !isTarget });
       }
-    });
+    }
     if (!chain.length) {
       const d = defaultSecurity(ref);
       return { owner: d.owner, protected: false, aces: d.aces.map(a => ({ ...a, inherited: true })) };
@@ -231,7 +245,6 @@
       if (!keyExists(path, opts)) createKey(path, opts);
       requireAccess(path, 'SetValue', opts, 'setValue', name);
     }
-    const map = ensureKeyPath(ref);
     const valueName = String(name == null ? '' : name);
     const stored = clone(data);
     if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') {
@@ -239,7 +252,7 @@
     }
     if (type === 'REG_QWORD') {
       if (!(typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0)
-        && !(typeof stored === 'string' && /^\d+$/.test(stored))) throw new TypeError('REG_QWORD data must be a non-negative safe integer or decimal string.');
+        && !(typeof stored === 'string' && /^\d+$/.test(stored) && BigInt(stored) <= 0xffffffffffffffffn)) throw new TypeError('REG_QWORD data must be an unsigned 64-bit integer.');
     }
     if (type === 'REG_BINARY' && (!Array.isArray(stored) || stored.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255))) {
       throw new TypeError('REG_BINARY data must be an array of bytes.');
@@ -250,6 +263,9 @@
     if ((type === 'REG_SZ' || type === 'REG_EXPAND_SZ' || type === 'REG_LINK') && typeof stored !== 'string') {
       throw new TypeError(type + ' data must be a string.');
     }
+    // Validate before creating any keys: an invalid value cannot leave
+    // partially created ancestors in the persistent registry.
+    const map = ensureKeyPath(ref);
     map.entry.values[valueId(valueName)] = { name: valueName, type, data: stored };
     if (opts && opts.user) audit(ensureState(), 'setValue', path, valueName, true);
     WS.store.changed('registry'); publish();
@@ -258,14 +274,15 @@
   function getValue(path, name = '', opts) {
     if (opts && opts.user) requireAccess(path, 'QueryValues', opts, 'queryValue', name);
     const ref = resolve(path, opts), map = keyMap(ref, false);
-    let found = map && map.entry ? map.entry.values[valueId(name)] : null;
-    if (!found && ref.classes) {
+    let found = null;
+    if (ref.classes) {
       try {
         const userRef = { store: 'user', sid: currentSid(), path: ref.path };
         const um = keyMap(userRef, false);
         found = um && um.entry ? um.entry.values[valueId(name)] : null;
       } catch (e) { /* no interactive user: machine classes only */ }
     }
+    if (!found) found = map && map.entry ? map.entry.values[valueId(name)] : null;
     return found ? clone(found) : null;
   }
   function deleteValue(path, name = '', opts) {
@@ -296,7 +313,14 @@
     const ref = resolve(path, opts);
     if (ref.store === 'users-root') return true;
     const map = keyMap(ref, false);
-    return !!(map && (map.entry || !ref.path));
+    if (map && (map.entry || !ref.path)) return true;
+    if (ref.classes) {
+      try {
+        const user = keyMap({ store: 'user', sid: currentSid(), path: ref.path }, false);
+        return !!(user && (user.entry || !ref.path));
+      } catch (e) { /* no interactive user: machine classes only */ }
+    }
+    return false;
   }
   function listValues(path, opts) {
     if (opts && opts.user) requireAccess(path, 'QueryValues', opts, 'queryValues', '');
@@ -355,6 +379,7 @@
     if (opts && opts.user) requireAccess(path, 'WriteDac', opts, 'writeSecurity', '');
     const ref = resolve(path, opts);
     const map = ensureKeyPath(ref);
+    if (!map.entry.security) map.entry.security = defaultSecurity(ref);
     if (security.owner) map.entry.security.owner = security.owner;
     if (typeof security.protected === 'boolean') map.entry.security.protected = security.protected;
     if (Array.isArray(security.aces)) {
@@ -465,7 +490,9 @@
    * read the same real values instead of an empty tree. */
   let seeding = false;
   function seedDefaults(state) {
-    if (seeding) return;
+    // First installation only. Deleting a value/key persists across reads,
+    // desktop remounts and machine restarts.
+    if (seeding || state.seeded) return;
     const cv = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
     seeding = true; // before any getValue: it re-enters via ensureState
     try {
@@ -491,7 +518,6 @@
         setValue(lsaKey, 'Notification Packages', 'REG_MULTI_SZ', []);
       if (!getValue(lsaKey, 'RunAsPPL'))
         setValue(lsaKey, 'RunAsPPL', 'REG_DWORD', 0);
-      if (state.seeded && getValue(cv, 'UBR')) return;
       const m = WS.kvm && WS.kvm.machine ? WS.kvm.machine() : null;
       const ws = !!m && (m.kind === 'windows-workstation' || m.osProfileId === 'windows-11-workstation');
       if (!state.seeded) {
@@ -606,7 +632,7 @@
     } catch (e) { /* checker snapshot is best-effort */ }
   }
   WS.registry = Object.freeze({
-    types: Object.freeze([...TYPES]), currentUserSid: currentSid, resolve, createKey, setValue, getValue,
+    initialize, types: Object.freeze([...TYPES]), currentUserSid: currentSid, resolve, createKey, setValue, getValue,
     deleteValue, deleteKey, listValues, listSubKeys, keyExists, snapshotValue, restoreValue, listHives,
     getSecurity, setSecurity, accessAllowed, exportReg, importReg, publish,
     rights: Object.freeze(ALL_RIGHTS), rightSets: RIGHT_SETS

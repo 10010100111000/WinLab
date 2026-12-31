@@ -133,3 +133,9 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - 机器侧 `InteractiveLogonPolicy` 按登录目标展开组，再检查拒绝和允许交互式登录的用户权利。显式空允许列表拒绝所有人。成员机的 BUILTIN 来自本机 SAM，域控使用目录别名。仅新建 SAM 初始化 Users 的 INTERACTIVE 和 Authenticated Users 成员，已有成员关系原样保留。
 - 域登录只有在授权成功后才提交目录会话及 LSASS 登录会话。拒绝时撤销临时目录会话并清理本次 Kerberos 票据。离线验证读取机器持久化的缓存记录及当前 SAM，桌面不再自行登记 LSASS 会话。
 - 桌面 AuthenticationId 的高低位来自 LSASS 返回的登录 LUID。解锁核对原会话与主体后复用该 ID。非交互登录类型仍有各自的生命周期。
+
+### Registry 初始化与持久化行为
+
+- Windows 注册表基线与实验预设在桌面启动、SAM 可用后显式执行 `WS.registry.initialize()`，只对尚未初始化的机器域写入初始值；`getValue`、`keyExists`、`listValues` 等查询绝不补种已删除的键和值。
+- 注册表持久化事实仍由唯一的 MachineKernel `os.registry` 扩展域持有。Regedit、CMD 与 PowerShell 共享 `WS.registry`，不创建第二份权威存储。
+- 当前 JS 层的 DACL 与 HKCR 行为仍是过渡实现，尚无内核级句柄或统一 SRM；不得据此声称完整兼容 Windows。

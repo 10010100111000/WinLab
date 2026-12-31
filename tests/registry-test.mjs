@@ -14,7 +14,8 @@ function loadRegistry() {
   };
   vm.runInNewContext(source, { window: { WS }, structuredClone, JSON, Object, Array, String, Number, TypeError, Error });
   WS.store.init('registry', state => { state.registry = { machine: {}, users: {} }; });
-  return { WS, registry: WS.registry };
+  WS.registry.initialize();
+  return { WS, registry: WS.registry, state: domainState.registry };
 }
 
 test('creates hierarchical machine keys and performs case-insensitive typed value lookup', () => {
@@ -141,4 +142,54 @@ test('export/import merges and preserves types without deleting extra values', (
   assert.equal(registry.getValue('HKCU\\Software\\WinLab\\Registry', 'Theme').data, 'Blue');
   assert.equal(registry.getValue('HKCU\\Software\\WinLab\\Registry', 'Extra').data, 'keep');
   assert.equal(registry.getValue('HKCU\\Software\\WinLab\\Registry', 'LogPath').data, '%TEMP%\\WinLab.log');
+});
+
+test('registry queries and subsequent startup do not restore deleted LSA values or SAM keys', () => {
+  const { registry } = loadRegistry();
+  const lsa = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa';
+  assert.equal(registry.getValue(lsa, 'RunAsPPL').data, 0);
+  assert.equal(registry.deleteValue(lsa, 'RunAsPPL'), true);
+  assert.equal(registry.getValue(lsa, 'RunAsPPL'), null);
+  assert.equal(registry.keyExists('HKLM\\SAM'), true);
+  registry.deleteKey('HKLM\\SAM', true);
+  assert.equal(registry.keyExists('HKLM\\SAM'), false);
+  registry.initialize();
+  assert.equal(registry.getValue(lsa, 'RunAsPPL'), null);
+  assert.equal(registry.keyExists('HKLM\\SAM'), false);
+});
+
+test('invalid value data cannot create ancestors and QWORD is bounded to 64 bits', () => {
+  const { registry } = loadRegistry();
+  const path = 'HKLM\\SOFTWARE\\NewInvalidParent\\Child';
+  assert.throws(() => registry.setValue(path, 'Test', 'REG_DWORD', -1), /unsigned 32-bit/);
+  assert.equal(registry.keyExists('HKLM\\SOFTWARE\\NewInvalidParent'), false);
+  assert.throws(() => registry.setValue(path, 'Test', 'REG_QWORD', '18446744073709551616'), /unsigned 64-bit/);
+  assert.equal(registry.keyExists(path), false);
+  registry.setValue(path, 'Test', 'REG_QWORD', '18446744073709551615');
+  assert.equal(registry.getValue(path, 'Test').data, '18446744073709551615');
+});
+
+test('HKCR per-user values override machine classes consistently for query and enumeration', () => {
+  const { registry } = loadRegistry();
+  registry.setValue('HKLM\\SOFTWARE\\Classes\\WinLab.Test', 'Name', 'REG_SZ', 'machine');
+  registry.setValue('HKCU\\SOFTWARE\\Classes\\WinLab.Test', 'Name', 'REG_SZ', 'user');
+  registry.setValue('HKCU\\SOFTWARE\\Classes\\WinLab.UserOnly', 'Name', 'REG_SZ', 'only');
+  assert.equal(registry.getValue('HKCR\\WinLab.Test', 'Name').data, 'user');
+  assert.equal(registry.listValues('HKCR\\WinLab.Test')[0].data, 'user');
+  assert.equal(registry.keyExists('HKCR\\WinLab.UserOnly'), true);
+  assert.equal(registry.getValue('HKCR\\WinLab.UserOnly', 'Name').data, 'only');
+});
+
+test('protected ancestor stops inherited ACEs from its parent for deeper descendants', () => {
+  const { WS, registry } = loadRegistry();
+  const alice = 'S-1-5-21-100-200-300-1103';
+  WS.fs = { currentIdentity: () => ({ principalSid: alice, tokenSids: [alice, 'S-1-5-32-545'] }) };
+  const parent = 'HKLM\\SOFTWARE\\WinLab\\Boundary';
+  const child = parent + '\\Protected';
+  const grandchild = child + '\\Grandchild';
+  registry.createKey(grandchild);
+  registry.setSecurity(parent, { aces: [{ sid: alice, type: 'allow', rights: ['SetValue'] }] });
+  assert.equal(registry.accessAllowed(grandchild, 'SetValue', { user: true }), true);
+  registry.setSecurity(child, { protected: true, aces: [] });
+  assert.equal(registry.accessAllowed(grandchild, 'SetValue', { user: true }), false);
 });

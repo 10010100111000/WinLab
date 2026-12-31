@@ -5,6 +5,7 @@ on:
     branches:
       - feat/hosted-runtime-bootstrap
       - feat/directory-engine-rfc004
+      - fix/lab-simulation
     paths:
       - ".github/workflows/host-build.yml"
       - "host/**"
