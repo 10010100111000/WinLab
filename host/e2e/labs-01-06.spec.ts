@@ -751,3 +751,165 @@ test('Lab 07 services', async ({ page }) => {
   expect(out).toContain('BUILTIN\\Users:(RX)');
   await check(page, 'complete');
 });
+
+/* Lab 08: registry. Expected values per Microsoft docs:
+ * - reg query prints key path, then "name    TYPE    data"; DWORD as
+ *   0x<hex>; missing key/value errors and returns 1. [reg query]
+ * - HKCU is the caller's hive; HKU\<SID> reaches the same loaded hive.
+ * - New-ItemProperty -PropertyType DWord/ExpandString/MultiString/
+ *   Binary map to REG_DWORD/REG_EXPAND_SZ/REG_MULTI_SZ/REG_BINARY;
+ *   ExpandString expands on read, raw data keeps %TEMP%. [about_Registry_Provider]
+ * - Users have ReadKey on HKLM\SOFTWARE; SetValue/CreateSubKey need an
+ *   explicit grant. [Registry key security and access rights]
+ * - /reg:32 redirects HKLM\SOFTWARE to WOW6432Node. [WOW64 registry]
+ * - reg export/import merge; import does not delete extra values. */
+test('Lab 08 registry', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-registry');
+  await openPowerShell(page);
+
+  // Task 1: regedit GUI + reg query agree on CurrentBuild REG_SZ
+  await runPs(page, 'regedit');
+  const regWin = page.locator('.win:visible').filter({ hasText: /Registry Editor/ }).last();
+  await expect(regWin).toBeVisible({ timeout: 30_000 });
+  await expect(regWin.locator('.re-list')).toContainText('CurrentBuild', { timeout: 30_000 });
+  await expect(regWin.locator('.re-list')).toContainText('REG_SZ');
+  let out = await runPs(page, 'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v CurrentBuild');
+  expect(out).toMatch(/CurrentBuild\s+REG_SZ\s+26100/);
+  await check(page, 'Task 2');
+
+  // Task 2: alice HKCU Blue, bob Green, HKU\<SID> same hive
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasCmd = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    const win = termWindow(page, title);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const aliceCmd = await runasCmd('alice', 'WinLab-AliceReg');
+  await typeIn(page, 'WinLab-AliceReg', 'whoami /user & reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Blue /f & reg query "HKCU\\Software\\WinLab\\Registry" /v Theme');
+  await expect(aliceCmd).toContainText(/Theme\s+REG_SZ\s+Blue/, { timeout: 30_000 });
+  const bobCmd = await runasCmd('bob', 'WinLab-BobReg');
+  await typeIn(page, 'WinLab-BobReg', 'reg query "HKCU\\Software\\WinLab\\Registry" /v Theme & reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Green /f & reg query "HKCU\\Software\\WinLab\\Registry" /v Theme');
+  await expect(bobCmd).toContainText(/Theme\s+REG_SZ\s+Green/, { timeout: 30_000 });
+  await check(page, 'Task 3');
+
+  // Task 3: alice PowerShell typed values, raw vs expanded
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice powershell.exe');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  const alicePs = termWindow(page, /^Windows PowerShell$/);
+  await expect(alicePs).toContainText('PS C:\\Users\\alice>', { timeout: 30_000 });
+  await typeInWin(alicePs, "$p = 'HKCU:\\Software\\WinLab\\Registry'; New-Item -Path $p -Force | Out-Null; New-ItemProperty -Path $p -Name RetryCount -PropertyType DWord -Value 3 -Force | Out-Null; New-ItemProperty -Path $p -Name LogPath -PropertyType ExpandString -Value '%TEMP%\\WinLab.log' -Force | Out-Null; New-ItemProperty -Path $p -Name Servers -PropertyType MultiString -Value @('server01','server02') -Force | Out-Null; New-ItemProperty -Path $p -Name Marker -PropertyType Binary -Value ([byte[]](0x41,0x42)) -Force | Out-Null; Set-ItemProperty -Path $p -Name RetryCount -Value 10; $key = Get-Item -Path $p; $key.GetValueKind('LogPath'); $key.GetValue('LogPath', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $key.GetValue('LogPath')");
+  await expect(alicePs).toContainText('ExpandString', { timeout: 30_000 });
+  await expect(alicePs).toContainText('%TEMP%\\WinLab.log');
+  await expect(alicePs).toContainText(/AppData\\Local\\Temp\\WinLab\.log/);
+  await typeIn(page, 'WinLab-AliceReg', 'reg query "HKCU\\Software\\WinLab\\Registry" /v RetryCount');
+  await expect(aliceCmd).toContainText(/RetryCount\s+REG_DWORD\s+0xa/, { timeout: 30_000 });
+  await typeIn(page, 'WinLab-AliceReg', 'reg query "HKCU\\Software\\WinLab\\Registry"');
+  await expect(aliceCmd).toContainText(/Marker\s+REG_BINARY\s+4142/, { timeout: 30_000 });
+  await expect(aliceCmd).toContainText(/Servers\s+REG_MULTI_SZ\s+server01/);
+  await check(page, 'Task 4');
+
+  // Task 4: recursive/search, delete value keeps key, Mode cycle
+  await typeIn(page, 'WinLab-AliceReg', 'reg add "HKCU\\Software\\WinLab\\Registry\\Client" /v Enabled /t REG_DWORD /d 1 /f & reg query "HKCU\\Software\\WinLab\\Registry" /s /f Enabled /e & reg delete "HKCU\\Software\\WinLab\\Registry\\Client" /v Enabled /f & reg query "HKCU\\Software\\WinLab\\Registry\\Client" & reg add "HKCU\\Software\\WinLab\\Registry" /v Mode /t REG_SZ /d Test /f & reg delete "HKCU\\Software\\WinLab\\Registry" /v Mode /f');
+  await expect(aliceCmd).toContainText(/Enabled\s+REG_DWORD\s+0x1/, { timeout: 30_000 });
+  await check(page, 'Task 5');
+
+  // Task 5: admin creates Policy, alice denied, GUI grant SetValue,
+  // alice writes but cannot create subkey, revoke, denied again
+  // Elevate from the labadmin window (alice terminals are also open)
+  await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+  await psWin.locator('.term-kbd').press('Enter');
+  const uacYes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(uacYes).toBeVisible({ timeout: 30_000 });
+  await uacYes.click();
+  const elevWin = termWindow(page, /Administrator:.*PowerShell/);
+  await expect(elevWin).toBeVisible({ timeout: 30_000 });
+  const runElev = async (line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = elevWin.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  out = await runElev('reg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d ReadOnly /f');
+  expect(out).toContain('The operation completed successfully.');
+  await typeIn(page, 'WinLab-AliceReg', 'reg query "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy & reg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d Changed /f');
+  await expect(aliceCmd).toContainText(/Policy\s+REG_SZ\s+ReadOnly/, { timeout: 30_000 });
+  await expect(aliceCmd).toContainText('ERROR: Access is denied.');
+  // Grant via regedit Permissions dialog (UAC consent on apply)
+  await regWin.locator('.re-addr').fill('HKEY_LOCAL_MACHINE\\SOFTWARE\\WinLab\\Registry');
+  await regWin.locator('.re-addr').press('Enter');
+  await expect(regWin.locator('.re-list')).toContainText('Policy', { timeout: 30_000 });
+  const grantOrRevoke = async (grant: boolean) => {
+    await regWin.locator('.mb-item').filter({ hasText: /^Edit$/ }).first().dispatchEvent('pointerdown');
+    await page.locator('.menu-item').filter({ hasText: /Permissions/ }).first().click();
+    const dlg = page.locator('.dlg:visible').last();
+    await expect(dlg).toContainText('Permissions for Registry', { timeout: 30_000 });
+    if (grant) {
+      await dlg.getByRole('button', { name: 'Add...' }).click();
+      const pick = page.locator('.dlg:visible').last();
+      await pick.locator('input').last().fill('alice');
+      await pick.getByRole('button', { name: /^(OK|确定)$/ }).click();
+      const rights = page.locator('.dlg:visible').last();
+      await rights.locator('input').last().fill('SetValue');
+      await rights.getByRole('button', { name: /^(OK|确定)$/ }).click();
+      await expect(dlg).toContainText('SetValue', { timeout: 30_000 });
+    } else {
+      await dlg.locator('.re-row').filter({ hasText: /alice/ }).first().click();
+      await dlg.getByRole('button', { name: 'Remove' }).click();
+    }
+    await dlg.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    await expect(dlg).toHaveCount(0, { timeout: 30_000 });
+  };
+  await grantOrRevoke(true);
+  await typeIn(page, 'WinLab-AliceReg', 'reg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d Changed /f & reg add "HKLM\\SOFTWARE\\WinLab\\Registry\\Sub" /f & reg query "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy');
+  await expect(aliceCmd).toContainText(/Policy\s+REG_SZ\s+Changed/, { timeout: 30_000 });
+  await grantOrRevoke(false);
+  await typeIn(page, 'WinLab-AliceReg', 'reg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d Again /f');
+  await expect(aliceCmd).toContainText('ERROR: Access is denied.', { timeout: 30_000 });
+  out = await runElev("(Get-Acl 'HKLM:\\SOFTWARE\\WinLab\\Registry').Access | Format-Table IdentityReference,RegistryRights,AccessControlType,IsInherited -AutoSize | Out-String -Width 200");
+  expect(out).toContain('ReadKey');
+  await check(page, 'Task 6');
+
+  // Task 6: WOW64 views differ
+  out = await runElev('reg add "HKLM\\SOFTWARE\\WinLab\\Registry\\ViewDemo" /v Architecture /t REG_SZ /d Native64 /f /reg:64; reg add "HKLM\\SOFTWARE\\WinLab\\Registry\\ViewDemo" /v Architecture /t REG_SZ /d Compat32 /f /reg:32; reg query "HKLM\\SOFTWARE\\WinLab\\Registry\\ViewDemo" /v Architecture /reg:64; reg query "HKLM\\SOFTWARE\\WinLab\\Registry\\ViewDemo" /v Architecture /reg:32; [Environment]::Is64BitOperatingSystem; [Environment]::Is64BitProcess');
+  expect(out).toMatch(/Architecture\s+REG_SZ\s+Native64/);
+  expect(out).toMatch(/Architecture\s+REG_SZ\s+Compat32/);
+  await check(page, 'Task 7');
+
+  // Task 7: EventLog service config in registry
+  out = await runElev('sc.exe qc EventLog; reg query "HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog"');
+  expect(out).toMatch(/ImagePath\s+REG_EXPAND_SZ\s+.*svchost\.exe/);
+  expect(out).toMatch(/Start\s+REG_DWORD\s+0x2/);
+  expect(out).toContain('NT AUTHORITY\\LocalService');
+  await check(page, 'Task 8');
+
+  // Task 8: Run keys read-only, StartupExample is config only
+  out = await runElev('reg query "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /reg:64; reg query "HKLM\\SOFTWARE\\WinLab\\Registry\\StartupExample" /v ReportViewer');
+  expect(out).toContain('viewer.exe');
+  expect(out).not.toMatch(/Run\\ReportViewer/);
+  await check(page, 'Task 9');
+
+  // Task 9: export/import merge + Inventory investigation + denied write
+  await typeIn(page, 'WinLab-AliceReg', 'mkdir "%TEMP%\\WinLabRegistry" & reg export "HKCU\\Software\\WinLab\\Registry" "%TEMP%\\WinLabRegistry\\backup.reg" /y & reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Orange /f & reg add "HKCU\\Software\\WinLab\\Registry" /v Extra /t REG_SZ /d keep /f & reg import "%TEMP%\\WinLabRegistry\\backup.reg" & reg query "HKCU\\Software\\WinLab\\Registry" /v Theme & reg query "HKCU\\Software\\WinLab\\Registry" /v Extra');
+  await expect(aliceCmd).toContainText(/Theme\s+REG_SZ\s+Blue/, { timeout: 30_000 });
+  await expect(aliceCmd).toContainText(/Extra\s+REG_SZ\s+keep/);
+  await typeIn(page, 'WinLab-AliceReg', 'reg query "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v InventoryVersion /reg:64 & reg query "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v InventoryVersion /reg:32 & reg add "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v Count /t REG_DWORD /d 99 /f & reg query "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v Count');
+  await expect(aliceCmd).toContainText(/InventoryVersion\s+REG_SZ\s+64-bit/, { timeout: 30_000 });
+  await expect(aliceCmd).toContainText(/InventoryVersion\s+REG_SZ\s+32-bit/);
+  await expect(aliceCmd).toContainText(/Count\s+REG_DWORD\s+0x7/);
+  await check(page, 'complete');
+});

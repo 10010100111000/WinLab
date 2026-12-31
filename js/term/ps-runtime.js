@@ -273,7 +273,7 @@
       case 'string': return toStr(v);
       case 'bool': case 'boolean': return toBool(v);
       case 'char': return toStr(v).charAt(0);
-      case 'array': case 'object[]': case 'string[]': case 'int[]': { const a = toArray(v); return t === 'string[]' ? a.map(toStr) : t === 'int[]' ? a.map(x => cast('int', x)) : a; }
+      case 'array': case 'object[]': case 'string[]': case 'int[]': case 'byte[]': { const a = toArray(v); return t === 'string[]' ? a.map(toStr) : t === 'int[]' || t === 'byte[]' ? a.map(x => cast('int', x)) : a; }
       case 'hashtable': case 'collections.hashtable': if (v instanceof PSHashtable) return v; break;
       case 'ordered': if (v instanceof PSHashtable) return v; break;
       case 'pscustomobject': case 'psobject': case 'management.automation.pscustomobject':
@@ -299,7 +299,7 @@
   const STATICS = {
     math: { round: (x, d) => { const f = 10 ** (d || 0); return Math.round(toNum(x, 'System.Double') * f) / f; }, floor: x => Math.floor(toNum(x)), ceiling: x => Math.ceil(toNum(x)), abs: x => Math.abs(toNum(x)), max: (a, b) => Math.max(toNum(a), toNum(b)), min: (a, b) => Math.min(toNum(a), toNum(b)), pow: (a, b) => Math.pow(toNum(a), toNum(b)), sqrt: x => Math.sqrt(toNum(x)), truncate: x => Math.trunc(toNum(x)), pi: Math.PI, e: Math.E },
     datetime: { now: () => new Date(), today: () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, parse: s => cast('datetime', s) },
-    environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: true, processorcount: 4,
+    environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: true, is64bitprocess: true, processorcount: 4,
       // SpecialFolder paths derive from the same environment the session sees, so they follow the signed-in user
       getfolderpath: folder => {
         const env = WS.fs.env();
@@ -362,6 +362,7 @@
     readalltext: path => WS.fs.readFile(toStr(path))
   };
   STATICS['system.math'] = STATICS.math;
+  STATICS['microsoft.win32.registryvalueoptions'] = { none: 'None', donotexpandenvironmentnames: 'DoNotExpandEnvironmentNames' };
 
   function getProp(obj, name) {
     if (obj == null) return null;

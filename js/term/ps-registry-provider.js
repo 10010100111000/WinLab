@@ -4,6 +4,13 @@
   const WS = window.WS, PS = WS.ps, R = () => WS.registry;
   const { cmdlet, psobj } = PS;
   const lc = v => String(v == null ? '' : v).toLowerCase();
+  const U = { user: true };
+  const present = v => v && v.type === 'REG_EXPAND_SZ' && WS.fs && WS.fs.expandEnv
+    ? WS.fs.expandEnv(v.data) : v && v.data;
+  function denied(ctx, e, target) {
+    ctx.error({ message: e.message, category: 'PermissionDenied', target,
+      exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.RegistryProviderCommand' });
+  }
   function parse(raw, session) {
     const value = String(raw == null ? '' : raw).trim();
     const m = /^(HKLM|HKCU|HKU|HKCR|HKCC):(?:\\)?(.*)$/i.exec(value);
@@ -39,11 +46,11 @@
       const p = parse(raw, ctx.session);
       if (!p) return;
       if (!R().keyExists(p.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); return; }
-      const walk = path => R().listSubKeys(path).forEach(name => {
+      const walk = path => { let kids; try { kids = R().listSubKeys(path, U); } catch (e) { denied(ctx, e, path); return; } kids.forEach(name => {
         const child = path + '\\' + name;
         ctx.out(options && options.Name ? name : keyObject(p.hive, child));
         if (options && options.Recurse) walk(child);
-      });
+      }); };
       walk(p.full);
     }
   };
@@ -55,44 +62,46 @@
       for (const raw of p.Path || p.LiteralPath || []) {
         const parsed = parse(raw, ctx.session);
         if (!parsed || !R().keyExists(parsed.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
-        const values = R().listValues(parsed.full).filter(v => !p.Name || p.Name.some(n => lc(n) === lc(v.name)));
+        let values; try { values = R().listValues(parsed.full, U); } catch (e) { denied(ctx, e, raw); continue; } values = values.filter(v => !p.Name || p.Name.some(n => lc(n) === lc(v.name)));
         if (p.Name && !values.length) { error(ctx, 'Property ' + p.Name.join(', ') + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
-        if (p.ExpandProperty) values.forEach(v => ctx.out(v.data));
-        else { const out = {}; values.forEach(v => { out[v.name || '(default)'] = v.data; }); ctx.out(psobj('System.Management.Automation.PSCustomObject', out)); }
+        if (p.ExpandProperty) values.forEach(v => ctx.out(present(v)));
+        else { const out = {}; values.forEach(v => { out[v.name || '(default)'] = present(v); }); ctx.out(psobj('System.Management.Automation.PSCustomObject', out)); }
       }
     } });
   cmdlet({ name: 'Get-ItemPropertyValue', module: 'Microsoft.PowerShell.Management',
     params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', pos: 1, mandatory: true } },
     process(ctx, p) {
-      for (const raw of p.Path) { const x = parse(raw, ctx.session), v = x && R().getValue(x.full, p.Name);
-        if (!v) error(ctx, 'Property ' + p.Name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); else ctx.out(v.data); }
+      for (const raw of p.Path) { const x = parse(raw, ctx.session); let v = null; try { v = x && R().getValue(x.full, p.Name, U); } catch (e) { denied(ctx, e, raw); continue; }
+        if (!v) error(ctx, 'Property ' + p.Name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); else ctx.out(present(v)); }
     } });
   cmdlet({ name: 'Set-ItemProperty', module: 'Microsoft.PowerShell.Management', shouldProcess: true,
-    params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object', mandatory: true }, Type: {}, PassThru: { type: 'switch' } },
+    params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object[]', mandatory: true }, Type: {}, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       for (const raw of p.Path) {
         const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
         const old = R().getValue(x.full, p.Name);
         const type = String(p.Type || (old && old.type) || (typeof p.Value === 'number' ? 'REG_DWORD' : 'REG_SZ')).toUpperCase();
-        const data = type === 'REG_QWORD' ? String(p.Value) : p.Value;
+        const rawValue = Array.isArray(p.Value) && p.Value.length === 1 && type !== 'REG_MULTI_SZ' && type !== 'REG_BINARY' ? p.Value[0] : p.Value;
+        const data = type === 'REG_QWORD' ? String(rawValue) : rawValue;
         if (await ctx.confirm('Set Registry Value', raw + '\\' + p.Name)) {
-          try { const v = R().setValue(x.full, p.Name, type, data); if (p.PassThru) ctx.out(psobj('System.Management.Automation.PSCustomObject', { Name: v.name, Value: v.data, Type: v.type })); }
-          catch (e) { ctx.error({ message: e.message, category: 'InvalidArgument', target: p.Name, exception: 'ArgumentException', id: 'InvalidRegistryValue,Microsoft.PowerShell.Commands.SetItemPropertyCommand' }); }
+          try { const v = R().setValue(x.full, p.Name, type, data, U); if (p.PassThru) ctx.out(psobj('System.Management.Automation.PSCustomObject', { Name: v.name, Value: v.data, Type: v.type })); }
+          catch (e) { if (e.code === 'AccessDenied') denied(ctx, e, raw); else ctx.error({ message: e.message, category: 'InvalidArgument', target: p.Name, exception: 'ArgumentException', id: 'InvalidRegistryValue,Microsoft.PowerShell.Commands.SetItemPropertyCommand' }); }
         }
       }
     } });
   cmdlet({ name: 'New-ItemProperty', module: 'Microsoft.PowerShell.Management', shouldProcess: true,
-    params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object', mandatory: true }, PropertyType: { alias: ['Type'] }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
+    params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object[]', mandatory: true }, PropertyType: { alias: ['Type'] }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       for (const raw of p.Path) {
         const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
         if (R().getValue(x.full, p.Name) && !p.Force) { ctx.error({ message: 'The property ' + p.Name + ' already exists.', category: 'ResourceExists', target: p.Name, exception: 'IOException', id: 'PropertyAlreadyExists,Microsoft.PowerShell.Commands.NewItemPropertyCommand' }); continue; }
-        let type = String(p.PropertyType || (typeof p.Value === 'number' ? 'DWord' : 'String')).toUpperCase();
+        let type = String(p.PropertyType || (typeof (Array.isArray(p.Value) ? p.Value[0] : p.Value) === 'number' ? 'DWord' : 'String')).toUpperCase();
         type = ({ DWORD: 'REG_DWORD', QWORD: 'REG_QWORD', STRING: 'REG_SZ', EXPANDSTRING: 'REG_EXPAND_SZ', BINARY: 'REG_BINARY', MULTISTRING: 'REG_MULTI_SZ' })[type] || type;
-        const data = type === 'REG_QWORD' ? String(p.Value) : p.Value;
+        const rawValue = Array.isArray(p.Value) && p.Value.length === 1 && type !== 'REG_MULTI_SZ' && type !== 'REG_BINARY' ? p.Value[0] : p.Value;
+        const data = type === 'REG_QWORD' ? String(rawValue) : rawValue;
         if (await ctx.confirm('Create Registry Value', raw + '\\' + p.Name)) {
-          try { const v = R().setValue(x.full, p.Name, type, data); if (p.PassThru) ctx.out(psobj('Microsoft.Win32.RegistryKey', { Name: v.name, Value: v.data, Type: v.type })); }
-          catch (e) { ctx.error({ message: e.message, category: 'InvalidArgument', target: p.Name, exception: 'ArgumentException', id: 'InvalidRegistryValue,Microsoft.PowerShell.Commands.NewItemPropertyCommand' }); }
+          try { const v = R().setValue(x.full, p.Name, type, data, U); if (p.PassThru) ctx.out(psobj('Microsoft.Win32.RegistryKey', { Name: v.name, Value: v.data, Type: v.type })); }
+          catch (e) { if (e.code === 'AccessDenied') denied(ctx, e, raw); else ctx.error({ message: e.message, category: 'InvalidArgument', target: p.Name, exception: 'ArgumentException', id: 'InvalidRegistryValue,Microsoft.PowerShell.Commands.NewItemPropertyCommand' }); }
         }
       }
     } });
@@ -103,7 +112,7 @@
         const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
         for (const name of p.Name) {
           if (!R().getValue(x.full, name)) { error(ctx, 'Property ' + name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
-          if (await ctx.confirm('Remove Registry Value', raw + '\\' + name)) R().deleteValue(x.full, name);
+          if (await ctx.confirm('Remove Registry Value', raw + '\\' + name)) { try { R().deleteValue(x.full, name, U); } catch (e) { denied(ctx, e, raw); } }
         }
       }
     } });
