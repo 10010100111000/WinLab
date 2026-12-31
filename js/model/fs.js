@@ -384,6 +384,28 @@ loopback                 127
       ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
     root.children['winlab-dacl'] = dir;
   }
+  /** Lab 17 (windows-sacl) seed: C:\WinLab-Audit teaching files.
+   *  report/quiet/practice share one DACL (alice read-only, bob read+
+   *  write, completed in ensureLabFixtures once SAM resolves);
+   *  practice carries preset audit ACEs, report starts with none (the
+   *  learner adds them), quiet never gets one. Parent lets Users
+   *  traverse/read attributes, not delete children. */
+  function seedSaclLab(root) {
+    const file = (name, content) => {
+      const f = F(name, content);
+      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
+        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')], saclProtected: true, sacl: [] };
+      return f;
+    };
+    const dir = D('WinLab-Audit',
+      file('report.txt', 'Quarterly report\r\n'),
+      file('quiet.txt', 'Quiet document.\r\n'),
+      file('practice.txt', 'Practice report.\r\n'));
+    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', false, false)], saclProtected: true, sacl: [] };
+    root.children['winlab-audit'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -396,6 +418,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-privileges') seedPrivilegeLab(c);
     if (WS.context && WS.context.labId === 'windows-security-descriptor') seedSdLab(c);
     if (WS.context && WS.context.labId === 'windows-dacl') seedDaclLab(c);
+    if (WS.context && WS.context.labId === 'windows-sacl') seedSaclLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -773,7 +796,7 @@ loopback                 127
     const aces = (security.aces || []).map(ace =>
       `(${ace.type === 'deny' ? 'D' : 'A'};${flags(ace)};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
     const sacl = (security.sacl || []).map(ace =>
-      `(AU;${flags(ace)}${ace.type === 'failure' ? 'FA' : 'SA'};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
+      `(AU;${flags(ace)}${ace.type === 'both' ? 'SAFA' : ace.type === 'failure' ? 'FA' : 'SA'};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
     return `O:${security.owner || 'S-1-5-32-544'}G:${security.group || 'S-1-5-32-544'}D:${security.protected ? 'P' : ''}${aces}`
       + (sacl || security.saclProtected ? `S:${security.saclProtected ? 'P' : ''}${sacl}` : '');
   }
@@ -842,25 +865,8 @@ loopback                 127
   function sdAccessHook(path, right, ok) {
     if (!isSdPath(path)) return;
     recordSd(right === 'write' ? 'write' : 'read', path, ok);
-    if (!ok || right !== 'read') return;
-    try {
-      const w = walk(path);
-      const sacl = (w.node && w.node.security && w.node.security.sacl) || [];
-      const token = tokenOf(currentIdentity());
-      const match = sacl.some(a => a.type === 'success' && aceCovers(a, 'read')
-        && token.enabled.has(String(a.sid).toLowerCase()));
-      if (!match || !WS.evt || !WS.evt.audit) return;
-      const id = currentIdentity() || {};
-      WS.evt.audit(4663, 'File System', 'An attempt was made to access an object.', [
-        ['Object', [['Object Server', 'Security'], ['Object Type', 'File'],
-          ['Object Name', path], ['Handle ID', '0x0']]],
-        ['Access Request Information', [['Accesses', 'ReadData (or ListDirectory)'],
-          ['Access Mask', '0x1']]],
-        ['Subject', [['Security ID', id.principalSid || '-'],
-          ['Account Name', id.principalName || id.user || '-']]]
-      ], 'success');
-      publishSdLab();
-    } catch (e) { /* audit emission best-effort */ }
+    // 4663 generation itself lives in the shared SACL audit engine
+    // (saclAccessHook); this hook only records the Lab 15 operation.
   }
   const SDDL_ALIASES = { BA: 'S-1-5-32-544', BU: 'S-1-5-32-545', SY: 'S-1-5-18',
     WD: 'S-1-1-0', AU: 'S-1-5-11', CO: 'S-1-3-0', BG: 'S-1-5-32-546',
@@ -1160,6 +1166,110 @@ loopback                 127
     if (!isDaclPath(path)) return;
     recordDacl(right === 'write' ? 'write' : 'read', path, ok);
   }
+
+  /* ---------------- SACL object-access auditing (Lab 17) ----------------
+   * Real audit generation: an event is written only when the File
+   * System advanced audit subcategory allows the outcome AND a SACL
+   * audit ACE on the object matches the subject (principal or any
+   * token group SID, deny-only included — auditing records the
+   * subject, it does not grant) and the requested access mask.
+   * Handle request -> 4656 (success or failure); actual use of a
+   * granted right -> 4663 (success only, never for a denial);
+   * DACL change -> 4670 when a success WRITE_DAC audit ACE matches.
+   * The SACL never changes the DACL decision. */
+  const AUDIT_MASKS = { read: 0x1, write: 0x2, append: 0x6, delete: 0x10000, writeDac: 0x40000 };
+  const AUDIT_ACCESS_NAMES = { read: 'ReadData (or ListDirectory)',
+    write: 'WriteData (or AddFile)', append: 'WriteData (or AddFile)\n\t\t\t\tAppendData (or AddSubdirectory or CreatePipeInstance)',
+    delete: 'DELETE', writeDac: 'WRITE_DAC' };
+  const saclAudit = [];
+  const isSaclPath = path => /^C:\\WinLab-Audit\\/i.test(String(path || ''));
+  function publishSaclLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-sacl') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const rawSec = name => {
+        try { const w = walk('C:\\WinLab-Audit\\' + name); return w.node ? JSON.parse(JSON.stringify(w.node.security || null)) : null; }
+        catch (e) { return null; }
+      };
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      let events = [];
+      try {
+        events = (WS.evt.list('Security') || [])
+          .filter(e => [4656, 4663, 4670].includes(e.id))
+          .map(e => ({ id: e.id, record: e.record, level: e.level, message: e.message, data: e.data || null }));
+      } catch (e) {}
+      m.setVolatile('lab.sacl', { audit: saclAudit.slice(-400), users, events,
+        policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
+        report: rawSec('report.txt'), quiet: rawSec('quiet.txt'), practice: rawSec('practice.txt') });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordSacl(action, detail, ok, extra) {
+    if (!WS.context || WS.context.labId !== 'windows-sacl') return;
+    const id = currentIdentity() || {};
+    const token = id.uac && id.uac.currentToken;
+    saclAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
+      isElevated: !!(token && token.isElevated),
+      policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
+      ...(extra || {}) });
+    if (saclAudit.length > 600) saclAudit.splice(0, saclAudit.length - 600);
+    publishSaclLab();
+  }
+  /** Matching audit ACEs for this subject/outcome/mask, or []. */
+  function auditMatches(node, outcome, mask) {
+    const sacl = (node && node.security && node.security.sacl) || [];
+    if (!sacl.length) return [];
+    const token = tokenOf(currentIdentity());
+    return sacl.filter(ace => !ace.io
+      && (ace.type === outcome || ace.type === 'both')
+      && token.all.has(String(ace.sid).toLowerCase())
+      && (aceMask(ace.rights) & mask) !== 0);
+  }
+  /** Emit the object-access audit event for one phase of an operation.
+   *  Returns the event id written, or null when policy/ACE do not match. */
+  function emitObjectAudit(path, node, right, ok, phase) {
+    try {
+      if (!node || !node.security || !WS.evt || !WS.evt.audit) return null;
+      const outcome = ok ? 'success' : 'failure';
+      const mask = AUDIT_MASKS[right] || 0x1;
+      if (!auditMatches(node, outcome, mask).length) return null;
+      const id = currentIdentity() || {};
+      const eventId = phase === 'use' ? 4663 : 4656;
+      const entry = WS.evt.audit(eventId, 'File System',
+        eventId === 4663 ? 'An attempt was made to access an object.'
+          : 'A handle to an object was requested.', [
+          ['Object', [['Object Server', 'Security'], ['Object Type', 'File'],
+            ['Object Name', path], ['Handle ID', ok ? '0x4a8' : '0x0']]],
+          ['Access Request Information', [['Accesses', AUDIT_ACCESS_NAMES[right] || right],
+            ['Access Mask', '0x' + mask.toString(16)]]]
+        ], outcome, {
+          SubjectUserSid: id.principalSid || '-', SubjectUserName: id.principalName || id.user || '-',
+          SubjectDomainName: WS.sys.name, ObjectType: 'File', ObjectName: path,
+          HandleId: ok ? '0x4a8' : '0x0', AccessMask: '0x' + mask.toString(16),
+          AccessList: AUDIT_ACCESS_NAMES[right] || right,
+          ProcessName: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+        });
+      return entry ? eventId : null;
+    } catch (e) { return null; }
+  }
+  /** Hook for Lab 17 fixture operations: record the real operation
+   *  (with the policy in force and events it produced) for the
+   *  checker, and generate audit events through the engine above. */
+  function saclAccessHook(path, right, ok, node) {
+    const events = [];
+    if (node) {
+      const req = emitObjectAudit(path, node, right, ok, 'request');
+      if (req) events.push(req);
+      if (ok) {
+        const use = emitObjectAudit(path, node, right, true, 'use');
+        if (use) events.push(use);
+      }
+    }
+    if (isSaclPath(path))
+      recordSacl(right === 'read' ? 'read' : 'write', path, ok, { right, events });
+    if (events.length) { publishSaclLab(); publishSdLab(); publishDaclLab(); }
+    return events;
+  }
   const samUser = name => WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === name);
   const samGroup = name => WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === name);
   /** Token facts for a fixture subject from real SAM membership. */
@@ -1265,9 +1375,39 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (!w.node.security) w.node.security = securityOf(path, cwd).security;
     requireAccess(w.node, 'writeDac', w.p);
+    const oldSddl = sddlOf(w.node.security);
+    const oldDacl = JSON.stringify({ owner: w.node.security.owner,
+      protected: w.node.security.protected, aces: w.node.security.aces });
     change(w.node, w);
     propagateInheritance(w.node);
     changed();
+    const newSddl = sddlOf(w.node.security);
+    const newDacl = JSON.stringify({ owner: w.node.security.owner,
+      protected: w.node.security.protected, aces: w.node.security.aces });
+    // 4670: permissions changed, when the DACL really changed, a
+    // success WRITE_DAC audit ACE matches the actor and the File
+    // System subcategory allows success auditing.
+    let event4670 = null;
+    if (oldDacl !== newDacl && auditMatches(w.node, 'success', AUDIT_MASKS.writeDac).length) {
+      const id = currentIdentity() || {};
+      const entry = WS.evt.audit(4670, 'File System',
+        'Permissions on an object were changed.', [
+          ['Object', [['Object Server', 'Security'], ['Object Type', 'File'],
+            ['Object Name', fmt(w.p)], ['Handle ID', '0x4a8']]],
+          ['Permissions Change', [['Original Security Descriptor', oldSddl],
+            ['New Security Descriptor', newSddl]]]
+        ], 'success', {
+          SubjectUserSid: id.principalSid || '-', SubjectUserName: id.principalName || id.user || '-',
+          SubjectDomainName: WS.sys.name, ObjectType: 'File', ObjectName: fmt(w.p),
+          HandleId: '0x4a8', AccessMask: '0x40000', OldSd: oldSddl, NewSd: newSddl,
+          ProcessName: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+        });
+      if (entry) event4670 = 4670;
+    }
+    if (isSaclPath(fmt(w.p)) && oldSddl !== newSddl)
+      recordSacl('security-edit', fmt(w.p), true,
+        { events: event4670 ? [event4670] : [], oldSddl, newSddl });
+    else if (event4670) publishSaclLab();
     return w.node.security;
   }
 
@@ -1342,8 +1482,13 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
-    if (!backupIntentAllowed(opts.access === 'write' ? 'write' : 'read', opts))
-      requireAccess(w.node, opts.access === 'write' ? 'write' : 'read', w.p);
+    const openRight = opts.access === 'write' ? 'write' : 'read';
+    if (!backupIntentAllowed(openRight, opts) && !accessAllowed(w.node, openRight)) {
+      emitObjectAudit(fmt(w.p), w.node, openRight, false, 'request');
+      if (isSaclPath(fmt(w.p))) recordSacl('handle-open', fmt(w.p), false, { right: openRight, events: [] });
+    }
+    if (!backupIntentAllowed(openRight, opts))
+      requireAccess(w.node, openRight, w.p);
     requireSharing(path, cwd, opts.access === 'write' ? 'write' : 'read');
     const handle = { id: ++handleSeq, path: full(path, cwd), access: opts.access || 'read',
       share: opts.share || 'None', ownerPid: opts.ownerPid || null };
@@ -1353,6 +1498,10 @@ loopback                 127
     if (WS.proc && WS.proc.recordEvent) WS.proc.recordEvent({ type: 'file-handle-open',
       path: handle.path, share: handle.share, ownerPid: handle.ownerPid });
     if (isDaclPath(handle.path)) recordDacl('handle-open', handle.path, true);
+    // Opening a handle is a request (4656), not yet a use (4663).
+    const reqEvent = emitObjectAudit(handle.path, w.node, openRight, true, 'request');
+    if (isSaclPath(handle.path))
+      recordSacl('handle-open', handle.path, true, { right: openRight, events: reqEvent ? [reqEvent] : [] });
     return handle;
   }
   function closeHandle(handle) {
@@ -1382,6 +1531,9 @@ loopback                 127
     const i = offset || 0;
     const value = i < bytes.length ? bytes[i] : -1;
     if (isDaclPath(handle.path)) recordDacl('handle-read', handle.path, value >= 0);
+    const useEvent = emitObjectAudit(handle.path, w.node, 'read', true, 'use');
+    if (isSaclPath(handle.path))
+      recordSacl('handle-read', handle.path, value >= 0, { right: 'read', events: useEvent ? [useEvent] : [] });
     return value;
   }
   function readFile(path, cwd, opts = {}) {
@@ -1393,6 +1545,8 @@ loopback                 127
       sdAccessHook(fmt(w.p), 'read', false);
     if (isDaclPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
       daclAccessHook(fmt(w.p), 'read', false);
+    if (!backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+      saclAccessHook(fmt(w.p), 'read', false, w.node);
     if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
     if (!opts.handle) requireSharing(path, cwd, 'read');
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
@@ -1405,6 +1559,7 @@ loopback                 127
     w.node.accessed = new Date().toISOString(); // last-access time; not a persisted change on its own
     sdAccessHook(fmt(w.p), 'read', true);
     daclAccessHook(fmt(w.p), 'read', true);
+    saclAccessHook(fmt(w.p), 'read', true, w.node);
     return text;
   }
   /** The file's streams for Get-Item -Stream: the default stream first (':$DATA'), then named streams. */
@@ -1473,6 +1628,8 @@ loopback                 127
       sdAccessHook(fmt(w.p), 'write', false);
     if (w.node && isDaclPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
       daclAccessHook(fmt(w.p), 'write', false);
+    if (w.node && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+      saclAccessHook(fmt(w.p), opts.append ? 'append' : 'write', false, w.node);
     if (w.node && !backupIntentAllowed('write', opts)) requireAccess(w.node, 'write', w.p);
     if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
@@ -1497,6 +1654,7 @@ loopback                 127
     touch(node);
     changed();
     daclAccessHook(fmt(w.p), 'write', true);
+    if (w.node) saclAccessHook(fmt(w.p), opts.append ? 'append' : 'write', true, node);
     return stat(path, cwd);
   }
   /** Drop one directory entry's claim on a shared record; the record goes when its last name does. */
@@ -1764,6 +1922,10 @@ loopback                 127
       if (!rootNode) return;
       if (!rootNode.children['winlab-sd']) { seedSdLab(rootNode); changed(); }
       const dir = rootNode.children['winlab-sd'];
+      // Lab 15 fixture policy: File System success auditing on.
+      try {
+        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 1);
+      } catch (e) {}
       if (dir.labSeeded) { publishSdLab(); return; }
       const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
       const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
@@ -1815,6 +1977,40 @@ loopback                 127
         ace(readers.sid, 'R'), ace(bob.sid, 'R')];
       dir.labSeeded = true;
       changed(); publishDaclLab();
+      return;
+    }
+    if (WS.context && WS.context.labId === 'windows-sacl') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (!rootNode) return;
+      if (!rootNode.children['winlab-audit']) { seedSaclLab(rootNode); changed(); }
+      const dir = rootNode.children['winlab-audit'];
+      if (dir.labSeeded) { publishSaclLab(); return; }
+      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
+      if (!alice || !bob || !labadmin) return;
+      for (const name of ['report.txt', 'quiet.txt', 'practice.txt']) {
+        const f = dir.children[name];
+        f.security.owner = labadmin.sid;
+        // alice: ReadData only (no ReadAttributes ACE yet — Task 8 adds
+        // it); bob: read + write/append data.
+        f.security.aces.push({ sid: alice.sid, type: 'allow', rights: 'RD,RC',
+          oi: false, ci: false, inherited: false });
+        f.security.aces.push({ sid: bob.sid, type: 'allow', rights: 'RD,WD,AD,RC',
+          oi: false, ci: false, inherited: false });
+      }
+      // practice.txt preset audit rules for the Task 9 investigation.
+      dir.children['practice.txt'].security.sacl = [
+        { sid: alice.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false },
+        { sid: alice.sid, type: 'failure', rights: 'WD,AD', oi: false, ci: false, inherited: false },
+        { sid: bob.sid, type: 'success', rights: 'WD,AD', oi: false, ci: false, inherited: false }];
+      // Initial effective policy: File System success+failure OFF.
+      try {
+        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 0);
+      } catch (e) {}
+      dir.labSeeded = true;
+      changed(); publishSaclLab();
       return;
     }
     if (!WS.context || WS.context.labId !== 'windows-access') return;
@@ -1889,16 +2085,19 @@ loopback                 127
       } catch (e) {
         if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
         if (isDaclPath(r.path)) recordDacl('get-acl', r.path, false);
+        if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
         throw e;
       }
       if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       if (isDaclPath(r.path)) recordDacl('get-acl', r.path, true);
+      if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       const out = { path: r.path, ...r.security };
       if (!wantAudit) delete out.sacl;
       return out;
     },
     recordSd, publishSdLab, parseSddl, sddlBinary, parseBinarySd, sdVirtualDemo, sdSddlDemo,
     recordDacl, publishDaclLab, daclDemo, accessCheck, mapGenericMask, isCanonical, aceMask,
+    recordSacl, publishSaclLab,
     /** Effective access for a principal: the rights the DACL grants the
      *  given token SIDs (user + groups), evaluated by the same access
      *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and
@@ -1930,6 +2129,15 @@ loopback                 127
         ace.type === 'allow' && !ace.inherited && ace.sid.toLowerCase() === sid.toLowerCase()
         && !!ace.oi === !!oi && !!ace.ci === !!ci && !!ace.io === !!io);
       if (existing) {
+        // Special-code grants merge code by code (RA added to RD,RC is
+        // a real change even though both cover coarse 'read').
+        if (isSpecialRights(rights) || isSpecialRights(existing.rights)
+          || (!RIGHTS_COVER[rights] && !RIGHTS_COVER[existing.rights])) {
+          const merged = [...new Set([...String(existing.rights).split(','),
+            ...String(rights).split(',')])].join(',');
+          if (merged !== existing.rights) existing.rights = merged;
+          return;
+        }
         const cover = r => coverOf(r);
         if (cover(rights).every(r => cover(existing.rights).includes(r))) return;
         if (cover(existing.rights).every(r => cover(rights).includes(r))) { existing.rights = rights; return; }
@@ -1993,8 +2201,11 @@ loopback                 127
         owner: next.owner || node.security.owner,
         protected: !!next.protected,
         aces: [...explicit(next.aces), ...(next.protected ? [] : fresh.aces)],
-        saclProtected: !!next.saclProtected,
-        sacl: [...explicit(next.sacl), ...(next.saclProtected ? [] : fresh.sacl)]
+        // sacl: null means the caller could not read the SACL
+        // (no ACCESS_SYSTEM_SECURITY); preserve it untouched.
+        saclProtected: next.sacl == null ? !!node.security.saclProtected : !!next.saclProtected,
+        sacl: next.sacl == null ? (node.security.sacl || [])
+          : [...explicit(next.sacl), ...(next.saclProtected ? [] : fresh.sacl)]
       };
     }),
     /** "Replace all child object permission/auditing entries..." —

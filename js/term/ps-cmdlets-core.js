@@ -429,7 +429,7 @@
           psobj('System.Security.AccessControl.FileSystemAuditRule', {
             FileSystemRights: psobj('System.Security.AccessControl.FileSystemRights', {},
               { str: rightsName(ace.rights), hidden: { numericValue: rightsMask(ace.rights) } }),
-            AuditFlags: ace.type === 'failure' ? 'Failure' : 'Success',
+            AuditFlags: ace.type === 'both' ? 'Success, Failure' : ace.type === 'failure' ? 'Failure' : 'Success',
             IdentityReference: WS.fs.sidName(ace.sid),
             IsInherited: !!ace.inherited,
             InheritanceFlags: 'None', PropagationFlags: 'None'
@@ -1788,7 +1788,23 @@
     } });
   const LEVEL_NUM = { Critical: 1, Error: 2, Warning: 3, Information: 4, Verbose: 5, 'Audit Success': 0, 'Audit Failure': 0 };
   function winEventObj(e, log) {
-    return psobj('System.Diagnostics.Eventing.Reader.EventLogRecord', { Message: e.message, Id: e.id, Version: 0, Qualifiers: null, Level: LEVEL_NUM[e.level], Task: 0, Opcode: 0, Keywords: e.level.startsWith('Audit') ? -9214364837600034816 : -9223372036854775808, RecordId: e.record, ProviderName: e.source, ProviderId: null, LogName: log, ProcessId: 4, ThreadId: 0, MachineName: e.computer, UserId: null, TimeCreated: new Date(e.time), LevelDisplayName: e.level.startsWith('Audit') ? 'Information' : e.level, OpcodeDisplayName: 'Info', TaskDisplayName: e.task, KeywordsDisplayNames: e.level.startsWith('Audit') ? [e.level] : ['Classic'] }, { str: 'System.Diagnostics.Eventing.Reader.EventLogRecord' });
+    const esc = v => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return psobj('System.Diagnostics.Eventing.Reader.EventLogRecord', { Message: e.message, Id: e.id, Version: 0, Qualifiers: null, Level: LEVEL_NUM[e.level], Task: 0, Opcode: 0, Keywords: e.level.startsWith('Audit') ? -9214364837600034816 : -9223372036854775808, RecordId: e.record, ProviderName: e.source, ProviderId: null, LogName: log, ProcessId: 4, ThreadId: 0, MachineName: e.computer, UserId: null, TimeCreated: new Date(e.time), LevelDisplayName: e.level.startsWith('Audit') ? 'Information' : e.level, OpcodeDisplayName: 'Info', TaskDisplayName: e.task, KeywordsDisplayNames: e.level.startsWith('Audit') ? [e.level] : ['Classic'] }, { str: 'System.Diagnostics.Eventing.Reader.EventLogRecord', methods: {
+      // EventLogRecord.ToXml(): System + EventData with the structured
+      // fields the audit engine recorded (SubjectUserSid, ObjectName,
+      // AccessMask, OldSd/NewSd, ...), as Event Viewer XML view shows.
+      ToXml: () => {
+        const data = e.data || {};
+        const rows = Object.entries(data)
+          .map(([k, v]) => `<Data Name='${esc(k)}'>${esc(v)}</Data>`).join('');
+        return `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>`
+          + `<System><Provider Name='${esc(e.source)}' /><EventID>${e.id}</EventID>`
+          + `<Level>0</Level><Task>0</Task><Keywords>${e.level === 'Audit Failure' ? '0x8010000000000000' : '0x8020000000000000'}</Keywords>`
+          + `<TimeCreated SystemTime='${esc(e.time)}' /><EventRecordID>${e.record}</EventRecordID>`
+          + `<Channel>${esc(log)}</Channel><Computer>${esc(e.computer)}</Computer></System>`
+          + `<EventData>${rows}</EventData></Event>`;
+      }
+    } });
   }
   view('System.Diagnostics.Eventing.Reader.EventLogRecord', { table: { groupBy: { label: 'ProviderName', value: o => o.ProviderName }, columns: [{ label: 'TimeCreated', width: 22, value: 'TimeCreated' }, { label: 'Id', width: 10, align: 'right', value: 'Id' }, { label: 'LevelDisplayName', width: 16, value: 'LevelDisplayName' }, { label: 'Message', value: o => String(o.Message).split('\n')[0] }] },
     listProps: ['TimeCreated', 'ProviderName', 'Id', 'Message'] });

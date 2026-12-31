@@ -10,8 +10,8 @@
 
 ## 实验环境
 
-- SERVER01：Windows Server 2025 Desktop Experience，Windows PowerShell 5.1，NTFS，独立工作组。
-- LabAdmin：本地管理员，管理操作使用提升后的 PowerShell。
+- WS01：Windows 11 Pro，Windows PowerShell 5.1，NTFS，独立工作组。
+- labadmin：本地管理员，管理操作使用提升后的 PowerShell。
 - Alice：普通用户，可以读取报告，不可以写入报告。
 - Bob：普通用户，可以读取和写入报告。
 - `C:\WinLab-Audit\report.txt`：内容为 `Quarterly report`，DACL 显式允许上述操作，管理员和 SYSTEM 保留完全控制。
@@ -35,14 +35,14 @@ Add-Content -LiteralPath C:\WinLab-Audit\report.txt -Value 'Alice test'
 示例结果：
 
 ```text
-server01\alice
+ws01\alice
 Quarterly report
 Add-Content : Access to the path ... is denied.
 ```
 
 `-LiteralPath` 将路径按字面值处理；`-Value` 指定追加的内容。这里使用追加而不是覆盖，便于观察文件是否发生变化。
 
-切换 LabAdmin，打开「事件查看器 → Windows 日志 → 安全」，选择右侧「筛选当前日志」，在事件 ID 中输入 `4656,4663`。不要仅凭列表中出现某个事件就认定它属于刚才的操作，应检查对象名称、主体和时间。
+切换 labadmin，打开「事件查看器 → Windows 日志 → 安全」，选择右侧「筛选当前日志」，在事件 ID 中输入 `4656,4663`。不要仅凭列表中出现某个事件就认定它属于刚才的操作，应检查对象名称、主体和时间。
 
 此时实验尚未启用文件系统审计，刚才的读取和失败写入不应产生由本实验文件审计配置触发的对应事件。安全日志仍可能包含其他类别的事件。
 
@@ -52,7 +52,7 @@ DACL 是自主访问控制列表，描述哪些主体被允许或拒绝请求哪
 
 ## Task 2：在图形界面中配置审计 ACE
 
-以 LabAdmin 打开文件资源管理器，右键 report.txt，选择「属性 → 安全 → 高级 → 审核」。不同语言包可能将 Auditing 翻译为审核或审计。
+以 labadmin 打开文件资源管理器，右键 report.txt，选择「属性 → 安全 → 高级 → 审核」。不同语言包可能将 Auditing 翻译为审核或审计。
 
 「权限」选项卡展示 DACL，「审核」选项卡展示审计规则。两者的主体都可以使用用户或组，但规则的用途不同。
 
@@ -86,7 +86,7 @@ $acl.Audit | Format-Table IdentityReference,FileSystemRights,AuditFlags,IsInheri
 ```text
 IdentityReference FileSystemRights                  AuditFlags       IsInherited
 ----------------- ----------------                  ----------       -----------
-SERVER01\Alice    ReadData, WriteData, AppendData   Success, Failure False
+WS01\Alice    ReadData, WriteData, AppendData   Success, Failure False
 ```
 
 实际枚举值可能使用等价的组合名称。应比较访问掩码，而非要求字符串逐字相同。
@@ -129,7 +129,7 @@ auditpol /set /subcategory:{0CCE921D-69AE-11D9-BED3-505054503030} /success:enabl
 
 ## Task 4：读取安全事件，而不是只记事件 ID
 
-以 LabAdmin 打开「事件查看器 → Windows 日志 → 安全」，筛选 4656、4663。双击事件，在「常规」和「详细信息 → XML 视图」之间切换。
+以 labadmin 打开「事件查看器 → Windows 日志 → 安全」，筛选 4656、4663。双击事件，在「常规」和「详细信息 → XML 视图」之间切换。
 
 也可使用 PowerShell：
 
@@ -210,17 +210,17 @@ Get-Acl -LiteralPath C:\WinLab-Audit\report.txt -Audit
 
 普通用户可能有权读取 DACL，却没有权读取 SACL。后一个命令应在本实验普通用户配置下失败。不能因为查询失败就判断对象没有 SACL。
 
-切换到提升后的 LabAdmin PowerShell，查询 `whoami /priv`，再执行 `Get-Acl -Audit`。管理员令牌中的 SeSecurityPrivilege 可能显示 Disabled；支持审计信息查询的工具可以在自身执行期间按需启用已有特权，因此命令执行前后的 whoami 输出不能证明工具从未启用特权。
+切换到提升后的 labadmin PowerShell，查询 `whoami /priv`，再执行 `Get-Acl -Audit`。管理员令牌中的 SeSecurityPrivilege 可能显示 Disabled；支持审计信息查询的工具可以在自身执行期间按需启用已有特权，因此命令执行前后的 whoami 输出不能证明工具从未启用特权。
 
 底层访问权 `ACCESS_SYSTEM_SECURITY` 为 `0x01000000`。读取或设置普通审计 SACL 的典型 API 路径需要相应访问权，并在获取该访问权时启用 SeSecurityPrivilege。`READ_CONTROL`、`WRITE_DAC` 与它不是同一个权限。强制完整性标签等特定安全信息有另外的访问规则，不能把所有 SACL 相关 API 操作一概而论。
 
-在 Token Inspector 教学观察器（待实现）中比较三种状态：没有特权、具有但禁用、具有且启用。请求一个新的审计信息句柄，观察返回结果；然后关闭句柄。已有句柄的授权与重新打开对象时的检查需要分别处理。
+在 sacl-inspector Audit Observer 教学观察器中比较三种状态：没有特权、具有但禁用、具有且启用。请求一个新的审计信息句柄，观察返回结果；然后关闭句柄。已有句柄的授权与重新打开对象时的检查需要分别处理。
 
 **思考：** 文件所有者是否自然拥有读取审计 SACL 的能力？为什么管理员组成员身份与当前令牌中的特权状态都需要核实？
 
 ## Task 7：用 PowerShell 阅读审计规则与 SDDL
 
-以提升后的 LabAdmin 查询：
+以提升后的 labadmin 查询：
 
 ```powershell
 $acl = Get-Acl -LiteralPath C:\WinLab-Audit\report.txt -Audit
@@ -252,7 +252,7 @@ ACE 字段的位置决定缩写含义。例如 FA 在权限字段中可以表示
 
 ## Task 8：权限变更事件与句柄关联
 
-先由 LabAdmin 在 report.txt 的审核页面新增对 LabAdmin 的成功审核规则，选择「更改权限」（WRITE_DAC）。确认文件系统成功审核仍启用。
+先由 labadmin 在 report.txt 的审核页面新增对 labadmin 的成功审核规则，选择「更改权限」（WRITE_DAC）。确认文件系统成功审核仍启用。
 
 在文件属性的高级安全设置中，给 Alice 增加一项无害的读取属性权限（实验初始配置需确保该权限尚未被显式授予且变更确实改变 DACL）。保存后查询 4670：
 

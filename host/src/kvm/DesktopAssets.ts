@@ -115,6 +115,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/apps/privilege-inspector.js',
   'js/apps/sd-inspector.js',
   'js/apps/dacl-inspector.js',
+  'js/apps/sacl-inspector.js',
   'js/apps/gpmc.js',
   'js/apps/gpme.js',
   'js/apps/taskmgr.js',

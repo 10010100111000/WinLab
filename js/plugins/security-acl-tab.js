@@ -111,6 +111,27 @@
     const load = () => {
       try { return WS.fs.getSecurity(ctx.path); } catch (e) { return { error: e }; }
     };
+    /* The Auditing tab needs the SACL, which requires
+     * ACCESS_SYSTEM_SECURITY (SeSecurityPrivilege): a filtered admin
+     * token cannot read it, so Advanced Security Settings elevates
+     * first, as aclui does. saclUnknown marks a descriptor whose SACL
+     * could not be read; committing must then preserve it, never wipe
+     * it with an empty list. */
+    let auditIdentity = null;
+    const loadWithAudit = async () => {
+      try { return WS.fs.getSecurity(ctx.path, null, { audit: true }); }
+      catch (e) { /* fall through to elevation */ }
+      if (!auditIdentity) auditIdentity = await WS.sec.requestElevation('File Explorer');
+      if (auditIdentity) {
+        try {
+          return await WS.fs.withIdentity(auditIdentity,
+            () => WS.fs.getSecurity(ctx.path, null, { audit: true }));
+        } catch (e) { /* still unreadable */ }
+      }
+      const plain = load();
+      if (!plain.error) plain.saclUnknown = true;
+      return plain;
+    };
     const principalsOf = security => {
       const seen = new Map();
       for (const ace of security.aces) if (!seen.has(ace.sid.toLowerCase())) seen.set(ace.sid.toLowerCase(), ace.sid);
@@ -299,8 +320,11 @@
      * page. Edits are staged in a working copy; OK/Apply commits through
      * WS.fs.setSecurity under an elevated identity, Cancel discards. */
     async function advanced() {
+      // Permissions/Effective Access need only READ_CONTROL; the SACL
+      // is loaded (with elevation) when the Auditing tab is opened.
       const initial = load();
       if (initial.error) return;
+      initial.saclUnknown = initial.sacl === undefined;
       const isDir = ctx.stat.type === 'dir';
       const name = ctx.path.split('\\').pop();
       const parentPath = ctx.path.replace(/\\[^\\]+$/, '').replace(/^([A-Z]:)$/i, '$1\\');
@@ -313,6 +337,7 @@
         dacl: clone(initial.aces),
         inheritedDacl: clone((initial.aces || []).filter(a => a.inherited)),
         saclProtected: !!initial.saclProtected,
+        saclUnknown: !!initial.saclUnknown,
         sacl: clone(initial.sacl),
         inheritedSacl: clone((initial.sacl || []).filter(a => a.inherited)),
         replaceChildPerms: false,
@@ -360,7 +385,10 @@
       async function entryDialog(kind, ace, readOnly) {
         const draft = ace ? { ...ace }
           : { sid: null, type: kind === 'sacl' ? 'success' : 'allow',
-              rights: 'RX', oi: isDir, ci: isDir, io: false, np: false, inherited: false };
+              // A new auditing entry starts with no access bits checked,
+              // as in Windows; permission entries default to RX.
+              rights: kind === 'sacl' ? '' : 'RX',
+              oi: isDir, ci: isDir, io: false, np: false, inherited: false };
         let showAdvanced = false;
         // The 14 special permissions, mapped onto the bundle model:
         // each row is granted exactly when the bundle covers its bit.
@@ -393,7 +421,8 @@
             }));
           body.appendChild(F.row('Principal:', principalRow, { labelWidth: 90 }));
           const typeSel = F.select(kind === 'sacl'
-            ? [{ value: 'success', label: 'Success' }, { value: 'failure', label: 'Failure' }]
+            ? [{ value: 'both', label: 'All' }, { value: 'success', label: 'Success' },
+               { value: 'failure', label: 'Failure' }]
             : [{ value: 'allow', label: 'Allow' }, { value: 'deny', label: 'Deny' }],
             draft.type, { width: 220, disabled: readOnly,
               onChange: v => { draft.type = v; } });
@@ -420,6 +449,42 @@
               grid.appendChild(box);
             }
             grid.appendChild(F.checkbox('Special permissions', false, { disabled: true }));
+          } else if (kind === 'sacl' && !readOnly) {
+            // Auditing entries audit individual access bits: each
+            // advanced row toggles its special-permission code in the
+            // ACE rights list (RD/WD/AD/...), exactly the mask the
+            // audit engine matches.
+            const CODES = [['Full control', 'F'], ['Traverse folder / execute file', 'X'],
+              ['List folder / read data', 'RD'], ['Read attributes', 'RA'],
+              ['Read extended attributes', 'REA'], ['Create files / write data', 'WD'],
+              ['Create folders / append data', 'AD'], ['Write attributes', 'WA'],
+              ['Write extended attributes', 'WEA'], ['Delete subfolders and files', 'DC'],
+              ['Delete', 'DE'], ['Read permissions', 'RC'],
+              ['Change permissions', 'WDAC'], ['Take ownership', 'WO']];
+            const current = () => draft.rights === 'F'
+              ? CODES.slice(1).map(([, c]) => c)
+              : String(draft.rights).includes(',') || /^[A-Z]+$/.test(draft.rights)
+                && !BUNDLE_BITS[draft.rights]
+                ? String(draft.rights).split(',')
+                : (BUNDLE_BITS[draft.rights] || []).flatMap(bit =>
+                    CODES.filter(([, c]) => ({ RD: 'read', RA: 'read', REA: 'read', X: 'execute',
+                      WD: 'write', AD: 'write', WA: 'write', WEA: 'write', DC: 'delete',
+                      DE: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeDac' })[c] === bit)
+                      .map(([, c]) => c));
+            for (const [label, code] of CODES) {
+              const on = code === 'F' ? draft.rights === 'F' : current().includes(code);
+              const box = F.checkbox(label, on, {});
+              box.input.addEventListener('change', () => {
+                if (code === 'F') { draft.rights = box.checked ? 'F' : 'RD'; }
+                else {
+                  const set = new Set(current());
+                  if (box.checked) set.add(code); else set.delete(code);
+                  draft.rights = [...set].join(',') || 'RD';
+                }
+                renderEntry();
+              });
+              grid.appendChild(box);
+            }
           } else {
             // Read-only projection of the bundle: the model stores basic
             // bundles, so individual special bits are not separately
@@ -484,7 +549,7 @@
         list.forEach((ace, i) => {
           const row = h()('tr' + (i === state.sel[kind] ? '.sel' : ''),
             h()('td', ace.type === 'deny' ? 'Deny' : ace.type === 'allow' ? 'Allow'
-              : ace.type === 'failure' ? 'Failure' : 'Success'),
+              : ace.type === 'both' ? 'All' : ace.type === 'failure' ? 'Failure' : 'Success'),
             h()('td', h()('span.ic', { html: principalIcon(ace.sid) }), WS.fs.sidName(ace.sid)),
             h()('td', rightsLabel(ace.rights)),
             h()('td', ace.inherited ? parentPath : 'None'),
@@ -647,7 +712,19 @@
         for (const [id, label] of [['permissions', 'Permissions'],
           ['auditing', 'Auditing'], ['effective', 'Effective Access']]) {
           const tab = h()('div.acl-tab' + (state.tab === id ? '.sel' : ''), label);
-          tab.addEventListener('click', () => { state.tab = id; render(); });
+          tab.addEventListener('click', async () => {
+            state.tab = id;
+            if (id === 'auditing' && state.saclUnknown) {
+              const fresh = await loadWithAudit();
+              if (!fresh.error && !fresh.saclUnknown) {
+                state.sacl = clone(fresh.sacl);
+                state.inheritedSacl = clone((fresh.sacl || []).filter(a => a.inherited));
+                state.saclProtected = !!fresh.saclProtected;
+                state.saclUnknown = false;
+              }
+            }
+            render();
+          });
           tabs.appendChild(tab);
         }
         body.appendChild(tabs);
@@ -663,7 +740,8 @@
           await WS.fs.withIdentity(identity, () => {
             WS.fs.setSecurity(ctx.path, null, {
               owner: state.owner, protected: state.protected, aces: state.dacl,
-              saclProtected: state.saclProtected, sacl: state.sacl
+              saclProtected: state.saclProtected,
+              sacl: state.saclUnknown ? null : state.sacl
             });
             if (state.replaceChildPerms) WS.fs.replaceChildEntries(ctx.path, null, 'dacl');
             if (state.replaceChildAudit) WS.fs.replaceChildEntries(ctx.path, null, 'sacl');
@@ -675,11 +753,11 @@
           return false;
         }
         dirty = false;
-        const fresh = load();
+        const fresh = state.saclUnknown ? load() : await loadWithAudit();
         if (!fresh.error) {
           state.dacl = clone(fresh.aces);
           state.inheritedDacl = clone(fresh.aces.filter(a => a.inherited));
-          state.sacl = clone(fresh.sacl);
+          if (!state.saclUnknown) state.sacl = clone(fresh.sacl);
           state.inheritedSacl = clone((fresh.sacl || []).filter(a => a.inherited));
           state.owner = fresh.owner;
           state.protected = !!fresh.protected;
