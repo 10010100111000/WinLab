@@ -1,6 +1,6 @@
-import type { HiveState, RegistryKey } from '../objects/registry/RegistryHive';
+import { emptyHive, type HiveState, type RegistryKey } from '../objects/registry/RegistryHive';
 import type { RegistryValue } from '../objects/registry/RegistryValue';
-import type { LocalSamGroupRecord, LocalSamState, LocalSamUserRecord, SecretRef } from '../../types';
+import type { LocalSamGroupRecord, LocalSamState, LocalSamUserRecord } from '../../types';
 
 /**
  * SAM database layout inside the SAM hive container (HKLM\SAM), modelled on
@@ -53,13 +53,6 @@ const multi = (key: RegistryKey | undefined, name: string): string[] => {
   const v = value(key, name);
   return v && Array.isArray(v.data) ? (v.data as string[]) : [];
 };
-const decodeRef = (raw: string | undefined): SecretRef | undefined => {
-  if (!raw) return undefined;
-  const [id, purpose, format] = raw.split('\t');
-  return id && purpose && format ? { id, purpose, format } as SecretRef : undefined;
-};
-const encodeRef = (ref: SecretRef) => [ref.id, ref.purpose, ref.format].join('\t');
-
 function loadUser(key: RegistryKey): LocalSamUserRecord | null {
   const name = str(key, 'Name'), sid = str(key, 'Sid'), id = str(key, 'Id');
   if (!name || !sid || !id) return null;
@@ -79,12 +72,9 @@ function loadUser(key: RegistryKey): LocalSamUserRecord | null {
     badPasswordCount: num(key, 'BadPasswordCount'),
     lastBadPasswordAt: num(key, 'LastBadPasswordAt'),
     lockedAt: num(key, 'LockedAt'),
-    credentialRef: decodeRef(str(key, 'LegacyCredentialRef')),
-    passwordHistory: multi(key, 'LegacyPasswordHistory').map(decodeRef).filter((r): r is SecretRef => !!r),
     ntHashHex: ntHash && Array.isArray(ntHash.data) ? bytesHex(ntHash.data as number[]) : undefined,
     ntPasswordHistory: multi(key, 'NtPasswordHistory')
   };
-  if (!user.passwordHistory?.length) delete user.passwordHistory;
   if (!user.ntPasswordHistory?.length) delete user.ntPasswordHistory;
   return user;
 }
@@ -141,33 +131,29 @@ function setBool(key: RegistryKey, name: string, data: boolean | undefined): voi
   if (data !== undefined) setValue(key, name, 'REG_DWORD', data ? 1 : 0);
 }
 
-/** Persist the account database into the SAM hive container. The Domains
- * subtree is rebuilt from the in-memory database; the hive root (and its
- * SYSTEM-only DACL) is untouched. This is the sole SAM persistence path. */
+/** Persist a desired SAM account tree through an incremental reconciliation.
+ * Stable user/group RID keys keep object IDs, ACLs and lastWriteTime whenever
+ * their values and children are unchanged. No complete Domains replacement. */
 export function saveSamToHive(state: HiveState, sam: LocalSamState, now: number): void {
   const root = state.keys.find(k => k.id === '0');
   if (!root) throw new Error('SAM hive container has no root key.');
-  const domains = child(state, '0', 'Domains');
-  if (domains) {
-    const remove = new Set<string>();
-    const collect = (id: string) => { remove.add(id); children(state, id).forEach(k => collect(k.id)); };
-    collect(domains.id);
-    state.keys = state.keys.filter(k => !remove.has(k.id));
-  }
+  // Describe the intended logical structure independently of the live keys.
+  // This temporary value is never persisted or used as a second authority.
+  const desired = emptyHive();
   const create = (parentId: string, name: string): RegistryKey => {
-    const key: RegistryKey = { id: String(state.nextId++), parentId, name, lastWriteTime: now, values: [] };
-    state.keys.push(key);
+    const key: RegistryKey = { id: String(desired.nextId++), parentId, name, lastWriteTime: now, values: [] };
+    desired.keys.push(key);
     return key;
   };
-  const domainsKey = create('0', 'Domains');
-  const account = create(domainsKey.id, 'Account');
+  const domains = create('0', 'Domains');
+  const account = create(domains.id, 'Account');
   setValue(account, 'Version', 'REG_DWORD', SAM_HIVE_VERSION);
   setValue(account, 'MachineSid', 'REG_SZ', sam.machineSid);
   setValue(account, 'NextRid', 'REG_DWORD', sam.nextRid);
-  const usersKey = create(account.id, 'Users');
-  const namesKey = create(usersKey.id, 'Names');
+  const users = create(account.id, 'Users');
+  const names = create(users.id, 'Names');
   for (const user of Object.values(sam.users)) {
-    const key = create(usersKey.id, ridHex(user.sid));
+    const key = create(users.id, ridHex(user.sid));
     setValue(key, 'Id', 'REG_SZ', user.id);
     setValue(key, 'Name', 'REG_SZ', user.name);
     setValue(key, 'Sid', 'REG_SZ', user.sid);
@@ -186,17 +172,17 @@ export function saveSamToHive(state: HiveState, sam: LocalSamState, now: number)
     if (user.lockedAt !== undefined) setValue(key, 'LockedAt', 'REG_QWORD', String(user.lockedAt));
     if (user.ntHashHex) setValue(key, 'NtHash', 'REG_BINARY', hexBytes(user.ntHashHex));
     if (user.ntPasswordHistory?.length) setValue(key, 'NtPasswordHistory', 'REG_MULTI_SZ', user.ntPasswordHistory);
-    if (user.credentialRef) setValue(key, 'LegacyCredentialRef', 'REG_SZ', encodeRef(user.credentialRef));
-    if (user.passwordHistory?.length)
-      setValue(key, 'LegacyPasswordHistory', 'REG_MULTI_SZ', user.passwordHistory.map(encodeRef));
-    const nameKey = create(namesKey.id, user.name);
-    setValue(nameKey, '', 'REG_SZ', ridHex(user.sid));
+    const index = create(names.id, user.name);
+    setValue(index, '', 'REG_SZ', ridHex(user.sid));
   }
-  const builtinKey = create(domainsKey.id, 'Builtin');
+  const builtin = create(domains.id, 'Builtin');
   const accountAliases = create(account.id, 'Aliases');
-  const builtinAliases = create(builtinKey.id, 'Aliases');
+  const builtinAliases = create(builtin.id, 'Aliases');
   for (const group of Object.values(sam.groups)) {
-    const key = create(group.builtIn ? builtinAliases.id : accountAliases.id, ridHex(group.sid));
+    const aliasDomain = group.sid.startsWith('S-1-5-32-') ? builtinAliases :
+      group.sid.startsWith(sam.machineSid + '-') ? accountAliases : null;
+    if (!aliasDomain) throw new Error('Local SAM group has a SID outside the local or BUILTIN domains: ' + group.sid);
+    const key = create(aliasDomain.id, ridHex(group.sid));
     setValue(key, 'Id', 'REG_SZ', group.id);
     setValue(key, 'Name', 'REG_SZ', group.name);
     setValue(key, 'Sid', 'REG_SZ', group.sid);
@@ -206,5 +192,41 @@ export function saveSamToHive(state: HiveState, sam: LocalSamState, now: number)
     const memberNames = Object.entries(group.memberNames ?? {}).map(([sid, name]) => sid + '\t' + name);
     if (memberNames.length) setValue(key, 'MemberNames', 'REG_MULTI_SZ', memberNames);
   }
-  root.lastWriteTime = now;
+
+  const sameValues = (actual: RegistryKey['values'], expected: RegistryKey['values']): boolean =>
+    actual.length === expected.length && expected.every(item => {
+      const old = actual.find(other => fold(other.name) === fold(item.name));
+      return old !== undefined && JSON.stringify(old.value) === JSON.stringify(item.value);
+    });
+  const find = (parentId: string, name: string): RegistryKey | undefined =>
+    state.keys.find(k => k.parentId === parentId && fold(k.name) === fold(name));
+  const removeTree = (key: RegistryKey): void => {
+    for (const item of state.keys.filter(k => k.parentId === key.id)) removeTree(item);
+    state.keys.splice(state.keys.indexOf(key), 1);
+  };
+  const sync = (actual: RegistryKey, template: RegistryKey): void => {
+    if (!sameValues(actual.values, template.values)) {
+      actual.values = structuredClone(template.values);
+      actual.lastWriteTime = now;
+    }
+    const wanted = desired.keys.filter(k => k.parentId === template.id);
+    for (const item of wanted) {
+      let target = find(actual.id, item.name);
+      if (!target) {
+        if (!Number.isSafeInteger(state.nextId) || state.nextId >= Number.MAX_SAFE_INTEGER)
+          throw new Error('SAM registry key IDs exhausted');
+        target = { id: String(state.nextId++), parentId: actual.id, name: item.name,
+          lastWriteTime: now, values: [] };
+        state.keys.push(target);
+        actual.lastWriteTime = now;
+      }
+      sync(target, item);
+    }
+    const names = new Set(wanted.map(k => fold(k.name)));
+    for (const stale of state.keys.filter(k => k.parentId === actual.id && !names.has(fold(k.name)))) {
+      removeTree(stale);
+      actual.lastWriteTime = now;
+    }
+  };
+  sync(root, desired.keys[0]);
 }

@@ -1,13 +1,8 @@
 import { ntowfV1 } from '../protocol/NetlogonCrypto';
 
-/**
- * SAM credential material. New local passwords are stored as a real NT hash
- * (NTOWFv1 = MD4 of the UTF-16LE password, 16 bytes) inside the SAM hive
- * container, like Windows. This is deliberately distinct from the legacy
- * PBKDF2 verifier in SecretVault: a PBKDF2 verifier cannot be reversed into
- * an NT hash and must never be presented as NTLM material. Legacy accounts
- * keep verifying against PBKDF2 until the original password is presented
- * (successful logon or password change), at which point they upgrade.
+/** NTOWFv1 (MD4 over UTF-16LE) for the single local SAM credential authority.
+ * This value is stored only in the machine SAM hive, never as a PBKDF2
+ * verifier or in the ordinary registry projection.
  */
 export function ntHashHex(password: string): string {
   const bytes = new Uint8Array(password.length * 2);

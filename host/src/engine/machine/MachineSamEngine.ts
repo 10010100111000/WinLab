@@ -10,7 +10,7 @@ import type { LabRepository } from '../../storage/LabRepository';
 import type { SecretVault } from '../../storage/SecretVault';
 import type { LsassLogonSession, LsassSessionEngine } from '../security/LsassSessionEngine';
 
-export type LocalSamUserView = Omit<LocalSamUserRecord, 'credentialRef' | 'passwordHistory' | 'ntHashHex' | 'ntPasswordHistory'> & {
+export type LocalSamUserView = Omit<LocalSamUserRecord, 'ntHashHex' | 'ntPasswordHistory'> & {
   hasPassword: boolean;
   locked: boolean;
   passwordExpired: boolean;
@@ -99,7 +99,7 @@ const canonicalDescription = (description?: string) =>
   description && ZH_BUILTIN_DESCRIPTIONS[description] ? ZH_BUILTIN_DESCRIPTIONS[description] : description;
 
 function projectUser(user: LocalSamUserRecord, policy: LocalAccountPolicy, now: number): LocalSamUserView {
-  const { credentialRef, passwordHistory: _history, ntHashHex, ntPasswordHistory: _ntHistory, ...properties } = user;
+  const { ntHashHex, ntPasswordHistory: _ntHistory, ...properties } = user;
   const dates = passwordDates(user, policy);
   const builtIn = /-(500|501|503|504)$/.test(user.sid);
   return {
@@ -110,7 +110,7 @@ function projectUser(user: LocalSamUserRecord, policy: LocalAccountPolicy, now: 
     passwordExpired: expired(user, policy, now),
     passwordExpires: dates.expires === null ? null : new Date(dates.expires).toISOString(),
     passwordChangeableDate: dates.changeable === null ? null : new Date(dates.changeable).toISOString(),
-    hasPassword: Boolean(credentialRef || ntHashHex)
+    hasPassword: Boolean(ntHashHex)
   };
 }
 
@@ -254,14 +254,13 @@ function removePrincipalFromGroups(sam: LocalSamState, sid: string): void {
  * Authoritative Host Local SAM engine (SAMR surface).
  * The account database lives in the machine's SAM hive container
  * (HKLM\SAM) via SamDatabase; new passwords are NT hashes inside that
- * container. Legacy PBKDF2 verifiers in SecretVault only remain until the
- * original password is presented, then upgrade. LabRecord.localSam is a
- * read-time projection for legacy consumers, never the authority.
+ * container. LabRecord does not persist a second local SAM or legacy password
+ * verifier. Only the canonical machine SAM hive is authoritative.
  */
 export class MachineSamEngine {
   constructor(
     private readonly repository: LabRepository,
-    private readonly secretVault: SecretVault,
+    _secretVault: SecretVault,
     private readonly lsassSessionEngine: LsassSessionEngine,
     private readonly env: SamEnvironment = { now: Date.now, policy: () => ({}) }
   ) {}
@@ -283,17 +282,9 @@ export class MachineSamEngine {
       () => this.env.now(machineId));
   }
 
-  /** Load the account database from the SAM hive container. A pre-M2
-   * LabRecord.localSam is imported once when the container is still empty. */
-  private loadSam(lab: LabRecord, machineId: MachineId): LocalSamState | null {
-    const database = this.database(machineId);
-    const stored = database.load();
-    if (stored) return stored;
-    const legacy = lab.runtimeState.machines[machineId]?.localSam;
-    if (!legacy) return null;
-    const imported = structuredClone(legacy);
-    database.save(imported);
-    return imported;
+  /** The SAM hive is the only account authority; no LabRecord import path. */
+  private loadSam(machineId: MachineId): LocalSamState | null {
+    return this.database(machineId).load();
   }
 
   private saveSam(machineId: MachineId, sam: LocalSamState): void {
@@ -319,42 +310,20 @@ export class MachineSamEngine {
     extraUsers: PresetLocalUser[] = [],
     presetGroups: PresetLocalGroup[] = []
   ): Promise<LocalSamProjection> {
-    const lab = await this.repository.getLab(labId);
-    const existing = this.loadSam(lab, machineId);
+    await this.repository.getLab(labId);
+    const existing = this.loadSam(machineId);
     const presetUsers = [...(credential ? [credential] : []), ...extraUsers];
     // A SAM materialised before seeding (built-ins only, no preset user)
     // is not progress: fall through and seed into it.
     const unseeded = !!existing && existing.nextRid <= 1002
       && !presetUsers.some(u => findUserEntry(existing, u.username));
     if (existing && !unseeded) {
-      // Repair preset accounts whose credential material is gone (a reset
-      // clears the vault; a restored SAM can outlive a legacy PBKDF2
-      // verifier, and runas/logon then fail 1326 with the correct preset
-      // password). Accounts the learner renamed or deleted are left alone,
-      // and a password the learner changed has live material, so it is
-      // never reset here. Repairs write an NT hash into the SAM container.
-      const repairs: Array<{ name: string; password: string }> = [];
-      for (const preset of presetUsers) {
-        const user = findUserEntry(existing, preset.username)?.[1];
-        if (!user || user.ntHashHex) continue;
-        if (!user.credentialRef && user.passwordLastSet) continue;
-        if (user.credentialRef && await this.secretVault.has(labId, user.credentialRef, machineId)) continue;
-        repairs.push({ name: preset.username, password: preset.password });
-      }
       const missingGroups = presetGroups.some(g => !findGroupEntry(existing, g.name));
-      if (!repairs.length && !missingGroups) return this.project(machineId, existing);
+      if (!missingGroups) return this.project(machineId, existing);
       return this.repository.mutateLab(labId, current => {
-        const sam = this.loadSam(current, machineId);
+        const sam = this.loadSam(machineId);
         if (!sam) throw new Error(`Machine not found in Lab: ${machineId}`);
         seedPresetGroups(sam, machineId, presetGroups);
-        for (const repair of repairs) {
-          const user = findUserEntry(sam, repair.name)?.[1];
-          if (user) {
-            user.ntHashHex = ntHashHex(repair.password);
-            delete user.credentialRef;
-            user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
-          }
-        }
         this.saveSam(machineId, sam);
         current.runtimeState.machines[machineId].revision += 1;
         current.metadata.runtimeRevision += 1;
@@ -367,7 +336,7 @@ export class MachineSamEngine {
     return this.repository.mutateLab(labId, current => {
       const runtime = current.runtimeState.machines[machineId];
       if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-      const stored = this.loadSam(current, machineId);
+      const stored = this.loadSam(machineId);
       if (stored && !unseeded) {
         return { value: this.project(machineId, stored), changed: false };
       }
@@ -381,7 +350,6 @@ export class MachineSamEngine {
         if (admins && !admins.members.includes(user.sid)) admins.members.push(user.sid);
         if (credential?.password) {
           user.ntHashHex = ntHashHex(credential.password);
-          delete user.credentialRef;
           user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
         }
       }
@@ -411,7 +379,6 @@ export class MachineSamEngine {
         }
         if (extra.preset.password) {
           user.ntHashHex = ntHashHex(extra.preset.password);
-          delete user.credentialRef;
           user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
         }
       }
@@ -426,21 +393,19 @@ export class MachineSamEngine {
   async verifyPromotionAdministrator(labId: string, machineId: MachineId, principalSid: string, password: string): Promise<boolean> {
     const lab = await this.repository.getLab(labId);
     if (isActiveDomainController(lab, machineId)) return false;
-    const sam = this.loadSam(lab, machineId);
+    const sam = this.loadSam(machineId);
     if (!sam) return false;
     const user = findUserEntry(sam, principalSid)?.[1];
     if (!user || user.mustChange || expired(user, this.policy(machineId), this.env.now(machineId)) ||
         locked(user, this.policy(machineId), this.env.now(machineId))) return false;
     if (!user.enabled || !/-500$/.test(user.sid)) return false;
-    if (user.ntHashHex) return verifyNtHash(password, user.ntHashHex);
-    return !!user.credentialRef
-      && await this.secretVault.verify(labId, user.credentialRef, password, machineId);
+    return !!user.ntHashHex && verifyNtHash(password, user.ntHashHex);
   }
 
   async getProjection(labId: string, machineId: MachineId): Promise<LocalSamProjection> {
     const lab = await this.repository.getLab(labId);
     if (!lab.runtimeState.machines[machineId]) throw new Error(`Machine not found in Lab: ${machineId}`);
-    const sam = this.loadSam(lab, machineId);
+    const sam = this.loadSam(machineId);
     if (!sam) throw new LocalSamError('SamNotInitialized', 'Local SAM is not initialized.');
     return this.project(machineId, sam);
   }
@@ -452,7 +417,7 @@ export class MachineSamEngine {
       if (isActiveDomainController(lab, machineId)) {
         throw new LocalSamError('LOCAL_SAM_UNAVAILABLE_ON_DC', 'Local SAM is not available on a domain controller.');
       }
-      const sam = this.loadSam(lab, machineId) ?? buildDefaultSam(machineId, isWorkstation(lab, machineId));
+      const sam = this.loadSam(machineId) ?? buildDefaultSam(machineId, isWorkstation(lab, machineId));
       change(sam);
       this.saveSam(machineId, sam);
       runtime.revision += 1;
@@ -494,48 +459,31 @@ export class MachineSamEngine {
 
   private async replacePassword(labId: string, machineId: MachineId, username: string, password: string,
     verified?: LocalSamUserRecord): Promise<LocalSamProjection> {
-    const lab = await this.repository.getLab(labId);
-    const snapshot = this.loadSam(lab, machineId);
+    await this.repository.getLab(labId);
+    const snapshot = this.loadSam(machineId);
     if (!snapshot) throw new LocalSamError('UserNotFound', 'Local account not found.');
     const previous = verified ?? requireUser(snapshot, username)[1];
     this.validatePassword(machineId, password, previous.name, previous.fullName);
     const depth = this.policy(machineId).history;
     const priorHashes = [...(previous.ntHashHex ? [previous.ntHashHex] : []),
       ...(previous.ntPasswordHistory ?? [])];
-    const priorRefs = [...(previous.credentialRef ? [previous.credentialRef] : []),
-      ...(previous.passwordHistory ?? [])];
     const candidateHash = password ? ntHashHex(password) : undefined;
-    if (verified && depth > 0) {
-      if (candidateHash && priorHashes.slice(0, depth).includes(candidateHash)) {
-        throw new LocalSamError('InvalidPassword', 'Choose a password not used recently.');
-      }
-      for (const ref of priorRefs.slice(0, depth)) {
-        if (await this.secretVault.verify(labId, ref, password, machineId)) {
-          throw new LocalSamError('InvalidPassword', 'Choose a password not used recently.');
-        }
-      }
+    if (verified && depth > 0 && candidateHash && priorHashes.slice(0, depth).includes(candidateHash)) {
+      throw new LocalSamError('InvalidPassword', 'Choose a password not used recently.');
     }
     const retainedHashes = priorHashes.slice(0, Math.max(0, depth - 1));
-    const retainedRefs = priorRefs.slice(0, Math.max(0, depth - 1 - retainedHashes.length));
     const projection = await this.mutate(labId, machineId, sam => {
       const [, user] = requireUser(sam, previous.sid);
-      if (user.ntHashHex !== previous.ntHashHex ||
-          user.credentialRef?.id !== previous.credentialRef?.id || user.name !== previous.name ||
+      if (user.ntHashHex !== previous.ntHashHex || user.name !== previous.name ||
           (verified && (!user.enabled || user.cannotChange || locked(user, this.policy(machineId), this.env.now(machineId))))) {
         throw new LocalSamError('AccountChanged', 'The account changed. Try again.');
       }
-      // New password material is an NT hash in the SAM container; any legacy
-      // PBKDF2 verifier for this account is retired, never converted.
       if (candidateHash) user.ntHashHex = candidateHash;
       else delete user.ntHashHex;
-      delete user.credentialRef;
       user.ntPasswordHistory = retainedHashes;
-      user.passwordHistory = retainedRefs;
       user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
       user.mustChange = false;
     });
-    for (const ref of priorRefs.slice(retainedRefs.length))
-      await this.secretVault.delete(labId, ref, machineId);
     return projection;
   }
 
@@ -565,19 +513,14 @@ export class MachineSamEngine {
   }
 
   async deleteUser(labId: string, machineId: MachineId, username: string) {
-    const discarded: NonNullable<LocalSamUserRecord['credentialRef']>[] = [];
-    const projection = await this.mutate(labId, machineId, sam => {
+    return this.mutate(labId, machineId, sam => {
       const [key, user] = requireUser(sam, username);
       if (user.sid.endsWith('-500') || user.sid.endsWith('-501')) {
         throw new LocalSamError('AccessDenied', `Built-in account "${user.name}" cannot be deleted.`);
       }
-      if (user.credentialRef) discarded.push(user.credentialRef);
-      discarded.push(...(user.passwordHistory ?? []));
       delete sam.users[key];
       removePrincipalFromGroups(sam, user.sid);
     });
-    for (const ref of discarded) await this.secretVault.delete(labId, ref, machineId);
-    return projection;
   }
 
   createGroup(labId: string, machineId: MachineId, groupName: string, description: string, members: string[] = []) {
@@ -655,7 +598,7 @@ export class MachineSamEngine {
       };
     }
 
-    const sam = this.loadSam(lab, machineId);
+    const sam = this.loadSam(machineId);
     if (!sam) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'Local SAM is not initialized.' };
     const entry = findUserEntry(sam, username);
     if (!entry) {
@@ -670,35 +613,22 @@ export class MachineSamEngine {
     const policy = this.policy(machineId);
     const denied = { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' } as const;
     if (locked(user, policy, this.env.now(machineId))) return denied;
-    const valid = user.ntHashHex
-      ? verifyNtHash(password, user.ntHashHex)
-      : user.credentialRef
-        ? await this.secretVault.verify(labId, user.credentialRef, password, machineId)
-        : password.length === 0;
-    // Legacy PBKDF2 account presenting the original password: upgrade the
-    // credential material to an NT hash in the SAM container and retire the
-    // vault verifier. The PBKDF2 verifier itself is never converted.
-    const legacyRef = valid && !user.ntHashHex && user.credentialRef ? user.credentialRef : undefined;
+    const valid = user.ntHashHex ? verifyNtHash(password, user.ntHashHex) : password.length === 0;
     const result = await this.repository.mutateLab<VerificationResult>(labId, current => {
       const machine = current.runtimeState.machines[machineId];
-      const state = this.loadSam(current, machineId) ?? undefined;
+      const state = this.loadSam(machineId) ?? undefined;
       const account = state && findUserEntry(state, user.sid)?.[1];
       const invalid = { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' } as const;
       if (!state || !account || !account.enabled || account.name !== user.name ||
-          account.ntHashHex !== user.ntHashHex ||
-          account.credentialRef?.id !== user.credentialRef?.id || isActiveDomainController(current, machineId)) {
+          account.ntHashHex !== user.ntHashHex || isActiveDomainController(current, machineId)) {
         return { value: invalid, changed: false };
       }
       const now = this.env.now(machineId);
       if (locked(account, policy, now)) return { value: denied, changed: false };
-      const changed = !valid || !!legacyRef ||
+      const changed = !valid ||
         account.badPasswordCount !== undefined || account.lockedAt !== undefined;
       if (valid) clearFailures(account);
       else recordFailure(account, policy, now);
-      if (legacyRef) {
-        account.ntHashHex = ntHashHex(password);
-        delete account.credentialRef;
-      }
       if (changed) {
         this.saveSam(machineId, state);
         machine.revision += 1;
@@ -709,7 +639,6 @@ export class MachineSamEngine {
         .trim().split('.')[0].toUpperCase();
       return { value: { ok: true, user: account, sam: state, computerName }, changed };
     });
-    if (legacyRef && result.ok) await this.secretVault.delete(labId, legacyRef, machineId);
     return result;
   }
 

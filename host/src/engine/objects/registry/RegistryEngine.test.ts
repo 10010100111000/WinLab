@@ -138,18 +138,19 @@ describe('M1 RegistryEngine authority and handles',()=>{
     expect(r.getValue('HKLM\\SOFTWARE\\WOW6432Node\\View','Name',sys)?.data).toBe('wow');
     r.dispose();
   });
-  it('migrates the old flat map once and never keeps a second state',()=>{
+  it('discards unsupported pre-release flat registry state instead of migrating it',()=>{
     const m=machine();
     m.setExtensionState('os.registry',{
       machine:{'software\\old':{path:'SOFTWARE\\Old',values:{a:{name:'A',type:'REG_DWORD',data:8}}}},
       users:{},audit:[],seeded:true
     });
     const r=new RegistryEngine(m);
-    expect(r.getValue('HKLM\\SOFTWARE\\Old','A',sys)?.data).toBe(8);
     expect(m.getExtensionState<{version:number}>('os.registry')?.version).toBe(3);
-    r.deleteValue('HKLM\\SOFTWARE\\Old','A',sys);
+    expect(r.getValue('HKLM\\SOFTWARE\\Old','A',sys)).toBe(null);
+    r.setValue('HKLM\\SOFTWARE\\New','A','REG_DWORD',9,sys);
     r.dispose();
     const again=new RegistryEngine(m);
+    expect(again.getValue('HKLM\\SOFTWARE\\New','A',sys)?.data).toBe(9);
     expect(again.getValue('HKLM\\SOFTWARE\\Old','A',sys)).toBe(null);
     again.dispose();
   });
@@ -207,29 +208,23 @@ describe('M1 RegistryEngine authority and handles',()=>{
     expect(r.keyExists('HKLM\\NotAHive',sys)).toBe(false);
     r.dispose();
   });
-  it('migrates a version 2 machine blob into per-hive containers by top-level key',()=>{
+  it('initializes empty four-hive state for unsupported v2 instead of copying old contents',()=>{
     const m=machine();
-    const hive=(keys:any[])=>({version:1,nextId:99,keys});
-    const key=(id:string,parentId:string|null,name:string,values:any[]=[],security?:any)=>
-      ({id,parentId,name,lastWriteTime:0,values,...(security?{security}:{})});
-    const samSecurity={owner:SYSTEM_SID,protected:true,aces:[{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]};
-    m.setExtensionState('os.registry',{version:2,users:{},audit:[],seeded:true,machine:hive([
-      key('0',null,''),
-      key('1','0','SOFTWARE'),key('2','1','Old',[{name:'A',value:{type:'REG_DWORD',data:8}}]),
-      key('3','0','SYSTEM'),key('4','3','Control',[{name:'B',value:{type:'REG_SZ',data:'sys'}}]),
-      key('5','0','SAM',[],samSecurity),key('6','5','Domains'),
-      key('7','0','SECURITY',[],samSecurity),
-      key('8','0','HARDWARE'),key('9','8','Description')
-    ])});
+    m.setExtensionState('os.registry',{version:2,machine:{
+      version:1,nextId:3,keys:[
+        {id:'0',parentId:null,name:'',lastWriteTime:0,values:[]},
+        {id:'1',parentId:'0',name:'SOFTWARE',lastWriteTime:0,values:[]},
+        {id:'2',parentId:'1',name:'Old',lastWriteTime:0,
+          values:[{name:'A',value:{type:'REG_DWORD',data:8}}]}
+      ]
+    },users:{},audit:[],seeded:true});
     const r=new RegistryEngine(m);
     const state=m.getExtensionState<any>('os.registry');
     expect(state.version).toBe(3);
     expect(state.machine).toBeUndefined();
-    expect(r.getValue('HKLM\\SOFTWARE\\Old','A',sys)?.data).toBe(8);
-    expect(r.getValue('HKLM\\SYSTEM\\Control','B',sys)?.data).toBe('sys');
-    expect(r.keyExists('HKLM\\SAM\\Domains',sys)).toBe(true);
-    expect(state.sam.keys.find((k:any)=>k.id==='0').security).toEqual(samSecurity);
-    expect(r.keyExists('HKLM\\HARDWARE',sys)).toBe(false);
+    expect(state.seeded).toBeUndefined();
+    expect(r.getValue('HKLM\\SOFTWARE\\Old','A',sys)).toBe(null);
+    expect(r.listSubKeys('HKLM',sys)).toEqual(['SAM','SECURITY','SOFTWARE','SYSTEM']);
     expect(()=>r.open('HKLM\\SAM',RIGHTS.QueryValues,user())).toThrow(/Access is denied/);
     r.dispose();
   });

@@ -25,7 +25,7 @@ export class SamProvider {
     return value && typeof value.data === 'string' ? value.data : null;
   }
   userField(name: string, field: string): string | number | null {
-    if (/^(NtHash|NtPasswordHistory|LegacyCredentialRef|LegacyPasswordHistory)$/i.test(field)) return null;
+    if (/^(NtHash|NtPasswordHistory)$/i.test(field)) return null;
     const rid = this.userRidHex(name);
     if (!rid) return null;
     const value = this.registry.getValue(

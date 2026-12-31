@@ -89,14 +89,12 @@ export interface LocalSamUserRecord {
   logonScript?: string;
   homeDirectory?: string;
   passwordLastSet?: string;
-  passwordHistory?: SecretRef[];
   /** NT hash (NTOWFv1) hex, stored inside the SAM hive container. */
   ntHashHex?: string;
   ntPasswordHistory?: string[];
   badPasswordCount?: number;
   lastBadPasswordAt?: number;
   lockedAt?: number;
-  credentialRef?: SecretRef;
 }
 
 export interface LocalSamGroupRecord {
@@ -120,7 +118,6 @@ export interface MachineRuntimeStateBase {
   smbShares?: SmbShare[];
   domainMembership?: DomainMembershipPreparation;
   workgroup?: string;
-  localSam?: LocalSamState;
   machineId: MachineId;
   revision: number;
   powerState: MachinePowerState;

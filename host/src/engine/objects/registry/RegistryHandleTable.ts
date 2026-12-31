@@ -5,14 +5,16 @@ export interface RegistryKeyHandle {
   keyId: string;
   granted: number;
   generation: number;
+  path: string;
+  principalSid: string;
 }
 export class RegistryHandleTable {
   private nextId = 1;
   private generation = 1;
   private readonly handles = new Map<number, RegistryKeyHandle>();
-  open(hive: string, keyId: string, granted: number): number {
+  open(hive: string, keyId: string, granted: number, path = '', principalSid = ''): number {
     const id = this.nextId++;
-    this.handles.set(id, { id, hive, keyId, granted, generation: this.generation });
+    this.handles.set(id, { id, hive, keyId, granted, generation: this.generation, path, principalSid });
     return id;
   }
   require(handle: number, requested: number): RegistryKeyHandle {

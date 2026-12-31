@@ -2,7 +2,7 @@ import type { MachineKernel } from '../../machine/MachineKernel';
 import { RegistryNamespace, HIVE_NAMES, MACHINE_HIVE_NAMES, type RegistryState, type ResolvedRegistryPath } from './RegistryNamespace';
 import { RegistryProviders, type RegistryProvider } from './RegistryProvider';
 import { RegistryHandleTable } from './RegistryHandleTable';
-import { emptyRegistryState, migrateRegistryState } from './RegistryMigration';
+import { emptyRegistryState } from './RegistryState';
 import { defaultDescriptor, effectiveDescriptor, grantAccess, rightsMask, RIGHTS,
   SYSTEM, SYSTEM_SID, type RegistrySubject, type SecurityDescriptor, type RegistryRight } from './RegistryAccess';
 import { validateValue, type RegistryValue } from './RegistryValue';
@@ -10,6 +10,9 @@ import { validateValue, type RegistryValue } from './RegistryValue';
 export type RegistryCaller = { subject: RegistrySubject; userSid: string | null; view?: number };
 export interface RegistryValueRecord { name: string; type: RegistryValue['type']; data: RegistryValue['data'] }
 const system = (userSid: string | null = null): RegistryCaller => ({ subject: SYSTEM, userSid });
+/** SAM and SECURITY are writable only through their dedicated domain services. */
+const RESTRICTED_WRITE_MASK = RIGHTS.SetValue | RIGHTS.CreateSubKey | RIGHTS.CreateLink |
+  RIGHTS.Delete | RIGHTS.WriteDac | RIGHTS.WriteOwner;
 const clone = <T>(value: T): T => structuredClone(value);
 function fail(code: string, message: string): never { throw Object.assign(new Error(message), { code }); }
 function fold(s: string): string { return s.toUpperCase(); }
@@ -28,7 +31,7 @@ function keyLeafName(path: string): string {
 export function ensureRegistryState(machine: MachineKernel): RegistryState {
   const current = machine.getExtensionState<unknown>('os.registry');
   if (current === undefined) machine.setExtensionState('os.registry', emptyRegistryState());
-  else if ((current as RegistryState).version !== 3) machine.setExtensionState('os.registry', migrateRegistryState(current));
+  else if ((current as RegistryState).version !== 3) machine.setExtensionState('os.registry', emptyRegistryState());
   const state = machine.getOrCreatePluginState('os.registry', emptyRegistryState);
   for (const name of ['sam', 'security'] as const) {
     const root = state[name].keys.find(k => k.id === '0');
@@ -47,6 +50,8 @@ export class RegistryEngine {
   readonly handles = new RegistryHandleTable();
   private readonly providers: RegistryProviders;
   private readonly unsubscribe: () => void;
+  /** Hashes and authentication secrets are never returned by the ordinary registry API. */
+  private readonly hiddenSamValues = new Set(['NTHASH', 'NTPASSWORDHISTORY']);
   constructor(private readonly machine: MachineKernel) {
     this.state = ensureRegistryState(machine);
     this.namespace = new RegistryNamespace(this.state);
@@ -106,11 +111,15 @@ export class RegistryEngine {
   }
   open(path: string, requested: number, caller: RegistryCaller): number {
     const ref = this.reference(path, caller);
+    if ((ref.hive === 'sam' || ref.hive === 'security') && (requested & RESTRICTED_WRITE_MASK)) {
+      this.audit('open', path, keyLeafName(path), false, caller);
+      fail('AccessDenied', 'Access is denied.');
+    }
     if (ref.classes || ref.hive === 'users-root' || ref.hive === 'machine-root') fail('NotSupported', 'Virtual merged root cannot be opened as a physical key.');
     const provider = this.provider(ref);
     const id = provider?.locate(ref.parts);
     if (!provider || id === undefined) fail('KeyNotFound', 'Registry key not found.');
-    return this.handles.open(provider.name, id, this.grant(provider, id, caller, requested));
+    return this.handles.open(provider.name, id, this.grant(provider, id, caller, requested), path, caller.subject.principalSid);
   }
   close(handle: number): void { this.handles.close(handle); }
   private handle(handle: number, rights: number): { provider: RegistryProvider; id: string } {
@@ -125,14 +134,29 @@ export class RegistryEngine {
     const { provider, id } = this.handle(handle, RIGHTS.QueryValues);
     const key = provider.hive.read(id);
     const found = key.values.find(v => fold(v.name) === fold(name));
-    return found ? { name: found.name, ...clone(found.value) } : null;
+    return found && !this.hiddenValue(provider.name, found.name) ? { name: found.name, ...clone(found.value) } : null;
+  }
+  /** Even a forged or previously granted handle cannot bypass provider ownership. */
+  private guardHandleWrite(handle: number, action: string, name: string): void {
+    const entry = this.handles.require(handle, 0);
+    if (entry.hive === 'sam' || entry.hive === 'security') {
+      this.audit(action, entry.path, name, false, {
+        subject: { principalSid: entry.principalSid, tokenSids: [entry.principalSid] }, userSid: null
+      });
+      fail('AccessDenied', 'Access is denied.');
+    }
+  }
+  private hiddenValue(hive: string, name: string): boolean {
+    return hive === 'sam' && this.hiddenSamValues.has(fold(name));
   }
   setHandle(handle: number, name: string, value: RegistryValue): void {
+    this.guardHandleWrite(handle, 'setValue', name);
     const checked = validateValue(value);
     const { provider, id } = this.handle(handle, RIGHTS.SetValue);
     provider.hive.set(id, name, checked);
   }
   deleteValueHandle(handle: number, name: string): boolean {
+    this.guardHandleWrite(handle, 'deleteValue', name);
     const { provider, id } = this.handle(handle, RIGHTS.SetValue);
     return provider.hive.deleteValue(id, name);
   }
@@ -239,7 +263,9 @@ export class RegistryEngine {
     if (!this.keyExists(path, caller)) return [];
     return this.withHandle(path, RIGHTS.QueryValues, caller, h => {
       const {provider,id} = this.handle(h, RIGHTS.QueryValues);
-      return provider.hive.read(id).values.map(v => ({ name:v.name, ...clone(v.value) }))
+      return provider.hive.read(id).values
+        .filter(v => !this.hiddenValue(provider.name, v.name))
+        .map(v => ({ name:v.name, ...clone(v.value) }))
         .sort((a,b) => a.name.localeCompare(b.name));
     });
   }
