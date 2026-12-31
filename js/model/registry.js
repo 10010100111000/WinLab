@@ -241,10 +241,6 @@
   function setValue(path, name, type, data, opts) {
     if (!TYPES.has(type)) throw new TypeError('Unsupported registry value type: ' + type);
     const ref = resolve(path, opts);
-    if (opts && opts.user) {
-      if (!keyExists(path, opts)) createKey(path, opts);
-      requireAccess(path, 'SetValue', opts, 'setValue', name);
-    }
     const valueName = String(name == null ? '' : name);
     const stored = clone(data);
     if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') {
@@ -265,6 +261,10 @@
     }
     // Validate before creating any keys: an invalid value cannot leave
     // partially created ancestors in the persistent registry.
+    if (opts && opts.user) {
+      if (!keyExists(path, opts)) createKey(path, opts);
+      requireAccess(path, 'SetValue', opts, 'setValue', name);
+    }
     const map = ensureKeyPath(ref);
     map.entry.values[valueId(valueName)] = { name: valueName, type, data: stored };
     if (opts && opts.user) audit(ensureState(), 'setValue', path, valueName, true);

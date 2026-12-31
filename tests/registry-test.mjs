@@ -193,3 +193,12 @@ test('protected ancestor stops inherited ACEs from its parent for deeper descend
   registry.setSecurity(child, { protected: true, aces: [] });
   assert.equal(registry.accessAllowed(grandchild, 'SetValue', { user: true }), false);
 });
+
+test('invalid guest writes do not create keys before validation', () => {
+  const { WS, registry } = loadRegistry();
+  WS.fs = { currentIdentity: () => ({ principalSid: 'S-1-5-21-100-200-300-1101', tokenSids: ['S-1-5-32-544'] }) };
+  const path = 'HKLM\\Software\\InvalidGuestWrite\\Child';
+  assert.throws(() => registry.setValue(path, 'Bad', 'REG_DWORD', -1, { user: true }), /unsigned 32-bit/);
+  assert.equal(registry.keyExists(path), false);
+  assert.equal(registry.keyExists('HKLM\\Software\\InvalidGuestWrite'), false);
+});
