@@ -786,8 +786,57 @@
   const PINNED = pinnedApps(['explorer', 'powershell']);
   let clockTimer = null;
 
+  /* Auto-hide reveal by pointer coordinates, not by hovering the 3px
+     sliver: a fast sweep can jump clean over 3px between pointer
+     samples, so the trigger is the bottom 10px band of the guest
+     screen, plus the segment between the previous and current sample
+     crossing that band, plus exiting through the bottom edge (the
+     sample after a fast exit lands outside the guest and never reaches
+     us; pointerleave still reports the crossing point). Once up, the
+     bar stays while the pointer is over the bar's own height; leaving
+     that area starts the 300ms grace delay before it slides away. */
+  function hookTaskbarReveal(tb) {
+    const screen = document.getElementById('screen');
+    if (!screen || screen.dataset.tbRevealHooked) return;
+    screen.dataset.tbRevealHooked = '1';
+    const ZONE = 10; // px from the guest bottom edge that reveals the bar
+    let prev = null, hideTimer = null;
+    const reveal = () => {
+      clearTimeout(hideTimer); hideTimer = null;
+      tb.classList.add('tb-revealed');
+    };
+    const scheduleHide = () => {
+      if (hideTimer || !tb.classList.contains('tb-revealed')) return;
+      hideTimer = setTimeout(() => { hideTimer = null; tb.classList.remove('tb-revealed'); }, 300);
+    };
+    document.addEventListener('pointermove', e => {
+      const r = screen.getBoundingClientRect();
+      const inX = e.clientX >= r.left && e.clientX <= r.right;
+      const fromBottom = r.bottom - e.clientY;
+      // Segment prev->current crossing the trigger band counts, even if
+      // neither sample landed inside it (fast up/down sweeps).
+      const crossed = prev && inX && prev.x >= r.left && prev.x <= r.right &&
+        r.bottom - prev.y > ZONE && fromBottom <= ZONE;
+      prev = { x: e.clientX, y: e.clientY };
+      if (!inX) return scheduleHide();
+      if (fromBottom <= ZONE || crossed) return reveal();
+      if (fromBottom <= tb.offsetHeight) { clearTimeout(hideTimer); hideTimer = null; return; }
+      scheduleHide();
+    }, { passive: true });
+    // Fast exit through the bottom edge: reveal, then let the grace
+    // delay take it away again if the pointer does not come back.
+    screen.addEventListener('pointerleave', e => {
+      const r = screen.getBoundingClientRect();
+      prev = null;
+      if (e.clientY >= r.bottom - ZONE && e.clientX >= r.left && e.clientX <= r.right) {
+        reveal(); scheduleHide();
+      } else scheduleHide();
+    });
+  }
+
   function renderTaskbar() {
     const tb = U.clear(document.getElementById('taskbar'));
+    hookTaskbarReveal(tb);
     const p = WS.personal ? WS.personal.get() : { taskbarSearch: 'box' };
     const main = h('div.tb-main');
     const startBtn = h('button.tb-btn.tb-start', { html: I.winlogo, title: 'Start', onClick: e => { e.stopPropagation(); toggleStart(); } });

@@ -72,14 +72,18 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .win.max .rz { display: none; }
 
 /* ---------- taskbar ---------- */
-/* Auto-hide (Windows 11 behaviour): only a 3px sliver stays at the bottom
-   edge; sweeping the edge slides the bar up at once, and it stays up
-   while hovered. Moving away hides it after a 300ms grace delay so
-   brief excursions do not make it jitter. Focus / open Start menu,
-   flyout or context menu also keep it up. */
+/* Auto-hide (Windows 11 behaviour): only a 3px sliver stays visible at
+   the bottom edge, but the reveal trigger is wider than the sliver:
+   shell.js watches pointer coordinates and adds .tb-revealed when the
+   pointer enters the bottom 10px band, crosses it between samples, or
+   exits through the bottom edge, so a fast sweep still catches it
+   (a 3px :hover target is easy to skip between pointer samples).
+   It stays up while hovered; moving away hides it after a 300ms grace
+   delay so brief excursions do not make it jitter. Focus / open Start
+   menu, flyout or context menu also keep it up. */
 #taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--taskbar-h); display: flex; align-items: center; padding: 0 4px; background: var(--taskbar-bg); backdrop-filter: blur(30px) saturate(1.4); border-top: 1px solid rgba(0,0,0,.08); z-index: 9000;
   transform: translateY(calc(100% - 3px)); transition: transform .25s ease .3s; }
-#taskbar:hover { transform: translateY(0); transition-delay: 0s; }
+#taskbar:hover, #taskbar.tb-revealed { transform: translateY(0); transition-delay: 0s; }
 #taskbar:focus-within,
 #screen:has(.start-menu) #taskbar, #screen:has(.flyout) #taskbar, #screen:has(.menu.ctx) #taskbar { transform: translateY(0); transition-delay: 0s; }
 .tb-btn { position: relative; width: 34px; height: 34px; margin: 0 2px; border-radius: 4px; display: grid; place-items: center; border: 0; background: transparent; }
