@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import type { CustomCheckHandler } from '../plugins/PluginRegistry';
+import { RegistryEngine, type RegistryCaller } from '../objects/registry/RegistryEngine';
+import { SYSTEM } from '../objects/registry/RegistryAccess';
+import type { MachineKernel } from '../machine/MachineKernel';
 
 export const REGISTRY_LAB_CHECK = 'machine.registryLab';
 
@@ -35,15 +38,52 @@ interface RegistrySnapshot {
   bobInventory?: Record<string, RegValue>;
 }
 
+/** Build the checker view directly from the machine's sole registry state.
+ * Nothing is published by the desktop or cached as a second registry copy. */
+function readRegistrySnapshot(machine: MachineKernel): RegistrySnapshot {
+  const reg = new RegistryEngine(machine);
+  const caller: RegistryCaller = { subject: SYSTEM, userSid: null };
+  try {
+    const values = (path: string, view?: number): Record<string, RegValue> =>
+      Object.fromEntries(reg.listValues(path, view ? { ...caller, view } : caller)
+        .map(v => [v.name, { type: v.type, data: v.data }]));
+    const findUser = (name: string): string | null => {
+      for (const sid of reg.namespace.userHives()) {
+        const owner = reg.getValue('HKU\\' + sid + '\\Software\\WinLab\\Registry\\Inventory', 'Owner', caller);
+        if (owner?.data === name) return sid;
+      }
+      return null;
+    };
+    const aliceSid = findUser('alice'), bobSid = findUser('bob');
+    const personal = (sid: string | null, tail: string) =>
+      sid ? values('HKU\\' + sid + '\\' + tail) : {};
+    return {
+      audit: reg.getAudit(), aliceSid, bobSid,
+      currentVersion: values('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'),
+      machineKey: values('HKLM\\SOFTWARE\\WinLab\\Registry'),
+      inventory64: values('HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory'),
+      inventory32: values('HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory', 32),
+      viewDemo64: values('HKLM\\SOFTWARE\\WinLab\\Registry\\ViewDemo'),
+      viewDemo32: values('HKLM\\SOFTWARE\\WinLab\\Registry\\ViewDemo', 32),
+      startupExample: values('HKLM\\SOFTWARE\\WinLab\\Registry\\StartupExample'),
+      run64: values('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'),
+      eventLog: values('HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog'),
+      acl: reg.keyExists('HKLM\\SOFTWARE\\WinLab\\Registry', caller)
+        ? reg.getSecurity('HKLM\\SOFTWARE\\WinLab\\Registry', caller) : null,
+      alice: personal(aliceSid, 'Software\\WinLab\\Registry'),
+      aliceClient: personal(aliceSid, 'Software\\WinLab\\Registry\\Client'),
+      aliceClientExists: !!aliceSid && reg.keyExists('HKU\\' + aliceSid + '\\Software\\WinLab\\Registry\\Client', caller),
+      aliceInventory: personal(aliceSid, 'Software\\WinLab\\Registry\\Inventory'),
+      bob: personal(bobSid, 'Software\\WinLab\\Registry'),
+      bobInventory: personal(bobSid, 'Software\\WinLab\\Registry\\Inventory')
+    };
+  } finally { reg.dispose(); }
+}
+
 const is = (v: RegValue | undefined, type: string, data: unknown) =>
   !!v && v.type === type && JSON.stringify(v.data) === JSON.stringify(data);
 
-/**
- * Lab 08 (registry) checkpoints. Reads the real registry state and the
- * access-check audit published by js/model/registry.js as
- * lab.registry: typed values in both WOW64 views, per-user HKCU hives,
- * the HKLM key DACL and the denied/granted attempt sequence.
- */
+/** Lab 08 checks read actual Machine-owned registry facts and audit records. */
 export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => {
   const { machineId, mode } = parametersSchema.parse(input);
   const items: Array<{ label: string; passed: boolean; detail?: string }> = [];
@@ -53,12 +93,15 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
   const done = () => ({ passed: items.every(entry => entry.passed), items });
 
   const machine = world?.getMachine(machineId);
-  const snap = machine?.getVolatile<RegistrySnapshot>('lab.registry');
-  if (!machine || !snap) {
-    item('WS01 registry state is available', false,
-      'Log on to WS01 and open Registry Editor or a terminal first.');
+  if (!machine) {
+    item('WS01 registry state is available', false, 'Machine not found.');
     return done();
   }
+  if (machine.getExtensionState('os.registry') === undefined) {
+    item('WS01 registry state is available', false, 'Registry has not been initialized.');
+    return done();
+  }
+  const snap = readRegistrySnapshot(machine);
   const audit = snap.audit ?? [];
   const aliceSid = (snap.aliceSid || '').toUpperCase();
   const attempts = (action: string, name: string, ok: boolean, sid = aliceSid) =>

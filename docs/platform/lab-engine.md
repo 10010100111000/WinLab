@@ -139,3 +139,12 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - Windows 注册表基线与实验预设在桌面启动、SAM 可用后显式执行 `WS.registry.initialize()`，只对尚未初始化的机器域写入初始值；`getValue`、`keyExists`、`listValues` 等查询绝不补种已删除的键和值。
 - 注册表持久化事实仍由唯一的 MachineKernel `os.registry` 扩展域持有。Regedit、CMD 与 PowerShell 共享 `WS.registry`，不创建第二份权威存储。
 - 当前 JS 层的 DACL 与 HKCR 行为仍是过渡实现，尚无内核级句柄或统一 SRM；不得据此声称完整兼容 Windows。
+
+### Registry M1：逻辑 Hive、Provider、句柄与唯一数据源
+
+- `host/src/engine/objects/registry/RegistryEngine.ts` 是机器注册表唯一操作入口，所有 GUI、CMD、PowerShell 操作通过 `js/model/registry.js` 无状态薄适配器同步直调。键值数据只存于 `MachineKernel` 的 `os.registry`，结构版本 2，使用 JSON 兼容的逻辑 Hive；REGF/`.hv` 编解码不参与运行。
+- `RegistryNamespace.ts` 负责根键/用户 Hive/WOW64 路由；`RegistryProvider.ts` 直接操作 `RegistryHive.ts`，不复制状态；`RegistryMigration.ts` 对旧 `machine/users` 平铺状态进行一次性就地替换，失败即报错，不设置旧读取回退。
+- `RegistryHandleTable.ts` 只保存键对象 ID、提供者与访问掩码。打开句柄以调用者 Token、有效 DACL 和请求的访问掩码授权；后续操作校验已授予权限；句柄关闭和机器关机后失效，删除后重建同名键不复活旧对象引用。SYSTEM 以显式主体参与 DACL 授权，不享有无条件绕过。
+- `RegistryAccess.ts` 实施 M1 注册表权限检查，后续统一 SRM 应复用其公共访问语义，不在桌面 JS 中再构造令牌或计算 DACL。现有服务、GPO 等系统模型写入由适配器提供明确 SYSTEM 主体，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
+- `RegistryRegFile.ts` 仅负责 .reg 文本的导入导出，`RegistryLabCheck.ts` 从相同 Machine-owned RegistryEngine 读取事实并计算检查结果，不再依赖桌面发布的易失快照。
+- M1 不将真实 SAM 账户数据或 LSA 密钥复制进 `HKLM\\SAM`/`HKLM\\SECURITY`。这里只保留受保护根键的注册表视图占位。SAM、LSA 各自的权威数据与专属 Provider 留待后续里程碑。

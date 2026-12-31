@@ -1,3 +1,4 @@
+import { defaultDescriptor, type SecurityDescriptor } from './RegistryAccess';
 import { validateValue, type RegistryValue } from './RegistryValue';
 
 export interface RegistryKey {
@@ -5,6 +6,7 @@ export interface RegistryKey {
   parentId: string | null;
   name: string;
   lastWriteTime: number;
+  security?: SecurityDescriptor;
   values: Array<{ name: string; value: RegistryValue }>;
 }
 export interface HiveState {
@@ -71,6 +73,15 @@ export class RegistryHive {
     key.lastWriteTime = this.now();
     this.dirty();
     return true;
+  }
+  setSecurity(id: string, descriptor: SecurityDescriptor): void {
+    const key = this.require(id);
+    key.security = structuredClone(descriptor);
+    key.lastWriteTime = this.now();
+    this.dirty();
+  }
+  security(id: string, defaultSid?: string): SecurityDescriptor {
+    return structuredClone(this.require(id).security ?? defaultDescriptor(defaultSid));
   }
   deleteKey(id: string): void {
     const key = this.require(id);

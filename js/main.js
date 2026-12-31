@@ -33,7 +33,8 @@
         WS.runtime.reportError(error);
       }
       if (WS.sam.available()) await WS.sam.refresh();
-      // Registry provisioning belongs to boot, never to a query operation.
+      // The TypeScript RegistryEngine owns the machine state. Seed once after SAM refresh.
+      if (!WS.registry) throw new Error('Machine RegistryEngine was not mounted.');
       WS.registry.initialize();
       if (WS.fs && typeof WS.fs.ensureLabFixtures === 'function') WS.fs.ensureLabFixtures();
       WS.sec?.initializeFixtures?.();

@@ -3,6 +3,8 @@ import type { HostPluginRegistry } from '../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../engine/world/LabWorld';
 import type { LabServices } from '../engine/world/LabServices';
 import { decodeHttpResponse } from '../engine/protocol/HttpWire';
+import { RegistryEngine } from '../engine/objects/registry/RegistryEngine';
+import * as registryFile from '../engine/objects/registry/RegistryRegFile';
 import type { LabCredentialSpec } from '../labs/schema';
 
 export interface DesktopControls {
@@ -137,8 +139,10 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
   const { signal } = abort;
   const shadow = container.shadowRoot ?? container.attachShadow({ mode: 'open' });
   const report = (error: unknown) => reportError(error instanceof Error ? error.message : String(error));
+  const registryEngine = new RegistryEngine(machine);
   const app: DesktopApplication = {
     context: {
+      registryEngine, registryFile,
       machine, labId: world.id, capabilities: world.capabilities, registry, credentials,
       client: labServices.clientFor(machine), signal, decodeHttpResponse,
       flush: () => world.persistence.flush(),
@@ -186,6 +190,7 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
 
   return () => {
     abort.abort();
+    registryEngine.dispose();
     if (machine.getVolatile('ui.desktopControls') === app.kvm) machine.deleteVolatile('ui.desktopControls');
     if (app.store) void app.store.save().catch(report);
     shadow.replaceChildren();
