@@ -4,6 +4,9 @@ import shellSource from '../../../../js/shell/shell.js?raw';
 import securitySource from '../../../../js/model/security.js?raw';
 import nativesSource from '../../../../js/term/natives.js?raw';
 import clientSource from '../../../../js/model/directory-client.js?raw';
+import registrySource from '../../../../js/model/registry.js?raw';
+import { RegistryEngine } from '../objects/registry/RegistryEngine';
+import * as registryFile from '../objects/registry/RegistryRegFile';
 import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { LsassSessionEngine } from '../security/LsassSessionEngine';
 import { MachineKernel } from '../machine/MachineKernel';
@@ -303,6 +306,19 @@ describe('Kerberos KDC AS Exchange', () => {
     const node = { append: vi.fn(), appendChild: vi.fn(), style: {}, addEventListener: vi.fn(), classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() }, querySelector: () => node, querySelectorAll: () => [] };
     const doc = { addEventListener: vi.fn(), getElementById: () => node, createElement: () => node };
     const win = { WS, crypto: globalThis.crypto };
+    // Mirror KvmDesktopBridge: mount a real RegistryEngine on the desktop
+    // context and load the guest registry adapter before main.js boots.
+    WS.context = {
+      labId,
+      registryEngine: new RegistryEngine(new MachineKernel({
+        id: dcMachineId, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'SERVER01'
+      })),
+      registryFile
+    };
+    new Function('window', registrySource)(win);
+    // security.js initializeFixtures delegates to the lab-fixtures plugin,
+    // which this fixture does not load; stub its surface.
+    WS.labFixtures = { initialize: vi.fn(), bindLogonScope: vi.fn(), onLogon: vi.fn() };
     new Function('window', securitySource)(win);
     new Function('window', 'document', 'getComputedStyle', 'setTimeout', shellSource)(win, doc, () => ({}), vi.fn());
     new Function('window', nativesSource)(win);
