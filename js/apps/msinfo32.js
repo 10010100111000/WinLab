@@ -9,6 +9,7 @@
   function launch() {
     const inf = WS.sys.info();
     if (WS.sys.recordQuery) WS.sys.recordQuery('msinfo32', inf.caption, WS.session);
+    if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('msinfo32', inf.caption, true, WS.session);
     const win = WS.wm.create({ app: 'msinfo32', title: 'System Information', icon: ICON, width: 860, height: 560 });
     const rows = [
       ['OS Name', inf.caption],

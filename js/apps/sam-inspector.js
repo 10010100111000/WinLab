@@ -6,6 +6,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
 
   function launch() {
@@ -16,7 +17,7 @@
     const render = async () => {
       try { await WS.sam.refresh(); } catch (e) { /* show cached view */ }
       const lines = [
-        'Local account records (real SAM state, credential material never shown):',
+        t('Local account records (real SAM state, credential material never shown):'),
         'Name'.padEnd(18) + 'RID'.padEnd(8) + 'Enabled'.padEnd(10)
           + 'CredentialPresent'.padEnd(20) + 'PasswordLastSet / SID'
       ];
@@ -25,12 +26,12 @@
         lines.push(String(u.name).padEnd(18) + String(rid).padEnd(8)
           + String(!!u.enabled).padEnd(10)
           + String(!!u.hasPassword).padEnd(20)
-          + (u.passwordLastSet || '(never)') + '  ' + u.sid
+          + (u.passwordLastSet || t('(never)')) + '  ' + u.sid
           + (u.fullName ? '  FullName=' + u.fullName : ''));
       }
-      lines.push('', 'Administrators (S-1-5-32-544) direct members:');
+      lines.push('', t('Administrators (S-1-5-32-544) direct members:'));
       const admins = WS.sam.group('S-1-5-32-544');
-      lines.push(admins ? admins.members.join(', ') : '(unavailable)');
+      lines.push(admins ? admins.members.join(', ') : t('(unavailable)'));
       out.textContent = lines.join('\n');
     };
     const bar = h('div', { style: { padding: '4px 12px' } },

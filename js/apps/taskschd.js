@@ -126,7 +126,7 @@
     function taskMenu() {
       const t = current();
       return [
-        { label: '&Run', disabled: !t || t.state === 'Running', action: () => act(x => T().run(x.path, x.name)) },
+        { label: '&Run', disabled: !t || t.state === 'Running', action: () => act(x => T().run(x.path, x.name, { source: 'gui' })) },
         { label: '&End', disabled: !t || t.state !== 'Running', action: () => act(x => T().stop(x.path, x.name)) },
         { label: t && t.settings.enabled ? '&Disable' : 'Ena&ble',
           action: () => act(x => T().setEnabled(x.path, x.name, !x.settings.enabled)) },
@@ -155,7 +155,7 @@
       actions.replaceChildren(
         h('div.ts-act-head', 'Actions'),
         btn('Create Task...', () => properties(true), 'ts-create'),
-        btn('Run', () => act(x => T().run(x.path, x.name)), 'ts-run'),
+        btn('Run', () => act(x => T().run(x.path, x.name, { source: 'gui' })), 'ts-run'),
         btn('End', () => act(x => T().stop(x.path, x.name)), 'ts-end'),
         btn(t && t.settings.enabled ? 'Disable' : 'Enable',
           () => act(x => T().setEnabled(x.path, x.name, !x.settings.enabled)), 'ts-toggle'),
@@ -186,12 +186,21 @@
       const workdir = field('Start in:', t ? t.actions[0].workingDirectory : '', 'ts-f-dir');
       const enabled = h('input', { type: 'checkbox', class: 'ts-f-enabled' });
       enabled.checked = t ? t.settings.enabled : true;
+      const multi = h('select.ts-field.ts-f-multi');
+      for (const [value, label] of [['IgnoreNew', 'Do not start a new instance'],
+        ['Queue', 'Queue a new instance'], ['StopExisting', 'Stop the existing instance']]) {
+        const opt = h('option', { value }, label);
+        if ((t ? t.settings.multipleInstances : 'IgnoreNew') === value) opt.selected = true;
+        multi.appendChild(opt);
+      }
+      multi.value = t ? t.settings.multipleInstances : 'IgnoreNew';
       const content = h('div.ts-form',
         name.row, user.row,
         h('label.ts-formrow', highest, h('span', 'Run with highest privileges')),
         triggerAt.row,
         h('label.ts-formrow', triggerOn, h('span', 'Trigger enabled')),
         execute.row, args.row, workdir.row,
+        h('label.ts-formrow', h('span', 'If the task is already running:'), multi),
         h('label.ts-formrow', enabled, h('span', 'Task enabled')));
       const ans = await WS.ui.dialog({
         title: create ? 'Create Task' : t.name + ' Properties', width: 560,
@@ -213,7 +222,7 @@
         }],
         settings: {
           enabled: enabled.checked, allowDemandStart: true,
-          multipleInstances: t ? t.settings.multipleInstances : 'IgnoreNew'
+          multipleInstances: multi.value
         }
       };
       const r = create ? T().register(def) : T().update(t.path, t.name, def);

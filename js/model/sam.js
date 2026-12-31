@@ -13,12 +13,17 @@
   let view = { users: [], groups: [] };
   let pending = Promise.resolve();
 
-  /* Lab 20 (windows-sam): operation audit + real SAM snapshot
-   * published as lab.sam for the checker. Entries record the caller
+  /* Labs 01/02/20: operation audit + real SAM snapshot published as
+   * lab.sam for the checker. Entries record the caller
    * identity/elevation and the target account's SID/enabled state at
-   * the time — never passwords or credential material. */
+   * the time — never passwords or credential material. Lab 01 uses it
+   * to prove a disable really happened before re-enable; Lab 02 uses
+   * rename/delete/create entries to bind the account SID across the
+   * rename and delete+recreate sequence (a snapshot alone cannot). */
   const samAudit = [];
-  const isSamLab = () => !!(WS.context && WS.context.labId === 'windows-sam');
+  const isSamLab = () => !!(WS.context
+    && ['windows-sam', 'windows-users-groups', 'windows-sid',
+      'windows-token', 'windows-privileges'].includes(WS.context.labId));
   function callerFacts() {
     const id = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || {};
     const token = WS.sec.accessToken(id);
@@ -111,6 +116,7 @@
           operation === 'user.rename'
             ? `${beforeUser ? beforeUser.name : targetName} -> ${args.name}`
             : (beforeUser ? beforeUser.name : targetName), true, {
+            groupName: args.group || null, memberName: args.member || null,
             targetSid: (afterUser || beforeUser || {}).sid || null,
             targetEnabled: afterUser ? !!afterUser.enabled : null,
             passwordLastSetBefore: beforeUser ? beforeUser.passwordLastSet || null : null,

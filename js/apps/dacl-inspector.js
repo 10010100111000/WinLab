@@ -6,6 +6,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
   const hex = n => '0x' + (n >>> 0).toString(16).padStart(8, '0');
 
@@ -21,8 +22,9 @@
     return lines;
   }
 
-  function launch() {
-    if (WS.fs.recordDacl) WS.fs.recordDacl('inspector', 'open', true);
+  function launch(args) {
+    if (WS.fs.recordDacl) WS.fs.recordDacl('inspector', 'open', true, {},
+      (args && args.identity) || WS.session);
     const win = WS.wm.create({ app: 'daclinpector',
       title: 'Access Check Observer (WinLab teaching tool)', icon: ICON, width: 920, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -96,7 +98,7 @@
           ...traceLines('review.txt bob write', r.bob.write),
           ...traceLines('review.txt bob read+write', r.bob.readWrite)];
       }));
-    out.textContent = 'Choose a scenario. Every result is computed by the access-check engine from the fixture DACLs and SAM SIDs.';
+    out.textContent = t('Choose a scenario. Every result is computed by the access-check engine from the fixture DACLs and SAM SIDs.');
     win.body.append(h('div', { style: { height: '100%', overflow: 'auto', background: '#fff', color: '#111' } },
       bar, out));
     return win;

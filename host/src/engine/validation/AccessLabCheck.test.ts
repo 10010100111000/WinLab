@@ -74,35 +74,94 @@ function setup() {
     security: { owner: ADMINS, protected: true, aces: [
       ace(ADMINS, 'F'), ace(SYSTEM, 'F'), ace(BOB, 'RX', false, false)] }
   };
-  const publish = () => machine.setExtensionState('os.fs', {
-    drives: { C: { type: 'dir', name: '', children: {
-      winlab: { type: 'dir', name: 'WinLab', children: { research, review } }
-    } } }
-  });
+  const extras = {
+    ops: [] as Array<Record<string, unknown>>,
+    answers: null as string | null,
+    bobRecord: null as string | null
+  };
+  const publish = () => {
+    const labadminChildren: Record<string, unknown> = {};
+    if (extras.answers != null) {
+      labadminChildren['lab04-answers.txt'] = { type: 'file', name: 'lab04-answers.txt', content: extras.answers };
+    }
+    const bobChildren: Record<string, unknown> = {};
+    if (extras.bobRecord != null) {
+      bobChildren['lab04-investigation.txt'] = { type: 'file', name: 'lab04-investigation.txt', content: extras.bobRecord };
+    }
+    machine.setExtensionState('os.fs', {
+      drives: { C: { type: 'dir', name: '', children: {
+        winlab: { type: 'dir', name: 'WinLab', children: { research, review } },
+        users: { type: 'dir', name: 'Users', children: {
+          labadmin: { type: 'dir', name: 'labadmin', children: labadminChildren },
+          bob: { type: 'dir', name: 'bob', children: bobChildren }
+        } }
+      } } }
+    });
+    machine.setVolatile('lab.fileOps', { audit: extras.ops });
+  };
   publish();
   const task = (id: string) => WINDOWS_ACCESS_LAB.tasks.find(candidate => candidate.id === id)!;
   const run = (id: string) => evaluateCheckRule(task(id).check, { lab, world, capabilities: ['filesystem'] });
-  return { lab, research, note, review, publish, run };
+  return { lab, research, note, review, extras, publish, run };
 }
 
+const NOTE = 'C:\\WinLab\\Research\\note.txt';
+const op = (action: string, detail: string, principalName: string, ok: boolean,
+  extra: Record<string, unknown> = {}) => ({ action, detail, principalName, ok, ...extra });
+
 describe('access lab check (Lab 04)', () => {
+  it('Task 1/2/8 need real access evidence and recorded answers', async () => {
+    const { extras, publish, run } = setup();
+    expect((await run('same-file-different-operations')).passed).toBe(false);
+    expect((await run('security-descriptor-gui')).passed).toBe(false);
+    expect((await run('effective-access')).passed).toBe(false);
+    extras.ops = [
+      op('read', NOTE, 'bob', true),
+      op('append', NOTE, 'bob', false),
+      op('get-acl', NOTE, 'labadmin', true)
+    ];
+    extras.answers = `T8 owner ${ADMINS} bob read yes write no, alice modify yes\r\n`;
+    publish();
+    expect((await run('same-file-different-operations')).passed).toBe(true);
+    expect((await run('security-descriptor-gui')).passed).toBe(true);
+    expect((await run('effective-access')).passed).toBe(true);
+  });
+
   it('department permissions fail on the seeded DACL and pass after grant + Users removal', async () => {
-    const { research, note, publish, run } = setup();
+    const { research, note, extras, publish, run } = setup();
     expect((await run('department-permissions')).passed).toBe(false);
 
     (research.security as { aces: Ace[] }).aces = [
       ace(ADMINS, 'F'), ace(SYSTEM, 'F'), ace(READERS, 'RX'), ace(EDITORS, 'M')];
+    // Bypass: same rights set explicitly on note.txt instead of inherited.
+    note.security.aces = [
+      ace(ADMINS, 'F', false, false, true), ace(SYSTEM, 'F', false, false, true),
+      ace(READERS, 'RX', false, false, false), ace(EDITORS, 'M', false, false, false)];
+    publish();
+    expect((await run('department-permissions')).passed).toBe(false);
+
     note.security.aces = [
       ace(ADMINS, 'F', false, false, true), ace(SYSTEM, 'F', false, false, true),
       ace(READERS, 'RX', false, false, true), ace(EDITORS, 'M', false, false, true)];
     publish();
     expect((await run('department-permissions')).passed).toBe(true);
+    // Task 4/7 final DACL state alone must not pass without alice's
+    // create/delete/DACL-denied evidence and the owner query.
+    expect((await run('read-modify-full-control')).passed).toBe(false);
+    expect((await run('owner-and-permission-management')).passed).toBe(false);
+    extras.ops = [
+      op('write', 'C:\\WinLab\\Research\\alice-test.txt', 'alice', true),
+      op('delete', 'C:\\WinLab\\Research\\alice-test.txt', 'alice', true),
+      op('security-edit', NOTE, 'alice', false),
+      op('get-acl', NOTE, 'labadmin', true)
+    ];
+    publish();
     expect((await run('read-modify-full-control')).passed).toBe(true);
     expect((await run('owner-and-permission-management')).passed).toBe(true);
   });
 
   it('inheritance, deny and review checks follow the lesson state chain', async () => {
-    const { lab, research, note, review, publish, run } = setup();
+    const { lab, research, note, review, extras, publish, run } = setup();
     const sam = lab.runtimeState.machines['ws-01'].localSam!;
     (research.security as { aces: Ace[] }).aces = [
       ace(ADMINS, 'F'), ace(SYSTEM, 'F'), ace(READERS, 'RX'), ace(EDITORS, 'M'), ace(CHARLIE, 'RX')];
@@ -121,11 +180,26 @@ describe('access lab check (Lab 04)', () => {
         ace(ADMINS, 'F'), ace(SYSTEM, 'F'), ace(READERS, 'RX'), ace(EDITORS, 'M')] }
     };
     publish();
+    // DACL state alone: charlie never actually read anything.
+    expect((await run('permission-inheritance')).passed).toBe(false);
+    extras.ops = [
+      op('security-edit', 'C:\\WinLab\\Research', 'labadmin', true,
+        { newSddl: `D:PAI(A;OICI;FR;;;${CHARLIE})` }),
+      op('read', NOTE, 'charlie', true),
+      op('read', 'C:\\WinLab\\Research\\Archive\\old.txt', 'charlie', false)
+    ];
+    publish();
     expect((await run('permission-inheritance')).passed).toBe(true);
 
     // Task 6 intermediate state: bob in editors + explicit Deny Write.
     sam.groups.researcheditors.members.push(BOB);
     note.security.aces.push(ace(BOB, 'W', false, false, false, 'deny'));
+    publish();
+    expect((await run('allow-and-deny')).passed).toBe(false);
+    extras.ops.push(
+      op('security-edit', NOTE, 'labadmin', true, { newSddl: `D:AI(D;;WD;;;${BOB})` }),
+      op('read', NOTE, 'bob', true),
+      op('append', NOTE, 'bob', false));
     publish();
     expect((await run('allow-and-deny')).passed).toBe(true);
     // Review check must fail until cleanup + draft append happen.
@@ -136,6 +210,18 @@ describe('access lab check (Lab 04)', () => {
     (research.security as { aces: Ace[] }).aces =
       (research.security as { aces: Ace[] }).aces.filter(a => a.sid !== CHARLIE);
     (review.children['draft.txt'] as { content: string }).content += 'review-test\r\n';
+    // Bypass: labadmin appended draft.txt and wrote the record.
+    extras.ops.push(
+      op('read', 'C:\\WinLab\\Review\\public.txt', 'labadmin', true),
+      op('append', 'C:\\WinLab\\Review\\draft.txt', 'labadmin', true),
+      op('read', 'C:\\WinLab\\Review\\archive\\old.txt', 'labadmin', false));
+    extras.bobRecord = `public.txt draft.txt old.txt explicit inherited bob ${BOB}`;
+    publish();
+    expect((await run('review-investigation')).passed).toBe(false);
+    extras.ops.push(
+      op('read', 'C:\\WinLab\\Review\\public.txt', 'bob', true),
+      op('append', 'C:\\WinLab\\Review\\draft.txt', 'bob', true),
+      op('read', 'C:\\WinLab\\Review\\archive\\old.txt', 'bob', false));
     publish();
     expect((await run('review-investigation')).passed).toBe(true);
   });

@@ -23,12 +23,21 @@ const req = (id: number, client: string, mode: string, ok: boolean, sid: string,
 
 const base = {
   audit: [
+    entry('get-acl', 'C:\\WinLab-Impersonation\\report.txt', true),
+    entry('whoami', '/user', true, { principalName: 'alice', principalSid: ALICE }),
+    entry('whoami', '/user', true, { principalName: 'bob', principalSid: BOB }),
     entry('direct-read', 'C:\\WinLab-Impersonation\\report.txt', true, { principalName: 'alice', principalSid: ALICE }),
     entry('direct-read', 'C:\\WinLab-Impersonation\\report.txt', false, { principalName: 'bob', principalSid: BOB }),
     entry('get-ciminstance', 'Win32_Service|Name=\'WinLabDocService\'', true),
     entry('whoami', '/priv', true),
+    entry('secpol', 'open', true),
+    entry('privileges', 'DocService', true),
     entry('level-raise', 'Identification->Impersonation', false),
-    entry('get-winevent', '4656,4663', true, { eventIds: [4656, 4663] })
+    entry('duplicate', 'alice', true),
+    entry('request', 'alice:client', true, { requestId: 6 }),
+    entry('request', 'bob:client', false, { requestId: 7 }),
+    entry('get-winevent', '4656,4663', true, { eventIds: [4656, 4663] }),
+    entry('close-requests', 'all', true)
   ] as unknown[],
   requests: [
     req(1, 'alice', 'service', true, DOC, { effectiveName: 'DocService' }),
@@ -36,7 +45,15 @@ const base = {
     req(3, 'alice', 'client', true, ALICE),
     req(4, 'bob', 'client', false, BOB),
     req(5, 'alice', 'client', false, ALICE,
-      { authenticated: false, code: 'UnauthenticatedClient' })
+      { authenticated: false, code: 'UnauthenticatedClient' }),
+    req(6, 'alice', 'client', true, ALICE,
+      { authenticationId: auth(0x301), eventRecords: [1] }),
+    req(7, 'bob', 'client', false, BOB,
+      { authenticationId: auth(0x302), eventRecords: [2] }),
+    req(8, 'alice', 'client', true, ALICE),
+    req(9, 'bob', 'client', false, BOB),
+    req(10, 'bob', 'client', false, ALICE,
+      { effectiveName: 'alice', code: 'ResidualImpersonationBlocked', eventRecords: [] })
   ] as unknown[],
   users: [
     { name: 'labadmin', sid: ADMIN, enabled: true },
@@ -58,21 +75,25 @@ const base = {
     { id: 'B', tid: 2402, token: null, effectiveName: 'DocService' }
   ] as unknown[],
   levels: [
-    { level: 'Anonymous', identifyOk: false, identifyName: null, localReadOk: false, remoteOk: false },
-    { level: 'Identification', identifyOk: true, identifyName: 'alice', localReadOk: false, remoteOk: false, code: 'BadImpersonationLevel' },
-    { level: 'Impersonation', identifyOk: true, identifyName: 'alice', localReadOk: true, remoteOk: false },
-    { level: 'Delegation', identifyOk: true, identifyName: 'alice', localReadOk: true, remoteOk: false }
+    { level: 'Anonymous', identifyOk: false, identifyName: null, localReadOk: false, remoteOk: false, requestId: 11 },
+    { level: 'Identification', identifyOk: true, identifyName: 'alice', localReadOk: false, remoteOk: false, code: 'BadImpersonationLevel', requestId: 12 },
+    { level: 'Impersonation', identifyOk: true, identifyName: 'alice', localReadOk: true, remoteOk: false, requestId: 13 },
+    { level: 'Delegation', identifyOk: true, identifyName: 'alice', localReadOk: true, remoteOk: false, requestId: 14 }
   ],
   duplicate: {
     source: { principalSid: ALICE, authenticationId: auth(0x301), tokenIdLuid: auth(0xb101), tokenType: 'Impersonation' },
     copy: { principalSid: ALICE, authenticationId: auth(0x301), tokenIdLuid: auth(0xb102), tokenType: 'Impersonation' },
-    queryOnlyDuplicateOk: false, raiseLevelOk: false, childProcessUser: 'DocService' },
+    queryOnlyDuplicateOk: false, raiseLevelOk: false, childProcessUser: 'DocService',
+    childPid: 5150, childPrincipalSid: DOC, childTokenType: 'Primary' },
   privileges: {
     service: { SeImpersonatePrivilege: 'Enabled', SeAssignPrimaryTokenPrivilege: 'Absent' },
-    assignment: { SeImpersonatePrivilege: ['S-1-5-32-544', 'S-1-5-6', 'S-1-5-19', 'S-1-5-20'] } },
+    assignment: { SeImpersonatePrivilege: ['S-1-5-32-544', 'S-1-5-6', 'S-1-5-19', 'S-1-5-20'],
+      SeAssignPrimaryTokenPrivilege: ['S-1-5-32-544'] } },
   investigate: {
-    a: { ok: true, reverted: true }, b: { ok: false, reverted: true },
-    c: { blocked: true, readAttempted: false, cleaned: true },
+    a: { ok: true, reverted: true, requestId: 8 },
+    b: { ok: false, reverted: true, requestId: 9 },
+    c: { blocked: true, readAttempted: false, cleaned: true,
+      requestId: 10, code: 'ResidualImpersonationBlocked' },
     handleAfterRevertRead: true, handleClosed: true },
   events: [
     { record: 1, id: 4663, data: { SubjectUserName: 'alice', SubjectLogonId: '0x301',
@@ -112,6 +133,21 @@ describe('Lab 24 impersonation checker', () => {
     const bad2 = structuredClone(base);
     bad2.levels[1].localReadOk = true;
     expect((await run('levels', bad2)).passed).toBe(false);
+  });
+  it('lifecycle fails on Task 1 requests alone (no fresh re-run)', async () => {
+    const bad = structuredClone(base);
+    bad.requests = bad.requests.filter((r: any) => r.id <= 5);
+    expect((await run('lifecycle', bad)).passed).toBe(false);
+  });
+  it('events fails without fresh requests after the duplicate observer', async () => {
+    const bad = structuredClone(base);
+    bad.audit = bad.audit.filter((a: any) => a.action !== 'request');
+    expect((await run('events', bad)).passed).toBe(false);
+  });
+  it('investigate fails when trace C was not really blocked', async () => {
+    const bad = structuredClone(base);
+    (bad.requests[9] as any).code = 'AccessDenied';
+    expect((await run('investigate', bad)).passed).toBe(false);
   });
   it('rejects residual thread token on restore', async () => {
     const bad = structuredClone(base);

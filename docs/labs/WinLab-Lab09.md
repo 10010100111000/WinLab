@@ -207,7 +207,7 @@ Get-ScheduledTask -TaskPath '\WinLab\' | ForEach-Object {
 
 RunLevel 的 Limited 和 Highest 分别表示普通运行级别和该主体可用的最高运行级别。回顾 Lab 06：Highest 不会让普通用户凭空获得管理员身份。对 SYSTEM 等内置服务账户，运行级别设置不具有普通管理员双令牌的同样含义。
 
-使用 PracticeReport 做身份实验：将操作参数临时改为 `/d /c "whoami /all > C:\WinLab-Tasks\Daily\identity.txt"`，先不勾选“使用最高权限运行”，保存、运行并查看 identity.txt。然后勾选该选项，重新保存并运行，再比较文件中的用户 SID、Administrators 组属性、特权和完整性级别。保存前一份输出供比较。实验要求 labadmin 是启用管理员审批模式的普通管理员账户，而非默认特殊配置的内置 Administrator。
+使用 PracticeReport 做身份实验：将操作参数临时改为 `/d /c "whoami /all > C:\WinLab-Tasks\Daily\identity-limited.txt"`，先不勾选“使用最高权限运行”，保存、运行并查看 identity-limited.txt。然后把输出改到 identity.txt 并勾选该选项，重新保存并运行，再比较两个文件中的用户 SID、Administrators 组属性、特权和完整性级别。实验要求 labadmin 是启用管理员审批模式的普通管理员账户，而非默认特殊配置的内置 Administrator。
 
 预期用户 SID 相同，普通和提升令牌的组属性、完整性级别等存在差异。若不符合预期，检查 UAC 策略和任务主体，不要根据勾选框直接推断令牌内容。恢复 PracticeReport 原始操作和 Limited 设置。
 

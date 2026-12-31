@@ -42,6 +42,8 @@
     const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
     WS.fs.withIdentitySync(system(), () => {
       WS.fs.mkdir('C:\\WinLab-Logon', null, { existOk: true });
+      // Task 6 exports rights.inf here; secedit does not create dirs.
+      WS.fs.mkdir('C:\\WinLab', null, { existOk: true });
       WS.fs.mkdir('C:\\WinLab-Logon\\Reports', null, { existOk: true });
       if (!WS.fs.exists('C:\\WinLab-Logon\\Reports\\report.txt'))
         WS.fs.writeFile('C:\\WinLab-Logon\\Reports\\report.txt',
@@ -127,13 +129,17 @@
     if (WS.evt && WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 3);
   }
 
-  function bindLogonScope(auth) {
+  function bindLogonScope(auth, previousAuth) {
     const sec = WS.store.machineDomain('security');
-    if (sec.logonScopeBound) return;
+    if (sec.logonScopeBound && !previousAuth) return;
     const path = 'C:\\WinLab-Session\\LogonScope.txt';
+    const logonSid = a => 'S-1-5-5-' + (a.highPart >>> 0) + '-' + (a.lowPart >>> 0);
     WS.fs.withIdentitySync(system(), () => {
       if (!WS.fs.exists(path)) return;
-      WS.fs.grantAccess(path, null, 'S-1-5-5-' + (auth.highPart >>> 0) + '-' + (auth.lowPart >>> 0), 'R');
+      // Rebind after the original logon ended: drop its logon-SID ACE
+      // so only the new original logon can read LogonScope.txt.
+      if (previousAuth) WS.fs.removeAccess(path, null, logonSid(previousAuth), 'allow');
+      WS.fs.grantAccess(path, null, logonSid(auth), 'R');
       sec.logonScopeBound = true;
       WS.store.changed('security');
     });

@@ -31,7 +31,7 @@ Get-PSDrive -PSProvider FileSystem
 
 观察 FileSystem、DriveLetter、SizeRemaining。第二条命令显示 PowerShell 可访问的文件系统驱动器，它不等同于物理磁盘清单，也可能包含映射的网络位置。
 
-**练习：** 找出 C: 的文件系统类型，并说明为什么仅凭驱动器号不能判断它对应哪块物理磁盘。
+**练习：** 找出 C: 的文件系统类型并写入提交文件 `C:\Users\labadmin\lab03-answers.txt` 的 T1 行，并说明为什么仅凭驱动器号不能判断它对应哪块物理磁盘。
 
 ## Task 2：当前目录与路径解析
 
@@ -82,7 +82,7 @@ Get-ChildItem -LiteralPath .\reports -File | Select-Object Name,Length,FullName
 
 CMD 中可使用 `dir /b`（简洁名称列表）、`dir /s`（递归枚举）、`dir /a`（包括隐藏和系统属性的项目）。在 PowerShell 中 dir 通常是 Get-ChildItem 的别名，不应直接套用 CMD 的斜杠参数。
 
-**练习：** 创建一个子目录和两个 txt 文件，分别列出当前层级及递归结果。解释为什么只记录 Name 可能导致错误判断。
+**练习：** 按 Task 正文创建带方括号文件名的 `draft[1].txt` 并枚举 reports（-Filter/-File/Select-Object），解释为什么只记录 Name 可能导致错误判断。
 
 ## Task 4：文件扩展名与真实内容
 
@@ -200,7 +200,7 @@ fsutil hardlink list C:\WinLab\Filesystem\reports\original.txt
 - `-Target`：已有目标文件。
 - `fsutil hardlink list`：列出文件的硬链接名称；如果环境要求额外权限，由管理员演示，不要提升学生账户权限。
 
-预期 original.txt 可以读到通过 alias.txt 添加的内容。删除 alias.txt 后 original.txt 仍然存在。只有最后一个硬链接被移除且相关打开句柄释放后，文件才可被最终回收。
+预期 original.txt 可以读到通过 alias.txt 添加的内容。先完成本 Task 检查（检查要求 alias.txt 还在），之后再删除 alias.txt 验证 original.txt 仍然存在。只有最后一个硬链接被移除且相关打开句柄释放后，文件才可被最终回收。
 
 ```powershell
 New-Item -ItemType Directory -Path .\archive
@@ -232,13 +232,13 @@ $env:TEMP
 
 64 位 Windows 中，System32 通常保存原生 64 位系统组件，SysWOW64 通常保存 32 位组件。32 位进程可能受到 WOW64 文件系统重定向影响，因此两个进程使用相同路径字符串时，不一定访问相同位置。
 
-**练习：** 记录当前用户的配置文件目录和临时目录，并解释为什么其他用户的路径不能直接从自己的 USERPROFILE 推断。
+**练习：** 把当前用户的配置文件目录和临时目录写入提交文件 T9 行，并解释为什么其他用户的路径不能直接从自己的 USERPROFILE 推断。
 
 ## Task 10：独立文件系统调查
 
 管理员预先在 `C:\WinLab\Filesystem\review` 中准备普通文本、双扩展名文件、隐藏文件、带无害命名流的文件，以及同卷硬链接对。不要向学生提前公布文件名。所有文件均为教学数据，不包含真实凭据或可执行载荷。
 
-请使用本课工具完成调查，不打开未知程序，不修改文件属性，不删除文件。提交记录：完整路径、扩展名、属性、默认流大小、命名流（如有）、SHA256，以及能够证明硬链接关系的证据。对无法读取的项目记录错误，不把读取失败写成文件不存在。
+请使用本课工具完成调查，不打开未知程序，不修改文件属性，不删除文件。提交记录写入 `C:\WinLab\Filesystem\review\investigation.txt`：逐项完整路径、扩展名、属性、默认流大小、命名流（如有）、SHA256，以及能够证明硬链接关系的证据；验收逐项核对文件名、隐藏属性、流名与哈希。对无法读取的项目记录错误，不把读取失败写成文件不存在。
 
 验收重点：能找到默认界面未显示的文件；能区分名称、内容和文件身份；能说明哈希和时间戳证据的局限；能解释链接为何影响目录调查。最后用自己的话回答：为什么 `Get-ChildItem -Force` 不是权限提升？
 

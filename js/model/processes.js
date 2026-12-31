@@ -196,9 +196,17 @@
       logonTypeName: identity.logonTypeName }) : null;
   }
   function tokenOfUser(user, sessionId) {
-    const token = WS.context.accessTokens.wellKnown(String(user || 'SYSTEM'), sessionId);
-    return token ? Object.freeze({ ...token, accountAuthority: 'wellknown',
-      logonType: 5, logonTypeName: 'Service' }) : null;
+    // Process user strings may be qualified (WS01\DocService); the
+    // account name is the part after the authority.
+    const name = String(user || 'SYSTEM').split('\\').pop();
+    const token = WS.context.accessTokens.wellKnown(name, sessionId);
+    if (token) return Object.freeze({ ...token, accountAuthority: 'wellknown',
+      logonType: 5, logonTypeName: 'Service' });
+    // A dedicated local service account: its primary token comes from
+    // the SAM account, not the interactive session.
+    const fixture = WS.context.accessTokens.fixture
+      ? WS.context.accessTokens.fixture(name.toLowerCase()) : null;
+    return fixture ? tokenOfIdentity(fixture) : null;
   }
   const sessionToken = () => tokenOfIdentity(WS.session);
 
@@ -231,12 +239,13 @@
         const norm = WS.fs.stat('C:\\WinLab\\Protected\\normal.txt');
         const integ = WS.fs.stat('C:\\WinLab\\integrity.txt');
         let integLabel = null;
-        try { integLabel = integ && WS.fs.getSecurity('C:\\WinLab\\integrity.txt').integrity; } catch (e) {}
+        try { integLabel = integ && WS.fs.getSecurity('C:\\WinLab\\integrity.txt', null, { quiet: true }).integrity; } catch (e) {}
         WS.kvm.machine().setVolatile('lab.uac', {
           policy: WS.sec && WS.sec.uacPolicy ? WS.sec.uacPolicy() : null,
           elevationAudit: (WS.sec && WS.sec.elevationAudit ? WS.sec.elevationAudit() : []).slice(-50),
           protectedDir: !!prot, elevatedFile: !!elev, normalFile: !!norm,
-          integrityFile: !!integ, integrityLabel: integLabel || null
+          integrityFile: !!integ, integrityLabel: integLabel || null,
+          integrityAces: (() => { try { return integ ? (WS.fs.getSecurity('C:\\WinLab\\integrity.txt', null, { quiet: true }).aces || []) : []; } catch (e) { return []; } })()
         });
       } catch (e) { /* uac snapshot best-effort */ }
       WS.kvm.machine().setVolatile('lab.processes', {
@@ -271,6 +280,7 @@
     const id = 'spawn-' + seq;
     let identity = def.identity || null;
     let inheritedToken = def.token || null;
+    let parentUser = null;
     if (!identity && !inheritedToken && def.parentPid != null) {
       // CreateProcess without a specified token: the child inherits
       // the parent process's primary token. An explicitly specified
@@ -279,9 +289,13 @@
       if (parent) {
         if (parent.identity) identity = parent.identity;
         else if (parent.token) inheritedToken = parent.token;
+        // Service processes may carry only a qualified user string;
+        // the child still runs as that account, never the desktop user.
+        if (!identity && parent.user) parentUser = parent.user;
       }
     }
-    const user = def.user || (identity && (identity.principalName || identity.user)) || sessionUser();
+    const user = def.user || (identity && (identity.principalName || identity.user))
+      || parentUser || sessionUser();
     const child = {
       id, image: def.image, path: def.path || pathOfImage(def.image),
       description: def.description || def.image.replace(/\.exe$/i, ''),

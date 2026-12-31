@@ -14,6 +14,8 @@ interface Req { id: number; client: string; mode: string; level?: string;
   authenticated: boolean; ok: boolean; effectiveName?: string | null;
   effectiveSid?: string | null; processName?: string; processSid?: string;
   thread?: string; reverted?: boolean; handleClosed?: boolean;
+  authenticationId?: { lowPart: number; highPart: number } | null;
+  eventRecords?: number[];
   stages?: Array<{ stage: string; processSid: string; effectiveSid: string | null }>;
   code?: string }
 interface Snapshot {
@@ -25,7 +27,8 @@ interface Snapshot {
     processUser: string; primaryToken: any } | null;
   threads?: Array<{ id: string; tid: number; token: any; effectiveName: string }>;
   levels?: Array<{ level: string; identifyOk: boolean; identifyName?: string | null;
-    localReadOk: boolean; remoteOk: boolean; remoteCode?: string; code?: string }>;
+    localReadOk: boolean; remoteOk: boolean; remoteCode?: string; code?: string;
+    requestId?: number }>;
   duplicate?: any; privileges?: any; investigate?: any;
   events?: Array<{ record: number; id: number; data: Record<string, string> }>;
   auditPolicy?: number | null; openHandles?: number; requestsClosed?: boolean;
@@ -60,7 +63,14 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
     /WinLab-Impersonation\\report\.txt$/i.test(e.data.ObjectName || ''));
 
   if (mode === 'service-vs-client') {
-    item('Report DACL allows alice and DocService, not bob',
+    item('report descriptor inspected (icacls / Get-Acl)',
+      did('get-acl', true, a => /WinLab-Impersonation\\report\.txt$/i.test(a.detail || '')),
+      "icacls 'C:\\WinLab-Impersonation\\report.txt' or Get-Acl on it.");
+    item('whoami /user observed as alice and as bob',
+      did('whoami', true, a => a.detail === '/user' && same(a.principalName, 'alice'))
+      && did('whoami', true, a => a.detail === '/user' && same(a.principalName, 'bob')),
+      'whoami /user in the alice and bob windows.');
+    item('guard: report DACL allows alice and DocService, not bob',
       !!alice && !!doc && !!bob
       && !!snap.report?.aces?.some(a => same(a.sid, alice.sid) && a.type === 'allow')
       && !!snap.report?.aces?.some(a => same(a.sid, doc.sid) && a.type === 'allow')
@@ -78,8 +88,9 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
       && reqs.some(r => same(r.client, 'bob') && r.mode === 'client' && same(r.effectiveSid, bob?.sid)));
   }
   if (mode === 'process-thread') {
-    item('Win32_Service queried for WinLabDocService',
-      did('get-ciminstance', true, a => /Win32_Service/i.test(a.detail || '')));
+    item('Win32_Service queried for WinLabDocService specifically',
+      did('get-ciminstance', true, a => /Win32_Service/i.test(a.detail || '')
+        && /WinLabDocService/i.test(a.detail || '')));
     item('Service running as DocService with a process id',
       !!snap.service && snap.service.status === 'Running'
       && /DocService/i.test(snap.service.startName) && snap.service.processId > 0
@@ -98,9 +109,15 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
           && same(s.effectiveSid, alice?.sid) && same(s.processSid, doc?.sid))));
   }
   if (mode === 'lifecycle') {
-    const aliceReq = reqs.find(r => same(r.client, 'alice') && r.mode === 'client' && r.ok);
-    const bobReq = reqs.find(r => same(r.client, 'bob') && r.mode === 'client' && !r.ok);
-    item('Alice request stages: waiting DocService -> impersonating alice -> reverted DocService',
+    // Fresh evidence: the unauthenticated attempt opens this task;
+    // alice/bob client requests from Task 1 (before it) do not count.
+    const cursor = reqs.find(r => !r.authenticated && r.code === 'UnauthenticatedClient')?.id ?? -1;
+    const aliceReq = reqs.find(r => r.id > cursor
+      && same(r.client, 'alice') && r.mode === 'client' && r.ok && r.authenticated);
+    const bobReq = reqs.find(r => r.id > cursor
+      && same(r.client, 'bob') && r.mode === 'client' && !r.ok && r.authenticated
+      && r.code !== 'ResidualImpersonationBlocked');
+    item('Alice request (new, after unauthenticated attempt) stages: waiting DocService -> impersonating alice -> reverted DocService',
       !!aliceReq && !!doc && !!alice
       && (aliceReq.stages || []).some(s => s.stage === 'waiting' && same(s.effectiveSid, doc.sid))
       && (aliceReq.stages || []).some(s => s.stage === 'impersonating' && same(s.effectiveSid, alice.sid))
@@ -126,24 +143,36 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
       !!lv('Impersonation') && lv('Impersonation')!.localReadOk);
     item('Delegation does not by itself grant remote access',
       !!lv('Delegation') && lv('Delegation')!.localReadOk && !lv('Delegation')!.remoteOk);
-    item('Level cannot be raised through the observer',
-      did('level-raise', false));
+    item('Level cannot be raised through the observer (real duplicate attempt denied)',
+      did('level-raise', false)
+      && (snap.levels || []).every(l => typeof l.requestId === 'number'));
   }
   if (mode === 'privileges') {
     item('whoami /priv observed in own terminal',
       did('whoami', true, a => a.detail === '/priv'));
+    item('secpol.msc user rights assignment viewed',
+      did('secpol', true),
+      'Open secpol.msc and view the impersonation privileges.');
+    item('privileges observer run against the DocService token',
+      did('privileges', true, a => same(a.detail, 'DocService')));
     item('DocService token holds SeImpersonatePrivilege enabled (SERVICE SID)',
       snap.privileges?.service?.SeImpersonatePrivilege === 'Enabled');
     item('DocService token lacks SeAssignPrimaryTokenPrivilege (not interchangeable)',
       snap.privileges?.service?.SeAssignPrimaryTokenPrivilege === 'Absent');
-    item('Policy assignment lists SeImpersonate for SERVICE, not ordinary users',
+    item('Policy assignment lists SeImpersonate for SERVICE (S-1-5-6), not ordinary users',
       (snap.privileges?.assignment?.SeImpersonatePrivilege || [])
         .some((s: string) => same(s, 'S-1-5-6'))
       && !(snap.privileges?.assignment?.SeImpersonatePrivilege || [])
         .some((s: string) => same(s, 'S-1-5-32-545')));
+    item('SeAssignPrimaryToken assignment does not include SERVICE',
+      Array.isArray(snap.privileges?.assignment?.SeAssignPrimaryTokenPrivilege)
+      && !(snap.privileges.assignment.SeAssignPrimaryTokenPrivilege as string[])
+        .some((s: string) => same(s, 'S-1-5-6')));
   }
   if (mode === 'duplicate') {
     const d = snap.duplicate || {};
+    item('duplicate observer run (audit evidence, not preset state)',
+      did('duplicate', true, a => same(a.detail, 'alice')));
     item('Query-only handle cannot duplicate (TOKEN_DUPLICATE required)',
       d.queryOnlyDuplicateOk === false);
     item('Legal copy keeps SID + AuthenticationId, new TokenId',
@@ -154,19 +183,44 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
       && JSON.stringify(d.source.tokenIdLuid) !== JSON.stringify(d.copy.tokenIdLuid));
     item('Copy type follows request; level cannot exceed source',
       d.copy?.tokenType === 'Impersonation' && d.raiseLevelOk === false);
-    item('Ordinary child process uses process primary token, not thread token',
-      same(d.childProcessUser, 'DocService'));
+    item('Ordinary child process (real spawn) uses process primary token, not thread token',
+      typeof d.childPid === 'number' && d.childPid > 0
+      && same(d.childProcessUser, 'DocService')
+      && !!doc && same(d.childPrincipalSid, doc.sid)
+      && d.childTokenType === 'Primary');
   }
   if (mode === 'events') {
     item('File System audit success+failure enabled with report SACL',
       snap.auditPolicy === 3 && (snap.report?.sacl || []).length >= 2);
-    item('Alice client read produced 4663 as alice from the service process',
-      reportEvents.some(e => e.id === 4663 && same(e.data.SubjectUserName, 'alice')
+    // Fresh requests for this task: client requests recorded after
+    // the duplicate-token observer (Task 6) — Task 1/3 events alone
+    // do not satisfy the re-run this task asks for. Each request
+    // carries the Security records it produced.
+    const dupAt = audit.map((a, i) => ({ a, i }))
+      .filter(({ a }) => a.action === 'duplicate').pop()?.i ?? -1;
+    const freshIds = new Set(audit.filter((a, i) => i > dupAt && a.action === 'request')
+      .map(a => a.requestId as number));
+    const freshAlice = reqs.find(r => freshIds.has(r.id)
+      && same(r.client, 'alice') && r.mode === 'client' && r.ok);
+    const freshBob = reqs.find(r => freshIds.has(r.id)
+      && same(r.client, 'bob') && r.mode === 'client' && !r.ok
+      && r.code !== 'ResidualImpersonationBlocked');
+    const logonIdOf = (r?: Req) => r?.authenticationId
+      ? '0x' + (r.authenticationId.lowPart >>> 0).toString(16) : '';
+    item('Alice client re-run produced 4663 as alice from the service process',
+      !!freshAlice && reportEvents.some(e => e.id === 4663
+        && (freshAlice.eventRecords || []).includes(e.record)
+        && same(e.data.SubjectUserName, 'alice')
         && /WinLabDocService\.exe$/i.test(e.data.ProcessName || '')
-        && !!e.data.SubjectLogonId));
-    item('Bob client denial produced failure 4656, no failure 4663 for bob',
-      reportEvents.some(e => e.id === 4656 && same(e.data.SubjectUserName, 'bob'))
-      && !reportEvents.some(e => e.id === 4663 && same(e.data.SubjectUserName, 'bob')));
+        && same(e.data.SubjectLogonId, logonIdOf(freshAlice))),
+      'Re-run the alice client request, then query 4656/4663.');
+    item('Bob client re-run produced failure 4656, no failure 4663 for bob',
+      !!freshBob && reportEvents.some(e => e.id === 4656
+        && (freshBob.eventRecords || []).includes(e.record)
+        && same(e.data.SubjectUserName, 'bob')
+        && same(e.data.SubjectLogonId, logonIdOf(freshBob)))
+      && !reportEvents.some(e => e.id === 4663 && same(e.data.SubjectUserName, 'bob')),
+      'Re-run the bob client request, then query 4656/4663.');
     item('Security events queried with Get-WinEvent 4656/4663',
       did('get-winevent', true, a => Array.isArray(a.eventIds)
         && (a.eventIds as number[]).includes(4656)
@@ -174,18 +228,29 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
   }
   if (mode === 'investigate') {
     const inv = snap.investigate || {};
-    item('Trace A alice success + revert, B bob denial + revert',
-      inv.a?.ok === true && inv.a?.reverted === true
-      && inv.b?.ok === false && inv.b?.reverted === true);
+    const byId = (id?: number) => reqs.find(r => r.id === id);
+    const aReq = byId(inv.a?.requestId), bReq = byId(inv.b?.requestId);
+    const cReq = byId(inv.c?.requestId);
+    item('Trace A alice success + revert, B bob denial + revert (real requests)',
+      !!aReq && aReq.ok && aReq.reverted === true && aReq.handleClosed === true
+      && same(aReq.effectiveSid, alice?.sid)
+      && !!bReq && !bReq.ok && bReq.reverted === true && bReq.handleClosed === true
+      && same(bReq.effectiveSid, bob?.sid));
     item('Trace C residual alice token blocked before bob read, then cleaned',
-      inv.c?.blocked === true && inv.c?.readAttempted === false
-      && inv.c?.cleaned === true);
+      !!cReq && cReq.code === 'ResidualImpersonationBlocked'
+      && same(cReq.client, 'bob') && same(cReq.effectiveSid, alice?.sid)
+      && cReq.reverted === true && cReq.handleClosed === true
+      && (cReq.eventRecords || []).length === 0
+      && inv.c?.blocked === true && inv.c?.readAttempted === false
+      && inv.c?.cleaned === true
+      && (snap.threads || []).every(t => !t.token));
     item('Handle opened while impersonating alice still readable after revert, then closed',
       inv.handleAfterRevertRead === true && inv.handleClosed === true);
   }
   if (mode === 'restore') {
-    item('Requests closed, no residual thread tokens or open handles',
-      snap.requestsClosed === true && snap.openHandles === 0
+    item('Requests closed (close action run), no residual thread tokens or open handles',
+      did('close-requests', true)
+      && snap.requestsClosed === true && snap.openHandles === 0
       && (snap.threads || []).every(t => !t.token));
     item('Report present with DACL intact (bob still not granted)',
       snap.reportPresent === true && !!bob

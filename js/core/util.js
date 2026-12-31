@@ -156,7 +156,12 @@
   function fmtDateTime(d, secs = true) { return `${fmtDate(d)} ${fmtTime(d, secs)}`; }
   const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  function fmtLongDate(d) { d = toDate(d); return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`; }
+  function fmtLongDate(d) {
+    d = toDate(d);
+    if (WS.i18n && WS.i18n.lang() === 'zh')
+      return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日星期${'日一二三四五六'[d.getDay()]}`;
+    return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+  }
 
   /* ---------- networking helpers ---------- */
   function isValidIp(ip) {

@@ -12,6 +12,11 @@
   const CORE = 'Microsoft.PowerShell.Core';
   const SEC = 'Microsoft.PowerShell.Security';
   const wild = (pat, s) => PS.wildcardRe(pat).test(String(s));
+  /** Tool-query evidence for lab checkers (observation tasks). */
+  const recordQuery = (ctx, action, detail, ok = true) => {
+    if (WS.sys.recordQuery) WS.sys.recordQuery(action, detail,
+      (ctx.session && ctx.session.identity) || WS.session, ok);
+  };
   const hasWild = s => /[*?[]/.test(String(s));
 
   /* ================================================================ file system objects */
@@ -208,12 +213,15 @@
             SubKeyCount: WS.registry.listSubKeys(full, { user: true }).length, ValueCount: WS.registry.listValues(full, { user: true }).length
           }, { str: full, methods: {
             GetValueKind: name => {
+              recordQuery(ctx, 'registry-getvaluekind', full + '|' + String(name == null ? '' : name));
               const v = WS.registry.getValue(full, String(name == null ? '' : name), { user: true });
               if (!v) throw new Error('The value does not exist.');
               return { REG_SZ: 'String', REG_EXPAND_SZ: 'ExpandString', REG_DWORD: 'DWord',
                 REG_QWORD: 'QWord', REG_MULTI_SZ: 'MultiString', REG_BINARY: 'Binary' }[v.type] || 'Unknown';
             },
             GetValue: (name, fallback, options) => {
+              recordQuery(ctx, 'registry-getvalue', full + '|' + String(name == null ? '' : name)
+                + (/DoNotExpand/i.test(String(options || '')) ? '|raw' : '|expanded'));
               const v = WS.registry.getValue(full, String(name == null ? '' : name), { user: true });
               if (!v) return fallback == null ? null : fallback;
               if (v.type === 'REG_EXPAND_SZ' && !/DoNotExpand/i.test(String(options || '')))
@@ -250,6 +258,7 @@
     params: { ...PATH_PARAMS, PathType: { type: 'enum', values: ['Any', 'Container', 'Leaf'], enumType: 'Microsoft.PowerShell.Commands.TestPathType' }, IsValid: { type: 'switch' } },
     process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
+        recordQuery(ctx, 'test-path', raw);
         if (/^env:/i.test(raw)) { ctx.out(ctx.session.getVar('env:' + raw.slice(4).replace(/^\\/, '')) != null); continue; }
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry && !p.IsValid) {
@@ -389,6 +398,8 @@
           try { sec = WS.registry.getSecurity(full, { user: true }); }
           catch (e) { ctx.error({ message: e.message, category: 'PermissionDenied', target: raw, exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.GetAclCommand' }); continue; }
           if (WS.fs.recordDacl) WS.fs.recordDacl('get-acl-registry', full, true);
+          if (WS.fs.recordSd) WS.fs.recordSd('get-acl-registry', full, true);
+          recordQuery(ctx, 'get-acl', full);
           const access = sec.aces.map(ace => psobj('System.Security.AccessControl.RegistryAccessRule', {
             RegistryRights: ace.rights.join(', '),
             AccessControlType: ace.type === 'deny' ? 'Deny' : 'Allow',
@@ -409,6 +420,7 @@
         let security;
         try { security = WS.fs.getSecurity(path, null, { audit: !!p.Audit }); }
         catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+        recordQuery(ctx, 'get-acl', path);
         const rightsMask = rights => ({ F: 0x1f01ff, M: 0x1301bf, RX: 0x1200a9, R: 0x120089, W: 0x100116 }[rights]
           || rights.split(',').reduce((mask, code) => mask | ({ RD: 1, WD: 2, AD: 4, REA: 8, WEA: 0x10,
             X: 0x20, DC: 0x40, RA: 0x80, WA: 0x100, DE: 0x10000, RC: 0x20000, WDAC: 0x40000,
@@ -476,12 +488,17 @@
             smbIdentity = r.identity || null;
           }
           const read = fn => smbIdentity ? WS.fs.withIdentity(smbIdentity, fn) : fn();
+          // Pass the path as typed plus the session cwd so the fs layer
+          // records how it was addressed (relative vs absolute); the
+          // resolved detail path is unchanged.
+          const asTyped = path === resolve(ctx, raw) ? raw : path;
+          const cwd = ctx.session && ctx.session.cwd;
           if (/^byte$/i.test(String(p.Encoding || ''))) {
-            try { ctx.outMany([...await read(() => WS.fs.readBytes(path, null, { stream: p.Stream }))]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
+            try { ctx.outMany([...await read(() => WS.fs.readBytes(asTyped, cwd, { stream: p.Stream }))]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
             continue;
           }
           let text;
-          try { text = await read(() => WS.fs.readFile(path, null, { stream: p.Stream })); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+          try { text = await read(() => WS.fs.readFile(asTyped, cwd, { stream: p.Stream })); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
           if (p.Raw) { ctx.out(text); continue; }
           let lines = text.split(/\r?\n/);
           if (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -917,7 +934,7 @@
   const jsType = v => (v == null ? 'System.Object' : typeof v === 'boolean' ? 'bool' : typeof v === 'number' ? (Number.isInteger(v) ? 'int' : 'double') : typeof v === 'string' ? 'string' : v instanceof Date ? 'datetime' : Array.isArray(v) ? 'System.Object[]' : PS.typeName(v));
   cmdlet({ name: 'Get-Member', module: UTIL, acceptsInput: true, synopsis: 'Gets the properties and methods of objects.',
     params: { Name: { type: 'string[]', pos: 0 }, MemberType: { alias: ['Type'] }, InputObject: { type: 'object', pipe: 'value' }, Static: { type: 'switch' }, Force: { type: 'switch' } },
-    begin(ctx) { ctx.state.types = new Map(); },
+    begin(ctx) { ctx.state.types = new Map(); recordQuery(ctx, 'get-member', ''); },
     process(ctx, p, item) {
       if (item === undefined) item = p.InputObject;
       if (item === undefined || item === null) return;
@@ -971,7 +988,11 @@
       for (const raw of p.Path || []) {
         for (const path of expandPaths(ctx, raw)) {
           let text; try { text = WS.fs.readFile(path); } catch (e) { fsError(ctx, e, path); continue; }
-          text.split(/\r?\n/).forEach((l, i) => emit(l, i + 1, path));
+          let hits = 0;
+          text.split(/\r?\n/).forEach((l, i) => { if (test(l)) hits++; emit(l, i + 1, path); });
+          if (WS.sec && WS.sec.recordPrivilegeQuery)
+            WS.sec.recordPrivilegeQuery('select-string',
+              path + '|' + p.Pattern.join(','), ctx.session.identity || WS.session, hits > 0);
         }
       }
     },
@@ -1219,6 +1240,7 @@
     params: { Name: { type: 'string[]', pos: 0 }, Module: { type: 'string[]' }, Verb: { type: 'string[]' }, Noun: { type: 'string[]' }, CommandType: {}, All: { type: 'switch' } },
     process(ctx, p) {
       const names = p.Name;
+      recordQuery(ctx, 'get-command', (names || []).join(',') + (p.All ? '|all' : ''));
       const out = [];
       const defs = Object.values(PS.cmdlets).filter(PS.available);
       for (const d of defs) {
@@ -1416,6 +1438,13 @@
     params: { Name: svcParams.Name, DisplayName: svcParams.DisplayName, InputObject: svcParams.InputObject, ComputerName: { type: 'string[]', alias: ['Cn'] }, DependentServices: { type: 'switch', alias: ['DS'] }, RequiredServices: { type: 'switch', alias: ['SDO', 'ServicesDependedOn'] }, Include: svcParams.Include, Exclude: svcParams.Exclude },
     process(ctx, p) {
       for (const s of findServices(ctx, p, 'GetService')) {
+        recordQuery(ctx, 'get-service', s.name
+          + (p.DependentServices ? '|DependentServices' : '')
+          + (p.RequiredServices ? '|RequiredServices' : ''));
+        if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-service',
+          s.name + '|' + s.status, true, ctx.session.identity || WS.session);
+        if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-service',
+          s.name + '|' + s.status, true, ctx.session.identity || WS.session, {});
         if (p.Exclude && p.Exclude.some(x => wild(x, s.name))) continue;
         if (p.DependentServices) { WS.svc.dependents(s.name).forEach(d => ctx.out(svcObj(d))); continue; }
         if (p.RequiredServices) { s.dependsOn.map(n => WS.svc.get(n)).filter(Boolean).forEach(d => ctx.out(svcObj(d))); continue; }
@@ -1423,7 +1452,7 @@
       }
     } });
   const svcFail = (ctx, s, r, verb, cls) => ctx.error({
-    message: r.code === 'ServiceHasDependentServices' ? r.error : `Service '${s.display} (${s.name})' cannot be ${verb === 'start' ? 'started' : 'stopped'} due to the following error: ${verb === 'start' ? `Cannot start service ${s.name}` : `Cannot stop ${s.name} service`} on computer '.'.`,
+    message: r.code === 'ServiceHasDependentServices' ? r.error : `Service '${s.display} (${s.name})' cannot be ${verb === 'start' ? 'started' : 'stopped'} due to the following error: ${verb === 'start' ? `Cannot start service ${s.name}` : `Cannot stop ${s.name} service`} on computer '.'.${r.error ? ' ' + r.error : ''}`,
     category: r.code === 'ServiceHasDependentServices' ? 'InvalidOperation' : verb === 'start' ? 'OpenError' : 'CloseError', target: 'System.ServiceProcess.ServiceController', targetType: 'ServiceController', exception: 'ServiceCommandException',
     id: `${r.code === 'ServiceHasDependentServices' ? 'ServiceHasDependentServices' : verb === 'start' ? 'CouldNotStartService' : 'CouldNotStopService'},Microsoft.PowerShell.Commands.${cls}Command` });
   cmdlet({ name: 'Start-Service', module: MGMT, shouldProcess: true, synopsis: 'Starts one or more stopped services.', params: svcParams,
@@ -1588,24 +1617,32 @@
     id: `${r.code},Microsoft.PowerShell.Commands.${cls}Command` });
   cmdlet({ name: 'Get-ScheduledTask', module: TASKMOD, synopsis: 'Gets the task definition object of a scheduled task that is registered on a local computer.',
     params: taskParams,
-    process(ctx, p) { for (const t of taskTargets(ctx, p, 'GetScheduledTask')) ctx.out(taskObj(t)); } });
+    process(ctx, p) { for (const t of taskTargets(ctx, p, 'GetScheduledTask')) {
+      recordQuery(ctx, 'get-scheduledtask', t.path + t.name);
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-scheduledtask',
+        t.path + t.name, true, ctx.session.identity || WS.session, {});
+      ctx.out(taskObj(t)); } } });
   cmdlet({ name: 'Get-ScheduledTaskInfo', module: TASKMOD, synopsis: 'Gets the run-time information for a scheduled task.',
     params: taskParams,
     process(ctx, p) {
-      for (const t of taskTargets(ctx, p, 'GetScheduledTaskInfo')) ctx.out(psobj('MSFT_TaskInfo', {
+      for (const t of taskTargets(ctx, p, 'GetScheduledTaskInfo')) {
+        recordQuery(ctx, 'get-scheduledtaskinfo', t.path + t.name);
+        if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-scheduledtaskinfo',
+          t.path + t.name, true, ctx.session.identity || WS.session, {});
+        ctx.out(psobj('MSFT_TaskInfo', {
         LastRunTime: t.lastRunTime ? new Date(t.lastRunTime) : new Date(1999, 10, 30),
         LastTaskResult: t.lastTaskResult,
         NextRunTime: t.nextRunTime ? new Date(t.nextRunTime) : null,
         NumberOfMissedRuns: t.numberOfMissedRuns,
         TaskName: t.name, TaskPath: t.path
-      }));
+      })); }
     } });
   view('MSFT_TaskInfo', { listProps: ['LastRunTime', 'LastTaskResult', 'NextRunTime', 'NumberOfMissedRuns', 'TaskName', 'TaskPath'] });
   cmdlet({ name: 'Start-ScheduledTask', module: TASKMOD, synopsis: 'Starts one or more instances of a scheduled task.',
     params: taskParams,
     process(ctx, p) {
       for (const t of taskTargets(ctx, p, 'StartScheduledTask')) {
-        const r = WS.tasks.run(t.path, t.name);
+        const r = WS.tasks.run(t.path, t.name, { source: 'powershell' });
         if (!r.ok) taskFail(ctx, r, 'StartScheduledTask');
       }
     } });
@@ -1738,9 +1775,10 @@
                 methods: {
                   GetSecurityDescriptor(...args) {
                     if (Number(args[0]) !== 4) throw new Error('Only DACL_SECURITY_INFORMATION (4) is supported.');
+                    recordQuery(ctx, 'task-getsecuritydescriptor', t.path + t.name);
                     return WS.tasks.sddl(t.path, t.name);
                   },
-                  Run() { const r = WS.tasks.run(t.path, t.name); if (!r.ok) throw new Error(r.error); }
+                  Run() { const r = WS.tasks.run(t.path, t.name, { source: 'com' }); if (!r.ok) throw new Error(r.error); }
                 }
               });
             },
@@ -1859,6 +1897,9 @@
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-winevent',
         (logs.join(',') || '') + '|' + (provider ? provider.join(',') : '') + '|' + (ids ? ids.join(',') : ''),
         ctx.session.identity || WS.session, out.length > 0);
+      for (const rec of ['recordSd', 'recordSacl', 'recordInherit'])
+        if (WS.fs && WS.fs[rec]) WS.fs[rec]('get-winevent',
+          (ids ? ids.join(',') : 'all'), out.length > 0, {}, ctx.session.identity || WS.session);
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
@@ -2077,6 +2118,9 @@
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-process',
         picked.map(q => q.image).join(','), picked.length > 0, ctx.session.identity || WS.session,
         { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
+      if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('get-process',
+        picked.map(q => q.image).join(','), picked.length > 0,
+        { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
       for (const q of picked) {
         if (p.FileVersionInfo || p.Module) {
           if (q.protected || !q.path) { ctx.error({ message: `Cannot enumerate the modules of the "${q.name}" process.`, category: 'PermissionDenied', target: `System.Diagnostics.Process (${q.name})`, targetType: 'Process', exception: 'ProcessCommandException', id: 'CouldNotEnumerateModules,Microsoft.PowerShell.Commands.GetProcessCommand' }); continue; }
@@ -2127,6 +2171,9 @@
       }
       r.args = { ...(r.args || {}), parentPid: ctx.session.pid || undefined,
         identity: (r.args && r.args.identity) || ctx.session.identity || undefined };
+      if (WS.sec && WS.sec.recordTokenQuery)
+        WS.sec.recordTokenQuery('start-process', p.FilePath,
+          ctx.session.identity || WS.session);
       const before = new Set(WS.proc.list().map(x => x.pid));
       WS.term.launchResolved(r);
       if (!p.PassThru) return;
@@ -2151,6 +2198,7 @@
     process(ctx, p) {
       let out = p.Path.replace(/\\+$/, '');
       for (const child of p.ChildPath) out += '\\' + String(child).replace(/^\\+/, '');
+      recordQuery(ctx, 'join-path', out);
       ctx.out(out);
     } });
   cmdlet({ name: 'Get-AuthenticodeSignature', module: 'Microsoft.PowerShell.Security', synopsis: 'Gets information about the Authenticode signature for a file.',
@@ -2187,6 +2235,7 @@
       if (!proc) ctx.throw({ message: 'The requested object could not be found.', category: 'ObjectNotFound', exception: 'CimException', id: 'HRESULT 0x80041002,Microsoft.Management.Infrastructure.CimCmdlets.InvokeCimMethodCommand' });
       const token = proc.token || {};
       if (/^GetOwner$/i.test(p.MethodName)) {
+        recordQuery(ctx, 'cim-getowner', proc.image + '|' + proc.user);
         const domain = /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(proc.user) ? 'NT AUTHORITY' : WS.sys.name;
         ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Process#GetOwner',
           { Domain: domain, User: proc.user, ReturnValue: 0 }));
@@ -2267,6 +2316,8 @@
       if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-ciminstance',
+        p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }

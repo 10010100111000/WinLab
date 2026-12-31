@@ -6,10 +6,12 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
 
-  function launch() {
-    if (WS.fs.recordSd) WS.fs.recordSd('inspector', 'open', true);
+  function launch(args) {
+    if (WS.fs.recordSd) WS.fs.recordSd('inspector', 'open', true, {},
+      (args && args.identity) || WS.session);
     const win = WS.wm.create({ app: 'sdinspector',
       title: 'Security Descriptor Inspector (WinLab teaching tool)', icon: ICON, width: 900, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -19,12 +21,12 @@
         const path = 'C:\\WinLab-SD\\' + name;
         try {
           let sec, saclNote = null;
-          try { sec = WS.fs.getSecurity(path, null, { audit: true }); }
+          try { sec = WS.fs.getSecurity(path, null, { audit: true, quiet: true }); }
           catch (e) {
             // SACL needs SeSecurityPrivilege: show the DACL and mark
             // the SACL as not fetched, never as empty.
-            sec = WS.fs.getSecurity(path);
-            saclNote = '  SACL: not fetched (SeSecurityPrivilege required)';
+            sec = WS.fs.getSecurity(path, null, { quiet: true });
+            saclNote = t('  SACL: not fetched (SeSecurityPrivilege required)');
           }
           lines.push(path,
             '  Owner: ' + WS.fs.sidName(sec.owner) + ' (' + sec.owner + ')',
@@ -36,7 +38,7 @@
               ...(sec.sacl || []).map(a => '    audit-' + a.type + ' ' + WS.fs.sidName(a.sid) + ' ' + a.rights)]),
             '  SDDL: ' + WS.fs.sddl(path));
         } catch (e) {
-          lines.push(path, '  (descriptor not readable by this token: ' + e.message + ')');
+          lines.push(path, t('  (descriptor not readable by this token: {error})').replace('{error}', e.message));
         }
       }
       return lines.join('\n');
@@ -49,7 +51,7 @@
       btn('Fixture descriptors', showFiles),
       btn('DACL three states', () => {
         const r = WS.fs.sdVirtualDemo();
-        return ['Subject: bob (' + r.subject + '), request FILE_READ_DATA, non-owner',
+        return [t('Subject: bob ({sid}), request FILE_READ_DATA, non-owner').replace('{sid}', r.subject),
           ...r.objects.map(o => o.name + ': DACL_PRESENT=' + o.daclPresent
             + ' pointer=' + o.daclPointer + ' ACEs=' + (o.aceCount == null ? 'n/a' : o.aceCount)
             + ' -> DACL check ' + (o.readAllowed ? 'passed' : 'failed'))].join('\n');

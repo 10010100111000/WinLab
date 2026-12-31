@@ -6,6 +6,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
   const luid = id => id ? '0x' + (id.highPart >>> 0).toString(16) + ':0x' + (id.lowPart >>> 0).toString(16) : '(none)';
 
@@ -18,21 +19,21 @@
     const render = () => {
       const st = WS.sec.logonSessionState();
       const lines = [
-        'Logon sessions (LSA AuthenticationId is a local LUID, unique only on this machine since boot):',
+        t('Logon sessions (LSA AuthenticationId is a local LUID, unique only on this machine since boot):'),
         ...st.contexts.map(c =>
           `  [${c.state}] ${c.userName} SID=${c.userSid} Type=${c.logonType} (${c.logonTypeName}) AuthenticationId=${luid(c.authenticationId)} LogonSid=${c.logonSid} TargetLogonId=${c.targetLogonId} SessionId=${c.sessionId} Package=${c.authenticationPackage || '-'}${c.outboundUserName ? ' OutboundUser=' + c.outboundUserName : ''} ProcessRefs=${(c.processRefs || []).join(',') || '(none)'} Source=${c.source || '-'}`),
         '',
-        'Processes and primary-token statistics (TOKEN_STATISTICS):',
+        t('Processes and primary-token statistics (TOKEN_STATISTICS):'),
         ...st.processes.filter(p => p.token && p.token.authenticationId).map(p =>
           `  PID=${p.pid} PPID=${p.ppid} ${p.image} User=${p.token.principalName} SID=${p.token.principalSid} SessionId=${p.session} TokenId=${luid(p.token.tokenIdLuid)} AuthenticationId=${luid(p.token.authenticationId)} ModifiedId=${luid(p.token.modifiedId)} TokenType=${p.token.tokenType} ImpersonationLevel=${p.token.impersonationLevel || '-'} GroupCount=${p.token.groupCount} PrivilegeCount=${p.token.privilegeCount} LogonSid=${p.token.logonSid || '-'} Title=${p.title || '-'}`),
         '',
-        'Scope objects:',
+        t('Scope objects:'),
         `  UserScope.txt ACEs: ${st.userScope ? st.userScope.aces.map(a => a.sid + ':' + a.rights).join('  ') : '(missing)'}`,
         `  LogonScope.txt ACEs: ${st.logonScope ? st.logonScope.aces.map(a => a.sid + ':' + a.rights).join('  ') : '(missing)'}`,
         '',
         `Audit policy: Logon mode=${st.auditPolicy ? st.auditPolicy.logon : '-'} Logoff mode=${st.auditPolicy ? st.auditPolicy.logoff : '-'} (1=Success, 2=Failure, 3=both)`,
         '',
-        'Recent 4624/4625/4634/4647 events:',
+        t('Recent 4624/4625/4634/4647 events:'),
         ...st.events.slice(-14).map(e =>
           `  #${e.record} ${e.id} ${e.data.TargetUserName || '-'} LogonType=${e.data.LogonType || '(none)'} TargetLogonId=${e.data.TargetLogonId || '-'} Package=${e.data.AuthenticationPackageName || '-'}`)
       ];

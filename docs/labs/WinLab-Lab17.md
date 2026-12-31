@@ -97,9 +97,7 @@ WS01\Alice    ReadData, WriteData, AppendData   Success, Failure False
 
 ## Task 3：高级审计策略与对象 SACL
 
-打开「本地安全策略 → 高级审核策略配置 → 系统审核策略 → 对象访问 → 审核文件系统」。勾选配置以下审核事件，并启用成功与失败。
-
-也可以在提升后的命令行使用 `auditpol.exe`。先查看子类别名称及 GUID：
+真实 Windows 可打开「本地安全策略 → 高级审核策略配置 → 系统审核策略 → 对象访问 → 审核文件系统」启用成功与失败；WinLab 未建模该 GUI 路径，本实验在提升命令行使用 `auditpol.exe` 完成同一配置。先查看子类别名称及 GUID：
 
 ```cmd
 auditpol /list /subcategory:* /v

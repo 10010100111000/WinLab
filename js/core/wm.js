@@ -48,9 +48,15 @@
       // inherits the scope; other windows never inherit.
       const englishOnly = !!opts.englishOnly ||
         (opts.app === 'stub' && !!(wm.active && wm.active.englishOnly));
-      const titleEl = h('div.win-title',
+      // Bind the title text node to its English source key so a
+      // language switch re-renders it in place (the desktop lives in
+      // a shadow root the DOM fallback walk cannot reach).
+      const titleEl = h('div.win-title');
+      const titleNode = document.createTextNode(
         englishOnly || !WS.i18n ? (opts.title || '')
           : (WS.i18n.translateRendered(opts.title || '') ?? (opts.title || '')));
+      titleEl.appendChild(titleNode);
+      if (!englishOnly && WS.i18n && WS.i18n.bindText) WS.i18n.bindText(titleNode, opts.title || '');
       const btnMin = h('button.min', { html: GLYPH.min, title: 'Minimize' });
       const btnMax = h('button.max', { html: GLYPH.max, title: 'Maximize' });
       const btnClose = h('button.close', { html: GLYPH.close, title: 'Close' });
@@ -67,7 +73,8 @@
         setTitle(t) {
           win.title = t;
           const rendered = englishOnly || !WS.i18n ? t : (WS.i18n.translateRendered(t) ?? t);
-          titleEl.textContent = rendered;
+          titleNode.nodeValue = rendered;
+          if (!englishOnly && WS.i18n && WS.i18n.bindText) WS.i18n.bindText(titleNode, t);
           wm.emit();
         },
         focus() { wm.focus(win); },

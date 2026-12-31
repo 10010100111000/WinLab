@@ -1,6 +1,7 @@
 # Lab 22：Windows 登录类型（Logon Types）
 
 > 模块：Windows 身份验证 | 前置：Lab 13、14、20、21 | 建议时间：120–150 分钟
+> 验收说明：各 task 以实际操作证据（查询、访问结果、事件、状态改变）验收；文中练习/思考及完成条件中的解释部分为自查，不提交报告、不计验收。
 
 你在办公室登录一台计算机，然后打开另一台计算机上的共享文件夹。两台计算机都可能记录你的登录，但只有第一台显示你的桌面。第二台为什么也认为你登录了？如果你关闭共享连接，第一台的桌面会消失吗？本课从这个问题开始。
 
@@ -146,7 +147,7 @@ query user
 
 在安全日志寻找 RemoteInteractive（类型 10）。真实环境启用网络级别身份验证时，连接过程可能还产生类型 3 等事件；不能把所有 RDP 相关事件都归类为类型 10，也不能仅凭类型 3 判定存在 RDP 桌面。
 
-在 mstsc 窗口点 Disconnect（断开）：会话保留，`query user` 显示 Disc；再 Connect 重连同一会话；最后点 Log off 注销。断开、重连、注销是不同操作，重连复用已有登录会话。
+在 mstsc 窗口点 Disconnect（断开）：会话保留，`query user` 显示 Disc；再 Connect 重连同一会话。本 task 不要 Log off，注销留到 Task 10。断开、重连、注销是不同操作，重连复用已有登录会话。
 
 **任务检查：**比较 SMB 和 RDP 是否产生桌面、服务器端登录类型以及断开连接后的会话状态。
 
@@ -199,7 +200,7 @@ Start-Service -Name WinLabReport
 
 这些是账户登录权利，不是 `whoami /priv` 中可启用的令牌特权。拒绝登录权利优先于对应的允许登录权利，组成员关系也可能影响结果。
 
-由管理员在 secpol.msc 对 batchstudent 设置「拒绝作为批处理作业登录」（SeDenyBatchLogonRight），保持其密码和允许权利不变。运行 BatchReport，观察任务失败与 4625（类型 4，`0xC000015B`）；再移除拒绝策略并重新运行成功。
+由管理员在 secpol.msc 对 batchstudent 设置「拒绝作为批处理作业登录」（SeDenyBatchLogonRight），保持其密码和允许权利不变。运行 BatchReport，观察任务失败与 4625（类型 4，`0xC000015B`）。拒绝仍生效时先导出策略（顺序不能颠倒：先移除再导出，导出文件里就没有拒绝行）：
 
 ```powershell
 secedit /export /cfg C:\WinLab\rights.inf /areas USER_RIGHTS
@@ -212,7 +213,7 @@ Select-String -Path C:\WinLab\rights.inf -Pattern 'SeBatchLogonRight','SeDenyBat
 - `-Path`：读取的文件路径。
 - `-Pattern`：需要匹配的策略名称。
 
-导出文件中的 SID 可能带星号前缀。它是策略配置证据，不是对某个进程令牌的实时检查。4625 中 `0xC000015B` 表示请求的登录类型未获授予；错误密码常见状态组合与此不同，需结合 Status 和 SubStatus 判断。
+导出文件中的 SID 可能带星号前缀。它是策略配置证据，不是对某个进程令牌的实时检查。4625 中 `0xC000015B` 表示请求的登录类型未获授予；错误密码常见状态组合与此不同，需结合 Status 和 SubStatus 判断。导出核对后，移除拒绝策略并重新运行 BatchReport，预期成功。
 
 **任务检查：**证明密码不变时登录权利也能改变结果，并恢复实验策略。
 
@@ -260,7 +261,7 @@ runas /netonly /user:WS01\alice cmd.exe
 
 **任务检查：**解释类型 8 与网络明文传输的区别，以及为什么类型 9 不能证明远程凭据有效。
 
-## Task 9：独立调查——同一个名字的四次登录
+## Task 9：独立调查——四次登录的证据关联
 
 根据本课四次已知操作的时间窗口：alice 交互登录、SMB 读取、后台任务、远程桌面登录，使用安全日志及实际会话信息完成调查。
 
@@ -272,7 +273,7 @@ runas /netonly /user:WS01\alice cmd.exe
 
 在 mstsc 注销 alice 的远程桌面会话；`net use \\WS01\Reports /delete` 关闭共享连接；`Stop-Service WinLabReport` 停止教学服务；确认 batchstudent 的拒绝批处理权利已移除；删除 `C:\WinLab\rights.inf`。不要清除安全日志。确认 labadmin 桌面仍在、共享与 BatchReport 仍可用。
 
-思考：为什么同一 SID 可以对应多个登录会话？为什么一次登录失败不能直接说明密码错误？为什么 `whoami` 无法告诉你所有出站凭据？下一课将专门研究登录会话 LUID、引用生命周期和令牌之间的关系。
+思考（自查，不计验收）：为什么同一 SID 可以对应多个登录会话？为什么一次登录失败不能直接说明密码错误？为什么 `whoami` 无法告诉你所有出站凭据？下一课将专门研究登录会话 LUID、引用生命周期和令牌之间的关系。
 
 ---
 

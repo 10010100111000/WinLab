@@ -399,7 +399,7 @@ loopback                 127
   // READ_CONTROL (Read permissions); only Full control carries
   // WRITE_DAC (Change permissions) and WRITE_OWNER. Modify is not
   // Full control precisely because it lacks those two.
-  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'],
+  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac', 'writeOwner'],
     M: ['read', 'write', 'execute', 'delete', 'readControl'],
     RX: ['read', 'execute', 'readControl'], R: ['read', 'readControl'], W: ['write', 'readControl'] };
   // Special (advanced) permission codes, as icacls names them. An ACE
@@ -411,7 +411,7 @@ loopback                 127
   // denying WD,AD does not deny Read.
   const SPECIAL_COVER = { RD: 'read', REA: 'read', RA: 'read', X: 'execute',
     WD: 'write', AD: 'write', WEA: 'write', WA: 'write',
-    DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeDac' };
+    DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeOwner' };
   const isSpecialRights = rights => typeof rights === 'string' && rights.includes(',');
   const coverOf = rights => isSpecialRights(rights)
     ? [...new Set(rights.split(',').map(code => SPECIAL_COVER[code]).filter(Boolean))]
@@ -423,7 +423,7 @@ loopback                 127
    * caller's token is the host-issued projection on the identity;
    * there is no fallback to claimed identity SIDs. */
   const RIGHT_MASK = { read: 0x1, write: 0x2, execute: 0x20, delete: 0x10000,
-    readControl: 0x20000, writeDac: 0x40000 };
+    readControl: 0x20000, writeDac: 0x40000, writeOwner: 0x80000 };
   const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
   function srmDescriptor(sec) {
     return {
@@ -567,6 +567,89 @@ loopback                 127
     return sid;
   }
 
+  /* ---------------- Labs 01-06 file-operation audit ----------------
+   * The early labs check process facts a final snapshot cannot prove
+   * (a stream was created then removed, a write was denied, alice
+   * created then deleted a file, a Medium append hit No Write Up).
+   * Real operations on the lab fixture paths are recorded with the
+   * caller's captured token facts and published as lab.fileOps for
+   * the checker. Fixture seeding writes nodes directly and never
+   * goes through these operations, so seeded state is not evidence. */
+  const fileOpsAudit = [];
+  const FILE_OPS_LABS = new Set(['windows-users-groups', 'windows-sid',
+    'windows-filesystem', 'windows-access', 'windows-processes', 'windows-uac',
+    'windows-scheduled-tasks']);
+  const isFileOpsLab = () => !!(WS.context && FILE_OPS_LABS.has(WS.context.labId));
+  const isFileOpsPath = path => /^C:\\(WinLab|WinLab-SID|WinLab-Tasks)(\\|$)/i.test(String(path || ''))
+    || /\\(investigation|lab0[1-6]-(answers|investigation)|winlab-handle)\.txt$/i.test(String(path || ''));
+  function publishFileOps() {
+    try {
+      if (!isFileOpsLab()) return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      m.setVolatile('lab.fileOps', { audit: fileOpsAudit.slice(-600) });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordFileOp(action, detail, ok, extra) {
+    if (!isFileOpsLab() || !isFileOpsPath(detail)) return;
+    const id = currentIdentity() || {};
+    const token = WS.sec.accessToken(id);
+    fileOpsAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: WS.sys.instant().toISOString(),
+      principalName: id.principalName || id.user || null,
+      principalSid: id.principalSid || (token && token.principalSid) || null,
+      denyOnlySids: (token && token.denyOnlySids) || [],
+      integrityLevel: (token && token.integrityLevel) || null,
+      isElevated: !!(token && token.isElevated), ...(extra || {}) });
+    if (fileOpsAudit.length > 800) fileOpsAudit.splice(0, fileOpsAudit.length - 800);
+    publishFileOps();
+  }
+
+  /* Token facts captured into every Lab 13-18 audit entry: the real
+   * captured logon token (SIDs, deny-only SIDs, integrity, elevation,
+   * AuthenticationId and the privilege list with enabled state), so
+   * checkers judge SeSecurityPrivilege etc. from the token itself,
+   * never from the isElevated proxy alone. */
+  function auditTokenFacts(id) {
+    const token = WS.sec.accessToken(id);
+    return {
+      principalName: (id && (id.principalName || id.user)) || null,
+      principalSid: (id && id.principalSid) || null,
+      tokenSids: (token && token.tokenSids) || [],
+      denyOnlySids: (token && token.denyOnlySids) || [],
+      integrityLevel: (token && token.integrityLevel) || null,
+      isElevated: !!(token && token.isElevated),
+      authenticationId: (id && id.authenticationId)
+        || (token && token.authenticationId) || null,
+      privileges: token ? (token.privileges || []).map(x => ({
+        name: x.name, enabled: !!x.enabled })) : []
+    };
+  }
+  const isTokenLabPath = path => /^C:\\WinLab-Token\\/i.test(String(path || ''))
+    || /\\WinLab-token-demo\.txt$/i.test(String(path || ''));
+  const isPrivLabPath = path => /^C:\\WinLab-Privileges\\/i.test(String(path || ''));
+  /** Record create/delete/list on any Lab 13-18 fixture path into
+   *  that lab's audit. Read/write/get-acl/security-edit have their
+   *  own hooks; this covers the lifecycle operations they miss. */
+  function recordLabPathOp(path, action, ok) {
+    if (WS.__winlabDemoOps) return; // inspector demo internals are not learner ops
+    if (/^C:\\WinLab-SD\\/i.test(path)) recordSd(action, path, ok);
+    if (/^C:\\WinLab-DACL\\/i.test(path)) recordDacl(action, path, ok);
+    if (/^C:\\WinLab-Audit\\/i.test(path)) recordSacl(action, path, ok);
+    if (/^[CD]:\\(WinLab-Inherit|Destination)(\\|$)/i.test(path)) recordInherit(action, path, ok);
+    recordTokenPrivPath(path, action, ok);
+  }
+  /** Record a real operation on a Lab 13/14 fixture path into that
+   *  lab's token/privilege audit (read/write/create/delete/list/
+   *  get-acl/security-edit), with the caller's captured token. */
+  function recordTokenPrivPath(path, action, ok, extra) {
+    if (WS.__winlabDemoOps) return;
+    const id = currentIdentity();
+    if (isTokenLabPath(path) && WS.sec.recordTokenQuery)
+      WS.sec.recordTokenQuery(action, path, id, ok);
+    if (isPrivLabPath(path) && WS.sec.recordPrivilegeQuery)
+      WS.sec.recordPrivilegeQuery(action, path, id, ok, extra || {});
+  }
+
   /* ---------------- Lab 15 security-descriptor teaching state ----------------
    * Audit of real operations on C:\WinLab-SD (reads/writes/Get-Acl/
    * inspector demos) with the caller's captured token facts, published
@@ -595,16 +678,11 @@ loopback                 127
         ownerTest: rawSec('owner-test.txt'), inheritTest: rawSec('inherit-test.txt') });
     } catch (e) { /* checker snapshot best-effort */ }
   }
-  function recordSd(action, detail, ok, extra) {
+  function recordSd(action, detail, ok, extra, identity) {
     if (!WS.context || WS.context.labId !== 'windows-security-descriptor') return;
-    const id = currentIdentity() || {};
-    const token = WS.sec.accessToken(id);
+    const id = identity || currentIdentity() || {};
     sdAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
-      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || [],
-      denyOnlySids: (token && token.denyOnlySids) || [],
-      integrityLevel: (token && token.integrityLevel) || null,
-      isElevated: !!(token && token.isElevated), ...(extra || {}) });
+      ...auditTokenFacts(id), ...(extra || {}) });
     if (sdAudit.length > 500) sdAudit.splice(0, sdAudit.length - 500);
     publishSdLab();
   }
@@ -765,10 +843,17 @@ loopback                 127
    *  non-owner requesting FILE_READ_DATA. */
   function sdVirtualDemo() {
     const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+    // The three states are decided by the host SRM, not stored answers:
+    // absent and NULL DACL both reach the access check as a null DACL
+    // (grant), an empty DACL is a present ACL with zero ACEs (deny).
+    const subject = { userSid: bob ? bob.sid : '', enabledSids: bob ? [bob.sid, USERS_SID, 'S-1-5-11'] : [], denyOnlySids: [] };
+    const check = dacl => WS.sec.srmAccessCheckSubject(subject,
+      { ownerSid: null, dacl }, 0x1,
+      { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted;
     const objects = [
-      { name: 'absent-dacl', daclPresent: false, daclPointer: 'absent', aceCount: null, readAllowed: true },
-      { name: 'null-dacl', daclPresent: true, daclPointer: 'null', aceCount: null, readAllowed: true },
-      { name: 'empty-dacl', daclPresent: true, daclPointer: 'present', aceCount: 0, readAllowed: false }
+      { name: 'absent-dacl', daclPresent: false, daclPointer: 'absent', aceCount: null, readAllowed: check(null) },
+      { name: 'null-dacl', daclPresent: true, daclPointer: 'null', aceCount: null, readAllowed: check(null) },
+      { name: 'empty-dacl', daclPresent: true, daclPointer: 'present', aceCount: 0, readAllowed: check([]) }
     ];
     sdDemos = { ...sdDemos, virtual: { subject: bob ? bob.sid : null, objects } };
     recordSd('virtual-demo', 'absent/null/empty', true);
@@ -812,7 +897,7 @@ loopback                 127
       disabledSids: token.disabled || []
     }, {
       ownerSid: null,
-      dacl: (aces || []).map(a => ({ sid: a.sid, type: a.type, mask: a.mask,
+      dacl: aces == null ? null : aces.map(a => ({ sid: a.sid, type: a.type, mask: a.mask,
         inheritOnly: !!a.io, inherited: !!a.inherited }))
     }, requestMask, {
       order: 'stored', genericObjectType: objectType || 'file',
@@ -853,15 +938,11 @@ loopback                 127
         handle: rawSec('handle.txt'), review: rawSec('review.txt') });
     } catch (e) { /* checker snapshot best-effort */ }
   }
-  function recordDacl(action, detail, ok, extra) {
+  function recordDacl(action, detail, ok, extra, identity) {
     if (!WS.context || WS.context.labId !== 'windows-dacl') return;
-    const id = currentIdentity() || {};
-    const token = WS.sec.accessToken(id);
+    const id = identity || currentIdentity() || {};
     daclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
-      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || [],
-      denyOnlySids: (token && token.denyOnlySids) || [],
-      isElevated: !!(token && token.isElevated), ...(extra || {}) });
+      ...auditTokenFacts(id), ...(extra || {}) });
     if (daclAudit.length > 500) daclAudit.splice(0, daclAudit.length - 500);
     publishDaclLab();
   }
@@ -906,13 +987,11 @@ loopback                 127
         report: rawSec('report.txt'), quiet: rawSec('quiet.txt'), practice: rawSec('practice.txt') });
     } catch (e) { /* checker snapshot best-effort */ }
   }
-  function recordSacl(action, detail, ok, extra) {
+  function recordSacl(action, detail, ok, extra, identity) {
     if (!WS.context || WS.context.labId !== 'windows-sacl') return;
-    const id = currentIdentity() || {};
-    const token = WS.sec.accessToken(id);
+    const id = identity || currentIdentity() || {};
     saclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
-      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      isElevated: !!(token && token.isElevated),
+      ...auditTokenFacts(id),
       policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
       ...(extra || {}) });
     if (saclAudit.length > 600) saclAudit.splice(0, saclAudit.length - 600);
@@ -979,6 +1058,8 @@ loopback                 127
       recordInherit(right === 'read' ? 'read' : 'write', path, ok, { right, events });
     if (isMicPath(path))
       recordMic(right === 'read' ? 'read' : 'write', path, ok, { right });
+    recordTokenPrivPath(path, right === 'read' ? 'read' : 'write', ok, { right });
+    recordFileOp(right, path, ok, { right });
     if (events.length) { publishSaclLab(); publishSdLab(); publishDaclLab(); publishInheritLab(); }
     return events;
   }
@@ -1020,13 +1101,11 @@ loopback                 127
         policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null });
     } catch (e) { /* checker snapshot best-effort */ }
   }
-  function recordInherit(action, detail, ok, extra) {
+  function recordInherit(action, detail, ok, extra, identity) {
     if (!WS.context || WS.context.labId !== 'windows-inheritance') return;
-    const id = currentIdentity() || {};
-    const token = WS.sec.accessToken(id);
+    const id = identity || currentIdentity() || {};
     inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
-      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      isElevated: !!(token && token.isElevated),
+      ...auditTokenFacts(id),
       policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
       ...(extra || {}) });
     if (inheritAudit.length > 600) inheritAudit.splice(0, inheritAudit.length - 600);
@@ -1070,6 +1149,7 @@ loopback                 127
   const micAudit = [];
   let micDemos = {};
   const isMicPath = path => /^C:\\WinLab-MIC\\/i.test(String(path || ''));
+  const isImpersonationPath = path => /^C:\\WinLab-Impersonation\\/i.test(String(path || ''));
   function publishMicLab() {
     try {
       if (!WS.context || WS.context.labId !== 'windows-mic') return;
@@ -1272,12 +1352,23 @@ loopback                 127
       if (!entry.junction) propagateInheritance(child);
     }
   }
-  /** icacls mutations. Each requires WRITE_DAC on the object. */
-  function modifySecurity(path, cwd, change) {
+  /** icacls mutations. DACL/SACL edits require WRITE_DAC on the
+   *  object; writing the mandatory label requires WRITE_OWNER
+   *  (real Windows: the label is part of the SACL, but the access
+   *  check for setting it asks for WRITE_OWNER, so Modify — which
+   *  carries neither — cannot relabel). Denied attempts are audited
+   *  with the required right and the caller's captured token. */
+  function modifySecurity(path, cwd, change, requiredRight = 'writeDac') {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (!w.node.security) w.node.security = securityOf(path, cwd).security;
-    requireAccess(w.node, 'writeDac', w.p);
+    try { requireAccess(w.node, requiredRight, w.p); }
+    catch (e) {
+      recordFileOp('security-edit', fmt(w.p), false, { right: requiredRight });
+      if (isMicPath(fmt(w.p))) recordMic('security-edit', fmt(w.p), false,
+        { right: requiredRight === 'writeOwner' ? 'WRITE_OWNER' : 'WRITE_DAC' });
+      throw e;
+    }
     const oldSddl = sddlOf(w.node.security);
     const oldDacl = JSON.stringify({ owner: w.node.security.owner,
       protected: w.node.security.protected, aces: w.node.security.aces });
@@ -1307,6 +1398,11 @@ loopback                 127
         });
       if (entry) event4670 = 4670;
     }
+    if (oldSddl !== newSddl) {
+      if (isSdPath(fmt(w.p))) recordSd('security-edit', fmt(w.p), true, { oldSddl, newSddl });
+      if (isDaclPath(fmt(w.p))) recordDacl('security-edit', fmt(w.p), true, { oldSddl, newSddl });
+      recordTokenPrivPath(fmt(w.p), 'security-edit', true, { oldSddl, newSddl });
+    }
     if (isSaclPath(fmt(w.p)) && oldSddl !== newSddl)
       recordSacl('security-edit', fmt(w.p), true,
         { events: event4670 ? [event4670] : [], oldSddl, newSddl });
@@ -1317,6 +1413,7 @@ loopback                 127
         integrity: w.node.security.integrity || null,
         integrityPolicy: w.node.security.integrityPolicy ?? null });
     else if (event4670) publishSaclLab();
+    if (oldSddl !== newSddl) recordFileOp('security-edit', fmt(w.p), true, { oldSddl, newSddl });
     return w.node.security;
   }
 
@@ -1327,14 +1424,23 @@ loopback                 127
   function list(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node || w.broken) throw notFound(w.p);
-    requireTraverse(w.p);
-    requireAccess(w.node, 'read', w.p);
+    try {
+      requireTraverse(w.p);
+      requireAccess(w.node, 'read', w.p);
+    } catch (e) {
+      if (!opts.quiet) recordLabPathOp(fmt(w.p), 'list', false);
+      throw e;
+    }
     if (w.node.type !== 'dir') return [info(w.node, fmt(w.p), w.entry)];
     const base = full(path, cwd).replace(/\\$/, '');
-    return Object.values(w.node.children || {})
+    const rows = Object.values(w.node.children || {})
       .filter(c => opts.hidden || !/[HS]/.test((c.junction ? c.attrs : deref(c).attrs) || ''))
       .map(c => info(c.fileId || c.junction || c.mount ? deref(c) : c, base + '\\' + c.name, c.fileId || c.junction || c.mount ? c : null))
       .sort((a, b) => (a.type === b.type ? 0 : a.type === 'dir' ? -1 : 1) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    recordFileOp('list', fmt(w.p), true,
+      { hidden: !!opts.hidden, names: rows.map(r => r.name), raw: String(path), cwd: cwd || null });
+    if (!opts.quiet) recordLabPathOp(fmt(w.p), 'list', true);
+    return rows;
   }
   /** mkdir creates missing parents (New-Item -ItemType Directory and cmd's md both do). */
   function mkdir(path, cwd, opts = {}) {
@@ -1422,6 +1528,7 @@ loopback                 127
     if (!list.length) openHandles.delete(key);
     if (WS.proc && WS.proc.recordEvent) WS.proc.recordEvent({ type: 'file-handle-close',
       path: handle.path, share: handle.share, ownerPid: handle.ownerPid });
+    if (isDaclPath(handle.path)) recordDacl('handle-close', handle.path, true);
     return true;
   }
 
@@ -1430,8 +1537,11 @@ loopback                 127
    * revoke it. A disposed handle reads nothing. */
   function readHandleByte(handle, offset) {
     const list = openHandles.get(String(handle && handle.path || '').toLowerCase()) || [];
-    if (!handle || !list.some(h => h.id === handle.id))
+    if (!handle || !list.some(h => h.id === handle.id)) {
+      if (handle && isDaclPath(handle.path))
+        recordDacl('handle-read', handle.path, false, { disposed: true });
       throw new FsError('AccessDenied', 'Cannot access a disposed file.', handle && handle.path);
+    }
     if (handle.access === 'write')
       throw new FsError('AccessDenied', 'Stream does not support reading.', handle.path);
     const w = walk(handle.path);
@@ -1449,18 +1559,19 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
-    if (isSdPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
+    if (!opts.quiet && isSdPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
       sdAccessHook(fmt(w.p), 'read', false);
-    if (isDaclPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
+    if (!opts.quiet && isDaclPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
       daclAccessHook(fmt(w.p), 'read', false);
-    if (!accessAllowed(w.node, 'read', null, opts)) {
+    if (!opts.quiet && !accessAllowed(w.node, 'read', null, opts)) {
       saclAccessHook(fmt(w.p), 'read', false, w.node);
       if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
         WS.sec.recordLogonSession('read', fmt(w.p), false, currentIdentity());
       if (/^C:\\WinLab-Impersonation\\report\.txt$/i.test(fmt(w.p)) && WS.sec && WS.sec.recordImpersonation)
         WS.sec.recordImpersonation('direct-read', fmt(w.p), false, currentIdentity());
     }
-    requireAccess(w.node, 'read', w.p, opts);
+    try { requireAccess(w.node, 'read', w.p, opts); }
+    catch (e) { if (!opts.quiet) recordFileOp('read', fmt(w.p), false, { right: 'read' }); throw e; }
     // Running-system hive files are held open exclusively: even an
     // administrator who passes the DACL cannot read the contents.
     if (/^c:\\windows\\system32\\config\\(sam|security|system|software|default)$/i.test(fmt(w.p))) {
@@ -1468,7 +1579,10 @@ loopback                 127
       throw new FsError('SharingViolation',
         `The process cannot access the file '${fmt(w.p)}' because it is being used by another process.`, fmt(w.p));
     }
-    if (!opts.handle) requireSharing(path, cwd, 'read');
+    if (!opts.handle) {
+      try { requireSharing(path, cwd, 'read'); }
+      catch (e) { recordFileOp('read', fmt(w.p), false, { right: 'read', sharing: true }); throw e; }
+    }
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
     let text;
     if (sn.named) {
@@ -1477,9 +1591,14 @@ loopback                 127
       text = s.content;
     } else text = w.node.content != null ? w.node.content : '';
     w.node.accessed = WS.sys.instant().toISOString(); // last-access time; not a persisted change on its own
-    sdAccessHook(fmt(w.p), 'read', true);
-    daclAccessHook(fmt(w.p), 'read', true);
-    saclAccessHook(fmt(w.p), 'read', true, w.node);
+    if (!opts.quiet) {
+      sdAccessHook(fmt(w.p), 'read', true);
+      daclAccessHook(fmt(w.p), 'read', true);
+      saclAccessHook(fmt(w.p), 'read', true, w.node);
+      recordFileOp('read', fmt(w.p), true, { right: 'read' });
+      recordFileOp('read-path', fmt(w.p), true,
+        { raw: String(path), cwd: cwd || null, stream: sn.named ? sn.name : null });
+    }
     if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
       WS.sec.recordLogonSession('read', fmt(w.p), true, currentIdentity());
     if (/^C:\\WinLab-Impersonation\\report\.txt$/i.test(fmt(w.p)) && WS.sec && WS.sec.recordImpersonation)
@@ -1492,7 +1611,9 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireAccess(w.node, 'read', w.p);
-    return [{ name: ':$DATA', length: sizeOf(w.node) }, ...namedStreams(w.node)];
+    const streams = [{ name: ':$DATA', length: sizeOf(w.node) }, ...namedStreams(w.node)];
+    recordFileOp('list-streams', fmt(w.p), true, { streams: streams.map(x => x.name) });
+    return streams;
   }
   function removeStream(path, stream, cwd) {
     const w = walk(path, cwd);
@@ -1507,6 +1628,7 @@ loopback                 127
     if (!Object.keys(w.node.streams).length) delete w.node.streams;
     touch(w.node);
     changed();
+    recordFileOp('remove-stream', fmt(w.p), true, { stream: sn.name });
   }
   /** Deterministic bytes for a seeded stand-in file that carries only a size (system binaries):
    *  a xorshift stream seeded by the file's seed key (its seeded name + size, preserved by copy),
@@ -1554,13 +1676,29 @@ loopback                 127
       daclAccessHook(fmt(w.p), 'write', false);
     if (w.node && !accessAllowed(w.node, 'write', null, opts))
       saclAccessHook(fmt(w.p), opts.append ? 'append' : 'write', false, w.node);
-    if (w.node) requireAccess(w.node, 'write', w.p, opts);
-    if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
+    if (w.node) {
+      try { requireAccess(w.node, 'write', w.p, opts); }
+      catch (e) {
+        recordFileOp(opts.append ? 'append' : 'write', fmt(w.p), false, { right: 'write' });
+        throw e;
+      }
+    }
+    if (w.node && !opts.handle) {
+      try { requireSharing(path, cwd, 'write'); }
+      catch (e) { recordFileOp(opts.append ? 'append' : 'write', fmt(w.p), false, { sharing: true }); throw e; }
+    }
     let node = w.node;
     if (!node) {
       const name = w.p.parts[w.p.parts.length - 1];
       checkName(name);
-      requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
+      try { requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) }); }
+      catch (e) {
+        // Creating a new file in a protected folder: the denial is on
+        // the parent, but the evidence belongs to the target path.
+        recordFileOp(opts.append ? 'append' : 'write', fmt(w.p), false, { right: 'write', create: true });
+        recordLabPathOp(fmt(w.p), 'write', false);
+        throw e;
+      }
       node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', attrs: 'A', created: WS.sys.instant().toISOString(),
         security: inheritSecurity(w.parent, false) };
       touch(w.parent);
@@ -1578,7 +1716,14 @@ loopback                 127
     touch(node);
     changed();
     daclAccessHook(fmt(w.p), 'write', true);
+    if (w.node) sdAccessHook(fmt(w.p), 'write', true);
+    if (!w.node) recordLabPathOp(fmt(w.p), 'create', true);
     if (w.node) saclAccessHook(fmt(w.p), opts.append ? 'append' : 'write', true, node);
+    recordFileOp(opts.append ? 'append' : 'write', fmt(w.p), true,
+      w.node ? {} : { create: true });
+    recordFileOp('write-path', fmt(w.p), true,
+      { raw: String(path), cwd: cwd || null, stream: sn.named ? sn.name : null,
+        append: !!opts.append, create: !w.node });
     return stat(path, cwd);
   }
   /** Drop one directory entry's claim on a shared record; the record goes when its last name does. */
@@ -1613,6 +1758,8 @@ loopback                 127
     releaseEntry(entry);
     touch(w.parent);
     changed();
+    recordFileOp('delete', fmt(w.p), true, {});
+    recordLabPathOp(fmt(w.p), 'delete', true);
     if (entry.mount) WS.store.changed('storage'); // removing a mount point removes that access path
   }
 
@@ -1661,11 +1808,13 @@ loopback                 127
     const key = w.p.parts[w.p.parts.length - 1].toLowerCase();
     if (newName.toLowerCase() !== key && w.parent.children[newName.toLowerCase()]) throw new FsError('Exists', `Cannot create a file when that file already exists.`, newName);
     const item = w.entry || w.node;
+    const fromPath = fmt(w.p);
     delete w.parent.children[key];
     item.name = newName;
     w.parent.children[newName.toLowerCase()] = item;
     touch(w.parent);
     changed();
+    recordFileOp('rename', fromPath + ' -> ' + newName, true, { from: fromPath, to: newName });
   }
   /** A standalone copy of a directory entry: a hard link materializes into an independent file (content,
    *  streams, attrs and descriptor copied, as Copy-Item does); a junction copies as a junction entry. */
@@ -1752,6 +1901,8 @@ loopback                 127
     if (isInheritPath(fmt(s.p)) || isInheritPath(dstPath))
       recordInherit(move ? 'move' : 'copy', fmt(s.p) + ' -> ' + dstPath, true,
         { sameVolume: sameVolume(WS.fs.volumeOf(src, cwd), WS.fs.volumeOf(dstPath)) });
+    recordFileOp(move ? 'move' : 'copy', fmt(s.p) + ' -> ' + dstPath, true,
+      { from: fmt(s.p), to: dstPath });
   }
   function setAttrs(path, attrs, cwd) {
     const w = walk(path, cwd);
@@ -1760,6 +1911,7 @@ loopback                 127
     const target = w.entry && w.entry.junction ? w.entry : w.node;
     target.attrs = [...new Set(String(attrs).toUpperCase().replace(/[^HSRA]/g, ''))].join('');
     changed();
+    recordFileOp('set-attrs', fmt(w.p), true, { attrs: target.attrs });
   }
   /** The parent directory node + final name for a link being created; the parent must exist. */
   function linkParent(path, cwd) {
@@ -1792,6 +1944,7 @@ loopback                 127
     parent.children[name.toLowerCase()] = { type: 'file', name, fileId: entry.fileId };
     touch(parent);
     changed();
+    recordFileOp('hardlink', full(linkPath, cwd), true, { target: full(targetPath, cwd) });
     return stat(linkPath, cwd);
   }
   /** New-Item -ItemType Junction: a reparse-point entry naming an existing directory (any local volume). */
@@ -1804,6 +1957,7 @@ loopback                 127
       created: WS.sys.instant().toISOString(), modified: WS.sys.instant().toISOString(), security: inheritSecurity(parent, true) };
     touch(parent);
     changed();
+    recordFileOp('junction', full(linkPath, cwd), true, { target: full(targetPath, cwd) });
     return stat(linkPath, cwd);
   }
 
@@ -1891,18 +2045,30 @@ loopback                 127
           throw new FsError('AccessDenied',
             'Attempted to perform an unauthorized operation.', fmt(parse(path, cwd)));
       } catch (e) {
-        if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
-        if (isDaclPath(r.path)) recordDacl('get-acl', r.path, false);
-        if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
-        if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
-        if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+        if (!(opts && opts.quiet)) {
+          recordFileOp('get-acl', r.path, false, {});
+          if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+          if (isDaclPath(r.path)) recordDacl('get-acl', r.path, false);
+          if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+          if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+          if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+          if (isImpersonationPath(r.path) && WS.sec.recordImpersonation)
+            WS.sec.recordImpersonation('get-acl', r.path, false, currentIdentity());
+          recordTokenPrivPath(r.path, wantAudit ? 'get-acl-audit' : 'get-acl', false);
+        }
         throw e;
       }
-      if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
-      if (isDaclPath(r.path)) recordDacl('get-acl', r.path, true);
-      if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
-      if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
-      if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+      if (!(opts && opts.quiet)) {
+        recordFileOp('get-acl', r.path, true, {});
+        if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+        if (isDaclPath(r.path)) recordDacl('get-acl', r.path, true);
+        if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+        if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+        if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+        if (isImpersonationPath(r.path) && WS.sec.recordImpersonation)
+          WS.sec.recordImpersonation('get-acl', r.path, true, currentIdentity());
+        recordTokenPrivPath(r.path, wantAudit ? 'get-acl-audit' : 'get-acl', true);
+      }
       const out = { path: r.path, ...r.security };
       if (!wantAudit) delete out.sacl;
       return out;
@@ -1911,7 +2077,7 @@ loopback                 127
     recordDacl, publishDaclLab, daclDemo, accessCheck, mapGenericMask, isCanonical, aceMask,
     recordSacl, publishSaclLab,
     recordInherit, publishInheritLab, inheritDemo,
-    recordMic, publishMicLab, micProbe,
+    recordMic, publishMicLab, micProbe, recordFileOp, publishFileOps,
     /** Effective access for a principal: the rights the DACL grants the
      *  given token SIDs (user + groups), evaluated by the same access
      *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and
@@ -1998,8 +2164,8 @@ loopback                 127
     }),
     /** icacls /setintegritylevel [(OI)(CI)]L|M|H — writes the
      *  SYSTEM_MANDATORY_LABEL_ACE, not the DACL; icacls can only set
-     *  the NW policy. Requires WRITE_DAC (via modifySecurity, whose
-     *  MIC check also blocks a below-label caller), and assigning a
+     *  the NW policy. Requires WRITE_OWNER (via modifySecurity,
+     *  whose MIC check also blocks a below-label caller), and assigning a
      *  label above the caller's own integrity level needs the
      *  relabel privilege. (OI)/(CI) propagate the label to child
      *  files/containers. */
@@ -2008,9 +2174,12 @@ loopback                 127
       const id = currentIdentity() || {};
       const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
       if ((rank[level] || 2) > (rank[tokenIl] || 2)
-        && !WS.sec.usePrivilege(id, 'SeRelabelPrivilege'))
+        && !WS.sec.usePrivilege(id, 'SeRelabelPrivilege')) {
+        if (isMicPath(full(path, cwd))) recordMic('security-edit', full(path, cwd),
+          false, { right: 'SeRelabelPrivilege' });
         throw new FsError('AccessDenied',
           `Access to the path '${full(path, cwd)}' is denied.`, full(path, cwd));
+      }
       return modifySecurity(path, cwd, node => {
         node.security.integrity = level;
         node.security.integrityPolicy = 1;
@@ -2029,7 +2198,7 @@ loopback                 127
           };
           apply(node);
         }
-      });
+      }, 'writeOwner');
     },
     /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
     resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {

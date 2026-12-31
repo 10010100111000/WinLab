@@ -49,8 +49,20 @@ const base = {
     entry('whoami', 'labadmin', '/user', true, { denyOnlySids: [ADMIN] }),
     entry('whoami', 'labadmin', '/groups', true, { denyOnlySids: [ADMIN] }),
     entry('whoami', 'labadmin', '/all', true, { denyOnlySids: [ADMIN] }),
+    entry('whoami', 'labadmin', '/user', true,
+      { integrityLevel: 'High', integrityRid: 12288, isElevated: true }),
     entry('whoami', 'labadmin', '/groups', true,
       { integrityLevel: 'High', integrityRid: 12288, isElevated: true }),
+    entry('get-process', 'labadmin', 'powershell.exe', true,
+      { processes: [{ pid: 4120, image: 'powershell.exe', user: 'labadmin', sessionId: 1 }] }),
+    entry('token-inspector', 'labadmin', 'open', true),
+    entry('get-acl', 'labadmin', P + 'low.txt', true),
+    entry('get-acl', 'labadmin', P + 'medium.txt', true),
+    entry('get-acl', 'labadmin', P + 'private.txt', true),
+    entry('get-acl', 'labadmin', P + 'unlabeled.txt', true),
+    entry('get-acl', 'labadmin', P + 'report-a.txt', true),
+    entry('get-acl', 'labadmin', P + 'report-b.txt', true),
+    entry('get-acl', 'labadmin', P + 'report-c.txt', true),
     entry('whoami', 'labadmin', '/all', true,
       { integrityLevel: 'High', integrityRid: 12288, isElevated: true }),
     entry('get-acl', 'labadmin', P + 'high.txt', true),
@@ -70,6 +82,7 @@ const base = {
     entry('read', 'alice', P + 'private.txt', false),
     entry('read', 'labadmin', P + 'private.txt', true,
       { integrityLevel: 'High', integrityRid: 12288, isElevated: true }),
+    entry('security-edit', 'alice', P + 'medium.txt', false, { right: 'WRITE_OWNER' }),
     entry('security-edit', 'labadmin', P + 'medium.txt', true,
       { integrityLevel: 'High', isElevated: true, integrity: 'Low', integrityPolicy: 1 }),
     probeEntry('probe-write', 'medium.txt', true),
@@ -131,6 +144,25 @@ describe('MicLabCheck', () => {
   });
   it('investigate passes for MIC/DACL/allow reports', async () => {
     expect((await checkMode('investigate', base)).passed).toBe(true);
+  });
+  it('passes every mode on the completed snapshot', async () => {
+    for (const mode of ['identity', 'processes', 'label-location', 'no-write-up',
+      'no-read-execute', 'set-label', 'mic-vs-dacl', 'uac-uipi', 'investigate', 'restore']) {
+      const result = await checkMode(mode, structuredClone(base));
+      expect(result.passed, `${mode}: ${JSON.stringify(result.items)}`).toBe(true);
+    }
+  });
+  it('set-label fails without the alice WRITE_OWNER denial', async () => {
+    const broken = structuredClone(base);
+    broken.audit = broken.audit.filter((a: any) =>
+      !(a.action === 'security-edit' && a.principalName === 'alice'));
+    expect((await checkMode('set-label', broken)).passed).toBe(false);
+  });
+  it('identity fails on bare whoami without /user and /groups', async () => {
+    const broken = structuredClone(base);
+    broken.audit = broken.audit.map((a: any) =>
+      a.action === 'whoami' ? { ...a, detail: '(none)' } : a);
+    expect((await checkMode('identity', broken)).passed).toBe(false);
   });
   it('label-location fails when private loses NR', async () => {
     const broken = { ...base, tree: { ...tree, [`${B}\\private.txt`]: sec('M', 'High', 1) } };

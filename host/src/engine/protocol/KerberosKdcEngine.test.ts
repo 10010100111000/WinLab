@@ -354,6 +354,19 @@ describe('Kerberos KDC AS Exchange', () => {
     expect(lines.join('\n')).toContain('CORP\\Domain Admins');
     expect(lines.join('\n')).toContain('BUILTIN\\Administrators');
     expect(lines.join('\n')).toContain('High Mandatory Level');
+    // Real whoami filters the logon SID group from GROUP INFORMATION
+    // (/groups and /all) while the token keeps it; /logonid shows it.
+    expect(lines.join('\n')).not.toContain('LogonSessionId_');
+    expect(lines.join('\n')).not.toMatch(/S-1-5-5-\d+-\d+/);
+    expect(WS.session.uac.currentToken.groups.some((g: any) => /^S-1-5-5-\d+-\d+$/.test(g.sid))).toBe(true);
+    lines.length = 0;
+    expect(await WS.term.natives.whoami.run(['/all'], io)).toBe(0);
+    expect(lines.join('\n')).not.toContain('LogonSessionId_');
+    expect(lines.join('\n')).not.toMatch(/S-1-5-5-\d+-\d+/);
+    lines.length = 0;
+    expect(await WS.term.natives.whoami.run(['/logonid'], io)).toBe(0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^S-1-5-5-\d+-\d+$/);
   });
 
   it('supports DC kinit and purges its TGT on a failed desktop logon', async () => {

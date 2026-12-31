@@ -5,12 +5,16 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
 
-  function launch() {
-    const identity = WS.session;
+  function launch(args) {
+    // The inspector process carries the launching window's token:
+    // runas alice / elevated labadmin see their own captured token.
+    const identity = (args && args.identity) || WS.session;
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('token-inspector', 'open', identity);
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('token-inspector', 'open', true, identity);
+    if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('token-inspector', 'open', true);
     const f = WS.sec.tokenFacts(identity);
     const win = WS.wm.create({ app: 'tokeninspector', title: 'Token Inspector (WinLab teaching tool)', icon: ICON, width: 860, height: 600 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -52,18 +56,19 @@
         r = WS.sec.adjustOwnPrivilege(identity, 'SeChangeNotifyPrivilege', true);
         lines.push('SeChangeNotifyPrivilege enable: ' + (r.ok ? 'ok, now Enabled' : r.code));
         r = WS.sec.adjustOwnPrivilege(identity, 'SeDebugPrivilege', true);
-        lines.push('SeDebugPrivilege enable: ' + (r.ok ? 'ok' : r.code + ' (not held by this token; AdjustTokenPrivileges cannot add it)'));
+        lines.push('SeDebugPrivilege enable: ' + (r.ok ? 'ok' : 'ERROR_NOT_ALL_ASSIGNED (1300) (not held by this token; AdjustTokenPrivileges cannot add it)'));
         return lines.join('\n');
       }),
       btn('Impersonation demo', async () => {
         const r = await WS.sec.runImpersonationDemo();
-        if (!r.ok) return 'Demo failed: ' + r.error;
+        if (!r.ok) return t('Demo failed: {error}').replace('{error}', r.error);
+        const yn = v => t(v ? 'allowed' : 'denied');
         return [
-          'Process primary token: alice',
-          'Thread A impersonating bob (Impersonation): read client-report.txt = ' + (r.threadARead ? 'allowed' : 'denied'),
-          'Thread B (alice): read = ' + (r.threadBRead ? 'allowed' : 'denied'),
-          'Identification level access: ' + (r.identificationRefused ? 'refused (BadImpersonationLevel)' : 'allowed'),
-          'Thread A after revert (alice): read = ' + (r.afterRevertRead ? 'allowed' : 'denied')
+          t('Process primary token: alice'),
+          t('Thread A impersonating bob (Impersonation): read client-report.txt = {result}').replace('{result}', yn(r.threadARead)),
+          t('Thread B (alice): read = {result}').replace('{result}', yn(r.threadBRead)),
+          t('Identification level access: {result}').replace('{result}', r.identificationRefused ? t('refused (BadImpersonationLevel)') : yn(true)),
+          t('Thread A after revert (alice): read = {result}').replace('{result}', yn(r.afterRevertRead))
         ].join('\n');
       }));
     win.body.append(h('div', { style: { height: '100%', overflow: 'auto', background: '#fff', color: '#111' } }, bar, table, out));

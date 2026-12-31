@@ -38,7 +38,7 @@ ws01\labadmin            S-1-5-21-111111111-222222222-333333333-1002
 
 注意，`whoami /user` 查询的是当前进程的安全上下文，而不是计算机上所有账户。如果使用其他凭据启动终端，结果可能与桌面登录用户不同。今后在陌生机器上进行授权的信息收集时，应先确认正在使用哪个身份，而不是根据窗口标题或用户目录猜测。
 
-**练习：** 记录当前完整账户名称及 SID，指出哪个字段适合用于区分两个同名账户。
+**练习：** 把当前完整账户名称及 SID 写入提交文件 `C:\Users\labadmin\lab02-answers.txt` 的 T1 行（SID 是区分两个同名账户的字段）。后续观察练习的 T2/T3/T4/T10 行同样写入该文件，验收与真实 SAM 核对。
 
 ## Task 2：拆解 SID 的结构
 
@@ -111,7 +111,7 @@ Get-LocalUser -Name alice | Select-Object Name, SID
 
 如果提示找不到 Get-LocalUser，先确认使用的是支持 LocalAccounts 模块的 64 位 Windows PowerShell；在 64 位系统的 32 位 PowerShell 中该模块不可用。
 
-**练习：** 分别记录 alice、bob 的 SID 和账户域 SID，解释两者的共同部分与不同部分。
+**练习：** 把 alice、bob 的 SID 和账户域 SID 写入提交文件 T3 行，解释两者的共同部分与不同部分。
 
 ## Task 4：识别内置账户与常见安全主体
 

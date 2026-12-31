@@ -22,7 +22,7 @@ export const WINDOWS_ENVIRONMENT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
   schemaVersion: 1,
   id: 'windows-environment',
   title: 'Lab 10：Windows 环境变量',
-  summary: '环境变量是进程环境块中的字符串，不是访问令牌。用户/系统持久化配置在注册表，登录时构建进程环境（用户覆盖系统，Path 例外合并）；子进程继承副本，改子不影响父。PATH/PATHEXT 参与命令搜索，顺序决定同名程序谁先运行。',
+  summary: '环境变量是进程环境块中的字符串，不是访问令牌。用户/系统持久化配置在注册表，登录时构建进程环境（用户覆盖系统，Path 例外合并）；子进程继承副本，改子不影响父。PATH/PATHEXT 参与命令搜索，顺序决定同名程序谁先运行。教案中的「练习/思考」为自查、不计分，验收以各 task 的真实落点为准。',
   difficulty: 'beginner',
   estimatedMinutes: 105,
   capabilities: ['local-sam', 'filesystem'],
@@ -57,7 +57,7 @@ export const WINDOWS_ENVIRONMENT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
     {
       id: 'ps-vars', title: 'Task 2：CMD 与 PowerShell 中的变量', targetMachine: machineId,
       docHtml: LAB10_DOC_SECTIONS['Task 2：CMD 与 PowerShell 中的变量'],
-      body: 'alice 的 PowerShell：Get-ChildItem Env:、$env:USERPROFILE、$env:Path -split \';\'。建 WINLAB_MODE=Training 再 Remove-Item Env:WINLAB_MODE 验证 Test-Path 为 False。再对照 PowerShell 本地变量 $WinLabMode 与环境变量 $env:WINLAB_MODE。',
+      body: 'alice 的 PowerShell：Get-ChildItem Env:、$env:USERPROFILE、$env:Path -split \';\'。建 WINLAB_MODE=Training 再 Remove-Item Env:WINLAB_MODE 验证 Test-Path 为 False。再对照 PowerShell 本地变量 $WinLabMode 与环境变量 $env:WINLAB_MODE（本地变量只观察、不验收，最终 WINLAB_MODE 留在进程中是预期状态）。',
       code: "Get-ChildItem Env:\n$env:USERPROFILE\n$env:Path -split ';'\n$env:WINLAB_MODE = 'Training'\nGet-Item Env:WINLAB_MODE\nRemove-Item Env:WINLAB_MODE\nTest-Path Env:WINLAB_MODE\n$WinLabMode = 'LocalVariable'\n$env:WINLAB_MODE = 'EnvironmentVariable'\n$WinLabMode\n$env:WINLAB_MODE",
       check: envLab('ps-vars', 'Env: 增删与本地/环境变量对照完成')
     },
@@ -72,14 +72,14 @@ export const WINDOWS_ENVIRONMENT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
       id: 'persistent', title: 'Task 4：用户变量、系统变量与持久化配置', targetMachine: machineId,
       docHtml: LAB10_DOC_SECTIONS['Task 4：用户变量、系统变量与持久化配置'],
       body: '先查 Process/User/Machine 三种 WINLAB_PROFILE 均为空。系统属性→高级→环境变量，在 alice 用户变量新建 WINLAB_PROFILE=AliceProfile；旧窗口 Process 仍为空。再 setx WINLAB_PERSIST SavedValue 并 reg query HKCU\\Environment 验证；系统键只读查看。注销重登或新开终端验证新进程包含。',
-      code: "[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','Process')\n[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','User')\n[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','Machine')\nreg query HKCU\\Environment /v WINLAB_PROFILE\nsetx WINLAB_PERSIST SavedValue\nreg query HKCU\\Environment /v WINLAB_PERSIST\nreg query \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\"",
+      code: "[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','Process')\n[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','User')\n[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','Machine')\n# GUI: 系统属性->高级->环境变量，在 alice 用户变量新建 WINLAB_PROFILE=AliceProfile（不要用 setx 代替）\nreg query HKCU\\Environment /v WINLAB_PROFILE\nsetx WINLAB_PERSIST SavedValue\nreg query HKCU\\Environment /v WINLAB_PERSIST\nreg query \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment\"",
       check: envLab('persistent', 'WINLAB_PROFILE/WINLAB_PERSIST 只在 alice User 持久化')
     },
     {
       id: 'path', title: 'Task 5：PATH 与 PATHEXT', targetMachine: machineId,
       docHtml: LAB10_DOC_SECTIONS['Task 5：PATH 与 PATHEXT'],
       body: 'where.exe whoami、where.exe cmd.exe、echo %PATHEXT%。PowerShell Get-Command whoami -All 与 Get-Command where -All 对照 where.exe where.exe：where 是 Where-Object 别名，where.exe 才是文件搜索工具。',
-      code: 'where.exe whoami\nwhere.exe cmd.exe\necho %PATHEXT%',
+      code: 'where.exe whoami\nwhere.exe cmd.exe\nwhere.exe where.exe\necho %PATHEXT%\n# PowerShell:\nGet-Command whoami -All\nGet-Command where -All',
       check: envLab('path', 'where 解析 System32，Path 合并顺序与 PATHEXT 正确')
     },
     {
@@ -93,7 +93,7 @@ export const WINDOWS_ENVIRONMENT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
       id: 'expand', title: 'Task 7：变量展开与路径安全', targetMachine: machineId,
       docHtml: LAB10_DOC_SECTIONS['Task 7：变量展开与路径安全'],
       body: 'PowerShell 设 $env:WINLAB_ROOT，对照双引号/单引号与 ExpandEnvironmentVariables。Join-Path 拼 Report Files 并 Test-Path -LiteralPath。reg query 预置 ReportDirectory（REG_EXPAND_SZ），GetValue 原始与展开对照。',
-      code: "$env:WINLAB_ROOT = 'C:\\WinLab-Env'\n\"$env:WINLAB_ROOT\\ToolsA\"\n'$env:WINLAB_ROOT\\ToolsA'\n[Environment]::ExpandEnvironmentVariables('%WINLAB_ROOT%\\ToolsA')\n$folder = Join-Path $env:WINLAB_ROOT 'Report Files'\nTest-Path -LiteralPath $folder\nreg query HKCU\\Software\\WinLab\\Env /v ReportDirectory",
+      code: "$env:WINLAB_ROOT = 'C:\\WinLab-Env'\n\"$env:WINLAB_ROOT\\ToolsA\"\n'$env:WINLAB_ROOT\\ToolsA'\n[Environment]::ExpandEnvironmentVariables('%WINLAB_ROOT%\\ToolsA')\n$folder = Join-Path $env:WINLAB_ROOT 'Report Files'\nTest-Path -LiteralPath $folder\nreg query HKCU\\Software\\WinLab\\Env /v ReportDirectory\n$key = Get-Item 'HKCU:\\Software\\WinLab\\Env'; $key.GetValue('ReportDirectory', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $key.GetValue('ReportDirectory')",
       check: envLab('expand', 'REG_EXPAND_SZ 原始引用保留，展开与空格路径正确')
     },
     {
@@ -107,7 +107,7 @@ export const WINDOWS_ENVIRONMENT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
       id: 'review', title: 'Task 9：独立调查与清理', targetMachine: machineId,
       docHtml: LAB10_DOC_SECTIONS['Task 9：独立调查与清理'],
       body: '调查预置 WINLAB_AUDIT_TAG 与 AuditA/AuditB 候选：where.exe winlab-check.cmd、实际运行、绝对路径各跑一次、本窗口交换顺序再验证、子 CMD 继承。不得改系统 PATH。最后删除自己建的 WINLAB_PROFILE/WINLAB_PERSIST，保留预置变量。',
-      code: "whoami /user\n[Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','Process')\n[Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','User')\nwhere.exe winlab-check.cmd\nwinlab-check.cmd\nC:\\WinLab-Env\\AuditA\\winlab-check.cmd\nC:\\WinLab-Env\\AuditB\\winlab-check.cmd\n[Environment]::SetEnvironmentVariable('WINLAB_PROFILE',$null,'User')\n[Environment]::SetEnvironmentVariable('WINLAB_PERSIST',$null,'User')",
+      code: "whoami /user\nreg query HKCU\\Environment /v WINLAB_AUDIT_TAG\n[Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','Process')\n[Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','User')\nwhere.exe winlab-check.cmd\nwinlab-check.cmd\n$oldPath = $env:Path; $env:Path = 'C:\\WinLab-Env\\AuditB;C:\\WinLab-Env\\AuditA;' + $oldPath\nwhere.exe winlab-check.cmd\nwinlab-check.cmd\n$env:Path = $oldPath\nC:\\WinLab-Env\\AuditA\\winlab-check.cmd\nC:\\WinLab-Env\\AuditB\\winlab-check.cmd\nicacls C:\\WinLab-Env\\AuditA\nicacls C:\\WinLab-Env\\AuditB\ncmd.exe /d /c \"set WINLAB_AUDIT_TAG\"\n[Environment]::SetEnvironmentVariable('WINLAB_PROFILE',$null,'User')\n[Environment]::SetEnvironmentVariable('WINLAB_PERSIST',$null,'User')",
       check: envLab('review', 'Audit 调查双顺序、绝对路径运行、清理完成且预置保留')
     }
   ]

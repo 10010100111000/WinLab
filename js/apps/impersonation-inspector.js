@@ -6,6 +6,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
   const luid = id => id ? '0x' + (id.highPart >>> 0).toString(16) + ':0x' + (id.lowPart >>> 0).toString(16) : '(none)';
 
@@ -26,7 +27,7 @@
           ? t.token.principalName + ' SID=' + t.token.principalSid + ' TokenType=Impersonation Level=' + t.token.impersonationLevel
           : '(none, ERROR_NO_TOKEN; uses process token)'}`),
         '',
-        'Requests (fixed report only):',
+        t('Requests (fixed report only):'),
         ...st.requests.slice(-12).map(r =>
           `  #${r.id} client=${r.client} mode=${r.mode} level=${r.level || '-'} authenticated=${r.authenticated} result=${r.ok ? 'ALLOWED' : 'DENIED'} effective=${r.effectiveName || '-'} SID=${r.effectiveSid || '-'} process=${r.processName} reverted=${r.reverted} handleClosed=${r.handleClosed}${r.code ? ' code=' + r.code : ''}`),
         '',
@@ -37,7 +38,7 @@
         'Investigate: ' + (st.investigate ? JSON.stringify(st.investigate) : '(not run)'),
         `OpenHandles=${st.openHandles} RequestsClosed=${st.requestsClosed} AuditPolicy(File System)=${st.auditPolicy}`,
         '',
-        'Recent 4656/4663 on report:',
+        t('Recent 4656/4663 on report:'),
         ...st.events.filter(e => /WinLab-Impersonation/.test(e.data.ObjectName || '')).slice(-10).map(e =>
           `  #${e.record} ${e.id} Subject=${e.data.SubjectUserName} LogonId=${e.data.SubjectLogonId || '-'} Process=${e.data.ProcessName} Mask=${e.data.AccessMask}`)
       ];

@@ -18,7 +18,8 @@ interface AuditEntry {
   principalName?: string | null; principalSid?: string | null;
   authenticationId?: AuthId | null; logonSid?: string | null;
   targetName?: string | null; logonType?: number; outboundUserName?: string | null;
-  eventIds?: number[];
+  eventIds?: number[]; logonId?: string | number | null;
+  processes?: Array<{ pid: number; image: string; user: string; sessionId: number }>;
 }
 interface Context {
   id: string; state: string; userName: string; userSid: string;
@@ -88,8 +89,10 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
   const aliceCtx = contexts.filter(c => same(c.userName, 'alice') && c.logonType === 2);
   const original = aliceCtx.find(c => authKey(c.authenticationId) === authKey(snap.originalAliceAuth))
     || aliceCtx[0];
-  const independent = aliceCtx.find(c => original
+  const independentCandidates = aliceCtx.filter(c => original
     && authKey(c.authenticationId) !== authKey(original.authenticationId));
+  const independent = independentCandidates.find(c => c.state !== 'Ended')
+    || independentCandidates[independentCandidates.length - 1];
   const aliceProcs = procs.filter(p => p.token && alice && same(p.token.principalSid, alice.sid));
   const originalProcs = aliceProcs.filter(p => original
     && authKey(p.token!.authenticationId) === authKey(original.authenticationId));
@@ -104,10 +107,11 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
       originalProcs.length >= 3,
       'From SessionAlice: start cmd.exe twice (SessionChildA/B).');
     item('whoami /user and /logonid observed in both alice contexts',
-      did('whoami', true, a => a.detail === '/user' && same(a.principalName, 'alice')
-        && authKey(a.authenticationId) === authKey(original?.authenticationId))
-      && did('whoami', true, a => a.detail === '/logonid' && same(a.principalName, 'alice')
-        && authKey(a.authenticationId) === authKey(independent?.authenticationId)),
+      ['/user', '/logonid'].every(arg =>
+        did('whoami', true, a => a.detail === arg && same(a.principalName, 'alice')
+          && authKey(a.authenticationId) === authKey(original?.authenticationId))
+        && did('whoami', true, a => a.detail === arg && same(a.principalName, 'alice')
+          && authKey(a.authenticationId) === authKey(independent?.authenticationId))),
       'Run whoami /user and whoami /logonid in SessionAlice and SessionAliceIndependent.');
     item('Same user SID, different logon SIDs',
       !!original && !!independent && original.logonSid === logonSidOf(original.authenticationId)
@@ -117,6 +121,7 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
 
   if (mode === 'token-statistics') {
     item('Session Inspector opened', did('session-inspector'));
+    item('Token Inspector opened (desktop token statistics)', did('token-inspector'));
     item('Alice tokens carry TokenId/ModifiedId/GroupCount/PrivilegeCount',
       aliceProcs.length >= 2 && aliceProcs.every(p => !!p.token!.tokenIdLuid
         && !!p.token!.modifiedId && p.token!.groupCount > 0 && p.token!.privilegeCount > 0));
@@ -146,23 +151,30 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
       && did('read', false, a => /LogonScope\.txt$/i.test(a.detail || '')
         && authKey(a.authenticationId) === authKey(independent?.authenticationId)),
       'In SessionAliceIndependent: type both files; LogonScope must be denied.');
-    item('whoami /groups observed (logon SID group attribute)',
-      did('whoami', true, a => a.detail === '/groups' && same(a.principalName, 'alice')));
+    item('whoami /groups observed in the original logon (real whoami filters the logon SID group)',
+      did('whoami', true, a => a.detail === '/groups' && same(a.principalName, 'alice')
+        && authKey(a.authenticationId) === authKey(original?.authenticationId)),
+      'In SessionAlice: whoami /groups. If the original windows were all closed, log on as alice again (scope rebinds) and redo Tasks 1/3.');
   }
 
   if (mode === 'enumerate') {
     item('Win32_LogonSession enumerated via CIM',
       did('get-ciminstance', true, a => /Win32_LogonSession/i.test(a.detail || '')));
-    item('Win32_LoggedOnUser association queried',
-      did('get-cimassociatedinstance', true, a => /Win32_LoggedOnUser/i.test(a.detail || '')));
-    item('Both alice sessions are current CIM rows (decimal LogonId = LUID low part)',
+    item('Win32_LoggedOnUser association queried for an alice LogonId',
+      did('get-cimassociatedinstance', true, a => /Win32_LoggedOnUser/i.test(a.detail || '')
+        && [original, independent].some(c => c
+          && String(a.logonId) === String(c.authenticationId.lowPart >>> 0))));
+    item('Both alice sessions are current (not Ended) logon sessions',
       !!original && !!independent && original.state !== 'Ended' && independent.state !== 'Ended');
   }
 
   if (mode === 'terminal-vs-logon') {
     item('query user and query session observed',
       did('query-user') && did('query-session'));
-    item('Get-Process SessionId observed', did('get-process'));
+    item('Get-Process SessionId observed on an alice process',
+      did('get-process', true, a => (a.processes ?? [])
+        .some(pr => /alice/i.test(pr.user || ''))),
+      'In an alice PowerShell window: Get-Process -Id $PID.');
     item('Same terminal SessionId, different AuthenticationIds',
       !!original && !!independent && original.sessionId === independent.sessionId
       && authKey(original.authenticationId) !== authKey(independent.authenticationId));
@@ -186,6 +198,14 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
 
   if (mode === 'events') {
     const bobCtx = contexts.find(c => same(c.userName, 'bob'));
+    item('bob whoami /user and /logonid observed in his logon',
+      (() => {
+        const bobCtx0 = contexts.find(c => same(c.userName, 'bob'));
+        return !!bobCtx0 && ['/user', '/logonid'].every(arg =>
+          did('whoami', true, a => a.detail === arg && same(a.principalName, 'bob')
+            && authKey(a.authenticationId) === authKey(bobCtx0.authenticationId)));
+      })(),
+      'In SessionBob: whoami /user and whoami /logonid before logoff.');
     item('Bob logon session ended by user-initiated logoff',
       !!bobCtx && bobCtx.state === 'Ended' && !!bobCtx.userInitiatedLogoff,
       'runas bob, whoami /user, whoami /logonid, then logoff.');
@@ -209,9 +229,11 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
       !!netonly && same(netonly.userName, 'labadmin')
       && same(netonly.outboundUserName, 'alice')
       && authKey(netonly.authenticationId) !== authKey(original?.authenticationId));
-    item('whoami in netonly window still shows the caller',
-      !!netonly && did('whoami', true, a => same(a.principalName, 'labadmin')
-        && authKey(a.authenticationId) === authKey(netonly.authenticationId)));
+    item('whoami /user and /logonid in netonly window still show the caller',
+      !!netonly && ['/user', '/logonid'].every(arg =>
+        did('whoami', true, a => a.detail === arg && same(a.principalName, 'labadmin')
+          && authKey(a.authenticationId) === authKey(netonly.authenticationId))),
+      'In the netonly window: whoami /user and whoami /logonid.');
     item('klist observed (workgroup: no Kerberos tickets is normal)',
       did('klist'));
   }
@@ -226,6 +248,10 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
       && events.some(e => e.id === 4634 && same(e.data.TargetLogonId, independent.targetLogonId))
       && events.some(e => e.id === 4634 && same(e.data.TargetLogonId, bobCtx.targetLogonId)));
     item('Session Inspector used for the investigation', did('session-inspector'));
+    item('netonly context still present and CIM enumeration queried',
+      contexts.some(c => c.logonType === 9 && c.state !== 'Ended')
+      && did('get-ciminstance', true, a => /Win32_LogonSession/i.test(a.detail || '')),
+      'Keep the netonly window open; Get-CimInstance Win32_LogonSession.');
     item('Decimal CIM LogonId converts to the hex TargetLogonId',
       !!original && BigInt(original.targetLogonId)
         === ((BigInt(original.authenticationId.highPart >>> 0) << 32n)

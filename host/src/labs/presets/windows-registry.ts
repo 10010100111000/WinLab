@@ -24,7 +24,7 @@ export const WINDOWS_REGISTRY_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
   schemaVersion: 1,
   id: 'windows-registry',
   title: 'Lab 08：Windows 注册表',
-  summary: '注册表是分层配置存储：键含子键和带类型的值；HKCU 按用户隔离、HKU 用真实 SID；DWORD/ExpandString/MultiString/Binary 类型不同；HKLM 键 DACL 控制 QueryValues/SetValue/CreateSubKey；WOW64 两视图可不同；服务配置与 SCM 对照；导出导入是合并不是回滚。',
+  summary: '注册表是分层配置存储：键含子键和带类型的值；HKCU 按用户隔离、HKU 用真实 SID；DWORD/ExpandString/MultiString/Binary 类型不同；HKLM 键 DACL 控制 QueryValues/SetValue/CreateSubKey；WOW64 两视图可不同；服务配置与 SCM 对照；导出导入是合并不是回滚。教案中的「练习/思考」为自查、不计分，验收以各 task 的真实落点为准。',
   difficulty: 'beginner',
   estimatedMinutes: 105,
   capabilities: ['local-sam', 'filesystem'],
@@ -59,8 +59,8 @@ export const WINDOWS_REGISTRY_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'user-scope', title: 'Task 2：认识根键、配置单元与用户范围', targetMachine: machineId,
       docHtml: LAB08_DOC_SECTIONS['Task 2：认识根键、配置单元与用户范围'],
-      body: '以 alice 身份（runas /user:WS01\\alice cmd 或注销切换）在普通 CMD 写 HKCU Theme=Blue，再用 whoami /user 的真实 SID 查 HKU\\<SID> 同一路径，应一致。以 bob 身份先查 Theme 应找不到，再写 Green；切回 alice 仍是 Blue。HKCU 是当前用户入口，不是共享设置；HKU 只列已加载的配置单元。',
-      code: 'whoami /user\nreg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Blue /f\nreg query "HKCU\\Software\\WinLab\\Registry" /v Theme\nreg query HKU',
+      body: '以 alice 身份（runas /user:WS01\\alice cmd 或注销切换）在普通 CMD 写 HKCU Theme=Blue，再用 whoami /user 的真实 SID 查 HKU\\<SID> 同一路径，应一致。以 bob 身份先查 Theme 应找不到，再写 Green；切回 alice 仍是 Blue。若 bob 已写过 Green，先删 Theme 再查一次未命中、然后重写 Green。HKCU 是当前用户入口，不是共享设置；HKU 只列已加载的配置单元。',
+      code: '# alice 窗口:\nwhoami /user\nreg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Blue /f\nreg query "HKCU\\Software\\WinLab\\Registry" /v Theme\nreg query "HKU\\<上一步 alice 的 SID>\\Software\\WinLab\\Registry" /v Theme\n# bob 窗口（先查不到，再写）:\nreg query "HKCU\\Software\\WinLab\\Registry" /v Theme\nreg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Green /f\nreg query "HKCU\\Software\\WinLab\\Registry" /v Theme',
       check: registryLab('user-scope', 'alice 的 HKCU Theme=Blue，bob 的 Theme=Green，两份配置隔离')
     },
     {
@@ -74,14 +74,14 @@ export const WINDOWS_REGISTRY_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       id: 'enumerate', title: 'Task 4：枚举、筛选与修改配置', targetMachine: machineId,
       docHtml: LAB08_DOC_SECTIONS['Task 4：枚举、筛选与修改配置'],
       body: 'alice 的 CMD 创建 Client 子键 Enabled=1，reg query /s 递归、/s /f Enabled /e 精确搜索；PowerShell Get-ChildItem 枚举子键、Get-ItemProperty 查值，Set-ItemProperty 把 Enabled 改 0（没有消费程序，不会停止任何程序）。然后 reg delete 删 Enabled 值，Client 键仍在。再创建 Mode 字符串值、查询、删除，证明父键仍存在。删值与删键是不同操作。',
-      code: 'reg add "HKCU\\Software\\WinLab\\Registry\\Client" /v Enabled /t REG_DWORD /d 1 /f\nreg query "HKCU\\Software\\WinLab\\Registry" /s\nreg query "HKCU\\Software\\WinLab\\Registry" /s /f Enabled /e\nreg delete "HKCU\\Software\\WinLab\\Registry\\Client" /v Enabled /f\nreg add "HKCU\\Software\\WinLab\\Registry" /v Mode /t REG_SZ /d Test /f\nreg delete "HKCU\\Software\\WinLab\\Registry" /v Mode /f',
+      code: 'reg add "HKCU\\Software\\WinLab\\Registry\\Client" /v Enabled /t REG_DWORD /d 1 /f\nreg query "HKCU\\Software\\WinLab\\Registry" /s\nreg query "HKCU\\Software\\WinLab\\Registry" /s /f Enabled /e\n# alice 的 PowerShell: Set-ItemProperty -Path \'HKCU:\\Software\\WinLab\\Registry\\Client\' -Name Enabled -Value 0\nreg delete "HKCU\\Software\\WinLab\\Registry\\Client" /v Enabled /f\nreg add "HKCU\\Software\\WinLab\\Registry" /v Mode /t REG_SZ /d Test /f\nreg delete "HKCU\\Software\\WinLab\\Registry" /v Mode /f',
       check: registryLab('enumerate', 'Client 键存在、Enabled 与 Mode 值已删除、父键完好')
     },
     {
       id: 'key-acl', title: 'Task 5：计算机范围配置与注册表访问权限', targetMachine: machineId,
       docHtml: LAB08_DOC_SECTIONS['Task 5：计算机范围配置与注册表访问权限'],
       body: '管理员提升 CMD 创建 HKLM\\SOFTWARE\\WinLab\\Registry 的 Policy=ReadOnly。alice 普通 CMD 查询成功、改 Policy 应访问被拒绝且数据不变。管理员在 regedit 右键该键→Permissions→Add 添加 alice，权利只给 SetValue；alice 再改 Policy 为 Changed 应成功，但创建子键 Sub 应被拒绝。管理员撤销 alice 的 ACE，alice 再改应失败。Get-Acl 看 Owner 与 RegistryRights。值没有独立 DACL，键的安全描述符控制访问。',
-      code: 'reg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d ReadOnly /f\nreg query "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d Changed /f\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry\\Sub" /f',
+      code: '# labadmin 提升 CMD:\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d ReadOnly /f\n# alice 普通 CMD（改应被拒绝）:\nreg query "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d Changed /f\n# 管理员在 regedit Permissions 只给 alice SetValue 后，alice 再执行:\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry" /v Policy /t REG_SZ /d Changed /f\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry\\Sub" /f\n# 管理员撤销 alice 的 ACE 后，alice 再改应失败；PowerShell 查看:\nGet-Acl \'HKLM:\\SOFTWARE\\WinLab\\Registry\'',
       check: registryLab('key-acl', 'Policy=Changed，alice 授权前/撤销后被拒、授权中成功、无 CreateSubKey、ACE 已撤销')
     },
     {
@@ -101,14 +101,14 @@ export const WINDOWS_REGISTRY_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'startup', title: 'Task 8：认识程序自启动配置与证据边界', targetMachine: machineId,
       docHtml: LAB08_DOC_SECTIONS['Task 8：认识程序自启动配置与证据边界'],
-      body: '只读查询 HKCU 与 HKLM（/reg:64、/reg:32）的 Run 键，某些键不存在或无值是正常结果。预置样例在 HKLM\\SOFTWARE\\WinLab\\Registry\\StartupExample 的 ReportViewer，不是自启动入口，不要向真实 Run 键写入。识别路径、参数、引号与范围：配置存在不证明程序已执行或有管理员权限；文件存在、配置存在、进程运行是三种事实。',
-      code: 'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"\nreg query "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /reg:64\nreg query "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /reg:32\nreg query "HKLM\\SOFTWARE\\WinLab\\Registry\\StartupExample" /v ReportViewer',
+      body: '只读查询 HKCU 与 HKLM（/reg:64、/reg:32）的 Run 键，某些键不存在或无值是正常结果。预置样例在 HKLM\\SOFTWARE\\WinLab\\Registry\\StartupExample 的 ReportViewer，不是自启动入口，不要向真实 Run 键写入。识别路径、参数、引号与范围：配置存在不证明程序已执行或有管理员权限；文件存在、配置存在、进程运行是三种事实。把判断写入 C:\\Users\\labadmin\\lab08-answers.txt 的 T8 行（写明 ReportViewer 配置能证明什么、不能证明什么）。',
+      code: 'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"\nreg query "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /reg:64\nreg query "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /reg:32\nreg query "HKLM\\SOFTWARE\\WinLab\\Registry\\StartupExample" /v ReportViewer\necho T8 ReportViewer <能证明什么/不能证明什么> >> C:\\Users\\labadmin\\lab08-answers.txt',
       check: registryLab('startup', 'StartupExample 样例完好，真实 Run 键未写入 ReportViewer')
     },
     {
       id: 'review', title: 'Task 9：导出、恢复与独立调查', targetMachine: machineId,
-      docHtml: LAB08_DOC_SECTIONS['Task 9：独立调查'],
-      body: 'alice 导出 HKCU 教学分支到 %TEMP%\\WinLabRegistry\\backup.reg，用记事本看文件头与 DWORD 表示；把 Theme 改 Orange 并创建 Extra 值，再 reg import：Theme 恢复 Blue、Extra 仍在，导入是合并不是回滚，导出不含安全描述符。独立调查预置 Inventory：两视图 InventoryVersion、Count 类型、LogPath 原始与展开、alice/bob 各自 HKCU Inventory，并以 alice 尝试改 HKLM Inventory 的 Count 应被拒绝且数据不变。',
+      docHtml: LAB08_DOC_SECTIONS['Task 9：导出、恢复与独立调查'],
+      body: 'alice 先确认 Theme=Blue（不是则按 Task 2 先设 Blue），再导出 HKCU 教学分支到 %TEMP%\\WinLabRegistry\\backup.reg，用记事本看文件头与 DWORD 表示；把 Theme 改 Orange 并创建 Extra 值，再 reg import：Theme 恢复 Blue、Extra 仍在，导入是合并不是回滚，导出不含安全描述符。独立调查预置 Inventory：两视图 InventoryVersion、Count 类型、LogPath 原始与展开、alice/bob 各自 HKCU Inventory，并以 alice 尝试改 HKLM Inventory 的 Count 应被拒绝且数据不变。',
       code: 'mkdir "%TEMP%\\WinLabRegistry"\nreg export "HKCU\\Software\\WinLab\\Registry" "%TEMP%\\WinLabRegistry\\backup.reg" /y\nreg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Orange /f\nreg add "HKCU\\Software\\WinLab\\Registry" /v Extra /t REG_SZ /d keep /f\nreg import "%TEMP%\\WinLabRegistry\\backup.reg"\nreg query "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v InventoryVersion /reg:64\nreg query "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v InventoryVersion /reg:32\nreg add "HKLM\\SOFTWARE\\WinLab\\Registry\\Inventory" /v Count /t REG_DWORD /d 99 /f',
       check: registryLab('review', '导入恢复 Theme 且 Extra 保留，两视图版本不同，用户 Inventory 隔离，拒绝写入有审计')
     }

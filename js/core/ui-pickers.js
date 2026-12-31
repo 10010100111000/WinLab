@@ -16,12 +16,21 @@
   'use strict';
   const WS = window.WS;
   const h = WS.h, U = WS.util, I = WS.icons, f = () => WS.ui.f;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
+  const zh = () => WS.i18n && WS.i18n.lang() === 'zh';
 
   /* ================================================================ object picker */
   const TYPE_LABEL = { user: 'Users', group: 'Groups', computer: 'Computers', contact: 'Contacts', principal: 'Built-in security principals' };
   const TYPE_ONE = { user: 'User', group: 'Group', computer: 'Computer', contact: 'Contact', principal: 'Built-in security principal' };
   const PRINCIPALS = ['Everyone', 'Authenticated Users', 'SYSTEM', 'NETWORK', 'INTERACTIVE', 'CREATOR OWNER', 'ANONYMOUS LOGON', 'LOCAL SERVICE', 'NETWORK SERVICE', 'SERVICE', 'BATCH', 'DIALUP', 'REMOTE INTERACTIVE LOGON', 'This Organization'];
   const joinOr = list => list.length <= 1 ? list.join('') : list.length === 2 ? list.join(' or ') : list.slice(0, -1).join(', ') + ', or ' + list[list.length - 1];
+  // Localized type list for titles / the type box: labels translate,
+  // the joiner follows the guest language ('用户、组或计算机').
+  const joinTypes = labels => {
+    const list = labels.map(x => t(x));
+    if (!zh()) return joinOr(list);
+    return list.length <= 1 ? list.join('') : list.slice(0, -1).join('、') + '或' + list[list.length - 1];
+  };
 
   function iconFor(p) {
     if (p.type === 'user') return p.obj && p.obj.enabled === false ? I.adUserDisabled : I.adUser;
@@ -76,9 +85,9 @@
     const allowed = types.slice();
     const location = source === 'ad' ? WS.sys.view().domain : WS.sys.name;
     const multi = o.multi !== false;
-    const title = o.title || (source === 'ad' && ['user', 'group', 'computer'].every(t => types.includes(t))
-      ? 'Select Users, Contacts, Computers, Service Accounts, or Groups'
-      : 'Select ' + joinOr(types.map(t => TYPE_LABEL[t])));
+    const title = o.title || (source === 'ad' && ['user', 'group', 'computer'].every(x => types.includes(x))
+      ? t('Select Users, Contacts, Computers, Service Accounts, or Groups')
+      : t('Select {types}').replace('{types}', joinTypes(types.map(x => TYPE_LABEL[x]))));
     let directory = [];
     if (source === 'ad') {
       try { directory = await directoryCandidates(); }
@@ -88,7 +97,7 @@
       }
     }
     const pool = () => candidates(source, types, directory).filter(c => !o.filter || o.filter(c));
-    const typeText = () => joinOr(types.map(t => TYPE_LABEL[t]));
+    const typeText = () => joinTypes(types.map(x => TYPE_LABEL[x]));
 
     const typeBox = f().text({ value: typeText(), readOnly: true });
     const locBox = f().text({ value: location, readOnly: true });
@@ -111,7 +120,10 @@
         if (e.pick) {
           const k = String(++tokSeq);
           tokens.set(k, e.pick);
-          box.appendChild(h('span.op-tok', { contentEditable: 'false', dataset: { k } }, e.pick.display));
+          const tok = h('span.op-tok', { contentEditable: 'false', dataset: { k } });
+          tok.setAttribute('data-i18n-exclude', '');
+          tok.textContent = e.pick.display;
+          box.appendChild(tok);
         } else box.appendChild(document.createTextNode(e.text));
       });
     }
@@ -138,7 +150,8 @@
           continue;
         }
         await WS.ui.msgbox({ title: 'Name Not Found', icon: 'warning', width: 480,
-          message: `An object (${joinOr(types.map(t => TYPE_ONE[t]))}) with the following name cannot be found: "${e.text}".`,
+          message: t('An object ({types}) with the following name cannot be found: "{name}".')
+            .replace('{types}', joinTypes(types.map(x => TYPE_ONE[x]))).replace('{name}', e.text),
           detail: 'Check the selected object types and location for accuracy and ensure that you typed the object name correctly, or remove this object from the selection.' });
         out.push(e); allOk = false;
       }
@@ -151,13 +164,13 @@
       const chosen = await objectTypes(allowed, types);
       if (chosen) { types = chosen; typeBox.value = typeText(); }
     });
-    const btnLoc = f().button('Locations...', () => WS.ui.msgbox({ title: 'Locations', message: `Only one location is available in this lab:\n\n${location}`, icon: 'info' }));
+    const btnLoc = f().button('Locations...', () => WS.ui.msgbox({ title: 'Locations', message: t('Only one location is available in this lab:') + '\n\n' + location, icon: 'info' }));
     const btnCheck = f().button('Check Names', () => checkNames());
     const btnAdv = f().button('Advanced...', async () => { const r = await advanced(pool, multi, typeText()); if (r && r.length) addPicks(r); });
     frame.body.appendChild(h('div.w32.op',
       h('div', 'Select this object type:'), h('div.op-line', typeBox, btnTypes),
       h('div', 'From this location:'), h('div.op-line', locBox, btnLoc),
-      h('div', 'Enter the object name', multi ? 's' : '', ' to select (', h('a.lnk', { href: '#', onClick: e => { e.preventDefault(); WS.ui.msgbox({ title: 'Examples', message: 'DisplayName (example: "FirstName LastName")\nObjectName (example: "Computer1")\nUserName (example: "User1")\nObjectName@DomainName (example: "User1@Domain.com")\nDomainName\\ObjectName (example: "Domain\\User1")' }); } }, 'examples'), '):'),
+      h('div', multi ? 'Enter the object names to select (' : 'Enter the object name to select (', h('a.lnk', { href: '#', onClick: e => { e.preventDefault(); WS.ui.msgbox({ title: 'Examples', message: 'DisplayName (example: "FirstName LastName")\nObjectName (example: "Computer1")\nUserName (example: "User1")\nObjectName@DomainName (example: "User1@Domain.com")\nDomainName\\ObjectName (example: "Domain\\User1")' }); } }, 'examples'), '):'),
       h('div.op-line.top', box, btnCheck)));
     const okBtn = h('button.btn.primary', { onClick: async () => {
       if (!readBox().length) { frame.close([]); return; }
@@ -185,10 +198,10 @@
 
   function pickColumns() {
     return [
-      { key: 'name', label: 'Name', width: 170 },
-      { key: 'email', label: 'E-Mail Address', width: 120 },
+      { key: 'name', label: 'Name', width: 170, data: true },
+      { key: 'email', label: 'E-Mail Address', width: 120, data: true },
       { key: 'description', label: 'Description', width: 170 },
-      { key: 'folder', label: 'In Folder', width: 150 }
+      { key: 'folder', label: 'In Folder', width: 150, data: true }
     ];
   }
   function multipleNames(text, hits, multi) {
@@ -196,7 +209,7 @@
     lv.el.style.height = '200px';
     let chosen = null;
     return WS.ui.dialog({ title: 'Multiple Names Found', width: 560,
-      content: h('div.w32', h('div', { style: 'margin-bottom:8px' }, `More than one object matched the name "${text}". Select one or more names from this list, or, reenter the name.`), h('div', 'Matching names:'), lv.el),
+      content: h('div.w32', h('div', { style: 'margin-bottom:8px' }, t('More than one object matched the name "{name}". Select one or more names from this list, or, reenter the name.').replace('{name}', text)), h('div', 'Matching names:'), lv.el),
       buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }],
       onCreate: fr => { lv.select(hits[0].principal); lv.el.addEventListener('dblclick', () => fr.buttons[0].click()); }
     }).then(r => { chosen = r === 'ok' ? lv.selected() : null; return chosen; });
@@ -223,7 +236,7 @@
         disabledOnly,
         h('div', { style: 'text-align:right' }, f().button('Find Now', find))),
       h('div', { style: 'margin:8px 0 4px' }, 'Search results:'), lv.el);
-    return WS.ui.dialog({ title: 'Select ' + typeText, width: 620, content, buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }],
+    return WS.ui.dialog({ title: t('Select {types}').replace('{types}', typeText), width: 620, content, buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }],
       onCreate: fr => { lv.el.addEventListener('dblclick', () => fr.buttons[0].click()); nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); find(); } }); } })
       .then(r => (r === 'ok' ? lv.selected() : null));
   }

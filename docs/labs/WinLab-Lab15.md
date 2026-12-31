@@ -136,7 +136,7 @@ $sd.Access | ForEach-Object {
 
 上述含义只针对自主访问控制；所有者隐含权利、特权、强制完整性控制等仍可能影响最终结果。对象创建时未指定 DACL 也不等于最终对象具有 NULL DACL，系统可能从继承规则和令牌默认 DACL 构建安全描述符。
 
-使用 WinLab 安全描述符观察器（教学工具，非 Windows 原生命令，命令 `sd-inspector`，点「DACL three states」）打开三个隔离的虚拟对象，观察 DACL_PRESENT、DACL 指针状态和 ACE 数量。选择普通非所有者 Bob，请求 FILE_READ_DATA，其他限制保持一致。
+使用 WinLab 安全描述符观察器（教学工具，非 Windows 原生命令，命令 `sd-inspector`，点「DACL 三种状态」（DACL three states））打开三个隔离的虚拟对象，观察 DACL_PRESENT、DACL 指针状态和 ACE 数量。选择普通非所有者 Bob，请求 FILE_READ_DATA，其他限制保持一致。
 
 预期前两种状态通过 DACL 检查，第三种失败。禁止将 NULL DACL 应用于真实业务文件；这里仅使用独立的教学对象。
 

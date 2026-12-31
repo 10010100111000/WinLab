@@ -52,10 +52,10 @@ const ZH: Record<string, string> = {
   'Server Manager → yellow notification flag → Promote this server to a domain controller → Add a new forest.': '服务器管理器 → 黄色通知标志 → 将此服务器提升为域控制器 → 添加新林。',
   'Forest root domain contoso.local exists': '林根域 contoso.local 已存在',
   'SERVER01 is a Domain Controller for contoso.local': 'SERVER01 是 contoso.local 的域控制器',
-  'Verify AD-Integrated DNS Zone for contoso.local': '验证 contoso.local 的 AD 集成 DNS 区域',
-  'Confirm SERVER01 hosts the Active Directory-integrated DNS zone for contoso.local. Domain members find the DC through DNS.': '确认 SERVER01 托管 contoso.local 的 AD 集成 DNS 区域。域成员通过 DNS 找到域控。',
+  'Verify AD-Integrated DNS Zone for contoso.local': '验证 contoso.local 的 AD 集成 DNS Zone',
+  'Confirm SERVER01 hosts the Active Directory-integrated DNS zone for contoso.local. Domain members find the DC through DNS.': '确认 SERVER01 托管 contoso.local 的 AD 集成 DNS Zone。域成员通过 DNS 找到域控。',
   'Open DNS Manager (dnsmgmt.msc) from Server Manager → Tools → DNS.': '从服务器管理器 → 工具 → DNS 打开 DNS 管理器（dnsmgmt.msc）。',
-  'DNS zone contoso.local is active on SERVER01': 'SERVER01 上 contoso.local DNS 区域已激活',
+  'DNS zone contoso.local is active on SERVER01': 'SERVER01 上 contoso.local DNS Zone 已激活',
   'Verify LDAP SRV Record for the Domain Controller': '验证域控制器的 LDAP SRV 记录',
   'Confirm DNS publishes the LDAP SRV record clients use to locate a domain controller.': '确认 DNS 发布了客户端定位域控制器所用的 LDAP SRV 记录。',
   'The answer should name SERVER01.contoso.local.': '答案应指向 SERVER01.contoso.local。',
@@ -97,7 +97,7 @@ const ZH: Record<string, string> = {
   'Open Server Manager → Manage → Add Roles and Features, or run the PowerShell command above.': '打开服务器管理器 → 管理 → 添加角色和功能，或运行上面的 PowerShell 命令。',
   'Promote SERVER01 as the first domain controller of a new forest named contoso.local with DNS enabled.': '将 SERVER01 提升为新林 contoso.local 的第一台域控制器并启用 DNS。',
   'In Server Manager, click the yellow notification flag → Promote this server to a domain controller → Add a new forest.': '在服务器管理器中点击黄色通知标志 → 将此服务器提升为域控制器 → 添加新林。',
-  'Confirm that SERVER01 hosts the Active Directory-integrated DNS zone for contoso.local.': '确认 SERVER01 托管 contoso.local 的 AD 集成 DNS 区域。',
+  'Confirm that SERVER01 hosts the Active Directory-integrated DNS zone for contoso.local.': '确认 SERVER01 托管 contoso.local 的 AD 集成 DNS Zone。',
   'Launch Active Directory Users and Computers (ADUC) on SERVER01 to inspect your new domain.': '在 SERVER01 上启动 Active Directory 用户和计算机（ADUC），查看新域。',
   'Configure Network & DNS on SERVER02': '配置 SERVER02 的网络与 DNS',
   'Switch to SERVER02 and ensure its static IP is 192.168.10.11 with preferred DNS pointing to SERVER01 (192.168.10.10).': '切换到 SERVER02，确保其静态 IP 为 192.168.10.11，首选 DNS 指向 SERVER01（192.168.10.10）。',
@@ -127,10 +127,14 @@ const ZH: Record<string, string> = {
   'Open Active Directory Users and Computers on SERVER01.': '在 SERVER01 上打开 Active Directory 用户和计算机。',
   'Point WS01 preferred DNS at SERVER01.': '将 WS01 的首选 DNS 指向 SERVER01。',
   'Verify the _ldap SRV record for contoso.local exists.': '验证 contoso.local 的 _ldap SRV 记录存在。',
-  'Verify the contoso.local forward lookup zone is hosted on SERVER01.': '验证 contoso.local 正向查找区域托管在 SERVER01 上。',
+  'Verify the contoso.local forward lookup zone is hosted on SERVER01.': '验证 contoso.local 正向查找 Zone 托管在 SERVER01 上。',
   'Lock screen': '锁屏', 'Restart': '重启', 'Stop': '停止',
   'running': '运行中', 'starting': '启动中', 'stopping': '停止中', 'stopped': '已停止', 'error': '错误',
-  'Lab reset failed. ': '实验重置失败。'
+  'Lab reset failed. ': '实验重置失败。',
+  // generic checker feedback details (LabEvaluator)
+  'Check capability or handler is unavailable.': '检查能力或处理程序不可用。',
+  'None of the alternative conditions were met.': '备选条件均未满足。',
+  'Negated condition': '取反条件'
 };
 export function t(text: string): string {
   if (hostLang() === 'en') return text;

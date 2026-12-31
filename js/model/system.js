@@ -136,6 +136,10 @@
       principalSid: id.principalSid || null,
       elevated: !!(id.isElevated || id.elevated || (id.uac && id.uac.currentToken && id.uac.currentToken.isElevated)), at: new Date().toISOString() });
     if (queryAudit.length > 400) queryAudit.splice(0, queryAudit.length - 400);
+    // Generic tool-query evidence for every lab checker (observation
+    // tasks), not just Lab 12's snapshot below.
+    try { const m = machine(); if (m) m.setVolatile('lab.query', { audit: queryAudit.slice() }); }
+    catch (e) { /* checker snapshot is best-effort */ }
     publishInfo();
   }
   function publishInfo() {
@@ -156,8 +160,10 @@
         hotfixes: WS.wu ? WS.wu.hotfixes().map(x => ({ kb: x.kb, kind: x.kind, by: x.by,
           installedOn: x.installedOn ? new Date(x.installedOn).toISOString() : null })) : [],
         packages: WS.wu && WS.wu.packages ? WS.wu.packages() : [],
-        reportCsv: read('C:\\Users\\labadmin\\winlab-system.csv') || read('C:\\Users\\alice\\winlab-system.csv'),
-        reviewCsv: read('C:\\Users\\labadmin\\winlab-review.csv') || read('C:\\Users\\alice\\winlab-review.csv'),
+        reportCsv: read('C:\\Users\\labadmin\\winlab-system.csv') || read('C:\\Users\\alice\\winlab-system.csv')
+          || read('C:\\Users\\bob\\winlab-system.csv'),
+        reviewCsv: read('C:\\Users\\labadmin\\winlab-review.csv') || read('C:\\Users\\alice\\winlab-review.csv')
+          || read('C:\\Users\\bob\\winlab-review.csv'),
         disk: (() => { try { const v = WS.storage.volume('C'); return v ? { size: v.size, free: v.free, label: v.label } : null; } catch (e) { return null; } })()
       });
     } catch (e) { /* checker snapshot is best-effort */ }

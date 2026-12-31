@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import type { CustomCheckHandler } from '../plugins/PluginRegistry';
+import {
+  answerLine, containsAll, fsFileText, fsState
+} from './labAudit';
 
 export const DACL_LAB_CHECK = 'machine.daclLab';
 
@@ -15,6 +18,7 @@ interface AuditEntry {
   action: string; detail: string | null; ok: boolean;
   principalName: string | null; principalSid: string | null;
   tokenSids: string[]; denyOnlySids: string[]; isElevated: boolean;
+  oldSddl?: string; newSddl?: string;
 }
 interface Ace { sid: string; type: string; rights: string; inherited?: boolean }
 interface Sec { owner?: string; protected?: boolean; aces?: Ace[] }
@@ -43,15 +47,20 @@ interface Snapshot {
 
 const ADMIN = 'S-1-5-32-544';
 const SYSTEM = 'S-1-5-18';
+const ANSWERS = 'C:\\Users\\labadmin\\lab16-answers.txt';
 const same = (a?: string | null, b?: string | null) =>
   !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 /**
- * Lab 16 (DACL) checkpoints. Reads the operation audit (real
- * reads/writes/icacls edits/handle reads with captured token facts),
- * the fixture DACLs themselves and observer demo traces computed by
- * the sequential access-check engine in js/model/fs.js, published as
- * lab.dacl. Never command text.
+ * Lab 16 (DACL) checkpoints. The observer demos run the host SRM
+ * sequential access check over the fixture ACE lists; they are
+ * evidence only together with the demo-run audit and the learner's
+ * answer line recording the predicted/observed masks and outcomes
+ * (checked against the documented Windows values, not merely the
+ * demo's own booleans). Real reads/writes/icacls edits/handle reads
+ * carry the experiential tasks, with revocation timing taken from
+ * the security-edit audit (old/new SDDL), so a handle read must
+ * provably happen after the grant was removed.
  */
 export const checkDaclLab: CustomCheckHandler = async (input, { world }) => {
   const { machineId, mode } = parametersSchema.parse(input);
@@ -64,11 +73,12 @@ export const checkDaclLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.dacl');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 DACL state is available', false,
-      'Log on to WS01 and read C:\\WinLab-DACL\\report.txt first.');
+    item('WS01 DACL 状态可用', false,
+      '先登录 WS01 并读取 C:\\WinLab-DACL\\report.txt。');
     return done();
   }
   const audit = snap.audit;
+  const answers = fsFileText(fsState(world, machineId), ANSWERS);
   const user = (name: string) => (snap.users ?? []).find(u => u.name.toLowerCase() === name);
   const alice = user('alice'), bob = user('bob');
   const readers = (snap.groups ?? []).find(g => g.name.toLowerCase() === 'winlabreaders');
@@ -78,94 +88,106 @@ export const checkDaclLab: CustomCheckHandler = async (input, { world }) => {
       && (a.detail || '').toLowerCase().includes(file.toLowerCase()) && a.ok === ok);
   const did = (action: string, name: string | null, file: string, ok: boolean) =>
     idx(action, name, file, ok) >= 0;
+  const demoRan = (kind: string) =>
+    audit.some(a => a.action === 'demo-' + kind && a.ok);
   const ace = (sec: Sec | null | undefined, sid?: string, type = 'allow', rights?: string) =>
     (sec?.aces ?? []).some(a => a.type === type && same(a.sid, sid)
       && (rights == null || a.rights === rights));
+  const answer = (prefix: string, needles: string[], label: string) => {
+    item(label, containsAll(answerLine(answers, prefix), needles),
+      `在 ${ANSWERS} 中写入 ${prefix} 行，并引用：${needles.join(', ')}。`);
+  };
+  // Index of the security edit on `file` whose new SDDL no longer
+  // contains an allow ACE for `sid` while the old one did.
+  const revokedAt = (file: string, sid?: string) => !sid ? -1 : audit.findIndex(a =>
+    a.action === 'security-edit' && a.ok
+    && (a.detail || '').toLowerCase().includes(file)
+    && new RegExp(`\\(A;[^)]*;;;${sid}\\)`).test(a.oldSddl ?? '')
+    && !new RegExp(`\\(A;[^)]*;;;${sid}\\)`).test(a.newSddl ?? ''));
 
   if (mode === 'identity') {
-    item('WinLabReaders contains alice, not bob',
-      !!readers && !!alice && !!bob
+    item('alice 读到 report.txt（组 SID 匹配允许 ACE），bob 被拒绝',
+      did('read', 'alice', 'report.txt', true) && did('read', 'bob', 'report.txt', false),
+      '以 alice 读取 report.txt（成功），以 bob 读取（被拒绝）。');
+    item('report.txt 授予 WinLabReaders R、SYSTEM/Administrators F；alice 在组内，bob 不在',
+      ace(snap.report, readers?.sid, 'allow', 'R')
+      && ace(snap.report, SYSTEM, 'allow', 'F') && ace(snap.report, ADMIN, 'allow', 'F')
+      && !!readers && !!alice && !!bob
       && readers.memberSids.some(s => same(s, alice.sid))
       && !readers.memberSids.some(s => same(s, bob.sid)),
-      'Check the preset group membership.');
-    item('report.txt grants WinLabReaders R, SYSTEM/Administrators F',
-      ace(snap.report, readers?.sid, 'allow', 'R')
-      && ace(snap.report, SYSTEM, 'allow', 'F') && ace(snap.report, ADMIN, 'allow', 'F'),
-      'The fixture DACL is not in its expected state.');
-    item('alice read report.txt (group SID matched the allow ACE)',
-      did('read', 'alice', 'report.txt', true),
-      'Run type C:\\WinLab-DACL\\report.txt as alice.');
-    item('bob was denied reading report.txt',
-      did('read', 'bob', 'report.txt', false),
-      'Run type C:\\WinLab-DACL\\report.txt as bob and observe the denial.');
+      '实验文件 DACL/组不在预期状态。');
+    item('已查看描述符（对 report.txt 运行 Get-Acl/icacls）',
+      did('get-acl', null, 'report.txt', true),
+      '运行 Get-Acl -LiteralPath C:\\WinLab-DACL\\report.txt。');
   } else if (mode === 'mask') {
     const d = snap.demos?.mask;
-    item('read-data | write-data combines to 0x3', d?.combined === 0x3,
-      'Open dacl-inspector and run Access mask.');
-    item('narrow.txt: alice request 0x1 granted, 0x3 denied (no partial success)',
+    item('访问掩码演示已运行（审计）；read-data | write-data 合并为 0x3',
+      demoRan('mask') && d?.combined === 0x3,
+      '打开 dacl-inspector，运行「访问掩码」。');
+    item('narrow.txt：alice 请求 0x1 被授予，0x3 被拒绝且剩余 0x2（无部分成功）',
       d?.readOnly.granted === true && d?.readWrite.granted === false
-      && d?.readWrite.remaining === 0x2,
-      'Open dacl-inspector and run Access mask.');
-    item('Get-Acl read the report descriptor', did('get-acl', null, 'report.txt', true),
-      'Run Get-Acl -LiteralPath C:\\WinLab-DACL\\report.txt.');
+      && d?.readWrite.remaining === 0x2);
+    item('Get-Acl 已读取 report 描述符（任务代码包含此步）',
+      did('get-acl', null, 'report.txt', true),
+      '运行 Get-Acl -LiteralPath C:\\WinLab-DACL\\report.txt。');
+    answer('T2', ['0x3', '0x2'],
+      'T2 答案记录了合并掩码 0x3 与剩余 0x2');
   } else if (mode === 'generic') {
     const d = snap.demos?.generic;
-    item('file GENERIC_READ maps to 0x00120089, write/execute/all per FILE_GENERIC_*',
-      d?.mapping.file.read === 0x120089 && d?.mapping.file.write === 0x120116
+    item('通用映射演示已运行（审计）；文件 GENERIC_READ/WRITE/EXECUTE/ALL 映射到文档记载的 FILE_GENERIC_* 值',
+      demoRan('generic')
+      && d?.mapping.file.read === 0x120089 && d?.mapping.file.write === 0x120116
       && d?.mapping.file.execute === 0x1200a0 && d?.mapping.file.all === 0x1f01ff,
-      'Open dacl-inspector and run Generic mapping.');
-    item('narrow.txt: 0x1 granted but GENERIC_READ denied (missing read bits)',
-      d?.narrowReadData.granted === true && d?.narrowGenericRead.granted === false,
-      'Open dacl-inspector and run Generic mapping.');
-    item('report.txt: GENERIC_READ granted via WinLabReaders R',
-      d?.reportGenericRead.granted === true,
-      'Open dacl-inspector and run Generic mapping.');
-    item('registry/service generic mappings differ from file',
-      !!d && d.mapping.registry.read !== d.mapping.file.read
-      && d.mapping.service.read !== d.mapping.file.read,
-      'Open dacl-inspector and run Generic mapping.');
+      '打开 dacl-inspector，运行「通用映射」。');
+    item('narrow.txt：0x1 被授予但 GENERIC_READ 被拒绝；report.txt GENERIC_READ 被授予',
+      d?.narrowReadData.granted === true && d?.narrowGenericRead.granted === false
+      && d?.reportGenericRead.granted === true);
+    item('注册表/服务通用映射为其文档记载的值（不只是“不同”）',
+      !!d && d.mapping.registry.all === 0xf003f && d.mapping.service.all === 0xf01ff
+      && d.mapping.registry.read !== d.mapping.file.read);
+    answer('T3', ['0x00120089'],
+      'T3 答案记录了 FILE_GENERIC_READ = 0x00120089');
   } else if (mode === 'manual') {
     const d = snap.demos?.manual;
-    item('two matching allow ACEs satisfy 0x3 bit by bit',
-      d?.twoAllows.granted === true && d?.twoAllows.remaining === 0,
-      'Open dacl-inspector and run Manual derivation.');
-    item('deny on the still-unsatisfied write bit fails 0x3',
-      d?.denySecond.granted === false, 'Open dacl-inspector and run Manual derivation.');
-    item('allow of an unrequested bit leaves 0x3 unsatisfied',
-      d?.wrongBit.granted === false && d?.wrongBit.remaining === 0x2,
-      'Open dacl-inspector and run Manual derivation.');
-    item('requesting only 0x1 succeeds despite the write deny',
-      d?.readOnly.granted === true, 'Open dacl-inspector and run Manual derivation.');
+    item('手动推导演示已在纸上推导后运行（审计）',
+      demoRan('manual'), '打开 dacl-inspector，运行「手动推导」。');
+    item('两条匹配的允许 ACE 满足 0x3；对未满足写入位的拒绝使其失败',
+      d?.twoAllows.granted === true && d?.twoAllows.remaining === 0
+      && d?.denySecond.granted === false);
+    item('允许未请求的位留下剩余 0x2；仅请求 0x1 时尽管有写入拒绝仍成功',
+      d?.wrongBit.granted === false && d?.wrongBit.remaining === 0x2
+      && d?.readOnly.granted === true);
+    answer('T4', ['granted', 'denied'],
+      'T4 答案记录了四种预测结果（granted/denied 模式）');
   } else if (mode === 'order') {
     const d = snap.demos?.order;
-    item('order-a (deny first): 0x1 granted, 0x2 and 0x3 denied',
-      d?.orderA.r1.granted === true && d?.orderA.r2.granted === false
+    item('ACE 顺序演示已运行（审计）：order-a（拒绝在前）0x1 被授予，0x2/0x3 被拒绝',
+      demoRan('order')
+      && d?.orderA.r1.granted === true && d?.orderA.r2.granted === false
       && d?.orderA.r3.granted === false,
-      'Open dacl-inspector and run ACE order.');
-    item('order-b (allow first): 0x1, 0x2 and 0x3 all granted (deny never reached)',
+      '打开 dacl-inspector，运行「ACE 顺序」。');
+    item('order-b（允许在前）：0x1、0x2、0x3 全部被授予（从未到达拒绝 ACE）',
       d?.orderB.r1.granted === true && d?.orderB.r2.granted === true
-      && d?.orderB.r3.granted === true,
-      'Open dacl-inspector and run ACE order.');
-    item('report.txt DACL is canonical', d?.reportCanonical === true,
-      'Open dacl-inspector and run ACE order.');
-    item('icacls /verify ran on the fixture tree',
-      audit.some(a => a.action === 'icacls-verify'),
-      'Run icacls C:\\WinLab-DACL /verify /T.');
+      && d?.orderB.r3.granted === true);
+    item('report.txt DACL 为规范顺序且 icacls /verify 通过（结果 ok，不只是运行过）',
+      d?.reportCanonical === true
+      && audit.some(a => a.action === 'icacls-verify' && a.ok),
+      '运行 icacls C:\\WinLab-DACL /verify /T。');
   } else if (mode === 'group-attr') {
     const d = snap.demos?.['group-attr'];
-    item('enabled group: allow-only granted, deny-then-allow denied',
-      d?.enabled.allowOnly.granted === true && d?.enabled.denyThenAllow.granted === false,
-      'Open dacl-inspector and run Group attributes.');
-    item('disabled group: allow-only denied, deny-then-allow granted',
-      d?.disabled.allowOnly.granted === false && d?.disabled.denyThenAllow.granted === true,
-      'Open dacl-inspector and run Group attributes.');
-    item('deny-only group: allow-only denied, deny-then-allow denied',
-      d?.denyOnly.allowOnly.granted === false && d?.denyOnly.denyThenAllow.granted === false,
-      'Open dacl-inspector and run Group attributes.');
-    item('filtered labadmin token carries Administrators deny-only',
-      audit.some(a => (a.principalName || '').toLowerCase() === 'labadmin'
+    item('组属性演示已运行（审计）：enabled 时允许被授予，拒绝在允许前则被拒绝',
+      demoRan('group-attr')
+      && d?.enabled.allowOnly.granted === true && d?.enabled.denyThenAllow.granted === false,
+      '打开 dacl-inspector（普通 labadmin 窗口），运行「组属性」。');
+    item('disabled 组：仅允许时被拒绝，拒绝在允许前时被授予',
+      d?.disabled.allowOnly.granted === false && d?.disabled.denyThenAllow.granted === true);
+    item('deny-only 组：仅允许时被拒绝，拒绝在允许前时也被拒绝',
+      d?.denyOnly.allowOnly.granted === false && d?.denyOnly.denyThenAllow.granted === false);
+    item('过滤的 labadmin 令牌带 Administrators deny-only（观察器从该窗口打开）',
+      audit.some(a => a.action === 'inspector'
+        && (a.principalName || '').toLowerCase() === 'labadmin'
         && !a.isElevated && a.denyOnlySids.some(s => same(s, ADMIN))),
-      'Open dacl-inspector from the ordinary labadmin window.');
+      '从普通（非提升）labadmin 窗口打开 dacl-inspector。');
   } else if (mode === 'edit') {
     const denied1 = idx('read', 'bob', 'edit.txt', false);
     const granted = audit.findIndex((a, i) => i > denied1 && a.action === 'read'
@@ -174,73 +196,74 @@ export const checkDaclLab: CustomCheckHandler = async (input, { world }) => {
     const denied2 = audit.findIndex((a, i) => i > granted && granted >= 0 && a.action === 'read'
       && (a.principalName || '').toLowerCase() === 'bob'
       && (a.detail || '').toLowerCase().includes('edit.txt') && !a.ok);
-    item('bob denied, then granted, then denied again on edit.txt (in that order)',
+    item('bob 对 edit.txt 先被拒绝、再被授予、再被拒绝（按此顺序）',
       denied1 >= 0 && granted > denied1 && denied2 > granted,
-      'Grant WS01\\Bob (R) on edit.txt, read as bob, remove it, read again.');
-    item('edit.txt final DACL: WinLabReaders R, no bob ACE',
-      ace(snap.edit, readers?.sid, 'allow', 'R') && !ace(snap.edit, bob?.sid),
-      'The final edit.txt DACL is not in its expected state.');
-    item('alice read edit.txt through the group grant',
-      did('read', 'alice', 'edit.txt', true), 'Read edit.txt as alice.');
+      '在 edit.txt 上授予 WS01\\Bob (R)，以 bob 读取，移除后再读。');
+    item('edit.txt 最终 DACL：WinLabReaders R，无 bob ACE；alice 通过组授权读取',
+      ace(snap.edit, readers?.sid, 'allow', 'R') && !ace(snap.edit, bob?.sid)
+      && did('read', 'alice', 'edit.txt', true),
+      'edit.txt 最终 DACL 不在预期状态。');
   } else if (mode === 'maximum-handle') {
     const d = snap.demos?.maximum;
-    item('explicit 0x3 on narrow.txt denied, MAXIMUM_ALLOWED returns read-data only',
-      d?.explicit.granted === false && d?.maximum.granted === true
-      && (d.maximum.grantedMask & 0x1) !== 0 && (d.maximum.grantedMask & 0x2) === 0,
-      'Open dacl-inspector and run MAXIMUM_ALLOWED.');
+    item('MAXIMUM_ALLOWED 演示已运行（审计）：显式 0x3 被拒绝，最大授予掩码恰为 read-data 0x1',
+      demoRan('maximum')
+      && d?.explicit.granted === false && d?.maximum.granted === true
+      && d.maximum.grantedMask === 0x1,
+      '打开 dacl-inspector，运行「MAXIMUM_ALLOWED」。');
     const opened = idx('handle-open', 'alice', 'handle.txt', true);
-    const handleRead = audit.findIndex((a, i) => i > opened && opened >= 0
-      && a.action === 'handle-read' && (a.detail || '').toLowerCase().includes('handle.txt') && a.ok);
-    item('alice opened handle.txt and read through the handle',
-      opened >= 0 && handleRead > opened,
-      'Open handle.txt with [System.IO.File]::Open as alice and ReadByte.');
-    item('alice grant removed from handle.txt DACL', !ace(snap.handle, alice?.sid),
-      'Remove alice from handle.txt while her handle stays open.');
-    item('new open of handle.txt denied for alice after removal',
-      audit.some((a, i) => i > opened && a.action === 'read'
+    const revoked = revokedAt('handle.txt', alice?.sid);
+    const handleReadAfter = audit.findIndex((a, i) => i > revoked && revoked >= 0
+      && a.action === 'handle-read'
+      && (a.detail || '').toLowerCase().includes('handle.txt') && a.ok);
+    item('alice 打开了 handle.txt，其授权随后被移除（安全编辑 SDDL 差异）',
+      opened >= 0 && revoked > opened && !ace(snap.handle, alice?.sid),
+      '以 alice 打开 handle.txt，在句柄保持打开时移除她的 ACE。');
+    item('撤销后旧句柄仍可读（句柄读取在编辑后，而非编辑前）',
+      handleReadAfter > revoked,
+      '移除授权后通过保留的句柄 ReadByte。');
+    item('移除后 alice 新打开 handle.txt 被拒绝；已释放句柄读取被拒绝',
+      audit.some((a, i) => i > revoked && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'alice'
-        && (a.detail || '').toLowerCase().includes('handle.txt') && !a.ok),
-      'Try Get-Content handle.txt as alice after the removal.');
+        && (a.detail || '').toLowerCase().includes('handle.txt') && !a.ok)
+      && audit.some(a => a.action === 'handle-close'
+        && (a.detail || '').toLowerCase().includes('handle.txt')),
+      '移除后以 alice 尝试 Get-Content handle.txt，然后 Dispose 句柄。');
   } else if (mode === 'types') {
     const d = snap.demos?.types;
-    item('mask 0x2 semantics differ per object type',
-      d?.semantics.file === 'FILE_WRITE_DATA'
+    item('对象类型演示已运行（审计）：掩码 0x2 分别是 FILE_WRITE_DATA / KEY_SET_VALUE / SERVICE_CHANGE_CONFIG',
+      demoRan('types')
+      && d?.semantics.file === 'FILE_WRITE_DATA'
       && d?.semantics.registry === 'KEY_SET_VALUE'
       && d?.semantics.service === 'SERVICE_CHANGE_CONFIG',
-      'Open dacl-inspector and run Object types.');
-    item('GENERIC_ALL mappings: file/registry/service all differ',
+      '打开 dacl-inspector，运行「对象类型」。');
+    item('GENERIC_ALL 映射：文件 0x1f01ff，注册表 0xf003f，服务 0xf01ff',
       !!d && d.mapping.file.all === 0x1f01ff && d.mapping.registry.all === 0xf003f
-      && d.mapping.service.all === 0xf01ff,
-      'Open dacl-inspector and run Object types.');
-    item('registry descriptor read (HKLM\\SOFTWARE\\WinLab\\DaclDemo)',
+      && d.mapping.service.all === 0xf01ff);
+    item('已读取注册表描述符（HKLM\\SOFTWARE\\WinLab\\DaclDemo）与服务描述符（sdshow）',
       audit.some(a => a.action === 'get-acl-registry'
-        && (a.detail || '').toLowerCase().includes('dacldemo') && a.ok),
-      'Run Get-Acl -LiteralPath HKLM:\\SOFTWARE\\WinLab\\DaclDemo.');
-    item('service descriptor read (sc.exe sdshow WinLabDemo)',
-      audit.some(a => a.action === 'sdshow' && a.ok),
-      'Run sc.exe sdshow WinLabDemo.');
+        && (a.detail || '').toLowerCase().includes('dacldemo') && a.ok)
+      && audit.some(a => a.action === 'sdshow' && a.ok),
+      '对注册表项运行 Get-Acl，并运行 sc.exe sdshow WinLabDemo。');
   } else if (mode === 'review') {
     const d = snap.demos?.review;
-    item('observer: alice read granted, write and read+write denied',
-      d?.alice.read.granted === true && d?.alice.write.granted === false
-      && d?.alice.readWrite.granted === false,
-      'Open dacl-inspector and run Review.');
-    item('observer: bob read granted (write deny does not cover read), write denied',
-      d?.bob.read.granted === true && d?.bob.write.granted === false
+    item('复查演示已运行（审计）：alice 读被授予、写/读写被拒绝；bob 读被授予、写被拒绝',
+      demoRan('review')
+      && d?.alice.read.granted === true && d?.alice.write.granted === false
+      && d?.alice.readWrite.granted === false
+      && d?.bob.read.granted === true && d?.bob.write.granted === false
       && d?.bob.readWrite.granted === false,
-      'Open dacl-inspector and run Review.');
-    item('real reads: alice and bob read review.txt, bob write denied',
+      '打开 dacl-inspector，运行「复查」。');
+    item('真实读取：alice 与 bob 都读到 review.txt，bob 写入被拒绝',
       did('read', 'alice', 'review.txt', true) && did('read', 'bob', 'review.txt', true)
       && did('write', 'bob', 'review.txt', false),
-      'Read review.txt as both users; try Add-Content as bob.');
-    item('bob read grant revoked, deny and readers grant remain',
-      !ace(snap.review, bob?.sid, 'allow')
+      '以两个用户读取 review.txt；以 bob 尝试 Add-Content。');
+    const revoked = revokedAt('review.txt', bob?.sid);
+    item('bob 读取授权已撤销（安全编辑），deny WD 与 readers 授权保留',
+      revoked >= 0 && !ace(snap.review, bob?.sid, 'allow')
       && ace(snap.review, bob?.sid, 'deny', 'WD')
       && ace(snap.review, readers?.sid, 'allow', 'R'),
-      'Remove bob allow ACE from review.txt (icacls /remove:g).');
-    const revoked = audit.findIndex(a => a.action === 'icacls-edit'
-      && (a.detail || '').toLowerCase().includes('review.txt'));
-    item('after revocation bob new open denied, alice still reads',
+      '从 review.txt 移除 bob 允许 ACE（icacls /remove:g）。');
+    item('撤销后 bob 新打开被拒绝，alice 仍可读',
       revoked >= 0
       && audit.some((a, i) => i > revoked && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'bob'
@@ -248,7 +271,7 @@ export const checkDaclLab: CustomCheckHandler = async (input, { world }) => {
       && audit.some((a, i) => i > revoked && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('review.txt') && a.ok),
-      'After removing bob grant, read review.txt as bob (denied) and alice (ok).');
+      '移除 bob 授权后，以 bob 读取 review.txt（被拒绝）、以 alice 读取（成功）。');
   }
   return done();
 };

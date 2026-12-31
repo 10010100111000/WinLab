@@ -220,7 +220,7 @@ export function TaskPanel({
                         <div>
                           <span>{t(item.label)}</span>
                           {item.detail && (
-                            <span className="check-feedback-detail">{item.detail}</span>
+                            <span className="check-feedback-detail">{t(item.detail)}</span>
                           )}
                         </div>
                       </li>

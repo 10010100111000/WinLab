@@ -3,6 +3,9 @@ import type { CustomCheckHandler } from '../plugins/PluginRegistry';
 import { RegistryEngine, type RegistryCaller } from '../objects/registry/RegistryEngine';
 import { SYSTEM } from '../objects/registry/RegistryAccess';
 import type { MachineKernel } from '../machine/MachineKernel';
+import {
+  answerLine, containsAll, fsFileText, fsState, queryAudit, ranQuery
+} from './labAudit';
 
 export const REGISTRY_LAB_CHECK = 'machine.registryLab';
 
@@ -103,7 +106,9 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
   }
   const snap = readRegistrySnapshot(machine);
   const audit = snap.audit ?? [];
+  const queries = queryAudit(world, machineId);
   const aliceSid = (snap.aliceSid || '').toUpperCase();
+  const bobSid = (snap.bobSid || '').toUpperCase();
   const attempts = (action: string, name: string, ok: boolean, sid = aliceSid) =>
     audit.map((a, i) => ({ a, i })).filter(({ a }) =>
       a.action === action && (a.name || '').toLowerCase() === name.toLowerCase()
@@ -112,6 +117,10 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
 
   switch (mode) {
     case 'observe': {
+      item('CurrentVersion was actually queried (reg query / Get-ItemProperty)',
+        ranQuery(queries, 'reg-query', 'CurrentVersion').length >= 1
+        || ranQuery(queries, 'get-itemproperty', 'CurrentVersion').length >= 1,
+        'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v CurrentBuild');
       item('CurrentVersion ProductName is a REG_SZ value',
         snap.currentVersion?.ProductName?.type === 'REG_SZ');
       item('CurrentBuild is REG_SZ "26100" (numeric-looking string, not DWORD)',
@@ -119,6 +128,16 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
       return done();
     }
     case 'user-scope': {
+      const bobMiss = queries.findIndex(a => a.action === 'reg-query' && !a.ok
+        && (a.principalSid || '').toUpperCase() === bobSid
+        && (a.detail || '').toLowerCase().includes('theme'));
+      item('Bob queried Theme and missed before writing Green (isolation observed)',
+        bobMiss >= 0,
+        'As bob, before writing: reg query "HKCU\\Software\\WinLab\\Registry" /v Theme');
+      item('Alice HKCU and HKU\\<SID> are the same hive (queried by real SID)',
+        !!aliceSid && queries.some(a => a.action === 'reg-query' && a.ok
+          && (a.detail || '').toUpperCase().includes('HKU\\' + aliceSid)),
+        'reg query "HKU\\<alice SID>\\Software\\WinLab\\Registry" /v Theme');
       item('Alice HKCU Theme is REG_SZ Blue', is(snap.alice?.Theme, 'REG_SZ', 'Blue'),
         'As alice: reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Blue /f');
       item('Bob HKCU Theme is REG_SZ Green (separate hive)', is(snap.bob?.Theme, 'REG_SZ', 'Green'),
@@ -132,12 +151,33 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
       item('Servers is REG_MULTI_SZ server01/server02',
         is(snap.alice?.Servers, 'REG_MULTI_SZ', ['server01', 'server02']));
       item('Marker is REG_BINARY 41 42', is(snap.alice?.Marker, 'REG_BINARY', [0x41, 0x42]));
+      item('LogPath read raw and expanded (expansion depends on the reading API)',
+        ranQuery(queries, 'registry-getvalue', 'LogPath', 'raw').length >= 1
+        && ranQuery(queries, 'registry-getvalue', 'LogPath', 'expanded').length >= 1,
+        '$key.GetValue(\'LogPath\', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $key.GetValue(\'LogPath\')');
       return done();
     }
     case 'enumerate': {
+      const seq = (name: string) => {
+        const set = attempts('setValue', name, true);
+        const del = attempts('deleteValue', name, true);
+        return set.length >= 1 && del.some(d => d > set[0]);
+      };
+      item('Enabled was created then deleted (audit sequence, not just absent)',
+        seq('Enabled'),
+        'reg add ...\\Client /v Enabled /t REG_DWORD /d 1 /f, then reg delete ... /v Enabled /f');
+      item('Mode was created then deleted (audit sequence, not just absent)',
+        seq('Mode'),
+        'reg add ... /v Mode /t REG_SZ /d Test /f, then reg delete ... /v Mode /f');
+      item('Recursive enumeration and exact search were run',
+        queries.some(a => a.action === 'reg-query' && a.ok
+          && (a.detail || '').includes('/s') && !(a.detail || '').includes('/f'))
+        && queries.some(a => a.action === 'reg-query' && a.ok
+          && (a.detail || '').toLowerCase().includes('/f enabled')),
+        'reg query "HKCU\\Software\\WinLab\\Registry" /s and /s /f Enabled /e');
       item('Client subkey still exists after deleting its value', !!snap.aliceClientExists);
-      item('Enabled value was deleted', !snap.aliceClient?.Enabled);
-      item('Mode value was created and deleted, parent key intact', !snap.alice?.Mode);
+      item('Enabled and Mode values are gone, parent key intact',
+        !snap.aliceClient?.Enabled && !snap.alice?.Mode);
       return done();
     }
     case 'key-acl': {
@@ -154,6 +194,9 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
       const aces = snap.acl?.aces ?? [];
       item('No explicit ACE for alice remains on the key',
         !aces.some(a => !a.inherited && a.sid.toUpperCase() === aliceSid));
+      item('Key security descriptor inspected with Get-Acl',
+        ranQuery(queries, 'get-acl', 'WinLab\\Registry').length >= 1,
+        "Get-Acl 'HKLM:\\SOFTWARE\\WinLab\\Registry'");
       return done();
     }
     case 'wow64': {
@@ -162,6 +205,10 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
       return done();
     }
     case 'service-config': {
+      item('Compared through both interfaces (sc qc + reg query EventLog)',
+        ranQuery(queries, 'sc-qc', 'EventLog').length >= 1
+        && ranQuery(queries, 'reg-query', 'Services\\EventLog').length >= 1,
+        'sc.exe qc EventLog; reg query "HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog"');
       item('EventLog ImagePath is REG_EXPAND_SZ svchost path',
         snap.eventLog?.ImagePath?.type === 'REG_EXPAND_SZ'
         && String(snap.eventLog.ImagePath.data).includes('svchost.exe'));
@@ -171,6 +218,23 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
       return done();
     }
     case 'startup': {
+      item('Run keys queried in HKCU and both HKLM views, sample queried read-only',
+        queries.some(a => a.action === 'reg-query'
+          && /HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run/i.test(a.detail || ''))
+        && queries.some(a => a.action === 'reg-query'
+          && /HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run/i.test(a.detail || '')
+          && (a.detail || '').includes('/reg:64'))
+        && queries.some(a => a.action === 'reg-query'
+          && /HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run/i.test(a.detail || '')
+          && (a.detail || '').includes('/reg:32'))
+        && ranQuery(queries, 'reg-query', 'StartupExample').length >= 1,
+        'Query HKCU Run, HKLM Run /reg:64 and /reg:32, and the StartupExample sample.');
+      const answers = fsFileText(fsState(world, machineId),
+        'C:\\Users\\labadmin\\lab08-answers.txt');
+      item('Evidence-boundary judgment recorded (config exists != executed)',
+        containsAll(answerLine(answers, 'T8'), ['ReportViewer'])
+        && /not|no|未|不/.test((answerLine(answers, 'T8') || '').toLowerCase()),
+        'Write a T8 line to C:\\Users\\labadmin\\lab08-answers.txt stating what the ReportViewer config does and does not prove.');
       item('StartupExample ReportViewer value is intact (config only, not executed)',
         is(snap.startupExample?.ReportViewer, 'REG_SZ', '"C:\\Program Files\\WinLab\\viewer.exe" --report'));
       item('No ReportViewer was written to the real Run key', !snap.run64?.ReportViewer);
@@ -190,6 +254,24 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
         attempts('setValue', 'Count', false).length >= 1);
       item('Import restored Theme to Blue and Extra survived (merge, not rollback)',
         is(snap.alice?.Theme, 'REG_SZ', 'Blue') && !!snap.alice?.Extra);
+      const fs = fsState(world, machineId);
+      const backup = ['alice', 'bob', 'labadmin']
+        .map(u => fsFileText(fs, `C:\\Users\\${u}\\AppData\\Local\\Temp\\WinLabRegistry\\backup.reg`))
+        .find(t => t != null) ?? null;
+      item('backup.reg exists and contains the exported Theme=Blue',
+        !!backup && /"Theme"="Blue"/.test(backup),
+        'reg export "HKCU\\Software\\WinLab\\Registry" "%TEMP%\\WinLabRegistry\\backup.reg" /y');
+      const exported = queries.findIndex(a => a.action === 'reg-export'
+        && (a.detail || '').toLowerCase().includes('backup.reg'));
+      const orange = queries.findIndex((a, i) => i > exported && a.action === 'reg-add'
+        && /theme=orange/i.test(a.detail || ''));
+      const extra = queries.findIndex((a, i) => i > exported && a.action === 'reg-add'
+        && /extra=/i.test(a.detail || ''));
+      const imported = queries.findIndex((a, i) => i > Math.max(orange, extra)
+        && a.action === 'reg-import' && (a.detail || '').toLowerCase().includes('backup.reg'));
+      item('Export -> change Theme to Orange + add Extra -> import sequence experienced',
+        exported >= 0 && orange > exported && extra > exported && imported > orange,
+        'Export first, then Theme=Orange and Extra, then reg import backup.reg.');
       return done();
     }
   }

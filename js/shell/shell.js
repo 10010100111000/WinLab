@@ -6,6 +6,7 @@
   'use strict';
   const WS = window.WS;
   const h = WS.h, U = WS.util;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
 
   const I = WS.icons; // js/core/icons.js
 
@@ -73,7 +74,7 @@
     const w = WS.wm.create({ app: 'stub', title: name, icon: I.info, width: 420, height: 180, resizable: false });
     w.body.appendChild(h('div', { style: 'padding:20px;display:flex;gap:14px' },
       h('div', { html: I.info, style: 'width:32px;flex:none' }),
-      h('div', h('div', { style: 'font-weight:600;margin-bottom:6px' }, `"${name}" is not built yet.`),
+      h('div', h('div', { style: 'font-weight:600;margin-bottom:6px' }, t('"{name}" is not built yet.').replace('{name}', name)),
         h('div', { style: 'color:#555' }, 'This tool is not part of the lab or has not been implemented yet.'))));
     return w;
   }
@@ -166,7 +167,7 @@
     const submit = async () => {
       if (pending) return;
       if (next.value !== confirm.value) {
-        message.textContent = 'The passwords do not match.';
+        message.textContent = t('The passwords do not match.');
         confirm.focus();
         return;
       }
@@ -174,7 +175,7 @@
       const result = await WS.sam.changePassword(username, current, next.value);
       pending = false;
       if (!result.ok) {
-        message.textContent = result.error;
+        message.textContent = t(result.error);
         next.value = confirm.value = '';
         next.focus();
         return;
@@ -412,7 +413,7 @@
             if ((!WS.directory.available())) {
               identity = await offline();
               if (!identity) {
-                revealLogin(); msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                revealLogin(); msg.textContent = t('The Domain Controller is unavailable and no valid cached domain credentials are available.');
                 pw.value = ''; pw.focus(); return;
               }
             } else {
@@ -429,7 +430,7 @@
                 if (!cause || !offlineCodes.has(cause.code)) throw cause;
                 identity = await offline();
                 if (!identity) {
-                  revealLogin(); msg.textContent = 'The Domain Controller is unavailable and no valid cached domain credentials are available.';
+                  revealLogin(); msg.textContent = t('The Domain Controller is unavailable and no valid cached domain credentials are available.');
                   pw.value = ''; pw.focus(); return;
                 }
               }
@@ -471,7 +472,7 @@
       } catch (cause) {
         if (cause?.code === 'LOGON_TYPE_NOT_GRANTED') {
           recordLogon(4625, attemptedName, localTarget ? WS.sys.name : system.domain || WS.sys.name, null, cause.message);
-          revealLogin(); msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
+          revealLogin(); msg.textContent = t('The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.');
           pw.value = ''; pw.focus(); return;
         }
         recordLogon(4625, attemptedName, localTarget ? WS.sys.name : system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
@@ -482,13 +483,13 @@
           return;
         }
         revealLogin();
-        msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
+        msg.textContent = t(cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
           ? 'The Domain Controller is unavailable. Check the network connection and try again.'
           : cause && cause.code === 'ACCOUNT_LOCKED'
             ? 'The account is locked. Contact your network administrator.'
             : cause && cause.code === 'ACCOUNT_DISABLED'
               ? 'The account is disabled. Contact your network administrator.'
-              : (WS.i18n?.t ? WS.i18n.t('The user name or password is incorrect. Try again.') : 'The user name or password is incorrect. Try again.');
+              : 'The user name or password is incorrect. Try again.');
         pw.value = ''; pw.focus(); return;
       }
 
@@ -504,7 +505,7 @@
               WS.evt.write('System', { source: 'Netlogon', level: 'Error', message: error.message });
             });
           }
-          revealLogin(); msg.textContent = 'These credentials do not match the account that locked this session.';
+          revealLogin(); msg.textContent = t('These credentials do not match the account that locked this session.');
           pw.value = ''; pw.focus(); return;
         }
         if (WS.evt && WS.evt.audit) WS.evt.audit(4801, 'Other Logon/Logoff Events',
@@ -517,7 +518,7 @@
               ['Logon Type', '7 (Unlock)']
             ]
           ]]);
-        msg.textContent = 'Welcome';
+        msg.textContent = t('Welcome');
         resumeSession();
         return;
       }
@@ -531,7 +532,7 @@
         catch (cause) { console.warn('Unable to update cached domain logon credentials', cause); }
       }
       recordLogon(4624, accountName, accountDomain, identity);
-      msg.textContent = identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome';
+      msg.textContent = t(identity && identity.isCachedLogon ? 'Welcome (cached credentials)' : 'Welcome');
       // Switch-user fresh logon replaces the locked session; it must
       // not fall into resumeSession() for the previous account.
       WS.session.resume = false;
@@ -735,7 +736,7 @@
       const n = input.value.trim();
       if (keep && n && n !== f.name) {
         if (/[\\/:*?"<>|]/.test(n)) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: 'A file name can\u2019t contain any of the following characters:\n\\ / : * ? " < > |' }); }
-        else if (WS.fs.exists(desktopPath() + '\\' + n)) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: `There is already a ${f.type === 'dir' ? 'folder' : 'file'} with the same name in this location.` }); }
+        else if (WS.fs.exists(desktopPath() + '\\' + n)) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: t(`There is already a ${f.type === 'dir' ? 'folder' : 'file'} with the same name in this location.`) }); }
         else { try { WS.fs.rename(f.path, n); } catch (e) { await WS.ui.msgbox({ title: 'Rename', icon: 'error', message: e.message }); } }
       }
       renderDesktop();
@@ -765,7 +766,7 @@
   async function emptyRecycleBin() {
     const items = WS.fs.recycleBin();
     if (!items.length) return false;
-    const q = items.length === 1 ? `Are you sure you want to permanently delete this ${items[0].type === 'dir' ? 'folder' : 'file'}?` : `Are you sure you want to permanently delete these ${items.length} items?`;
+    const q = items.length === 1 ? t(`Are you sure you want to permanently delete this ${items[0].type === 'dir' ? 'folder' : 'file'}?`) : t('Are you sure you want to permanently delete these {count} items?').replace('{count}', items.length);
     if ((await WS.ui.msgbox({ title: items.length === 1 ? 'Delete File' : 'Delete Multiple Items', icon: 'warning', message: q, buttons: ['Yes', 'No'] })) !== 'Yes') return false;
     WS.fs.emptyRecycle();
     return true;
@@ -903,7 +904,7 @@
       bell.innerHTML = pr.dnd ? BELL_Z : unread ? `<b>${unread}</b>` : '';
       const muted = WS.shell.volume ? WS.shell.volume().muted : false;
       volIcon.innerHTML = muted ? VOL_MUTED : I.vol;
-      volIcon.title = muted ? 'Speakers: Muted' : `Speakers: ${WS.shell.volume ? WS.shell.volume().level : 50}%`;
+      volIcon.title = t(muted ? 'Speakers: Muted' : `Speakers: ${WS.shell.volume ? WS.shell.volume().level : 50}%`);
     };
     tick();
     clearInterval(clockTimer);

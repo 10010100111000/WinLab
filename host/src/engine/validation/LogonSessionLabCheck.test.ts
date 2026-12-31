@@ -35,7 +35,12 @@ const ev = (record: number, id: number, name: string, low: number, extra = {}) =
 const base = {
   audit: [
     entry('whoami', '/user', true, { principalName: 'alice', principalSid: ALICE, authenticationId: auth(0x201) }),
+    entry('whoami', '/logonid', true, { principalName: 'alice', principalSid: ALICE, authenticationId: auth(0x201) }),
+    entry('whoami', '/user', true, { principalName: 'alice', principalSid: ALICE, authenticationId: auth(0x202) }),
     entry('whoami', '/logonid', true, { principalName: 'alice', principalSid: ALICE, authenticationId: auth(0x202) }),
+    entry('whoami', '/user', true, { principalName: 'bob', principalSid: BOB, authenticationId: auth(0x203) }),
+    entry('whoami', '/logonid', true, { principalName: 'bob', principalSid: BOB, authenticationId: auth(0x203) }),
+    entry('token-inspector', 'open', true),
     entry('whoami', '/groups', true, { principalName: 'alice', principalSid: ALICE, authenticationId: auth(0x201) }),
     entry('session-inspector', 'open', true),
     entry('read', 'C:\\WinLab-Session\\UserScope.txt', true, { principalName: 'alice', authenticationId: auth(0x201) }),
@@ -43,12 +48,13 @@ const base = {
     entry('read', 'C:\\WinLab-Session\\UserScope.txt', true, { principalName: 'alice', authenticationId: auth(0x202) }),
     entry('read', 'C:\\WinLab-Session\\LogonScope.txt', false, { principalName: 'alice', authenticationId: auth(0x202) }),
     entry('get-ciminstance', 'Win32_LogonSession', true),
-    entry('get-cimassociatedinstance', 'Win32_LoggedOnUser', true),
+    entry('get-cimassociatedinstance', 'Win32_LoggedOnUser', true, { logonId: 0x201 }),
     entry('query-user', 'quser', true),
     entry('query-session', 'query session', true),
-    entry('get-process', 'powershell', true),
+    entry('get-process', 'powershell', true, { processes: [{ pid: 1001, image: 'powershell.exe', user: 'alice', sessionId: 1 }] }),
     entry('get-winevent', '4624,4634,4647', true, { eventIds: [4624, 4634, 4647] }),
-    entry('whoami', '(none)', true, { principalName: 'labadmin', authenticationId: auth(0x204) }),
+    entry('whoami', '/user', true, { principalName: 'labadmin', authenticationId: auth(0x204) }),
+    entry('whoami', '/logonid', true, { principalName: 'labadmin', authenticationId: auth(0x204) }),
     entry('klist', '(none)', true, { principalName: 'labadmin', authenticationId: auth(0x204) })
   ] as unknown[],
   contexts: [

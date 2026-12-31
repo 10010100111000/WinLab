@@ -18,6 +18,8 @@ interface AuditEntry {
   denyOnlySids?: string[]; integrityLevel: string | null;
   integrityRid?: number | null; isElevated: boolean;
   probe?: string; integrity?: string | null; integrityPolicy?: number | null;
+  right?: string;
+  processes?: Array<{ pid: number; image: string; user: string; sessionId: number }>;
 }
 interface Ace { sid: string; type: string; rights: string; io?: boolean }
 interface Sec {
@@ -79,22 +81,23 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       && (name == null || (a.principalName || '').toLowerCase() === name)
       && (a.detail || '').toLowerCase().includes(frag.toLowerCase()) && a.ok === ok
       && (!extra || extra(a)));
-  const whoami = (level: string, elevated: boolean) =>
-    did('whoami', 'labadmin', '', true,
+  const whoami = (level: string, elevated: boolean, frag = '') =>
+    did('whoami', 'labadmin', frag, true,
       a => a.integrityLevel === level && a.isElevated === elevated
         && same(a.principalSid, labadmin?.sid));
   const probe = (action: string, file: string, ok: boolean, probeName = 'alice-Low') =>
     did(action, null, file, ok, a => a.probe === probeName);
 
   if (mode === 'identity') {
-    item('labadmin filtered token is Medium with Administrators deny-only',
-      whoami('Medium', false)
+    item('labadmin filtered token is Medium with Administrators deny-only (whoami /user + /groups)',
+      whoami('Medium', false, '/user') && whoami('Medium', false, '/groups')
       && audit.some(a => a.action === 'whoami' && a.integrityLevel === 'Medium'
+        && (a.detail || '').includes('/groups')
         && (a.denyOnlySids ?? []).some(s => same(s, ADMIN))),
-      'Run whoami /groups in the normal labadmin window.');
-    item('labadmin elevated token is High with the same user SID',
-      whoami('High', true),
-      'Elevate with Start-Process powershell -Verb RunAs and run whoami /groups again.');
+      'Run whoami /user and whoami /groups in the normal labadmin window.');
+    item('labadmin elevated token is High with the same user SID (whoami /user + /groups)',
+      whoami('High', true, '/user') && whoami('High', true, '/groups'),
+      'Elevate with Start-Process powershell -Verb RunAs and run whoami /user + /groups again.');
   } else if (mode === 'processes') {
     const tokens = snap.demos?.tokens ?? [];
     item('alice Low teaching token recorded (RID 4096, alice SID)',
@@ -104,9 +107,13 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       tokens.some(t => same(t.sid, alice?.sid) && t.integrityLevel === 'Medium' && t.integrityRid === 8192)
       && tokens.length >= 3,
       'Open mic-probe and click Show tokens / UIPI.');
-    item('labadmin Medium and High whoami facts recorded',
-      whoami('Medium', false) && whoami('High', true),
-      'Run whoami in both labadmin windows.');
+    item('labadmin Medium and High whoami /groups facts recorded',
+      whoami('Medium', false, '/groups') && whoami('High', true, '/groups'),
+      'Run whoami /groups in both labadmin windows.');
+    item('Get-Process observed a real PowerShell process (PID/SessionId)',
+      audit.some(a => a.action === 'get-process' && a.ok
+        && (a.processes ?? []).some(pr => /powershell/i.test(pr.image) && pr.pid > 0)),
+      'Run Get-Process -Id $PID in a PowerShell window.');
   } else if (mode === 'label-location') {
     item('five teaching labels: Low/Medium/High/High+NR/unlabeled',
       labelOf('low.txt') === 'Low' && labelOf('medium.txt') === 'Medium'
@@ -118,9 +125,10 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt']
         .every(f => aliceRights(f) === 'M'),
       'alice should hold Modify on all five teaching files.');
-    item('high.txt descriptor inspected (icacls / Get-Acl)',
-      did('get-acl', null, 'high.txt', true),
-      "Run icacls 'C:\\WinLab-MIC\\high.txt' and Get-Acl on it.");
+    item('all five descriptors inspected (icacls / Get-Acl per file)',
+      ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt']
+        .every(f => did('get-acl', null, f, true)),
+      'Run icacls on each of low/medium/high/private/unlabeled.txt.');
   } else if (mode === 'no-write-up') {
     item('alice (Medium) reads high.txt but append is denied by NW',
       did('read', 'alice', 'high.txt', true, a => a.integrityLevel === 'Medium')
@@ -132,6 +140,9 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
     item('alice Low probe reads Low/Medium/High/unlabeled (NW does not block read)',
       ['low.txt', 'medium.txt', 'high.txt', 'unlabeled.txt']
         .every(f => probe('probe-read', f, true)),
+      'Open mic-probe and click Run alice Low probe.');
+    item('alice Low probe read of private.txt denied by NR',
+      probe('probe-read', 'private.txt', false),
       'Open mic-probe and click Run alice Low probe.');
     item('alice Low probe appends only low.txt; Medium/High/unlabeled denied',
       probe('probe-write', 'low.txt', true)
@@ -151,12 +162,20 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       !!ex && ex.nwMedium && !ex.nxMedium && !ex.nxLow && ex.nxHigh,
       'Open mic-probe and click Run execute demo.');
   } else if (mode === 'set-label') {
-    const edits = audit.filter(a => a.action === 'security-edit'
+    item('alice (Modify, no WRITE_OWNER) relabel attempt on medium.txt was denied',
+      did('security-edit', 'alice', 'medium.txt', false,
+        a => a.right === 'WRITE_OWNER' && same(a.principalSid, alice?.sid)),
+      'In alice PowerShell: icacls medium.txt /setintegritylevel L (must be denied).');
+    const edits = audit.filter(a => a.action === 'security-edit' && a.ok
       && (a.detail || '').toLowerCase().includes('medium.txt'));
     const toLow = edits.findIndex(a => a.integrity === 'Low');
     const toMedium = edits.findIndex((a, i) => i > toLow && a.integrity === 'Medium');
-    item('medium.txt label changed to Low, then restored to Medium',
-      toLow >= 0 && toMedium > toLow && labelOf('medium.txt') === 'Medium',
+    item('elevated labadmin changed medium.txt label to Low, then restored Medium',
+      toLow >= 0 && toMedium > toLow && labelOf('medium.txt') === 'Medium'
+      && edits[toLow].principalName?.toLowerCase() === 'labadmin'
+      && edits[toLow].isElevated && edits[toLow].integrityLevel === 'High'
+      && edits[toMedium].principalName?.toLowerCase() === 'labadmin'
+      && edits[toMedium].isElevated,
       'Elevated: icacls medium.txt /setintegritylevel L, later /setintegritylevel M.');
     item('alice Low probe append to medium.txt succeeded while Low, denied after restore',
       (() => {
@@ -199,6 +218,9 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       && audit.some(a => a.action === 'whoami' && a.integrityLevel === 'High'
         && !(a.denyOnlySids ?? []).some(s => same(s, ADMIN))),
       'Compare whoami /groups in both windows.');
+    item('token-inspector viewed (TokenIntegrityLevel / TokenMandatoryPolicy)',
+      did('token-inspector', null, 'open', true),
+      'Open token-inspector.');
     item('UIPI boundary recorded (Low->High blocked, High->Low not)',
       snap.demos?.uipi?.lowToHighMessageBlocked === true
       && snap.demos?.uipi?.highToLowMessageBlocked === false,
@@ -219,6 +241,10 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       && did('write', 'alice', 'report-c.txt', true)
       && content('report-c.txt').includes('Report C'),
       'alice: Get-Content and Add-Content report-c.txt.');
+    item('report-a/b/c descriptors inspected (icacls / Get-Acl per file)',
+      ['report-a.txt', 'report-b.txt', 'report-c.txt']
+        .every(f => did('get-acl', null, f, true)),
+      'Run icacls on report-a.txt, report-b.txt and report-c.txt.');
     item('elevated labadmin appends report-a.txt (contrast, permissions untouched)',
       did('write', 'labadmin', 'report-a.txt', true, a => a.integrityLevel === 'High'),
       'Append report-a.txt from the elevated window; do not edit its ACL.');
@@ -233,6 +259,10 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
       && labelOf('private.txt') === 'High' && policyOf('private.txt') === 3
       && labelOf('unlabeled.txt') === null,
       'Do not relabel the other teaching files.');
+    item('all five DACLs intact (alice Modify) and re-inspected',
+      ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt']
+        .every(f => aliceRights(f) === 'M' && did('get-acl', null, f, true)),
+      'Run icacls on each of the five teaching files; alice must keep Modify.');
     item('alice still reads medium.txt',
       did('read', 'alice', 'medium.txt', true),
       'In alice PowerShell: Get-Content medium.txt.');

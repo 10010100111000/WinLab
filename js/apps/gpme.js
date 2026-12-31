@@ -493,5 +493,10 @@
     properties: localProperties, ICON };
   WS.apps.register({ id: 'gpme', name: 'Group Policy Management Editor', icon: ICON.security, hidden: true, launch: o => launch(o && o.gpo, o) });
   WS.apps.register({ id: 'gpedit', name: 'Local Group Policy Editor', icon: ICON.security, launch: o => launch('local', o), keywords: ['gpedit', 'gpedit.msc', 'local group policy', 'edit group policy'] });
-  WS.apps.register({ id: 'secpol', name: 'Local Security Policy', icon: ICON.security, launch: o => launch('local', o), keywords: ['secpol', 'secpol.msc', 'local security policy'] });
+  WS.apps.register({ id: 'secpol', name: 'Local Security Policy', icon: ICON.security, launch: o => {
+    if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('secpol', 'open', true, WS.session);
+    if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('secpol', 'open', true, WS.session);
+    if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('secpol', 'open', true, WS.session, {});
+    return launch('local', o);
+  }, keywords: ['secpol', 'secpol.msc', 'local security policy'] });
 })();

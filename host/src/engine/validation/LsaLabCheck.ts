@@ -83,10 +83,11 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
       'Find lsass.exe in Task Manager / Get-Process -Name lsass.');
     item('Get-Process queried lsass and current PowerShell separately',
       did('get-process', true, a => (a.processes ?? []).some(p => /^lsass\.exe$/i.test(p.image) && p.sessionId === 0))
-      && did('get-process', true, a => (a.processes ?? []).some(p => /powershell/i.test(p.image) && p.sessionId === 1)),
+      && did('get-process', true, a => (a.processes ?? []).some(p => /powershell/i.test(p.image) && p.sessionId !== 0)),
       'Run Get-Process -Name lsass and Get-Process -Id $PID.');
-    item('CIM Win32_Process queried for lsass',
-      did('get-ciminstance', true, a => /win32_process/i.test(a.detail || '')),
+    item('CIM Win32_Process queried for lsass specifically',
+      did('get-ciminstance', true, a => /win32_process/i.test(a.detail || '')
+        && /lsass/i.test(a.detail || '')),
       "Get-CimInstance Win32_Process -Filter \"Name='lsass.exe'\".");
   } else if (mode === 'rights') {
     const rights = snap.userRights ?? {};
@@ -98,9 +99,14 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
       Array.isArray(rights.SeDenyInteractiveLogonRight)
       && Array.isArray(rights.SeServiceLogonRight),
       'Find Deny log on locally and Log on as a service.');
+    item('secpol.msc opened and whoami /priv compared (rights are not token privileges)',
+      did('secpol', true)
+      && did('whoami', true, a => /\/priv/i.test(a.detail || '')),
+      'Open secpol.msc user rights assignment; run whoami /priv for contrast.');
     item('secedit exported USER_RIGHTS with the three logon rights',
       did('secedit-export', true) && !!snap.rightsInfPresent
       && /^SeInteractiveLogonRight\s*=/m.test(snap.rightsInf || '')
+      && /^SeDenyInteractiveLogonRight\s*=/m.test(snap.rightsInf || '')
       && /^SeServiceLogonRight\s*=/m.test(snap.rightsInf || ''),
       'Elevated: secedit /export /cfg C:\\WinLab-LSA\\rights.inf /areas USER_RIGHTS.');
   } else if (mode === 'token-session') {
@@ -123,13 +129,31 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
     item('registry Authentication/Security/Notification Packages queried',
       did('registry-packages', true, a => /Control\\Lsa/i.test(a.detail || ''))
       && Array.isArray(cfg.authenticationPackages)
-      && Array.isArray(cfg.securityPackages),
+      && Array.isArray(cfg.securityPackages)
+      && Array.isArray(cfg.notificationPackages),
       "Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa'.");
+    item('lsa-inspector compared configured vs runtime packages',
+      did('lsa-inspector', true),
+      'Open lsa-inspector.');
     item('configured packages are not the runtime inventory',
       (snap.runtimePackages ?? []).some(p => p.name === 'Negotiate')
       && (snap.runtimePackages ?? []).every(p => /runtime/.test(p.source)),
       'Compare registry config with runtime registrations in lsa-inspector.');
   } else if (mode === 'lsa-logon') {
+    item('sequence: success, wrong password, untrusted LocalGroups, launch failure',
+      (() => {
+        const seq = audit.map((a, i) => ({ a, i }));
+        const okAt = seq.find(({ a }) => a.action === 'lsa-logon' && a.ok
+          && same(a.targetName, 'alice'))?.i ?? -1;
+        const wrongAt = seq.find(({ a, i }) => i > okAt && a.action === 'lsa-logon'
+          && !a.ok && same(a.targetName, 'alice') && a.tokenIssued === false)?.i ?? -1;
+        const untrustedAt = seq.find(({ a, i }) => i > wrongAt
+          && a.action === 'lsa-logon' && !a.ok && a.code === 'UntrustedLocalGroups')?.i ?? -1;
+        return okAt >= 0 && wrongAt > okAt && untrustedAt > wrongAt
+          && seq.some(({ a, i }) => i > untrustedAt && a.action === 'process-launch'
+            && !a.ok && a.authenticationSucceeded === true);
+      })(),
+      'In lsa-inspector, in order: alice success, wrong password, Untrusted + LocalGroups, launch missing program.');
     item('alice LsaLogonUser success issued a token (no process yet)',
       did('lsa-logon', true, a => same(a.targetName, 'alice')
         && same(a.targetSid, alice?.sid) && a.tokenIssued === true
@@ -158,9 +182,12 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
     item('failed runas produced no token',
       did('runas', false, a => a.tokenIssued === false),
       'Try runas once with a wrong password.');
-    item('Secondary Logon service observed',
-      !!snap.seclogon,
+    item('Secondary Logon service observed via Get-Service',
+      !!snap.seclogon && did('get-service', true, a => /^seclogon\|/i.test(a.detail || '')),
       'Get-Service -Name seclogon.');
+    item('alice account queried (Get-LocalUser)',
+      did('get-localuser', true, a => same(a.targetName, 'alice') && same(a.targetSid, alice?.sid)),
+      'Get-LocalUser -Name alice.');
   } else if (mode === 'events') {
     const events = snap.events ?? [];
     item('4624 success event for alice with logon type/package/TargetLogonId',
@@ -169,34 +196,46 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
         && /^0x[0-9a-f]+$/i.test(e.data.TargetLogonId || '')
         && e.data.TargetLogonId !== '0x0'),
       'Get-WinEvent Security 4624/4625 and inspect XML fields.');
-    item('4625 failure event without a fabricated success LogonId',
-      events.some(e => e.id === 4625 && e.data.TargetLogonId === '0x0'
+    item('4625 failure event for alice without a fabricated success LogonId',
+      events.some(e => e.id === 4625 && same(e.data.TargetUserName, 'alice')
+        && e.data.TargetLogonId === '0x0'
         && /^0xC00000/i.test(e.data.Status || '')),
-      'Find the failed logon event; TargetLogonId must stay 0x0.');
-    item('Get-WinEvent queried 4624/4625',
-      did('get-winevent', true, a => (a.eventIds ?? []).includes(4624)),
-      'Run the Get-WinEvent FilterHashtable query.');
+      'Find the alice failed logon event; TargetLogonId must stay 0x0.');
+    item('Get-WinEvent queried both 4624 and 4625',
+      did('get-winevent', true, a => (a.eventIds ?? []).includes(4624)
+        && (a.eventIds ?? []).includes(4625)),
+      'Run the Get-WinEvent FilterHashtable query for Id 4624,4625.');
   } else if (mode === 'protection') {
     item('Win32_DeviceGuard queried (configured vs running)',
       did('deviceguard-query', true),
       'Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard.');
-    item('protection state honestly labelled (not claimed running)',
-      snap.protection?.lsaProtectionRunning === 'NotImplemented'
+    item('msinfo32 viewed (virtualization-based security evidence)',
+      did('msinfo32', true),
+      'Open msinfo32.');
+    item('protection state honestly labelled (configured vs running kept apart)',
+      typeof snap.protection?.lsaProtectionRunning === 'string'
+      && snap.protection.lsaProtectionRunning.length > 0
       && Array.isArray(snap.protection?.credentialGuardConfigured)
       && Array.isArray(snap.protection?.credentialGuardRunning),
       'Record configured vs running evidence in lsa-inspector / msinfo32.');
   } else if (mode === 'investigate') {
     const events = snap.events ?? [];
-    item('accounts alice/bob enabled in local namespace',
-      !!alice?.enabled && !!bob?.enabled,
-      'Get-LocalUser alice/bob.');
-    item('lsass PID/SessionId and alice logon session recorded',
-      !!snap.lsass && did('runas', true, a => same(a.targetName, 'alice') && !!a.logonSid),
-      'Correlate lsass process, alice SID, logon SID, AuthenticationId.');
-    item('success and failure events correlate with the experiment',
+    item('accounts alice/bob queried and enabled in local namespace',
+      !!alice?.enabled && !!bob?.enabled
+      && did('get-localuser', true, a => same(a.targetName, 'alice'))
+      && did('get-localuser', true, a => same(a.targetName, 'bob')),
+      'Get-LocalUser -Name alice,bob.');
+    item('lsass process re-queried and alice logon session recorded',
+      !!snap.lsass
+      && did('get-process', true, a => (a.processes ?? [])
+        .some(pr => /^lsass\.exe$/i.test(pr.image) && pr.sessionId === 0))
+      && did('runas', true, a => same(a.targetName, 'alice') && !!a.logonSid),
+      'Get-Process -Name lsass; correlate alice SID, logon SID, AuthenticationId.');
+    item('alice success and bob failure events correlate with the experiment',
       events.some(e => e.id === 4624 && same(e.data.TargetUserName, 'alice'))
-      && events.some(e => e.id === 4625),
-      'Find both events in the Security log.');
+      && events.some(e => e.id === 4625 && same(e.data.TargetUserName, 'bob')
+        && e.data.TargetLogonId === '0x0'),
+      'Produce one controlled bob failed logon; find both events in the Security log.');
     item('desktop identity unchanged (labadmin)',
       same(desktop.principalName, 'labadmin'),
       'The original window must still be labadmin.');

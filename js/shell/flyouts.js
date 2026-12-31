@@ -7,6 +7,8 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
+  const zh = () => WS.i18n && WS.i18n.lang() === 'zh';
   const gpOn = (side, key) => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
   const s16 = b => `<svg viewBox="0 0 16 16">${b}</svg>`;
   const IC = {
@@ -73,7 +75,7 @@
       U.clear(panel);
       const tile = (cls, icon, label, sub, on, open, toggle) => h('div.qs-tile' + cls + (on ? '.on' : ''),
         h('button.qs-tbtn', { html: icon, title: label, onClick: toggle || open }), h('div.qs-tlabel', label, sub ? h('small', sub) : null),
-        open ? h('button.qs-tmore', { html: IC.chevron, title: `Manage ${label.toLowerCase()} settings`, onClick: open }) : null);
+        open ? h('button.qs-tmore', { html: IC.chevron, title: t('Manage {name} settings').replace('{name}', t(label)), onClick: open }) : null);
       const slider = h('input.qs-range', { type: 'range', min: 0, max: 100, value: vol.level });
       slider.dataset.field = 'volume';
       const pct = h('span.qs-pct', String(vol.level));
@@ -157,10 +159,14 @@
 
     function paintCal(card) {
       U.clear(card);
-      const head = h('div.cal-title', `${U.DAYS[today.getDay()]}, ${U.MONTHS[today.getMonth()]} ${today.getDate()}`);
-      const month = h('div.cal-month', `${U.MONTHS[calMonth.getMonth()]} ${calMonth.getFullYear()}`);
+      const head = h('div.cal-title', zh()
+        ? `${today.getMonth() + 1}月${today.getDate()}日星期${'日一二三四五六'[today.getDay()]}`
+        : `${U.DAYS[today.getDay()]}, ${U.MONTHS[today.getMonth()]} ${today.getDate()}`);
+      const month = h('div.cal-month', zh()
+        ? `${calMonth.getFullYear()}年${calMonth.getMonth() + 1}月`
+        : `${U.MONTHS[calMonth.getMonth()]} ${calMonth.getFullYear()}`);
       const nav = d => () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + d, 1); paintCal(card); };
-      const grid = h('div.cal-grid', ...['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(d => h('span.cal-dow', d)));
+      const grid = h('div.cal-grid', ...(zh() ? ['日', '一', '二', '三', '四', '五', '六'] : ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']).map(d => h('span.cal-dow', d)));
       const first = new Date(calMonth.getFullYear(), calMonth.getMonth(), 1 - calMonth.getDay());
       for (let i = 0; i < 42; i++) {
         const d = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);

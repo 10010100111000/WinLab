@@ -79,12 +79,17 @@
       }
       let fileAcl = null;
       try {
-        const sec = WS.fs.getSecurity('C:\\WinLab\\Service\\WinLabReport.exe');
+        const sec = WS.fs.getSecurity('C:\\WinLab\\Service\\WinLabDemo.exe');
         fileAcl = { owner: sec.owner, aces: (sec.aces || []).map(a => ({ sid: a.sid, type: a.type, rights: a.rights })) };
       } catch (e) { /* fixture file may not exist outside Lab 07 */ }
+      const sidOf = n => { const u = WS.sam && WS.sam.user ? WS.sam.user(n) : null; return u ? u.sid : null; };
+      const pids = {};
+      for (const name of ['WinLabDemo', 'WinLabReport', 'WinLabHostA', 'WinLabHostB', 'EventLog'])
+        pids[name] = WS.proc && WS.proc.pidOfService ? WS.proc.pidOfService(name) : 0;
       machine.setVolatile('lab.services', {
         audit: manager().auditEntries ? manager().auditEntries() : [],
-        registry, fileAcl
+        registry, fileAcl, pids,
+        aliceSid: sidOf('alice'), labadminSid: sidOf('labadmin')
       });
     } catch (e) { /* checker snapshot is best-effort */ }
   }

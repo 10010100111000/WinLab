@@ -8,6 +8,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
   const FILES = ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt',
     'denied-low.txt', 'report-a.txt', 'report-b.txt', 'report-c.txt'];
@@ -18,7 +19,7 @@
       title: 'MIC Probe (WinLab teaching tool)', icon: ICON, width: 920, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
     const table = () => {
-      const lines = ['C:\\WinLab-MIC descriptors (real engine state):'];
+      const lines = [t('C:\\WinLab-MIC descriptors (real engine state):')];
       for (const name of FILES) {
         const path = 'C:\\WinLab-MIC\\' + name;
         try {
@@ -29,12 +30,12 @@
           const label = sec.integrity
             ? sec.integrity + ' (' + policyText + ') S:(ML;;' + policyText.replace(/\+/g, '') + ';;;'
               + ({ Low: 'LW', Medium: 'ME', High: 'HI', System: 'SI' }[sec.integrity]) + ')'
-            : 'no explicit label (effective Medium, NW)';
+            : t('no explicit label (effective Medium, NW)');
           const dacl = (sec.aces || []).map(a =>
             (a.type === 'deny' ? 'deny ' : '') + WS.fs.sidName(a.sid) + ':' + a.rights).join('  ');
           lines.push(name.padEnd(16) + ' label=' + label);
           lines.push(' '.repeat(16) + ' DACL ' + dacl);
-        } catch (e) { lines.push(name.padEnd(16) + ' (cannot read descriptor)'); }
+        } catch (e) { lines.push(name.padEnd(16) + t('  (cannot read descriptor)')); }
       }
       return lines;
     };
@@ -42,7 +43,7 @@
       try {
         const lines = await WS.fs.micProbe(kind);
         out.textContent = [...lines, '', ...table()].join('\n');
-      } catch (e) { out.textContent = 'Probe unavailable: ' + e.message; }
+      } catch (e) { out.textContent = t('Probe unavailable: {error}').replace('{error}', e.message); }
     };
     const btn = (label, kind) => h('button', {
       style: { margin: '8px 8px 8px 0', padding: '6px 14px' },
