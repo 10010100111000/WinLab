@@ -373,7 +373,7 @@
       catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path, { id: e.code === 'Exists' ? 'RenameItemIOError' : undefined }); else throw e; }
     } });
   cmdlet({ name: 'Get-Acl', module: MGMT, synopsis: 'Gets the security descriptor for a resource, such as a file or registry key.',
-    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName', 'PSPath'], set: 'Path' }, LiteralPath: { type: 'string[]', set: 'LiteralPath' } },
+    params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName', 'PSPath'], set: 'Path' }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, Audit: { type: 'switch' } },
     process(ctx, p) {
       const paths = p.LiteralPath && p.LiteralPath.length ? p.LiteralPath
         : p.Path && p.Path.length ? p.Path : ['.'];
@@ -396,35 +396,61 @@
           ctx.out(psobj('System.Security.AccessControl.RegistrySecurity', {
             Path: 'Microsoft.PowerShell.Core\\Registry::' + full,
             Owner: WS.fs.sidName(sec.owner), Group: 'BUILTIN\\Administrators',
-            Access: access, AreAccessRulesProtected: !!sec.protected
+            Access: access, AreAccessRulesProtected: !!sec.protected,
+            Sddl: sec.sddl || ('O:' + sec.owner + 'G:S-1-5-32-544D:' + (sec.protected ? 'P' : '')
+              + sec.aces.map(a => `(${a.type === 'deny' ? 'D' : 'A'};;0x${(a.rights || []).reduce((m, r) => m | ({ QueryValues: 1, SetValue: 2, CreateSubKey: 4, EnumerateSubKeys: 8, Notify: 0x10, CreateLink: 0x20, Delete: 0x10000, ReadControl: 0x20000, WriteDac: 0x40000, WriteOwner: 0x80000, FullControl: 0xf003f, ReadKey: 0x20019, WriteKey: 0x20006 })[r] || 0, 0).toString(16)};;;${a.sid})`).join(''))
           }, { str: full }));
           continue;
         }
         const path = resolve(ctx, raw);
         let security;
-        try { security = WS.fs.getSecurity(path); }
+        try { security = WS.fs.getSecurity(path, null, { audit: !!p.Audit }); }
         catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
-        const access = security.aces.map(ace => psobj('System.Security.AccessControl.FileSystemAccessRule', {
-          FileSystemRights: { F: 'FullControl', M: 'Modify, Synchronize', RX: 'ReadAndExecute, Synchronize', R: 'Read, Synchronize', W: 'Write, Synchronize' }[ace.rights]
-            || ace.rights.split(',').map(code => ({ RD: 'ReadData', WD: 'WriteData', AD: 'AppendData',
+        const rightsMask = rights => ({ F: 0x1f01ff, M: 0x1301bf, RX: 0x1200a9, R: 0x120089, W: 0x100116 }[rights]
+          || rights.split(',').reduce((mask, code) => mask | ({ RD: 1, WD: 2, AD: 4, REA: 8, WEA: 0x10,
+            X: 0x20, DC: 0x40, RA: 0x80, WA: 0x100, DE: 0x10000, RC: 0x20000, WDAC: 0x40000,
+            WO: 0x80000 })[code] || 0, 0));
+        const rightsName = rights => ({ F: 'FullControl', M: 'Modify, Synchronize', RX: 'ReadAndExecute, Synchronize', R: 'Read, Synchronize', W: 'Write, Synchronize' }[rights]
+            || rights.split(',').map(code => ({ RD: 'ReadData', WD: 'WriteData', AD: 'AppendData',
               REA: 'ReadExtendedAttributes', WEA: 'WriteExtendedAttributes', X: 'ExecuteFile',
               DC: 'DeleteSubdirectoriesAndFiles', RA: 'ReadAttributes', WA: 'WriteAttributes',
-              DE: 'Delete', RC: 'ReadPermissions', WDAC: 'ChangePermissions', WO: 'TakeOwnership' })[code] || code).join(', '),
+              DE: 'Delete', RC: 'ReadPermissions', WDAC: 'ChangePermissions', WO: 'TakeOwnership' })[code] || code).join(', '));
+        const access = security.aces.map(ace => psobj('System.Security.AccessControl.FileSystemAccessRule', {
+          FileSystemRights: psobj('System.Security.AccessControl.FileSystemRights', {},
+            { str: rightsName(ace.rights), hidden: { numericValue: rightsMask(ace.rights) } }),
           AccessControlType: ace.type === 'deny' ? 'Deny' : 'Allow',
           IdentityReference: WS.fs.sidName(ace.sid),
           IsInherited: !!ace.inherited,
           InheritanceFlags: [ace.ci ? 'ContainerInherit' : null, ace.oi ? 'ObjectInherit' : null].filter(Boolean).join(', ') || 'None',
           PropagationFlags: [ace.io ? 'InheritOnly' : null, ace.np ? 'NoPropagateInherit' : null].filter(Boolean).join(', ') || 'None'
         }, { str: WS.fs.sidName(ace.sid) }));
+        const auditRules = p.Audit ? (security.sacl || []).map(ace =>
+          psobj('System.Security.AccessControl.FileSystemAuditRule', {
+            FileSystemRights: psobj('System.Security.AccessControl.FileSystemRights', {},
+              { str: rightsName(ace.rights), hidden: { numericValue: rightsMask(ace.rights) } }),
+            AuditFlags: ace.type === 'failure' ? 'Failure' : 'Success',
+            IdentityReference: WS.fs.sidName(ace.sid),
+            IsInherited: !!ace.inherited,
+            InheritanceFlags: 'None', PropagationFlags: 'None'
+          }, { str: WS.fs.sidName(ace.sid) })) : [];
+        const sidObj = sid => psobj('System.Security.Principal.SecurityIdentifier',
+          { Value: sid }, { str: sid });
         ctx.out(psobj('System.Security.AccessControl.DirectorySecurity', {
           Path: 'Microsoft.PowerShell.Core\\FileSystem::' + security.path,
           Owner: WS.fs.sidName(security.owner),
-          Group: 'BUILTIN\\Administrators',
+          Group: WS.fs.sidName(security.group || 'S-1-5-32-544'),
           Access: access,
+          Audit: auditRules,
+          AccessToString: security.aces.map(ace =>
+            `${WS.fs.sidName(ace.sid)} ${ace.type === 'deny' ? 'Deny' : 'Allow'}  ${rightsName(ace.rights)}`).join('\r\n'),
           AreAccessRulesProtected: !!security.protected,
+          AreAuditRulesProtected: !!security.saclProtected,
+          AreAccessRulesCanonical: true,
           Sddl: WS.fs.sddl(path)
         }, { str: security.path, methods: {
-          GetSecurityDescriptorSddlForm: () => WS.fs.sddl(path)
+          GetSecurityDescriptorSddlForm: () => WS.fs.sddl(path),
+          GetOwner: () => sidObj(security.owner),
+          GetGroup: () => sidObj(security.group || 'S-1-5-32-544')
         } }));
       }
     } });
@@ -1671,8 +1697,20 @@
       }
     } });
   cmdlet({ name: 'New-Object', module: UTIL, synopsis: 'Creates an instance of a Microsoft .NET Framework or COM object.',
-    params: { TypeName: { pos: 0 }, ComObject: {}, ArgumentList: { type: 'object[]' } },
+    params: { TypeName: { pos: 0 }, ComObject: {}, ArgumentList: { type: 'object[]', pos: 1 } },
     process(ctx, p) {
+      if (/^byte\[\]$/i.test(String(p.TypeName || ''))) {
+        const n = Number((p.ArgumentList || [])[0] || 0);
+        ctx.out(Array.from({ length: n }, () => 0));
+        return;
+      }
+      if (/RawSecurityDescriptor$/i.test(String(p.TypeName || ''))) {
+        try { ctx.out(WS.fs && ctx.session
+          ? (() => { throw new Error('use [System.Security.AccessControl.RawSecurityDescriptor]::new(sddl)'); })()
+          : null); } catch (e) { ctx.error({ message: e.message, category: 'NotSpecified',
+            exception: 'InvalidOperationException', id: 'NewObject,Microsoft.PowerShell.Commands.NewObjectCommand' }); }
+        return;
+      }
       if (p.ComObject && /^Schedule\.Service$/i.test(p.ComObject)) {
         const folderObj = path => psobj('System.__ComObject', { Path: path }, {
           str: 'System.__ComObject',

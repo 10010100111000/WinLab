@@ -93,6 +93,8 @@
   const unwrap = arr => (arr.length === 0 ? null : arr.length === 1 ? arr[0] : arr);
   function toNum(v, typeLabel = 'System.Int32') {
     if (typeof v === 'number') return v;
+    if (v && typeof v === 'object' && v.__hidden && typeof v.__hidden.numericValue === 'number')
+      return v.__hidden.numericValue;
     if (typeof v === 'boolean') return v ? 1 : 0;
     if (v == null || v === '') return 0;
     const s = toStr(v).trim();
@@ -407,6 +409,60 @@
         dispose: () => undefined
       }, { str: identity.principalName || '' });
     }
+  };
+
+  // [System.Security.AccessControl.RawSecurityDescriptor]::new(sddl|bytes,0)
+  // parses via the same SDDL/binary model the SD Inspector reads.
+  STATICS['security.accesscontrol.rawsecuritydescriptor'] = {
+    new: function (...args) {
+      let parsed;
+      if (Array.isArray(args[0])) {
+        const bin = WS.fs.parseBinarySd(args[0].slice(Number(args[1] || 0)));
+        const acl = a => a ? { aces: a.aces.map(x => ({ aceType: x.aceType === 0 ? 'AccessAllowed'
+          : x.aceType === 1 ? 'AccessDenied' : 'SystemAudit', aceFlags: x.aceFlags,
+          accessMask: x.accessMask, sid: x.sid })) } : null;
+        parsed = { owner: bin.owner, group: bin.group, controlFlags: bin.controlFlags,
+          dacl: acl(bin.dacl), sacl: acl(bin.sacl), sddl: null };
+      } else {
+        parsed = WS.fs.parseSddl(toStr(args[0]));
+        if (WS.fs.recordSd) WS.fs.recordSd('sddl-parse', parsed.sddl, true);
+      }
+      const sidObj = sid => sid ? psobj('System.Security.Principal.SecurityIdentifier',
+        { Value: sid }, { str: sid }) : null;
+      const aceObj = a => psobj('System.Security.AccessControl.CommonAce', {
+        AceType: a.aceType, AceFlags: a.aceFlags, AccessMask: a.accessMask,
+        SecurityIdentifier: sidObj(a.sid), IsInherited: String(a.aceFlags).includes('ID')
+      }, { str: a.aceType });
+      const bytes = WS.fs.sddlBinary(parsed);
+      const controlNames = [[0x8000, 'SelfRelative'], [0x1000, 'DiscretionaryAclProtected'],
+        [0x2000, 'SystemAclProtected'], [0x0400, 'DiscretionaryAclAutoInherited'],
+        [0x0800, 'SystemAclAutoInherited'], [0x0004, 'DiscretionaryAclPresent'],
+        [0x0010, 'SystemAclPresent']]
+        .filter(([bit]) => parsed.controlFlags & bit).map(([, n]) => n).join(', ');
+      return psobj('System.Security.AccessControl.RawSecurityDescriptor', {
+        Owner: sidObj(parsed.owner), Group: sidObj(parsed.group),
+        ControlFlags: psobj('System.Security.AccessControl.ControlFlags', { Flags: controlNames },
+          { str: controlNames, hidden: { numericValue: parsed.controlFlags } }),
+        DiscretionaryAcl: parsed.dacl ? parsed.dacl.aces.map(aceObj) : null,
+        SystemAcl: parsed.sacl ? parsed.sacl.aces.map(aceObj) : null,
+        BinaryLength: bytes.length
+      }, { str: 'System.Security.AccessControl.RawSecurityDescriptor', methods: {
+        GetBinaryForm(arr, offset) {
+          const at = Number(offset || 0);
+          bytes.forEach((b, i) => { arr[at + i] = b; });
+          if (WS.fs.recordSd) WS.fs.recordSd('binary-form', String(bytes.length), true);
+          return null;
+        },
+        GetSddlForm() { return parsed.sddl; }
+      } });
+    }
+  };
+  STATICS['bitconverter'] = {
+    touint16: (arr, at) => (arr[Number(at || 0)] | (arr[Number(at || 0) + 1] << 8)) >>> 0,
+    touint32: (arr, at) => { const o = Number(at || 0);
+      return (arr[o] | (arr[o + 1] << 8) | (arr[o + 2] << 16) | (arr[o + 3] << 24)) >>> 0; },
+    toint32: (arr, at) => { const o = Number(at || 0);
+      return arr[o] | (arr[o + 1] << 8) | (arr[o + 2] << 16) | (arr[o + 3] << 24); }
   };
   STATICS['system.math'] = STATICS.math;
   STATICS['microsoft.win32.registryvalueoptions'] = { none: 'None', donotexpandenvironmentnames: 'DoNotExpandEnvironmentNames' };

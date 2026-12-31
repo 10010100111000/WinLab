@@ -1687,3 +1687,145 @@ test('Lab 14 privileges', async ({ page }) => {
   await expect(aliceFinal).not.toContainText('SeTimeZonePrivilege');
   await check(page, 'complete');
 });
+
+/* Lab 15 expected values per Microsoft docs: a security descriptor
+ * carries Owner/Group/DACL/SACL/control flags; SDDL sections O:/G:/D:/S:
+ * with ACE fields type;flags;rights;object;inherited-object;trustee
+ * [SDDL]; owner holds implicit READ_CONTROL/WRITE_DAC but no data
+ * right without a DACL grant; NULL DACL grants all, empty DACL grants
+ * none [DACL]; SACL read needs ACCESS_SYSTEM_SECURITY/SeSecurityPrivilege
+ * and 4663 needs audit policy + matching SACL ACE + actual access;
+ * self-relative header is 20 bytes with offsets, SE_SELF_RELATIVE
+ * 0x8000 [SECURITY_DESCRIPTOR]. */
+test('Lab 15 security descriptor', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-security-descriptor');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasCmd = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    const win = termWindow(page, title);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+
+  // Task 1: alice reads report, bob denied
+  const aliceWin = await runasCmd('alice', 'SdAlice');
+  await typeInWin(aliceWin, 'whoami /user & whoami /groups & type C:\\WinLab-SD\\report.txt');
+  await expect(aliceWin).toContainText('WinLabReaders', { timeout: 30_000 });
+  await expect(aliceWin).toContainText('Security descriptor report', { timeout: 30_000 });
+  const bobWin = await runasCmd('bob', 'SdBob');
+  await typeInWin(bobWin, 'whoami /user & type C:\\WinLab-SD\\report.txt');
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  await check(page, 'Task 2');
+
+  // Task 2: Get-Acl + inspector same descriptor
+  let out = await runPs(page, "$sd = Get-Acl -LiteralPath 'C:\\WinLab-SD\\report.txt'; $sd | Format-List Owner,Group,AccessToString,Sddl | Out-String -Width 200");
+  expect(out).toContain('labadmin');
+  expect(out).toContain('WinLabReaders');
+  expect(out).toMatch(/O:S-1-5-21-[\d-]+G:S-1-5-32-544D:P/);
+  await runPs(page, 'sd-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Security Descriptor Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('report.txt');
+  await expect(inspector).toContainText('WinLabReaders');
+  await check(page, 'Task 3');
+
+  // Task 3: owner alice cannot read data, can read descriptor
+  await typeInWin(aliceWin, 'cls & type C:\\WinLab-SD\\owner-test.txt & powershell -Command "(Get-Acl C:\\WinLab-SD\\owner-test.txt).Owner"');
+  await expect(aliceWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  await expect(aliceWin).toContainText('alice', { timeout: 30_000 });
+  out = await runPs(page, "$sd.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; $sd.GetGroup([System.Security.Principal.SecurityIdentifier]).Value");
+  expect(out).toMatch(/S-1-5-21-[\d-]+-1002/);
+  expect(out).toContain('S-1-5-32-544');
+  await check(page, 'Task 4');
+
+  // Task 4: mask read ok, append denied
+  await typeInWin(aliceWin, 'cls & type C:\\WinLab-SD\\report.txt & echo extra>>C:\\WinLab-SD\\report.txt');
+  await expect(aliceWin).toContainText('Security descriptor report', { timeout: 30_000 });
+  await expect(aliceWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  out = await runPs(page, "icacls C:\\WinLab-SD\\report.txt; $sd.Access | ForEach-Object { '{0} {1} 0x{2:X8}' -f $_.IdentityReference, $_.AccessControlType, [int]$_.FileSystemRights }");
+  expect(out).toContain('WinLabReaders:(R)');
+  expect(out).toContain('0x00120089');
+  await check(page, 'Task 5');
+
+  // Task 5: three DACL states
+  await inspector.getByRole('button', { name: 'DACL three states' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('absent-dacl', { timeout: 30_000 });
+  await expect(inspector).toContainText('null-dacl: DACL_PRESENT=true pointer=null');
+  await expect(inspector).toContainText('empty-dacl: DACL_PRESENT=true pointer=present ACEs=0 -> DACL check failed');
+  await check(page, 'Task 6');
+
+  // Task 6: SACL audit event + privilege-gated query
+  await typeInWin(aliceWin, 'cls & type C:\\WinLab-SD\\audit.txt');
+  await expect(aliceWin).toContainText('Audited document', { timeout: 30_000 });
+  out = await runPs(page, "Get-Acl -LiteralPath 'C:\\WinLab-SD\\audit.txt' -Audit");
+  expect(out).toMatch(/unauthorized|denied/i);
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, "(Get-Acl -LiteralPath 'C:\\WinLab-SD\\audit.txt' -Audit).Audit | Format-List IdentityReference,FileSystemRights,AuditFlags,IsInherited | Out-String -Width 200");
+  expect(out).toContain('WinLabReaders');
+  expect(out).toContain('Success');
+  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4663} | Select-Object -First 1 Id,Message | Format-List | Out-String -Width 200");
+  expect(out, out).toContain('4663');
+  await check(page, 'Task 7');
+
+  // Task 7: SDDL parse + actual file SDDL
+  out = await runPs(page, "$raw = [System.Security.AccessControl.RawSecurityDescriptor]::new('O:BAG:SYD:P(A;;FA;;;SY)(A;;FR;;;BU)'); $raw.Owner.Value; $raw.Group.Value; $raw.ControlFlags; $raw.DiscretionaryAcl | Format-Table AceType,AccessMask,SecurityIdentifier -AutoSize | Out-String -Width 200; (Get-Acl C:\\WinLab-SD\\report.txt).Sddl");
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).toContain('S-1-5-18');
+  expect(out).toContain('SelfRelative');
+  expect(out).toContain('AccessAllowed');
+  await inspector.getByRole('button', { name: 'SDDL + binary demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('Invalid SDDL rejected: true', { timeout: 30_000 });
+  await check(page, 'Task 8');
+
+  // Task 8: disable inheritance, convert explicit, alice still reads
+  out = await runPs(page, "$sd2 = Get-Acl C:\\WinLab-SD\\inherit-test.txt; $sd2.AreAccessRulesProtected; $sd2.AreAccessRulesCanonical");
+  expect(out).toContain('False');
+  out = await runIn(elevWin, 'icacls C:\\WinLab-SD\\inherit-test.txt /inheritance:d; icacls C:\\WinLab-SD\\inherit-test.txt');
+  expect(out).toContain('WinLabReaders:(R)');
+  expect(out).not.toContain('(I)');
+  await typeInWin(aliceWin, 'cls & type C:\\WinLab-SD\\inherit-test.txt');
+  await expect(aliceWin).toContainText('Inheritance test document', { timeout: 30_000 });
+  await check(page, 'Task 9');
+
+  // Task 9: self-relative binary offsets
+  out = await runPs(page, "$bytes = New-Object byte[] $raw.BinaryLength; $raw.GetBinaryForm($bytes,0); [pscustomobject]@{ Revision = $bytes[0]; Control = ('0x{0:X4}' -f [BitConverter]::ToUInt16($bytes,2)); OwnerOffset = [BitConverter]::ToUInt32($bytes,4); DaclOffset = [BitConverter]::ToUInt32($bytes,16) } | Format-List | Out-String");
+  expect(out).toMatch(/Revision\s*:\s*1/);
+  expect(out).toMatch(/Control\s*:\s*0x9[0-9A-F]{3}/i);
+  expect(out).toMatch(/DaclOffset\s*:\s*20/);
+  await inspector.getByRole('button', { name: 'SDDL + binary demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('Round-trip owner/group/ACEs: S-1-5-32-544 / S-1-5-18 / 2', { timeout: 30_000 });
+  await check(page, 'Task 10');
+
+  // Task 10: review three objects + registry/service descriptors
+  await typeInWin(aliceWin, 'cls & type C:\\WinLab-SD\\private.txt');
+  await expect(aliceWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  out = await runPs(page, "Get-Acl 'HKLM:\\SOFTWARE' | Format-List Owner,Group,Sddl | Out-String -Width 200; sc.exe sdshow WinLabDemo");
+  expect(out).toContain('Sddl');
+  expect(out).toContain('D:(A;;');
+  await check(page, 'complete');
+});
