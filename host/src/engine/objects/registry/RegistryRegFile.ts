@@ -36,7 +36,11 @@ export function exportReg(engine:RegistryEngine,path:string,caller:RegistryCalle
     lines.push('');
     for(const name of engine.listSubKeys(p,caller))visit(display+'\\'+name,p+'\\'+name);
   };
-  visit(HIVE_LONG[ref.hive]+(ref.path?'\\'+ref.path:''),path);
+  // HKU includes a SID under its predefined root. The namespace removes
+  // it for hive lookup, but the .reg header must preserve the full path.
+  const segments = path.trim().replace(/^\\+|\\+$/g,'').split('\\');
+  const tail = segments.slice(1).join('\\');
+  visit(HIVE_LONG[ref.hive]+(tail?'\\'+tail:''),path);
   return lines.join('\r\n');
 }
 const unescape=(s:string)=>s.replace(/\\(.)/g,'$1');
