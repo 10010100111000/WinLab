@@ -1862,6 +1862,9 @@
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
+      if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-winevent',
+        (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId),
@@ -2065,6 +2068,9 @@
       IncludeUserName: { type: 'switch' }, ComputerName: { type: 'string[]', alias: ['Cn'] }, Module: { type: 'switch' }, FileVersionInfo: { type: 'switch', alias: ['FV', 'FVI'] } },
     process(ctx, p) {
       const picked = pickProcs(ctx, p, 'Get');
+      if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-process',
+        picked.map(q => q.image).join(','), picked.length > 0, ctx.session.identity || WS.session,
+        { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-process',
         picked.map(q => q.image).join(','), picked.length > 0, ctx.session.identity || WS.session,
         { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
@@ -2218,6 +2224,13 @@
           SecurityServicesRunning: prot.credentialGuardRunning || [0],
           AvailableSecurityProperties: [0], RequiredSecurityProperties: [0],
           CodeIntegrityPolicyEnforcementStatus: 0, UsermodeCodeIntegrityPolicyEnforcementStatus: 0 })]; },
+    win32_logonsession: () => (WS.sec && WS.sec.cimLogonSessions ? WS.sec.cimLogonSessions() : [])
+      .map(c => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogonSession', c)),
+    win32_loggedonuser: () => (WS.sec && WS.sec.cimLogonSessions ? WS.sec.cimLogonSessions() : [])
+      .map(c => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LoggedOnUser', {
+        Antecedent: 'Win32_Account.Domain="' + WS.sys.name + '",Name="' + c.UserName + '"',
+        Dependent: 'Win32_LogonSession.LogonId="' + c.LogonId + '"',
+        UserName: c.UserName, UserSid: c.UserSid, LogonId: c.LogonId, LogonType: c.LogonType })),
     win32_share: () => WS.smb.shares().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Share', { Name: s.name, Path: s.path, Description: s.description }))
   };
   const cimView = cols => ({ table: { columns: cols.map(c => (typeof c === 'string' ? { label: c, value: c } : c)) } });
@@ -2230,6 +2243,8 @@
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_NetworkAdapterConfiguration', cimView(['ServiceName', 'DHCPEnabled', 'Index', 'Description']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_UserAccount', cimView(['Name', 'Caption', 'AccountType', 'SID', 'Domain']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_BIOS', { list: ['SMBIOSBIOSVersion', 'Manufacturer', 'Name', 'SerialNumber', 'Version'] });
+  view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogonSession', cimView(['LogonId', 'LogonType', 'StartTime', 'AuthenticationPackage']));
+  view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LoggedOnUser', cimView(['Antecedent', 'Dependent']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', cimView(['DeviceID', 'Name', 'Caption', 'MaxClockSpeed', 'SocketDesignation', 'Manufacturer']));
   const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {} },
     process(ctx, p) {
@@ -2246,6 +2261,8 @@
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-ciminstance', p.ClassName + (p.Filter ? '|' + p.Filter : ''), ctx.session.identity || WS.session);
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session);
+      if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-ciminstance',
+        p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }
       ctx.outMany(items);
@@ -2254,6 +2271,25 @@
   cimCmd('Get-WmiObject', MGMT, 'Microsoft.PowerShell.Commands.GetWmiObjectCommand');
   PS.aliases.gwmi = 'Get-WmiObject';
   PS.aliases.gcim = 'Get-CimInstance';
+  cmdlet({ name: 'Get-CimAssociatedInstance', module: 'CimCmdlets',
+    params: { InputObject: { type: 'object', pipe: 'value', mandatory: true },
+      Association: { type: 'string' }, ResultClassName: { type: 'string' } },
+    process(ctx, p) {
+      const input = p.InputObject || {};
+      const assoc = String(p.Association || p.ResultClassName || '');
+      if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-cimassociatedinstance',
+        assoc, true, ctx.session.identity || WS.session, { logonId: input.LogonId || null });
+      if (/Win32_LoggedOnUser/i.test(assoc) && input.LogonId != null) {
+        const rows = CIM.win32_loggedonuser().filter(r => String(r.LogonId) === String(input.LogonId));
+        ctx.outMany(rows.map(r => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Account', {
+          Caption: WS.sys.name + '\\' + r.UserName, Domain: WS.sys.name, Name: r.UserName,
+          SID: r.UserSid, LogonId: r.LogonId })));
+        return;
+      }
+      ctx.throw({ message: 'The association "' + assoc + '" is not supported in the lab simulator.',
+        category: 'NotImplemented', exception: 'NotSupportedException',
+        id: 'AssociationNotSupported,Microsoft.Management.Infrastructure.CimCmdlets.GetCimAssociatedInstanceCommand' });
+    } });
   cmdlet({ name: 'Get-CimClass', module: 'CimCmdlets', params: { ClassName: { pos: 0 }, Namespace: {} },
     process(ctx, p) {
       const names = Object.keys(CIM);

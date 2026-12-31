@@ -20,6 +20,7 @@ import { MIC_LAB_CHECK, checkMicLab } from '../validation/MicLabCheck';
 import { SAM_LAB_CHECK, checkSamLab } from '../validation/SamLabCheck';
 import { LSA_LAB_CHECK, checkLsaLab } from '../validation/LsaLabCheck';
 import { LOGON_TYPES_LAB_CHECK, checkLogonTypesLab } from '../validation/LogonTypesLabCheck';
+import { LOGON_SESSION_LAB_CHECK, checkLogonSessionLab } from '../validation/LogonSessionLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -498,6 +499,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(SAM_LAB_CHECK)) registry.registerCheckHandler(SAM_LAB_CHECK, checkSamLab, 'local-sam');
   if (!registry.getCheckHandler(LSA_LAB_CHECK)) registry.registerCheckHandler(LSA_LAB_CHECK, checkLsaLab, 'local-sam');
   if (!registry.getCheckHandler(LOGON_TYPES_LAB_CHECK)) registry.registerCheckHandler(LOGON_TYPES_LAB_CHECK, checkLogonTypesLab, 'local-sam');
+  if (!registry.getCheckHandler(LOGON_SESSION_LAB_CHECK)) registry.registerCheckHandler(LOGON_SESSION_LAB_CHECK, checkLogonSessionLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

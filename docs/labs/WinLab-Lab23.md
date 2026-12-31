@@ -4,44 +4,42 @@
 
 ## 实验环境
 
-SERVER01：Windows Server 2025 Desktop Experience，工作组，64 位 Windows PowerShell 5.1。LabAdmin 为本地管理员，Alice、Bob 为普通用户，均具有实验所需的交互登录权利。WS01 为可选的远程桌面客户端。所有账户、文件及凭据均为隔离实验专用。开启成功登录及注销审计；保留一个管理员恢复窗口。以下输出均为教学示例，实际 PID、SID、LUID、时间和事件数量以环境为准。
+WS01：Windows 11 Pro，工作组，64 位 Windows PowerShell 5.1。桌面主体 labadmin 为本地管理员，alice、bob 为普通用户，均具有实验所需的交互登录权利，凭据见实验凭据面板。所有账户、文件及凭据均为隔离实验专用。实验预置已开启 Logon 成功与失败审计、Logoff 成功审计；保留 labadmin 管理员恢复窗口，不要注销它。以下输出均为教学示例，实际 PID、SID、LUID、时间和事件数量以环境为准。
 
-本课使用的 Token Inspector、Session Inspector 是建议 WinLab 提供的只读教学观察器，不是 Windows 自带命令。原生工具能够观察的内容优先使用原生工具；观察器用于展示原生工具不方便直接显示的字段。
+本课使用的 Token Inspector（`token-inspector`）、Session Inspector（`session-inspector`）是 WinLab 提供的只读教学观察器，不是 Windows 自带命令。原生工具能够观察的内容优先使用原生工具；观察器用于展示原生工具不方便直接显示的字段。教学文件位于 `C:\WinLab-Session\`：`UserScope.txt` 向 alice 用户 SID 授予读取，`LogonScope.txt` 在 alice 首次登录后仅向该次登录的 Logon SID 授予读取。
 
 ## Task 1：同一个用户可以登录多少次？
 
-Alice 已经登录桌面。现在打开两个命令提示符窗口。它们都是 Alice，但这是否意味着 Windows 又验证了两次密码？
+先从 labadmin 的 PowerShell 建立 alice 的原始登录，再从该窗口启动两个普通子窗口。它们都是 alice，但这是否意味着 Windows 又验证了多次密码？
 
-在第一个窗口执行：
+```powershell
+runas /user:WS01\alice "cmd.exe /d /k title SessionAlice"
+```
+
+在 SessionAlice 窗口执行：
 
 ```cmd
 whoami /user
 whoami /logonid
 ```
 
-在第二个窗口重复执行。`/user` 显示当前安全主体的名称和 SID；`/logonid` 显示当前登录 SID，而不是终端服务会话编号，也不是直接以十六进制显示的 AuthenticationId。
+在该窗口再执行 `start cmd.exe /d /k title SessionChildA` 与 `start cmd.exe /d /k title SessionChildB`，在子窗口重复执行。`/user` 显示当前安全主体的名称和 SID；`/logonid` 显示当前登录 SID，而不是终端服务会话编号，也不是直接以十六进制显示的 AuthenticationId。
 
 示例：两个窗口均显示用户 SID `S-1-5-21-111111111-222222222-333333333-1105`，登录 SID 均为 `S-1-5-5-0-42001`。
 
-从第一个窗口启动第三个窗口：
-
-```cmd
-start cmd.exe
-```
-
-`start` 是 CMD 内置命令，用于启动程序；这里不提供备用凭据。比较第三个窗口的两个 SID。普通子进程通常沿用父进程的登录安全上下文，并不因为出现新 PID 就建立新的身份验证会话。
+`start` 是 CMD 内置命令，用于启动程序；这里不提供备用凭据。比较子窗口的两个 SID。普通子进程通常沿用父进程的登录安全上下文，并不因为出现新 PID 就建立新的身份验证会话。
 
 接下来执行：
 
 ```cmd
-runas /user:SERVER01\Alice cmd.exe
+runas /user:WS01\alice "cmd.exe /d /k title SessionAliceIndependent"
 ```
 
 `/user` 指定目标账户；`cmd.exe` 是成功后启动的程序。按提示输入实验密码，不要将密码写进命令。需要 Secondary Logon 服务及适用登录权利。即使调用者已经是 Alice，这仍是一次独立的凭据登录请求。
 
 在新窗口重复查询。预期用户 SID 相同，而登录 SID 不同。若启动失败，检查账户状态、登录权利和服务状态，不要将失败当成新的成功会话。
 
-**练习：**记录四个窗口的用户 SID、登录 SID、PID。哪些窗口属于同一次登录？为什么不能用用户名或窗口数量回答这个问题？
+**练习：**记录原始窗口、两个子窗口和独立窗口的用户 SID、登录 SID、PID。哪些窗口属于同一次登录？为什么不能用用户名或窗口数量回答这个问题？
 
 ## Task 2：认识 LUID 与 AuthenticationId
 
@@ -58,7 +56,7 @@ LSA 为登录会话分配本地唯一标识符（Locally Unique Identifier，LUI
 | ImpersonationLevel | 模拟令牌的模拟级别 |
 | GroupCount / PrivilegeCount | 令牌中的组和特权数量 |
 
-使用 Token Inspector 选择 Task 1 的窗口对应进程，记录这些字段。示例：
+在 labadmin 窗口执行 `session-inspector`，对照 Task 1 各进程的这些字段；也可执行 `token-inspector` 查看桌面令牌。示例：
 
 | 进程 | User SID 末尾 | AuthenticationId | TokenId |
 |---|---|---|---|
@@ -83,13 +81,13 @@ whoami /logonid
 
 `/groups` 显示令牌中的组 SID 和属性。交互登录令牌通常包含形如 `S-1-5-5-X-Y` 的登录 SID，其组属性带有 `SE_GROUP_LOGON_ID`。它可用于将对象访问授权给特定登录上下文，而不是授权给该用户的所有登录。
 
-在教学观察器中查看 Task 1 的原始登录和独立 runas 登录。比较 User SID、Logon SID、AuthenticationId。登录 SID 与登录 LUID 有关联，但不要把字符串形式的 SID 当成通用的 LUID 查询接口；某些登录上下文也不一定具备同样的登录 SID 表现。
+执行 `session-inspector` 查看 Task 1 的原始登录和独立 runas 登录。比较 User SID、Logon SID、AuthenticationId。登录 SID 与登录 LUID 有关联，但不要把字符串形式的 SID 当成通用的 LUID 查询接口；某些登录上下文也不一定具备同样的登录 SID 表现。
 
 ### 对照实验
 
-观察器预置两个仅供教学的对象：UserScope 的 DACL 向 Alice 用户 SID 授予读取；LogonScope 的 DACL 仅向 Alice 原始登录的 Logon SID 授予读取。管理员保留维护权限，其他授权不影响本实验。
+教学文件 `C:\WinLab-Session\UserScope.txt` 的 DACL 向 alice 用户 SID 授予读取；`LogonScope.txt` 仅向 alice 原始登录的 Logon SID 授予读取。管理员保留维护权限，其他授权不影响本实验。
 
-分别从两个 Alice 登录上下文发起读取请求。预期 UserScope 两者均可读，LogonScope 仅原始登录可读。检查访问失败原因是 SID 匹配，而不是密码错误或账户被禁用。
+分别从两个 alice 登录上下文执行 `type C:\WinLab-Session\UserScope.txt` 与 `type C:\WinLab-Session\LogonScope.txt`。预期 UserScope 两者均可读，LogonScope 仅原始登录可读。检查访问失败原因是 SID 匹配，而不是密码错误或账户被禁用。
 
 真实 Windows 的窗口站、桌面等对象可以使用登录 SID 隔离交互上下文。本实验不要求修改系统桌面对象的权限。
 
@@ -162,17 +160,17 @@ Get-Process -Id $PID | Select-Object Id, ProcessName, SessionId
 
 服务通常在 Session 0 运行。Session 0 不等于某个固定的登录 LUID，也不意味着其中所有进程都是 SYSTEM。
 
-可选双机实验：通过 WS01 连接 SERVER01 的远程桌面，观察新增或重连的终端会话。断开连接后从管理员窗口检查状态，再重新连接。RDP 可能复用既有会话，具体取决于配置；不要预设每次连接必定产生新的桌面。
+本课单机完成，不要求 RDP；断开与注销的区别已在 Lab 22 的 loopback 远程桌面中观察。
 
 ## Task 6：关闭窗口、断开连接和注销
 
-在管理员窗口打开 Session Inspector，选择 Task 1 的独立登录，记录 AuthenticationId 及引用该登录上下文的进程和令牌。
+在管理员窗口打开 `session-inspector`，记录原始登录与独立登录的 AuthenticationId 及引用该登录上下文的进程和令牌。
 
-在独立登录窗口中启动一个子窗口，随后关闭原窗口。检查子窗口是否仍然运行、是否仍持有相同 AuthenticationId。若窗口关闭方式导致子进程也退出，则重新建立实验并使用独立控制台窗口。
+关闭原始 SessionAlice 窗口，保留 SessionChildA、SessionChildB。检查子窗口是否仍然运行、是否仍持有相同 AuthenticationId，原始登录是否仍为 Active。
 
-关闭最后一个教学进程后再次检查。登录会话生命周期取决于相关令牌和安全组件持有的引用，不能假定最后一个可见窗口关闭就立即删除所有会话状态。
+再关闭独立登录窗口 SessionAliceIndependent 的最后一个教学进程，刷新 Session Inspector。登录会话生命周期取决于相关令牌和安全组件持有的引用，不能假定最后一个可见窗口关闭就立即删除所有会话状态；本实验中最后引用释放后该上下文结束并产生 4634。
 
-在可选 RDP 实验中对比「断开连接」和「注销」：断开通常保留交互会话及其进程；注销会结束该交互会话中的用户环境和相关进程，但不等于撤销该账户在其他独立登录上下文中的所有令牌。
+对比「断开连接」和「注销」：断开通常保留交互会话及其进程；注销会结束该交互会话中的用户环境和相关进程，但不等于撤销该账户在其他独立登录上下文中的所有令牌。
 
 注意不要注销唯一管理员恢复会话。不要结束 LSASS 或其他系统进程来验证生命周期。
 
@@ -180,7 +178,7 @@ Get-Process -Id $PID | Select-Object Id, ProcessName, SessionId
 
 ## Task 7：用安全日志还原登录会话
 
-打开「事件查看器 → Windows 日志 → 安全」，筛选 4624、4634、4647。确保成功登录及注销审计已经启用。
+先用 `runas /user:WS01\bob "cmd.exe /d /k title SessionBob"` 建立 bob 登录，在其窗口执行 `whoami /user`、`whoami /logonid` 后执行 `logoff`。再打开「事件查看器 → Windows 日志 → 安全」，筛选 4624、4634、4647。实验预置已启用成功登录及注销审计。
 
 - 4624：成功登录。
 - 4634：登录会话结束的审计事件。
@@ -236,10 +234,10 @@ Time      EventId User  LogonId LogonType Computer
 
 回顾 Lab 22 的 `runas /netonly`。它创建 NewCredentials 登录上下文，本地身份仍与调用者一致，而适用的出站身份验证使用指定凭据。不要将其理解为本地账户切换。
 
-在隔离双机环境中启动：
+在 labadmin 窗口启动：
 
 ```cmd
-runas /netonly /user:SERVER01\Alice cmd.exe
+runas /netonly /user:WS01\alice "cmd.exe /d /k title SessionNetonly"
 ```
 
 在新窗口执行 `whoami /user` 和 `whoami /logonid`，通过观察器比较 AuthenticationId。新窗口启动不证明远程密码正确；本课只观察上下文，不要求访问任何非实验资源。
@@ -256,7 +254,7 @@ klist
 
 ## Task 9：独立调查
 
-管理员提供三个教学进程：两个来自 Alice 原始桌面，一个来自 Alice 的独立 runas 登录。另有一次已经结束的 Bob 登录事件。不给出进程与会话的对应关系。
+此时保留两个来自 alice 原始登录的子进程，独立 alice 登录与 bob 登录均已结束，netonly 上下文仍在。不预先给出进程与会话的对应关系。执行 `session-inspector` 并结合 CIM 与安全事件完成调查。
 
 学员需要提交：
 
@@ -270,7 +268,7 @@ klist
 
 ## Task 10：恢复环境
 
-关闭独立 runas 和 netonly 教学窗口，注销专用 RDP 会话（若有），保留管理员恢复窗口。删除专用教学对象，恢复本课修改过的审计设置；不清空安全日志。检查 Alice、Bob 的账户状态未被意外修改。
+关闭 alice 子窗口和 netonly 教学窗口，保留管理员恢复窗口。删除专用教学对象 `C:\WinLab-Session`，在提升窗口执行 `auditpol /set /subcategory:Logoff /success:disable` 恢复本课预置的注销审计；不清空安全日志。检查 alice、bob 的账户状态未被意外修改。
 
 本课应建立的模型：账户描述安全主体；登录会话描述一次身份验证建立的安全上下文；令牌描述进程或线程实际使用的授权信息；终端会话描述交互环境。四者关联，但不能互相替代。
 
