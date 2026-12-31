@@ -57,7 +57,7 @@
   PS.providers.registry = registryProvider;
   ['hklm', 'hkcu', 'hku', 'hkcr', 'hkcc'].forEach(name => { PS.providers[name] = registryProvider; });
   cmdlet({ name: 'Get-ItemProperty', module: 'Microsoft.PowerShell.Management',
-    params: { Path: { type: 'string[]', pos: 0, mandatory: true, alias: ['PSPath'] }, Name: { type: 'string[]' }, LiteralPath: { type: 'string[]' }, ExpandProperty: { type: 'switch' } },
+    params: { Path: { type: 'string[]', pos: 0, alias: ['PSPath'] }, Name: { type: 'string[]' }, LiteralPath: { type: 'string[]' }, ExpandProperty: { type: 'switch' } },
     process(ctx, p) {
       for (const raw of p.Path || p.LiteralPath || []) {
         const parsed = parse(raw, ctx.session);
@@ -65,7 +65,10 @@
         let values; try { values = R().listValues(parsed.full, U); } catch (e) { denied(ctx, e, raw); continue; } values = values.filter(v => !p.Name || p.Name.some(n => lc(n) === lc(v.name)));
         if (p.Name && !values.length) { error(ctx, 'Property ' + p.Name.join(', ') + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
         if (p.ExpandProperty) values.forEach(v => ctx.out(present(v)));
-        else { const out = {}; values.forEach(v => { out[v.name || '(default)'] = present(v); }); ctx.out(psobj('System.Management.Automation.PSCustomObject', out)); }
+        else { const out = {}; values.forEach(v => { out[v.name || '(default)'] = present(v); });
+          if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('registry-packages', parsed.full, true,
+            ctx.session.identity || WS.session, { values: out });
+          ctx.out(psobj('System.Management.Automation.PSCustomObject', out)); }
       }
     } });
   cmdlet({ name: 'Get-ItemPropertyValue', module: 'Microsoft.PowerShell.Management',

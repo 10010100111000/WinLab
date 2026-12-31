@@ -2682,3 +2682,143 @@ test('Lab 20 SAM', async ({ page }) => {
   expect(out).toContain('True');
   await check(page, 'complete');
 });
+
+/* Lab 21 expected values per Microsoft LSA behaviour: lsass.exe runs
+ * as SYSTEM in Session 0; logon SID S-1-5-5-X-Y differs from account
+ * SID and AuthenticationId LUID; logon rights are policy, not token
+ * privileges; registry package config is not a runtime inventory;
+ * failed logons issue no token and 4625 keeps TargetLogonId 0x0;
+ * 4624 carries LogonType/AuthenticationPackageName/TargetLogonId;
+ * LSA Protection (PPL) and Credential Guard (VBS isolation) are
+ * distinct, configured != running. [LsaLogonUser / 4624 / 4625 /
+ * Credential Guard] */
+test('Lab 21 LSA and LSASS', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-lsa');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+
+  // Task 1: lsass process, session 0 vs interactive session 1
+  let out = await runPs(page, 'Get-Process -Name lsass | Select-Object Id,ProcessName,SessionId');
+  expect(out).toContain('lsass');
+  out = await runPs(page, 'Get-Process -Id $PID | Select-Object Id,ProcessName,SessionId');
+  expect(out).toContain('powershell');
+  out = await runPs(page, "Get-CimInstance -ClassName Win32_Process -Filter \"Name='lsass.exe'\" | Select-Object Name,ProcessId,ExecutablePath,SessionId");
+  expect(out).toContain('lsass.exe');
+  await check(page, 'Task 2');
+
+  // Task 2: user rights + secedit export
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, "New-Item -ItemType Directory -Path C:\\WinLab-LSA -Force; secedit.exe /export /cfg C:\\WinLab-LSA\\rights.inf /areas USER_RIGHTS; Select-String -Path C:\\WinLab-LSA\\rights.inf -Pattern '^SeInteractiveLogonRight','^SeDenyInteractiveLogonRight','^SeServiceLogonRight'");
+  expect(out).toContain('SeInteractiveLogonRight');
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).toContain('SeServiceLogonRight');
+  await check(page, 'Task 3');
+
+  // Task 3: token / logon session identity
+  out = await runPs(page, 'whoami /user; whoami /groups; whoami /logonid');
+  expect(out).toMatch(/labadmin/i);
+  expect(out).toMatch(/S-1-5-5-\d+-\d+/);
+  await runPs(page, 'lsa-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'LSA Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('AuthenticationId=');
+  await expect(inspector).toContainText('lsass.exe PID=');
+  await check(page, 'Task 4');
+
+  // Task 4: configured vs runtime packages
+  out = await runIn(elevWin, "Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object 'Authentication Packages','Security Packages','Notification Packages'");
+  expect(out).toContain('msv1_0');
+  expect(out).toContain('kerberos');
+  await inspector.getByRole('button', { name: 'Refresh' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('Negotiate');
+  await expect(inspector).toContainText('not a runtime inventory');
+  await check(page, 'Task 5');
+
+  // Task 5: LsaLogonUser success/failure/untrusted/launch split
+  const pass = inspector.getByPlaceholder('password');
+  await pass.fill('WinLab2026!');
+  await inspector.getByRole('button', { name: 'LsaLogonUser demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('SUCCESS TokenUser=alice', { timeout: 30_000 });
+  await expect(inspector).toContainText('TokenIssued=true ProcessLaunched=false');
+  await pass.fill('wrong-password');
+  await inspector.getByRole('button', { name: 'LsaLogonUser demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('FAILURE', { timeout: 30_000 });
+  await expect(inspector).toContainText('TokenIssued=false');
+  await pass.fill('WinLab2026!');
+  await inspector.getByRole('button', { name: 'Untrusted + LocalGroups' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('UntrustedLocalGroups', { timeout: 30_000 });
+  await pass.fill('WinLab2026!');
+  await inspector.getByRole('button', { name: 'LsaLogonUser demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('SUCCESS TokenUser=alice', { timeout: 30_000 });
+  await inspector.getByRole('button', { name: 'Launch missing program' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('Process launch result: FAILURE');
+  await expect(inspector).toContainText('AuthenticationSucceeded=true');
+  await check(page, 'Task 6');
+
+  // Task 6: runas alice independent context + failed attempt
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice "cmd.exe /d /k title LsaAlice"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(termWindow(page, 'LsaAlice')).toBeVisible({ timeout: 30_000 });
+  const aliceWin = await markWindow(page, 'LsaAlice', 'lsa-alice');
+  await typeInWin(aliceWin, 'whoami /user');
+  await expect(aliceWin).toContainText(/alice/i, { timeout: 30_000 });
+  await typeInWin(aliceWin, 'whoami /logonid');
+  await expect(aliceWin).toContainText(/S-1-5-5-/, { timeout: 30_000 });
+  out = await runPs(page, 'whoami /user; Get-Service -Name seclogon; Get-LocalUser -Name alice | Select-Object Name,Enabled,SID');
+  expect(out).toMatch(/labadmin/i);
+  expect(out).toContain('seclogon');
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice "cmd.exe /d /k title LsaFail"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('wrong-password');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('1326', { timeout: 30_000 });
+  await check(page, 'Task 7');
+
+  // Task 7: 4624/4625 structured fields
+  out = await runIn(elevWin, "$start = (Get-Date).AddMinutes(-15); Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4625;StartTime=$start} | Select-Object TimeCreated,Id,RecordId");
+  expect(out).toContain('4624');
+  expect(out).toContain('4625');
+  out = await runIn(elevWin, "$events = Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4625}; foreach ($event in $events) { $xml = [xml]$event.ToXml(); foreach ($field in $xml.Event.EventData.Data) { if ($field.Name -eq 'TargetUserName' -and $field.'#text' -eq 'alice') { $event.Id } } }");
+  expect(out).toContain('4624');
+  await check(page, 'Task 8');
+
+  // Task 8: protection evidence
+  out = await runIn(elevWin, 'Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus,SecurityServicesConfigured,SecurityServicesRunning');
+  expect(out).toContain('VirtualizationBasedSecurityStatus');
+  await inspector.getByRole('button', { name: 'Refresh' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('LSA Protection running=NotImplemented');
+  await expect(inspector).toContainText('Credential Guard configured=');
+  await check(page, 'Task 9');
+
+  // Task 9: investigate + cleanup rights.inf
+  out = await runPs(page, 'Get-LocalUser -Name alice,bob | Select-Object Name,Enabled,SID; Get-Process -Name lsass | Select-Object Id,SessionId');
+  expect(out).toContain('alice');
+  expect(out).toContain('bob');
+  out = await runIn(elevWin, 'Remove-Item C:\\WinLab-LSA\\rights.inf; Test-Path C:\\WinLab-LSA\\rights.inf');
+  expect(out).toContain('False');
+  await check(page, 'complete');
+});

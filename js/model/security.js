@@ -1149,6 +1149,211 @@
   }
 
 
+  /* ---------------- Lab 21 (windows-lsa) ----------------
+   * LSA is the logical local-security authority; lsass.exe is the
+   * user-mode process hosting it. This model keeps configured
+   * packages, simulated runtime registrations, logon sessions/tokens
+   * and Security events distinct. Credentials are passed only to the
+   * auth engine and never recorded. */
+  const lsaAudit = [];
+  const isLsaLab = () => !!(WS.context && WS.context.labId === 'windows-lsa');
+  const LSA_RUNTIME_PACKAGES = Object.freeze([
+    { name: 'MSV1_0', kind: 'Authentication Package / SSP', source: 'simulated runtime registration' },
+    { name: 'Kerberos', kind: 'Authentication Package / SSP', source: 'simulated runtime registration' },
+    { name: 'Negotiate', kind: 'SSP (negotiates Kerberos or NTLM)', source: 'simulated runtime registration' },
+    { name: 'Schannel', kind: 'SSP (TLS)', source: 'simulated runtime registration' },
+    { name: 'WDigest', kind: 'Authentication Package / SSP', source: 'simulated runtime registration' },
+    { name: 'TSPkg', kind: 'Authentication Package / SSP', source: 'simulated runtime registration' }
+  ]);
+  function lsaRegistryConfig() {
+    const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa';
+    const get = name => {
+      try { const v = WS.registry && WS.registry.getValue(key, name); return v ? v.data : null; }
+      catch (e) { return null; }
+    };
+    return {
+      authenticationPackages: get('Authentication Packages'),
+      securityPackages: get('Security Packages'),
+      notificationPackages: get('Notification Packages'),
+      runAsPpl: get('RunAsPPL')
+    };
+  }
+  function lsaState() {
+    if (isLsaLab() && WS.evt && WS.evt.auditSubcategoryMode
+      && WS.evt.auditSubcategoryMode('Logon') === 0
+      && !lsaAudit.some(a => a.action === 'audit-policy-seeded')) {
+      WS.evt.setAuditSubcategory('Logon', 3);
+      lsaAudit.push({ action: 'audit-policy-seeded', detail: 'Logon', ok: true,
+        at: new Date().toISOString() });
+    }
+    const procs = WS.proc && WS.proc.list ? WS.proc.list() : [];
+    const lsass = procs.find(x => x.key === 'lsass' || /^lsass\.exe$/i.test(x.image || '')) || null;
+    const events = WS.evt && WS.evt.list ? WS.evt.list('Security')
+      .filter(e => e.id === 4624 || e.id === 4625)
+      .map(e => ({ record: e.record, id: e.id, time: e.time, level: e.level, data: e.data || {} })) : [];
+    let rightsInf = null;
+    try { rightsInf = WS.fs.readFile('C:\\WinLab-LSA\\rights.inf'); } catch (e) {}
+    const seclogon = WS.svc && WS.svc.list ? WS.svc.list().find(x => /^seclogon$/i.test(x.name)) : null;
+    return {
+      audit: lsaAudit.slice(-400),
+      lsass: lsass ? { pid: lsass.pid, image: lsass.image, user: lsass.user,
+        sessionId: lsass.session, path: lsass.path || null, protected: !!lsass.protected } : null,
+      desktop: tokenFacts(WS.session),
+      users: WS.sam && WS.sam.users ? WS.sam.users().map(u => ({
+        name: u.name, sid: u.sid, enabled: !!u.enabled })) : [],
+      userRights: effectiveUserRights(),
+      registryConfig: lsaRegistryConfig(),
+      runtimePackages: LSA_RUNTIME_PACKAGES.map(x => ({ ...x })),
+      events,
+      rightsInfPresent: rightsInf != null,
+      rightsInf: rightsInf || null,
+      seclogon: seclogon ? { name: seclogon.name, status: seclogon.status,
+        startType: seclogon.startType } : null,
+      protection: {
+        runAsPplConfigured: lsaRegistryConfig().runAsPpl,
+        lsaProtectionRunning: 'NotImplemented',
+        credentialGuardConfigured: [0],
+        credentialGuardRunning: [0],
+        virtualizationBasedSecurityStatus: 0,
+        note: 'WinLab does not implement PPL/Credential Guard enforcement; configured values are not proof of running protection.'
+      }
+    };
+  }
+  function publishLsaLab() {
+    try {
+      if (!isLsaLab()) return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      m.setVolatile('lab.lsa', lsaState());
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  if (WS.store && WS.store.on) WS.store.on('change:fs', publishLsaLab);
+  function recordLsa(action, detail, ok, identity, extra = {}) {
+    if (!isLsaLab()) return;
+    lsaAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...tokenFacts(identity || WS.session), ...extra });
+    if (lsaAudit.length > 600) lsaAudit.splice(0, lsaAudit.length - 600);
+    publishLsaLab();
+  }
+  const lsaLogonIdText = id => id && Number.isSafeInteger(id.lowPart)
+    ? '0x' + ((id.highPart >>> 0) ? (id.highPart >>> 0).toString(16) : '')
+      + (id.lowPart >>> 0).toString(16) : '0x0';
+  function recordLsaLogonEvent(opts) {
+    const success = !!opts.success;
+    const caller = tokenFacts(opts.caller || WS.session);
+    const data = {
+      SubjectUserSid: caller.principalSid || 'S-1-5-18',
+      SubjectUserName: caller.principalName || 'SYSTEM',
+      SubjectDomainName: WS.sys.name,
+      SubjectLogonId: lsaLogonIdText(caller.authenticationId),
+      TargetUserSid: success ? (opts.targetSid || 'S-1-0-0') : 'S-1-0-0',
+      TargetUserName: opts.targetName || '-',
+      TargetDomainName: WS.sys.name,
+      TargetLogonId: success ? lsaLogonIdText(opts.authenticationId) : '0x0',
+      LogonType: '2',
+      LogonProcessName: opts.logonProcess || 'User32',
+      AuthenticationPackageName: opts.packageName || 'Negotiate',
+      WorkstationName: WS.sys.name,
+      LmPackageName: '-',
+      KeyLength: '0',
+      Status: opts.status || (success ? '0x0' : '0xC000006D'),
+      SubStatus: opts.subStatus || '0x0'
+    };
+    const fields = [
+      ['Subject', [['Security ID', data.SubjectUserSid], ['Account Name', data.SubjectUserName],
+        ['Account Domain', data.SubjectDomainName], ['Logon ID', data.SubjectLogonId]]],
+      ['Logon Information', [['Logon Type', '2 (Interactive)']]],
+      [success ? 'New Logon' : 'Account For Which Logon Failed', [
+        ['Security ID', data.TargetUserSid], ['Account Name', data.TargetUserName],
+        ['Account Domain', data.TargetDomainName], ['Logon ID', data.TargetLogonId]]],
+      ['Detailed Authentication Information', [
+        ['Logon Process', data.LogonProcessName],
+        ['Authentication Package', data.AuthenticationPackageName],
+        ['Package Name (NTLM only)', data.LmPackageName], ['Key Length', data.KeyLength]]]
+    ];
+    if (!success) fields.push(['Failure Information', [
+      ['Failure Reason', opts.failureReason || 'Unknown user name or bad password.'],
+      ['Status', data.Status], ['Sub Status', data.SubStatus]]]);
+    const ev = WS.evt && WS.evt.audit ? WS.evt.audit(success ? 4624 : 4625, 'Logon',
+      success ? 'An account was successfully logged on.' : 'An account failed to log on.',
+      fields, success ? 'success' : 'failure', data) : null;
+    recordLsa(success ? 'event-4624' : 'event-4625', opts.targetName, !!ev,
+      opts.caller, { eventRecord: ev ? ev.record : null, eventData: data,
+        targetName: opts.targetName, targetSid: success ? opts.targetSid : null,
+        authenticationId: success ? opts.authenticationId : null });
+    return ev;
+  }
+  async function lsaLogon(opts = {}) {
+    const username = String(opts.username || '').trim();
+    const caller = opts.caller || WS.session;
+    if (Array.isArray(opts.localGroups) && opts.localGroups.length && !opts.trusted) {
+      recordLsa('lsa-logon', username, false, caller,
+        { code: 'UntrustedLocalGroups', targetName: username, tokenIssued: false });
+      return { ok: false, code: 'UntrustedLocalGroups',
+        error: 'An untrusted LSA connection cannot supply LocalGroups.' };
+    }
+    let response;
+    try {
+      response = await WS.runtime.requestEngine({ engine: 'auth',
+        operation: 'interactive.logon',
+        arguments: { username: '.\\' + username, password: opts.password || '' } });
+    } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
+    if (!response.ok) {
+      const code = response.error && response.error.code || 'INVALID_CREDENTIALS';
+      const subStatus = code === 'ACCOUNT_DISABLED' ? '0xC0000072'
+        : code === 'ACCOUNT_LOCKED' ? '0xC0000234' : '0xC000006A';
+      recordLsaLogonEvent({ success: false, targetName: username, caller,
+        packageName: opts.packageName || 'MSV1_0', logonProcess: opts.logonProcess || 'WinLab LSA Inspector',
+        status: '0xC000006D', subStatus,
+        failureReason: code === 'ACCOUNT_DISABLED' ? 'Account disabled.' : 'Unknown user name or bad password.' });
+      recordLsa('lsa-logon', username, false, caller,
+        { code, targetName: username, tokenIssued: false });
+      return { ok: false, code, error: response.error && response.error.message || 'Logon failed.' };
+    }
+    const principal = response.result.principal;
+    const identity = { loggedIn: true, principalSid: principal.sid,
+      principalName: principal.username || principal.name,
+      tokenSids: principal.tokenSids, accountAuthority: 'local',
+      user: principal.username || principal.name, domain: null };
+    const authz = WS.sec.authorizeLogonType(identity, 'Interactive');
+    if (!authz.ok) {
+      recordLsaLogonEvent({ success: false, targetName: identity.principalName, caller,
+        packageName: opts.packageName || 'MSV1_0', logonProcess: opts.logonProcess || 'WinLab LSA Inspector',
+        status: '0xC000015B', subStatus: '0x0',
+        failureReason: 'The requested logon type is not granted.' });
+      recordLsa('lsa-logon', username, false, caller,
+        { code: authz.code, targetName: identity.principalName,
+          targetSid: identity.principalSid, tokenIssued: false });
+      return { ok: false, code: authz.code, error: 'The requested logon type is not granted.' };
+    }
+    identity.authenticationId = createLogonSessionId();
+    identity.uac = createUacTokenPair(identity);
+    recordLsaLogonEvent({ success: true, targetName: identity.principalName,
+      targetSid: identity.principalSid, authenticationId: identity.authenticationId,
+      caller, packageName: opts.packageName || 'MSV1_0',
+      logonProcess: opts.logonProcess || 'WinLab LSA Inspector' });
+    recordLsa('lsa-logon', username, true, identity,
+      { targetName: identity.principalName, targetSid: identity.principalSid,
+        tokenIssued: true, callerName: tokenFacts(caller).principalName,
+        callerAuthenticationId: tokenFacts(caller).authenticationId });
+    return { ok: true, identity, facts: tokenFacts(identity) };
+  }
+  function lsaLaunch(identity, program) {
+    const appId = /powershell/i.test(program || '') ? 'powershell'
+      : /cmd/i.test(program || '') ? 'cmd' : null;
+    if (!identity || !appId || !(WS.apps && WS.apps.get(appId))) {
+      recordLsa('process-launch', program || null, false, identity || WS.session,
+        { code: 'ProgramNotFound', authenticationSucceeded: !!identity });
+      return { ok: false, code: 'ProgramNotFound',
+        error: 'The system cannot find the file specified.' };
+    }
+    WS.apps.launch(appId, { identity, profile: appId === 'powershell' ? 'ps' : 'cmd',
+      cmdLine: program });
+    recordLsa('process-launch', program, true, identity,
+      { authenticationSucceeded: true });
+    return { ok: true };
+  }
+
+
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
@@ -1156,7 +1361,7 @@
     recordPrivilegeQuery, publishPrivilegeLab, runAdjustDemo, runTraverseDemo,
     runBackupDemo, servicePrivilegeContexts, samLogonIdentity,
     PRIVILEGE_LUIDS, PRIVILEGE_DESCRIPTIONS,
-    authorizeServicePrimaryToken, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
+    authorizeServicePrimaryToken, recordLsa, publishLsaLab, lsaState, lsaLogon, lsaLaunch, recordLsaLogonEvent, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
     currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,

@@ -267,6 +267,15 @@
     // audit subcategory (explicit setting wins over the legacy
     // category): success events need the success bit, failure events
     // the failure bit. 4663 is never a failure event.
+    if (eventId === 4624 || eventId === 4625) {
+      const ev = WS.store.machineDomain('events');
+      const sub = subcategoryOf('Logon');
+      if (sub && Object.prototype.hasOwnProperty.call(ev.auditSubcategories || {}, sub.guid)) {
+        const mode = auditSubcategoryMode('Logon');
+        const bit = eventId === 4625 ? 2 : 1;
+        if ((mode & bit) === 0) return null;
+      }
+    }
     if (eventId === 4656 || eventId === 4663 || eventId === 4670) {
       const mode = auditSubcategoryMode('File System');
       const bit = outcome === 'failure' ? 2 : 1;

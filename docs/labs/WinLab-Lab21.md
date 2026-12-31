@@ -8,10 +8,10 @@
 
 ## 实验环境
 
-- SERVER01：Windows Server 2025 Desktop Experience，工作组成员，64 位 Windows PowerShell 5.1。
-- LabAdmin：本地管理员；Alice、Bob：已启用的普通本地账户，具有本地交互登录权限，密码由实验环境提供。
-- Secondary Logon 服务可用；实验使用独立虚拟机或模拟环境，不涉及生产账户。
-- 教学观察器（LSA Inspector）为建议实现的模拟工具，并非 Windows 自带程序。正文标明使用它的步骤；原生命令与观察器结果不得混淆。
+- WS01：Windows 11 Pro，工作组成员，64 位 Windows PowerShell 5.1。
+- labadmin：本地管理员；alice、bob：已启用的普通本地账户，具有本地交互登录权限，密码见实验凭据面板。
+- Secondary Logon 服务可用；实验使用独立模拟环境，不涉及生产账户。
+- 教学观察器 LSA Inspector（`lsa-inspector`）是 WinLab 模拟工具，并非 Windows 自带程序。正文标明使用它的步骤；原生命令与观察器结果不得混淆。
 - 下文输出为示意，PID、登录 ID、时间和包列表随系统变化。没有要求读取 LSASS 内存、导出凭据或关闭系统保护。
 
 ## Task 1：找到负责本地安全的进程
@@ -58,7 +58,7 @@ LSA（Local Security Authority，本地安全机构）是 Windows 本地安全�
 
 ## Task 2：本地安全策略由谁管理
 
-打开「本地安全策略」（`secpol.msc`），进入「本地策略 → 用户权限分配」。找到「允许本地登录」「拒绝本地登录」「作为服务登录」。只观察，不修改。
+打开「本地安全策略」（`secpol.msc`，也可用 `lsa-inspector` 对照有效用户权利），进入「本地策略 → 用户权限分配」。找到「允许本地登录」「拒绝本地登录」「作为服务登录」。只观察，不修改。
 
 这些策略不是文件 DACL。它们描述账户或组是否具有特定登录权利，以及某些系统级特权的分配。拥有正确密码不等于能够采用任意登录方式。
 
@@ -106,9 +106,9 @@ whoami /logonid
 - `/groups`：显示令牌组及其属性。
 - `/logonid`：显示当前登录 SID，通常为 `S-1-5-5-X-Y`，不要把它当成十六进制 AuthenticationId 的直接文本输出。
 
-使用教学观察器查看当前令牌的 `TokenUser`、`TokenGroups`、`TokenStatistics.AuthenticationId` 和 `TokenType`。AuthenticationId 是关联登录会话的 LUID，在本机当前启动周期内解释；不是账户 SID，也不是跨机器全局标识。
+打开 `lsa-inspector`，查看当前令牌的 `TokenUser`、`TokenGroups`、`TokenStatistics.AuthenticationId` 和 `TokenType`。AuthenticationId 是关联登录会话的 LUID，在本机当前启动周期内解释；不是账户 SID，也不是跨机器全局标识。
 
-**思考：** Alice 的密码被重置后，已经运行的记事本为什么不会立即失去用户 SID？因为令牌记录的是已经建立的安全上下文，而不是每次访问文件时重新验证密码。
+**思考：** alice 的密码被重置后，已经运行的记事本为什么不会立即失去用户 SID？因为令牌记录的是已经建立的安全上下文，而不是每次访问文件时重新验证密码。
 
 **完成条件：** 正确关联当前进程、令牌和登录会话，区分用户 SID、登录 SID 与 AuthenticationId。
 
@@ -136,7 +136,7 @@ Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' |
 | Schannel | 为 TLS 等场景提供安全支持 |
 | Credential Provider | 登录界面收集、序列化凭据的组件，不等于验证密码的身份验证包 |
 
-教学观察器分别显示配置记录与模拟运行时注册包，标明每项数据来源。不要修改上述注册表配置。
+`lsa-inspector` 分别显示配置记录与模拟运行时注册包，标明每项数据来源。不要修改上述注册表配置。
 
 **完成条件：** 能够解释为什么应用使用 Negotiate 并不能直接证明最终使用了 Kerberos，以及为什么注册表列表不能证明所有包均已加载。
 
@@ -160,34 +160,34 @@ Windows 提供 `LsaLogonUser` API，使适当的调用者向 LSA 提交身份验
 
 `LsaLogonUser` 不负责直接创建桌面或启动应用程序。取得令牌与使用令牌创建进程是两个操作；后者还需要满足相应 API 的令牌类型、访问权和调用者权限要求。
 
-在观察器中选择 Alice、Interactive 和实验提供的正确凭据，观察验证、账户限制、会话和令牌输出。再使用错误密码，观察失败状态，不应产生成功登录的可用令牌。观察器不得显示明文密码或凭据派生值。
+在 `lsa-inspector` 中选择 alice、Interactive 和实验提供的正确凭据，观察验证、账户限制、会话和令牌输出。再使用错误密码，观察失败状态，不应产生成功登录的可用令牌。观察器不得显示明文密码或凭据派生值。
 
 **完成条件：** 分别解释身份验证成功、返回令牌、启动进程三件事；比较成功与失败请求的输出。
 
 ## Task 6：用 runas 建立另一个安全上下文
 
-在 LabAdmin 的普通命令提示符中执行：
+在 labadmin 的普通命令提示符中执行：
 
 ```cmd
-runas /user:SERVER01\Alice "cmd.exe"
+runas /user:WS01\alice "cmd.exe"
 ```
 
 - `/user:`：指定目标账户的命名空间和名称。
 - `"cmd.exe"`：身份验证成功后请求启动的程序。
 - 密码在提示时输入，不写在命令行中。
 
-在新窗口执行 `whoami /user`、`whoami /logonid`，并与原窗口对照。观察器应能显示新进程的令牌与登录会话。普通 runas 不是 UAC 提升命令，也不会让普通用户自动成为管理员。
+在新窗口执行 `whoami /user`、`whoami /logonid`，并与原窗口对照。`lsa-inspector` 应能显示新进程的令牌与登录会话。普通 runas 不是 UAC 提升命令，也不会让普通用户自动成为管理员。
 
 接着尝试一次错误密码（避免触发账户锁定阈值），观察没有新的目标命令窗口。若正确密码也失败，检查账户是否启用、Secondary Logon 服务状态和登录权利，不要立即认定是密码错误。
 
 ```powershell
 Get-Service -Name seclogon
-Get-LocalUser -Name Alice | Select-Object Name,Enabled,SID
+Get-LocalUser -Name alice | Select-Object Name,Enabled,SID
 ```
 
 `Get-Service -Name` 使用服务内部名称；`Get-LocalUser -Name` 查询指定本地账户。服务采用按需启动时，操作前显示 Stopped 并不一定是异常。
 
-**完成条件：** 使用 Alice 成功建立独立安全上下文，并验证原窗口仍保持原身份；失败尝试不得产生成功登录令牌。
+**完成条件：** 使用 alice 成功建立独立安全上下文，并验证原窗口仍保持原身份；失败尝试不得产生成功登录令牌。
 
 ## Task 7：用安全日志核对身份验证结果
 
@@ -215,7 +215,7 @@ foreach ($event in $events) {
     foreach ($field in $xml.Event.EventData.Data) {
         $fields[[string]$field.Name] = [string]$field.'#text'
     }
-    if ($fields['TargetUserName'] -eq 'Alice') {
+    if ($fields['TargetUserName'] -eq 'alice') {
         [pscustomobject]@{
             Time = $event.TimeCreated
             Id = $event.Id
@@ -255,11 +255,11 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
 
 ## Task 9：独立调查与结课
 
-实验预置三条记录：Alice 成功通过 runas 建立新上下文；Bob 因错误凭据或账户限制未成功登录；LabAdmin 原窗口继续运行。学员不再获得逐条命令提示，需要完成以下调查：
+实验预置三条记录：alice 成功通过 runas 建立新上下文；bob 因错误凭据或账户限制未成功登录；labadmin 原窗口继续运行。学员不再获得逐条命令提示，需要完成以下调查：
 
 1. 确认本机账户命名空间和三个账户的状态。
 2. 找到 LSASS 的进程记录，记录 PID 与终端服务会话编号。
-3. 从 Alice 的窗口记录用户 SID、登录 SID；从观察器记录 AuthenticationId。
+3. 从 alice 的窗口记录用户 SID、登录 SID；从 `lsa-inspector` 记录 AuthenticationId。
 4. 从安全日志中找出与实验相关的成功、失败事件，说明关联依据。
 5. 解释为什么失败登录不应产生成功登录令牌，以及原窗口为何没有改变身份。
 6. 写出当前系统保护状态的证据，标记无法确认的项目。

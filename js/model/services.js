@@ -79,6 +79,10 @@
       description: 'Teaching service sharing a svchost process with WinLabHostA.' }
   ];
   const CORE_SERVICES = [
+    { name: 'seclogon', displayName: 'Secondary Logon', defaultStartupType: 'manual',
+      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
+      serviceType: 'share', initialStatus: 'stopped',
+      description: 'Enables starting processes under alternate credentials.' },
     { name: 'Winmgmt', displayName: 'Windows Management Instrumentation', defaultStartupType: 'auto',
       logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
       serviceType: 'share', initialStatus: 'running',
