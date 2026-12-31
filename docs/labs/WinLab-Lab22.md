@@ -6,13 +6,19 @@
 
 ## 实验环境
 
-以 Windows Server 2025 Desktop Experience、Windows PowerShell 5.1 为参考。SERVER01 与 WS01 位于隔离工作组网络，分别预置 LabAdmin（管理员）和 Alice（普通用户）。两机 Alice 是不同 SID 的本地账户，教学环境可预置相同的实验密码以观察工作组 SMB 身份验证。SERVER01 提供只读共享 Reports，内含无敏感信息的 report.txt。管理员可查看安全日志；Alice 不应获得额外管理员权限。预置一个以 Alice 运行的无害批处理任务及一个以专用普通账户运行的教学服务。RDP、SMB、登录审计和必要防火墙规则由实验环境预配置，不向公网开放。
+WS01：Windows 11 Pro，工作组成员，64 位 Windows PowerShell 5.1。labadmin 是本地管理员（桌面主体）；alice、bob 是普通本地账户，alice 在 Remote Desktop Users 组中，bob 不在；batchstudent、svcreport 是专用普通账户，密码见实验凭据面板。WS01 提供只读共享 `\\WS01\Reports`（`C:\WinLab-Logon\Reports\report.txt`），共享权限与 NTFS 权限都只给 alice 读取。预置 Password 方式的计划任务 `\WinLab\BatchReport`（batchstudent，已授予批处理登录权利）和手动启动的专用账户服务 WinLabReport（svcreport，已授予服务登录权利，初始停止）。登录审计（Logon 子类别成功+失败）已预配置。
+
+本课在单机 WS01 上适配：SMB 与远程桌面走明确标识的 WinLab loopback 登录链路（`net use \\WS01\Reports`、`mstsc` 连接 WS01），认证、登录权利、共享/NTFS 权限、事件字段都是真实状态机，但这不是跨机 SMB/RDP 协议流量，也不伪造第二台机器的同名账户 SID。真实双机环境中两机同名本地账户 SID 不同，本课只讲概念、不制造假 SID。教学观察器 Logon Inspector（`logon-inspector`）是 WinLab 模拟工具，并非 Windows 自带程序；类型 0、8、11、12、13 只作概念说明，不制造事件。
 
 下文输出均为预期教学示例，不是实机采集结果。实际事件数量、身份验证包名称和字段取值可能随系统配置变化。每个任务先记录开始时间，避免将历史事件误认为本次操作结果。若模拟器尚不支持某个原生功能，使用明确标识的教学观察器展示对应模型，不伪造命令成功结果。
 
 ## Task 1：登录并不一定意味着打开桌面
 
-在 WS01 以 Alice 登录，打开 PowerShell：
+桌面主体是 labadmin。用普通 runas 以 alice 建立独立交互上下文（类型 2），在新窗口打开 PowerShell：
+
+```cmd
+runas /user:WS01\alice cmd.exe
+```
 
 ```powershell
 hostname
@@ -26,7 +32,7 @@ whoami /logonid
 - `/user`：显示用户 SID。
 - `/logonid`：显示登录 SID，不要将它直接当作日志中的十六进制 Logon ID。
 
-切换到 SERVER01 的管理员桌面，打开「事件查看器 → Windows 日志 → 安全」，选择右侧「筛选当前日志」，输入事件 ID 4624。在 WS01 上重复一次新的交互登录，并在 WS01 的安全日志中寻找对应事件。注意：WS01 的本地登录不应凭空在 SERVER01 产生相同的本地交互登录事件。
+回到 labadmin 窗口，打开「事件查看器 → Windows 日志 → 安全」，筛选事件 ID 4624，找 alice 的交互登录事件。注意 Subject 与「新登录」不是一回事。
 
 4624 中重点查看「新登录」部分，而不是只看事件顶部的 Subject。Subject 可能是发起登录的系统组件，TargetUserName 才是本次成功登录的目标账户。
 
@@ -93,14 +99,21 @@ Get-WinEvent -FilterHashtable @{
 
 ## Task 3：通过 SMB 观察 Network 登录（类型 3）
 
-在 WS01 打开文件资源管理器，在地址栏输入 `\\SERVER01\Reports`。如果需要凭据，使用实验账户 `SERVER01\Alice`。打开 report.txt。随后在 WS01 执行：
+在 labadmin 的命令提示符连接 loopback 共享（按提示输入 alice 密码），再读取 report.txt：
+
+```cmd
+net use \\WS01\Reports /user:WS01\alice *
+type \\WS01\Reports\report.txt
+```
+
+随后在 PowerShell 执行：
 
 ```powershell
 Get-SmbConnection | Format-Table ServerName,ShareName,UserName,Dialect
 whoami /user
 ```
 
-`Get-SmbConnection` 查看客户端现有 SMB 连接；`Format-Table` 后列出的名称是需要展示的对象属性。再在 SERVER01 的管理员 PowerShell 执行：
+`Get-SmbConnection` 查看客户端现有 SMB 连接；`Format-Table` 后列出的名称是需要展示的对象属性。再执行服务器端视图：
 
 ```powershell
 Get-SmbSession | Format-Table SessionId,ClientComputerName,ClientUserName,NumOpens
@@ -108,7 +121,7 @@ Get-SmbSession | Format-Table SessionId,ClientComputerName,ClientUserName,NumOpe
 
 `Get-SmbSession` 查看服务器端 SMB 会话。这里的 SessionId 是 SMB 会话标识，不是 LSA 登录会话 LUID，也不是远程桌面 SessionId。
 
-在 SERVER01 查询本次操作对应的 4624，通常能观察到类型 3。WS01 的 `whoami` 仍然显示原来的本地用户 SID；SERVER01 按自己识别的账户建立服务器端安全上下文，并结合共享权限和 NTFS 权限检查访问。两个 Alice 的名字相同并不意味着 SID 相同。
+在安全日志查询本次操作对应的 4624，应观察到 alice 的类型 3。桌面 `whoami` 仍然显示 labadmin；服务器端按 alice 建立网络安全上下文，并结合共享权限和 NTFS 权限检查访问。真实双机环境中两机同名 alice 的 SID 不同，本课 loopback 不伪造第二个 SID。
 
 网络登录通常不需要建立交互桌面。服务可以使用客户端安全上下文执行访问检查，典型网络登录不会像交互登录一样自动提供可用于任意后续网络身份验证的凭据。具体委派能力取决于协议、令牌模拟级别和配置，不能仅凭类型 3 推断。
 
@@ -118,9 +131,9 @@ Get-SmbSession | Format-Table SessionId,ClientComputerName,ClientUserName,NumOpe
 
 ## Task 4：远程桌面与网络登录的区别
 
-在 WS01 打开「远程桌面连接」（`mstsc.exe`），输入 SERVER01，使用被允许远程桌面登录的教学账户。若 Alice 没有该权利，由管理员按实验预置配置授权，不要通过加入 Administrators 来替代。
+运行 `mstsc` 打开「远程桌面连接」，Computer 填 WS01，用户填 `WS01\alice`（alice 已在 Remote Desktop Users 组中，不要通过加入 Administrators 来替代授权），输入密码连接。这是 WinLab loopback 会话。再试一次 bob：bob 不在 Remote Desktop Users，应被拒绝（类型 10 的 4625，`0xC000015B`）。
 
-在远程桌面内运行：
+连接成功后在 labadmin 的 PowerShell 运行：
 
 ```powershell
 hostname
@@ -131,15 +144,15 @@ query user
 - `mstsc.exe`：启动远程桌面客户端。
 - `query user`：显示本机可查询的用户会话、会话 ID 和状态；查询其他用户可能需要权限。
 
-在 SERVER01 安全日志寻找 RemoteInteractive（类型 10）。启用网络级别身份验证时，连接过程可能还产生类型 3 等事件。不能把所有 RDP 相关事件都归类为类型 10，也不能仅凭类型 3 判定存在 RDP 桌面。
+在安全日志寻找 RemoteInteractive（类型 10）。真实环境启用网络级别身份验证时，连接过程可能还产生类型 3 等事件；不能把所有 RDP 相关事件都归类为类型 10，也不能仅凭类型 3 判定存在 RDP 桌面。
 
-关闭远程桌面窗口通常只是断开连接。通过控制台观察会话状态，再重新连接；最后使用「开始 → 用户菜单 → 注销」结束自己的教学会话。断开、重连、注销是不同操作，重连可能复用已有会话。
+在 mstsc 窗口点 Disconnect（断开）：会话保留，`query user` 显示 Disc；再 Connect 重连同一会话；最后点 Log off 注销。断开、重连、注销是不同操作，重连复用已有登录会话。
 
 **任务检查：**比较 SMB 和 RDP 是否产生桌面、服务器端登录类型以及断开连接后的会话状态。
 
 ## Task 5：没有人坐在电脑前，程序如何运行？
 
-打开「任务计划程序 → 任务计划程序库 → WinLab」，查看预置 BatchReport 的「常规」选项卡。观察运行账户，以及「不管用户是否登录都要运行」设置。任务采用 Password 登录方式，仅向教学目录写入一条时间记录。
+打开「任务计划程序 → 任务计划程序库 → WinLab」，查看预置 BatchReport。运行账户是 batchstudent，任务采用 Password 登录方式（已存储凭据以引用形式保存，不显示明文），向 `C:\WinLab-Logon\batch.log` 追加一条时间记录。
 
 ```powershell
 Get-ScheduledTask -TaskPath '\WinLab\' -TaskName 'BatchReport' |
@@ -186,7 +199,7 @@ Start-Service -Name WinLabReport
 
 这些是账户登录权利，不是 `whoami /priv` 中可启用的令牌特权。拒绝登录权利优先于对应的允许登录权利，组成员关系也可能影响结果。
 
-由管理员对专用实验账户 BatchStudent 设置「拒绝作为批处理作业登录」，保持其密码和允许权利不变。运行预置任务，观察任务结果与安全日志；再恢复拒绝策略并重新运行。保留原始配置，禁止影响其他账户。
+由管理员在 secpol.msc 对 batchstudent 设置「拒绝作为批处理作业登录」（SeDenyBatchLogonRight），保持其密码和允许权利不变。运行 BatchReport，观察任务失败与 4625（类型 4，`0xC000015B`）；再移除拒绝策略并重新运行成功。
 
 ```powershell
 secedit /export /cfg C:\WinLab\rights.inf /areas USER_RIGHTS
@@ -209,16 +222,16 @@ Select-String -Path C:\WinLab\rights.inf -Pattern 'SeBatchLogonRight','SeDenyBat
 
 ```cmd
 runas /user:WS01\Alice cmd.exe
-runas /netonly /user:SERVER01\Alice cmd.exe
+runas /netonly /user:WS01\alice cmd.exe
 ```
 
 - `/user`：指定账户命名空间和名称。
 - `/netonly`：保留调用者的本地安全身份，为适用的出站网络身份验证提供另一个凭据上下文。
 - `cmd.exe`：要启动的程序。
 
-在两个新窗口分别运行 `whoami /user`、`whoami /logonid`，然后在第二个窗口访问教学共享 `dir \\SERVER01\Reports`。为避免既有连接干扰，使用预置干净会话。
+在两个新窗口分别运行 `whoami /user`、`whoami /logonid`，然后在第二个窗口访问教学共享 `type \\WS01\Reports\report.txt`。再用错误密码开一个 `/netonly` 窗口：窗口能打开，但访问共享时才失败。
 
-普通 runas 通常在本地验证目标账户并创建相应进程；`/netonly` 对应 NewCredentials 登录语义，本地用户 SID 保持调用者身份。输入的网络凭据通常不会在进程创建时由目标服务器验证，真正访问网络资源时才可能失败。因此窗口打开不能证明远程密码正确。WS01 的类型 9 与 SERVER01 后续的类型 3 是不同机器上的不同事件。
+普通 runas 在本地验证目标账户并创建相应进程；`/netonly` 对应 NewCredentials（类型 9）登录语义，本地用户 SID 保持调用者 labadmin。输入的出站凭据不会在进程创建时验证，真正访问共享时才验证，成功时服务器端形成类型 3。因此窗口打开不能证明出站密码正确。
 
 本地令牌权限不会因指定远程管理员名称而提升。出站凭据也不是所有协议和应用都会使用；不能据此保证任意远程访问成功。
 
@@ -243,13 +256,13 @@ runas /netonly /user:SERVER01\Alice cmd.exe
 
 类型 8 不代表密码必然以明文经过网络。例如应用层可使用 TLS 保护传输，而身份验证包仍收到未散列的密码。类型 11 不是普通工作组 SAM 登录；它涉及域成员机在适用条件下使用缓存登录信息。类型 12、13 不应在本实验中强行制造，留到域环境模块核实。
 
-使用教学观察器比较同一账户的交互、网络、批处理、服务和 NewCredentials 上下文。观察 User SID、AuthenticationId、TokenType、ImpersonationLevel（仅适用于模拟令牌）、SessionId、组属性与出站凭据可用性。不要将登录类型直接等同于令牌类型：一次登录会话可关联多个令牌，网络服务也可能产生或使用不同形式的令牌。日志编号不是权限等级，也不能单独证明 LSASS 中存在某种可提取凭据。
+打开 `logon-inspector`，比较本课实际产生的交互、网络、批处理、服务、NewCredentials、远程交互上下文；类型 0、8、11、12、13 标为概念说明，没有伪造事件。观察 User SID、AuthenticationId、TokenType、ImpersonationLevel（仅适用于模拟令牌）、SessionId、组属性与出站凭据可用性。不要将登录类型直接等同于令牌类型：一次登录会话可关联多个令牌，网络服务也可能产生或使用不同形式的令牌。日志编号不是权限等级，也不能单独证明 LSASS 中存在某种可提取凭据。
 
 **任务检查：**解释类型 8 与网络明文传输的区别，以及为什么类型 9 不能证明远程凭据有效。
 
 ## Task 9：独立调查——同一个名字的四次登录
 
-实验管理员提供四次已知操作的时间窗口：本地控制台登录、SMB 读取、后台任务、远程桌面登录。学员不查看预设答案，使用两台机器的安全日志及实际会话信息完成调查。
+根据本课四次已知操作的时间窗口：alice 交互登录、SMB 读取、后台任务、远程桌面登录，使用安全日志及实际会话信息完成调查。
 
 报告字段：记录机器、时间、事件 ID、目标账户、SID、LogonType、TargetLogonId、身份验证包、源地址（如有）、支持判断的其他证据。对于缺失字段写「未记录」而非猜测。分别说明哪次操作创建了交互桌面，哪次只是服务器端网络上下文，哪次无需用户在场。说明不能从这些证据直接推断的事项，例如具体密码、任意远程访问能力和管理员权限。
 
@@ -257,7 +270,7 @@ runas /netonly /user:SERVER01\Alice cmd.exe
 
 ## Task 10：恢复环境与总结
 
-注销自己的远程桌面会话，关闭教学共享连接，停止专用教学服务，恢复 BatchStudent 的登录权利和任务初始状态。不要清除安全日志。检查实验管理员仍可登录，教学共享与正常任务仍可用。
+在 mstsc 注销 alice 的远程桌面会话；`net use \\WS01\Reports /delete` 关闭共享连接；`Stop-Service WinLabReport` 停止教学服务；确认 batchstudent 的拒绝批处理权利已移除；删除 `C:\WinLab\rights.inf`。不要清除安全日志。确认 labadmin 桌面仍在、共享与 BatchReport 仍可用。
 
 思考：为什么同一 SID 可以对应多个登录会话？为什么一次登录失败不能直接说明密码错误？为什么 `whoami` 无法告诉你所有出站凭据？下一课将专门研究登录会话 LUID、引用生命周期和令牌之间的关系。
 

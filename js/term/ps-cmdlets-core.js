@@ -459,17 +459,29 @@
     } });
   cmdlet({ name: 'Get-Content', module: MGMT, synopsis: 'Gets the content of the item at the specified location.',
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, set: 'Path', alias: ['FullName', 'PSPath'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, TotalCount: { type: 'long', alias: ['First', 'Head'] }, Tail: { type: 'int', alias: ['Last'] }, Raw: { type: 'switch' }, Encoding: {}, Stream: {} },
-    process(ctx, p) {
+    async process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
         const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
+          // Lab 22 loopback SMB: a UNC read uses the server-side
+          // identity of the established connection (or the outbound
+          // credential), not the caller's local token.
+          let smbIdentity = null;
+          if (/^\\\\/.test(path) && WS.sec && WS.sec.accessSmbFromIdentity
+            && WS.context && WS.context.labId === 'windows-logon-types') {
+            const r = await WS.sec.accessSmbFromIdentity(
+              ctx.session.identity || WS.session, path);
+            if (!r.ok) { fsError(ctx, { code: 'AccessDenied' }, path); continue; }
+            smbIdentity = r.identity || null;
+          }
+          const read = fn => smbIdentity ? WS.fs.withIdentity(smbIdentity, fn) : fn();
           if (/^byte$/i.test(String(p.Encoding || ''))) {
-            try { ctx.outMany([...WS.fs.readBytes(path, null, { stream: p.Stream })]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
+            try { ctx.outMany([...await read(() => WS.fs.readBytes(path, null, { stream: p.Stream }))]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
             continue;
           }
           let text;
-          try { text = WS.fs.readFile(path, null, { stream: p.Stream }); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+          try { text = await read(() => WS.fs.readFile(path, null, { stream: p.Stream })); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
           if (p.Raw) { ctx.out(text); continue; }
           let lines = text.split(/\r?\n/);
           if (lines.length && lines[lines.length - 1] === '') lines.pop();
@@ -1850,6 +1862,10 @@
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-winevent',
+        (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId),
+          eventData: WS.evt.list('Security').filter(e => (e.id === 4624 || e.id === 4625) && out.some(o => o.RecordId === e.record)).map(e => e.data || {}) });
       out.sort((a, b) => b.TimeCreated - a.TimeCreated || b.RecordId - a.RecordId);
       if (p.Oldest) out.reverse();
       const sliced = p.MaxEvents ? out.slice(0, p.MaxEvents) : out;
@@ -2189,7 +2205,7 @@
     win32_processor: () => { const inf = WS.sys.info(); return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', { DeviceID: 'CPU0', Name: inf.processorName, Caption: inf.processorCaption, MaxClockSpeed: inf.maxClockSpeed, SocketDesignation: 'None', Manufacturer: 'GenuineIntel', NumberOfCores: inf.cores, NumberOfLogicalProcessors: inf.logicalProcessors, AddressWidth: 64, DataWidth: 64 })]; },
     win32_process: () => procList().sort((a, b) => a.started - b.started || a.pid - b.pid).map(q => { const lv = WS.proc.live(q); return psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Process', { ProcessId: q.pid, Name: q.key === 'idle' ? 'System Idle Process' : q.image, HandleCount: q.handles, WorkingSetSize: Math.round(lv.memKB * 1208), VirtualSize: 2203318222848 + q.threads * 1048576, ParentProcessId: q.ppid, CommandLine: q.protected || q.key === 'idle' || q.key === 'system' ? null : q.cmdLine || q.path, ExecutablePath: q.protected || q.key === 'idle' || q.key === 'system' ? null : q.path, SessionId: q.session, ThreadCount: q.threads, Priority: q.key === 'idle' ? 0 : WS.proc.PRIORITIES[q.priority].base, CreationDate: q.started, CSName: WS.sys.name, Caption: q.key === 'idle' ? 'System Idle Process' : q.image }); }),
     win32_startupcommand: () => WS.proc.startupApps().map(e => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_StartupCommand', { Command: e.command, User: e.location === 'HKCU' ? `${WS.proc.accountDomain()}\\Administrator` : 'Public', Caption: e.name, Name: e.name, Location: e.location === 'HKCU' ? 'HKU\\S-1-5-21-3623811015-3361044348-30300820-500\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' : e.location === 'Startup' ? 'Startup' : 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', UserSID: e.location === 'HKCU' ? 'S-1-5-21-3623811015-3361044348-30300820-500' : 'Public' })),
-    win32_service: () => WS.svc.list().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Service', { ProcessId: s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0, Name: s.name, StartMode: s.startType === 'Automatic' || s.startType === 'AutomaticDelayedStart' ? 'Auto' : s.startType, DelayedAutoStart: s.startType === 'AutomaticDelayedStart', State: s.status, Status: 'OK', DisplayName: s.display, Description: s.description, PathName: s.path, ServiceType: s.serviceType === 'share' ? 'Share Process' : 'Own Process', StartName: s.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + s.logon.replace(/ /g, '') })),
+    win32_service: () => WS.svc.list().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Service', { ProcessId: s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0, Name: s.name, StartMode: s.startType === 'Automatic' || s.startType === 'AutomaticDelayedStart' ? 'Auto' : s.startType, DelayedAutoStart: s.startType === 'AutomaticDelayedStart', State: s.status, Status: 'OK', DisplayName: s.display, Description: s.description, PathName: s.path, ServiceType: s.serviceType === 'share' ? 'Share Process' : 'Own Process', StartName: s.logon === 'Local System' ? 'LocalSystem' : s.logon.includes('\\') ? s.logon : 'NT AUTHORITY\\' + s.logon.replace(/ /g, '') })),
     win32_networkadapterconfiguration: () => WS.net.adapters().map(a => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_NetworkAdapterConfiguration', { DHCPEnabled: a.dhcp, IPAddress: [a.ip, a.linkLocal6.replace(/%\d+$/, '')], DefaultIPGateway: a.gateway ? [a.gateway] : null, DNSDomain: a.dnsSuffix || null, ServiceName: 'netvsc', Description: a.description, Index: 1, IPSubnet: [U.prefixToMask(a.prefix), '64'], DNSServerSearchOrder: a.dnsServers, MACAddress: a.mac.replace(/-/g, ':'), IPEnabled: a.enabled })),
     win32_useraccount: () => WS.sam.users().map(u => ({ name: u.name, domain: WS.sys.name, sid: u.sid, disabled: !u.enabled, full: u.fullName })).map(u => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_UserAccount', { AccountType: 512, Caption: `${u.domain}\\${u.name}`, Domain: u.domain, SID: u.sid, FullName: u.full || '', Name: u.name, Disabled: u.disabled })),
     win32_deviceguard: () => { const st = WS.sec && WS.sec.lsaState ? WS.sec.lsaState() : null;

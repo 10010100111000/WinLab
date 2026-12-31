@@ -1696,8 +1696,30 @@
         WS.netuse.disconnect(d.letter);
       }
     } });
-  cmdlet({ name: 'Get-SmbSession', module: SMB, version: '2.0.0.0', process(ctx) { ctx.throw({ message: 'Get-SmbSession is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Get-SmbSession' }); } });
-  cmdlet({ name: 'Get-SmbConnection', module: SMB, version: '2.0.0.0', process(ctx) { ctx.throw({ message: 'Get-SmbConnection is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Get-SmbConnection' }); } });
+  cmdlet({ name: 'Get-SmbSession', module: SMB, version: '2.0.0.0',
+    process(ctx) {
+      const rows = WS.sec && WS.sec.smbConnections ? WS.sec.smbConnections() : [];
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-smb-session', 'Get-SmbSession',
+        true, ctx.session.identity || WS.session,
+        { sessions: rows.map(c => ({ sessionId: c.sessionId, clientUserName: c.clientUserName,
+          targetLogonId: c.targetLogonId })) });
+      for (const c of rows) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbSession', {
+        SessionId: c.sessionId, ClientComputerName: c.clientComputerName,
+        ClientUserName: c.clientUserName, NumOpens: c.numOpens,
+        Dialect: c.dialect, SecondsExists: 0, SecondsIdle: 0 }));
+    } });
+  cmdlet({ name: 'Get-SmbConnection', module: SMB, version: '2.0.0.0',
+    process(ctx) {
+      const rows = WS.sec && WS.sec.smbConnections ? WS.sec.smbConnections() : [];
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-smb-connection', 'Get-SmbConnection',
+        true, ctx.session.identity || WS.session,
+        { connections: rows.map(c => ({ serverName: c.serverName, shareName: c.shareName,
+          userName: c.userName, sessionId: c.sessionId })) });
+      for (const c of rows) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbConnection', {
+        ServerName: c.serverName, ShareName: c.shareName, UserName: c.userName,
+        Credential: c.userName, Dialect: c.dialect, NumOpens: c.numOpens,
+        ContinuouslyAvailable: false, Encrypted: false, Signed: true }));
+    } });
 
   PS.helpers.accountExists = accountExists;
 })();

@@ -960,6 +960,17 @@
         logonTime: WS.session.logonTime ? new Date(WS.session.logonTime).toLocaleString() : ''
       }];
     }
+    if (WS.sec && WS.sec.rdpSessions) {
+      for (const r of WS.sec.rdpSessions()) {
+        if (rows.some(x => x.id === String(r.sessionId))) continue;
+        rows.push({ user: r.userName, sessionName: r.sessionName, id: String(r.sessionId),
+          state: r.state === 'Active' ? 'Active' : 'Disc', idle: '.',
+          logonTime: new Date(r.logonTime).toLocaleString() });
+      }
+    }
+    if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-user', 'quser', true,
+      (io.session && io.session.identity) || WS.session,
+      { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
     if (!rows.length) {
       io.writeLine('No User exists for *');
       return 1;
@@ -979,7 +990,12 @@
   });
 
   defineNative('query', async (argv, io) => {
-    if (lc(argv[0] || '') !== 'session') {
+    const sub = lc(argv[0] || '');
+    if (sub === 'user') {
+      const q = WS.term.native('quser');
+      return q.run(argv.slice(1), io);
+    }
+    if (sub !== 'session') {
       io.writeLine('QUERY { PROCESS | SESSION | TERMSERVER | USER }');
       return 1;
     }
@@ -988,11 +1004,16 @@
     io.writeLine(' SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE');
     io.writeLine(' services                                    0  Disc');
     io.writeLine('>console           ' + String(user).padEnd(24) + ' 1  Active');
+    if (WS.sec && WS.sec.rdpSessions) for (const r of WS.sec.rdpSessions())
+      io.writeLine(' ' + r.sessionName.padEnd(18) + ' ' + String(r.userName).padEnd(24) + ' '
+        + String(r.sessionId).padEnd(3) + ' ' + (r.state === 'Active' ? 'Active' : 'Disc'));
+    if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-session', 'query session', true,
+      (io.session && io.session.identity) || WS.session, {});
     return 0;
   });
 
   /* ================================================================ hostname / whoami / systeminfo */
-  defineNative('hostname', (argv, io) => { if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, (io.session && io.session.identity) || WS.session); io.writeLine(WS.sys.name); return 0; });
+  defineNative('hostname', (argv, io) => { const id = (io.session && io.session.identity) || WS.session; if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, id); if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('hostname', WS.sys.name, true, id, {}); io.writeLine(WS.sys.name); return 0; });
   const logonGroupNames = new Map([
     ['S-1-1-0', 'Everyone'],
     ['S-1-2-0', 'LOCAL'],
@@ -1017,6 +1038,9 @@
     if (WS.sec && WS.sec.recordPrivilegeQuery) WS.sec.recordPrivilegeQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('whoami', argv.join(' ') || '(none)', true);
     if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('whoami', argv.join(' ') || '(none)', true, identity);
+    if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('whoami', argv.join(' ') || '(none)', true, identity,
+      { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
+        outboundUserName: identity.outboundUserName || null });
     if (WS.sam && WS.sam.note) WS.sam.note('whoami', argv.join(' ') || '(none)', true,
       { principalName: identity.principalName || identity.user || null,
         principalSid: identity.principalSid || null });
@@ -1293,9 +1317,13 @@
   });
 
   defineNative('runas', async (argv, io) => {
-    let user = null, program = null;
+    let user = null, program = null, netonly = false;
     for (const arg of argv) {
-      if (lc(arg).startsWith('/user:')) user = arg.slice(6);
+      const opt = lc(arg);
+      if (opt.startsWith('/user:')) user = arg.slice(6);
+      else if (opt === '/netonly') netonly = true;
+      else if (['/profile', '/noprofile', '/env'].includes(opt)) { /* accepted, no state change */ }
+      else if (opt === '/savecred') { io.writeLine('RUNAS ERROR: /savecred is not supported in WinLab.'); return 1; }
       else if (arg.startsWith('/')) { io.writeLine(`RUNAS ERROR: Invalid option: ${arg}`); return 1; }
       else program = arg;
     }
@@ -1318,8 +1346,34 @@
       return 1;
     }
     if (seclogon && seclogon.status !== 'Running' && WS.svc.start) WS.svc.start('seclogon');
-    const response = await WS.sec.lsaLogon({ username: name, password, caller,
-      packageName: 'Negotiate', logonProcess: 'seclogon' });
+    if (netonly) {
+      // NewCredentials (9): local identity stays the caller; the
+      // outbound credential is not verified until a network access.
+      const response = WS.sec.newCredentialsLogon({ username: name, password, caller });
+      const identity = response.identity;
+      const kind = /powershell/i.test(program) ? 'ps' : 'cmd';
+      const appId = kind === 'ps' ? 'powershell' : 'cmd';
+      const titleMatch = /\/k\s+title\s+(.+)$/i.exec(program);
+      if (WS.apps.get(appId)) WS.apps.launch(appId, { identity, profile: kind, cmdLine: program,
+        title: titleMatch ? titleMatch[1].trim() : undefined,
+        parentPid: io.session && io.session.pid ? io.session.pid : undefined });
+      else { io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
+      return 0;
+    }
+    const response = WS.context && WS.context.labId === 'windows-logon-types'
+      ? await WS.sec.logonTypeLogon({ username: name, password, caller, typeName: 'Interactive',
+          packageName: 'Negotiate', logonProcess: 'seclogon',
+          processName: 'C:\\Windows\\System32\\svchost.exe', desktop: true,
+          source: 'runas', related: { program } })
+      : await WS.sec.lsaLogon({ username: name, password, caller,
+          packageName: 'Negotiate', logonProcess: 'seclogon' });
+    if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('runas', name, response.ok,
+      response.ok ? response.identity : caller,
+      { code: response.ok ? null : response.code, targetName: name,
+        targetSid: response.ok ? response.identity.principalSid : null,
+        logonType: 2, logonTypeName: 'Interactive', tokenIssued: !!response.ok,
+        callerName: caller.principalName || caller.user || null,
+        callerAuthenticationId: caller.authenticationId || null });
     if (!response.ok) {
       const disabled = response.code === 'ACCOUNT_DISABLED';
       const denied = response.code === 'LogonTypeDenied' || response.code === 'LogonTypeNotAllowed';
@@ -1941,6 +1995,31 @@
     const dev = args[0] && /^([a-z]:|\*)$/i.test(args[0]) ? args[0] : null;
     const remote = args.find(a => /^\\\\/.test(a));
     if (remote && !del) {
+      // Lab 22 loopback SMB: authenticate as the named local account
+      // (Network logon, type 3) before any drive mapping is created.
+      const parts = NU.uncParts(remote);
+      if (parts && NU.isLocalServer(parts.server)
+        && WS.context && WS.context.labId === 'windows-logon-types' && WS.sec.connectSmbShare) {
+        const caller = (io.session && io.session.identity) || WS.session;
+        const userFlag = flag(/^\/user:/i);
+        const username = userFlag ? userFlag.slice(6)
+          : (caller.outboundUserName || caller.principalName || caller.user);
+        let password = args.find(a => a !== remote && a !== dev && !a.startsWith('/'));
+        if (!password || password === '*')
+          password = await io.readLine({ prompt: `Enter the password for ${username}:`, secure: true });
+        if (password == null) return 1;
+        const r = await WS.sec.connectSmbShare({ caller, share: parts.share, username, password });
+        if (!r.ok) return netErr(io, r.code === 'AccessDenied'
+          ? 'Access is denied.' : 'The user name or password is incorrect.',
+          r.code === 'AccessDenied' ? 5 : 1326);
+        if (dev) {
+          const letter = dev === '*' ? '*' : dev.replace(/:$/, '');
+          const mapped = NU.connect(letter, remote, { persistent: pers ? /yes$/i.test(pers) : NU.remember });
+          if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
+          if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${remote}.`);
+        }
+        return netOk(io);
+      }
       return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember);
     }
     if (del) {
@@ -1957,6 +2036,14 @@
       }
       const target = dev || remote;
       const d = dev ? NU.get(dev) : NU.list().find(x => x.remote.toLowerCase() === String(remote).toLowerCase());
+      if (remote && WS.context && WS.context.labId === 'windows-logon-types' && WS.sec.closeSmbShare) {
+        const parts = NU.uncParts(remote);
+        const closed = parts ? WS.sec.closeSmbShare({ share: parts.share,
+          caller: (io.session && io.session.identity) || WS.session }) : { ok: false };
+        if (d) NU.disconnect(d.letter);
+        if (closed.ok || d) { io.writeLine(`${target} was deleted successfully.\n`); return 0; }
+        return netErr(io, 'The network connection could not be found.', 2250);
+      }
       if (!target || !d) return netErr(io, 'The network connection could not be found.', 2250);
       NU.disconnect(d.letter);
       io.writeLine(`${target} was deleted successfully.\n`);
@@ -3270,7 +3357,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

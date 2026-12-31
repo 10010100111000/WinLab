@@ -393,7 +393,17 @@
       return 0;
     },
     cls() { if (this.console && this.console.clear) this.console.clear(); return 0; },
-    dir(args, rest, o) { return dirListing(this, args, o); },
+    async dir(args, rest, o) {
+      const unc = args.find(a => /^\\\\/.test(a.replace(/^"|"$/g, '')));
+      if (unc && WS.sec.accessSmbFromIdentity
+        && WS.context && WS.context.labId === 'windows-logon-types') {
+        const r = await WS.sec.accessSmbFromIdentity(this.identity || WS.session,
+          unc.replace(/^"|"$/g, ''));
+        if (!r.ok) { o.line('Access is denied.'); return 1; }
+        if (r.identity) return WS.fs.withIdentity(r.identity, () => dirListing(this, args, o));
+      }
+      return dirListing(this, args, o);
+    },
     echo(args, rest, o) {
       const t = rest.replace(/^\s/, '');
       if (/^\.\s*$/.test(rest) || rest === '.') { o.line(''); return 0; }
@@ -483,12 +493,22 @@
       try { WS.fs.rename(this.full(args[0]), args[1]); } catch (e) { o.line('A duplicate file name exists, or the file\ncannot be found.'); return 1; }
       return 0;
     },
-    type(args, rest, o) {
+    async type(args, rest, o) {
       if (!args.length) { o.line('The syntax of the command is incorrect.'); return 1; }
       for (const a of args) {
+        let smbIdentity = null;
+        if (/^\\\\/.test(a) && WS.sec.accessSmbFromIdentity
+          && WS.context && WS.context.labId === 'windows-logon-types') {
+          const r = await WS.sec.accessSmbFromIdentity(this.identity || WS.session, a);
+          if (!r.ok) { o.line('Access is denied.'); return 1; }
+          smbIdentity = r.identity || null;
+        }
         const p = this.full(a);
         if (WS.fs.isDir(p)) { o.line('Access is denied.'); return 1; }
-        try { const t = WS.fs.readFile(p); o.out(t.endsWith('\n') ? t.replace(/\r\n/g, '\n') : t.replace(/\r\n/g, '\n') + '\n'); }
+        try { const t = smbIdentity
+            ? await WS.fs.withIdentity(smbIdentity, () => WS.fs.readFile(p))
+            : WS.fs.readFile(p);
+          o.out(t.endsWith('\n') ? t.replace(/\r\n/g, '\n') : t.replace(/\r\n/g, '\n') + '\n'); }
         catch (e) { return fsErr(o, e, true); }
       }
       return 0;
