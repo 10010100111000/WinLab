@@ -1,0 +1,33 @@
+/* Task Scheduler (taskschd.msc) */
+.ts{display:flex;flex-direction:column;height:100%;background:#fff;color:#1b1b1b;font-size:12px}
+.ts-main{flex:1;display:flex;min-height:0}
+.ts-tree{width:230px;overflow:auto;border-right:1px solid #d9d9d9;padding:4px 0;white-space:nowrap}
+.ts-node{padding:2px 6px;cursor:default}
+.ts-node.sel{background:#cce8ff}
+.ts-root{font-weight:600}
+.ts-center{flex:1;display:flex;flex-direction:column;min-width:0}
+.ts-list{flex:1;overflow:auto;border-bottom:1px solid #d9d9d9}
+.ts-row{display:flex;gap:8px;padding:2px 6px;cursor:default;white-space:nowrap}
+.ts-row.sel{background:#cce8ff}
+.ts-head{font-weight:600;border-bottom:1px solid #e5e5e5;position:sticky;top:0;background:#fff}
+.ts-c-name{width:170px;overflow:hidden;text-overflow:ellipsis}
+.ts-c-state{width:70px}
+.ts-c-trig{width:150px;overflow:hidden;text-overflow:ellipsis}
+.ts-c-next,.ts-c-last{width:150px}
+.ts-c-result{width:100px}
+.ts-c-author{flex:1;overflow:hidden;text-overflow:ellipsis}
+.ts-detail{height:190px;display:flex;flex-direction:column}
+.ts-tabs{display:flex;gap:2px;padding:4px 6px 0;border-bottom:1px solid #d9d9d9}
+.ts-tab{border:1px solid #d9d9d9;border-bottom:none;background:#f3f3f3;padding:3px 12px;cursor:pointer;font:inherit}
+.ts-tab.sel{background:#fff;font-weight:600}
+.ts-tabbody{flex:1;overflow:auto;padding:8px 10px;line-height:1.7}
+.ts-hist{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ts-actions{width:170px;border-left:1px solid #d9d9d9;padding:6px;display:flex;flex-direction:column;gap:4px;background:#fafafa}
+.ts-act-head{font-weight:600;padding:2px 4px}
+.ts-act{text-align:left;border:1px solid transparent;background:none;padding:3px 6px;cursor:pointer;font:inherit}
+.ts-act:hover{border-color:#99d1ff;background:#e5f3ff}
+.ts-status{padding:3px 8px;border-top:1px solid #e5e5e5;color:#444}
+.ts-form{display:flex;flex-direction:column;gap:8px}
+.ts-formrow{display:flex;align-items:center;gap:8px}
+.ts-formrow>span{width:170px}
+.ts-field{flex:1;padding:3px 6px;border:1px solid #d0d0d0;font:inherit}

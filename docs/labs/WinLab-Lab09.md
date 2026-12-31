@@ -1,7 +1,7 @@
 # Lab 09：Windows 计划任务
 
 **标签：** Windows 基础、系统管理、安全评估  
-**参考环境：** Windows Server 2025 Desktop Experience，Windows PowerShell 5.1  
+**参考环境：** Windows 11 Pro，Windows PowerShell 5.1  
 **建议时间：** 90–120 分钟
 
 每天凌晨生成报表、用户登录时启动办公软件、计算机空闲时执行维护，这些工作不需要管理员每天打开命令提示符手动执行。Windows 的任务计划程序（Task Scheduler）负责根据预先保存的任务定义安排这些工作。
@@ -10,18 +10,19 @@
 
 ## 实验环境
 
-本课独立初始化，不要求保留前一课的文件。SERVER01 为工作组计算机；Alice 是本地管理员，Bob 是普通用户。Alice 使用提升后的 Windows PowerShell 执行管理操作；Bob 使用自己的普通交互登录会话。任务计划程序服务正常运行。所有可修改对象限定在 `\WinLab\` 任务文件夹和 `C:\WinLab-Tasks` 目录内。
+本课独立初始化，不要求保留前一课的文件。WS01 为工作组计算机；labadmin 是本地管理员，bob 是普通用户。labadmin 使用提升后的 Windows PowerShell 执行管理操作；bob 使用自己的普通交互登录会话。任务计划程序服务正常运行。所有可修改对象限定在 `\WinLab\` 任务文件夹和 `C:\WinLab-Tasks` 目录内。
 
 实验预置如下对象：
 
 | 对象 | 配置 |
 |---|---|
-| `\WinLab\DailyReport` | 每天 09:00，运行主体 Alice，仅在 Alice 登录时运行，普通运行级别 |
+| `\WinLab\DailyReport` | 每天 09:00，运行主体 labadmin，仅在 labadmin 登录时运行，普通运行级别 |
 | `\WinLab\MaintenanceReport` | 每天 03:00，运行主体 SYSTEM，受保护的无害记录程序 |
-| `C:\WinLab-Tasks\Daily` | Alice 可修改，Bob 可读取，不可修改 |
-| `C:\WinLab-Tasks\Maintenance` | SYSTEM 和 Administrators 可修改，Bob 可读取，不可修改 |
+| `\WinLab\InventoryCheck` | 每天 07:15，运行主体 SYSTEM，独立调查对象（Task 9） |
+| `C:\WinLab-Tasks\Daily` | labadmin 可修改，bob 可读取，不可修改 |
+| `C:\WinLab-Tasks\Maintenance` | SYSTEM 和 Administrators 可修改，bob 可读取，不可修改 |
 
-DailyReport 的操作为 `C:\Windows\System32\cmd.exe`，参数 `/d /c "echo %DATE% %TIME% >> C:\WinLab-Tasks\Daily\report.log"`，起始位置 `C:\WinLab-Tasks\Daily`。MaintenanceReport 使用同样的记录方式，但输出到 Maintenance 目录。任务历史记录已启用。预置任务没有待执行实例；允许按需运行；没有空闲、电源或网络条件阻止本课操作。预置任务 DACL 允许 Alice 的提升令牌管理任务，Bob 可以读取定义但不能运行或修改。父任务文件夹也允许 Bob 枚举。
+DailyReport 的操作为 `C:\Windows\System32\cmd.exe`，参数 `/d /c "echo %DATE% %TIME% >> C:\WinLab-Tasks\Daily\report.log"`，起始位置 `C:\WinLab-Tasks\Daily`。MaintenanceReport 使用同样的记录方式，但输出到 Maintenance 目录。任务历史记录已启用。预置任务没有待执行实例；允许按需运行；没有空闲、电源或网络条件阻止本课操作。预置任务 DACL 允许 labadmin 的提升令牌管理任务，bob 可以读取定义但不能运行或修改。父任务文件夹也允许 bob 枚举。
 
 以下输出均为教学示例，时间、PID、账户显示格式和本地化文本以实际环境为准。
 
@@ -83,7 +84,7 @@ $t.Triggers | Format-List *
 示例：
 
 ```text
-UserId    : SERVER01\Alice
+UserId    : WS01\labadmin
 LogonType : Interactive
 RunLevel  : Limited
 
@@ -108,7 +109,7 @@ XML 中的 Principals、Triggers、Actions、Settings 分别描述运行主体�
 
 ## Task 3：手动运行与执行结果
 
-先确认 Alice 已登录。选择 DailyReport，右键单击“运行”。任务可能在列表刷新前已经执行完毕，因此不一定能观察到“正在运行”。
+先确认 labadmin 已登录。选择 DailyReport，右键单击“运行”。任务可能在列表刷新前已经执行完毕，因此不一定能观察到“正在运行”。
 
 也可以使用：
 
@@ -139,7 +140,7 @@ Get-Content C:\WinLab-Tasks\Daily\report.log
 
 ## Task 4：创建自己的任务，区分触发器与操作
 
-在 WinLab 文件夹右侧选择“创建任务”（不是必须使用“创建基本任务”）。名称填写 `PracticeReport`，运行账户选择 Alice，选择“只在用户登录时运行”，不勾选“使用最高权限运行”。
+在 WinLab 文件夹右侧选择“创建任务”（不是必须使用“创建基本任务”）。名称填写 `PracticeReport`，运行账户选择 labadmin，选择“只在用户登录时运行”，不勾选“使用最高权限运行”。
 
 在“触发器”中新建一个每天运行的触发器，开始时间设置为未来的某个时间。在“操作”中新建“启动程序”：
 
@@ -156,7 +157,7 @@ $a = New-ScheduledTaskAction -Execute 'C:\Windows\System32\cmd.exe' `
     -Argument '/d /c "echo practice >> C:\WinLab-Tasks\Daily\practice.log"' `
     -WorkingDirectory 'C:\WinLab-Tasks\Daily'
 $g = New-ScheduledTaskTrigger -Daily -At 9am
-$p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\Alice" `
+$p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\labadmin" `
     -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName 'PracticeReport' -TaskPath '\WinLab\' `
     -Action $a -Trigger $g -Principal $p
@@ -206,11 +207,11 @@ Get-ScheduledTask -TaskPath '\WinLab\' | ForEach-Object {
 
 RunLevel 的 Limited 和 Highest 分别表示普通运行级别和该主体可用的最高运行级别。回顾 Lab 06：Highest 不会让普通用户凭空获得管理员身份。对 SYSTEM 等内置服务账户，运行级别设置不具有普通管理员双令牌的同样含义。
 
-使用 PracticeReport 做身份实验：将操作参数临时改为 `/d /c "whoami /all > C:\WinLab-Tasks\Daily\identity.txt"`，先不勾选“使用最高权限运行”，保存、运行并查看 identity.txt。然后勾选该选项，重新保存并运行，再比较文件中的用户 SID、Administrators 组属性、特权和完整性级别。保存前一份输出供比较。实验要求 Alice 是启用管理员审批模式的普通管理员账户，而非默认特殊配置的内置 Administrator。
+使用 PracticeReport 做身份实验：将操作参数临时改为 `/d /c "whoami /all > C:\WinLab-Tasks\Daily\identity.txt"`，先不勾选“使用最高权限运行”，保存、运行并查看 identity.txt。然后勾选该选项，重新保存并运行，再比较文件中的用户 SID、Administrators 组属性、特权和完整性级别。保存前一份输出供比较。实验要求 labadmin 是启用管理员审批模式的普通管理员账户，而非默认特殊配置的内置 Administrator。
 
 预期用户 SID 相同，普通和提升令牌的组属性、完整性级别等存在差异。若不符合预期，检查 UAC 策略和任务主体，不要根据勾选框直接推断令牌内容。恢复 PracticeReport 原始操作和 Limited 设置。
 
-**练习：** 说明为什么 Alice 提交运行请求不代表 MaintenanceReport 会以 Alice 身份运行；解释任务运行级别和运行账户的区别。
+**练习：** 说明为什么 labadmin 提交运行请求不代表 MaintenanceReport 会以 labadmin 身份运行；解释任务运行级别和运行账户的区别。
 
 ## Task 6：任务状态、实例和进程
 
@@ -237,7 +238,7 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 
 ## Task 7：任务权限与文件权限
 
-切换到 Bob 的普通登录会话，先执行 `whoami` 确认身份，再查询 MaintenanceReport：
+切换到 bob 的普通登录会话，先执行 `whoami` 确认身份，再查询 MaintenanceReport：
 
 ```cmd
 schtasks /query /tn "\WinLab\MaintenanceReport" /fo LIST /v
@@ -245,7 +246,7 @@ schtasks /run /tn "\WinLab\MaintenanceReport"
 icacls C:\WinLab-Tasks\Maintenance
 ```
 
-预设权限下，查询成功，运行请求因权限不足被拒绝。目录 ACL 显示 Bob 只有读取权限。尝试在该教学目录创建一个无害的 `bob-test.txt`，预期失败。不要修改系统任务文件或系统目录。
+预设权限下，查询成功，运行请求因权限不足被拒绝。目录 ACL 显示 bob 只有读取权限。尝试在该教学目录创建一个无害的 `bob-test.txt`，预期失败。不要修改系统任务文件或系统目录。
 
 这涉及三个独立问题：
 
@@ -266,11 +267,11 @@ $r.GetSecurityDescriptor(4)
 
 对于安全评估，先记录主体、操作、工作目录、参数中引用的文件和相应 ACL。单凭 SYSTEM、Highest 或任务名称不能判定存在提权漏洞。也不能因为程序文件不可写，就断言所有依赖都不可写。本课仅分析预设对象，不执行高权限任务劫持。
 
-**练习：** 写出 Bob 能读取任务但不能运行任务的证据；区分任务 DACL 与 Maintenance 目录 DACL。
+**练习：** 写出 bob 能读取任务但不能运行任务的证据；区分任务 DACL 与 Maintenance 目录 DACL。
 
 ## Task 8：任务历史与故障调查
 
-切回 Alice。在事件查看器中展开“应用程序和服务日志 → Microsoft → Windows → TaskScheduler → Operational”。如果日志未启用，管理员可在该日志上右键选择“启用日志”。启用日志不会补回过去未记录的事件。
+切回 labadmin。在事件查看器中展开“应用程序和服务日志 → Microsoft → Windows → TaskScheduler → Operational”。如果日志未启用，管理员可在该日志上右键选择“启用日志”。启用日志不会补回过去未记录的事件。
 
 ```powershell
 Get-WinEvent -FilterHashtable @{
@@ -318,7 +319,7 @@ Unregister-ScheduledTask -TaskPath '\WinLab\' -TaskName 'PracticeReport' -Confir
 - 调度器根据模拟时钟计算触发时间，区分任务启用、触发器启用、按需启动和运行条件；支持至少 IgnoreNew 实例策略。时间推进不得依赖真实等待一天。
 - 运行请求与实例创建分离。实例关联任务标识、实例 ID、开始结束时间、进程及操作结果。执行无害命令应通过现有进程与文件模型产生实际状态变化，而非固定回显。
 - 通过登录会话与令牌模型选择主体。Interactive 无对应会话时不能假装成功；Limited/Highest 使用既有 UAC 模型，普通账户不得因此成为管理员。未实现的 Password/S4U 行为明确标为未支持，不伪造凭据或登录结果。
-- 任务文件夹及任务对象的访问检查与文件 ACL 分离；任务运行时对文件的访问仍使用实际进程令牌。预置 Bob 读任务、不能运行或修改的权限需要真实检查。
+- 任务文件夹及任务对象的访问检查与文件 ACL 分离；任务运行时对文件的访问仍使用实际进程令牌。预置 bob 读任务、不能运行或修改的权限需要真实检查。
 - 事件日志由实例状态变化产生；日志关闭时不补录。结果代码、时间、文件输出应能够交叉验证。
 - 预置 InventoryCheck 使用受保护目录、无害记录操作和明确的 ACL；任务答案从初始化状态推导，不依赖写死的显示文本。
 
@@ -330,9 +331,9 @@ Unregister-ScheduledTask -TaskPath '\WinLab\' -TaskName 'PracticeReport' -Confir
 | 注册 | PracticeReport 实际存在；重复注册未指定覆盖时不静默替换 |
 | 执行 | 每次完成后日志追加；禁用任务不产生实例或文件变化 |
 | 触发器 | 禁用触发器不自动触发；允许按需启动时仍可手动运行 |
-| 身份 | Limited/Highest 的 Alice SID 一致且令牌属性符合策略；Bob 不会因 Highest 获得管理员权限 |
+| 身份 | Limited/Highest 的 labadmin SID 一致且令牌属性符合策略；bob 不会因 Highest 获得管理员权限 |
 | 实例 | IgnoreNew 不创建第二个并行实例；结束实例不删除定义 |
-| 权限 | Bob 可查询但不可运行或修改 MaintenanceReport；文件写入也被独立拒绝 |
+| 权限 | bob 可查询但不可运行或修改 MaintenanceReport；文件写入也被独立拒绝 |
 | 故障 | 不存在的程序不能产生成功业务输出；恢复配置后正常执行 |
 | 历史 | 事件与实例、时间和结果一致；关闭日志不产生新历史 |
 | 清理 | 删除 PracticeReport 后查询失败，预置任务和输出文件不受影响 |

@@ -913,3 +913,174 @@ test('Lab 08 registry', async ({ page }) => {
   await expect(aliceCmd).toContainText(/Count\s+REG_DWORD\s+0x7/);
   await check(page, 'complete');
 });
+
+/* Lab 09 expected values per Microsoft docs: schtasks /query /fo LIST /v
+ * fields (TaskName/Status/Logon Mode/Last Result/Task To Run/Run As
+ * User), Get-ScheduledTask Principal LogonType Interactive vs
+ * ServiceAccount and RunLevel Limited/Highest, LastTaskResult 0 on
+ * success and 0x80070002 for a missing program, TaskScheduler
+ * Operational events 100/102/200/201. */
+test('Lab 09 scheduled tasks', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-scheduled-tasks');
+  await openPowerShell(page);
+
+  // Task 1: GUI folder/list + schtasks verbose + Schedule service
+  await runPs(page, 'taskschd.msc');
+  const tsWin = page.locator('.win:visible').filter({ hasText: /Task Scheduler/ }).last();
+  await expect(tsWin).toBeVisible({ timeout: 30_000 });
+  await expect(tsWin.locator('.ts-list')).toContainText('DailyReport', { timeout: 30_000 });
+  await expect(tsWin.locator('.ts-list')).toContainText('MaintenanceReport');
+  await expect(tsWin.locator('.ts-list')).toContainText('Ready');
+  let out = await runPs(page, 'schtasks /query /tn "\\WinLab\\DailyReport" /fo LIST /v; sc.exe query Schedule');
+  expect(out).toContain('TaskName:');
+  expect(out).toContain('\\WinLab\\DailyReport');
+  expect(out).toContain('Status:');
+  expect(out).toContain('Ready');
+  expect(out).toContain('Logon Mode:');
+  expect(out).toContain('Interactive only');
+  expect(out).toMatch(/STATE\s+:\s+4\s+RUNNING/);
+  await check(page, 'Task 2');
+
+  // Task 2: definition via cmdlets + XML
+  out = await runPs(page, "$t = Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'DailyReport'; $t | Select-Object TaskName, TaskPath, State; $t.Principal | Format-List UserId, LogonType, RunLevel; $t.Actions | Format-List Execute, Arguments, WorkingDirectory; $t.Triggers | Format-List *");
+  expect(out).toContain('WS01\\labadmin');
+  expect(out).toContain('Interactive');
+  expect(out).toContain('Limited');
+  expect(out).toContain('C:\\Windows\\System32\\cmd.exe');
+  expect(out).toContain('report.log');
+  out = await runPs(page, 'schtasks /query /tn "\\WinLab\\DailyReport" /xml');
+  expect(out).toContain('<Principals>');
+  expect(out).toContain('<LogonType>Interactive</LogonType>');
+  await check(page, 'Task 3');
+
+  // Task 3: run once from GUI, once via schtasks; append + result 0
+  await tsWin.locator('.ts-row').filter({ hasText: 'DailyReport' }).first().click();
+  await tsWin.locator('.ts-run').click();
+  await expect.poll(async () =>
+    (await runPs(page, '(Get-Content C:\\WinLab-Tasks\\Daily\\report.log).Count')),
+    { timeout: 60_000 }).toContain('1');
+  out = await runPs(page, 'schtasks /run /tn "\\WinLab\\DailyReport"');
+  expect(out).toContain('SUCCESS: Attempted to run the scheduled task');
+  await expect.poll(async () =>
+    (await runPs(page, '(Get-Content C:\\WinLab-Tasks\\Daily\\report.log).Count')),
+    { timeout: 60_000 }).toContain('2');
+  out = await runPs(page, "Get-ScheduledTaskInfo -TaskPath '\\WinLab\\' -TaskName 'DailyReport' | Format-List LastRunTime, LastTaskResult, NextRunTime, NumberOfMissedRuns");
+  expect(out).toMatch(/LastTaskResult\s+:\s+0/);
+  await check(page, 'Task 4');
+
+  // Task 4: create PracticeReport in the GUI, run, trigger vs task disable
+  await tsWin.locator('.ts-create').click();
+  const dlg = page.locator('.dlg:visible').last();
+  await expect(dlg).toContainText('Create Task', { timeout: 30_000 });
+  await dlg.locator('.ts-f-name').fill('PracticeReport');
+  await dlg.locator('.ts-f-args').fill('/d /c "echo practice >> C:\\WinLab-Tasks\\Daily\\practice.log"');
+  await dlg.locator('.ts-f-dir').fill('C:\\WinLab-Tasks\\Daily');
+  await dlg.getByRole('button', { name: /^(OK|确定)$/ }).click();
+  await expect(tsWin.locator('.ts-list')).toContainText('PracticeReport', { timeout: 30_000 });
+  out = await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'; Start-Sleep -Milliseconds 500; Get-Content C:\\WinLab-Tasks\\Daily\\practice.log");
+  expect(out).toContain('practice');
+  out = await runPs(page, "$g = New-ScheduledTaskTrigger -Daily -At '09:00'; $g.Enabled = $false; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Trigger $g | Out-Null; (Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport').Triggers.Enabled");
+  expect(out).toContain('False');
+  out = await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'; $g = New-ScheduledTaskTrigger -Daily -At '09:00'; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Trigger $g | Out-Null; Disable-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' | Select-Object TaskName, State");
+  expect(out).toContain('Disabled');
+  out = await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  expect(out).toContain('disabled');
+  out = await runPs(page, "Enable-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' | Select-Object TaskName, State");
+  expect(out).toContain('Ready');
+  await check(page, 'Task 5');
+
+  // Task 5: Limited vs Highest identity, restore
+  out = await runPs(page, "Get-ScheduledTask -TaskPath '\\WinLab\\' | ForEach-Object { [pscustomobject]@{ Task = $_.TaskName; User = $_.Principal.UserId; LogonType = $_.Principal.LogonType; RunLevel = $_.Principal.RunLevel } } | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toContain('MaintenanceReport');
+  expect(out).toContain('ServiceAccount');
+  const whoamiAction = "$a = New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\cmd.exe' -Argument '/d /c \"whoami /all > C:\\WinLab-Tasks\\Daily\\identity.txt\"' -WorkingDirectory 'C:\\WinLab-Tasks\\Daily'; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Action $a | Out-Null";
+  await runPs(page, whoamiAction);
+  await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  await expect.poll(async () =>
+    (await runPs(page, 'Get-Content C:\\WinLab-Tasks\\Daily\\identity.txt')),
+    { timeout: 60_000 }).toContain('S-1-16-8192');
+  out = await runPs(page, 'Get-Content C:\\WinLab-Tasks\\Daily\\identity.txt');
+  expect(out).toContain('deny only');
+  await runPs(page, "$p = New-ScheduledTaskPrincipal -UserId 'WS01\\labadmin' -LogonType Interactive -RunLevel Highest; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Principal $p | Out-Null; Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  await expect.poll(async () =>
+    (await runPs(page, 'Get-Content C:\\WinLab-Tasks\\Daily\\identity.txt')),
+    { timeout: 60_000 }).toContain('S-1-16-12288');
+  out = await runPs(page, "$a = New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\cmd.exe' -Argument '/d /c \"echo practice >> C:\\WinLab-Tasks\\Daily\\practice.log\"' -WorkingDirectory 'C:\\WinLab-Tasks\\Daily'; $p = New-ScheduledTaskPrincipal -UserId 'WS01\\labadmin' -LogonType Interactive -RunLevel Limited; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Action $a -Principal $p | Out-Null; (Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport').Principal.RunLevel");
+  expect(out).toContain('Limited');
+  await check(page, 'Task 6');
+
+  // Task 6: running instance, IgnoreNew, stop keeps definition
+  await runPs(page, "$a = New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -Argument '-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 30\"' -WorkingDirectory 'C:\\WinLab-Tasks\\Daily'; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Action $a | Out-Null; Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  await expect.poll(async () =>
+    (await runPs(page, "(Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport').State")),
+    { timeout: 60_000 }).toContain('Running');
+  out = await runPs(page, "Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" | Select-Object ProcessId, ParentProcessId, SessionId, CommandLine | Format-List | Out-String -Width 300");
+  expect(out).toContain('Start-Sleep');
+  await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  out = await runPs(page, "@(Get-CimInstance Win32_Process -Filter \"Name = 'powershell.exe'\" | Where-Object { $_.CommandLine -like '*Start-Sleep*' }).Count");
+  expect(out).toMatch(/\b1\b/);
+  await runPs(page, "Stop-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  await expect.poll(async () =>
+    (await runPs(page, "(Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport').State")),
+    { timeout: 60_000 }).toContain('Ready');
+  await runPs(page, "$a = New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\cmd.exe' -Argument '/d /c \"echo practice >> C:\\WinLab-Tasks\\Daily\\practice.log\"' -WorkingDirectory 'C:\\WinLab-Tasks\\Daily'; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Action $a | Out-Null");
+  await check(page, 'Task 7');
+
+  // Task 7: bob can query, cannot run, cannot write; COM SDDL as admin
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\bob "cmd.exe /d /k title WinLab-BobTasks"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  const bobCmd = termWindow(page, 'WinLab-BobTasks');
+  await expect(bobCmd).toBeVisible({ timeout: 30_000 });
+  await typeIn(page, 'WinLab-BobTasks', 'whoami & schtasks /query /tn "\\WinLab\\MaintenanceReport" /fo LIST /v');
+  await expect(bobCmd).toContainText('ws01\\bob', { timeout: 30_000 });
+  await expect(bobCmd).toContainText('MaintenanceReport');
+  await typeIn(page, 'WinLab-BobTasks', 'schtasks /run /tn "\\WinLab\\MaintenanceReport" & icacls C:\\WinLab-Tasks\\Maintenance & echo x > C:\\WinLab-Tasks\\Maintenance\\bob-test.txt');
+  await expect(bobCmd).toContainText('ERROR: Access is denied.', { timeout: 30_000 });
+  await expect(bobCmd).toContainText(/BUILTIN\\Users:.*\(RX\)/);
+  out = await runPs(page, "$s = New-Object -ComObject 'Schedule.Service'; $s.Connect(); $r = $s.GetFolder('\\WinLab').GetTask('MaintenanceReport'); $r.GetSecurityDescriptor(4)");
+  expect(out).toContain('D:');
+  expect(out).toContain('BA');
+  await check(page, 'Task 8');
+
+  // Task 8: history events, missing program, restore
+  out = await runPs(page, "Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 100,102,200,201; StartTime = (Get-Date).AddMinutes(-30) } | Select-Object TimeCreated, Id, Message | Format-Table -AutoSize | Out-String -Width 300");
+  expect(out).toContain('100');
+  expect(out).toContain('201');
+  await runPs(page, "$a = New-ScheduledTaskAction -Execute 'C:\\WinLab-Tasks\\Daily\\missing.exe' -WorkingDirectory 'C:\\WinLab-Tasks\\Daily'; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Action $a | Out-Null; Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  await expect.poll(async () =>
+    (await runPs(page, "(Get-ScheduledTaskInfo -TaskPath '\\WinLab\\' -TaskName 'PracticeReport').LastTaskResult")),
+    { timeout: 60_000 }).toContain('2147942402');
+  await runPs(page, "$a = New-ScheduledTaskAction -Execute 'C:\\Windows\\System32\\cmd.exe' -Argument '/d /c \"echo practice >> C:\\WinLab-Tasks\\Daily\\practice.log\"' -WorkingDirectory 'C:\\WinLab-Tasks\\Daily'; Set-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Action $a | Out-Null; Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  await expect.poll(async () =>
+    (await runPs(page, "(Get-ScheduledTaskInfo -TaskPath '\\WinLab\\' -TaskName 'PracticeReport').LastTaskResult")),
+    { timeout: 60_000 }).toMatch(/\b0\b/);
+  await check(page, 'Task 9');
+
+  // Task 9: investigate InventoryCheck, run it, delete PracticeReport
+  out = await runPs(page, "Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'InventoryCheck' | Format-List TaskName, TaskPath, State; (Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'InventoryCheck').Principal | Format-List UserId, LogonType, RunLevel");
+  expect(out).toContain('InventoryCheck');
+  expect(out).toContain('SYSTEM');
+  // SYSTEM task: filtered admin token cannot run it; elevate first
+  await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+  await psWin.locator('.term-kbd').press('Enter');
+  const uacYes9 = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(uacYes9).toBeVisible({ timeout: 30_000 });
+  await uacYes9.click();
+  const elevWin9 = termWindow(page, /Administrator:.*PowerShell/);
+  await expect(elevWin9).toBeVisible({ timeout: 30_000 });
+  await typeInWin(elevWin9, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'InventoryCheck'");
+  await expect.poll(async () =>
+    (await runPs(page, 'Get-Content C:\\WinLab-Tasks\\Inventory\\inventory.log')),
+    { timeout: 60_000 }).toMatch(/\d{1,2}\/\d{1,2}\/\d{4}/);
+  await runPs(page, "Unregister-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport' -Confirm:$false");
+  out = await runPs(page, "Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'PracticeReport'");
+  expect(out).toContain('No MSFT_ScheduledTask objects found');
+  out = await runPs(page, 'Get-Content C:\\WinLab-Tasks\\Daily\\practice.log');
+  expect(out).toContain('practice');
+  await check(page, 'complete');
+});
