@@ -1168,7 +1168,7 @@
     }
     return [...new Set(codes)].join(',');
   };
-  const icaclsRightsText = ace => `${ace.oi ? '(OI)' : ''}${ace.ci ? '(CI)' : ''}${ace.np ? '(NP)' : ''}${ace.io ? '(IO)' : ''}${ace.inherited ? '(I)' : ''}(${ace.rights})`;
+  const icaclsRightsText = ace => `${ace.inherited ? '(I)' : ''}${ace.oi ? '(OI)' : ''}${ace.ci ? '(CI)' : ''}${ace.np ? '(NP)' : ''}${ace.io ? '(IO)' : ''}(${ace.rights})`;
   defineNative('icacls', async (argv, io) => {
     const args = argv.slice();
     const path = args.find(a => !a.startsWith('/'));
@@ -1192,9 +1192,9 @@
     };
     const full = WS.fs.full(path, io.cwd);
     try {
-      if (opts.includes('/inheritance:r')) WS.fs.setInheritance(path, io.cwd, 'disable-remove');
-      if (opts.includes('/inheritance:d')) WS.fs.setInheritance(path, io.cwd, 'disable-convert');
-      if (opts.includes('/inheritance:e')) WS.fs.setInheritance(path, io.cwd, 'enable');
+      if (opts.includes('/inheritance:r') || opts.includes('/inheritancelevel:r')) WS.fs.setInheritance(path, io.cwd, 'disable-remove');
+      if (opts.includes('/inheritance:d') || opts.includes('/inheritancelevel:d')) WS.fs.setInheritance(path, io.cwd, 'disable-convert');
+      if (opts.includes('/inheritance:e') || opts.includes('/inheritancelevel:e')) WS.fs.setInheritance(path, io.cwd, 'enable');
       for (const { list, apply } of [
         { list: grants, apply: WS.fs.grantAccess },
         { list: denies, apply: WS.fs.denyAccess }
@@ -3031,6 +3031,7 @@ MOUNTVOL drive: /S
       : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
     const record = (action, ok) => {
       if (WS.fs && WS.fs.recordSacl) WS.fs.recordSacl(action, 'File System', ok);
+      if (WS.fs && WS.fs.recordInherit) WS.fs.recordInherit(action, 'File System', ok);
     };
     if (verb === 'list') {
       const verbose = args.some(a => lc(a) === '/v');
@@ -3239,7 +3240,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

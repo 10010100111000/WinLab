@@ -15,6 +15,7 @@ import { PRIVILEGE_LAB_CHECK, checkPrivilegeLab } from '../validation/PrivilegeL
 import { SECURITY_DESCRIPTOR_LAB_CHECK, checkSecurityDescriptorLab } from '../validation/SecurityDescriptorLabCheck';
 import { DACL_LAB_CHECK, checkDaclLab } from '../validation/DaclLabCheck';
 import { SACL_LAB_CHECK, checkSaclLab } from '../validation/SaclLabCheck';
+import { INHERIT_LAB_CHECK, checkInheritLab } from '../validation/InheritLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -488,6 +489,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(SECURITY_DESCRIPTOR_LAB_CHECK)) registry.registerCheckHandler(SECURITY_DESCRIPTOR_LAB_CHECK, checkSecurityDescriptorLab, 'local-sam');
   if (!registry.getCheckHandler(DACL_LAB_CHECK)) registry.registerCheckHandler(DACL_LAB_CHECK, checkDaclLab, 'local-sam');
   if (!registry.getCheckHandler(SACL_LAB_CHECK)) registry.registerCheckHandler(SACL_LAB_CHECK, checkSaclLab, 'local-sam');
+  if (!registry.getCheckHandler(INHERIT_LAB_CHECK)) registry.registerCheckHandler(INHERIT_LAB_CHECK, checkInheritLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

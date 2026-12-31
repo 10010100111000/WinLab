@@ -2196,3 +2196,206 @@ test('Lab 17 SACL', async ({ page }) => {
   expect(out).toContain('Quarterly report');
   await check(page, 'complete');
 });
+
+/* Lab 18 expected values per Microsoft docs: OI propagates to files,
+ * CI to containers, IO does not apply to the object itself, NP stops
+ * after direct children; an OI-only ACE reaches deep files through an
+ * inherit-only carrier on intermediate directories; CREATOR OWNER
+ * S-1-3-0 is substituted with the child owner on effective copies;
+ * copy/cross-volume move inherits the destination, same-volume move
+ * keeps the descriptor; DACL and SACL protection are independent.
+ * [ACE inheritance rules / icacls / copy-move permissions] */
+test('Lab 18 Inheritance', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-inheritance');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasPs = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(termWindow(page, title)).toBeVisible({ timeout: 30_000 });
+    const win = await markWindow(page, title, 'inherit-' + user);
+    await typeInWin(win, 'powershell');
+    await expect(win).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+    return win;
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const openAdvanced = async (folder: string, item: string) => {
+    await runPs(page, 'explorer');
+    const explorer = page.locator('.win:visible').filter({ hasText: 'This PC' }).last();
+    await expect(explorer).toBeVisible({ timeout: 30_000 });
+    const address = explorer.getByRole('textbox', { name: 'address' });
+    await address.fill(folder);
+    await address.press('Enter');
+    await expect(explorer.getByText(item, { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await explorer.getByText(item, { exact: true }).last().click({ button: 'right' });
+    await page.getByText(/^(Properties|属性)$/).last().click();
+    const props = page.locator('.dlg:visible, .win:visible').filter({ hasText: /Properties|属性/ }).last();
+    await expect(props).toBeVisible({ timeout: 30_000 });
+    await props.getByText(/^(Security|安全)$/).first().click();
+    await props.getByRole('button', { name: /^(Advanced|高级)$/ }).click();
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first();
+    if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click();
+    const advanced = page.locator('.dlg:visible').filter({ hasText: /Advanced Security Settings|高级安全设置/ }).last();
+    await expect(advanced).toBeVisible({ timeout: 30_000 });
+    return { props, advanced };
+  };
+  const closeProps = async (props: Locator) => {
+    await props.getByRole('button', { name: /^(OK|确定|Cancel|取消)$/ }).last()
+      .evaluate(el => (el as HTMLElement).click());
+  };
+
+  // Task 1: alice reads january; admin compares explicit vs inherited
+  const aliceWin = await runasPs('alice', 'InheritAlice');
+  const bobWin = await runasPs('bob', 'InheritBob');
+  let out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
+  expect(out).toContain('January report');
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, "$p='C:\\WinLab-Inherit\\Department'; (Get-Acl -LiteralPath $p).Access | Format-Table IdentityReference,FileSystemRights,IsInherited,InheritanceFlags -AutoSize | Out-String -Width 200; icacls \"$p\\Reports\\january.txt\"");
+  expect(out).toMatch(/WinLabReaders/i);
+  expect(out).toContain('(I)(RX)');
+  await check(page, 'Task 2');
+
+  // Task 2: five flag cases
+  out = await runIn(elevWin, "$base='C:\\WinLab-Inherit\\Flags'; icacls \"$base\\Both\" /grant 'WS01\\WinLabReaders:(OI)(CI)(RX)'; icacls \"$base\\FolderOnly\" /grant 'WS01\\WinLabReaders:(CI)(IO)(RX)'; icacls \"$base\\FileOnly\" /grant 'WS01\\WinLabReaders:(OI)(IO)(RX)'; icacls \"$base\\ChildrenOnly\" /grant 'WS01\\WinLabReaders:(OI)(CI)(IO)(RX)'; icacls \"$base\\OneLevel\" /grant 'WS01\\WinLabReaders:(OI)(CI)(NP)(RX)'; icacls \"$base\\FileOnly\\Sub\"; icacls \"$base\\OneLevel\\Sub\\deep.txt\"");
+  expect(out).toContain('(I)(OI)(IO)(RX)');
+  await check(page, 'Task 3');
+
+  // Task 3: explicit editors M on Reports only; bob denied january; observer
+  out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\Department\\Reports /grant 'WS01\\WinLabEditors:(M)'; icacls C:\\WinLab-Inherit\\Department\\Reports\\january.txt");
+  expect(out).not.toMatch(/WinLabEditors/i);
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
+  expect(out).toMatch(/denied/i);
+  await runPs(page, 'inherit-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Inheritance Observer' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('request READ        -> GRANTED');
+  await expect(inspector).toContainText('request READ|WRITE  -> DENIED');
+  await check(page, 'Task 4');
+
+  // Task 4: convert vs remove
+  out = await runIn(elevWin, "$p='C:\\WinLab-Inherit\\Department'; icacls \"$p\\PrivateConvert\" /inheritancelevel:d; icacls \"$p\\PrivateRemove\" /inheritancelevel:r; (Get-Acl \"$p\\PrivateConvert\").AreAccessRulesProtected; (Get-Acl \"$p\\PrivateRemove\").AreAccessRulesProtected; (Get-Acl \"$p\\PrivateConvert\").Sddl");
+  expect(out).toContain('True');
+  expect(out).toContain('D:P');
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\PrivateConvert\\test.txt; Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\PrivateRemove\\test.txt');
+  expect(out).toContain('Convert test');
+  expect(out).toMatch(/denied/i);
+  await check(page, 'Task 5');
+
+  // Task 5: parent editors rule propagates except protected; new files
+  out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\Department /grant 'WS01\\WinLabEditors:(OI)(CI)(RX)'; New-Item -ItemType File C:\\WinLab-Inherit\\Department\\Reports\\new.txt | Out-Null; New-Item -ItemType File C:\\WinLab-Inherit\\Department\\PrivateConvert\\new.txt | Out-Null; icacls C:\\WinLab-Inherit\\Department\\Reports\\new.txt; icacls C:\\WinLab-Inherit\\Department\\PrivateConvert\\new.txt");
+  expect(out).toMatch(/WinLabEditors:\(I\)\(RX\)/i);
+  await check(page, 'Task 6');
+
+  // Task 6: DropBox CREATOR OWNER
+  out = await runIn(aliceWin, "Set-Content -LiteralPath C:\\WinLab-Inherit\\DropBox\\alice.txt -Value 'Alice file'; Get-Content -LiteralPath C:\\WinLab-Inherit\\DropBox\\alice.txt");
+  expect(out).toContain('Alice file');
+  out = await runIn(bobWin, "Set-Content -LiteralPath C:\\WinLab-Inherit\\DropBox\\bob.txt -Value 'Bob file'; Get-Content -LiteralPath C:\\WinLab-Inherit\\DropBox\\bob.txt");
+  expect(out).toContain('Bob file');
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\DropBox\\bob.txt');
+  expect(out).toMatch(/denied/i);
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\DropBox\\alice.txt');
+  expect(out).toMatch(/denied/i);
+  out = await runIn(elevWin, 'Get-Acl C:\\WinLab-Inherit\\DropBox\\alice.txt | Format-List Owner,Sddl | Out-String -Width 200');
+  expect(out).toMatch(/alice/i);
+  expect(out).not.toContain('S-1-3-0');
+  await check(page, 'Task 7');
+
+  // Task 7: copy / same-volume move / cross-volume move
+  out = await runIn(elevWin, 'Copy-Item C:\\WinLab-Inherit\\Source\\sample-copy.txt C:\\WinLab-Inherit\\Destination\\; Move-Item C:\\WinLab-Inherit\\Source\\sample-move.txt C:\\WinLab-Inherit\\Destination\\; Move-Item C:\\WinLab-Inherit\\Source\\sample-cross.txt D:\\Destination\\; Get-FileHash C:\\WinLab-Inherit\\Destination\\sample-copy.txt; icacls C:\\WinLab-Inherit\\Destination\\sample-copy.txt; icacls C:\\WinLab-Inherit\\Destination\\sample-move.txt; icacls D:\\Destination\\sample-cross.txt');
+  expect(out).toMatch(/WinLabEditors:\(I\)\(RX\)/i);
+  expect(out).toMatch(/WinLabReaders:\(R\)/i);
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Destination\\sample-copy.txt; Get-Content -LiteralPath C:\\WinLab-Inherit\\Destination\\sample-move.txt');
+  expect(out).toMatch(/denied/i);
+  expect(out).toContain('Sample content');
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Destination\\sample-copy.txt');
+  expect(out).toContain('Sample content');
+  await check(page, 'Task 8');
+
+  // Task 8: DACL/SACL independent inheritance
+  out = await runIn(elevWin, "New-Item -ItemType File C:\\WinLab-Inherit\\AuditDemo\\child.txt | Out-Null; $sd=Get-Acl -LiteralPath C:\\WinLab-Inherit\\AuditDemo\\child.txt -Audit; $sd | Format-List AreAccessRulesProtected,AreAuditRulesProtected | Out-String -Width 200; $sd.Audit | Format-Table IdentityReference,AuditFlags,IsInherited -AutoSize | Out-String -Width 200");
+  expect(out).toMatch(/WinLabReaders/i);
+  expect(out).toContain('True');
+  out = await runIn(elevWin, 'icacls C:\\WinLab-Inherit\\AuditParent\\DaclChild /inheritancelevel:d');
+  expect(out).toContain('Successfully processed 1 files');
+  { // SaclChild: disable auditing inheritance (convert) in Advanced dialog
+    const { props, advanced } = await openAdvanced('C:\\WinLab-Inherit\\AuditParent', 'SaclChild');
+    await advanced.getByText(/^(Auditing|审核)$/).first().click();
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first();
+    if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click();
+    await advanced.getByRole('button', { name: /^(Disable inheritance|禁用继承)$/ }).click();
+    await page.getByRole('button', { name: /^Convert$/ }).click();
+    await advanced.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(advanced).toHaveCount(0, { timeout: 30_000 });
+    await closeProps(props);
+  }
+  out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\AuditParent /grant 'WS01\\WinLabEditors:(OI)(CI)(RX)'");
+  expect(out).toContain('Successfully processed 1 files');
+  { // AuditParent: add editors success-read audit ACE (OI)(CI) via GUI
+    const { props, advanced } = await openAdvanced('C:\\WinLab-Inherit', 'AuditParent');
+    await advanced.getByText(/^(Auditing|审核)$/).first().click();
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first();
+    if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click();
+    await advanced.getByRole('button', { name: /^(Add|添加)$/ }).click();
+    const entry = page.locator('.dlg:visible').filter({ hasText: /Auditing Entry/ }).last();
+    await expect(entry).toBeVisible({ timeout: 30_000 });
+    await entry.getByText(/Select a principal/).click();
+    const picker = page.locator('.dlg:visible').filter({ hasText: /Select Users or Groups/ }).last();
+    await expect(picker).toBeVisible({ timeout: 30_000 });
+    await picker.locator('input[type="text"], input:not([type])').last().fill('WinLabEditors');
+    await picker.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(entry).toContainText(/WinLabEditors/i, { timeout: 30_000 });
+    await entry.locator('select').first().selectOption({ label: 'Success' });
+    const applies = entry.locator('select').nth(1);
+    if (await applies.count()) await applies.selectOption({ label: 'This folder, subfolders and files' }).catch(() => {});
+    await entry.getByText(/Show advanced permissions/).click();
+    const box = entry.locator('label').filter({ hasText: 'List folder / read data' }).locator('input[type="checkbox"]');
+    if (!(await box.isChecked())) await box.check();
+    await entry.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await advanced.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(advanced).toHaveCount(0, { timeout: 30_000 });
+    await closeProps(props);
+  }
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\AuditDemo\\child.txt; echo child-read-done');
+  expect(out).toContain('child-read-done');
+  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4663 } | Select-Object -First 5 Id,RecordId,Message | Format-List | Out-String -Width 200 | Select-String child");
+  expect(out).toContain('child.txt');
+  await check(page, 'Task 9');
+
+  // Task 9: CaseStudy investigation
+  out = await runIn(aliceWin, 'whoami /groups; Get-Content C:\\WinLab-Inherit\\CaseStudy\\Current\\report.txt; Get-Content C:\\WinLab-Inherit\\CaseStudy\\Legacy\\report.txt; Get-Content C:\\WinLab-Inherit\\CaseStudy\\Restricted\\report.txt; Get-Content C:\\WinLab-Inherit\\CaseStudy\\Drop\\report.txt');
+  expect(out).toContain('Current report');
+  expect(out).toContain('Drop report');
+  expect(out).toMatch(/denied/i);
+  out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\CaseStudy\\Current; icacls C:\\WinLab-Inherit\\CaseStudy\\Legacy; icacls C:\\WinLab-Inherit\\CaseStudy\\Restricted; icacls C:\\WinLab-Inherit\\CaseStudy\\Drop");
+  expect(out).toMatch(/WinLabReaders/i);
+  await check(page, 'Task 10');
+
+  // Task 10: restore audit policy, january still readable
+  out = await runIn(elevWin, 'auditpol /set "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}" /success:disable /failure:disable; auditpol /get "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}"');
+  expect(out).toContain('No Auditing');
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
+  expect(out).toContain('January report');
+  await check(page, 'complete');
+});
