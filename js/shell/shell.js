@@ -21,8 +21,29 @@
       if (id === 'explorer' && WS.proc && !WS.proc.explorerRunning()) { WS.proc.startExplorer(); return null; }
       const blocked = restricted(id);
       if (blocked) { WS.ui.msgbox({ title: blocked[0], icon: 'warning', message: blocked[1] }); return null; }
-      if (app.singleton) { const w = WS.wm.find(id); if (w) { w.restore(); if (app.reuse) app.reuse(w, args || {}); return w; } }
-      return app.launch(args || {});
+      if (app.singleton) {
+        const w = WS.wm.find(id);
+        // An elevated (or runas) launch is a different security context:
+        // it must not silently reuse a window running with another token.
+        const sameIdentity = !args || !args.identity || (w && w.identity === args.identity);
+        if (w && sameIdentity) { w.restore(); if (app.reuse) app.reuse(w, args || {}); return w; }
+      }
+      const win = app.launch(args || {});
+      // Bind the creating identity to the window so its process carries
+      // that token (elevated/runas), even for apps that ignore args.
+      if (win && args && args.identity && !win.identity) win.identity = args.identity;
+      return win;
+    },
+    /** Run as administrator: host AppInfo elevation (consent for a
+     *  filtered admin token, credentials for a standard user); the app
+     *  launches only with the identity the host issued. Cancelling the
+     *  prompt launches nothing. */
+    async launchElevated(id) {
+      const app = apps[id];
+      if (!app || !WS.sec || !WS.sec.requestElevation) return null;
+      const identity = await WS.sec.requestElevation(app.name);
+      if (!identity) return null;
+      return WS.apps.launch(id, { identity });
     },
     list: () => Object.values(apps)
   };
@@ -765,13 +786,62 @@
   const PINNED = pinnedApps(['explorer', 'powershell']);
   let clockTimer = null;
 
+  /* Auto-hide reveal by pointer coordinates, not by hovering the 3px
+     sliver: a fast sweep can jump clean over 3px between pointer
+     samples, so the trigger is the bottom 10px band of the guest
+     screen, plus the segment between the previous and current sample
+     crossing that band, plus exiting through the bottom edge (the
+     sample after a fast exit lands outside the guest and never reaches
+     us; pointerleave still reports the crossing point). Once up, the
+     bar stays while the pointer is over the bar's own height; leaving
+     that area starts the 300ms grace delay before it slides away. */
+  function hookTaskbarReveal(tb) {
+    const screen = document.getElementById('screen');
+    if (!screen || screen.dataset.tbRevealHooked) return;
+    screen.dataset.tbRevealHooked = '1';
+    const ZONE = 10; // px from the guest bottom edge that reveals the bar
+    let prev = null, hideTimer = null;
+    const reveal = () => {
+      clearTimeout(hideTimer); hideTimer = null;
+      tb.classList.add('tb-revealed');
+    };
+    const scheduleHide = () => {
+      if (hideTimer || !tb.classList.contains('tb-revealed')) return;
+      hideTimer = setTimeout(() => { hideTimer = null; tb.classList.remove('tb-revealed'); }, 300);
+    };
+    document.addEventListener('pointermove', e => {
+      const r = screen.getBoundingClientRect();
+      const inX = e.clientX >= r.left && e.clientX <= r.right;
+      const fromBottom = r.bottom - e.clientY;
+      // Segment prev->current crossing the trigger band counts, even if
+      // neither sample landed inside it (fast up/down sweeps).
+      const crossed = prev && inX && prev.x >= r.left && prev.x <= r.right &&
+        r.bottom - prev.y > ZONE && fromBottom <= ZONE;
+      prev = { x: e.clientX, y: e.clientY };
+      if (!inX) return scheduleHide();
+      if (fromBottom <= ZONE || crossed) return reveal();
+      if (fromBottom <= tb.offsetHeight) { clearTimeout(hideTimer); hideTimer = null; return; }
+      scheduleHide();
+    }, { passive: true });
+    // Fast exit through the bottom edge: reveal, then let the grace
+    // delay take it away again if the pointer does not come back.
+    screen.addEventListener('pointerleave', e => {
+      const r = screen.getBoundingClientRect();
+      prev = null;
+      if (e.clientY >= r.bottom - ZONE && e.clientX >= r.left && e.clientX <= r.right) {
+        reveal(); scheduleHide();
+      } else scheduleHide();
+    });
+  }
+
   function renderTaskbar() {
     const tb = U.clear(document.getElementById('taskbar'));
+    hookTaskbarReveal(tb);
     const p = WS.personal ? WS.personal.get() : { taskbarSearch: 'box' };
     const main = h('div.tb-main');
     const startBtn = h('button.tb-btn.tb-start', { html: I.winlogo, title: 'Start', onClick: e => { e.stopPropagation(); toggleStart(); } });
     // right-clicking Start is the Win+X menu
-    startBtn.addEventListener('contextmenu', e => { if (e.shiftKey) return; e.preventDefault(); e.stopPropagation(); if (WS.shell.winX) WS.shell.winX(startBtn); });
+    startBtn.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); if (WS.shell.winX) WS.shell.winX(startBtn); });
     main.appendChild(startBtn);
     const openSearch = e => { e.stopPropagation(); toggleStart(); };
     if (p.taskbarSearch === 'box') main.appendChild(h('div.tb-search', { html: I.search, onClick: openSearch }, 'Search'));
@@ -787,7 +857,6 @@
       // the tooltip shows the network and its access, as Windows does; right-click offers diagnostics
       onMouseenter: e => { if (WS.ncpa) { const a = WS.net.adapter(); e.currentTarget.title = `${WS.ncpa.networkName(a)}\n${WS.ncpa.connectivity(a)}`; } },
       onContextmenu: e => {
-        if (e.shiftKey) return;
         e.preventDefault(); e.stopPropagation();
         WS.ui.contextMenu(e.clientX, e.clientY, [
           { label: '&Diagnose network problems', action: () => WS.ncpa && WS.ncpa.diagnose(WS.net.adapter().name) },
@@ -795,7 +864,6 @@
         ]);
       } });
     volIcon.addEventListener('contextmenu', e => {
-      if (e.shiftKey) return;
       e.preventDefault(); e.stopPropagation();
       WS.ui.contextMenu(e.clientX, e.clientY, [{ label: 'Open volume mi&xer', action: () => WS.apps.launch('settings', { page: 'sound' }) }, { label: '&Sound settings', action: () => WS.apps.launch('settings', { page: 'sound' }) }]);
     });
@@ -838,6 +906,7 @@
           const w = wins[wins.length - 1];
           if (WS.wm.active === w && !w.minimized) w.minimize(); else w.restore();
         });
+        if (app) WS.ui.bindContextMenu(btn, e => appContextMenu(e, id));
         appsEl.appendChild(btn);
       }
     };
@@ -846,7 +915,7 @@
     renderApps();
     // right-clicking empty taskbar space: Task Manager and Taskbar settings, as on Windows 11
     tb.oncontextmenu = e => {
-      if (e.shiftKey || e.target.closest('.tb-btn, .tray-item')) return;
+      if (e.target.closest('.tb-btn, .tray-item')) return;
       e.preventDefault(); e.stopPropagation();
       WS.ui.contextMenu(e.clientX, e.clientY, [
         { label: 'Task Manager', disabled: !!restricted('taskmgr'), action: () => WS.apps.launch('taskmgr') }, // greyed by Remove Task Manager
@@ -994,6 +1063,16 @@
     if (fly && fly.firstChild && !fly.contains(e.target) && !e.target.closest('#taskbar') && !e.target.closest('.menu.ctx')) closeFlyouts();
   });
 
+  /** Right-click menu for an app entry (Start pinned/search, taskbar):
+   *  Open, and Run as administrator through the host elevation flow. */
+  function appContextMenu(e, id) {
+    const app = WS.apps.get(id);
+    if (!app) return;
+    WS.ui.contextMenu(e.clientX, e.clientY, [
+      { label: '&Open', default: true, action: () => { closeFlyouts(); WS.apps.launch(id); } },
+      { label: 'Run as &administrator', action: () => { closeFlyouts(); WS.apps.launchElevated(id); } }
+    ]);
+  }
   const START_PINNED = pinnedApps(['explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr']);
   function toggleStart() {
     const fly = document.getElementById('flyouts');
@@ -1009,7 +1088,9 @@
       for (const id of ids) {
         const app = WS.apps.get(id);
         if (!app || (q && !app.name.toLowerCase().includes(q) && !(app.keywords || []).some(k => k.includes(q)))) continue;
-        grid.appendChild(h('div.start-app', { html: app.icon, dataset: { app: id }, onClick: () => { closeFlyouts(); WS.apps.launch(id); } }, app.name));
+        const tile = h('div.start-app', { html: app.icon, dataset: { app: id }, onClick: () => { closeFlyouts(); WS.apps.launch(id); } }, app.name);
+        WS.ui.bindContextMenu(tile, e => appContextMenu(e, id));
+        grid.appendChild(tile);
       }
     };
     search.addEventListener('input', renderGrid);

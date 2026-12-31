@@ -12,7 +12,7 @@
   --hover: rgba(0, 0, 0, 0.05);
   --shadow: 0 8px 32px rgba(0, 0, 0, 0.28);
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --taskbar-h: 48px;
+  --taskbar-h: 40px;
 }
 :root[data-theme="dark"] {
   --text: #ffffff; --text-2: #c5c5c5; --surface: #202020; --surface-2: #2b2b2b; --border: #3a3a3a;
@@ -26,9 +26,9 @@ input, textarea, select, button { font: inherit; color: inherit; }
 #screen { position: fixed; inset: 0; overflow: hidden; }
 
 /* ---------- desktop ---------- */
-#desktop { position: absolute; inset: 0 0 var(--taskbar-h) 0; }
+#desktop { position: absolute; inset: 0; } /* auto-hide taskbar overlays the bottom edge */
 #wallpaper {
-  position: absolute; inset: 0 0 calc(-1 * var(--taskbar-h)) 0;
+  position: absolute; inset: 0;
   background:
     radial-gradient(ellipse 60% 45% at 62% 58%, rgba(120, 190, 255, 0.55), transparent 70%),
     radial-gradient(ellipse 40% 30% at 70% 52%, rgba(200, 230, 255, 0.45), transparent 70%),
@@ -72,22 +72,35 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .win.max .rz { display: none; }
 
 /* ---------- taskbar ---------- */
-#taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--taskbar-h); display: flex; align-items: center; padding: 0 4px; background: var(--taskbar-bg); backdrop-filter: blur(30px) saturate(1.4); border-top: 1px solid rgba(0,0,0,.08); z-index: 9000; }
-.tb-btn { position: relative; width: 40px; height: 40px; margin: 0 2px; border-radius: 4px; display: grid; place-items: center; border: 0; background: transparent; }
+/* Auto-hide (Windows 11 behaviour): only a 3px sliver stays visible at
+   the bottom edge, but the reveal trigger is wider than the sliver:
+   shell.js watches pointer coordinates and adds .tb-revealed when the
+   pointer enters the bottom 10px band, crosses it between samples, or
+   exits through the bottom edge, so a fast sweep still catches it
+   (a 3px :hover target is easy to skip between pointer samples).
+   It stays up while hovered; moving away hides it after a 300ms grace
+   delay so brief excursions do not make it jitter. Focus / open Start
+   menu, flyout or context menu also keep it up. */
+#taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--taskbar-h); display: flex; align-items: center; padding: 0 4px; background: var(--taskbar-bg); backdrop-filter: blur(30px) saturate(1.4); border-top: 1px solid rgba(0,0,0,.08); z-index: 9000;
+  transform: translateY(calc(100% - 3px)); transition: transform .25s ease .3s; }
+#taskbar:hover, #taskbar.tb-revealed { transform: translateY(0); transition-delay: 0s; }
+#taskbar:focus-within,
+#screen:has(.start-menu) #taskbar, #screen:has(.flyout) #taskbar, #screen:has(.menu.ctx) #taskbar { transform: translateY(0); transition-delay: 0s; }
+.tb-btn { position: relative; width: 34px; height: 34px; margin: 0 2px; border-radius: 4px; display: grid; place-items: center; border: 0; background: transparent; }
 .tb-btn:hover { background: var(--hover); }
 .tb-btn.active-app { background: rgba(255,255,255,.6); }
 :root[data-theme="dark"] .tb-btn.active-app { background: rgba(255,255,255,.1); }
-.tb-btn svg { width: 24px; height: 24px; }
+.tb-btn svg { width: 20px; height: 20px; }
 .tb-btn .ind { position: absolute; bottom: 2px; left: 50%; width: 6px; height: 3px; border-radius: 2px; background: #8a8a8a; transform: translateX(-50%); }
 .tb-btn.active-app .ind { width: 16px; background: var(--accent); }
-.tb-search { height: 32px; width: 200px; margin: 0 6px; border-radius: 16px; background: rgba(255,255,255,.75); border: 1px solid rgba(0,0,0,.08); display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--text-2); font-size: 13px; }
+.tb-search { height: 28px; width: 180px; margin: 0 6px; border-radius: 16px; background: rgba(255,255,255,.75); border: 1px solid rgba(0,0,0,.08); display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--text-2); font-size: 13px; }
 .tb-search svg, .start-search svg { width: 14px; height: 14px; flex: none; }
 .tb-spacer { flex: 1; }
-.tb-tray { display: flex; align-items: center; gap: 2px; height: 40px; }
-.tb-tray .tray-item { height: 40px; padding: 0 8px; border-radius: 4px; display: flex; align-items: center; gap: 8px; }
+.tb-tray { display: flex; align-items: center; gap: 2px; height: 34px; }
+.tb-tray .tray-item { height: 34px; padding: 0 8px; border-radius: 4px; display: flex; align-items: center; gap: 8px; }
 .tb-tray .tray-item:hover { background: var(--hover); }
 .tb-tray svg { width: 16px; height: 16px; }
-.tb-clock { text-align: right; font-size: 12px; line-height: 16px; }
+.tb-clock { text-align: right; font-size: 11px; line-height: 13px; }
 
 /* ---------- start menu ---------- */
 /* Height/width caps are percentages of #screen (the containing block), not

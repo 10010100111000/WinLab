@@ -43,7 +43,17 @@ function term(page: Page): Locator {
   return page.locator('.term-page:visible').last();
 }
 
+/** Taskbar auto-hides (3px sliver, 10px reveal band); sweep the guest
+ * bottom edge to reveal. */
+async function revealTaskbar(page: Page) {
+  const screen = await page.locator('#screen').boundingBox();
+  if (!screen) throw new Error('guest screen not found');
+  await page.mouse.move(screen.x + screen.width / 2, screen.y + screen.height - 2);
+  await page.waitForTimeout(400); // slide-up transition
+}
+
 async function openPowerShell(page: Page) {
+  await revealTaskbar(page);
   await page.getByRole('button', { name: 'Windows PowerShell' }).click();
   await expect(term(page)).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
 }
@@ -396,6 +406,7 @@ test('Lab 04 file access permissions', async ({ page }) => {
   await props.getByRole('button', { name: /^(Cancel|取消|OK|确定)$/ }).last().click();
 
   // Task 3: department permissions (elevated icacls; quoted for PS)
+  await revealTaskbar(page);
   await page.getByRole('button', { name: 'Windows PowerShell' }).click();
   await elevate(page);
   out = await run(page, "icacls C:\\WinLab\\Research /grant 'ResearchReaders:(OI)(CI)RX'; icacls C:\\WinLab\\Research /grant 'ResearchEditors:(OI)(CI)M'; icacls C:\\WinLab\\Research /remove:g *S-1-5-32-545; icacls C:\\WinLab\\Research\\note.txt");
@@ -3515,4 +3526,179 @@ test('Lab 24 impersonation', async ({ page }) => {
   await clickBtn(inspector, 'Close requests');
   await expect(inspector).toContainText('RequestsClosed=true');
   await check(page, 'complete');
+});
+
+test('Start menu Run as administrator', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openLab(page, 'windows-users-groups');
+  const openStartMenuItem = async () => {
+    await revealTaskbar(page);
+    await page.locator('.tb-start').click();
+    const tile = page.locator('.start-app[data-app="powershell"]');
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    await tile.click({ button: 'right' });
+    const item = page.locator('.menu.ctx .menu-item', { hasText: /Run as administrator|以管理员身份运行/ });
+    await expect(item).toBeVisible({ timeout: 30_000 });
+    return item;
+  };
+  // Cancel at the UAC prompt: nothing launches.
+  await (await openStartMenuItem()).click();
+  const no = page.getByRole('button', { name: /^(No|否)$/ });
+  await expect(no).toBeVisible({ timeout: 30_000 });
+  await no.click();
+  await expect(page.locator('.uac-dlg')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('.term-page:visible')).toHaveCount(0);
+  // Approve: an elevated PowerShell opens (Administrators enabled).
+  await (await openStartMenuItem()).click();
+  const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeVisible({ timeout: 30_000 });
+  await yes.click();
+  await expect(term(page)).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  const out = await run(page, 'whoami /groups | Select-String Administrators');
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).not.toContain('deny only');
+
+  // Terminal chrome: no Copy/Paste buttons; + and profile dropdown aligned.
+  const strip = page.locator('.term-tabs:visible').last();
+  await expect(strip.getByRole('button', { name: /^(Copy|Paste)$/ })).toHaveCount(0);
+  const plusBox = await strip.locator('.term-add').boundingBox();
+  const dropBox = await strip.locator('.term-dropdown').boundingBox();
+  expect(plusBox && dropBox).toBeTruthy();
+  expect(Math.abs((plusBox!.y + plusBox!.height / 2) - (dropBox!.y + dropBox!.height / 2))).toBeLessThan(2);
+
+  // Typed command stays on the prompt line, including after Enter.
+  const kbd = term(page).locator('.term-kbd');
+  await kbd.pressSequentially('whoami');
+  await kbd.press('Enter');
+  await expect(term(page)).toContainText('ws01\\labadmin', { timeout: 30_000 });
+  await kbd.pressSequentially('hostname');
+  const line = term(page).locator('.term-line');
+  await expect(line).toContainText(/PS [A-Z]:\\.*> hostname/);
+  const spanYs = await line.evaluate(el =>
+    [...el.querySelectorAll('span')].filter(sp => sp.textContent?.trim())
+      .map(sp => sp.getBoundingClientRect().y));
+  expect(Math.max(...spanYs) - Math.min(...spanYs)).toBeLessThan(2);
+
+  // PSReadLine default token colours: command / parameter / string / variable differ.
+  await kbd.press('Enter');
+  await expect(term(page)).toContainText('WS01', { timeout: 30_000 });
+  await kbd.pressSequentially("Get-LocalUser -Name 'alice' | Select-Object $env:COMPUTERNAME");
+  const colors = await line.evaluate(el => Object.fromEntries(
+    [...el.querySelectorAll('span')].filter(sp => sp.textContent?.trim())
+      .map(sp => [sp.textContent!.trim(), getComputedStyle(sp).color])));
+  expect(colors['Get-LocalUser']).toBeTruthy();
+  expect(colors['-Name']).toBeTruthy();
+  expect(colors["'alice'"]).toBeTruthy();
+  expect(new Set([colors['Get-LocalUser'], colors['-Name'], colors["'alice'"]]).size).toBe(3);
+});
+
+test('right-click never leaks the browser menu inside the guest window', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openLab(page, 'windows-users-groups');
+
+  // Dispatch a real-shaped contextmenu (bubbles + composed, as the browser
+  // sends it) on a target and report whether anything prevented the
+  // browser menu. Guest handlers run first; the host display boundary
+  // must catch whatever they leave.
+  const prevented = (loc: Locator, shiftKey = false) => loc.evaluate((el, shift) => {
+    const e = new MouseEvent('contextmenu',
+      { bubbles: true, cancelable: true, composed: true, button: 2, shiftKey: shift });
+    el.dispatchEvent(e);
+    return e.defaultPrevented;
+  }, shiftKey);
+
+  // Desktop background: guest menu opens, browser menu suppressed.
+  expect(await prevented(page.locator('#desktop'))).toBe(true);
+  await expect(page.locator('.menu.ctx')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Shift+right-click is a guest right-click too, not a browser pass-through.
+  expect(await prevented(page.locator('#desktop'), true)).toBe(true);
+  await expect(page.locator('.menu.ctx')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Areas with no guest menu: taskbar, overlays layer, flyouts layer.
+  expect(await prevented(page.locator('#taskbar'))).toBe(true);
+  expect(await prevented(page.locator('#overlays'))).toBe(true);
+  expect(await prevented(page.locator('#flyouts'))).toBe(true);
+
+  // Inside an app window (no menu bound on the window body / terminal).
+  await openPowerShell(page);
+  expect(await prevented(page.locator('.win:visible').last())).toBe(true);
+  expect(await prevented(term(page))).toBe(true);
+  expect(await prevented(term(page).locator('.term-kbd'))).toBe(true);
+
+  // Start menu search input.
+  await revealTaskbar(page);
+  await page.locator('.tb-start').click();
+  const search = page.locator('.start-menu input');
+  await expect(search).toBeVisible({ timeout: 30_000 });
+  expect(await prevented(search)).toBe(true);
+  await page.locator('.tb-start').click();
+  await expect(page.locator('.start-menu')).toHaveCount(0);
+
+  // Real right-click on empty taskbar space still opens the guest menu.
+  await revealTaskbar(page);
+  const spacer = await page.locator('.tb-spacer').boundingBox();
+  if (!spacer) throw new Error('taskbar spacer not found');
+  await page.mouse.click(spacer.x + spacer.width / 2, spacer.y + spacer.height / 2,
+    { button: 'right' });
+  await expect(page.locator('.menu.ctx')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Host UI outside the guest window keeps the browser menu.
+  expect(await prevented(page.locator('.brand-name'))).toBe(false);
+});
+
+test('taskbar auto-hide reveals on fast sweep, hides after a grace delay', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openLab(page, 'windows-users-groups');
+  const screen = await page.locator('#screen').boundingBox();
+  if (!screen) throw new Error('guest screen not found');
+  const bottom = screen.y + screen.height;
+  const barTop = async () => (await page.locator('#taskbar').boundingBox())!.y;
+  const center = { x: screen.x + screen.width / 2, y: screen.y + screen.height / 2 };
+  const edge = { x: screen.x + screen.width / 2, y: bottom - 2 };
+  const hidden = async () => {
+    await page.mouse.move(center.x, center.y, { steps: 1 });
+    await page.waitForTimeout(1000);
+    expect(await barTop()).toBeGreaterThan(bottom - 6);
+  };
+
+  // Start hidden: only the 3px sliver shows.
+  await page.mouse.click(center.x, center.y);
+  await hidden();
+
+  // A single fast jump into the bottom 10px band (8px up, above the 3px
+  // sliver a :hover-only trigger would need) reveals the bar at once.
+  await page.mouse.move(edge.x, bottom - 8, { steps: 1 });
+  await page.waitForTimeout(500);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+
+  // Hovering the bar itself keeps it up.
+  await page.mouse.move(edge.x, bottom - 20);
+  await page.waitForTimeout(800);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+
+  // Moving away hides it again, but only after the short grace delay.
+  await page.mouse.move(center.x, center.y, { steps: 1 });
+  await page.waitForTimeout(150);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+  await page.waitForTimeout(900);
+  expect(await barTop()).toBeGreaterThan(bottom - 6);
+
+  // Rapid up/down sweeps: each single-step plunge to the bottom edge
+  // reveals it again, no dwell and no flicker back to hidden.
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.move(edge.x, edge.y, { steps: 1 });
+    await page.waitForTimeout(400);
+    expect(await barTop()).toBeLessThan(bottom - 20);
+    await hidden();
+  }
+
+  // Fast exit clean through the bottom edge (next sample lands below
+  // the guest, on the host bar) still reveals it.
+  await page.mouse.move(edge.x, bottom + 18, { steps: 1 });
+  await page.waitForTimeout(400);
+  expect(await barTop()).toBeLessThan(bottom - 20);
 });

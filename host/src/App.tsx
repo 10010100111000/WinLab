@@ -500,7 +500,7 @@ export default function App() {
             onToggleFullscreen={handleToggleFullscreen}
           />
 
-          <div className="vm-display">
+          <div className="vm-display" onContextMenu={e => e.preventDefault()}>
             {labServices && !resetting ? (
               <KvmDesktopHost
                 world={world}

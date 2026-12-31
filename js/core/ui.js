@@ -297,11 +297,12 @@
   }
 
   // Guest menus exist only where a caller binds one (desktop, taskbar,
-  // window, list item). Everywhere else the browser menu is untouched.
-  // Shift+right-click always passes through to the browser.
+  // window, list item). Areas without one show no menu: the host display
+  // boundary suppresses the browser menu for the whole guest window,
+  // Shift+right-click included.
   function bindContextMenu(target, open) {
     const handle = e => {
-      if (e.defaultPrevented || e.shiftKey) return;
+      if (e.defaultPrevented) return;
       if (e.type === 'pointerdown' && e.button !== 2) return;
       if (open(e) === false) return;
       e.preventDefault();
