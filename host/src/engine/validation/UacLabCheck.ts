@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CustomCheckHandler } from '../plugins/PluginRegistry';
+import { readConfiguredUacPolicy } from '../security/UacPolicy';
 
 export const UAC_LAB_CHECK = 'machine.uacLab';
 
@@ -29,8 +30,9 @@ const same = (a?: string | null, b?: string | null) =>
 
 /**
  * Lab 06 (UAC) checkpoints. Reads the real process tokens (lab.processes
- * volatile snapshot), the UAC policy registry values and elevation audit
- * plus Protected/integrity fixture state (lab.uac snapshot). A passing
+ * volatile snapshot), the host AppInfo elevation audit and Protected/
+ * integrity fixture state (lab.uac snapshot), and UAC policy directly
+ * from the registry authority. A passing
  * check means the filtered/elevated tokens, MIC label and policy values
  * really are what the lesson describes.
  */
@@ -114,7 +116,9 @@ export const checkUacLab: CustomCheckHandler = async (input, { lab, world }) => 
       return done();
     }
     case 'uac-policy': {
-      const p = uac.policy ?? {};
+      // Policy is read by the host from the registry authority, not
+      // from the desktop-published snapshot.
+      const p = machine ? readConfiguredUacPolicy(machine) : (uac.policy ?? {});
       item('EnableLUA = 1 (Admin Approval Mode on)', p.EnableLUA === 1);
       item('ConsentPromptBehaviorAdmin = 5 (default)', p.ConsentPromptBehaviorAdmin === 5);
       item('ConsentPromptBehaviorUser = 3 (credentials)', p.ConsentPromptBehaviorUser === 3);

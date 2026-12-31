@@ -10,7 +10,6 @@
   const ICON = WS.icons.shield || WS.icons.gear;
 
   function launch() {
-    if (WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
     if (WS.sec.recordLogonType) WS.sec.recordLogonType('logon-inspector', 'open', true, WS.session);
     const win = WS.wm.create({ app: 'logoninspector',
       title: 'Logon Inspector (WinLab teaching tool)', icon: ICON, width: 1020, height: 700 });

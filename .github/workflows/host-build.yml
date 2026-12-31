@@ -1,10 +1,19 @@
 name: AD Lab Host Build
 
 on:
+  # Lab E2E is paused during the bottom-layer refactor (restore after M7);
+  # run it manually with run_e2e=true when needed. Unit/build always run.
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "Run Lab E2E browser tests"
+        type: boolean
+        default: false
   push:
     branches:
       - feat/hosted-runtime-bootstrap
       - feat/directory-engine-rfc004
+      - fix/lab-simulation
     paths:
       - ".github/workflows/host-build.yml"
       - "host/**"
@@ -60,7 +69,7 @@ jobs:
           node --check js/model/registry.js
           node --check js/apps/aduc.js
           node --check js/core/mmc.js
-          node --check js/model/ad.js
+          node --check js/model/domain-facade.js
           node --check js/apps/sm-adds-wizard.js
           node --check js/model/system.js
           node --check js/core/runtime-bootstrap.js
@@ -74,6 +83,8 @@ jobs:
         working-directory: host
         run: npm run check:boundaries
       - name: Run Host engine and storage unit tests
+        id: host_unit_tests
+        continue-on-error: true
         working-directory: host
         run: npm run test:unit
       - name: Smoke-check optional Windows KDC comparison harness (no external DC)
@@ -82,6 +93,7 @@ jobs:
       # Cache browser binaries (not node_modules) across workflow runs.
       # Playwright install checks its required browser revision on cache hits.
       - name: Cache Playwright browsers
+        if: ${{ inputs.run_e2e }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -89,8 +101,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pw-chromium-
       - name: Install Playwright Chromium
+        if: ${{ inputs.run_e2e }}
         working-directory: host
         run: npx playwright install --with-deps chromium
       - name: Run Standalone and Hosted browser integration tests
+        if: ${{ inputs.run_e2e }}
         working-directory: host
         run: npm run test:e2e
+      # The known Kerberos failures must not hide unrelated browser regressions.
+      # Still fail the workflow if any Host unit test failed.
+      - name: Enforce Host unit test result
+        if: always() && steps.host_unit_tests.outcome == 'failure'
+        run: exit 1

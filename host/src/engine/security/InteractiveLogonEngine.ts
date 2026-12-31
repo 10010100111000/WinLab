@@ -1,3 +1,5 @@
+import type { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
+import { interactiveGroups } from './InteractiveLogonPolicy';
 import type { MachineId } from '../../types';
 import type { MachineStateEngine } from '../machine/MachineStateEngine';
 import type { MachineSamEngine } from '../machine/MachineSamEngine';
@@ -75,8 +77,9 @@ export class InteractiveLogonEngine {
   constructor(
     private readonly machineStateEngine: Pick<MachineStateEngine, 'getProjection'>,
     private readonly machineSamEngine: Pick<MachineSamEngine, 'authenticateLocal' | 'getProjection'>,
-    private readonly kerberosTicketCacheService: Pick<KerberosTicketCacheService, 'acquireTgt'>,
-    private readonly lsassSessionEngine: LsassSessionEngine
+    private readonly kerberosTicketCacheService: Pick<KerberosTicketCacheService, 'acquireTgt' | 'purge'>,
+    private readonly lsassSessionEngine: LsassSessionEngine,
+    private readonly directory: Pick<DirectoryAuthenticationEngine, 'authenticateKerberos' | 'revoke'>
   ) {}
 
   async logon(
@@ -147,49 +150,60 @@ export class InteractiveLogonEngine {
       };
     }
 
-    const tgt = tgtResult.result as {
-      clientName?: string;
-      realm?: string;
-      principalSid?: string;
-      groupSids?: string[];
-      kdcHost?: string;
-    };
-    const resolvedName = tgt.clientName || target.localUsername;
-    const resolvedRealm = (tgt.realm || machine.domain || '').toUpperCase();
-    const domainLabel = (machine.netbiosName || resolvedRealm.split('.')[0] || resolvedRealm).toUpperCase();
-    const principalSid = tgt.principalSid || '';
-
-    // Merge local SAM group memberships (e.g. if a domain user or group is in local Administrators)
-    const sam = await this.machineSamEngine.getProjection(labId, machineId).catch(() => null);
-    const domainSids = new Set<string>([
-      ...(principalSid ? [principalSid] : []),
-      ...(Array.isArray(tgt.groupSids) ? tgt.groupSids : []),
-      'S-1-5-11'
-    ]);
-    if (sam) {
-      for (const group of sam.groups) {
-        if (group.members.some(m => domainSids.has(m))) {
-          domainSids.add(group.sid);
-        }
-      }
+    const tgt = tgtResult.result as { principalSid?: string; kdcHost?: string };
+    const principalSid = tgt.principalSid;
+    const controller = machine.domainRole === 'PrimaryDomainController';
+    const purge = () => this.kerberosTicketCacheService.purge(labId, machineId, runtimeId, {});
+    if (!principalSid) {
+      purge();
+      return { ok: false, code: 'KRB_CACHE_INVALID_RESULT', message: 'Missing verified principal SID.' };
     }
-    const tokenSids = [...domainSids];
-    const isAdmin =
-      tokenSids.includes('S-1-5-32-544') ||
-      tokenSids.some(sid => sid.endsWith('-500') || sid.endsWith('-512') || sid.endsWith('-519')) ||
-      resolvedName.toLowerCase() === 'administrator';
-
-    const session = this.lsassSessionEngine.registerLogonSession({
+    let primaryGroupSid: string | undefined;
+    let tokenSids: string[];
+    let resolvedName: string, resolvedRealm: string, domainLabel: string;
+    try {
+      // Ticket inventory identifies the principal but carries no group list.
+      // This endpoint does not retain a directory session after the lookup.
+      const auth = await this.directory.authenticateKerberos(labId, machineId, runtimeId, principalSid);
+      if (!auth.ok) {
+        purge();
+        return { ok: false, code: auth.code, message: auth.message };
+      }
+      this.directory.revoke(auth.session.sessionId, labId, machineId, runtimeId);
+      resolvedName = auth.session.principalName;
+      primaryGroupSid = auth.session.primaryGroupSid;
+      resolvedRealm = auth.session.domainDnsName.toUpperCase();
+      domainLabel = auth.session.domainNetbiosName;
+      const aliases = controller ? null : (await this.machineSamEngine.getProjection(labId, machineId)).groups;
+      tokenSids = interactiveGroups(principalSid, auth.session.tokenSids, aliases);
+    } catch (error) {
+      purge();
+      throw error;
+    }
+    const decision = this.lsassSessionEngine.interactivePolicy.evaluate(machineId, tokenSids, controller);
+    if (!decision.ok) {
+      purge();
+      return decision;
+    }
+    const { isAdmin } = decision;
+    const locked = request.resumeLogonId ? this.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId) : null;
+    if (request.resumeLogonId && (!locked || locked.logonId !== request.resumeLogonId ||
+        locked.principalSid !== principalSid || (locked.authPackage !== 'Kerberos' && locked.logonType !== 'CachedInteractive'))) {
+      purge();
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The locked account does not match.' };
+    }
+    const session = locked ?? this.lsassSessionEngine.registerLogonSession({
       labId,
       machineId,
       machineName: machine.computerName,
       username: resolvedName,
       domain: domainLabel,
-      principalSid: principalSid || `S-1-5-21-0-0-0-0`,
+      principalSid,
+      tokenSids,
       logonType: 'Interactive',
       authPackage: 'Kerberos',
       logonServer: (tgt.kdcHost || resolvedRealm).toUpperCase(),
-      isAdmin
+      primaryGroupSid
     });
 
     return {

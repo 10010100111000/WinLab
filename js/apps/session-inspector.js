@@ -10,7 +10,6 @@
   const luid = id => id ? '0x' + (id.highPart >>> 0).toString(16) + ':0x' + (id.lowPart >>> 0).toString(16) : '(none)';
 
   function launch() {
-    if (WS.sec.ensureLogonSessionLab) WS.sec.ensureLogonSessionLab();
     if (WS.sec.recordLogonSession) WS.sec.recordLogonSession('session-inspector', 'open', true, WS.session);
     const win = WS.wm.create({ app: 'sessioninspector',
       title: 'Session Inspector (WinLab teaching tool)', icon: ICON, width: 1040, height: 720 });

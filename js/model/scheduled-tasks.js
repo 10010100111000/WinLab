@@ -25,41 +25,41 @@
   });
   const state = () => WS.store.machineDomain('scheduledTasks');
   const running = new Map(); // full path lower -> { instanceId, pid, session, queued }
-  let ensuring = false;
+  const timestamp = () => WS.sys.instant().toISOString();
 
   /* ---------------- identity / DACL ---------------- */
   function caller() {
     return (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || null;
   }
-  function tokenOf(identity) {
-    const cur = identity && identity.uac && identity.uac.currentToken;
-    const sids = (cur && cur.tokenSids) || (identity && identity.tokenSids)
-      || (identity && identity.principalSid ? [identity.principalSid] : []);
-    const denyOnly = new Set(((cur && cur.denyOnlySids) || []).map(s => s.toLowerCase()));
-    return {
-      all: new Set(sids.map(s => String(s).toLowerCase())),
-      enabled: new Set(sids.map(s => String(s).toLowerCase()).filter(s => !denyOnly.has(s)))
-    };
-  }
-  const isAdminEnabled = identity => tokenOf(identity).enabled.has(ADMIN_SID.toLowerCase());
+  const TASK_RIGHTS = { Read: 0x1, Run: 0x2, Write: 0x4, Delete: 0x8 };
+  const isAdminEnabled = identity => WS.sec.srmAccessCheck(identity, {
+    ownerSid: null,
+    dacl: [{ sid: ADMIN_SID, type: 'allow', mask: TASK_RIGHTS.Write }]
+  }, TASK_RIGHTS.Write, { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted;
+  /** Task-object checkpoint of the host SRM: deny entries match
+   *  deny-only groups, allow entries need enabled groups, and an
+   *  enabled Administrators group holds every right unless a deny
+   *  decided first. */
   function allowed(task, right, identity) {
     const id = identity || caller();
     if (!id || !id.principalSid) return true; // boot/system context
     if (id.principalSid === SYSTEM_SID) return true;
-    const token = tokenOf(id);
-    for (const ace of task.security.aces || []) {
-      if (ace.type === 'deny' && ace.rights.includes(right) && token.all.has(ace.sid.toLowerCase())) return false;
-    }
-    if (token.enabled.has(ADMIN_SID.toLowerCase())) return true;
-    for (const ace of task.security.aces || []) {
-      if (ace.type === 'allow' && ace.rights.includes(right) && token.enabled.has(ace.sid.toLowerCase())) return true;
-    }
-    return false;
+    const mask = TASK_RIGHTS[right] || 0;
+    return WS.sec.srmAccessCheck(id, {
+      ownerSid: task.security.owner || null,
+      dacl: (task.security.aces || []).map(ace => ({ sid: ace.sid, type: ace.type,
+        mask: (ace.rights || []).reduce((m, r) => m | (TASK_RIGHTS[r] || 0), 0) }))
+    }, mask, {
+      ownerImplicitMask: 0,
+      administratorsImplicitMask: 0xf,
+      writeClassMask: TASK_RIGHTS.Write | TASK_RIGHTS.Delete,
+      readClassMask: 0, executeClassMask: 0
+    }).granted;
   }
   function audit(action, task, ok, code, detail) {
     const id = caller();
     state().audit.push({
-      time: new Date().toISOString(), action,
+      time: timestamp(), action,
       task: task ? task.path + task.name : null, ok: !!ok, code: code || null,
       detail: detail || null,
       principalSid: id ? id.principalSid || null : null,
@@ -84,12 +84,10 @@
   }
   const keyOf = (path, name) => (normalizePath(path) + name).toLowerCase();
   function find(path, name) {
-    ensure();
     if (name == null) { const s = splitFull(path); path = s.path; name = s.name; }
     return state().tasks[keyOf(path, name)] || null;
   }
   function folders() {
-    ensure();
     const set = new Set(['\\']);
     for (const t of Object.values(state().tasks)) {
       const parts = t.path.split('\\').filter(Boolean);
@@ -100,7 +98,12 @@
   }
 
   /* ---------------- derived state ---------------- */
-  function nextRun(task, from = new Date()) {
+  function calendarDate() {
+    const date = WS.sys.now();
+    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+  }
+  function nextRun(task, instant = WS.sys.instant()) {
+    const from = WS.sys.now(instant);
     if (!task.settings.enabled) return null;
     let best = null;
     for (const tr of task.triggers || []) {
@@ -108,7 +111,12 @@
       const [hh, mm] = tr.at.split(':').map(Number);
       const d = new Date(from); d.setHours(hh, mm || 0, 0, 0);
       if (d <= from) d.setDate(d.getDate() + 1);
-      if (!best || d < best) best = d;
+      // Convert the calendar boundary back to an instant. Re-evaluate
+      // the offset at the target to account for a DST transition.
+      const candidate = new Date(+instant + (d - from));
+      const corrected = new Date(+candidate + (d - WS.sys.now(candidate)));
+      const due = corrected > instant && +WS.sys.now(corrected) === +d ? corrected : candidate;
+      if (!best || due < best) best = due;
     }
     return best;
   }
@@ -128,7 +136,6 @@
     };
   }
   function list(path) {
-    ensure();
     const id = caller();
     return Object.values(state().tasks)
       .filter(t => !path || normalizePath(path) === t.path)
@@ -197,36 +204,22 @@
     const p = task.principal;
     if (p.logonType === 'ServiceAccount' || p.sid === SYSTEM_SID
       || /^(nt authority\\)?(system|local ?system)$/i.test(p.userId)) {
-      return {
-        loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM', principalSid: SYSTEM_SID,
-        accountAuthority: 'wellknown',
-        tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-        logonType: 5, logonTypeName: 'Service',
-        uac: { currentToken: {
-          tokenType: 'Default', elevationType: 'Default',
-          tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-          denyOnlySids: [], integrityLevel: 'System', isElevated: true,
-          privileges: WS.sec && WS.sec.tokenPrivileges ? WS.sec.tokenPrivileges([SYSTEM_SID, ADMIN_SID]) : []
-        }, linkedToken: null }
-      };
+      return WS.sec.systemIdentity();
     }
     const name = p.userId.replace(/^.*\\/, '');
     const account = WS.sam && WS.sam.user ? WS.sam.user(name) : null;
-    const sid = p.sid || (account && account.sid);
-    const groupSids = WS.sam && WS.sam.groups
-      ? WS.sam.groups().filter(g => (g.memberSids || []).some(m => sid && m.toLowerCase() === sid.toLowerCase())).map(g => g.sid)
-      : [];
-    const identity = {
-      loggedIn: true, user: name, principalName: name, principalSid: sid,
-      accountAuthority: 'local',
-      tokenSids: [...new Set([sid, ...groupSids, USERS_SID].filter(Boolean))],
-      logonType: 2, logonTypeName: 'Interactive'
-    };
-    identity.uac = WS.sec && WS.sec.createUacTokenPair ? WS.sec.createUacTokenPair(identity) : null;
-    // RunLevel Highest selects the linked full token for an admin; for a
+    const sid = p.sid || account?.sid;
+    const auth = caller();
+    const active = [auth, WS.session].find(identity => identity?.uac?.currentToken?.principalSid === sid);
+    const identity = active ? { ...active } : { principalSid: sid, principalName: name };
+    // RunLevel Highest/Limited selects the full/filtered token through
+    // the host; the desktop never holds the linked token itself. For a
     // standard user there is no linked token and nothing is gained.
-    if (p.runLevel === 'Highest' && identity.uac && identity.uac.linkedToken)
-      identity.uac = { ...identity.uac, currentToken: identity.uac.linkedToken };
+    if (identity.uac?.currentToken && WS.context.accessTokens.tokenForRunLevel) {
+      const selected = WS.context.accessTokens.tokenForRunLevel(
+        identity.uac.currentToken, p.runLevel === 'Highest' ? 'Highest' : 'Limited');
+      if (selected) identity.uac = selected;
+    }
     return identity;
   }
 
@@ -236,7 +229,7 @@
     const live = running.get(key);
     if (!live || live.instanceId !== instance.id) return; // already stopped
     running.delete(key);
-    instance.ended = new Date().toISOString();
+    instance.ended = timestamp();
     instance.result = result;
     instance.state = reason || (result === 0 ? 'Completed' : 'Failed');
     task.runtime.lastRunTime = instance.started;
@@ -285,7 +278,7 @@
     return 1;
   }
   function run(path, name, opts = {}) {
-    ensure();
+    if (!available()) return fail('ServiceNotRunning', 'The Task Scheduler service is not running.');
     const task = find(path, name);
     if (!task) return fail('NotFound', 'The system cannot find the file specified.');
     if (!opts.system && !allowed(task, 'Run')) {
@@ -317,7 +310,7 @@
     const identity = principalIdentity(task);
     const instance = {
       id: '{' + (++state().seq) + '-winlab-task-instance}',
-      started: new Date().toISOString(), ended: null, result: null, pid: null,
+      started: timestamp(), ended: null, result: null, pid: null,
       state: 'Running', action: (task.actions[0] || {}).execute || '',
       arguments: (task.actions[0] || {}).arguments || '',
       principalSid: identity.principalSid, principalName: identity.principalName,
@@ -336,14 +329,9 @@
     changed();
     // Interactive logon needs that user's interactive session.
     if (task.principal.logonType === 'Interactive') {
-      const desktop = WS.session && WS.session.user;
-      const want = task.principal.userId.replace(/^.*\\/, '');
-      const callerIsPrincipal = caller() && caller().principalSid
-        && identity.principalSid
-        && caller().principalSid.toLowerCase() === identity.principalSid.toLowerCase();
-      if (!callerIsPrincipal && (!desktop || desktop.toLowerCase() !== want.toLowerCase())) {
+      if (!identity.uac?.currentToken) {
         running.delete(key);
-        instance.ended = new Date().toISOString();
+        instance.ended = timestamp();
         instance.result = 0x80070569;
         instance.state = 'Failed';
         task.runtime.lastRunTime = instance.started;
@@ -356,7 +344,7 @@
     const exe = String((task.actions[0] || {}).execute || '');
     if (!exe || !(WS.fs.exists && WS.fs.exists(exe))) {
       running.delete(key);
-      instance.ended = new Date().toISOString();
+      instance.ended = timestamp();
       instance.result = 0x80070002;
       instance.state = 'Failed';
       task.runtime.lastRunTime = instance.started;
@@ -396,7 +384,7 @@
     return { ok: true, instanceId: instance.id };
   }
   function stop(path, name, opts = {}) {
-    ensure();
+    if (!available()) return fail('ServiceNotRunning', 'The Task Scheduler service is not running.');
     const task = find(path, name);
     if (!task) return fail('NotFound', 'The system cannot find the file specified.');
     if (!opts.system && !allowed(task, 'Run') && !allowed(task, 'Write')) {
@@ -410,7 +398,7 @@
     running.delete(key);
     if (live.session) live.session.cancelled = true;
     if (instance) {
-      instance.ended = new Date().toISOString();
+      instance.ended = timestamp();
       instance.result = 267014; // 0x41306: task terminated
       instance.state = 'Terminated';
       task.runtime.lastRunTime = instance.started;
@@ -458,7 +446,7 @@
       },
       security: def.security || (existing && existing.security) || null,
       registration: existing ? existing.registration
-        : { date: new Date().toISOString(), author: def.author || '' },
+        : { date: timestamp(), author: def.author || '' },
       runtime: existing ? existing.runtime
         : { lastRunTime: null, lastTaskResult: 267011, numberOfMissedRuns: 0, instances: [] }
     };
@@ -474,7 +462,7 @@
     return { owner: ADMIN_SID, aces };
   }
   function register(def, opts = {}) {
-    ensure();
+    if (!available()) return fail('ServiceNotRunning', 'The Task Scheduler service is not running.');
     const existing = find(def.path || '\\', def.name);
     if (existing && !opts.force) {
       audit('register', existing, false, 'AlreadyExists'); publish();
@@ -514,11 +502,13 @@
     return { ok: true, task: view(task) };
   }
   function update(path, name, patch) {
+    if (!available()) return fail('ServiceNotRunning', 'The Task Scheduler service is not running.');
     const task = find(path, name);
     if (!task) return fail('NotFound', 'The system cannot find the file specified.');
     return register({ ...clone(task), ...patch, name: task.name, path: task.path }, { force: true });
   }
   function setEnabled(path, name, enabled) {
+    if (!available()) return fail('ServiceNotRunning', 'The Task Scheduler service is not running.');
     const task = find(path, name);
     if (!task) return fail('NotFound', 'The system cannot find the file specified.');
     if (!allowed(task, 'Write')) {
@@ -531,7 +521,7 @@
     return { ok: true, task: view(task) };
   }
   function remove(path, name) {
-    ensure();
+    if (!available()) return fail('ServiceNotRunning', 'The Task Scheduler service is not running.');
     const task = find(path, name);
     if (!task) return fail('NotFound', 'The system cannot find the file specified.');
     if (!allowed(task, 'Delete') && !allowed(task, 'Write')) {
@@ -551,7 +541,7 @@
   function toXml(task) {
     const t = view(task);
     const triggers = t.triggers.map(tr =>
-      `    <CalendarTrigger>\n      <StartBoundary>${new Date().toISOString().slice(0, 10)}T${tr.at || '09:00'}:00</StartBoundary>\n      <Enabled>${tr.enabled}</Enabled>\n      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>\n    </CalendarTrigger>`).join('\n');
+      `    <CalendarTrigger>\n      <StartBoundary>${calendarDate()}T${tr.at || '09:00'}:00</StartBoundary>\n      <Enabled>${tr.enabled}</Enabled>\n      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>\n    </CalendarTrigger>`).join('\n');
     const actions = t.actions.map(a =>
       `    <Exec>\n      <Command>${xmlEsc(a.execute)}</Command>\n      <Arguments>${xmlEsc(a.arguments)}</Arguments>\n      <WorkingDirectory>${xmlEsc(a.workingDirectory)}</WorkingDirectory>\n    </Exec>`).join('\n');
     return `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n  <RegistrationInfo>\n    <Date>${xmlEsc(t.registration.date)}</Date>\n    <Author>${xmlEsc(t.author)}</Author>\n    <URI>${xmlEsc(t.path + t.name)}</URI>\n  </RegistrationInfo>\n  <Triggers>\n${triggers}\n  </Triggers>\n  <Principals>\n    <Principal id="Author">\n      <UserId>${xmlEsc(t.principal.sid || t.principal.userId)}</UserId>\n      <LogonType>${xmlEsc(t.principal.logonType)}</LogonType>\n      <RunLevel>${t.principal.runLevel === 'Highest' ? 'HighestAvailable' : 'LeastPrivilege'}</RunLevel>\n    </Principal>\n  </Principals>\n  <Settings>\n    <MultipleInstancesPolicy>${xmlEsc(t.settings.multipleInstances)}</MultipleInstancesPolicy>\n    <AllowStartOnDemand>${t.settings.allowDemandStart}</AllowStartOnDemand>\n    <Enabled>${t.settings.enabled}</Enabled>\n  </Settings>\n  <Actions Context="Author">\n${actions}\n  </Actions>\n</Task>`;
@@ -564,148 +554,40 @@
     return `O:${alias[task.security.owner] || task.security.owner}G:SYD:${aces}`;
   }
 
-  /* The Schedule service itself lives in the kernel SCM like every
-   * other service, so sc.exe query Schedule / Get-Service / services.msc
-   * agree with the scheduler. Registered on first use (every Windows
-   * install has it), started Automatic as Local System. */
-  function ensureService() {
-    try {
-      const machine = WS.kvm && WS.kvm.machine();
-      const manager = machine && machine.services;
-      if (!manager) return;
-      if (!manager.has('Schedule')) {
-        manager.register({
-          name: 'Schedule', displayName: 'Task Scheduler', defaultStartupType: 'auto',
-          logonAccount: 'Local System',
-          binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
-          serviceType: 'share',
-          description: 'Enables a user to configure and schedule automated tasks on this computer.'
-        });
-      }
-      const view = manager.get('Schedule');
-      if (view && view.status !== 'running' && view.startupType !== 'disabled')
-        manager.start('Schedule').then(() => publish()).catch(() => {});
-    } catch (e) { /* SCM may not be ready during early boot */ }
+  function available() {
+    return WS.kvm.machine().powerState === 'running' && WS.svc.isRunning('Schedule');
   }
 
-  /* ---------------- Lab 09 fixture ---------------- */
-  function ensure() {
-    ensureService();
-    if (ensuring) return;
-    const st = state();
-    if (WS.context && WS.context.labId === 'windows-logon-types') {
-      if (st.logonTypesSeeded) return;
-      const batch = WS.sam && WS.sam.user ? WS.sam.user('batchstudent') : null;
-      if (!batch) return;
-      ensuring = true;
-      try {
-        if (WS.sec && WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
-        const task = normalizeDef({
-          name: 'BatchReport', path: '\\WinLab\\', author: 'WS01\\labadmin',
-          description: 'Lab 22 batch logon report (Password principal).',
-          principal: { userId: 'WS01\\batchstudent', sid: batch.sid,
-            logonType: 'Password', runLevel: 'Limited', credentialRef: 'task:BatchReport' },
-          triggers: [{ type: 'Daily', at: '06:00', enabled: true }],
-          actions: [{ execute: 'C:\\Windows\\System32\\cmd.exe',
-            arguments: '/d /c "echo %DATE% %TIME% batchstudent >> C:\\WinLab-Logon\\batch.log"',
-            workingDirectory: 'C:\\WinLab-Logon' }],
-          settings: { enabled: true, allowDemandStart: true, multipleInstances: 'IgnoreNew' }
-        });
-        task.security = defaultSecurity(batch.sid);
-        // Teaching task: the filtered desktop token may start it;
-        // the batch logon itself is still rights-checked as batchstudent.
-        task.security.aces.push({ sid: USERS_SID, type: 'allow', rights: ['Read', 'Run'] });
-        st.tasks[keyOf(task.path, task.name)] = task;
-        st.logonTypesSeeded = true;
-        changed();
-        if (WS.sec && WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab();
-      } catch (e) { /* retry on next access */ } finally { ensuring = false; }
-      return;
-    }
-    if (!WS.context || WS.context.labId !== 'windows-scheduled-tasks' || st.seeded) return;
-    const labadmin = WS.sam && WS.sam.user ? WS.sam.user('labadmin') : null;
-    const alice = WS.sam && WS.sam.user ? WS.sam.user('alice') : null;
-    const bob = WS.sam && WS.sam.user ? WS.sam.user('bob') : null;
-    if (!labadmin || !alice || !bob) return; // SAM not ready yet; retry on next access
-    ensuring = true;
-    try {
-      const system = {
-        loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM', principalSid: SYSTEM_SID,
-        accountAuthority: 'wellknown', tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-        uac: { currentToken: { tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'], denyOnlySids: [], integrityLevel: 'System', isElevated: true } }
-      };
-      const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
-      const seedDir = (path, owner, aces) => {
-        WS.fs.mkdir(path, null, { existOk: true });
-        WS.fs.setSecurity(path, null, { owner, protected: true, aces });
-      };
-      WS.fs.withIdentity(system, () => {
-        WS.fs.mkdir('C:\\WinLab-Tasks', null, { existOk: true });
-        WS.fs.setSecurity('C:\\WinLab-Tasks', null, {
-          owner: ADMIN_SID, protected: true,
-          aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'RX')]
-        });
-        seedDir('C:\\WinLab-Tasks\\Daily', labadmin.sid,
-          [ace(labadmin.sid, 'M'), ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'RX')]);
-        seedDir('C:\\WinLab-Tasks\\Maintenance', ADMIN_SID,
-          [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'RX')]);
-        seedDir('C:\\WinLab-Tasks\\Inventory', ADMIN_SID,
-          [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(alice.sid, 'M'), ace(USERS_SID, 'RX')]);
-      });
-      const cmd = 'C:\\Windows\\System32\\cmd.exe';
-      const mk = (name, principal, at, dir, log, security) => normalizeDef({
-        name, path: '\\WinLab\\', author: 'WS01\\labadmin',
-        principal, triggers: [{ type: 'Daily', at, enabled: true }],
-        actions: [{ execute: cmd, arguments: `/d /c "echo %DATE% %TIME% >> ${dir}\\${log}"`, workingDirectory: dir }],
-        settings: { enabled: true, allowDemandStart: true, multipleInstances: 'IgnoreNew' },
-        security
-      });
-      const daily = mk('DailyReport',
-        { userId: 'WS01\\labadmin', sid: labadmin.sid, logonType: 'Interactive', runLevel: 'Limited' },
-        '09:00', 'C:\\WinLab-Tasks\\Daily', 'report.log', null);
-      daily.security = defaultSecurity(labadmin.sid);
-      const maintenance = mk('MaintenanceReport',
-        { userId: 'NT AUTHORITY\\SYSTEM', sid: SYSTEM_SID, logonType: 'ServiceAccount', runLevel: 'Highest' },
-        '03:00', 'C:\\WinLab-Tasks\\Maintenance', 'report.log', null);
-      maintenance.security = {
-        owner: ADMIN_SID,
-        aces: [
-          { sid: ADMIN_SID, type: 'allow', rights: ['Read', 'Run', 'Write', 'Delete'] },
-          { sid: SYSTEM_SID, type: 'allow', rights: ['Read', 'Run', 'Write', 'Delete'] },
-          { sid: USERS_SID, type: 'allow', rights: ['Read'] }
-        ]
-      };
-      const inventory = mk('InventoryCheck',
-        { userId: 'NT AUTHORITY\\SYSTEM', sid: SYSTEM_SID, logonType: 'ServiceAccount', runLevel: 'Highest' },
-        '07:15', 'C:\\WinLab-Tasks\\Inventory', 'inventory.log', null);
-      inventory.security = clone(maintenance.security);
-      for (const t of [daily, maintenance, inventory]) st.tasks[keyOf(t.path, t.name)] = t;
-      if (WS.evt && WS.evt.setLogProps) WS.evt.setLogProps(LOG, { enabled: true });
-      st.seeded = true;
-      changed();
-    } catch (e) {
-      // fs/SAM may not be ready during early boot; retry on next access
-    } finally { ensuring = false; }
-  }
-  // Daily triggers fire on the simulated clock (minute granularity).
-  let lastTickMinute = '';
-  setInterval(() => {
-    try {
-      ensure();
-      const now = new Date();
-      const stamp = now.toISOString().slice(0, 16);
-      if (stamp === lastTickMinute) return;
-      lastTickMinute = stamp;
-      const hhmm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  function initialize() {
+    WS.provisionTasks({ state, changed, keyOf, normalizeDef, defaultSecurity,
+      ADMIN_SID, SYSTEM_SID, USERS_SID, LOG, clone });
+    const machine = WS.kvm.machine();
+    let previous = WS.sys.instant();
+    function tick() {
+      const from = previous;
+      previous = WS.sys.instant();
+      if (!available() || previous <= from) return;
       for (const task of Object.values(state().tasks)) {
-        if (!task.settings.enabled) continue;
-        if ((task.triggers || []).some(tr => tr.enabled && tr.type === 'Daily' && tr.at === hhmm)) {
-          event(107, task, `Task Scheduler launched "${task.path + task.name}" task instance due to a time trigger.`);
-          run(task.path, task.name, { system: true });
-        }
+        const due = nextRun(task, from);
+        if (!due || due > previous) continue;
+        event(107, task, `Task Scheduler launched "${task.path + task.name}" task instance due to a time trigger.`);
+        run(task.path, task.name, { system: true });
       }
-    } catch (e) { /* scheduler tick is best-effort */ }
-  }, 15000);
+    }
+    const unsubscribe = machine.events.on('services:changed', ({ serviceName }) => {
+      if (serviceName.toLowerCase() !== 'schedule') return;
+      previous = WS.sys.instant();
+      publish();
+    });
+    const offClock = machine.clock.onAdvance(tick);
+    const interval = setInterval(tick, 15000);
+    WS.context.signal.addEventListener('abort', () => {
+      clearInterval(interval);
+      unsubscribe();
+      offClock();
+    }, { once: true });
+    publish();
+  }
 
   WS.tasks = Object.freeze({
     list, get, find: (path, name) => { const t = find(path, name); return t ? view(t) : null; },
@@ -713,6 +595,6 @@
     toXml: (path, name) => { const t = find(path, name); return t ? toXml(t) : null; },
     sddl: (path, name) => { const t = find(path, name); return t ? sddl(t) : null; },
     allowed: (path, name, right) => { const t = find(path, name); return t ? allowed(t, right) : false; },
-    normalizePath, splitFull, publish, ensure
+    normalizePath, splitFull, publish, initialize
   });
 })();

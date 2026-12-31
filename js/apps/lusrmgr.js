@@ -65,7 +65,7 @@
       never: field('neverExpires', F.checkbox('Password never expires', u ? u.neverExpires : false)),
       disabled: field('disabled', F.checkbox('Account is disabled', u ? !u.enabled : false))
     };
-    if (o.locked) c.locked = field('locked', F.checkbox('Account is locked out', false, { disabled: true }));
+    if (o.locked) c.locked = field('locked', F.checkbox('Account is locked out', !!u.locked, { disabled: !u.locked }));
     const paint = () => { const m = c.must.checked; c.cannot.input.disabled = m; c.never.input.disabled = m; if (!m) c.must.input.disabled = c.cannot.checked || c.never.checked; };
     [c.must, c.cannot, c.never].forEach(x => x.input.addEventListener('change', paint));
     paint();
@@ -149,7 +149,9 @@
     for (const n of before) if (!low(after).includes(n.toLowerCase())) { const r = await fnRemove(n); if (!r.ok) return r; }
     return null;
   }
-  function userProperties(name, opts = {}) {
+  async function userProperties(name, opts = {}) {
+    try { await L.refresh(); }
+    catch (error) { await err(error); return false; }
     const u = L.user(name);
     if (!u) return Promise.resolve(false);
     let g = null, checks = null, mem = null, prof = null;
@@ -163,6 +165,7 @@
       },
       apply: () => {
         const v = checks.values();
+        if (u.locked && !checks.locked.checked) v.unlock = true;
         if (v.mustChange && v.neverExpires) return 'You have selected Password never expires. The user will not be required to change the password at next logon.';
         return L.setUser(u.sid, { fullName: unshown(u.fullName, g.full.value), description: unshown(u.description, g.desc.value), ...v });
       } },

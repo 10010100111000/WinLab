@@ -1,3 +1,4 @@
+import type { LsassSessionEngine } from '../security/LsassSessionEngine';
 import { decodeTreeConnectPath, encodeTreeConnectRequest, encodeTreeConnectResponse } from './Smb2Wire';
 import { registeredShares, smbServiceRunning } from './SmbShareRegistry';
 import type {
@@ -96,7 +97,7 @@ interface SmbSession {
   sessionId: bigint;
   connectionKey: string;
   dialect: number;
-  identity: KerberosApAuthentication;
+  logonId: string;
   expiresAt: number;
 }
 
@@ -253,11 +254,12 @@ export class SmbServiceEngine {
     private readonly network: NetworkEngine,
     private readonly kerberosAp: KerberosApEngine,
     private readonly ticketCacheService: Pick<KerberosTicketCacheService, 'createSpnegoToken'>,
+    private readonly lsass: LsassSessionEngine,
     private readonly now: () => number = () => Date.now(),
     private readonly cryptoProvider: Crypto = globalThis.crypto,
     private readonly directoryEngine?: DirectoryEngine
   ) {
-    const owner = repository as object;
+    const owner = lsass;
     let state = smbHostStates.get(owner);
     if (!state) {
       state = {
@@ -734,6 +736,14 @@ export class SmbServiceEngine {
       if (this.sessions.has(sessionKey(sessionId))) {
         return this.errorDispatch(header, SMB2_STATUS.INSUFFICIENT_RESOURCES, 'protocol.smb.session.setup.failed', { reason: 'session-id-collision' });
       }
+      const principal = authentication.result;
+      const logon = this.lsass.registerLogonSession({
+        labId: lab.metadata.id, machineId: path.destinationMachineId,
+        username: principal.clientName, principalSid: principal.clientSid, domain: principal.realm,
+        tokenSids: [...principal.groupSids, ...principal.extraSids],
+        verifiedGroups: principal.authorizationGroups, primaryGroupSid: principal.primaryGroupSid, logonType: 'Network',
+        authPackage: 'Kerberos', logonServer: path.destinationMachineId
+      });
       const session: SmbSession = {
         trees: new Map(),
         labId: lab.metadata.id,
@@ -743,7 +753,7 @@ export class SmbServiceEngine {
         sessionId,
         connectionKey: negotiationKey(lab.metadata.id, path),
         dialect: negotiation.dialect,
-        identity: authentication.result,
+        logonId: logon.logonId,
         expiresAt: Date.parse(authentication.result.endTime)
       };
       this.sessions.set(sessionKey(sessionId), session);
@@ -930,7 +940,8 @@ export class SmbServiceEngine {
   private pruneSessions(): void {
     const now = this.now();
     for (const [key, value] of this.sessions) {
-      if (value.expiresAt <= now) this.sessions.delete(key);
+      if (value.expiresAt <= now || !this.lsass.getSession(value.labId, value.serverMachineId, value.logonId))
+        this.removeSession(key, value);
     }
   }
 
@@ -943,9 +954,13 @@ export class SmbServiceEngine {
     }
     for (const [key, value] of this.sessions) {
       if (value.labId === labId && value.serverMachineId === machineId && value.serviceInstanceId === serviceInstanceId) {
-        this.sessions.delete(key);
+        this.removeSession(key, value);
       }
     }
   }
 
+  private removeSession(key: string, session: SmbSession): void {
+    this.sessions.delete(key);
+    this.lsass.logoffSession(session.labId, session.serverMachineId, session.logonId);
+  }
 }

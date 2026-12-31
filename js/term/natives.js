@@ -278,6 +278,9 @@
       }
       return usage();
     } catch (error) {
+      if (error && error.code === 'AccessDenied' && key
+        && /^HKLM\\(SAM|SECURITY)(\\|$)/i.test(key) && WS.sam && WS.sam.note)
+        WS.sam.note('registry-hive-denied', key, false);
       io.writeLine('ERROR: ' + (error && error.code === 'AccessDenied' ? 'Access is denied.'
         : error instanceof Error ? error.message : String(error)));
       return 1;
@@ -1106,16 +1109,14 @@
       return 0;
     };
     const writeHostedGroups = async () => {
-      if (!identity?.loggedIn || !identity.principalSid || !Array.isArray(identity.tokenSids)) {
+      const token = identity?.uac?.currentToken;
+      if (!identity?.loggedIn || !token) {
         io.writeLine('ERROR: The current Hosted logon token is unavailable.');
         return 1;
       }
-      // Only the captured token chooses which SIDs to display. Directory reads
-      // below translate those SIDs into names; they never recalculate membership.
-      const token = identity.uac && identity.uac.currentToken || null;
-      const tokenSids = token && Array.isArray(token.tokenSids) ? token.tokenSids : identity.tokenSids;
-      const sids = [...new Set(tokenSids)].filter(sid => sid && sid !== identity.principalSid);
-      const denyOnlySids = new Set(token && Array.isArray(token.denyOnlySids) ? token.denyOnlySids : []);
+      // Directory lookups only translate the original group's SID into a name.
+      const groups = new Map(token.groups.map(group => [group.sid, group.attributes]));
+      const sids = [...groups.keys()];
       const domainLogon = identity.accountAuthority === 'domain';
       const localGroups = new Map(WS.sys.isDC() ? [] : WS.sam.groups().map(group => [
         group.sid, (group.builtin ? 'BUILTIN' : WS.sys.name) + '\\' + group.name
@@ -1136,9 +1137,9 @@
         }
         return [name || '(unresolved)', sid];
       }));
-      const integrityLevel = token && token.integrityLevel === 'High' ? 'High' : 'Medium';
+      const integrityLevel = token.integrityLevel;
       const integrityName = 'Mandatory Label\\' + integrityLevel + ' Mandatory Level';
-      const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
+      const integritySid = token.integritySid;
       const width = Math.max('Group Name'.length, integrityName.length, ...rows.map(([name]) => name.length));
       const sidWidth = Math.max('SID'.length, integritySid.length, ...sids.map(sid => sid.length));
       const typeOf = (name, sid) => logonGroupNames.has(sid) || /^S-1-5-5-/.test(sid) ? 'Well-known group'
@@ -1147,8 +1148,10 @@
       io.writeLine('Group Name'.padEnd(width) + ' Type'.padEnd(17) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
       io.writeLine('='.repeat(width) + ' ' + '='.repeat(16) + ' ' + '='.repeat(sidWidth) + ' ' + '='.repeat(54));
       for (const [name, sid] of rows) {
-        const attributes = denyOnlySids.has(sid) ? 'Group used for deny only'
-          : 'Mandatory group, Enabled by default, Enabled group';
+        const attrs = groups.get(sid);
+        const attributes = attrs & 0x10 ? 'Group used for deny only'
+          : [[1, 'Mandatory group'], [2, 'Enabled by default'], [4, 'Enabled group']]
+            .filter(([mask]) => attrs & mask).map(([, label]) => label).join(', ');
         io.writeLine(name.padEnd(width) + ' ' + typeOf(name, sid).padEnd(16) + ' ' + sid.padEnd(sidWidth) + ' ' + attributes);
       }
       // Real whoami leaves the mandatory label's Attributes column blank.
@@ -1798,8 +1801,9 @@
     const set = u.passwordLastSet;
     const lines = [
       ['User name', sam], ['Full Name', u.displayName || u.fullName || ''], ['Comment', u.description || ''], ["User's comment", ''], ['Country/region code', '000 (System Default)'],
-      ['Account active', u.enabled ? 'Yes' : 'No'], ['Account expires', 'Never'], null,
-      ['Password last set', set ? PSDate(set) : 'Never'], ['Password expires', !set || u.neverExpires ? 'Never' : PSDate(new Date(new Date(set).getTime() + 42 * 864e5))], ['Password changeable', set ? PSDate(set) : 'Never'],
+      ['Account active', !u.enabled ? 'No' : u.locked ? 'Locked' : 'Yes'], ['Account expires', 'Never'], null,
+      ['Password last set', set ? PSDate(set) : 'Never'], ['Password expires', u.passwordExpires ? PSDate(new Date(u.passwordExpires)) : 'Never'],
+      ['Password changeable', u.passwordChangeableDate ? PSDate(new Date(u.passwordChangeableDate)) : 'Never'],
       ['Password required', u.hasPassword ? 'Yes' : 'No'], ['User may change password', u.cannotChange ? 'No' : 'Yes'], null,
       ['Workstations allowed', 'All'], ['Logon script', u.scriptPath || ''], ['User profile', u.profilePath || ''], ['Home directory', u.homeDirectory || ''], ['Last logon', u.lastLogon ? PSDate(u.lastLogon) : 'Never'], null,
       ['Logon hours allowed', 'All'], null,
@@ -1976,8 +1980,8 @@
     row('Minimum password length', p.minLength);
     row('Length of password history maintained', p.history || 'None');
     row('Lockout threshold', p.lockoutThreshold || 'Never');
-    row('Lockout duration (minutes)', p.lockoutMinutes || 10);
-    row('Lockout observation window (minutes)', p.lockoutWindowMinutes || p.lockoutMinutes || 10);
+    row('Lockout duration (minutes)', p.lockoutMinutes ?? 10);
+    row('Lockout observation window (minutes)', p.lockoutWindowMinutes ?? 10);
     row('Computer role', role);
     return netOk(io);
   }
@@ -3253,7 +3257,7 @@ MOUNTVOL drive: /S
     const err = msg => { io.writeLine('ERROR: ' + msg); return 1; };
     const fmtTime = iso => {
       if (!iso) return 'N/A';
-      const d = new Date(iso);
+      const d = WS.sys.now(new Date(iso));
       let h = d.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
       return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()} ${h}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${ap}`;
     };

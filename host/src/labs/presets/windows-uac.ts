@@ -9,7 +9,8 @@ import { LAB06_DOC_SECTIONS } from '../generated/lab06Doc';
  * Full, Users RX). UAC policy lives in the real registry key
  * HKLM\...\Policies\System (EnableLUA=1, ConsentPromptBehaviorAdmin=5,
  * ConsentPromptBehaviorUser=3, PromptOnSecureDesktop=1,
- * FilterAdministratorToken=0) and requestElevation honors it; MIC
+ * FilterAdministratorToken=0); the host AppInfo service decides every
+ * elevation from that policy and the desktop only draws the dialog; MIC
  * No-Write-Up is enforced in the fs access check. Checks read real
  * process tokens + policy + fixture state via machine.uacLab.
  */

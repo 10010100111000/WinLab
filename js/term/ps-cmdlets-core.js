@@ -123,7 +123,7 @@
         const hive = registryPath[1].toUpperCase();
         const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
         const full = hive + (tail ? '\\' + tail : '');
-        if (!WS.registry.keyExists(full)) ctx.throw({ message: "Cannot find path '" + target + "' because it does not exist.", category: 'ObjectNotFound', target, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
+        if (!WS.registry.keyExists(full, { user: true })) ctx.throw({ message: "Cannot find path '" + target + "' because it does not exist.", category: 'ObjectNotFound', target, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.SetLocationCommand' });
         ctx.session.registryLocation = { hive, full };
         if (p.PassThru) ctx.out(ctx.session.getVar('PWD'));
         return;
@@ -200,12 +200,12 @@
         if (registryPath && WS.registry) {
           const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
           const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
-          if (!WS.registry.keyExists(full)) { ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); continue; }
+          if (!WS.registry.keyExists(full, { user: true })) { ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); continue; }
           ctx.out(psobj('Microsoft.Win32.RegistryKey', {
             Name: full, PSChildName: tail ? tail.split('\\\\').pop() : registryPath[1].toUpperCase(),
             PSPath: 'Microsoft.PowerShell.Core\\\\Registry::' + full,
             PSProvider: 'Microsoft.PowerShell.Core\\\\Registry',
-            SubKeyCount: WS.registry.listSubKeys(full).length, ValueCount: WS.registry.listValues(full).length
+            SubKeyCount: WS.registry.listSubKeys(full, { user: true }).length, ValueCount: WS.registry.listValues(full, { user: true }).length
           }, { str: full, methods: {
             GetValueKind: name => {
               const v = WS.registry.getValue(full, String(name == null ? '' : name), { user: true });
@@ -255,7 +255,7 @@
         if (registryPath && WS.registry && !p.IsValid) {
           const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
           const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
-          const exists = WS.registry.keyExists(full);
+          const exists = WS.registry.keyExists(full, { user: true });
           ctx.out(exists && (!p.PathType || p.PathType === 'Any' || p.PathType === 'Container'));
           continue;
         }
@@ -274,7 +274,7 @@
         if (registryPath && WS.registry) {
           const full = registryPath[1].toUpperCase() + ((registryPath[2] || '').replace(/^\\+|\\+$/g, '') ? '\\' + (registryPath[2] || '').replace(/^\\+|\\+$/g, '') : '');
           const target = p.Name ? full + '\\' + p.Name : full;
-          if (WS.registry.keyExists(target) && !p.Force) { ctx.error({ message: 'An item with the specified name already exists.', category: 'ResourceExists', target, exception: 'IOException', id: 'RegistryKeyExists,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
+          if (WS.registry.keyExists(target, { user: true }) && !p.Force) { ctx.error({ message: 'An item with the specified name already exists.', category: 'ResourceExists', target, exception: 'IOException', id: 'RegistryKeyExists,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; }
           if (await ctx.confirm('Create Registry Key', target)) { try { WS.registry.createKey(target, { user: true }); } catch (e) { ctx.error({ message: e.message, category: 'PermissionDenied', target, exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.NewItemCommand' }); continue; } ctx.out(psobj('Microsoft.Win32.RegistryKey', { Name: target, PSChildName: target.split('\\\\').pop(), PSProvider: 'Microsoft.PowerShell.Core\\\\Registry' }, { str: target })); }
           continue;
         }
@@ -316,7 +316,7 @@
         if (registryPath && WS.registry) {
           const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
           const full = registryPath[1].toUpperCase() + (tail ? '\\' + tail : '');
-          if (!WS.registry.keyExists(full)) { ctx.error({ message: "Cannot find path '" + raw + "' because it does not exist.", category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand' }); continue; }
+          if (!WS.registry.keyExists(full, { user: true })) { ctx.error({ message: "Cannot find path '" + raw + "' because it does not exist.", category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand' }); continue; }
           if (await ctx.confirm('Remove Registry Key', raw)) {
             try { WS.registry.deleteKey(full, !!p.Recurse, { user: true }); }
             catch (e) { ctx.error({ message: e.message, category: 'InvalidOperation', target: raw, exception: 'InvalidOperationException', id: 'RegistryKeyHasSubkeys,Microsoft.PowerShell.Commands.RemoveItemCommand' }); }
@@ -384,7 +384,7 @@
         if (regMatch && WS.registry) {
           const tail = (regMatch[2] || '').replace(/^\\+|\\+$/g, '');
           const full = regMatch[1].toUpperCase() + (tail ? '\\' + tail : '');
-          if (!WS.registry.keyExists(full)) { ctx.error({ message: "Cannot find path '" + raw + "' because it does not exist.", category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetAclCommand' }); continue; }
+          if (!WS.registry.keyExists(full, { user: true })) { ctx.error({ message: "Cannot find path '" + raw + "' because it does not exist.", category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetAclCommand' }); continue; }
           let sec;
           try { sec = WS.registry.getSecurity(full, { user: true }); }
           catch (e) { ctx.error({ message: e.message, category: 'PermissionDenied', target: raw, exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.GetAclCommand' }); continue; }

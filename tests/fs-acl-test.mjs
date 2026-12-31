@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { makeSecStub } from './srm-host-stub.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
+const source = fs.readFileSync(path.join(here, '../js/plugins/filesystem-fixtures.js'), 'utf8') + '\n' + fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
 
 const MACHINE_SID = 'S-1-5-21-111-222-333';
 const LABADMIN = `${MACHINE_SID}-1002`;
@@ -38,13 +39,14 @@ function loadFs() {
       machineDomain: key => domains[key],
       changed() {}
     },
-    sys: { name: 'WS01', view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null }),
+    sys: { name: 'WS01', instant: () => new Date(), now: () => new Date(), view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null }),
       isDC: () => false, on() {} },
     session: identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']),
     sam: { users: () => users, groups: () => [
       { name: 'Administrators', sid: 'S-1-5-32-544', builtin: true },
       { name: 'Users', sid: 'S-1-5-32-545', builtin: true }
     ] },
+    sec: makeSecStub(),
     features: { on() {}, isInstalled: () => false },
     net: { isLocalHost: () => false },
     storage: null
@@ -115,6 +117,7 @@ test('Advanced Security Settings commit: SACL, inherit-only, replace child, owne
   const { WS } = loadFs();
   const elevated = identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']);
   elevated.uac.currentToken.denyOnlySids = [];
+  elevated.uac.currentToken.privileges = [{ name: 'SeSecurityPrivilege', enabled: false }];
   WS.fs.mkdir('C:\\Adv');
   WS.fs.mkdir('C:\\Adv\\sub');
   WS.fs.writeFile('C:\\Adv\\sub\\a.txt', 'x');
@@ -129,7 +132,7 @@ test('Advanced Security Settings commit: SACL, inherit-only, replace child, owne
       saclProtected: false,
       sacl: [{ sid: 'S-1-1-0', type: 'failure', rights: 'W', oi: true, ci: true }]
     });
-    const sec = WS.fs.getSecurity('C:\\Adv');
+    const sec = WS.fs.getSecurity('C:\\Adv', null, { audit: true });
     assert.equal(sec.owner, LABADMIN);
     assert.equal(sec.protected, true);
     assert.equal(sec.sacl.length, 1);
@@ -139,7 +142,7 @@ test('Advanced Security Settings commit: SACL, inherit-only, replace child, owne
     assert.equal(WS.fs.effectiveAccess('C:\\Adv', null, [ALICE_OLD], ALICE_OLD).read, false);
     assert.equal(WS.fs.effectiveAccess('C:\\Adv\\sub', null, [ALICE_OLD], ALICE_OLD).read, true);
     // SACL propagated to the child as inherited.
-    assert.equal(WS.fs.getSecurity('C:\\Adv\\sub').sacl[0].inherited, true);
+    assert.equal(WS.fs.getSecurity('C:\\Adv\\sub', null, { audit: true }).sacl[0].inherited, true);
     // Explicit child entry, then replace-child wipes it back to inherited.
     WS.fs.grantAccess('C:\\Adv\\sub', null, ALICE_NEW, 'F', true, true, false);
     WS.fs.replaceChildEntries('C:\\Adv', null, 'dacl');

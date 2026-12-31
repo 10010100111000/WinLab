@@ -1,10 +1,5 @@
-/* Services model: WS.svc, built from WS.catalog.services. Used by services.msc, Get-Service,
- * Start-/Stop-/Restart-/Set-Service, sc.exe and net start/stop.
- * State: services.state[<service name>] = { startup, status }  (startup uses the services.msc wording:
- *   'Automatic', 'Automatic (Delayed Start)', 'Manual', 'Manual (Trigger Start)', 'Disabled', ...;
- *   status: 'Running' | 'Stopped').
- * A service whose catalog entry names a feature only exists while that feature is installed;
- * '#dc' services exist only on a domain controller. */
+/* Guest views over the machine SCM. Service definitions and boot
+ * policy belong to Windows service plugins and the provisioner. */
 (function () {
   'use strict';
   const WS = window.WS;
@@ -51,76 +46,25 @@
       dependsOn: service.dependsOn, dependents: service.dependents };
   }
 
-  /* Lab 07 fixture services, registered into the kernel SCM (the one
-   * authority services.msc / Get-Service / sc.exe / Win32_Service all
-   * read). EventLog is the shared-process system service the lesson
-   * observes; WinLabDemo/WinLabReport are own-process teaching
-   * services; WinLabHostA/B share one svchost -k group. */
-  const LAB_SERVICES = [
-    { name: 'EventLog', displayName: 'Windows Event Log', defaultStartupType: 'auto',
-      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k LocalServiceNetworkRestricted -p',
-      serviceType: 'share', initialStatus: 'running',
-      description: 'This service manages events and event logs. It supports logging events, querying events, subscribing to events, archiving event logs, and managing event metadata.' },
-    { name: 'WinLabDemo', displayName: 'WinLab 教学服务', defaultStartupType: 'manual',
-      logonAccount: 'Local Service', binaryPath: 'C:\\WinLab\\Service\\WinLabDemo.exe',
-      serviceType: 'own', initialStatus: 'stopped',
-      description: 'WinLab teaching service used to observe the service lifecycle.' },
-    { name: 'WinLabReport', displayName: 'WinLab 报告服务', defaultStartupType: 'manual',
-      logonAccount: 'Network Service', binaryPath: 'C:\\WinLab\\Service\\WinLabReport.exe',
-      serviceType: 'own', initialStatus: 'running', dependsOn: ['EventLog'],
-      description: 'WinLab reporting service used for the independent investigation.' },
-    { name: 'WinLabHostA', displayName: 'WinLab 共享宿主服务 A', defaultStartupType: 'manual',
-      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k WinLabShared -p',
-      serviceType: 'share', initialStatus: 'running',
-      description: 'Teaching service sharing a svchost process with WinLabHostB.' },
-    { name: 'WinLabHostB', displayName: 'WinLab 共享宿主服务 B', defaultStartupType: 'manual',
-      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k WinLabShared -p',
-      serviceType: 'share', initialStatus: 'running',
-      description: 'Teaching service sharing a svchost process with WinLabHostA.' }
-  ];
-  const CORE_SERVICES = [
-    { name: 'seclogon', displayName: 'Secondary Logon', defaultStartupType: 'manual',
-      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
-      serviceType: 'share', initialStatus: 'stopped',
-      description: 'Enables starting processes under alternate credentials.' },
-    { name: 'Winmgmt', displayName: 'Windows Management Instrumentation', defaultStartupType: 'auto',
-      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
-      serviceType: 'share', initialStatus: 'running',
-      description: 'Provides a common interface and object model to access management information about operating system, devices, applications and services.' }
-  ];
-  const LOGON_TYPES_SERVICES = [
-    { name: 'WinLabReport', displayName: 'WinLab 报告服务', defaultStartupType: 'manual',
-      logonAccount: 'WS01\\svcreport', binaryPath: 'C:\\WinLab\\Service\\WinLabReport.exe',
-      serviceType: 'own', initialStatus: 'stopped',
-      description: 'WinLab Lab 22 dedicated-account service (Service logon, type 5).' }
-  ];
-  const IMPERSONATION_SERVICES = [
-    { name: 'WinLabDocService', displayName: 'WinLab Document Service', defaultStartupType: 'manual',
-      logonAccount: 'WS01\\DocService', binaryPath: 'C:\\WinLab-Impersonation\\WinLabDocService.exe',
-      serviceType: 'own', initialStatus: 'running',
-      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' }
-  ];
-  let labSeededFor = null;
-  let coreSeededFor = null;
   function syncRegistry(view) {
     if (!WS.registry) return;
     const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + view.name;
     const start = view.startType === 'Disabled' ? 4 : view.startType === 'Manual' ? 3 : 2;
     try {
-      WS.registry.setValue(key, 'Type', 'REG_DWORD', view.serviceType === 'share' ? 0x20 : 0x10);
-      WS.registry.setValue(key, 'Start', 'REG_DWORD', start);
-      WS.registry.setValue(key, 'DelayedAutoStart', 'REG_DWORD', view.startType === 'AutomaticDelayedStart' ? 1 : 0);
-      WS.registry.setValue(key, 'ImagePath', 'REG_EXPAND_SZ', view.path);
-      WS.registry.setValue(key, 'DisplayName', 'REG_SZ', view.display);
-      WS.registry.setValue(key, 'Description', 'REG_SZ', view.description || '');
+      WS.registry.setValue(key, 'Type', 'REG_DWORD', view.serviceType === 'share' ? 0x20 : 0x10, { system: true });
+      WS.registry.setValue(key, 'Start', 'REG_DWORD', start, { system: true });
+      WS.registry.setValue(key, 'DelayedAutoStart', 'REG_DWORD', view.startType === 'AutomaticDelayedStart' ? 1 : 0, { system: true });
+      WS.registry.setValue(key, 'ImagePath', 'REG_EXPAND_SZ', view.path, { system: true });
+      WS.registry.setValue(key, 'DisplayName', 'REG_SZ', view.display, { system: true });
+      WS.registry.setValue(key, 'Description', 'REG_SZ', view.description || '', { system: true });
       WS.registry.setValue(key, 'ObjectName', 'REG_SZ',
         view.logon === 'Local System' ? 'LocalSystem'
           : view.logon.includes('\\') ? view.logon
-          : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''));
+          : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''), { system: true });
       if (view.dependsOn && view.dependsOn.length)
-        WS.registry.setValue(key, 'DependOnService', 'REG_MULTI_SZ', view.dependsOn);
-      else WS.registry.deleteValue(key, 'DependOnService');
-    } catch (e) { /* registry mirror is best-effort during boot */ }
+        WS.registry.setValue(key, 'DependOnService', 'REG_MULTI_SZ', view.dependsOn, { system: true });
+      else WS.registry.deleteValue(key, 'DependOnService', { system: true });
+    } catch (error) { WS.runtime.reportError(error); }
   }
   function publish() {
     try {
@@ -130,7 +74,7 @@
       for (const name of ['WinLabDemo', 'WinLabReport', 'EventLog']) {
         const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + name;
         const values = {};
-        if (WS.registry) for (const v of WS.registry.listValues(key)) values[v.name] = v.data;
+        if (WS.registry) for (const v of WS.registry.listValues(key, { system: true })) values[v.name] = v.data;
         registry[name] = values;
       }
       let fileAcl = null;
@@ -144,36 +88,8 @@
       });
     } catch (e) { /* checker snapshot is best-effort */ }
   }
-  function ensureLabServices() {
-    const machine = WS.kvm && WS.kvm.machine();
-    if (!machine || !manager()) return;
-    const defs = [];
-    if (coreSeededFor !== machine) { coreSeededFor = machine; defs.push(...CORE_SERVICES); }
-    if (WS.context && (WS.context.labId === 'windows-services' || WS.context.labId === 'windows-security-descriptor' || WS.context.labId === 'windows-dacl') && labSeededFor !== machine) {
-      labSeededFor = machine; defs.push(...LAB_SERVICES);
-    }
-    if (WS.context && WS.context.labId === 'windows-logon-types' && labSeededFor !== machine) {
-      labSeededFor = machine; defs.push(...LOGON_TYPES_SERVICES);
-      if (WS.sec && WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
-    }
-    if (WS.context && WS.context.labId === 'windows-impersonation' && labSeededFor !== machine) {
-      labSeededFor = machine; defs.push(...IMPERSONATION_SERVICES);
-      if (WS.sec && WS.sec.ensureImpersonationLab) WS.sec.ensureImpersonationLab();
-    }
-    if (!defs.length) return;
-    for (const def of defs) {
-      if (!manager().has(def.name)) {
-        const { initialStatus, ...plugin } = def;
-        manager().register(plugin);
-      }
-    }
-    for (const def of defs) {
-      const view = manager().get(def.name);
-      syncRegistry(kernelView(view));
-      if (def.initialStatus === 'running' && view.status !== 'running' && view.startupType !== 'disabled') {
-        manager().start(def.name).then(() => { WS.store.changed('services'); publish(); }).catch(() => {});
-      }
-    }
+  function initialize() {
+    for (const service of manager().list()) syncRegistry(kernelView(service));
     publish();
   }
   /** Caller token for service-object access checks: the identity that
@@ -181,32 +97,35 @@
    * runas are distinct), falling back to the desktop session. */
   function callerToken() {
     const identity = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session;
-    if (!identity || !identity.principalSid) return undefined;
-    const token = identity.uac && identity.uac.currentToken;
-    return {
-      tokenSids: (token && token.tokenSids) || identity.tokenSids || [identity.principalSid],
-      denyOnlySids: (token && token.denyOnlySids) || []
-    };
+    if (!identity?.loggedIn) return undefined;
+    const token = WS.sec.accessToken(identity);
+    return { principalSid: token?.principalSid, tokenSids: token?.tokenSids ?? [],
+      denyOnlySids: token?.denyOnlySids ?? [], groups: token?.groups,
+      integrityRid: token?.integrityRid };
   }
+  const serviceIdentities = new Map();
   async function changeKernelService(name, action, opts = {}) {
-    ensureLabServices();
+    let identity = null;
+    const key = name.toLowerCase();
     // Lab 22: a dedicated-account service start is a Service (type 5)
     // logon; a denied logon right fails the start with 1069.
-    if (WS.context && WS.context.labId === 'windows-logon-types'
-      && action === 'start' && WS.sec && WS.sec.serviceLogonStart) {
+    if (action === 'start' && WS.sec && WS.sec.serviceLogonStart) {
       const current = manager().get(name);
       if (current && current.status !== 'running') {
-        const logon = await WS.sec.serviceLogonStart({ name });
+        const logon = await WS.sec.serviceLogonStart({ name: current.name });
         if (!logon.ok) return { ok: false, code: logon.code, error: logon.error, detail: logon.error };
+        identity = logon.identity || null;
       }
     }
     try {
       const service = await manager()[action](name, { ...opts, caller: opts.system ? undefined : callerToken() });
       syncRegistry(kernelView(service)); publish();
       const status = kernelView(service).status;
-      if (WS.context && WS.context.labId === 'windows-logon-types'
-        && action === 'stop' && WS.sec && WS.sec.serviceLogonStop)
-        WS.sec.serviceLogonStop({ name: service.name });
+      if (identity) serviceIdentities.set(key, identity);
+      if (action === 'stop') {
+        serviceIdentities.delete(key);
+        WS.sec?.serviceLogonStop?.({ name: service.name });
+      }
       if (WS.sec && WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab();
       WS.store.changed('services');
       for (const hook of statusHooks) hook(service.name, status);
@@ -218,10 +137,8 @@
   }
 
   function list(pattern) {
-    ensureLabServices();
     const re = pattern ? WS.util.wildcardToRegex(pattern) : null;
     const out = manager().list().map(kernelView).filter(service => !re || re.test(service.name) || re.test(service.display));
-    publish();
     return out;
   }
 
@@ -249,7 +166,6 @@
 
   /** type: Automatic | AutomaticDelayedStart | Manual | Disabled, or a services.msc label. */
   function setStartup(name, type, opts = {}) {
-    ensureLabServices();
     try {
       const startup = { Automatic: 'auto', AutomaticDelayedStart: 'auto', Manual: 'manual', Disabled: 'disabled' }[type];
       if (!startup) return { ok: false, error: 'Invalid service startup type.' };
@@ -266,7 +182,6 @@
   /** sc.exe sdshow SDDL for the service-object DACL. Rights letters
    * follow the service-object SDDL table (RP/WP/CC/DC/LC/SW/LO/CR). */
   function sdshow(name) {
-    ensureLabServices();
     const service = manager().get(name);
     if (!service) return null;
     if (manager().accessCheck && !manager().accessCheck(name, 'readSecurity', callerToken()))
@@ -280,7 +195,7 @@
 
   WS.svc = {
     list, find, pathOf, crash: unsupported, define: unsupported, configureLogonAccount: unsupported,
-    logonToken: () => null,
+    logonToken: name => serviceIdentities.get(name.toLowerCase()) ?? null,
     impersonateServiceClient: unsupported,
     withClientImpersonation: async () => unsupported(),
     checkClientLocalAccess: unsupported,
@@ -288,15 +203,15 @@
     timeScale: 1,
     /** How many times a service terminated unexpectedly since the last boot. */
     failures: () => 0,
-    get: name => { ensureLabServices(); const service = manager().get(name); return service ? kernelView(service) : null; },
-    sdshow, ensureLabServices,
+    get: name => { const service = manager().get(name); return service ? kernelView(service) : null; },
+    sdshow, initialize,
     isRunning: name => { return manager()?.get(name)?.status === 'running'; },
     start, stop, restart, setStartup, dependents: name => (manager().get(name)?.dependents || []).map(key => WS.svc.get(key)).filter(Boolean),
     /** on('status', (name, status) => ...) fires when a service starts or stops outside a boot (boot uses WS.sys.on('boot')). */
     on(event, fn) { if (event === 'status') statusHooks.push(fn); },
     /** Used by models when a role (e.g. AD DS) brings its services up outside a feature install. */
     reset(name) {
-      ensureLabServices(); return manager()?.has(name) ? changeKernelService(name, 'start', { system: true }) : notFound(name);
+      return manager()?.has(name) ? changeKernelService(name, 'start', { system: true }) : notFound(name);
     }
   };
 })();

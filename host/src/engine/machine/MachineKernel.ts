@@ -1,3 +1,4 @@
+import { MachineClock } from './MachineClock';
 import { MachineEventBus, type MachinePowerState } from './MachineEventBus';
 import {
   MachineNetworkStack,
@@ -99,6 +100,8 @@ export class MachineKernel {
   private readonly persistentExtensions = new Map<string, unknown>();
 
   // Volatile RAM state (wiped on shutdown)
+  readonly clock = new MachineClock();
+  private readonly pendingRequests = new Set<Promise<unknown>>();
   private bootCount = 0;
   private currentPowerState: MachinePowerState = 'stopped';
   private readonly volatileState = new Map<string, unknown>();
@@ -170,6 +173,17 @@ export class MachineKernel {
 
   // --- Power Lifecycle ---
 
+  // Stop accepting requests before draining this boot's in-flight operations.
+  async runGuestRequest<T>(bootId: number, action: () => Promise<T>): Promise<T> {
+    if (this.powerState !== 'running' || this.bootId !== bootId) {
+      throw Object.assign(new Error('Machine runtime is no longer active.'), { code: 'RuntimeNotReady' });
+    }
+    const pending = Promise.resolve().then(action);
+    this.pendingRequests.add(pending);
+    try { return await pending; }
+    finally { this.pendingRequests.delete(pending); }
+  }
+
   async boot(): Promise<void> {
     if (this.currentPowerState === 'running') return;
     if (this.currentPowerState === 'booting' || this.currentPowerState === 'stopping') {
@@ -199,6 +213,7 @@ export class MachineKernel {
 
   private async stopServices(): Promise<void> {
     try {
+      await Promise.allSettled(this.pendingRequests);
       await this.services.stopAllServices();
     } finally {
       this.ports.clear();
@@ -379,11 +394,19 @@ export class MachineKernel {
     this.services.importPersistentState(config.services);
     this.persistentExtensions.clear();
     for (const [key, val] of Object.entries(config.extensions)) {
-      // MachineSamEngine owns local accounts, including persisted credentials.
-      if (key === 'os.local') continue;
+      // Pre-release local SAM and cached-domain-verifier slices have no
+      // compatibility path: only the current SAM/SECURITY hive is authority.
+      if (key === 'os.local' || key === 'os.domainLogonCache') continue;
       const value = structuredClone(val);
       if (key === 'os.settings' && value && typeof value === 'object' && 'adminPassword' in value) {
         delete value.adminPassword;
+      }
+      if (key === 'os.security' && value && typeof value === 'object') {
+        // Account policy and user rights moved into the SECURITY hive;
+        // a legacy guest copy is discarded, never migrated or read back.
+        // Unrelated fixture flags in the slice are preserved.
+        delete (value as Record<string, unknown>).policy;
+        delete (value as Record<string, unknown>).userRights;
       }
       this.persistentExtensions.set(key, value);
     }

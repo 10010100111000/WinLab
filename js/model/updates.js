@@ -136,7 +136,7 @@
       if (!c) continue;
       finish(c);
       if (c.build) { WS.sys.update({ build: c.build });
-        try { WS.registry.setValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', 'UBR', 'REG_DWORD', Number(c.build.split('.')[1])); } catch (e) {} }
+        try { WS.registry.setValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', 'UBR', 'REG_DWORD', Number(c.build.split('.')[1]), { system: true }); } catch (e) {} }
     }
     s.pendingRestart = [];
     reset();

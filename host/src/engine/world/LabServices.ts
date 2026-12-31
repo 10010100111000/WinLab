@@ -1,3 +1,6 @@
+import { cachedInteractiveLogon } from '../security/CachedInteractiveLogon';
+import { InteractiveLogonPolicy } from '../security/InteractiveLogonPolicy';
+import { LsaProvider } from '../lsa/LsaProvider';
 import type { LabPackageSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
 import { SecretVault } from '../../storage/SecretVault';
@@ -20,6 +23,8 @@ import { HttpServiceEngine } from '../protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../protocol/SmbServiceEngine';
 import { DhcpServiceEngine } from '../protocol/DhcpServiceEngine';
 import { LsassSessionEngine, type LsassAuthPackage } from '../security/LsassSessionEngine';
+import { AppInfoService } from '../security/AppInfoService';
+import { UacPolicyAuthority } from '../security/UacPolicy';
 import { MachineStateEngine } from '../machine/MachineStateEngine';
 import { MachineSamEngine } from '../machine/MachineSamEngine';
 import { InteractiveLogonEngine } from '../security/InteractiveLogonEngine';
@@ -74,6 +79,8 @@ export class LabServices {
   readonly httpServiceEngine: HttpServiceEngine;
   readonly smbServiceEngine: SmbServiceEngine;
   readonly dhcpServiceEngine: DhcpServiceEngine;
+  readonly uacPolicyAuthority: UacPolicyAuthority;
+  readonly appInfo: AppInfoService;
 
   private readonly sessions = new Map<string, PerMachineSessionState>();
   private readonly readyPromise: Promise<void>;
@@ -89,9 +96,42 @@ export class LabServices {
     this.secretVault = new SecretVault();
     this.kerberosKeyVault = new KerberosKeyVault();
     this.machineTrustVault = new MachineTrustVault();
-    this.lsassSessionEngine = new LsassSessionEngine();
+    // Account policy and user rights are owned by each machine's SECURITY
+    // container; a fresh provider per read can never serve a stale hive.
+    const lsa = (id: string) => new LsaProvider(world.requireMachine(id));
+    const logonPolicy = new InteractiveLogonPolicy(id => lsa(id).userRights());
+    // UAC policy is read by the host from each machine's registry
+    // Policies\System key; capture the boot-effective EnableLUA now so
+    // a later registry change reports rebootRequired instead of
+    // applying silently.
+    this.uacPolicyAuthority = new UacPolicyAuthority();
+    for (const machine of world.listMachines()) this.uacPolicyAuthority.snapshot(machine);
+    world.on('machine:added', ({ machineId }) => {
+      const machine = world.getMachine(machineId);
+      if (machine) this.uacPolicyAuthority.snapshot(machine);
+    });
+    this.lsassSessionEngine = new LsassSessionEngine(Date.now, logonPolicy, ({ machineId }) => {
+      const machine = world.requireMachine(machineId);
+      return { rights: new LsaProvider(machine).userRights(),
+        ...this.uacPolicyAuthority.tokenPolicy(machine) };
+    });
     this.machineStateEngine = new MachineStateEngine(repository);
-    this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine);
+    this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine, {
+      now: id => world.requireMachine(id).clock.now().getTime(),
+      policy: id => lsa(id).accountPolicy(),
+      machine: id => world.getMachine(id)
+    });
+    // AppInfo coordinates elevation; credential prompts verify through
+    // the local SAM authority and never store the password.
+    this.appInfo = new AppInfoService({
+      lsass: this.lsassSessionEngine,
+      policyAuthority: this.uacPolicyAuthority,
+      machine: id => world.getMachine(id),
+      verifyCredentials: async (labId, machineId, username, password) => {
+        const result = await this.machineSamEngine.verifyPrincipal(labId, machineId, username, password);
+        return result.ok ? result.principal : null;
+      }
+    });
     this.networkEngine = new NetworkEngine(repository, undefined, world.network);
     this.directoryEngine = new DirectoryEngine(repository, this.secretVault);
     this.authenticationEngine = new DirectoryAuthenticationEngine(
@@ -143,7 +183,8 @@ export class LabServices {
       this.machineStateEngine,
       this.machineSamEngine,
       this.kerberosTicketCacheService,
-      this.lsassSessionEngine
+      this.lsassSessionEngine,
+      this.authenticationEngine
     );
     this.drsuapiClientService = new DrsuapiClientService(this.rpcEngine, this.kerberosTicketCacheService);
     this.httpServiceEngine = new HttpServiceEngine(
@@ -157,12 +198,24 @@ export class LabServices {
       this.networkEngine,
       this.kerberosApEngine,
       this.kerberosTicketCacheService,
+      this.lsassSessionEngine,
       undefined,
       undefined,
       this.directoryEngine
     );
     this.dhcpServiceEngine = new DhcpServiceEngine(world);
 
+    const bindings = new Map<string, () => void>();
+    const bind = (machine: MachineKernel) => {
+      bindings.set(machine.id, machine.events.on('volatile:cleared', () => this.clearRuntime(machine.id)));
+    };
+    world.listMachines().forEach(bind);
+    world.on('machine:added', ({ machineId }) => bind(world.requireMachine(machineId)));
+    world.on('machine:removed', ({ machineId }) => {
+      bindings.get(machineId)?.();
+      bindings.delete(machineId);
+      this.clearRuntime(machineId);
+    });
     this.readyPromise = this.bootstrapLabRecordAndSam(spec);
   }
 
@@ -243,9 +296,27 @@ export class LabServices {
     return state;
   }
 
+  private clearRuntime(machineId: string): void {
+    const runtimeId = `kvm-${machineId}`;
+    this.sessions.delete(machineId);
+    this.authenticationEngine.revokeRuntime(this.world.id, machineId, runtimeId);
+    this.kerberosTicketCacheService.purge(this.world.id, machineId, runtimeId, {});
+    this.lsassSessionEngine.clearMachine(this.world.id, machineId);
+    this.appInfo.clearMachine(this.world.id, machineId);
+    this.uacPolicyAuthority.clear(machineId);
+  }
+
   clientFor(machine: MachineKernel): GuestMachineClient {
+    const bootId = machine.bootId;
     const channel = (engine: RuntimeEngineRequest['engine'], handler: GuestHandler) =>
-      (request: DomainRequest) => this.runLocalRequest(machine, handler, { ...request, engine });
+      async (request: DomainRequest) => {
+        try {
+          return await machine.runGuestRequest(bootId, () => this.runLocalRequest(machine, handler, { ...request, engine }));
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || error.code !== 'RuntimeNotReady') throw error;
+          return { ok: false, error: { code: error.code, message: error.message } };
+        }
+      };
     return Object.freeze({
       auth: channel('auth', handleAuthEngineRequest),
       directory: channel('directory', handleDirectoryEngineRequest),
@@ -323,6 +394,8 @@ export class LabServices {
         machineId,
         runtimeId: `kvm-${machineId}`
       },
+      cachedInteractiveLogon: async args => cachedInteractiveLogon(machine,
+        await this.repository.getLab(this.world.id), this.lsassSessionEngine, args),
       mountedMachineDisplayName: machine?.identity.computerName || machine?.displayName || machineId,
       machine,
       requestId,
@@ -372,8 +445,9 @@ export class LabServices {
         principalName,
         domainDnsName,
         _domainNetbiosName,
-        _tokenSids,
-        authPackage: LsassAuthPackage
+        tokenSids,
+        authPackage: LsassAuthPackage,
+        primaryGroupSid?: string
       ) =>
         this.lsassSessionEngine.registerLogonSession({
           labId,
@@ -381,8 +455,10 @@ export class LabServices {
           username: principalName,
           domain: domainDnsName,
           principalSid,
+          tokenSids,
           logonServer: machine?.identity.computerName || targetMachineId,
           authPackage,
+          primaryGroupSid,
           logonType: 'Interactive'
         })
     };

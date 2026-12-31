@@ -1,7 +1,9 @@
+import { interactiveGroups } from './InteractiveLogonPolicy';
 import type { LabRepository } from '../../storage/LabRepository';
-import type { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
+import type { DirectoryAuthenticationEngine, DirectoryAuthSession } from '../directory/DirectoryAuthenticationEngine';
 import type { KerberosTicketCacheService } from '../protocol/KerberosTicketCacheService';
-import type { MachineSamEngine } from '../machine/MachineSamEngine';
+import { LocalSamError, type MachineSamEngine } from '../machine/MachineSamEngine';
+import type { LocalSamGroupRecord } from '../../types';
 import type { InteractiveLogonEngine } from './InteractiveLogonEngine';
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from './LsassSessionEngine';
 
@@ -36,8 +38,58 @@ export interface AuthDispatcherContext {
     domainDnsName: string,
     domainNetbiosName: string | undefined,
     tokenSids: string[],
-    authPackage: LsassAuthPackage
+    authPackage: LsassAuthPackage,
+    primaryGroupSid?: string
   ): LsassLogonSession;
+}
+
+// A successful directory bind is provisional until the destination
+// machine has applied its interactive logon rights.
+async function finishDomainLogon(ctx: AuthDispatcherContext, session: DirectoryAuthSession,
+  authPackage: 'Kerberos' | 'Negotiate', locked?: LsassLogonSession | null): Promise<true> {
+  const { labId, machineId, runtimeId } = ctx.identity;
+  let committed = false;
+  try {
+    const { runtimeState } = await ctx.repository.getLab(labId);
+    const controller = Object.values(runtimeState.domainControllers).some(dc =>
+      dc.machineId === machineId && dc.promotionState === 'active');
+    // Local alias groups come from the SAM hive container (the authority),
+    // never from the read-time localSam projection on the lab record.
+    let aliases: LocalSamGroupRecord[] | null = null;
+    if (!controller) {
+      try {
+        aliases = (await ctx.machineSamEngine.getProjection(labId, machineId)).groups;
+      } catch (error) {
+        if (!(error instanceof LocalSamError) || error.code !== 'SamNotInitialized') throw error;
+        ctx.sendResponse({ ok: false, error: { code: 'SamNotInitialized', message: 'Local SAM is not initialized.', retryable: false } });
+        return true;
+      }
+    }
+    const tokenSids = interactiveGroups(session.principalSid, session.tokenSids, aliases);
+    const decision = ctx.lsassSessionEngine.interactivePolicy.evaluate(machineId, tokenSids, controller);
+    if (!decision.ok) {
+      ctx.sendResponse({ ok: false, error: { code: decision.code, message: decision.message, retryable: false } });
+      return true;
+    }
+    await ctx.clearLdapConnection();
+    const previous = ctx.getAuthSessionId();
+    const active = locked ?? ctx.registerDomainLsassSession(labId, machineId, session.principalSid,
+      session.principalName, session.domainDnsName, session.domainNetbiosName, tokenSids, authPackage, session.primaryGroupSid);
+    if (previous && previous !== session.sessionId) ctx.authenticationEngine.revoke(previous, labId, machineId, runtimeId);
+    ctx.setAuthSessionId(session.sessionId);
+    committed = true;
+    ctx.sendResponse({ ok: true, result: {
+      authenticated: true, principalSid: session.principalSid, principalName: session.principalName,
+      domainDnsName: session.domainDnsName, domainNetbiosName: session.domainNetbiosName,
+      tokenSids, expiresAt: session.expiresAt, authenticationType: session.authenticationType, logonId: active.logonId
+    } });
+    return true;
+  } finally {
+    if (!committed) {
+      ctx.authenticationEngine.revoke(session.sessionId, labId, machineId, runtimeId);
+      if (authPackage === 'Kerberos') ctx.kerberosTicketCacheService.purge(labId, machineId, runtimeId, {});
+    }
+  }
 }
 
 export async function handleAuthEngineRequest(
@@ -86,7 +138,7 @@ export async function handleAuthEngineRequest(
             });
         return true;
       }
-      if (req.operation === 'local.authenticate') {
+      if (req.operation === 'local.authenticate' || req.operation === 'local.logon') {
         const username = req.arguments.username;
         const password = req.arguments.password;
         if (typeof username !== 'string' || typeof password !== 'string') {
@@ -96,12 +148,36 @@ export async function handleAuthEngineRequest(
           });
           return true;
         }
-        const result = await ctx.machineSamEngine.authenticateLocal(
-          ctx.identity.labId, ctx.identity.machineId, username, password
-        );
-        ctx.sendResponse(result.ok
-          ? { ok: true, result: { principal: result.principal, logonId: result.session.logonId } }
-          : { ok: false, error: { code: result.code, message: result.message, retryable: false } });
+        const { labId, machineId } = ctx.identity;
+        const result = await ctx.machineSamEngine.verifyPrincipal(labId, machineId, username, password);
+        if (!result.ok) {
+          ctx.sendResponse({ ok: false, error: { code: result.code, message: result.message, retryable: false } });
+          return true;
+        }
+        const { principal } = result;
+        if (req.operation === 'local.authenticate') {
+          ctx.sendResponse({ ok: true, result: { principal } });
+          return true;
+        }
+        const type = req.arguments.logonType;
+        if (type !== 'Interactive' && type !== 'Network' && type !== 'NetworkCleartext'
+          && type !== 'Service' && type !== 'Batch' && type !== 'RemoteInteractive') {
+          ctx.sendResponse({ ok: false, error: { code: 'InvalidLogonType', message: 'Unsupported secondary logon type.' } });
+          return true;
+        }
+        const decision = ctx.lsassSessionEngine.interactivePolicy.evaluateSecondary(machineId, principal.tokenSids, type);
+        if (!decision.ok) {
+          ctx.sendResponse({ ok: false, error: decision });
+          return true;
+        }
+        const session = ctx.lsassSessionEngine.registerLogonSession({
+          labId, machineId, username: principal.name, principalSid: principal.sid,
+          domain: principal.domain, tokenSids: decision.tokenSids, logonType: type, authPackage: 'NTLM',
+          logonServer: principal.domain, desktop: false, replaceExisting: false,
+          ...(type === 'Interactive' ? { sessionId: 1 } : {})
+        });
+        const tokenTicket = ctx.lsassSessionEngine.issueTokenTicket(session);
+        ctx.sendResponse({ ok: true, result: { principal, logonId: session.logonId, tokenTicket } });
         return true;
       }
       if (req.operation === 'password.prepare-forest-administrator') {
@@ -243,7 +319,8 @@ export async function handleAuthEngineRequest(
         const { labId, machineId, runtimeId } = identity;
         const locked = args.resumeLogonId
           ? ctx.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId) : null;
-        if (args.resumeLogonId && (!locked || locked.logonId !== args.resumeLogonId || locked.authPackage !== 'Kerberos')) {
+        if (args.resumeLogonId && (!locked || locked.logonId !== args.resumeLogonId ||
+            (locked.authPackage !== 'Kerberos' && locked.logonType !== 'CachedInteractive'))) {
           ctx.sendResponse({ ok: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid locked session.', retryable: false } });
           return true;
         }
@@ -301,34 +378,7 @@ export async function handleAuthEngineRequest(
           });
           return true;
         }
-        await ctx.clearLdapConnection();
-        if (ctx.getAuthSessionId()) ctx.authenticationEngine.revoke(ctx.getAuthSessionId()!, identity.labId, identity.machineId, identity.runtimeId);
-        ctx.setAuthSessionId(result.session.sessionId);
-        const lsassSession = locked ?? await ctx.registerDomainLsassSession(
-          identity.labId,
-          identity.machineId,
-          result.session.principalSid,
-          result.session.principalName,
-          result.session.domainDnsName,
-          result.session.domainNetbiosName,
-          result.session.tokenSids,
-          'Kerberos'
-        );
-        ctx.sendResponse({
-          ok: true,
-          result: {
-            authenticated: true,
-            principalSid: result.session.principalSid,
-            principalName: result.session.principalName,
-            domainDnsName: result.session.domainDnsName,
-            domainNetbiosName: result.session.domainNetbiosName,
-            tokenSids: [...result.session.tokenSids],
-            expiresAt: result.session.expiresAt,
-            authenticationType: 'kerberos',
-            logonId: lsassSession.logonId
-          }
-        });
-        return true;
+        return finishDomainLogon(ctx, result.session, 'Kerberos', locked);
       }
       if (req.operation === 'authenticate') {
         const username = req.arguments.username;
@@ -340,7 +390,6 @@ export async function handleAuthEngineRequest(
           });
           return true;
         }
-        await ctx.clearLdapConnection();
         const result = await ctx.authenticationEngine.authenticate(
           ctx.identity.labId, ctx.identity.machineId, ctx.identity.runtimeId, username, password
         );
@@ -351,31 +400,7 @@ export async function handleAuthEngineRequest(
           });
           return true;
         }
-        if (ctx.getAuthSessionId()) ctx.authenticationEngine.revoke(ctx.getAuthSessionId()!, ctx.identity.labId, ctx.identity.machineId, ctx.identity.runtimeId);
-        ctx.setAuthSessionId(result.session.sessionId);
-        const lsassSession = await ctx.registerDomainLsassSession(
-          ctx.identity.labId,
-          ctx.identity.machineId,
-          result.session.principalSid,
-          result.session.principalName,
-          result.session.domainDnsName,
-          result.session.domainNetbiosName,
-          result.session.tokenSids,
-          'Negotiate'
-        );
-        ctx.sendResponse({
-          ok: true,
-          result: {
-            authenticated: true,
-            principalSid: result.session.principalSid,
-            principalName: result.session.principalName,
-            domainDnsName: result.session.domainDnsName,
-            tokenSids: [...result.session.tokenSids],
-            expiresAt: result.session.expiresAt,
-            logonId: lsassSession.logonId
-          }
-        });
-        return true;
+        return finishDomainLogon(ctx, result.session, 'Negotiate');
       }
       if (req.operation === 'logout') {
         await ctx.clearLdapConnection();
@@ -416,7 +441,7 @@ export async function handleAuthEngineRequest(
             tokenSids: [...context.tokenSids],
             expiresAt: context.expiresAt,
             authenticationType: context.authenticationType,
-            ...(activeInteractive ? { logonId: activeInteractive.logonId } : {})
+            ...(activeInteractive?.principalSid === context.principalSid ? { logonId: activeInteractive.logonId } : {})
           } : { authenticated: false }
         });
         return true;

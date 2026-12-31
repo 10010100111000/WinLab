@@ -1,10 +1,17 @@
+import { desktopTokenAccess } from '../security/DesktopTokenAccess';
+import { InteractiveLogonPolicy } from '../security/InteractiveLogonPolicy';
 import mainSource from '../../../../js/main.js?raw';
 import shellSource from '../../../../js/shell/shell.js?raw';
 import securitySource from '../../../../js/model/security.js?raw';
 import nativesSource from '../../../../js/term/natives.js?raw';
 import clientSource from '../../../../js/model/directory-client.js?raw';
+import registrySource from '../../../../js/model/registry.js?raw';
+import { RegistryEngine } from '../objects/registry/RegistryEngine';
+import * as registryFile from '../objects/registry/RegistryRegFile';
 import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { LsassSessionEngine } from '../security/LsassSessionEngine';
+import { MachineKernel } from '../machine/MachineKernel';
+import { MachineSamEngine } from '../machine/MachineSamEngine';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
@@ -145,6 +152,7 @@ describe('Kerberos KDC AS Exchange', () => {
   let network: NetworkEngine;
   let kdc: KerberosKdcEngine;
   let admin: DirectoryObjectRecord;
+  let samEngine: MachineSamEngine;
   let domain: DomainState;
 
   beforeEach(async () => {
@@ -157,6 +165,21 @@ describe('Kerberos KDC AS Exchange', () => {
     authentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => fixedNow, undefined, keyVault);
     network = new NetworkEngine(repository as any, () => fixedNow);
     kdc = new KerberosKdcEngine(repository as any, network, keyVault, () => fixedNow, globalThis.crypto, machineTrustVault);
+    // SAM authority lives in each machine's SAM hive container (M2); seed
+    // both machines and hand the engine to the auth dispatcher, mirroring
+    // LabServices production assembly.
+    const kernels = new Map<string, MachineKernel>();
+    const kernelFor = (id: string) => {
+      if (!kernels.has(id)) kernels.set(id, new MachineKernel({
+        id, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: id.toUpperCase()
+      }));
+      return kernels.get(id)!;
+    };
+    samEngine = new MachineSamEngine(repository as any, secretVault, new LsassSessionEngine(), {
+      now: () => fixedNow, policy: () => ({}), machine: kernelFor
+    });
+    await samEngine.ensureDefaultSam(labId, dcMachineId);
+    await samEngine.ensureDefaultSam(labId, clientMachineId);
 
     const bootstrap = await directory.execute(labId, dcMachineId, dcRuntimeId, 'forest.bootstrap', {
       domainDnsName: 'corp.example.test', netbiosName: 'CORP', dsrmPassword: 'DSRM-Lab-Pass!2026'
@@ -181,7 +204,7 @@ describe('Kerberos KDC AS Exchange', () => {
     admin = currentReplica.objects[admin.id];
   });
 
-  function desktop(machineId = dcMachineId) {
+  function desktop(machineId = dcMachineId, policy = new InteractiveLogonPolicy()) {
     const runtimeId = 'runtime-' + machineId;
     const scope = { labId, machineId, runtimeId };
     const cache = new KerberosTicketCache();
@@ -189,7 +212,7 @@ describe('Kerberos KDC AS Exchange', () => {
       selected: { domainGuid: domain.domainGuid, address: '192.168.10.10' }
     } }));
     const service = new KerberosTicketCacheService(repository as any, { locate } as any, kdc, cache, () => fixedNow);
-    const lsass = new LsassSessionEngine();
+    const lsass = new LsassSessionEngine(Date.now, policy);
     let sessionId: string | null = null;
     const requestEngine = async (req: Parameters<typeof handleAuthEngineRequest>[1]) => {
       if (req.operation === 'domain.join.status') {
@@ -212,22 +235,33 @@ describe('Kerberos KDC AS Exchange', () => {
       let response: unknown;
       await handleAuthEngineRequest({
         identity: scope, repository, authenticationEngine: authentication,
-        kerberosTicketCacheService: service, lsassSessionEngine: lsass,
+        kerberosTicketCacheService: service, lsassSessionEngine: lsass, machineSamEngine: samEngine,
         getAuthSessionId: () => sessionId, setAuthSessionId: (id: string | null) => { sessionId = id; },
         getLdapConnection: () => null, clearLdapConnection: async () => {},
         sendResponse: (value: unknown) => { response = value; },
         registerDomainLsassSession: (labId: string, machineId: string, principalSid: string, username: string,
-          logonServer: string, domain: string, _sids: string[], authPackage: 'Kerberos' | 'Negotiate') =>
+          logonServer: string, domain: string, sids: string[], authPackage: 'Kerberos' | 'Negotiate') =>
           lsass.registerLogonSession({ labId, machineId, username, domain, principalSid, logonServer,
-            authPackage, logonType: 'Interactive' })
+            authPackage, tokenSids: sids, logonType: 'Interactive' })
       } as any, req);
       return response;
     };
     const WS: any = { runtime: { hosted: true, status: 'ready', initPayload: scope, requestEngine } };
     new Function('window', clientSource)({ WS });
-    return { WS, service, locate, tickets: () => cache.list(scope, fixedNow),
+    return { WS, service, locate, lsass, tickets: () => cache.list(scope, fixedNow),
       interactive: () => lsass.listSessions(labId, machineId).filter(item => item.logonType === 'Interactive') };
   }
+
+  it('rolls back the provisional directory session and TGT on denied DC logon', async () => {
+    const d = desktop(dcMachineId, new InteractiveLogonPolicy(() => ({
+      SeDenyInteractiveLogonRight: ['*S-1-5-32-544']
+    })));
+    await expect(d.WS.directory.signIn('Administrator', adminPassword))
+      .rejects.toMatchObject({ code: 'LOGON_TYPE_NOT_GRANTED' });
+    expect(d.interactive()).toHaveLength(0);
+    expect(d.tickets().tickets).toHaveLength(0);
+    expect(await d.WS.directory.session()).toMatchObject({ authenticated: false });
+  });
 
   it('logs on to the local DC and unlocks with the same Kerberos session and TGT', async () => {
     const d = desktop();
@@ -273,6 +307,17 @@ describe('Kerberos KDC AS Exchange', () => {
     const node = { append: vi.fn(), appendChild: vi.fn(), style: {}, addEventListener: vi.fn(), classList: { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() }, querySelector: () => node, querySelectorAll: () => [] };
     const doc = { addEventListener: vi.fn(), getElementById: () => node, createElement: () => node };
     const win = { WS, crypto: globalThis.crypto };
+    // Mirror KvmDesktopBridge: mount a real RegistryEngine on the desktop
+    // context and load the guest registry adapter before main.js boots.
+    const desktopMachine = new MachineKernel({
+      id: dcMachineId, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'SERVER01'
+    });
+    WS.context = { labId, registryEngine: new RegistryEngine(desktopMachine),
+      accessTokens: desktopTokenAccess(d.lsass, labId, desktopMachine), registryFile };
+    new Function('window', registrySource)(win);
+    // security.js initializeFixtures delegates to the lab-fixtures plugin,
+    // which this fixture does not load; stub its surface.
+    WS.labFixtures = { initialize: vi.fn(), bindLogonScope: vi.fn(), onLogon: vi.fn() };
     new Function('window', securitySource)(win);
     new Function('window', 'document', 'getComputedStyle', 'setTimeout', shellSource)(win, doc, () => ({}), vi.fn());
     new Function('window', nativesSource)(win);
@@ -288,6 +333,9 @@ describe('Kerberos KDC AS Exchange', () => {
     inputs.password.value = adminPassword;
     await submit();
     expect(WS.runtime.reportError).not.toHaveBeenCalled();
+    expect(WS.session.authenticationId).toEqual({
+      lowPart: Number(BigInt(d.interactive()[0].logonId)), highPart: 0
+    });
     expect(WS.session).toMatchObject({
       accountAuthority: 'domain', domain: domain.dnsName, domainNetbiosName: domain.netbiosName,
       principalName: 'Administrator', principalSid: admin.objectSid, logonId: d.interactive()[0]?.logonId,

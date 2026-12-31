@@ -1,3 +1,5 @@
+import { TokenAccess, isEnabledGroup, type AccessToken } from '../security/TokenManager';
+import { LsassSessionEngine } from '../security/LsassSessionEngine';
 import { describe, expect, it } from 'vitest';
 import type { LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
@@ -97,9 +99,10 @@ function createEngine(repository: MemoryRepository, apAuthenticate?: (labId: str
     }
   };
   let now = Date.parse('2026-12-14T00:00:02.000Z');
+  const lsass = new LsassSessionEngine(() => now);
   const engine = new SmbServiceEngine(repository as any, network, ap as any, ticketCache as any,
-    () => now, undefined, directoryEngine);
-  return { engine, receivedApReq: () => receivedApReq, apReq, spnego, setNow: (value: number) => { now = value; } };
+    lsass, () => now, undefined, directoryEngine);
+  return { engine, lsass, receivedApReq: () => receivedApReq, apReq, spnego, setNow: (value: number) => { now = value; } };
 }
 
 describe('Host SMB2.1 Kerberos Session Setup service', () => {
@@ -254,7 +257,7 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
   it('keeps authenticated user and group identities isolated per session and expires them with the service ticket', async () => {
     const repository = new MemoryRepository();
     let authenticationCount = 0;
-    const { engine, spnego, setNow } = createEngine(repository, async () => {
+    const { engine, lsass, spnego, setNow } = createEngine(repository, async () => {
       authenticationCount += 1;
       const first = authenticationCount === 1;
       return {
@@ -307,14 +310,22 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
       expect(setup.result.authenticated).toBe(true);
     }
 
+    const scope = { labId: LAB_ID, machineId: SERVER_ID };
+    const readToken = (logonId: string): AccessToken => {
+      const session = lsass.getSession(LAB_ID, SERVER_ID, logonId)!;
+      const handle = lsass.tokens.openTrusted(scope, session.tokenId, TokenAccess.TOKEN_QUERY);
+      try { return lsass.tokens.query(scope, handle); }
+      finally { lsass.tokens.close(scope, handle); }
+    };
     const sessions = [...(engine as any).sessions.values()];
     expect(sessions).toHaveLength(2);
     expect(new Set(sessions.map((session: any) => session.sessionId.toString())).size).toBe(2);
     expect(sessions.map((session: any) => ({
       clientMachineId: session.clientMachineId,
       serverMachineId: session.serverMachineId,
-      clientSid: session.identity.clientSid,
-      groupSids: session.identity.groupSids
+      clientSid: readToken(session.logonId).userSid,
+      groupSids: readToken(session.logonId).groups.filter(group =>
+        group.sid.startsWith('S-1-5-21-') && isEnabledGroup(group)).map(group => group.sid)
     }))).toEqual([
       {
         clientMachineId: CLIENT_ID,
@@ -340,12 +351,13 @@ describe('Host SMB2.1 Kerberos Session Setup service', () => {
     });
     setNow(Date.parse('2026-12-14T00:01:00.000Z'));
     await triggerPrune(90n);
-    expect([...(engine as any).sessions.values()].map((session: any) => session.identity.clientSid))
+    expect([...(engine as any).sessions.values()].map((session: any) => readToken(session.logonId).userSid))
       .toEqual(['S-1-5-21-111-222-333-1102']);
 
     setNow(Date.parse('2026-12-14T00:02:00.000Z'));
     await triggerPrune(91n);
     expect((engine as any).sessions.size).toBe(0);
+    expect(lsass.listSessions(LAB_ID, SERVER_ID).filter(session => session.logonType === 'Network')).toEqual([]);
     spnego.fill(0);
   });
 

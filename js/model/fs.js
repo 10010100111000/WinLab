@@ -154,351 +154,16 @@ loopback                 127
   /** Folders that cannot be deleted or renamed (Access is denied). */
   const PROTECTED = ['c:\\windows', 'c:\\program files', 'c:\\program files (x86)', 'c:\\users', 'c:\\programdata', 'c:\\users\\administrator', 'c:\\recovery', 'c:\\system volume information', 'c:\\$recycle.bin'];
 
-  /** Lab 03 (windows-filesystem) seed: C:\WinLab\Filesystem plus the Task 10 review fixture (ordinary text,
-   *  a double-extension file, a hidden file, a file with a named stream, a hard-link pair). The host preset
-   *  cannot merge into os.fs at provision time — the default tree only exists here, created lazily by this
-   *  initializer — so seeding is gated on the lab id and runs exactly when a fresh machine's fs state is
-   *  first created; a lab reset re-provisions the machine, so the fixture is restored. The checker
-   *  (host/src/engine/validation/FilesystemLabCheck.ts) verifies this fixture; keep the two in sync.
-   *  File names are deliberately not disclosed in the lesson text. */
-  function seedFilesystemLab(root, files) {
-    const stamp = node => { node.created = '2026-01-15T09:00:00.000Z'; node.modified = '2026-01-15T09:00:00.000Z'; return node; };
-    const summary = stamp(F('summary.txt', 'quarterly summary\r\n'));
-    summary.streams = { origin: { name: 'origin', content: 'seeded training data\r\n' } };
-    const ledgerId = 'lab03-review-ledger';
-    files[ledgerId] = stamp({ type: 'file', content: 'ledger entry\r\n', attrs: 'A', links: 2 });
-    const review = D('review',
-      stamp(F('readme.txt', 'Review folder readme.\r\n')),
-      stamp(F('statement.pdf.txt', 'plain text statement\r\n')),
-      stamp(F('internal-notes.txt', 'internal review notes\r\n', 'H')),
-      summary,
-      { type: 'file', name: 'ledger.txt', fileId: ledgerId },
-      { type: 'file', name: 'ledger-copy.txt', fileId: ledgerId });
-    root.children.winlab = D('WinLab', D('Filesystem', review));
-  }
-
-  /** Lab 04 (windows-access) seed: C:\WinLab\Research (protected DACL,
-   *  owner Administrators, SYSTEM/Administrators Full control, Users
-   *  Read & execute inherited by note.txt) and the Task 9 review
-   *  fixture C:\WinLab\Review. Only well-known SIDs are known at fs
-   *  creation; Bob's ACEs on the review files are added by
-   *  ensureLabFixtures() once the SAM projection resolves his real
-   *  SID. The checker (host AccessLabCheck) verifies this fixture. */
-  const ace = (sid, rights, oi, ci, inherited) =>
-    ({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, inherited: !!inherited });
-  const ADMIN_SID = 'S-1-5-32-544', SYSTEM_SID = 'S-1-5-18', USERS_SID = 'S-1-5-32-545';
-  function seedAccessLab(root) {
-    const note = F('note.txt', 'Research draft\r\n');
-    note.security = { owner: ADMIN_SID, protected: false, aces: [
-      ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true),
-      ace(USERS_SID, 'RX', false, false, true)] };
-    const research = D('Research', note);
-    research.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    const reviewFile = (name, content) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')] };
-      return f;
-    };
-    const old = F('old.txt', 'archived review content\r\n');
-    old.security = { owner: ADMIN_SID, protected: false, aces: [
-      ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true)] };
-    const archive = D('archive', old);
-    archive.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const review = D('Review',
-      reviewFile('public.txt', 'public review content\r\n'),
-      reviewFile('draft.txt', 'draft review content\r\n'),
-      archive);
-    // Bob may list/traverse Review itself; his file ACEs are explicit
-    // on public.txt (Read) and draft.txt (Modify), added after SAM
-    // refresh. The Review ACE does not inherit to files (oi/ci false).
-    review.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const winlab = D('WinLab', research, review);
-    winlab.security = { owner: ADMIN_SID, protected: false, aces: [
-      ace(ADMIN_SID, 'F', true, true, true), ace(SYSTEM_SID, 'F', true, true, true),
-      ace(USERS_SID, 'RX', true, true, true)] };
-    root.children.winlab = winlab;
-  }
-
-  /** Lab 06 (windows-uac) seed: C:\\WinLab\\Protected (SYSTEM and
-   *  Administrators Full control, Users Read & execute, protected DACL)
-   *  so a filtered admin token reads but cannot write, the elevated
-   *  token writes. C:\\WinLab itself lets Users traverse/modify so
-   *  Task 4 can create integrity.txt there. */
-  function seedUacLab(root) {
-    const prot = D('Protected');
-    prot.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    const winlab = D('WinLab', prot);
-    winlab.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'M', false, false)] };
-    root.children.winlab = winlab;
-  }
-  /** Lab 07 (windows-services) seed: C:\\WinLab\\Service with the two
-   * teaching service binaries. Administrators/SYSTEM Full, Users
-   * Read & execute, protected DACL: Alice can read/execute the
-   * program file but cannot modify it or its directory. */
-  function seedServicesLab(root) {
-    const exe = name => {
-      const f = F(name, 'MZ WinLab teaching service binary\r\n');
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'RX')] };
-      return f;
-    };
-    const dir = D('Service', exe('WinLabDemo.exe'), exe('WinLabReport.exe'));
-    dir.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    const winlab = D('WinLab', dir);
-    winlab.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    root.children.winlab = winlab;
-  }
-  /** Lab 10 (windows-environment) seed: C:\\WinLab-Env teaching tree.
-   *  Tools/Audit scripts are real .cmd files read by the batch engine;
-   *  Users Modify on the teaching directories (alice can modify),
-   *  System32 keeps its protected default DACL. */
-  function seedEnvironmentLab(root) {
-    const script = (name, label) => {
-      const f = F(name, '@echo off\r\necho Report source: ' + label + '\r\n');
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'M')] };
-      return f;
-    };
-    const check = label => {
-      const f = F('winlab-check.cmd', '@echo off\r\necho Check source: ' + label + '\r\n');
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'M')] };
-      return f;
-    };
-    const dir = (name, ...children) => {
-      const d = D(name, ...children);
-      d.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-        ace(USERS_SID, 'M', true, true)] };
-      return d;
-    };
-    const envDir = dir('WinLab-Env',
-      dir('Work'), dir('ToolsA', script('winlab-report.cmd', 'ToolsA')),
-      dir('ToolsB', script('winlab-report.cmd', 'ToolsB')),
-      dir('Report Files'),
-      dir('AuditA', check('AuditA')), dir('AuditB', check('AuditB')));
-    root.children['winlab-env'] = envDir;
-  }
-
-  /** Lab 13 (windows-token) seed: C:\\WinLab-Token\\report.txt readable
-   *  only via SYSTEM/Administrators until the learner grants
-   *  WinLabReaders RX (Task 3); client-report.txt adds bob's ACE in
-   *  ensureLabFixtures (impersonation demo, Task 7). No Users ACE:
-   *  a filtered admin token (Administrators deny-only) cannot read. */
-  function seedTokenLab(root) {
-    const mk = (name, prot) => {
-      const f = F(name, 'Training report\r\n');
-      f.security = { owner: ADMIN_SID, protected: prot, aces: [
-        ace(ADMIN_SID, 'F', false, false, !prot), ace(SYSTEM_SID, 'F', false, false, !prot)] };
-      return f;
-    };
-    const dir = D('WinLab-Token', mk('report.txt', false), mk('client-report.txt', true));
-    dir.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)] };
-    root.children['winlab-token'] = dir;
-  }
-  /** Lab 14 (windows-privileges) seed: C:\WinLab-Privileges teaching
-   *  tree. readme.txt is Users-readable (DACL grant, no privilege
-   *  needed); Traverse grants Users nothing (no list, no traverse) but
-   *  Known\note.txt grants Users R, so a known path is reachable only
-   *  via the enabled SeChangeNotifyPrivilege traverse bypass;
-   *  BackupDemo/RestoreDemo are SYSTEM/Administrators-only, readable
-   *  or writable by bob only through backup/restore intent with the
-   *  privilege enabled. */
-  function seedPrivilegeLab(root) {
-    const file = (name, content, aces) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, protected: true, aces };
-      return f;
-    };
-    const adminOnly = [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')];
-    const known = D('Known', file('note.txt', 'Known-path note.\r\n',
-      [...adminOnly, ace(USERS_SID, 'R')]));
-    known.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const traverse = D('Traverse', known);
-    traverse.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const dir = D('WinLab-Privileges',
-      file('readme.txt', 'Privileges teaching directory.\r\n',
-        [...adminOnly, ace(USERS_SID, 'RX')]),
-      traverse,
-      file('BackupDemo.txt', 'Backup demo document.\r\n', adminOnly.slice()),
-      file('RestoreDemo.txt', 'Restore demo document.\r\n', adminOnly.slice()));
-    dir.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)] };
-    root.children['winlab-privileges'] = dir;
-  }
-
-  /** Lab 15 (windows-security-descriptor) seed: C:\WinLab-SD teaching
-   *  files. report/audit share one DACL (SYSTEM/Administrators F,
-   *  WinLabReaders R added in ensureLabFixtures once SAM resolves);
-   *  audit adds a success-read SACL ACE for WinLabReaders; private has
-   *  no ordinary-user grant; owner-test is owned by alice (ensure)
-   *  with no alice data grant; inherit-test inherits the parent DACL
-   *  unprotected so Task 8 can convert inherited ACEs to explicit. */
-  function seedSdLab(root) {
-    const file = (name, content, prot, extra) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: prot,
-        aces: [ace(ADMIN_SID, 'F', false, false, !prot), ace(SYSTEM_SID, 'F', false, false, !prot)],
-        saclProtected: false, sacl: [] };
-      if (extra) extra(f);
-      return f;
-    };
-    const dir = D('WinLab-SD',
-      file('report.txt', 'Security descriptor report.\r\n', true),
-      file('private.txt', 'Private document.\r\n', true),
-      file('audit.txt', 'Audited document.\r\n', true),
-      file('owner-test.txt', 'Owner test document.\r\n', true),
-      file('inherit-test.txt', 'Inheritance test document.\r\n', false));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
-    root.children['winlab-sd'] = dir;
-  }
-  /** Lab 16 (windows-dacl) seed: C:\\WinLab-DACL teaching files.
-   *  report grants WinLabReaders R (ensure, once SAM resolves);
-   *  narrow grants alice FILE_READ_DATA only (special RD, ensure);
-   *  edit starts SYSTEM/Administrators only; handle grants alice R
-   *  (ensure) for the open-handle experiment; review denies bob
-   *  write-data, allows WinLabReaders R and bob R (ensure, canonical
-   *  deny first). Parent lets Users traverse, not modify. */
-  function seedDaclLab(root) {
-    const file = (name, content) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
-        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')], saclProtected: false, sacl: [] };
-      return f;
-    };
-    const dir = D('WinLab-DACL',
-      file('report.txt', 'Quarterly training report\r\n'),
-      file('narrow.txt', 'Narrow grant document.\r\n'),
-      file('edit.txt', 'Editable DACL document.\r\n'),
-      file('handle.txt', 'Handle document.\r\n'),
-      file('review.txt', 'Review document.\r\n'));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
-    root.children['winlab-dacl'] = dir;
-  }
-  /** Lab 17 (windows-sacl) seed: C:\WinLab-Audit teaching files.
-   *  report/quiet/practice share one DACL (alice read-only, bob read+
-   *  write, completed in ensureLabFixtures once SAM resolves);
-   *  practice carries preset audit ACEs, report starts with none (the
-   *  learner adds them), quiet never gets one. Parent lets Users
-   *  traverse/read attributes, not delete children. */
-  function seedSaclLab(root) {
-    const file = (name, content) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
-        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')], saclProtected: true, sacl: [] };
-      return f;
-    };
-    const dir = D('WinLab-Audit',
-      file('report.txt', 'Quarterly report\r\n'),
-      file('quiet.txt', 'Quiet document.\r\n'),
-      file('practice.txt', 'Practice report.\r\n'));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)], saclProtected: true, sacl: [] };
-    root.children['winlab-audit'] = dir;
-  }
-  /** Lab 18 (windows-inheritance) seed skeleton: C:\WinLab-Inherit
-   *  tree (Department/Flags/Source/Destination/DropBox/AuditDemo/
-   *  AuditParent/CaseStudy). Only well-known SIDs exist at fs
-   *  creation; ensureLabFixtures() writes the real descriptors once
-   *  SAM resolves WinLabReaders/WinLabEditors/alice/bob, then runs
-   *  the real propagation engine so inherited ACEs are computed,
-   *  never hand-written. D:\Destination is seeded there too. */
-  function seedInheritLab(root) {
-    const flagsCase = name => D(name, F('direct.txt', name + ' direct.\r\n'),
-      D('Sub', F('deep.txt', name + ' deep.\r\n'), D('Deep')));
-    const dir = D('WinLab-Inherit',
-      D('Department',
-        D('Reports', F('january.txt', 'January report.\r\n')),
-        D('Private', F('budget.txt', 'Budget.\r\n')),
-        D('PrivateConvert', F('test.txt', 'Convert test.\r\n')),
-        D('PrivateRemove', F('test.txt', 'Remove test.\r\n'))),
-      D('Flags', flagsCase('Both'), flagsCase('FolderOnly'), flagsCase('FileOnly'),
-        flagsCase('ChildrenOnly'), flagsCase('OneLevel')),
-      D('Source', F('sample-copy.txt', 'Sample content.\r\n'),
-        F('sample-move.txt', 'Sample content.\r\n'), F('sample-cross.txt', 'Sample content.\r\n')),
-      D('Destination'),
-      D('DropBox'),
-      D('AuditDemo'),
-      D('AuditParent', D('DaclChild', F('note.txt', 'Dacl child.\r\n')),
-        D('SaclChild', F('note.txt', 'Sacl child.\r\n'))),
-      D('CaseStudy',
-        D('Current', F('report.txt', 'Current report.\r\n')),
-        D('Legacy', F('report.txt', 'Legacy report.\r\n')),
-        D('Restricted', F('report.txt', 'Restricted report.\r\n')),
-        D('Drop', F('report.txt', 'Drop report.\r\n'))));
-    root.children['winlab-inherit'] = dir;
-  }
-  /** Lab 19 (windows-mic) seed: C:\WinLab-MIC teaching files. Every
-   *  file shares one DACL shape (SYSTEM/Administrators F, alice
-   *  Modify completed in ensureLabFixtures once SAM resolves;
-   *  denied-low/report-b give alice Read only) and differs only in
-   *  its mandatory label: low/medium/high NW, private High NW+NR,
-   *  unlabeled has no explicit label (effective Medium). report-a
-   *  is High (MIC blocks alice's append), report-b Low read-only
-   *  (DACL blocks), report-c Medium Modify (both allow). */
-  function seedMicLab(root) {
-    const file = (name, content, integrity, policy) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
-        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')],
-        saclProtected: true, sacl: [] };
-      if (integrity) { f.security.integrity = integrity; f.security.integrityPolicy = policy; }
-      return f;
-    };
-    const dir = D('WinLab-MIC',
-      file('low.txt', 'Low report\r\n', 'Low', 1),
-      file('medium.txt', 'Medium report\r\n', 'Medium', 1),
-      file('high.txt', 'High report\r\n', 'High', 1),
-      file('private.txt', 'Private report\r\n', 'High', 3),
-      file('unlabeled.txt', 'Default report\r\n', null, null),
-      file('denied-low.txt', 'Read-only low report\r\n', 'Low', 1),
-      file('report-a.txt', 'Report A\r\n', 'High', 1),
-      file('report-b.txt', 'Report B\r\n', 'Low', 1),
-      file('report-c.txt', 'Report C\r\n', 'Medium', 1));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)],
-      saclProtected: true, sacl: [], integrity: 'Medium', integrityPolicy: 1 };
-    root.children['winlab-mic'] = dir;
-  }
+  const ADMIN_SID = 'S-1-5-32-544', USERS_SID = 'S-1-5-32-545';
+  const changed = () => WS.store.changed('fs');
+  const fixtures = WS.createFilesystemFixtures({
+    D, F, changed, propagateInheritance,
+    publishSdLab, publishDaclLab, publishSaclLab, publishInheritLab, publishMicLab
+  });
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
-    if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
-    if (WS.context && WS.context.labId === 'windows-access') seedAccessLab(c);
-    if (WS.context && WS.context.labId === 'windows-uac') seedUacLab(c);
-    if (WS.context && WS.context.labId === 'windows-services') seedServicesLab(c);
-    if (WS.context && WS.context.labId === 'windows-environment') seedEnvironmentLab(c);
-    if (WS.context && WS.context.labId === 'windows-token') seedTokenLab(c);
-    if (WS.context && WS.context.labId === 'windows-privileges') seedPrivilegeLab(c);
-    if (WS.context && WS.context.labId === 'windows-security-descriptor') seedSdLab(c);
-    if (WS.context && WS.context.labId === 'windows-dacl') seedDaclLab(c);
-    if (WS.context && WS.context.labId === 'windows-sacl') seedSaclLab(c);
-    if (WS.context && WS.context.labId === 'windows-inheritance') seedInheritLab(c);
-    if (WS.context && WS.context.labId === 'windows-mic') seedMicLab(c);
+    fixtures.seed(c, files);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -644,9 +309,8 @@ loopback                 127
     if (!name || INVALID.test(name) || RESERVED.test(name) || /^\.+$/.test(name)) throw new FsError('InvalidName', 'The filename, directory name, or volume label syntax is incorrect.', name);
   }
   const isProtected = (p) => PROTECTED.includes(fmt(p).toLowerCase());
-  const touch = node => { node.modified = new Date().toISOString(); };
+  const touch = node => { node.modified = WS.sys.instant().toISOString(); };
   const notFound = (p, file) => new FsError(file ? 'NotFound' : 'PathNotFound', `Cannot find path '${fmt(p)}' because it does not exist.`, fmt(p));
-  const changed = () => WS.store.changed('fs');
 
   const byteLen = text => new Blob([text == null ? '' : text]).size;
   /** Default-stream length only: alternate streams never count towards Length. A junction contributes 0 (its
@@ -741,125 +405,76 @@ loopback                 127
   // Special (advanced) permission codes, as icacls names them. An ACE
   // rights value is either a basic bundle (F/M/RX/R/W) or a comma list
   // of these codes (e.g. 'WD,AD'); the list is stored as-is, never
-  // rounded up to a bundle. Each code covers exactly one coarse bit,
-  // and a coarse request is decided by its defining code: write data
-  // (WD) for Write, so denying WA alone does not block writing a file
-  // and denying WD,AD does not deny Read.
+  // rounded up to a bundle. ACEs reach the SRM as masks (aceMask),
+  // and a coarse request is its defining bit: write data (WD) for
+  // Write, so denying WA alone does not block writing a file and
+  // denying WD,AD does not deny Read.
   const SPECIAL_COVER = { RD: 'read', REA: 'read', RA: 'read', X: 'execute',
     WD: 'write', AD: 'write', WEA: 'write', WA: 'write',
     DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeDac' };
-  const REQUEST_CODE = { read: 'RD', write: 'WD', execute: 'X', delete: 'DE',
-    readControl: 'RC', writeDac: 'WDAC' };
   const isSpecialRights = rights => typeof rights === 'string' && rights.includes(',');
-  function aceCovers(ace, right) {
-    if (!isSpecialRights(ace.rights))
-      return (RIGHTS_COVER[ace.rights] || []).includes(right);
-    return ace.rights.split(',').includes(REQUEST_CODE[right]);
-  }
   const coverOf = rights => isSpecialRights(rights)
     ? [...new Set(rights.split(',').map(code => SPECIAL_COVER[code]).filter(Boolean))]
     : (RIGHTS_COVER[rights] || []);
-  function tokenOf(identity) {
-    const token = identity && identity.uac && identity.uac.currentToken;
-    const sids = (token && token.tokenSids) || (identity && identity.tokenSids)
-      || (identity && identity.principalSid ? [identity.principalSid] : []);
-    const denyOnly = new Set(((token && token.denyOnlySids) || []).map(s => s.toLowerCase()));
-    return { enabled: new Set(sids.map(s => s.toLowerCase()).filter(s => !denyOnly.has(s))),
-      denyOnly, all: new Set(sids.map(s => s.toLowerCase())) };
+  /* File-object checkpoint of the host SRM (M6). This file only
+   * translates the node descriptor and the coarse right into ACE
+   * masks; DACL order, deny-only/disabled groups, mandatory
+   * integrity and privilege-use marking are the host SRM's. The
+   * caller's token is the host-issued projection on the identity;
+   * there is no fallback to claimed identity SIDs. */
+  const RIGHT_MASK = { read: 0x1, write: 0x2, execute: 0x20, delete: 0x10000,
+    readControl: 0x20000, writeDac: 0x40000 };
+  const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
+  function srmDescriptor(sec) {
+    return {
+      ownerSid: sec.owner || null,
+      dacl: (sec.aces || []).map(ace => ({ sid: ace.sid, type: ace.type,
+        mask: aceMask(ace.rights), inheritOnly: !!ace.io, inherited: !!ace.inherited })),
+      integrityRid: IL_RID[sec.integrity || 'Medium'] ?? IL_RID.Medium,
+      integrityPolicy: sec.integrityPolicy == null ? 1 : sec.integrityPolicy
+    };
   }
-  /** Real access check: deny ACEs match enabled and deny-only SIDs, allow
-   * ACEs only enabled ones; the owner always holds READ_CONTROL/WRITE_DAC. */
-  function accessAllowed(node, right, identity) {
+  function accessAllowed(node, right, identity, opts = {}) {
     const sec = node && node.security;
     if (!sec) return true;
     const id = identity || currentIdentity();
     if (!id || !id.principalSid) return true;
-    // Mandatory Integrity Control, evaluated before the DACL (and
-    // before owner-implicit WRITE_DAC): a token below the object's
-    // mandatory label is blocked for the access classes the label
-    // policy names — NW (0x1, the default) write/delete/WRITE_DAC,
-    // NR (0x2) read, NX (0x4) execute. An object with no explicit
-    // label is treated as Medium/NW, which is what stops Low code
-    // modifying unlabeled objects; READ_CONTROL (label query) is
-    // not a read-data access and is not blocked here.
-    {
-      const rank = { Untrusted: 0, Low: 1, Medium: 2, High: 3, System: 4 };
-      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel)
-        || id.integrityLevel || 'Medium';
-      const objectIl = sec.integrity || 'Medium';
-      const policy = sec.integrityPolicy == null ? 1 : sec.integrityPolicy;
-      const bit = right === 'read' ? 2 : right === 'execute' ? 4
-        : (right === 'write' || right === 'delete' || right === 'writeDac') ? 1 : 0;
-      if (bit && (policy & bit)
-        && (rank[tokenIl] == null ? 2 : rank[tokenIl]) < (rank[objectIl] == null ? 2 : rank[objectIl]))
-        return false;
-    }
-    if ((right === 'readControl' || right === 'writeDac')
-      && sec.owner && sec.owner.toLowerCase() === id.principalSid.toLowerCase()) return true;
-    const token = tokenOf(id);
-    // A group-owned object (owner Administrators) still lets a member
-    // read the DACL with a filtered token; changing it needs the
-    // enabled group (elevation), so writeDac is not granted here.
-    if (right === 'readControl' && sec.owner && token.all.has(sec.owner.toLowerCase())) return true;
-    // Canonical DACL order: explicit deny, explicit allow, then
-    // inherited deny/allow by generation. The check stops at the
-    // first ACE that decides the requested right, so an explicit
-    // allow is not undone by an inherited deny, and a deny of Write
-    // never blocks Read (rights are checked per requested bit).
-    const ordered = [...(sec.aces || [])].sort((a, b) =>
-      (a.inherited ? 1 : 0) - (b.inherited ? 1 : 0)
-      || (a.type === 'deny' ? 0 : 1) - (b.type === 'deny' ? 0 : 1));
-    for (const ace of ordered) {
-      if (ace.io) continue; // (IO) inherit-only: applies to children, not this object
-      if (!aceCovers(ace, right)) continue;
-      const sid = ace.sid.toLowerCase();
-      if (ace.type === 'deny' && token.all.has(sid)) return false;
-      if (ace.type === 'allow' && token.enabled.has(sid)) return true;
-    }
-    // Administrators enabled in the token (elevated) can always read the DACL.
-    if ((right === 'readControl' || right === 'writeDac') && token.enabled.has('s-1-5-32-544')) return true;
-    return false;
+    const mask = RIGHT_MASK[right];
+    const privilegeOverrides = [];
+    if (opts.backupSemantics)
+      privilegeOverrides.push({
+        name: right === 'write' ? 'SeRestorePrivilege' : 'SeBackupPrivilege', mask });
+    if (opts.traverse)
+      privilegeOverrides.push({ name: 'SeChangeNotifyPrivilege', mask });
+    return WS.sec.srmAccessCheck(id, srmDescriptor(sec), mask, {
+      privilegeOverrides,
+      ownerGroupReadControl: true,
+      administratorsImplicitMask: RIGHT_MASK.readControl | RIGHT_MASK.writeDac
+    }).granted;
   }
-  function requireAccess(node, right, p) {
-    if (!accessAllowed(node, right)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
-  }
-  /** Enabled privilege in the caller's captured token, if any. */
-  function privilegeEnabled(name) {
-    const id = currentIdentity();
-    const token = id && id.uac && id.uac.currentToken;
-    const privilege = token && (token.privileges || []).find(p => p.name === name);
-    return !!(privilege && privilege.enabled);
+  function requireAccess(node, right, p, opts) {
+    if (!accessAllowed(node, right, null, opts)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
   }
   /**
    * Directory traverse check on opening a known path: each ancestor
-   * directory needs FILE_TRAVERSE (execute) unless the token holds the
-   * enabled SeChangeNotifyPrivilege, which skips traversal checks
-   * (it grants neither listing nor target access). Ancestors without a
-   * modelled descriptor are unrestricted, as elsewhere.
+   * directory needs FILE_TRAVERSE (execute); an enabled
+   * SeChangeNotifyPrivilege is the SRM privilege override for that
+   * bit (it grants neither listing nor target access, and is marked
+   * UsedForAccess only when it actually bypasses a denial).
+   * Ancestors without a modelled descriptor are unrestricted.
    */
   function requireTraverse(p) {
     if (!p || !Array.isArray(p.parts) || p.parts.length < 2) return;
-    if (privilegeEnabled('SeChangeNotifyPrivilege')) return;
     let node = root(p.drive);
     for (let i = 0; i < p.parts.length - 1; i++) {
       const entry = node && node.children && node.children[p.parts[i].toLowerCase()];
       if (!entry) return;
       node = deref(entry);
-      if (node && node.security && !accessAllowed(node, 'execute'))
+      if (node && node.security && !accessAllowed(node, 'execute', null, { traverse: true }))
         throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
       try { node = enter(entry, { drive: p.drive, parts: p.parts.slice(0, i + 1) }); }
       catch (e) { return; }
     }
-  }
-  /**
-   * Backup/restore intent (FILE_FLAG_BACKUP_SEMANTICS): with the
-   * matching privilege enabled, the open overrides the target DACL for
-   * read (SeBackupPrivilege) or write (SeRestorePrivilege) only.
-   * Ordinary opens are always evaluated against the DACL.
-   */
-  function backupIntentAllowed(right, opts) {
-    if (!opts || !opts.backupSemantics) return false;
-    return privilegeEnabled(right === 'write' ? 'SeRestorePrivilege' : 'SeBackupPrivilege');
   }
   const defaultAces = () => [
     { sid: 'S-1-5-32-544', type: 'allow', rights: 'F', oi: true, ci: true, inherited: true },
@@ -983,10 +598,10 @@ loopback                 127
   function recordSd(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-security-descriptor') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
-    sdAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    const token = WS.sec.accessToken(id);
+    sdAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      tokenSids: (token && token.tokenSids) || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
       integrityLevel: (token && token.integrityLevel) || null,
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
@@ -1173,85 +788,38 @@ loopback                 127
     recordSd('sddl-demo', parsed.sddl, true);
     return { parsed, bytes, round, invalidRejected };
   }
-  /* ---------------- Lab 16 DACL access-check engine ----------------
-   * Sequential AccessCheck over the ACEs in their stored order (never
-   * re-sorted here: canonical order is an editing property, the check
-   * itself walks the list as written). Explicit-mask requests shrink
-   * RemainingAccess bit by bit; a matching deny that intersects the
-   * still-unsatisfied remainder denies at once; the check grants as
-   * soon as the remainder reaches zero, so later ACEs are not read.
-   * Allow ACEs match enabled SIDs only; deny ACEs also match
-   * deny-only SIDs; disabled non-deny-only SIDs match neither.
-   * Inherit-only ACEs do not apply to the object itself.
-   * MAXIMUM_ALLOWED (0x02000000) computes the granted set instead:
-   * allow bits accumulate, deny bits block only bits not yet granted.
-   * Generic bits are expanded through the object type's mapping
-   * (MapGenericMask) before the walk. */
+  /* ---------------- Lab 16 DACL observer ----------------
+   * The sequential AccessCheck itself is the host SRM (M6). Observer
+   * demos run it in stored order (canonical order is an editing
+   * property; the raw walk follows the list as written) over a
+   * hypothetical subject, so no real token is marked. Real file
+   * opens use canonical order through accessAllowed above. */
   const BUNDLE_MASK = { F: 0x1f01ff, M: 0x1301bf, RX: 0x1200a9, R: 0x120089, W: 0x120116 };
   const aceMask = rights => BUNDLE_MASK[rights]
     || String(rights).split(',').reduce((m, c) => m | (SPECIAL_MASK[c] || 0), 0);
-  const GENERIC_MAPPING = {
-    file: { read: 0x120089, write: 0x120116, execute: 0x1200a0, all: 0x1f01ff },
-    registry: { read: 0x20019, write: 0x20006, execute: 0x20019, all: 0xf003f },
-    service: { read: 0x2008d, write: 0x20002, execute: 0x20170, all: 0xf01ff }
-  };
   const MAXIMUM_ALLOWED = 0x02000000;
   function mapGenericMask(mask, objectType) {
-    const map = GENERIC_MAPPING[objectType] || GENERIC_MAPPING.file;
-    let out = mask & 0x0fffffff;
-    if (mask & 0x80000000) out |= map.read;
-    if (mask & 0x40000000) out |= map.write;
-    if (mask & 0x20000000) out |= map.execute;
-    if (mask & 0x10000000) out |= map.all;
-    return out >>> 0;
+    return WS.sec.srmMapGenericMask(mask, objectType || 'file');
   }
   /** aces: [{sid,type:'allow'|'deny',mask,io,inherited}];
-   * token: {enabled:[sid], denyOnly:[sid]}. Returns the decision and
-   * a per-ACE trace (matched, remaining before/after, outcome). */
+   * token: {enabled:[sid], denyOnly:[sid]}. Returns the SRM decision
+   * and a per-ACE trace (matched, remaining before/after, outcome). */
   function accessCheck(aces, token, requestMask, objectType) {
-    const enabled = new Set((token.enabled || []).map(s => s.toLowerCase()));
-    const denyOnly = new Set((token.denyOnly || []).map(s => s.toLowerCase()));
-    const trace = [];
-    if (requestMask & MAXIMUM_ALLOWED) {
-      let granted = 0, blocked = 0;
-      (aces || []).forEach((a, i) => {
-        const sid = String(a.sid).toLowerCase();
-        const matched = !a.io && (a.type === 'deny'
-          ? enabled.has(sid) || denyOnly.has(sid) : enabled.has(sid));
-        if (matched && a.type === 'deny') blocked |= a.mask & ~granted;
-        if (matched && a.type === 'allow') granted |= a.mask & ~blocked;
-        trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
-          granted: granted >>> 0, outcome: matched ? a.type : 'skip' });
-      });
-      const specific = mapGenericMask(requestMask & ~MAXIMUM_ALLOWED, objectType);
-      const ok = (granted & specific) === specific;
-      return { granted: ok, grantedMask: granted >>> 0, remaining: (specific & ~granted) >>> 0, trace };
-    }
-    let remaining = mapGenericMask(requestMask, objectType);
-    let granted = false, decidedAt = -1;
-    for (let i = 0; i < (aces || []).length; i++) {
-      const a = aces[i];
-      const sid = String(a.sid).toLowerCase();
-      const matched = !a.io && (a.type === 'deny'
-        ? enabled.has(sid) || denyOnly.has(sid) : enabled.has(sid));
-      const before = remaining;
-      let outcome = 'skip';
-      if (matched && a.type === 'deny' && (a.mask & remaining)) {
-        outcome = 'deny'; decidedAt = i;
-        trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
-          remainingBefore: before >>> 0, remainingAfter: remaining >>> 0, outcome });
-        break;
-      }
-      if (matched && a.type === 'allow') {
-        remaining &= ~a.mask;
-        outcome = remaining === 0 ? 'grant' : 'partial';
-      } else if (matched) outcome = 'no-intersect';
-      trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
-        remainingBefore: before >>> 0, remainingAfter: remaining >>> 0, outcome });
-      if (remaining === 0) { granted = true; decidedAt = i; break; }
-    }
-    return { granted, grantedMask: (mapGenericMask(requestMask, objectType) & ~remaining) >>> 0,
-      remaining: remaining >>> 0, decidedAt, trace };
+    const decision = WS.sec.srmAccessCheckSubject({
+      userSid: (token.enabled || [])[0] || '',
+      enabledSids: token.enabled || [],
+      denyOnlySids: token.denyOnly || [],
+      disabledSids: token.disabled || []
+    }, {
+      ownerSid: null,
+      dacl: (aces || []).map(a => ({ sid: a.sid, type: a.type, mask: a.mask,
+        inheritOnly: !!a.io, inherited: !!a.inherited }))
+    }, requestMask, {
+      order: 'stored', genericObjectType: objectType || 'file',
+      ownerImplicitMask: 0, skipMandatoryCheck: true
+    });
+    return { granted: decision.granted, grantedMask: decision.grantedMask,
+      remaining: decision.remaining, decidedAt: decision.decidedAt, trace: decision.trace };
   }
   /** Canonical DACL order: explicit deny, explicit allow, inherited
    * deny, inherited allow. Editing tools write this order; the access
@@ -1288,10 +856,10 @@ loopback                 127
   function recordDacl(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-dacl') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
-    daclAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    const token = WS.sec.accessToken(id);
+    daclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      tokenSids: (token && token.tokenSids) || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
     if (daclAudit.length > 500) daclAudit.splice(0, daclAudit.length - 500);
@@ -1341,8 +909,8 @@ loopback                 127
   function recordSacl(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-sacl') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
-    saclAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    const token = WS.sec.accessToken(id);
+    saclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       isElevated: !!(token && token.isElevated),
       policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
@@ -1354,10 +922,11 @@ loopback                 127
   function auditMatches(node, outcome, mask) {
     const sacl = (node && node.security && node.security.sacl) || [];
     if (!sacl.length) return [];
-    const token = tokenOf(currentIdentity());
+    const token = WS.sec.accessToken(currentIdentity());
+    const all = new Set(((token && token.tokenSids) || []).map(sid => sid.toLowerCase()));
     return sacl.filter(ace => !ace.io
       && (ace.type === outcome || ace.type === 'both')
-      && token.all.has(String(ace.sid).toLowerCase())
+      && all.has(String(ace.sid).toLowerCase())
       && (aceMask(ace.rights) & mask) !== 0);
   }
   /** Emit the object-access audit event for one phase of an operation.
@@ -1454,8 +1023,8 @@ loopback                 127
   function recordInherit(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-inheritance') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
-    inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    const token = WS.sec.accessToken(id);
+    inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       isElevated: !!(token && token.isElevated),
       policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
@@ -1501,7 +1070,6 @@ loopback                 127
   const micAudit = [];
   let micDemos = {};
   const isMicPath = path => /^C:\\WinLab-MIC\\/i.test(String(path || ''));
-  const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
   function publishMicLab() {
     try {
       if (!WS.context || WS.context.labId !== 'windows-mic') return;
@@ -1528,13 +1096,13 @@ loopback                 127
   function recordMic(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-mic') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
-    micAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    const token = WS.sec.accessToken(id);
+    micAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      tokenSids: (token && token.tokenSids) || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
-      integrityLevel: (token && token.integrityLevel) || id.integrityLevel || null,
-      integrityRid: IL_RID[(token && token.integrityLevel) || id.integrityLevel] ?? null,
+      integrityLevel: (token && token.integrityLevel) || null,
+      integrityRid: token ? (IL_RID[token.integrityLevel] ?? null) : null,
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
     if (micAudit.length > 600) micAudit.splice(0, micAudit.length - 600);
     publishMicLab();
@@ -1543,16 +1111,9 @@ loopback                 127
    *  set explicitly (a Low process for alice; bob High only as an
    *  observer contrast — bob cannot obtain it himself). */
   function micIdentity(name, level) {
-    const user = samUser(name);
-    if (!user) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
-    const groups = (WS.sam.groups() || [])
-      .filter(g => (g.memberSids || []).some(s => s.toLowerCase() === user.sid.toLowerCase()))
-      .map(g => g.sid);
-    const tokenSids = [...new Set([user.sid, USERS_SID, 'S-1-5-11', ...groups])];
-    return { principalName: user.name, user: user.name, principalSid: user.sid,
-      tokenSids, integrityLevel: level,
-      uac: { currentToken: { tokenSids, denyOnlySids: [], integrityLevel: level,
-        isElevated: level === 'High', mandatoryPolicy: 1, privileges: [] } } };
+    const identity = WS.context.accessTokens.fixture(name, level);
+    if (!identity) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
+    return identity;
   }
   /** MIC Probe batch. kind: 'low' (alice Low read/append matrix),
    *  'bob-high' (DACL contrast), 'execute' (NW vs NW+NX image
@@ -1570,8 +1131,8 @@ loopback                 127
       });
       recordMic(mode === 'read' ? 'probe-read' : 'probe-write', path, ok,
         { probe: label, principalName: identity.principalName,
-          principalSid: identity.principalSid, integrityLevel: identity.integrityLevel,
-          integrityRid: IL_RID[identity.integrityLevel], isElevated: identity.integrityLevel === 'High' });
+          principalSid: identity.principalSid, integrityLevel: identity.uac.currentToken.integrityLevel,
+          integrityRid: IL_RID[identity.uac.currentToken.integrityLevel], isElevated: identity.uac.currentToken.integrityLevel === 'High' });
       lines.push(`${label} ${mode} ${path} -> ${ok ? 'ALLOWED' : 'DENIED'}${mode === 'read' && ok ? ' (' + text + ')' : ''}`);
       return ok;
     };
@@ -1647,7 +1208,7 @@ loopback                 127
         reportAces: fileAces('report.txt') };
     } else if (kind === 'generic') {
       const aces = fileAces('narrow.txt');
-      result = { mapping: GENERIC_MAPPING,
+      result = { mapping: WS.sec.srmGenericMappings(),
         narrowReadData: accessCheck(aces, aliceToken, 0x1, 'file'),
         narrowGenericRead: accessCheck(aces, aliceToken, 0x80000000, 'file'),
         reportGenericRead: accessCheck(fileAces('report.txt'), aliceToken, 0x80000000, 'file') };
@@ -1681,7 +1242,7 @@ loopback                 127
       result = { explicit: accessCheck(aces, aliceToken, 0x3, 'file'),
         maximum: accessCheck(aces, aliceToken, MAXIMUM_ALLOWED, 'file') };
     } else if (kind === 'types') {
-      result = { mapping: GENERIC_MAPPING,
+      result = { mapping: WS.sec.srmGenericMappings(),
         semantics: { file: 'FILE_WRITE_DATA', registry: 'KEY_SET_VALUE', service: 'SERVICE_CHANGE_CONFIG' } };
     } else if (kind === 'review') {
       const aces = fileAces('review.txt');
@@ -1786,7 +1347,7 @@ loopback                 127
       if (!next) {
         checkName(seg);
         requireAccess(node, 'write', { drive: p.drive, parts: p.parts.slice(0, i) });
-        next = node.children[seg.toLowerCase()] = { type: 'dir', name: seg, children: {}, created: new Date().toISOString(),
+        next = node.children[seg.toLowerCase()] = { type: 'dir', name: seg, children: {}, created: WS.sys.instant().toISOString(),
           security: inheritSecurity(node, true) };
         touch(node); created = true;
       } else if (next.type !== 'dir') throw new FsError('Exists', `An item with the specified name ${fmt({ drive: p.drive, parts: p.parts.slice(0, i + 1) })} already exists.`, fmt(p));
@@ -1831,12 +1392,11 @@ loopback                 127
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
     const openRight = opts.access === 'write' ? 'write' : 'read';
-    if (!backupIntentAllowed(openRight, opts) && !accessAllowed(w.node, openRight)) {
+    if (!accessAllowed(w.node, openRight, null, opts)) {
       emitObjectAudit(fmt(w.p), w.node, openRight, false, 'request');
       if (isSaclPath(fmt(w.p))) recordSacl('handle-open', fmt(w.p), false, { right: openRight, events: [] });
     }
-    if (!backupIntentAllowed(openRight, opts))
-      requireAccess(w.node, openRight, w.p);
+    requireAccess(w.node, openRight, w.p, opts);
     requireSharing(path, cwd, opts.access === 'write' ? 'write' : 'read');
     const handle = { id: ++handleSeq, path: full(path, cwd), access: opts.access || 'read',
       share: opts.share || 'None', ownerPid: opts.ownerPid || null };
@@ -1889,18 +1449,18 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
-    if (isSdPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+    if (isSdPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
       sdAccessHook(fmt(w.p), 'read', false);
-    if (isDaclPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+    if (isDaclPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
       daclAccessHook(fmt(w.p), 'read', false);
-    if (!backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read')) {
+    if (!accessAllowed(w.node, 'read', null, opts)) {
       saclAccessHook(fmt(w.p), 'read', false, w.node);
       if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
         WS.sec.recordLogonSession('read', fmt(w.p), false, currentIdentity());
       if (/^C:\\WinLab-Impersonation\\report\.txt$/i.test(fmt(w.p)) && WS.sec && WS.sec.recordImpersonation)
         WS.sec.recordImpersonation('direct-read', fmt(w.p), false, currentIdentity());
     }
-    if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
+    requireAccess(w.node, 'read', w.p, opts);
     // Running-system hive files are held open exclusively: even an
     // administrator who passes the DACL cannot read the contents.
     if (/^c:\\windows\\system32\\config\\(sam|security|system|software|default)$/i.test(fmt(w.p))) {
@@ -1916,7 +1476,7 @@ loopback                 127
       if (!s) throw new FsError('StreamNotFound', `Could not find stream '${sn.name}' of file '${fmt(w.p)}'.`, fmt(w.p));
       text = s.content;
     } else text = w.node.content != null ? w.node.content : '';
-    w.node.accessed = new Date().toISOString(); // last-access time; not a persisted change on its own
+    w.node.accessed = WS.sys.instant().toISOString(); // last-access time; not a persisted change on its own
     sdAccessHook(fmt(w.p), 'read', true);
     daclAccessHook(fmt(w.p), 'read', true);
     saclAccessHook(fmt(w.p), 'read', true, w.node);
@@ -1974,7 +1534,7 @@ loopback                 127
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
     if (!sn.named && w.node.content == null && w.node.size) {
       requireAccess(w.node, 'read', w.p);
-      w.node.accessed = new Date().toISOString();
+      w.node.accessed = WS.sys.instant().toISOString();
       return seededBytes(w.entry && w.entry.fileId ? { ...w.node, name: w.entry.name } : w.node);
     }
     return new TextEncoder().encode(readFile(path, cwd, opts));
@@ -1988,20 +1548,20 @@ loopback                 127
     if (w.node && opts.noClobber && !opts.stream) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
-    if (w.node && isSdPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+    if (w.node && isSdPath(fmt(w.p)) && !accessAllowed(w.node, 'write', null, opts))
       sdAccessHook(fmt(w.p), 'write', false);
-    if (w.node && isDaclPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+    if (w.node && isDaclPath(fmt(w.p)) && !accessAllowed(w.node, 'write', null, opts))
       daclAccessHook(fmt(w.p), 'write', false);
-    if (w.node && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+    if (w.node && !accessAllowed(w.node, 'write', null, opts))
       saclAccessHook(fmt(w.p), opts.append ? 'append' : 'write', false, w.node);
-    if (w.node && !backupIntentAllowed('write', opts)) requireAccess(w.node, 'write', w.p);
+    if (w.node) requireAccess(w.node, 'write', w.p, opts);
     if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
     if (!node) {
       const name = w.p.parts[w.p.parts.length - 1];
       checkName(name);
       requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
-      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', attrs: 'A', created: new Date().toISOString(),
+      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', attrs: 'A', created: WS.sys.instant().toISOString(),
         security: inheritSecurity(w.parent, false) };
       touch(w.parent);
     }
@@ -2066,7 +1626,7 @@ loopback                 127
     const entry = w.entry || w.node; // a junction/hard link recycles as its own name; the target/record stays
     if (!w.p.parts.length || isProtected(w.p) || /S/.test((entry.junction ? entry.attrs : w.node.attrs) || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     const origin = fmt({ drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
-    const item = { id: U.guid(), name: entry.name, origin, type: entry.type, size: entry.junction ? 0 : sizeOf(w.node), deleted: new Date().toISOString(), node: entry };
+    const item = { id: U.guid(), name: entry.name, origin, type: entry.type, size: entry.junction ? 0 : sizeOf(w.node), deleted: WS.sys.instant().toISOString(), node: entry };
     bin().push(item);
     delete w.parent.children[w.p.parts[w.p.parts.length - 1].toLowerCase()];
     touch(w.parent);
@@ -2162,7 +1722,7 @@ loopback                 127
       placed.name = name;
       delete placed.mount;
       if (opts.shallow && placed.children) placed.children = {};
-      if (!move) placed.created = new Date().toISOString();
+      if (!move) placed.created = WS.sys.instant().toISOString();
       // A copy (and a cross-volume move, which is copy+delete) is a
       // new object: it inherits the destination parent's inheritable
       // ACEs and is owned by the creator, it does not clone the
@@ -2241,7 +1801,7 @@ loopback                 127
     if (t.node.type !== 'dir') throw new FsError('NotADirectory', `The target '${fmt(t.p)}' is not a directory.`, fmt(t.p));
     const { parent, name } = linkParent(linkPath, cwd);
     parent.children[name.toLowerCase()] = { type: 'dir', name, junction: full(targetPath, cwd),
-      created: new Date().toISOString(), modified: new Date().toISOString(), security: inheritSecurity(parent, true) };
+      created: WS.sys.instant().toISOString(), modified: WS.sys.instant().toISOString(), security: inheritSecurity(parent, true) };
     touch(parent);
     changed();
     return stat(linkPath, cwd);
@@ -2270,251 +1830,8 @@ loopback                 127
     return 'C:\\Users\\' + users.children[key].name;
   }
 
-  /** Lab fixtures that need real SAM SIDs, completed after the SAM
-   *  projection loads (js/main.js). Idempotent: Bob's review ACEs are
-   *  seeded once, marked on the Review node; later DACL edits by the
-   *  learner are never overwritten. A save from before the fixture
-   *  existed gets the whole tree seeded here. */
-  function ensureLabFixtures() {
-    if (WS.context && WS.context.labId === 'windows-privileges') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (rootNode && !rootNode.children['winlab-privileges']) {
-        seedPrivilegeLab(rootNode); changed();
-      }
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-token') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-token']) { seedTokenLab(rootNode); changed(); }
-      const client = rootNode.children['winlab-token'].children['client-report.txt'];
-      if (!client || client.labSeeded) return;
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      if (!bob) return;
-      client.security.aces.push(ace(bob.sid, 'R'));
-      client.labSeeded = true;
-      changed();
-      return;
-    }
-
-    if (WS.context && WS.context.labId === 'windows-security-descriptor') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-sd']) { seedSdLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-sd'];
-      // Lab 15 fixture policy: File System success auditing on.
-      try {
-        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 1);
-      } catch (e) {}
-      if (dir.labSeeded) { publishSdLab(); return; }
-      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!readers || !alice || !labadmin) return;
-      for (const name of ['report.txt', 'audit.txt']) {
-        const f = dir.children[name];
-        f.security.owner = labadmin.sid;
-        f.security.aces.push(ace(readers.sid, 'R'));
-      }
-      dir.children['audit.txt'].security.sacl = [
-        { sid: readers.sid, type: 'success', rights: 'R', oi: false, ci: false, inherited: false }];
-      dir.children['owner-test.txt'].security.owner = alice.sid;
-      // inherit-test inherits parent ACEs; add readers inherit-only on
-      // the parent so the child carries an inherited readers R ACE.
-      dir.security.aces.push({ sid: readers.sid, type: 'allow', rights: 'R',
-        oi: true, ci: false, io: true, inherited: false });
-      const inherit = dir.children['inherit-test.txt'];
-      inherit.security.owner = labadmin.sid;
-      inherit.security.aces = [
-        ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true),
-        ace(readers.sid, 'R', false, false, true)];
-      try {
-        const ev = WS.store.machineDomain('events');
-        ev.auditPolicy = { ...(ev.auditPolicy || {}), AuditObjectAccess: 1 };
-      } catch (e) {}
-      dir.labSeeded = true;
-      changed(); publishSdLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-dacl') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-dacl']) { seedDaclLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-dacl'];
-      if (dir.labSeeded) { publishDaclLab(); return; }
-      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      if (!readers || !alice || !bob) return;
-      dir.children['report.txt'].security.aces.push(ace(readers.sid, 'R'));
-      dir.children['narrow.txt'].security.aces.push(ace(alice.sid, 'RD'));
-      dir.children['handle.txt'].security.aces.push(ace(alice.sid, 'R'));
-      const review = dir.children['review.txt'];
-      review.security.aces = [
-        { sid: bob.sid, type: 'deny', rights: 'WD', oi: false, ci: false, inherited: false },
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'),
-        ace(readers.sid, 'R'), ace(bob.sid, 'R')];
-      dir.labSeeded = true;
-      changed(); publishDaclLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-sacl') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-audit']) { seedSaclLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-audit'];
-      if (dir.labSeeded) { publishSaclLab(); return; }
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!alice || !bob || !labadmin) return;
-      for (const name of ['report.txt', 'quiet.txt', 'practice.txt']) {
-        const f = dir.children[name];
-        f.security.owner = labadmin.sid;
-        // alice: ReadData only (no ReadAttributes ACE yet — Task 8 adds
-        // it); bob: read + write/append data.
-        f.security.aces.push({ sid: alice.sid, type: 'allow', rights: 'RD,RC',
-          oi: false, ci: false, inherited: false });
-        f.security.aces.push({ sid: bob.sid, type: 'allow', rights: 'RD,WD,AD,RC',
-          oi: false, ci: false, inherited: false });
-      }
-      // practice.txt preset audit rules for the Task 9 investigation.
-      dir.children['practice.txt'].security.sacl = [
-        { sid: alice.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false },
-        { sid: alice.sid, type: 'failure', rights: 'WD,AD', oi: false, ci: false, inherited: false },
-        { sid: bob.sid, type: 'success', rights: 'WD,AD', oi: false, ci: false, inherited: false }];
-      // Initial effective policy: File System success+failure OFF.
-      try {
-        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 0);
-      } catch (e) {}
-      dir.labSeeded = true;
-      changed(); publishSaclLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-inheritance') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-inherit']) { seedInheritLab(rootNode); changed(); }
-      const base = rootNode.children['winlab-inherit'];
-      if (base.labSeeded) { publishInheritLab(); return; }
-      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
-      const editors = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabeditors');
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!readers || !editors || !alice || !bob || !labadmin) return;
-      const A = (sid, rights, oi, ci, io, np) => ({ sid, type: 'allow', rights,
-        oi: !!oi, ci: !!ci, io: !!io, np: !!np, inherited: false });
-      const mgmt = () => [A(ADMIN_SID, 'F', true, true), A(SYSTEM_SID, 'F', true, true)];
-      const sec = (aces, prot, sacl, saclProt) => ({ owner: labadmin.sid, group: ADMIN_SID,
-        protected: !!prot, aces, saclProtected: !!saclProt, sacl: sacl || [] });
-      const auditAce = (sid, rights, oi, ci) => ({ sid, type: 'success', rights,
-        oi: !!oi, ci: !!ci, io: false, np: false, inherited: false });
-      // Root: traverse for ordinary users, no data grant below root.
-      base.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
-      const dept = base.children.department;
-      dept.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
-      // Flags cases: protected, management only; learner adds the
-      // teaching rule per case and propagation computes the rest.
-      const flags = base.children.flags;
-      flags.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
-      for (const name of ['both', 'folderonly', 'fileonly', 'childrenonly', 'onelevel'])
-        flags.children[name].security = sec(mgmt(), true);
-      const source = base.children.source;
-      source.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
-      for (const name of ['sample-copy.txt', 'sample-move.txt', 'sample-cross.txt'])
-        source.children[name].security = sec([...mgmt(), A(readers.sid, 'R')], true);
-      base.children.destination.security = sec(
-        [...mgmt(), A(editors.sid, 'RX', true, true), A(USERS_SID, 'RX')], true);
-      // DropBox: alice/bob may create (write, no read/list grant);
-      // CREATOR OWNER (OI)(IO) Modify resolves to each file's owner.
-      base.children.dropbox.security = sec([...mgmt(),
-        A(alice.sid, 'W'), A(bob.sid, 'W'), A('S-1-3-0', 'M', true, false, true)], true);
-      base.children.auditdemo.security = sec(
-        [...mgmt(), A(readers.sid, 'RX', true, true), A(USERS_SID, 'RX')], true,
-        [auditAce(readers.sid, 'RD', true, true)], true);
-      const auditParent = base.children.auditparent;
-      auditParent.security = sec([...mgmt(), A(readers.sid, 'RX', true, true), A(USERS_SID, 'RX', true, true)], true,
-        [auditAce(readers.sid, 'RD', true, true)], true);
-      const caseStudy = base.children.casestudy;
-      caseStudy.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
-      caseStudy.children.legacy.security = sec([...mgmt(), A(editors.sid, 'RX', true, true)], true);
-      caseStudy.children.restricted.security = sec(mgmt(), true);
-      caseStudy.children.drop.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
-      // D: volume with its own Destination (editors rule) for the
-      // cross-volume move: copy+delete, new object inherits there.
-      const drives = WS.store.machineDomain('fs').drives;
-      if (!drives.D) {
-        const dRoot = D('');
-        const dest = D('Destination');
-        dest.security = sec([...mgmt(), A(editors.sid, 'RX', true, true), A(USERS_SID, 'RX')], true);
-        dRoot.children.destination = dest;
-        drives.D = dRoot;
-      }
-      // Every node carries a descriptor; inherited ACEs below the
-      // explicitly configured ones are computed by the engine.
-      const fill = node => {
-        if (!node.security) node.security = sec([], false);
-        if (node.type === 'dir' && node.children)
-          for (const child of Object.values(node.children)) fill(child);
-      };
-      fill(base);
-      propagateInheritance(base);
-      // Initial File System audit policy: success only (Task 8).
-      try {
-        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 1);
-      } catch (e) {}
-      base.labSeeded = true;
-      changed(); publishInheritLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-mic') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-mic']) { seedMicLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-mic'];
-      if (dir.labSeeded) { publishMicLab(); return; }
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!alice || !bob || !labadmin) return;
-      dir.security.owner = labadmin.sid;
-      for (const [name, rights] of [['low.txt', 'M'], ['medium.txt', 'M'], ['high.txt', 'M'],
-          ['private.txt', 'M'], ['unlabeled.txt', 'M'], ['denied-low.txt', 'R'],
-          ['report-a.txt', 'M'], ['report-b.txt', 'R'], ['report-c.txt', 'M']]) {
-        const f = dir.children[name];
-        f.security.owner = labadmin.sid;
-        f.security.aces.push(ace(alice.sid, rights));
-      }
-      dir.labSeeded = true;
-      changed(); publishMicLab();
-      return;
-    }
-    if (!WS.context || WS.context.labId !== 'windows-access') return;
-    let rootNode;
-    try { rootNode = walk('C:\\').node; } catch (e) { return; }
-    if (!rootNode) return;
-    if (!rootNode.children.winlab) { seedAccessLab(rootNode); changed(); }
-    const review = rootNode.children.winlab.children.review;
-    if (!review || review.labSeeded) return;
-    const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-    if (!bob) return;
-    review.security.aces.push(ace(bob.sid, 'RX', false, false));
-    review.children['public.txt'].security.aces.push(ace(bob.sid, 'R', false, false));
-    review.children['draft.txt'].security.aces.push(ace(bob.sid, 'M', false, false));
-    review.labSeeded = true;
-    changed();
-  }
-
   WS.fs = {
-    ensureProfile, ensureLabFixtures,
+    ensureProfile, ensureLabFixtures: fixtures.complete,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle, readHandleByte,
@@ -2557,11 +1874,18 @@ loopback                 127
         // Administrators does not confer it).
         const auditPriv = (() => {
           const id = currentIdentity();
-          const token = id && id.uac && id.uac.currentToken;
-          const held = token && (token.privileges || [])
-            .some(pr => pr.name === 'SeSecurityPrivilege');
-          return privilegeEnabled('SeSecurityPrivilege')
-            || (held && tokenOf(id).enabled.has('s-1-5-32-544'));
+          const token = WS.sec.accessToken(id);
+          const state = WS.sec.privilegeState(id, 'SeSecurityPrivilege');
+          const adminsEnabled = !!token
+            && token.tokenSids.some(sid => sid.toUpperCase() === 'S-1-5-32-544')
+            && !(token.denyOnlySids || []).some(sid => sid.toUpperCase() === 'S-1-5-32-544');
+          // ACCESS_SYSTEM_SECURITY needs the privilege enabled; a
+          // held privilege in an elevated token is enabled on use,
+          // exactly as AdjustTokenPrivileges allows its owner.
+          return state.enabled
+            ? WS.sec.usePrivilege(id, 'SeSecurityPrivilege')
+            : state.held && adminsEnabled
+              && WS.sec.usePrivilege(id, 'SeSecurityPrivilege', { enable: true });
         })();
         if (wantAudit && !auditPriv)
           throw new FsError('AccessDenied',
@@ -2595,10 +1919,16 @@ loopback                 127
      *  and share permissions are not part of this calculation. */
     effectiveAccess: (path, cwd, sids, principalSid) => {
       const r = securityOf(path, cwd);
-      const identity = { principalSid: principalSid || (sids || [])[0], tokenSids: sids || [] };
+      const subject = { userSid: principalSid || (sids || [])[0] || '',
+        enabledSids: sids || [] };
       const rights = {};
       for (const right of ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'])
-        rights[right] = accessAllowed(r.node, right, identity);
+        rights[right] = r.node.security
+          ? WS.sec.srmAccessCheckSubject(subject, srmDescriptor(r.node.security),
+              RIGHT_MASK[right], { skipMandatoryCheck: true,
+                ownerGroupReadControl: true,
+                administratorsImplicitMask: RIGHT_MASK.readControl | RIGHT_MASK.writeDac }).granted
+          : true;
       return rights;
     },
     sddl: (path, cwd) => sddlOf(securityOf(path, cwd).security),
@@ -2676,10 +2006,9 @@ loopback                 127
     setIntegrityLevel: (path, cwd, level, flags) => {
       const rank = { Low: 1, Medium: 2, High: 3, System: 4 };
       const id = currentIdentity() || {};
-      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel)
-        || id.integrityLevel || 'Medium';
+      const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
       if ((rank[level] || 2) > (rank[tokenIl] || 2)
-        && !privilegeEnabled('SeRelabelPrivilege'))
+        && !WS.sec.usePrivilege(id, 'SeRelabelPrivilege'))
         throw new FsError('AccessDenied',
           `Access to the path '${full(path, cwd)}' is denied.`, full(path, cwd));
       return modifySecurity(path, cwd, node => {
@@ -2810,7 +2139,7 @@ loopback                 127
     for (const [key, right] of [['fullAccess', 'Full'], ['changeAccess', 'Change'], ['readAccess', 'Read']]) for (const a of [].concat(o[key] || [])) access.push({ account: a, right, type: 'Allow' });
     for (const a of [].concat(o.noAccess || [])) access.push({ account: a, right: 'Full', type: 'Deny' });
     if (!access.length) access.push({ account: 'Everyone', right: 'Read', type: 'Allow' });
-    const share = { name, path: st.path, description: o.description || '', special: false, access, folderEnumerationMode: o.folderEnumerationMode || 'Unrestricted', cachingMode: o.cachingMode || 'Manual', concurrentUserLimit: +o.concurrentUserLimit || 0, encryptData: !!o.encryptData, created: new Date().toISOString() };
+    const share = { name, path: st.path, description: o.description || '', special: false, access, folderEnumerationMode: o.folderEnumerationMode || 'Unrestricted', cachingMode: o.cachingMode || 'Manual', concurrentUserLimit: +o.concurrentUserLimit || 0, encryptData: !!o.encryptData, created: WS.sys.instant().toISOString() };
     SH().push(share);
     if (!WS.features.isInstalled('FS-FileServer')) WS.features.install(['FS-FileServer']);
     WS.store.changed('smb');
@@ -2935,7 +2264,7 @@ loopback                 127
     const remoteText = `\\\\${u.server}\\${r.share.name}${u.rest.length ? '\\' + u.rest.join('\\') : ''}`;
     if (!l) return { ok: true, letter: null, remote: remoteText };   // a deviceless connection (net use \\server\share) checks the path only
     const d = { letter: l, remote: remoteText, label: o.label || '', persistent: o.persistent != null ? !!o.persistent : NU().remember, hidden: !!o.hidden,
-      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly, created: new Date().toISOString() };
+      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly, created: WS.sys.instant().toISOString() };
     NU().drives.push(d);
     NU().drives.sort((a, b) => a.letter.localeCompare(b.letter));
     WS.store.changed('netuse');

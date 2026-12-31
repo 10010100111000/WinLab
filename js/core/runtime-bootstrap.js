@@ -5,7 +5,7 @@
   const { machine, labId, capabilities, client, signal, credentials, flush, reportError } = WS.context;
 
   let persistenceOk = true;
-  const pluginDomains = new Set(['fs', 'registry', 'events', 'dhcp', 'security', 'firewall', 'domainLogonCache', 'smb', 'netuse',
+  const pluginDomains = new Set(['fs', 'registry', 'events', 'dhcp', 'security', 'firewall', 'smb', 'netuse',
     'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates', 'scheduledTasks']);
   const machineDomains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', 'local', ...pluginDomains]);
 

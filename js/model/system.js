@@ -99,7 +99,7 @@
     const ws = isWorkstation();
     const [buildNumber, ubr] = String(s.build || '26100.1742').split('.');
     const reg = name => {
-      try { const v = WS.registry && WS.registry.getValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', name); return v ? v.data : null; }
+      try { const v = WS.registry && WS.registry.getValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', name, { system: true }); return v ? v.data : null; }
       catch (e) { return null; }
     };
     return {
@@ -144,7 +144,7 @@
       const m = machine(); if (!m) return;
       const cv = {};
       try {
-        for (const v of WS.registry.listValues('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'))
+        for (const v of WS.registry.listValues('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', { system: true }))
           cv[v.name] = { type: v.type, data: v.data };
       } catch (e) { /* registry not ready */ }
       const read = path => { try { return WS.fs.readFile(path); } catch (e) { return null; } };
@@ -229,16 +229,17 @@
     timeZone() { return TIME_ZONES.find(t => t.id === view().timeZoneId) || TIME_ZONES[3]; },
     /** The wall-clock time in the server's time zone, as a Date whose local fields (getHours()...) read that time.
      * The taskbar clock, lock screen, calendar and Settings use it; event and file timestamps still use the browser's zone. */
-    now(d = new Date()) {
+    instant() { return machine().clock.now(); },
+    now(d = WS.sys.instant()) {
       try {
         const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: WS.sys.timeZone().iana, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
           .formatToParts(d).filter(p => p.type !== 'literal').map(p => [p.type, +p.value]));
-        return new Date(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second);
+        return new Date(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute, parts.second, d.getMilliseconds());
       } catch (e) { return d; }
     },
     /** The VM lost power without shutting down (VMConnect's Turn Off or Reset): the next boot logs 41/6008 and asks why. */
     powerLoss(kind) {
-      update({ powerLoss: { kind, time: new Date().toISOString() } });
+      update({ powerLoss: { kind, time: WS.sys.instant().toISOString() } });
       WS.store.save();
     },
     /** Enable/disable Remote Desktop: also flips the firewall rule group and the TermService service. */
@@ -285,7 +286,7 @@
     /** Called by the shell during boot: applies changes that were waiting on a restart, then runs boot hooks. */
     onBoot() {
       const sys = view();
-      update({ pendingReboot: [], lastBoot: new Date().toISOString(), installDate: sys.installDate || new Date().toISOString() });
+      update({ pendingReboot: [], lastBoot: WS.sys.instant().toISOString(), installDate: sys.installDate || WS.sys.instant().toISOString() });
       runHooks('boot', { renamedFrom: null });
       WS.store.changed('system');
     },

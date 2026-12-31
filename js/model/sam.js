@@ -21,14 +21,11 @@
   const isSamLab = () => !!(WS.context && WS.context.labId === 'windows-sam');
   function callerFacts() {
     const id = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || {};
-    const token = id.uac && id.uac.currentToken;
-    const sids = ((token && token.tokenSids) || id.tokenSids || []).map(s => String(s).toUpperCase());
-    const denyOnly = ((token && token.denyOnlySids) || []).map(s => String(s).toUpperCase());
+    const token = WS.sec.accessToken(id);
     return {
       principalName: id.principalName || id.user || null,
-      principalSid: id.principalSid || null,
-      isElevated: !!(token && token.isElevated)
-        || (sids.includes('S-1-5-32-544') && !denyOnly.includes('S-1-5-32-544'))
+      principalSid: token?.principalSid || null,
+      isElevated: !!token?.isElevated
     };
   }
   function publishSamLab() {
@@ -102,6 +99,7 @@
         return { ok: false, code: error.code, error: error.message };
       }
       if (!reply.ok) {
+        if (reply.error.code === 'InvalidPassword') note('password-policy-reject', beforeUser?.name || targetName, false);
         note('sam-' + operation, targetName, false, { code: reply.error.code });
         return { ok: false, code: reply.error.code, error: reply.error.message };
       }
@@ -134,7 +132,6 @@
 
   const user = name => lookup(view.users, name);
   const group = name => lookup(view.groups, name);
-  const passwordError = message => ({ ok: false, code: 'InvalidPassword', error: message });
   const audit = (id, task, text, name) => WS.evt.audit(id, task, text, [
     ['Target Account', [['Account Name', name], ['Account Domain', WS.sys.name]]]
   ]);
@@ -145,10 +142,6 @@
   }
 
   async function createUser(name, { password, noPassword, ...properties } = {}) {
-    if (!noPassword) {
-      const bad = WS.sec.checkPassword(password || '', { sam: name, displayName: properties.fullName });
-      if (bad) return passwordError(bad);
-    }
     return request('user.create', { ...userProperties({ ...properties, neverExpires: properties.neverExpires ?? false }), name, password: noPassword ? undefined : password }, () => {
       const created = user(name);
       userAudit(4720, 'A user account was created.', created.name);
@@ -157,9 +150,6 @@
   }
 
   async function setPassword(name, password) {
-    const account = user(name);
-    const bad = WS.sec.checkPassword(password, { sam: account?.name || name, displayName: account?.fullName });
-    if (bad) { note('password-policy-reject', account?.name || name, false); return passwordError(bad); }
     return request('user.set-password', { username: localName(name), password }, () => {
       userAudit(4724, "An attempt was made to reset an account's password.", name);
     });
@@ -221,6 +211,11 @@
         system: 'S-1-5-18', 'authenticated users': 'S-1-5-11' })[String(name).trim().toLowerCase()]
       || Object.keys(logonPrincipals).find(sid => sid === memberReference(name)) || null,
     createUser, setPassword, setUser: updateUser,
+    changePassword(username, current, password) {
+      return request('user.change-password', { username: localName(username), current, password }, () => {
+        userAudit(4723, "An attempt was made to change an account's password.", username);
+      });
+    },
     renameUser: (username, name) => request('user.rename', { username: localName(username), name }),
     deleteUser: username => request('user.delete', { username: localName(username) },
       () => userAudit(4726, 'A user account was deleted.', username)),

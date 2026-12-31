@@ -362,9 +362,6 @@
       currentSession() {
         return request('security', 'lsass.session.current', {}).then(response => response.result);
       },
-      registerSession(args) {
-        return request('security', 'lsass.session.register', args || {}).then(response => response.result);
-      },
       enablePrivilege(privilege, logonId) {
         return request('security', 'lsass.privilege.enable', {
           privilege, ...(logonId ? { logonId } : {})

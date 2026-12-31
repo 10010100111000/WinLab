@@ -53,6 +53,9 @@ test('startup shows sign-in without using the local credential, including after 
   for (const isDC of [false, true]) {
     const { WS, calls } = createDesktop('server-01');
     let prompts = 0;
+    let registryInitializations = 0;
+    WS.registry = { initialize: () => { assert.equal(prompts, 0); registryInitializations++; } };
+    WS.runtime.reportError = error => { throw error; };
     WS.sys = { isDC: () => isDC };
     WS.sam = { available: () => false };
     WS.shell = { lock: () => { prompts++; } };
@@ -60,9 +63,14 @@ test('startup shows sign-in without using the local credential, including after 
     vm.runInNewContext(mainSource, { window: { WS } });
     await WS.startDesktop();
     assert.equal(prompts, 1);
+    assert.equal(registryInitializations, 1);
     assert.deepEqual(calls, []);
   }
-  assert.doesNotMatch(shellSource, /autoLogon|preset\.password/);
+  // A preset username is a sign-in hint, not an authentication credential.
+  const presetReferences = shellSource.split('\n').filter(line => /autoLogon/.test(line));
+  assert.equal(presetReferences.length, 1);
+  assert.match(presetReferences[0], /^\s*const presetUser = WS\.runtime\.autoLogon && WS\.runtime\.autoLogon\.username;\s*$/);
+  assert.doesNotMatch(shellSource, /preset\.password/);
   assert.ok(manifest.indexOf('js/core/runtime-bootstrap.js') < manifest.indexOf('js/core/state.js'));
 });
 
@@ -118,26 +126,14 @@ test('power actions do not wait for disk writes or fixed delays', () => {
   assert.match(shutdown, /await machine\.reboot\(\)[\s\S]*await machine\.shutdown\(\)/);
 });
 
-test('member-local logon derives BUILTIN alias membership from the local group configuration', async () => {
-  const group = { sid: 'S-1-5-32-544', name: 'Administrators', members: [] };
-  const WS = { util: {}, store: { init() {}, changed() {} }, features: { on() {} },
-    runtime: { requestEngine: async () => ({ ok: true, result: { groups: [group], users: [] } }) } };
-  const scope = { window: { WS } };
-  vm.runInNewContext(securitySource, scope, { filename: 'security.js' });
-  vm.runInNewContext(fs.readFileSync(path.join(here, '../js/model/sam.js'), 'utf8'), scope, { filename: 'sam.js' });
-  await WS.sam.refresh();
-  const domainUser = 'S-1-5-21-1-2-3-500';
-  const domainAdmins = 'S-1-5-21-1-2-3-512';
-  const dcToken = [domainUser, domainAdmins, 'S-1-5-11', 'S-1-5-32-544', 'S-1-5-32-545'];
-  const expected = [domainUser, domainAdmins, 'S-1-5-11'];
-  assert.deepEqual(Array.from(WS.sec.memberLogonTokenSids(dcToken)), expected);
-  group.members.push(domainAdmins);
-  await WS.sam.refresh();
-  assert.deepEqual(Array.from(WS.sec.memberLogonTokenSids(dcToken)), [...expected, 'S-1-5-32-544']);
-  group.members.length = 0;
-  await WS.sam.refresh();
-  assert.deepEqual(Array.from(WS.sec.memberLogonTokenSids(dcToken)), expected);
-  assert.equal(dcToken.length, 5, 'The original Host token must remain untouched');
+test('guest security adapter does not synthesize member-local token SIDs', () => {
+  // BUILTIN alias expansion for member logons is host-owned
+  // (InteractiveLogonPolicy.interactiveGroups, covered by its unit tests);
+  // the guest adapter must not rebuild token groups from SAM configuration.
+  const WS = { util: {}, store: { init() {}, changed() {} }, features: { on() {} } };
+  vm.runInNewContext(securitySource, { window: { WS } }, { filename: 'security.js' });
+  assert.equal(WS.sec.memberLogonTokenSids, undefined);
+  assert.doesNotMatch(securitySource, /groupsForToken/);
 });
 
 test('joined member logon uses the machine membership without rewriting identity', () => {

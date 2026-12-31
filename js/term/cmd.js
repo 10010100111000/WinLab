@@ -78,8 +78,8 @@
         case 'CD': return this.cwd;
         case 'ERRORLEVEL': return String(this.lastExit);
         case 'RANDOM': return String(U.randInt(0, 32767));
-        case 'DATE': { const d = new Date(); return `${U.DAYS[d.getDay()].slice(0, 3)} ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`; }
-        case 'TIME': { const d = new Date(); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad2(Math.floor(d.getMilliseconds() / 10))}`; }
+        case 'DATE': { const d = WS.sys.now(); return `${U.DAYS[d.getDay()].slice(0, 3)} ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`; }
+        case 'TIME': { const d = WS.sys.now(); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad2(Math.floor(d.getMilliseconds() / 10))}`; }
         default: return null;
       }
     }
@@ -529,8 +529,8 @@
     title(args, rest) { this.initialTitle = rest.trim(); if (this.console && this.console.setTitle) this.console.setTitle(rest.trim()); return 0; },
     exit(args) { this.exited = true; this.exitCode = +(args.find(a => /^\d+$/.test(a)) || 0); return this.exitCode; },
     path(args, rest, o) { o.line('PATH=' + this.envVar('PATH')); return 0; },
-    date(args, rest, o) { if (args.map(lc).includes('/t')) { const d = new Date(); o.line(`${U.DAYS[d.getDay()].slice(0, 3)} ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`); return 0; } o.line(`The current date is: ${this.envVar('DATE')}\nEnter the new date: (mm-dd-yy)`); return 0; },
-    time(args, rest, o) { if (args.map(lc).includes('/t')) { o.line(U.fmtTime(new Date()).padStart(8, '0')); return 0; } o.line(`The current time is: ${this.envVar('TIME')}\nEnter the new time:`); return 0; },
+    date(args, rest, o) { if (args.map(lc).includes('/t')) { const d = WS.sys.now(); o.line(`${U.DAYS[d.getDay()].slice(0, 3)} ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`); return 0; } o.line(`The current date is: ${this.envVar('DATE')}\nEnter the new date: (mm-dd-yy)`); return 0; },
+    time(args, rest, o) { if (args.map(lc).includes('/t')) { o.line(U.fmtTime(WS.sys.now()).padStart(8, '0')); return 0; } o.line(`The current time is: ${this.envVar('TIME')}\nEnter the new time:`); return 0; },
     pushd(args, rest, o) {
       const target = args.join(' ').trim().replace(/"/g, '');
       // pushd \\server\share maps a temporary drive (from Z: down) and popd removes it again

@@ -32,7 +32,7 @@
     DontDisplayLastUserName: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], DisableCAD: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4],
     InactivityTimeoutSecs: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], ShutdownWithoutLogon: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4],
     EnableLUA: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], FilterAdministratorToken: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4],
-    ConsentPromptBehaviorAdmin: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], ConsentPromptBehaviorUser: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], PromptOnSecureDesktop: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], NoConnectedUser: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4],
+    ConsentPromptBehaviorAdmin: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], ConsentPromptBehaviorUser: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], PromptOnSecureDesktop: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], LocalAccountTokenFilterPolicy: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], EnableVirtualization: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4], NoConnectedUser: ['Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System', 4],
     NoLMHash: ['System\\CurrentControlSet\\Control\\Lsa', 4], LmCompatibilityLevel: ['System\\CurrentControlSet\\Control\\Lsa', 4], RestrictAnonymous: ['System\\CurrentControlSet\\Control\\Lsa', 4],
     RestrictAnonymousSAM: ['System\\CurrentControlSet\\Control\\Lsa', 4], EveryoneIncludesAnonymous: ['System\\CurrentControlSet\\Control\\Lsa', 4], LimitBlankPasswordUse: ['System\\CurrentControlSet\\Control\\Lsa', 4],
     SCENoApplyLegacyAuditPolicy: ['System\\CurrentControlSet\\Control\\Lsa', 4], CrashOnAuditFail: ['System\\CurrentControlSet\\Control\\Lsa', 4], SubmitControl: ['System\\CurrentControlSet\\Control\\Lsa', 4],
@@ -175,8 +175,10 @@
       if (item) services[name] = { startup: item.startup, status: item.status };
     }
     return {
-      securityPolicy: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').policy),
-      userRights: clonePolicyState(WS.store.machineDomain('security') && WS.store.machineDomain('security').userRights || {}),
+      // SECURITY-owned policy: capture the host projection/overrides,
+      // restore writes back through the host entry below.
+      securityPolicy: clonePolicyState(WS.sec.policy()),
+      userRights: clonePolicyState(WS.sec.userRights()),
       auditPolicy: clonePolicyState(WS.store.machineDomain('events') && WS.store.machineDomain('events').auditPolicy || {}),
       logs, services,
       system: { rdpEnabled: !!WS.sys.view().rdpEnabled, rdpNla: !!WS.sys.view().rdpNla },
@@ -189,11 +191,8 @@
     const gp = WS.store.machineDomain('gp');
     if (!gp.computerBaseline) gp.computerBaseline = captureHostedComputerBaseline();
     const baseline = gp.computerBaseline;
-    if (WS.store.machineDomain('security')) {
-      if (baseline.securityPolicy) WS.store.machineDomain('security').policy = clonePolicyState(baseline.securityPolicy);
-      WS.store.machineDomain('security').userRights = clonePolicyState(baseline.userRights || {});
-      WS.store.changed('security');
-    }
+    if (baseline.securityPolicy) WS.sec.setPolicy(clonePolicyState(baseline.securityPolicy));
+    WS.sec.replaceUserRights(clonePolicyState(baseline.userRights || {}));
     if (WS.store.machineDomain('events')) {
       WS.store.machineDomain('events').auditPolicy = clonePolicyState(baseline.auditPolicy || {});
       WS.store.changed('events');
@@ -246,7 +245,7 @@
     for (const entry of previousManaged) {
       const id = idOf(entry, previousUserSid);
       if (Object.prototype.hasOwnProperty.call(baseline, id)) {
-        WS.registry.restoreValue(pathOf(entry, previousUserSid), entry.valueName, baseline[id]);
+        WS.registry.restoreValue(pathOf(entry, previousUserSid), entry.valueName, baseline[id], { system: true });
       }
     }
 
@@ -255,7 +254,7 @@
     for (const directive of nextDeletedEntries) {
       if (directive.deleteAll === true || directive.valueName === '*') {
         const keyPath = pathOf(directive, userSid);
-        for (const value of WS.registry.listValues(keyPath)) addDeleted({ key: directive.key, valueName: value.name });
+        for (const value of WS.registry.listValues(keyPath, { system: true })) addDeleted({ key: directive.key, valueName: value.name });
       } else {
         addDeleted(directive);
       }
@@ -269,17 +268,17 @@
     for (const entry of nextManaged) {
       const id = idOf(entry, userSid);
       if (!Object.prototype.hasOwnProperty.call(baseline, id)) {
-        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName);
+        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName, { system: true });
       }
     }
 
     for (const entry of nextDeleted) {
-      WS.registry.deleteValue(pathOf(entry, userSid), entry.valueName);
+      WS.registry.deleteValue(pathOf(entry, userSid), entry.valueName, { system: true });
     }
     for (const entry of nextEntries) {
       const type = REGISTRY_POLICY_TYPES[entry.type];
       if (!type) throw new TypeError('The resultant Registry.pol contains an unsupported registry type.');
-      WS.registry.setValue(pathOf(entry, userSid), entry.valueName, type, entry.data);
+      WS.registry.setValue(pathOf(entry, userSid), entry.valueName, type, entry.data, { system: true });
     }
 
     const previousIds = new Set(previousManaged.map(entry => idOf(entry, previousUserSid)));
@@ -448,12 +447,11 @@
   function applyComputer(rs, preserveUnspecified = false) {
     const S = k => (rs.settings[k] ? rs.settings[k].value : undefined);
     if (!WS.sys.isDC() && !WS.sys.view().domain) {
-      const p = WS.store.machineDomain('security').policy;
-      for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) p[f] = S(k);
-      WS.store.changed('security');
+      const update = {};
+      for (const [k, f] of Object.entries(ACCOUNT_MAP)) if (S(k) !== undefined) update[f] = S(k);
+      if (Object.keys(update).length) WS.sec.setPolicy(update);
     }
-    const userRights = preserveUnspecified
-      ? clonePolicyState(WS.store.machineDomain('security').userRights || {}) : {};
+    const userRights = preserveUnspecified ? clonePolicyState(WS.sec.userRights()) : {};
     for (const [key, setting] of Object.entries(rs.settings)) {
       const definition = CAT.get('computer', key);
       if (definition && definition.inf && definition.inf[0] === 'Privilege Rights'
@@ -468,8 +466,7 @@
         });
       }
     }
-    WS.store.machineDomain('security').userRights = userRights;
-    WS.store.changed('security');
+    WS.sec.replaceUserRights(userRights);
     const previousAuditPolicy = clonePolicyState(WS.store.machineDomain('events').auditPolicy || {});
     const auditPolicy = preserveUnspecified
       ? clonePolicyState(WS.store.machineDomain('events').auditPolicy || {}) : {};

@@ -1148,7 +1148,7 @@
     return psobj('System.Security.Principal.SecurityIdentifier',
       { Value: sid, AccountDomainSid: m ? sidObj(m[1]) : null }, { str: sid });
   };
-  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordLastSet ? new Date(u.passwordLastSet) : null, PasswordExpires: u.neverExpires ? null : new Date(Date.now() + 42 * 864e5), UserMayChangePassword: !u.cannotChange, PasswordRequired: u.hasPassword, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: sidObj(u.sid), PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
+  const userObj = u => psobj('Microsoft.PowerShell.Commands.LocalUser', { AccountExpires: null, Description: u.description, Enabled: u.enabled, FullName: u.fullName, PasswordChangeableDate: u.passwordChangeableDate ? new Date(u.passwordChangeableDate) : null, PasswordExpires: u.passwordExpires ? new Date(u.passwordExpires) : null, UserMayChangePassword: !u.cannotChange, PasswordRequired: u.hasPassword, PasswordLastSet: u.passwordLastSet ? new Date(u.passwordLastSet) : null, LastLogon: u.lastLogon ? new Date(u.lastLogon) : null, Name: u.name, SID: sidObj(u.sid), PrincipalSource: 'Local', ObjectClass: 'User' }, { str: u.name });
   const groupObj = g => psobj('Microsoft.PowerShell.Commands.LocalGroup', { Description: g.description, Name: g.name, SID: sidObj(g.sid), PrincipalSource: 'Local', ObjectClass: 'Group' }, { str: g.name });
   view('Microsoft.PowerShell.Commands.LocalUser', { table: { columns: [{ label: 'Name', width: 18, value: 'Name' }, { label: 'Enabled', width: 7, value: 'Enabled' }, { label: 'Description', value: 'Description' }] } });
   view('Microsoft.PowerShell.Commands.LocalGroup', { table: { columns: [{ label: 'Name', width: 35, value: 'Name' }, { label: 'Description', value: 'Description' }] } });
@@ -1158,12 +1158,13 @@
   // standard user gets Access is denied and nothing changes.
   const laAdminCheck = ctx => {
     const identity = (ctx.session && ctx.session.identity) || WS.session;
-    const token = identity && identity.uac && identity.uac.currentToken;
-    const sids = ((token && token.tokenSids) || (identity && identity.tokenSids) || [])
-      .map(x => String(x).toLowerCase());
-    const denyOnly = new Set(((token && token.denyOnlySids) || []).map(x => String(x).toLowerCase()));
-    const elevated = sids.includes('s-1-5-18')
-      || (sids.includes('s-1-5-32-544') && !denyOnly.has('s-1-5-32-544'));
+    // Host SRM against the issued token: SYSTEM or an enabled
+    // Administrators group (deny-only does not count).
+    const elevated = !!(WS.sec && WS.sec.srmAccessCheck && WS.sec.srmAccessCheck(identity, {
+      ownerSid: null,
+      dacl: [{ sid: 'S-1-5-18', type: 'allow', mask: 0x1 },
+        { sid: 'S-1-5-32-544', type: 'allow', mask: 0x1 }]
+    }, 0x1, { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted);
     if (!elevated) ctx.throw({ message: 'Access is denied.', category: 'PermissionDenied',
       exception: 'UnauthorizedAccessException',
       id: `AccessDenied,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` });

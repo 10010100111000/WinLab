@@ -1,3 +1,4 @@
+import { installWindowsServices } from '../plugins/windowsServices';
 import type { LabPackageSpec } from '../../labs/schema';
 import type { MachineKernel } from '../machine/MachineKernel';
 import {
@@ -138,9 +139,18 @@ export class UnifiedProvisioner {
     return world;
   }
 
-  private async startMachines(world: LabWorld, spec: LabPackageSpec, options: UnifiedProvisionOptions) {
+  private async startMachines(world: LabWorld, spec: LabPackageSpec, options: UnifiedProvisionOptions, fresh = false) {
     for (const machine of spec.topology.machines) {
-      if (options.bootAll || machine.initialPower === 'running') await world.requireMachine(machine.id).boot();
+      const kernel = world.requireMachine(machine.id);
+      installWindowsServices(kernel, this.registry, machine);
+      if (!options.bootAll && machine.initialPower !== 'running') continue;
+      await kernel.boot();
+      if (!fresh) continue;
+      for (const [name, desired] of Object.entries(machine.initialServices ?? {})) {
+        if (kernel.services.get(name)?.status === desired) continue;
+        if (desired === 'running') await kernel.services.start(name);
+        else await kernel.services.stop(name);
+      }
     }
   }
 
@@ -219,12 +229,6 @@ export class UnifiedProvisioner {
         }
         await machine.installRole(rolePlugin);
       }
-
-      for (const [svcName, desired] of Object.entries(machineSpec.initialServices ?? {})) {
-        if (machine.services.has(svcName)) {
-          machine.services.setStartupType(svcName, desired === 'running' ? 'auto' : 'manual');
-        }
-      }
     }
 
     // Stage 2: Execute all spec.setup.steps sequentially
@@ -261,7 +265,7 @@ export class UnifiedProvisioner {
         }
         await handler(step, ctx);
       }
-      await this.startMachines(draftWorld, spec, options);
+      await this.startMachines(draftWorld, spec, options, true);
       await driver.save(spec.id, draftWorld.exportConfiguration());
       draftWorld.enablePersistence();
       return { world: draftWorld, executedSteps: steps.length };

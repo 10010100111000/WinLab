@@ -1,3 +1,8 @@
+import { LsaProvider } from '../lsa/LsaProvider';
+import { LsaAuthenticationEngine } from '../lsa/AuthenticationEngine';
+import { cachedInteractiveLogon } from './CachedInteractiveLogon';
+import { TokenAccess } from './TokenManager';
+import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { LabPackageSpecSchema, type LabPackageSpec } from '../../labs/schema';
@@ -8,6 +13,7 @@ import { LabRecordSchema } from '../../storage/lab-schema';
 import { prepareLabRecordFromSpec } from '../provisioning/LabProvisioner';
 import { MachineStateEngine } from '../machine/MachineStateEngine';
 import { MachineSamEngine } from '../machine/MachineSamEngine';
+import { MachineKernel } from '../machine/MachineKernel';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { DnsServiceEngine } from '../protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
@@ -93,7 +99,16 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
 
     const lsass = new LsassSessionEngine();
     const machineStateEngine = new MachineStateEngine(repo as LabRepository);
-    const machineSamEngine = new MachineSamEngine(repo as LabRepository, secretVault, lsass);
+    const kernels = new Map<string, MachineKernel>();
+    const machineSamEngine = new MachineSamEngine(repo as LabRepository, secretVault, lsass, {
+      now: () => Date.now(), policy: () => ({}),
+      machine: id => {
+        if (!kernels.has(id)) kernels.set(id, new MachineKernel({
+          id, kind: 'windows-workstation', osProfileId: 'windows-11-workstation',
+          computerName: id.toUpperCase() }));
+        return kernels.get(id);
+      }
+    });
     const networkEngine = new NetworkEngine(repo as LabRepository);
     const dnsServiceEngine = new DnsServiceEngine(repo as LabRepository, networkEngine);
     const dcLocatorEngine = new DcLocatorEngine(dnsServiceEngine);
@@ -105,13 +120,15 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
       repo as LabRepository, cldapLocator, kerberosKdcEngine
     );
     const logonEngine = new InteractiveLogonEngine(
-      machineStateEngine, machineSamEngine, ticketCacheService, lsass
+      machineStateEngine, machineSamEngine, ticketCacheService, lsass,
+      new DirectoryAuthenticationEngine(repo as LabRepository, secretVault, undefined, undefined, kerberosKeyVault)
     );
 
     const labId = lab.metadata.id;
     const wsRuntimeId = lab.runtimeState.machineCapabilities['ws-01'].runtimeId;
     const dcRuntimeId = lab.runtimeState.machineCapabilities['dc-01'].runtimeId;
 
+    await machineSamEngine.ensureDefaultSam(labId, 'ws-01');
     // 1. Valid domain interactive logon on joined member server (CORP\alice) -> real DNS + CLDAP + Kerberos AS-REQ
     const okDomain = await logonEngine.logon(labId, 'ws-01', wsRuntimeId, {
       username: 'CORP\\alice',
@@ -125,6 +142,21 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
     expect(okDomain.principal.domain).toBe('CORP');
     expect(okDomain.tgt).toBeDefined();
     expect(lsass.listSessions(labId, 'ws-01').some(s => s.logonId === okDomain.session.logonId)).toBe(true);
+    const scope = { labId, machineId: 'ws-01' };
+    const domainHandle = lsass.tokens.openTrusted(scope, okDomain.session.tokenId, TokenAccess.TOKEN_QUERY);
+    const domainToken = lsass.tokens.query(scope, domainHandle);
+    expect(domainToken).toMatchObject({
+      authenticationId: okDomain.session.logonId, userSid: okDomain.principal.sid,
+      primaryGroupSid: okDomain.principal.sid.replace(/-\d+$/, '-513'), tokenType: 'TokenPrimary'
+    });
+    expect(domainToken.groups.map(group => group.sid)).not.toContain('S-1-5-113');
+    const member = kernels.get('ws-01')!;
+    member.setDomain('corp.local');
+    const verifier = new LsaAuthenticationEngine(new LsaProvider(member));
+    expect(await verifier.cacheSuccessfulDomainLogon({
+      accountAuthority: 'domain', domain: 'corp.local', loginName: 'CORP\\alice', principalName: 'alice',
+      principalSid: okDomain.principal.sid, tokenSids: okDomain.principal.tokenSids
+    }, 'Winter-Blue-42!x', 10)).toBe(true);
 
     // 2. Bogus domain (FAKE\alice) must fail cleanly — never peeks or fakes success
     const fakeDomain = await logonEngine.logon(labId, 'ws-01', wsRuntimeId, {
@@ -140,10 +172,28 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
       password: 'Winter-Blue-42!x'
     });
     expect(kdcStopped.ok).toBe(false);
+    const cached = await cachedInteractiveLogon(member, lab, lsass, {
+      username: 'CORP\\alice', password: 'Winter-Blue-42!x', tokenSids: ['S-1-5-32-544'],
+      privileges: [{ name: 'SeDebugPrivilege', attributes: 2 }], integrityLevel: 'System'
+    });
+    expect(cached).toMatchObject({ ok: true, result: { principalSid: domainToken.userSid } });
+    const offline = lsass.getCurrentInteractiveSession(labId, 'ws-01')!;
+    expect(offline.logonType).toBe('CachedInteractive');
+    const cachedHandle = lsass.tokens.openTrusted(scope, offline.tokenId, TokenAccess.TOKEN_QUERY);
+    const cachedToken = lsass.tokens.query(scope, cachedHandle);
+    expect(cachedToken).toMatchObject({
+      authenticationId: offline.logonId, userSid: domainToken.userSid, integrityLevel: 'Medium'
+    });
+    expect(cachedToken.tokenId).not.toBe(domainToken.tokenId);
+    expect(cachedToken.groups.map(group => group.sid)).not.toContain('S-1-5-32-544');
+    expect(cachedToken.privileges.some(privilege => privilege.name === 'SeDebugPrivilege')).toBe(false);
+    expect(JSON.stringify(cachedToken)).not.toMatch(/Winter-Blue-42|verifier|ntHash|keyVault/i);
+    expect(lsass.tokens.query(scope, domainHandle)).toEqual(domainToken);
+    lsass.tokens.close(scope, domainHandle);
+    lsass.tokens.close(scope, cachedHandle);
 
     // 4. Local SAM logon (.\Administrator) on joined member succeeds offline even while KDC is stopped;
     //    local SAM logon on the active DC is rejected.
-    await machineSamEngine.ensureDefaultSam(labId, 'ws-01');
     await machineSamEngine.setUserPassword(labId, 'ws-01', 'Administrator', 'Local-Admin!2026');
     await machineSamEngine.setUserEnabled(labId, 'ws-01', 'Administrator', true); // workstation built-in Administrator ships disabled
     const okLocal = await logonEngine.logon(labId, 'ws-01', wsRuntimeId, {

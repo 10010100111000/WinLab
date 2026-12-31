@@ -1,8 +1,13 @@
+import { desktopTokenAccess } from '../engine/security/DesktopTokenAccess';
 import type { MachineKernel } from '../engine/machine/MachineKernel';
 import type { HostPluginRegistry } from '../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../engine/world/LabWorld';
 import type { LabServices } from '../engine/world/LabServices';
 import { decodeHttpResponse } from '../engine/protocol/HttpWire';
+import { RegistryEngine } from '../engine/objects/registry/RegistryEngine';
+import * as registryFile from '../engine/objects/registry/RegistryRegFile';
+import { LsaProvider } from '../engine/lsa/LsaProvider';
+import { LsaAuthenticationEngine } from '../engine/lsa/AuthenticationEngine';
 import type { LabCredentialSpec } from '../labs/schema';
 
 export interface DesktopControls {
@@ -137,8 +142,46 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
   const { signal } = abort;
   const shadow = container.shadowRoot ?? container.attachShadow({ mode: 'open' });
   const report = (error: unknown) => reportError(error instanceof Error ? error.message : String(error));
+  const registryEngine = new RegistryEngine(machine);
+  const accessTokens = desktopTokenAccess(labServices.lsassSessionEngine, world.id, machine,
+    labServices.appInfo);
+  const lsaProvider = new LsaProvider(machine);
+  const lsaAuthentication = new LsaAuthenticationEngine(lsaProvider);
   const app: DesktopApplication = {
     context: {
+      registryEngine, registryFile, accessTokens,
+      // The host supplies the authenticated identity and group SIDs from
+      // LSASS; the desktop cannot forge an offline admin token in the cache.
+      lsaCache: {
+        trim: (maximum: number) => lsaProvider.applyCachedLogonPolicy(maximum),
+        record: (hint: { principalSid: string; domain: string }, password: string, maximum: number) => {
+          const active = labServices.lsassSessionEngine.getCurrentInteractiveSession(world.id, machine.id);
+          const domain = machine.identity.domain;
+          if (!active || active.logonType !== 'Interactive' ||
+            (active.authPackage !== 'Kerberos' && active.authPackage !== 'Negotiate') ||
+            !Array.isArray(active.tokenSids) || !active.tokenSids.length ||
+            active.principalSid.toUpperCase() !== hint?.principalSid?.toUpperCase() ||
+            !domain || domain.toLowerCase() !== hint?.domain?.toLowerCase())
+            throw Object.assign(new Error('A verified domain logon is required.'), {code:'AuthenticationRequired'});
+          lsaProvider.applyCachedLogonPolicy(maximum);
+          return lsaAuthentication.cacheSuccessfulDomainLogon({
+            accountAuthority:'domain',domain,principalName:active.username,
+            principalSid:active.principalSid,tokenSids:active.tokenSids
+          }, password, lsaProvider.cachedLogonPolicyLimit());
+        }
+      },
+      // Account policy / user rights live in the SECURITY container. The
+      // desktop gets frozen read projections; edits (secpol/gpedit/GPO
+      // application, lab fixtures) write only through these host entries.
+      securityPolicy: {
+        accountPolicy: () => Object.freeze(lsaProvider.accountPolicy()),
+        updateAccountPolicy: (update: Record<string, unknown>) =>
+          Object.freeze(lsaProvider.updateAccountPolicy(update)),
+        userRights: () => Object.freeze(Object.fromEntries(Object.entries(lsaProvider.userRights())
+          .map(([name, entries]) => [name, Object.freeze(entries)]))),
+        replaceUserRights: (rights: Record<string, string[]>) => lsaProvider.replaceUserRights(rights),
+        updateUserRights: (update: Record<string, string[] | null>) => lsaProvider.updateUserRights(update)
+      },
       machine, labId: world.id, capabilities: world.capabilities, registry, credentials,
       client: labServices.clientFor(machine), signal, decodeHttpResponse,
       flush: () => world.persistence.flush(),
@@ -186,6 +229,8 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
 
   return () => {
     abort.abort();
+    accessTokens.dispose();
+    registryEngine.dispose();
     if (machine.getVolatile('ui.desktopControls') === app.kvm) machine.deleteVolatile('ui.desktopControls');
     if (app.store) void app.store.save().catch(report);
     shadow.replaceChildren();

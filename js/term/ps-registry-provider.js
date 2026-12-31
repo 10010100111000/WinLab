@@ -8,6 +8,9 @@
   const present = v => v && v.type === 'REG_EXPAND_SZ' && WS.fs && WS.fs.expandEnv
     ? WS.fs.expandEnv(v.data) : v && v.data;
   function denied(ctx, e, target) {
+    if (e && e.code === 'AccessDenied' && WS.sam && WS.sam.note
+      && /^(HKLM[:\\])?(SAM|SECURITY)(\\|$)/i.test(String(target || '').replace(/^HKLM:/i, 'HKLM\\')))
+      WS.sam.note('registry-hive-denied', String(target).replace(/^HKLM:/i, 'HKLM\\'), false);
     ctx.error({ message: e.message, category: 'PermissionDenied', target,
       exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.RegistryProviderCommand' });
   }
@@ -33,7 +36,7 @@
       PSPath: 'Microsoft.PowerShell.Core\\Registry::' + full,
       PSParentPath: 'Microsoft.PowerShell.Core\\Registry::' + (tail.includes('\\') ? full.replace(/\\[^\\]+$/, '') : hive),
       PSDrive: hive, PSProvider: 'Microsoft.PowerShell.Core\\Registry',
-      SubKeyCount: R().listSubKeys(full).length, ValueCount: R().listValues(full).length
+      SubKeyCount: R().listSubKeys(full,U).length, ValueCount: R().listValues(full,U).length
     }, { str: full });
   }
   function error(ctx, message, target, id) {
@@ -45,7 +48,7 @@
     childItems(ctx, raw, options) {
       const p = parse(raw, ctx.session);
       if (!p) return;
-      if (!R().keyExists(p.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); return; }
+      if (!R().keyExists(p.full,U)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); return; }
       const walk = path => { let kids; try { kids = R().listSubKeys(path, U); } catch (e) { denied(ctx, e, path); return; } kids.forEach(name => {
         const child = path + '\\' + name;
         ctx.out(options && options.Name ? name : keyObject(p.hive, child));
@@ -61,7 +64,7 @@
     process(ctx, p) {
       for (const raw of p.Path || p.LiteralPath || []) {
         const parsed = parse(raw, ctx.session);
-        if (!parsed || !R().keyExists(parsed.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
+        if (!parsed || !R().keyExists(parsed.full,U)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
         let values; try { values = R().listValues(parsed.full, U); } catch (e) { denied(ctx, e, raw); continue; } values = values.filter(v => !p.Name || p.Name.some(n => lc(n) === lc(v.name)));
         if (p.Name && !values.length) { error(ctx, 'Property ' + p.Name.join(', ') + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
         if (p.ExpandProperty) values.forEach(v => ctx.out(present(v)));
@@ -81,8 +84,8 @@
     params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object[]', mandatory: true }, Type: {}, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       for (const raw of p.Path) {
-        const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
-        const old = R().getValue(x.full, p.Name);
+        const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full,U)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
+        const old = R().getValue(x.full, p.Name, U);
         const type = String(p.Type || (old && old.type) || (typeof p.Value === 'number' ? 'REG_DWORD' : 'REG_SZ')).toUpperCase();
         const rawValue = Array.isArray(p.Value) && p.Value.length === 1 && type !== 'REG_MULTI_SZ' && type !== 'REG_BINARY' ? p.Value[0] : p.Value;
         const data = type === 'REG_QWORD' ? String(rawValue) : rawValue;
@@ -96,8 +99,8 @@
     params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object[]', mandatory: true }, PropertyType: { alias: ['Type'] }, Force: { type: 'switch' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       for (const raw of p.Path) {
-        const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
-        if (R().getValue(x.full, p.Name) && !p.Force) { ctx.error({ message: 'The property ' + p.Name + ' already exists.', category: 'ResourceExists', target: p.Name, exception: 'IOException', id: 'PropertyAlreadyExists,Microsoft.PowerShell.Commands.NewItemPropertyCommand' }); continue; }
+        const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full,U)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
+        if (R().getValue(x.full, p.Name, U) && !p.Force) { ctx.error({ message: 'The property ' + p.Name + ' already exists.', category: 'ResourceExists', target: p.Name, exception: 'IOException', id: 'PropertyAlreadyExists,Microsoft.PowerShell.Commands.NewItemPropertyCommand' }); continue; }
         let type = String(p.PropertyType || (typeof (Array.isArray(p.Value) ? p.Value[0] : p.Value) === 'number' ? 'DWord' : 'String')).toUpperCase();
         type = ({ DWORD: 'REG_DWORD', QWORD: 'REG_QWORD', STRING: 'REG_SZ', EXPANDSTRING: 'REG_EXPAND_SZ', BINARY: 'REG_BINARY', MULTISTRING: 'REG_MULTI_SZ' })[type] || type;
         const rawValue = Array.isArray(p.Value) && p.Value.length === 1 && type !== 'REG_MULTI_SZ' && type !== 'REG_BINARY' ? p.Value[0] : p.Value;
@@ -112,9 +115,9 @@
     params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string[]', mandatory: true }, LiteralPath: { type: 'string[]' } },
     async process(ctx, p) {
       for (const raw of p.Path || p.LiteralPath || []) {
-        const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
+        const x = parse(raw, ctx.session); if (!x || !R().keyExists(x.full,U)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
         for (const name of p.Name) {
-          if (!R().getValue(x.full, name)) { error(ctx, 'Property ' + name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
+          if (!R().getValue(x.full, name, U)) { error(ctx, 'Property ' + name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
           if (await ctx.confirm('Remove Registry Value', raw + '\\' + name)) { try { R().deleteValue(x.full, name, U); } catch (e) { denied(ctx, e, raw); } }
         }
       }

@@ -10,7 +10,6 @@
   const luid = id => id ? '0x' + (id.highPart >>> 0).toString(16) + ':0x' + (id.lowPart >>> 0).toString(16) : '(none)';
 
   function launch() {
-    if (WS.sec.ensureImpersonationLab) WS.sec.ensureImpersonationLab();
     if (WS.sec.recordImpersonation) WS.sec.recordImpersonation('impersonation-inspector', 'open', true, WS.session);
     const win = WS.wm.create({ app: 'impersonationinspector',
       title: 'Impersonation Inspector (WinLab teaching tool)', icon: ICON, width: 1080, height: 760 });
