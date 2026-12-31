@@ -6,7 +6,7 @@
 
 接手一台陌生的 Windows 计算机时，先不要急着运行安全扫描工具。你需要知道自己在哪台计算机上、使用什么账户、操作系统是什么版本，以及当前程序运行在怎样的环境中。即使两台计算机都显示 Windows Server 2025，它们的更新状态、安装选项和安全配置也可能不同。
 
-本实验使用 Windows Server 2025 Desktop Experience（64 位）作为参考环境，主机名 SERVER01，普通账户 Alice 和独立管理员账户 LabAdmin。另有一台供最终调查使用的 WS01。所有查询均针对授权实验环境。以下输出为教学示例，不是实机采集记录；具体版本号、日期、语言、硬件容量以实验实例为准。
+本实验在 WinLab 的 WS01 上进行：Windows 11 Pro（64 位）、工作组成员，管理员账户 labadmin，另有普通账户 alice、bob。所有查询均针对授权实验环境。以下输出为教学示例，不是实机采集记录；具体版本号、日期、语言、硬件容量以实验实例为准。
 
 ## Task 1：确认自己所在的计算机
 
@@ -21,8 +21,8 @@ whoami /user
 示例：
 
 ```text
-SERVER01
-server01\alice
+WS01
+ws01\labadmin
 ```
 
 `hostname` 返回计算机名称；`whoami` 返回当前安全上下文中的账户名称；`/user` 进一步显示用户 SID。计算机名称不是域名，账户名称也不代表当前进程已经提升。回顾 Lab 02 和 Lab 06：SID 与访问令牌才是分析身份和权限的基础。
@@ -46,7 +46,7 @@ Get-CimInstance -ClassName Win32_ComputerSystem |
 ```text
 Name     Domain    PartOfDomain Workgroup
 ----     ------    ------------ ---------
-SERVER01 WORKGROUP        False WORKGROUP
+WS01     WORKGROUP        False WORKGROUP
 ```
 
 不要因为 `Domain` 一列有内容，就认定机器已经加入 Active Directory。
@@ -78,11 +78,11 @@ Get-CimInstance Win32_OperatingSystem |
 示例：
 
 ```text
-Caption        : Microsoft Windows Server 2025 Standard
+Caption        : Microsoft Windows 11 Pro
 Version        : 10.0.26100
 BuildNumber    : 26100
 OSArchitecture : 64-bit
-ProductType    : 3
+ProductType    : 1
 ```
 
 - Caption：产品显示名称。
@@ -100,7 +100,7 @@ Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' |
 
 `UBR`（Update Build Revision）是更新修订号。将 CurrentBuild 与 UBR 组合可以得到类似 `26100.1234` 的内部版本表示。这里的 1234 仅为示例，并不表示某个实际补丁。
 
-ProductName 等兼容性字段可能与实际营销名称不完全一致；DisplayVersion 在不同发行版本中也可能缺失。应结合 CIM、winver 和注册表判断。InstallationType 可帮助区分 Server Core 与带桌面体验的服务器安装。
+ProductName 等兼容性字段可能与实际营销名称不完全一致；DisplayVersion 在不同发行版本中也可能缺失。应结合 CIM、winver 和注册表判断。InstallationType 在客户端为 Client、服务器为 Server，可帮助区分 Server Core 与带桌面体验的服务器安装。
 
 **动手任务：** 写下产品名称、EditionID、基础 Build、UBR、安装类型。指出哪两个字段用于表示完整 Build，并说明为什么不能仅凭 10.0 判断产品。
 
@@ -279,28 +279,19 @@ $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 
 `[pscustomobject]` 创建一个自定义对象；`$()` 在字符串内计算表达式；`ToString('o')` 使用往返日期时间格式，保留时间偏移；Format-List 只改变显示方式。真实脚本还应检查缺失字段和查询错误，不能把空值拼接成看似有效的 Build。
 
-若要保存记录，将自定义对象赋给变量 `$report`，再执行 `$report | Export-Csv -Path "$env:TEMP\winlab-system.csv" -NoTypeInformation -Encoding UTF8`。不要把 Format-List 的输出交给 Export-Csv，否则导出的是格式化对象而不是原始数据。
+若要保存记录，将自定义对象赋给变量 `$report`，再执行 `$report | Export-Csv -Path "$env:USERPROFILE\winlab-system.csv" -NoTypeInformation -Encoding UTF8`，把记录保存在用户目录中供复核。不要把 Format-List 的输出交给 Export-Csv，否则导出的是格式化对象而不是原始数据。
 
 在普通用户与提升终端中重复调查。操作系统版本不会因提升改变，但某些数据源的可访问性可能变化。访问失败、字段为空和查询成功但没有匹配项应分别记录。
 
 **动手任务：** 输出一份记录，至少包含采集时间、主机、账户、产品、完整 Build、系统及进程架构、域状态和启动时间。为每项注明数据来源。
 
-## Task 9：独立调查一台陌生计算机
+## Task 9：独立调查与交叉验证
 
-切换至 WS01。该机器的产品、更新状态、架构和域状态不在题面中公布。不要沿用 SERVER01 的结论。
+合上前面的记录，假设你刚接手这台机器，重新独立调查一遍，不要沿用前面的结论。至少用两种不同数据源交叉验证同一项信息（例如 systeminfo 与 CIM、Get-HotFix 与 DISM 包列表）。
 
-你需要提交：
+把调查结果整理为结构化记录并导出到用户目录的 `winlab-review.csv`，至少包含：主机名、当前账户、产品、完整 Build、域成员状态、时区、最近启动时间、固定磁盘剩余空间、已安装更新数量。
 
-1. 主机名、当前账户和用户 SID。
-2. 操作系统产品、版本、完整 Build 和安装类型。
-3. 系统架构与当前进程架构。
-4. 域成员状态及判断依据。
-5. CPU、逻辑处理器、内存及固定磁盘剩余空间。
-6. 最近启动时间、时区和采集时间。
-7. 更新信息及其数据源的局限性。
-8. 对离线教学公告给出「适用」「不适用」或「证据不足」结论，并说明理由。
-
-不要求使用固定命令组合。可以通过图形工具、CMD 和 PowerShell 相互核实。至少选择两项信息进行交叉验证。不要因为权限不足而自行更改系统安全设置，也不要把未验证的猜测写成事实。
+对离线教学公告给出「适用」「不适用」或「证据不足」结论：公告称某假想缺陷只影响 Windows Server 产品且 Build 低于 26100.2000。先核实本机产品与 Build，再判断。不要因为权限不足而自行更改系统安全设置，也不要把未验证的猜测写成事实。
 
 ### 课后思考
 

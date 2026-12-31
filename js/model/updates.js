@@ -135,7 +135,8 @@
       const c = CATALOG.find(x => x.kb === kb);
       if (!c) continue;
       finish(c);
-      if (c.build) WS.sys.update({ build: c.build });
+      if (c.build) { WS.sys.update({ build: c.build });
+        try { WS.registry.setValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', 'UBR', 'REG_DWORD', Number(c.build.split('.')[1])); } catch (e) {} }
     }
     s.pendingRestart = [];
     reset();
@@ -167,6 +168,20 @@
     check, install, policy, unreachable,
     /** Installed packages, as Get-HotFix lists them: { kb, kind, installedOn (Date), by } */
     hotfixes: () => S().installed.map(x => ({ ...x, installedOn: new Date(x.installedOn || WS.sys.view().installDate) })),
+    /** CBS package projection for DISM /Online /Get-Packages: installed
+     * KB packages are Installed, restart-pending ones Install Pending.
+     * Not a 1:1 KB list (definitions/MSRT are not CBS packages here). */
+    packages() {
+      const s = S();
+      const out = s.installed.map(x => ({
+        identity: `Package_for_${x.kb}~31bf3856ad364e35~amd64~~26100.1.0`,
+        state: 'Installed', releaseType: x.kind === 'Security Update' ? 'Security Update' : 'Update',
+        installTime: x.installedOn || WS.sys.view().installDate || null }));
+      for (const kb of s.pendingRestart) out.push({
+        identity: `Package_for_${kb}~31bf3856ad364e35~amd64~~26100.1.0`,
+        state: 'Install Pending', releaseType: 'Security Update', installTime: null });
+      return out;
+    },
     history: () => S().history.slice(),
     onChange: fn => { listeners.push(fn); return () => listeners.splice(listeners.indexOf(fn), 1); },
     /** Forget this session's scan (a reboot does the same). */

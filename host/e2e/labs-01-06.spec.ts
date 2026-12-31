@@ -1237,3 +1237,122 @@ test('Lab 10 environment variables', async ({ page }) => {
   expect(out).toContain('Audit-2026');
   await check(page, 'complete');
 });
+
+/* Lab 12 expected values per Microsoft docs: systeminfo OS Version
+ * shows base build only; full build = CurrentBuild.UBR (UBR is DWORD);
+ * Get-HotFix reads Win32_QuickFixEngineering (CBS updates only), a
+ * missing KB errors and does not prove absence; DISM /Online is the
+ * running image and needs elevation (740 otherwise); SysWOW64
+ * PowerShell is 32-bit (Is64BitProcess False, ARCHITEW6432=AMD64) on
+ * 64-bit Windows; ProductType 1=workstation. */
+test('Lab 12 system information', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-system-info');
+  await openPowerShell(page);
+
+  // Task 1 identity
+  let out = await run(page, 'hostname; whoami; whoami /user');
+  expect(out).toContain('WS01');
+  expect(out).toContain('ws01\\labadmin');
+  expect(out).toMatch(/labadmin\s+S-1-5-21-[\d-]+-1002/);
+  out = await run(page, 'Get-CimInstance -ClassName Win32_ComputerSystem | Select-Object Name, Domain, PartOfDomain, Workgroup | Format-List | Out-String -Width 200');
+  expect(out).toContain('WS01');
+  expect(out).toContain('WORKGROUP');
+  expect(out).toContain('False');
+  await check(page, 'Task 2');
+
+  // Task 2 version cross-check
+  out = await run(page, 'ver; systeminfo');
+  expect(out).toContain('Microsoft Windows 11 Pro');
+  expect(out).toContain('10.0.26100 N/A Build 26100');
+  out = await run(page, 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, OSArchitecture, ProductType | Format-List | Out-String -Width 200');
+  expect(out).toContain('Microsoft Windows 11 Pro');
+  expect(out).toContain('26100');
+  expect(out).toContain('64-bit');
+  out = await run(page, "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' | Select-Object ProductName, EditionID, DisplayVersion, CurrentBuild, UBR, InstallationType | Format-List | Out-String -Width 200");
+  expect(out).toContain('Windows 11 Pro');
+  expect(out).toContain('Professional');
+  expect(out).toContain('24H2');
+  expect(out).toContain('1742');
+  expect(out).toContain('Client');
+  out = await run(page, 'Get-ComputerInfo -Property WindowsProductName, WindowsEditionId, WindowsVersion, OsBuildNumber, OsArchitecture | Format-List | Out-String -Width 200');
+  expect(out).toContain('Windows 11 Pro');
+  expect(out).toContain('26100');
+  await check(page, 'Task 3');
+
+  // Task 3 architecture incl. SysWOW64 nested PowerShell
+  out = await run(page, '[Environment]::Is64BitOperatingSystem; [Environment]::Is64BitProcess; $env:PROCESSOR_ARCHITECTURE');
+  expect(out).toContain('True');
+  expect(out).toContain('AMD64');
+  const t = term(page);
+  await t.locator('.term-kbd').fill('& "$env:windir\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile');
+  await t.locator('.term-kbd').press('Enter');
+  await expect(t).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  out = await run(page, '[Environment]::Is64BitOperatingSystem; [Environment]::Is64BitProcess; $env:PROCESSOR_ARCHITECTURE; $env:PROCESSOR_ARCHITEW6432');
+  expect(out).toContain('False');
+  expect(out).toContain('x86');
+  expect(out).toContain('AMD64');
+  await t.locator('.term-kbd').fill('exit');
+  await t.locator('.term-kbd').press('Enter');
+  await expect(t).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  await check(page, 'Task 4');
+
+  // Task 4 hardware + msinfo32 GUI
+  await run(page, 'msinfo32');
+  const msinfo = page.locator('.win:visible').filter({ hasText: 'System Information' }).last();
+  await expect(msinfo).toBeVisible({ timeout: 30_000 });
+  await expect(msinfo).toContainText('Microsoft Windows 11 Pro');
+  await expect(msinfo).toContainText('26100.1742');
+  out = await run(page, 'Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer, Model, NumberOfLogicalProcessors, TotalPhysicalMemory | Format-List | Out-String -Width 200; Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, AddressWidth | Format-List | Out-String -Width 200; Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion | Format-List | Out-String -Width 200');
+  expect(out).toContain('Virtual Machine');
+  expect(out).toContain('4294430720');
+  expect(out).toContain('Xeon');
+  expect(out).toContain('Hyper-V UEFI');
+  out = await run(page, '$cs = Get-CimInstance Win32_ComputerSystem; [math]::Round($cs.TotalPhysicalMemory / 1GB, 2)');
+  expect(out).toContain('4');
+  await check(page, 'Task 5');
+
+  // Task 5 boot/timezone/event
+  out = await run(page, '$os = Get-CimInstance Win32_OperatingSystem; $os | Select-Object LastBootUpTime, LocalDateTime, InstallDate | Format-List | Out-String -Width 200; Get-Date; Get-TimeZone | Format-List | Out-String -Width 200');
+  expect(out).toContain('LastBootUpTime');
+  expect(out).toContain('Pacific Standard Time');
+  out = await run(page, "Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; Id=12 } -MaxEvents 3 | Select-Object TimeCreated, Id, ProviderName | Format-List | Out-String -Width 200");
+  expect(out).toContain('Microsoft-Windows-Kernel-General');
+  await check(page, 'Task 6');
+
+  // Task 6 updates: hotfix miss + DISM needs elevation
+  out = await run(page, 'Get-HotFix | Select-Object HotFixID, Description, InstalledOn | Format-Table -AutoSize | Out-String -Width 200');
+  expect(out).toContain('KB5044284');
+  out = await run(page, 'Get-HotFix -Id KB0000000');
+  expect(out).toContain('Cannot find the requested hotfix');
+  out = await run(page, 'dism.exe /Online /Get-Packages /Format:Table');
+  expect(out).toContain('Error: 740');
+  await elevate(page);
+  out = await run(page, 'dism.exe /Online /Get-Packages /Format:Table');
+  expect(out).toContain('Package_for_KB5044284');
+  expect(out).toContain('State : Installed');
+  expect(out).toContain('26100.1742');
+  await check(page, 'Task 7');
+
+  // Task 7 CIM
+  out = await run(page, '(Get-CimClass -ClassName Win32_LogicalDisk).CimClassProperties.Name');
+  expect(out).toContain('FreeSpace');
+  out = await run(page, "Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | Select-Object DeviceID, FileSystem, Size, FreeSpace | Format-List | Out-String -Width 200");
+  expect(out).toContain('C:');
+  expect(out).toContain('NTFS');
+  await check(page, 'Task 8');
+
+  // Task 8 report export
+  out = await run(page, "$os = Get-CimInstance Win32_OperatingSystem; $cs = Get-CimInstance Win32_ComputerSystem; $cv = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; $report = [pscustomobject]@{ CollectedAt = (Get-Date).ToString('o'); Computer = $cs.Name; Account = (whoami); Product = $os.Caption; Build = \"$($cv.CurrentBuild).$($cv.UBR)\"; OS64Bit = [Environment]::Is64BitOperatingSystem; Process64Bit = [Environment]::Is64BitProcess; DomainJoined = $cs.PartOfDomain; LastBoot = $os.LastBootUpTime }; $report | Export-Csv -Path \"$env:USERPROFILE\\winlab-system.csv\" -NoTypeInformation -Encoding UTF8; Get-Content \"$env:USERPROFILE\\winlab-system.csv\"");
+  expect(out).toContain('WS01');
+  expect(out).toContain('26100.1742');
+  await check(page, 'Task 9');
+
+  // Task 9 independent review
+  out = await run(page, 'hostname; whoami /user; systeminfo');
+  expect(out).toContain('Microsoft Windows 11 Pro');
+  out = await run(page, "$disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | Select-Object -First 1; $review = [pscustomobject]@{ Computer = (hostname); Account = (whoami); Product = (Get-CimInstance Win32_OperatingSystem).Caption; Build = \"$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').CurrentBuild).$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR)\"; DomainJoined = (Get-CimInstance Win32_ComputerSystem).PartOfDomain; TimeZone = (Get-TimeZone).Id; LastBoot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime; DiskFreeGB = [math]::Round($disk.FreeSpace / 1GB, 2); HotFixCount = @(Get-HotFix).Count }; $review | Export-Csv -Path \"$env:USERPROFILE\\winlab-review.csv\" -NoTypeInformation -Encoding UTF8; Get-Content \"$env:USERPROFILE\\winlab-review.csv\"");
+  expect(out).toContain('Pacific Standard Time');
+  expect(out).toContain('26100.1742');
+  await check(page, 'complete');
+});

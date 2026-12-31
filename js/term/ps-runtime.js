@@ -299,7 +299,9 @@
   const STATICS = {
     math: { round: (x, d) => { const f = 10 ** (d || 0); return Math.round(toNum(x, 'System.Double') * f) / f; }, floor: x => Math.floor(toNum(x)), ceiling: x => Math.ceil(toNum(x)), abs: x => Math.abs(toNum(x)), max: (a, b) => Math.max(toNum(a), toNum(b)), min: (a, b) => Math.min(toNum(a), toNum(b)), pow: (a, b) => Math.pow(toNum(a), toNum(b)), sqrt: x => Math.sqrt(toNum(x)), truncate: x => Math.trunc(toNum(x)), pi: Math.PI, e: Math.E },
     datetime: { now: () => new Date(), today: () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, parse: s => cast('datetime', s) },
-    environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: true, is64bitprocess: true, processorcount: 4,
+    environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: function () { if (WS.sys.recordQuery) WS.sys.recordQuery('env-is64bit-os', 'True', (this && this.identity) || WS.session); return true; },
+      is64bitprocess: function () { const v = !(this && this.arch === 'x86'); if (WS.sys.recordQuery) WS.sys.recordQuery('env-is64bit-process', v ? 'True' : 'False', (this && this.identity) || WS.session); return v; },
+      processorcount: 4,
       // SpecialFolder paths derive from the same environment the session sees, so they follow the signed-in user
       getfolderpath: function (folder) {
         const rawEnv = this && this.env ? this.env : WS.fs.env();
@@ -570,6 +572,7 @@
     constructor(o = {}) {
       this.console = o.console;
       this.kind = 'ps';
+      this.arch = o.arch || 'x64'; // WOW64: SysWOW64 powershell is a 32-bit process on 64-bit Windows
       this.identity = o.identity || null; // runas windows carry their own logon identity
       this.cwd = o.cwd || ('C:\\Users\\' + ((this.identity && this.identity.user) || (WS.session && WS.session.user) || 'Administrator'));
       this.globals = new Map();
@@ -989,7 +992,7 @@
         if (/^\./.test(n) || /[\\/]/.test(n)) {
           const base = path.replace(/^.*\\/, '');
           const nat = WS.term.native(base);
-          if (nat && (WS.fs.exists(path) || (nat.dir && WS.term.reachable(nat, path, this.cwd)))) return { kind: 'native', nat, name: base };
+          if (nat && (WS.fs.exists(path) || (nat.dir && WS.term.reachable(nat, path, this.cwd)))) return { kind: 'native', nat, name: base, path };
         }
         return null;
       }
@@ -1165,7 +1168,7 @@
       const io = WS.term.makeIO(this, {
         write: t => { if (stream) this.write(t); else { partial += t; const parts = partial.split('\n'); partial = parts.pop(); captured.push(...parts.map(x => x.replace(/\r$/, ''))); } },
         error: t => this.write(t),
-        input: input ? input.map(toStr) : null
+        input: input ? input.map(toStr) : null, invokedPath: cmd.path || null
       });
       let code = 0;
       try { code = await cmd.nat.run(argv, io) || 0; }

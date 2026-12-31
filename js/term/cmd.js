@@ -216,7 +216,7 @@
       }
       const nat = WS.term.native(name.replace(/^.*\\/, ''));
       if (nat && WS.term.reachable(nat, name, this.cwd, { searchCwd: true })) {
-        const io = WS.term.makeIO(this, { write: o.write, error: o.error, input: o.input });
+        const io = WS.term.makeIO(this, { write: o.write, error: o.error, input: o.input, invokedPath: name });
         try { return (await nat.run(args, io)) || 0; } catch (e) { console.error(e); line('The system cannot execute the specified program.'); return 1; }
       }
       o.error(NOT_RECOGNIZED(name) + '\n');

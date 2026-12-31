@@ -462,15 +462,25 @@
    * read the same real values instead of an empty tree. */
   let seeding = false;
   function seedDefaults(state) {
-    if (state.seeded || seeding) return;
-    seeding = true;
+    if (seeding) return;
+    const cv = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
+    seeding = true; // before any getValue: it re-enters via ensureState
     try {
-      const cv = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
-      setValue(cv, 'ProductName', 'REG_SZ', 'Windows 11 Pro');
-      setValue(cv, 'EditionID', 'REG_SZ', 'Professional');
-      setValue(cv, 'CurrentBuild', 'REG_SZ', '26100');
-      setValue(cv, 'CurrentBuildNumber', 'REG_SZ', '26100');
-      setValue(cv, 'DisplayVersion', 'REG_SZ', '24H2');
+      if (state.seeded && getValue(cv, 'UBR')) return;
+      const m = WS.kvm && WS.kvm.machine ? WS.kvm.machine() : null;
+      const ws = !!m && (m.kind === 'windows-workstation' || m.osProfileId === 'windows-11-workstation');
+      if (!state.seeded) {
+        setValue(cv, 'ProductName', 'REG_SZ', ws ? 'Windows 11 Pro' : 'Windows Server 2025 Datacenter');
+        setValue(cv, 'EditionID', 'REG_SZ', ws ? 'Professional' : 'ServerDatacenterEval');
+        setValue(cv, 'CurrentBuild', 'REG_SZ', '26100');
+        setValue(cv, 'CurrentBuildNumber', 'REG_SZ', '26100');
+        setValue(cv, 'DisplayVersion', 'REG_SZ', '24H2');
+      }
+      // Lab 12: UBR (DWORD) + InstallationType complete the version
+      // identity; seeded once, then owned by the update model.
+      if (!getValue(cv, 'UBR')) setValue(cv, 'UBR', 'REG_DWORD', 1742);
+      if (!getValue(cv, 'InstallationType')) setValue(cv, 'InstallationType', 'REG_SZ', ws ? 'Client' : 'Server');
+      if (!state.seeded) {
       createKey('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run');
       createKey('HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run');
       const ev = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog';
@@ -479,6 +489,7 @@
       setValue(ev, 'ImagePath', 'REG_EXPAND_SZ', 'C:\\Windows\\system32\\svchost.exe -k LocalServiceNetworkRestricted -p');
       setValue(ev, 'ObjectName', 'REG_SZ', 'NT AUTHORITY\\LocalService');
       setValue(ev, 'DisplayName', 'REG_SZ', 'Windows Event Log');
+      }
       state.seeded = true;
     } finally { seeding = false; }
   }
