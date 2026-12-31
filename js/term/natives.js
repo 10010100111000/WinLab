@@ -46,7 +46,7 @@
       readLine: ro => (session.console ? session.console.readLine(ro) : Promise.resolve(null)),
       cancelled() { if (session.cancelled || (session.console && session.console.disposed)) { session.cancelled = false; return true; } return false; },
       async wait(ms) { const step = 50; for (let t = 0; t < ms; t += step) { await U.sleep(Math.min(step, ms - t)); if (session.cancelled || (session.console && session.console.disposed)) return false; } return true; },
-      launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId); else WS.apps.notImplemented(label || appId); }
+      launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId, { identity: session.identity || null }); else WS.apps.notImplemented(label || appId); }
     };
     return io;
   }
@@ -2470,11 +2470,59 @@
     io.writeLine(`Error:  fsutil ${argv.join(' ')} is not implemented in the lab simulator.`);
     return 1;
   });
+  // where.exe: searches current directory then PATH in order; PATHEXT
+  // extensions appended when the pattern has none. Real files win;
+  // native tools without a seeded file still resolve in System32 when
+  // that directory is on the caller's PATH.
+  function searchPath(name, io, includeCwd = true) {
+    const env = io.session && io.session.environment ? io.session.environment() : {};
+    const get = n => { const k = Object.keys(env).find(x => x.toUpperCase() === n); return k ? env[k] : ''; };
+    const exts = /\.[^.\\]+$/.test(name) ? [''] : get('PATHEXT').split(';').filter(Boolean);
+    const dirs = [...(includeCwd ? [io.cwd] : []), ...get('PATH').split(';').filter(Boolean)];
+    const hits = [];
+    for (const dir of dirs) for (const ext of exts) {
+      const candidate = dir.replace(/\\$/, '') + '\\' + name + ext;
+      let full;
+      try { full = WS.fs.full(candidate, io.cwd); } catch (e) { continue; }
+      if (WS.fs.exists(full) && !WS.fs.isDir(full) && !hits.some(h => h.toLowerCase() === full.toLowerCase())) hits.push(full);
+      else if (/^c:\\windows\\system32$/i.test(dir.replace(/\\$/, ''))) {
+        const nat = native(name + ext);
+        if (nat && !hits.some(h => h.toLowerCase() === full.toLowerCase())) hits.push(full);
+      }
+    }
+    return hits;
+  }
   defineNative('where', (argv, io) => {
+    const quiet = argv.some(a => /^\/q$/i.test(a));
     const name = argv.find(a => !/^\//.test(a));
-    const n = native(name || '');
-    if (!n) { io.writeLine('INFO: Could not find files for the given pattern(s).'); return 1; }
-    io.writeLine(`C:\\Windows\\System32\\${n.name}.exe`);
+    if (!name) { io.writeLine('INFO: Could not find files for the given pattern(s).'); return 1; }
+    const hits = searchPath(name, io, true);
+    if (WS.env) WS.env.record({ action: 'where', name, value: hits.join(';'), source: io.kind,
+      identity: io.session.identity || WS.session, pid: io.session.pid || null, detail: io.cwd });
+    if (!hits.length) { if (!quiet) io.writeLine('INFO: Could not find files for the given pattern(s).'); return 1; }
+    if (!quiet) hits.forEach(h => io.writeLine(h));
+    return 0;
+  }, { hidden: true });
+  // setx.exe: writes persistent User (or Machine with /M) registry config;
+  // does not modify the calling process environment. 1024-char truncation.
+  defineNative('setx', (argv, io) => {
+    const machine = argv.some(a => /^\/m$/i.test(a));
+    const args = argv.filter(a => !/^\/m$/i.test(a));
+    if (args.length < 2) { io.writeLine('ERROR: Invalid syntax.'); return 1; }
+    const name = args[0];
+    let value = args.slice(1).join(' ');
+    if (value.length > 1024) {
+      io.writeLine('WARNING: The data being saved is truncated to 1024 characters.');
+      value = value.slice(0, 1024);
+    }
+    try {
+      WS.env.setPersistent(name, value, machine ? 'Machine' : 'User',
+        io.session.identity || WS.session, { source: 'setx' });
+    } catch (e) {
+      io.writeLine('ERROR: Access to the registry path is denied.');
+      return 1;
+    }
+    io.writeLine('SUCCESS: Specified value was saved.');
     return 0;
   }, { hidden: true });
 
@@ -3106,13 +3154,15 @@ MOUNTVOL drive: /S
     if (!WS.term.CmdSession) return 1;
     const titleMatch = /\/k\s+title\s+(.+)$/i.exec(argv.join(' '));
     const s = new WS.term.CmdSession({ console: io.console, cwd: io.cwd, history: io.session.lineHistory,
-      identity: io.session.identity || null, title: titleMatch ? titleMatch[1].trim() : undefined });
+      identity: io.session.identity || null, env: io.session.environment ? io.session.environment() : undefined,
+      title: titleMatch ? titleMatch[1].trim() : undefined });
     // nested shell = real child process (parent = calling shell)
     const child = WS.proc && WS.proc.spawn ? WS.proc.spawn({ image: 'cmd.exe',
       cmdLine: 'cmd.exe' + (argv.length ? ' ' + argv.join(' ') : ''),
       title: titleMatch ? titleMatch[1].trim() : null,
       parentPid: io.session.pid || null, identity: io.session.identity || null }) : null;
     if (child) s.pid = child.pid;
+    if (WS.env) WS.env.record({ action: 'child-process', name: 'cmd.exe', value: JSON.stringify(s.environment()), source: io.kind, identity: io.session.identity || WS.session, pid: s.pid || null, parentPid: io.session.pid || null });
     try { return await runNestedCmd(s, argv, io); }
     finally { if (child) WS.proc.exitSpawn(child.pid); }
   });
@@ -3134,13 +3184,14 @@ MOUNTVOL drive: /S
   }
   defineNative('powershell', async (argv, io) => {
     const s = new WS.ps.Session({ console: io.console, cwd: io.cwd, history: io.session.lineHistory,
-      identity: io.session.identity || null });
+      identity: io.session.identity || null, env: io.session.environment ? io.session.environment() : undefined });
     const child = WS.proc && WS.proc.spawn ? WS.proc.spawn({ image: 'powershell.exe',
       path: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       cmdLine: 'powershell.exe' + (argv.length ? ' ' + argv.join(' ') : ''),
       parentPid: io.session.pid || null, identity: io.session.identity || null,
       threads: 22, handles: 690, mem: 72400 }) : null;
     if (child) s.pid = child.pid;
+    if (WS.env) WS.env.record({ action: 'child-process', name: 'powershell.exe', value: JSON.stringify(s.environment()), source: io.kind, identity: io.session.identity || WS.session, pid: s.pid || null, parentPid: io.session.pid || null });
     try { return await runNestedPs(s, argv, io); }
     finally { if (child) WS.proc.exitSpawn(child.pid); }
   });
@@ -3160,5 +3211,5 @@ MOUNTVOL drive: /S
   const PS = () => WS.ps;
 
   WS.term = WS.term || {};
-  Object.assign(WS.term, { defineNative, native, reachable, nativeNames, makeIO, natives, processList, resolveLaunch, launchResolved });
+  Object.assign(WS.term, { defineNative, native, reachable, nativeNames, makeIO, natives, processList, resolveLaunch, launchResolved, searchPath });
 })();

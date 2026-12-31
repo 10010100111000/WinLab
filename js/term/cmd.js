@@ -46,7 +46,7 @@
       this.identity = o.identity || null; // runas windows carry their own logon identity
       this.cwd = o.cwd || 'C:\\Users\\' + ((this.identity && this.identity.user) || (WS.session && WS.session.user) || 'Administrator');
       this.driveCwd = { [this.cwd[0].toUpperCase()]: this.cwd };
-      this.env = {};
+      this.env = o.env ? { ...o.env } : (WS.env ? WS.env.build(this.identity || WS.session) : {});
       this.lastExit = 0;
       this.exited = false;
       this.lineHistory = o.history || [];
@@ -80,8 +80,16 @@
         case 'RANDOM': return String(U.randInt(0, 32767));
         case 'DATE': { const d = new Date(); return `${U.DAYS[d.getDay()].slice(0, 3)} ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`; }
         case 'TIME': { const d = new Date(); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}.${pad2(Math.floor(d.getMilliseconds() / 10))}`; }
-        default: { const env = WS.fs.env(); const k = Object.keys(env).find(x => x.toUpperCase() === n); return k ? env[k] : null; }
+        default: return null;
       }
+    }
+    environment() { return { ...this.env }; }
+    setEnv(name, value) {
+      const old = Object.keys(this.env).find(k => k.toUpperCase() === name.toUpperCase());
+      if (value == null || value === '') { if (old) delete this.env[old]; }
+      else { if (old && old !== name) delete this.env[old]; this.env[name] = value; }
+      if (WS.env) WS.env.record({ action: value ? 'set-process' : 'delete-process', name, value: value || null,
+        source: 'cmd', identity: this.identity || WS.session, pid: this.pid || null });
     }
     expand(line) { return line.replace(/%([^%\s]+)%/g, (m, k) => { const v = this.envVar(k); return v == null ? m : v; }); }
     full(p) { return WS.fs.full(p, this.cwd); }
@@ -185,11 +193,26 @@
       const args = words(rest);
       const b = BUILTINS[lc(name)];
       if (b) return (await b.call(this, args, rest, { out, line, input: o.input })) || 0;
-      // batch files
-      const tryPaths = /\.(bat|cmd)$/i.test(name) ? [name] : [name + '.bat', name + '.cmd'];
-      for (const p of tryPaths) {
+      // Batch files: explicit path as given; bare name searches the
+      // current directory first, then PATH in order, appending PATHEXT
+      // extensions when none was typed (real CMD search order).
+      const batchCandidates = [];
+      if (/[\\/]/.test(name)) batchCandidates.push(name);
+      else {
+        const exts = /\.[^.\\]+$/.test(name) ? [''] : (this.envVar('PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+        const dirs = [this.cwd, ...(this.envVar('PATH') || '').split(';').filter(Boolean)];
+        for (const dir of dirs) for (const ext of exts) {
+          if (!/\.(bat|cmd)$/i.test(name + ext)) continue;
+          batchCandidates.push(dir.replace(/\\$/, '') + '\\' + name + ext);
+        }
+      }
+      for (const p of batchCandidates) {
         const full = this.full(p);
-        if (WS.fs.exists(full) && !WS.fs.isDir(full)) return this.runBatch(full, args, o);
+        if (WS.fs.exists(full) && !WS.fs.isDir(full)) {
+          if (WS.env) WS.env.record({ action: 'run-batch', name: full, value: name, source: 'cmd',
+            identity: this.identity || WS.session, pid: this.pid || null });
+          return this.runBatch(full, args, o);
+        }
       }
       const nat = WS.term.native(name.replace(/^.*\\/, ''));
       if (nat && WS.term.reachable(nat, name, this.cwd, { searchCwd: true })) {
@@ -468,10 +491,10 @@
     },
     set(args, rest, o) {
       const t = rest.trim();
-      const env = { ...WS.fs.env(), ...this.env };
+      const env = { ...this.env };
       if (!t) { Object.keys(env).sort((a, b) => a.localeCompare(b)).forEach(k => { if (env[k] != null) o.line(`${k}=${env[k]}`); }); return 0; }
       const m = t.match(/^"?([^=]+?)=(.*?)"?$/);
-      if (m) { if (m[2] === '') delete this.env[m[1]]; else this.env[m[1]] = m[2]; return 0; }
+      if (m) { this.setEnv(m[1].trim(), m[2]); return 0; }
       const hits = Object.keys(env).filter(k => lc(k).startsWith(lc(t)) && env[k] != null);
       if (!hits.length) { o.line(`Environment variable ${t} not defined`); return 1; }
       hits.sort().forEach(k => o.line(`${k}=${env[k]}`));

@@ -301,8 +301,9 @@
     datetime: { now: () => new Date(), today: () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, parse: s => cast('datetime', s) },
     environment: { machinename: () => WS.sys.name, username: () => (WS.session && WS.session.user) || 'Administrator', userdomainname: () => WS.sys.netbiosDomain(), newline: '\r\n', osversion: () => psobj('System.OperatingSystem', { Platform: 'Win32NT', Version: '10.0.26100.0', VersionString: 'Microsoft Windows NT 10.0.26100.0' }, { str: 'Microsoft Windows NT 10.0.26100.0' }), currentdirectory: () => 'C:\\Windows\\system32', systemdirectory: 'C:\\Windows\\system32', is64bitoperatingsystem: true, is64bitprocess: true, processorcount: 4,
       // SpecialFolder paths derive from the same environment the session sees, so they follow the signed-in user
-      getfolderpath: folder => {
-        const env = WS.fs.env();
+      getfolderpath: function (folder) {
+        const rawEnv = this && this.env ? this.env : WS.fs.env();
+        const env = {}; for (const [k, v] of Object.entries(rawEnv)) env[k.toUpperCase()] = v;
         const profile = env.USERPROFILE, roaming = env.APPDATA, local = env.LOCALAPPDATA;
         const folders = {
           applicationdata: roaming, localapplicationdata: local, commonapplicationdata: env.PROGRAMDATA,
@@ -329,8 +330,29 @@
         if (!(key in folders)) throw rtError(`Cannot convert value "${toStr(folder)}" to type "System.Environment+SpecialFolder". Error: "Unable to match the identifier name ${toStr(folder)} to a valid enumerator name. Specify one of the following enumerator names and try again: Desktop, Programs, MyDocuments, Personal, Favorites, Startup, Recent, SendTo, StartMenu, MyMusic, MyVideos, DesktopDirectory, MyComputer, NetworkShortcuts, Fonts, Templates, CommonStartMenu, CommonPrograms, CommonStartup, CommonDesktopDirectory, ApplicationData, PrinterShortcuts, LocalApplicationData, InternetCache, Cookies, History, CommonApplicationData, Windows, System, ProgramFiles, MyPictures, UserProfile, SystemX86, ProgramFilesX86, CommonProgramFiles, CommonProgramFilesX86, CommonTemplates, CommonDocuments, CommonAdminTools, AdminTools, CommonMusic, CommonPictures, CommonVideos, Resources, LocalizedResources, CommonOemLinks, CDBurning"`, { category: 'InvalidArgument', exception: 'PSInvalidCastException', id: 'InvalidCastParseTargetInvocation' });
         return folders[key];
       },
-      getenvironmentvariable: name => { const env = WS.fs.env(); const k = Object.keys(env).find(x => x.toLowerCase() === toStr(name).toLowerCase()); return k ? env[k] : null; },
-      expandenvironmentvariables: s => WS.fs.expandEnv(toStr(s)),
+      getenvironmentvariable: function (name, target) {
+        const scope = target == null ? 'Process' : toStr(target);
+        if (/^process$/i.test(scope)) {
+          const env = this && this.env ? this.env : WS.fs.env();
+          const k = Object.keys(env).find(x => x.toLowerCase() === toStr(name).toLowerCase());
+          return k ? env[k] : null;
+        }
+        if (/^(user|machine)$/i.test(scope) && WS.env)
+          return WS.env.getPersistent(toStr(name), scope[0].toUpperCase() + scope.slice(1).toLowerCase(), (this && this.identity) || WS.session);
+        throw rtError(`Cannot convert value "${scope}" to type "System.EnvironmentVariableTarget".`, { category: 'InvalidArgument', id: 'InvalidCastParseTargetInvocation' });
+      },
+      setenvironmentvariable: function (name, value, target) {
+        const scope = target == null ? 'Process' : toStr(target);
+        const val = value == null ? null : toStr(value);
+        if (/^process$/i.test(scope)) { if (this && this.setEnv) this.setEnv(toStr(name), val); return null; }
+        if (/^(user|machine)$/i.test(scope) && WS.env) {
+          WS.env.setPersistent(toStr(name), val, scope[0].toUpperCase() + scope.slice(1).toLowerCase(),
+            (this && this.identity) || WS.session, { source: 'powershell' });
+          return null;
+        }
+        throw rtError(`Cannot convert value "${scope}" to type "System.EnvironmentVariableTarget".`, { category: 'InvalidArgument', id: 'InvalidCastParseTargetInvocation' });
+      },
+      expandenvironmentvariables: function (s) { return WS.fs.expandEnv(toStr(s), this && this.env ? this.env : null); },
       getlogicaldrives: () => WS.fs.drives().map(l => l + ':\\') },
     string: { join: (s, arr) => toArray(arr).map(toStr).join(toStr(s)), isnullorempty: s => s == null || toStr(s) === '', isnullorwhitespace: s => s == null || toStr(s).trim() === '', empty: '', format: (f, ...a) => formatOp(toStr(f), a.length === 1 ? a[0] : a), concat: (...a) => a.map(toStr).join('') },
     guid: { newguid: () => psobj('System.Guid', { Guid: U.guid() }, { str: function () { return this.Guid; } }) },
@@ -559,7 +581,8 @@
       this.lastSuccess = true;
       this.lastExit = 0;
       this.exited = false;
-      this.envOverrides = {};
+      this.env = o.env ? { ...o.env } : (WS.env ? WS.env.build(this.identity || WS.session) : {});
+      this.envOverrides = this.env;
       this.locStack = [];
       this.cancelled = false;
       this.onExit = o.onExit || null;
@@ -580,11 +603,8 @@
       const lower = name.toLowerCase();
       if (/^env:/i.test(name)) {
         const k = name.slice(4);
-        const ov = Object.keys(this.envOverrides).find(x => x.toLowerCase() === k.toLowerCase());
-        if (ov) return this.envOverrides[ov];
-        const env = WS.fs.env();
-        const ek = Object.keys(env).find(x => x.toLowerCase() === k.toLowerCase());
-        return ek ? env[ek] : null;
+        const ek = Object.keys(this.env).find(x => x.toLowerCase() === k.toLowerCase());
+        return ek ? this.env[ek] : null;
       }
       switch (lower) {
         case '?': return this.lastSuccess;
@@ -604,7 +624,7 @@
     }
     setVar(raw, value, scope) {
       const name = raw.replace(/^(global|script|local|private|variable):/i, '');
-      if (/^env:/i.test(name)) { this.envOverrides[name.slice(4)] = value == null ? '' : toStr(value); return; }
+      if (/^env:/i.test(name)) { this.setEnv(name.slice(4), value == null ? null : toStr(value)); return; }
       const lower = name.toLowerCase();
       if (['true', 'false', 'null', '?', 'home', 'host', 'pid', 'psversiontable'].includes(lower)) throw rtError(`Cannot overwrite variable ${name} because it is read-only or constant.`, { category: 'WriteError', target: name, exception: 'SessionStateUnauthorizedAccessException', id: 'VariableNotWritable' });
       if (/^global:/i.test(raw)) { this.globals.set(lower, { name, value }); return; }
@@ -612,6 +632,14 @@
       const s = scope || this.scope;
       const existing = s.vars.get(lower);
       s.vars.set(lower, { name: existing ? existing.name : name, value });
+    }
+    environment() { return { ...this.env }; }
+    setEnv(name, value) {
+      const old = Object.keys(this.env).find(k => k.toLowerCase() === name.toLowerCase());
+      if (value == null || value === '') { if (old) delete this.env[old]; }
+      else { if (old && old !== name) delete this.env[old]; this.env[name] = value; }
+      if (WS.env) WS.env.record({ action: value ? 'set-process' : 'delete-process', name, value: value || null,
+        source: 'powershell', identity: this.identity || WS.session, pid: this.pid || null });
     }
     get errorAction() { return toStr(this.getVar('ErrorActionPreference')) || 'Continue'; }
 
@@ -956,6 +984,7 @@
       if (n.toLowerCase() === 'mkdir' || n.toLowerCase() === 'help' || n.toLowerCase() === 'prompt' || n.toLowerCase() === 'cd..' || n.toLowerCase() === 'cd\\') return { kind: 'builtinFn', name: n.toLowerCase() };
       if (/\.ps1$/i.test(n) || /[\\/]/.test(n)) {
         const path = this.resolvePath(n);
+        if (/\.(bat|cmd)$/i.test(path) && WS.fs.exists(path)) return { kind: 'batch', path };
         if (/\.ps1$/i.test(path) && WS.fs.exists(path)) return { kind: 'script', path };
         if (/^\./.test(n) || /[\\/]/.test(n)) {
           const base = path.replace(/^.*\\/, '');
@@ -968,6 +997,12 @@
       if (nat) {
         if (nat.inCwdOnly || nat.dir) return null;
         return { kind: 'native', nat, name: n };
+      }
+      // External batch on PATH (not current directory) runs via cmd.
+      if (WS.term.searchPath) {
+        const io = { session: this, cwd: this.cwd, kind: 'ps' };
+        const hit = WS.term.searchPath(n, io, false).find(h => /\.(bat|cmd)$/i.test(h));
+        if (hit) return { kind: 'batch', path: hit };
       }
       // a script or exe in the current folder needs .\ in PowerShell
       return null;
@@ -1006,6 +1041,7 @@
         case 'function': return { out: await this.invokeFunction(cmd.fn, args, input, scope), ok: true };
         case 'builtinFn': return this.invokeBuiltinFn(cmd.name, args, input, { ...o, pos, scope });
         case 'script': return { out: await this.runScript(cmd.path, args, scope), ok: true };
+        case 'batch': return this.invokeBatch(cmd, args, input, { ...o, pos });
         case 'native': return this.invokeNative(cmd, args, input, { ...o, pos });
         default: return { out: [], ok: true };
       }
@@ -1100,6 +1136,22 @@
         }
       } finally { this.src = prevSrc; this.scope = prev; }
       return out;
+    }
+    async invokeBatch(cmd, args, input, o) {
+      const argv = [];
+      for (const a of args) {
+        if (a.kind === 'param') argv.push('-' + a.name + (a.explicit ? ':' + toStr(a.value) : ''));
+        else for (const v of toArray(a.value)) argv.push(toStr(v));
+      }
+      if (WS.env) WS.env.record({ action: 'run-batch', name: cmd.path, value: cmd.path, source: 'powershell',
+        identity: this.identity || WS.session, pid: this.pid || null });
+      const child = new WS.term.CmdSession({ console: this.console, cwd: this.cwd,
+        identity: this.identity || null, env: this.environment() });
+      const captured = [];
+      const io = { write: t => captured.push(...String(t).split('\n').filter(x => x.length)), error: t => this.write(t), input: input ? input.map(toStr) : null };
+      const code = await child.runBatch(cmd.path, argv, io);
+      this.setVar('global:LASTEXITCODE', code || 0);
+      return { out: captured, ok: !code };
     }
     async invokeNative(cmd, args, input, o) {
       const argv = [];

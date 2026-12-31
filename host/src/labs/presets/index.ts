@@ -8,6 +8,7 @@ import { WINDOWS_UAC_LAB } from './windows-uac';
 import { WINDOWS_SERVICES_LAB } from './windows-services';
 import { WINDOWS_REGISTRY_LAB } from './windows-registry';
 import { WINDOWS_SCHEDULED_TASKS_LAB } from './windows-scheduled-tasks';
+import { WINDOWS_ENVIRONMENT_LAB } from './windows-environment';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -24,7 +25,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_UAC_LAB,
   WINDOWS_SERVICES_LAB,
   WINDOWS_REGISTRY_LAB,
-  WINDOWS_SCHEDULED_TASKS_LAB
+  WINDOWS_SCHEDULED_TASKS_LAB,
+  WINDOWS_ENVIRONMENT_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

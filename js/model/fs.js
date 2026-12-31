@@ -112,7 +112,7 @@ loopback                 127
       F('cmd.exe', 323584), F('notepad.exe', 360448), F('mmc.exe', 2125824), F('ServerManager.exe', 1294336), F('taskmgr.exe', 1622016),
       F('ipconfig.exe', 36864), F('ping.exe', 22528), F('nslookup.exe', 98304), F('netsh.exe', 94208), F('net.exe', 61440), F('sc.exe', 73728),
       F('hostname.exe', 13312), F('whoami.exe', 77824), F('systeminfo.exe', 90112), F('gpupdate.exe', 32768), F('shutdown.exe', 28672),
-      F('tasklist.exe', 106496), F('robocopy.exe', 135168), F('xcopy.exe', 49152), F('attrib.exe', 18432), F('fsutil.exe', 122880), F('sconfig.cmd', 1311), F('SConfig.ps1', 0),
+      F('tasklist.exe', 106496), F('where.exe', 45056), F('setx.exe', 49152), F('reg.exe', 73728), F('robocopy.exe', 135168), F('xcopy.exe', 49152), F('attrib.exe', 18432), F('fsutil.exe', 122880), F('sconfig.cmd', 1311), F('SConfig.ps1', 0),
       F('services.msc', 92745), F('compmgmt.msc', 113256), F('devmgmt.msc', 145059), F('diskmgmt.msc', 47662), F('eventvwr.msc', 145127),
       F('lusrmgr.msc', 144909), F('perfmon.msc', 145313), F('taskschd.msc', 144967), F('WF.msc', 113256), F('certmgr.msc', 63070),
       F('ncpa.cpl', 3584), F('sysdm.cpl', 81920), F('firewall.cpl', 2560), F('appwiz.cpl', 610304), F('timedate.cpl', 75776), F('inetcpl.cpl', 113664),
@@ -248,6 +248,37 @@ loopback                 127
       ace(USERS_SID, 'RX', true, true)] };
     root.children.winlab = winlab;
   }
+  /** Lab 10 (windows-environment) seed: C:\\WinLab-Env teaching tree.
+   *  Tools/Audit scripts are real .cmd files read by the batch engine;
+   *  Users Modify on the teaching directories (alice can modify),
+   *  System32 keeps its protected default DACL. */
+  function seedEnvironmentLab(root) {
+    const script = (name, label) => {
+      const f = F(name, '@echo off\r\necho Report source: ' + label + '\r\n');
+      f.security = { owner: ADMIN_SID, protected: true, aces: [
+        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'M')] };
+      return f;
+    };
+    const check = label => {
+      const f = F('winlab-check.cmd', '@echo off\r\necho Check source: ' + label + '\r\n');
+      f.security = { owner: ADMIN_SID, protected: true, aces: [
+        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'M')] };
+      return f;
+    };
+    const dir = (name, ...children) => {
+      const d = D(name, ...children);
+      d.security = { owner: ADMIN_SID, protected: true, aces: [
+        ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+        ace(USERS_SID, 'M', true, true)] };
+      return d;
+    };
+    const envDir = dir('WinLab-Env',
+      dir('Work'), dir('ToolsA', script('winlab-report.cmd', 'ToolsA')),
+      dir('ToolsB', script('winlab-report.cmd', 'ToolsB')),
+      dir('Report Files'),
+      dir('AuditA', check('AuditA')), dir('AuditB', check('AuditB')));
+    root.children['winlab-env'] = envDir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -255,6 +286,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-access') seedAccessLab(c);
     if (WS.context && WS.context.labId === 'windows-uac') seedUacLab(c);
     if (WS.context && WS.context.labId === 'windows-services') seedServicesLab(c);
+    if (WS.context && WS.context.labId === 'windows-environment') seedEnvironmentLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -274,21 +306,24 @@ loopback                 127
   const deref = node => (node && node.fileId ? fileTable()[node.fileId] || node : node);
 
   /* ---------------- paths ---------------- */
-  const ENV = () => ({
-    SYSTEMROOT: 'C:\\Windows', WINDIR: 'C:\\Windows', SYSTEMDRIVE: 'C:', PROGRAMFILES: 'C:\\Program Files', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)',
-    PROGRAMDATA: 'C:\\ProgramData', ALLUSERSPROFILE: 'C:\\ProgramData', PUBLIC: 'C:\\Users\\Public', USERNAME: (WS.session && WS.session.user) || 'Administrator',
-    USERPROFILE: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator'), HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\' + ((WS.session && WS.session.user) || 'Administrator'),
-    APPDATA: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Roaming',
-    LOCALAPPDATA: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Local',
-    TEMP: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Local\\Temp',
-    TMP: 'C:\\Users\\' + ((WS.session && WS.session.user) || 'Administrator') + '\\AppData\\Local\\Temp',
-    COMPUTERNAME: WS.sys.name, USERDOMAIN: WS.sys.isDC() ? WS.sys.netbiosDomain() : WS.sys.name, USERDNSDOMAIN: WS.sys.view().domain ? WS.sys.view().domain.toUpperCase() : undefined,
-    LOGONSERVER: '\\\\' + WS.sys.name, OS: 'Windows_NT', NUMBER_OF_PROCESSORS: '4', PROCESSOR_ARCHITECTURE: 'AMD64',
-    COMSPEC: 'C:\\Windows\\system32\\cmd.exe', PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
-    PATH: 'C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\;C:\\Windows\\System32\\OpenSSH\\'
-  });
-  /** Expand %VAR% (cmd) style environment variables. */
-  const expandEnv = str => String(str).replace(/%([^%]+)%/g, (m, k) => { const v = ENV()[k.toUpperCase()]; return v != null ? v : m; });
+  const ENV = identity => {
+    if (WS.env) {
+      const built = WS.env.build(identity || currentIdentity() || WS.session);
+      const out = { ...built };
+      // Internal callers historically read upper-case keys.
+      for (const [k, v] of Object.entries(built)) if (!(k.toUpperCase() in out)) out[k.toUpperCase()] = v;
+      return out;
+    }
+    return {};
+  };
+  /** Expand %VAR% against an explicit process environment when given. */
+  const expandEnv = (str, env) => {
+    const source = env || ENV();
+    return String(str).replace(/%([^%]+)%/g, (m, k) => {
+      const key = Object.keys(source).find(x => x.toUpperCase() === k.toUpperCase());
+      return key ? source[key] : m;
+    });
+  };
 
   /** parse('..\\x', 'C:\\Users') -> { drive: 'C', parts: ['x'] }  (also accepts / separators) */
   function parse(path, cwd) {
