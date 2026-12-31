@@ -4,7 +4,7 @@
 
 ## 实验环境
 
-SERVER01，Windows Server 2025（桌面体验），工作组成员，不是域控制器。使用 Windows PowerShell 5.1 的 64 位版本。LabAdmin 为本地管理员，Alice、Bob 为普通本地用户。另预置普通账户 SamStudent，专用于修改实验。所有账户及密码均为隔离环境中的教学数据。
+WS01，Windows 11 Pro，工作组成员，不是域控制器。使用 Windows PowerShell 5.1 的 64 位版本。labadmin 为本地管理员，alice、bob 为普通本地用户。另预置普通账户 SamStudent（全名 SAM Training Account），专用于修改实验；调查任务另有 MaintAdmin、MaintSvc、OldMaint、HelpDesk 等预置账户，不要修改它们。实验另提供 SAM Inspector（`sam-inspector`）教学观察器，只展示账户记录字段与 CredentialPresent，不显示密码或 Hash。所有账户及密码均为隔离环境中的教学数据，凭据见实验凭据面板。
 
 本课延续 Lab 01 的账户管理、Lab 02 的 SID、Lab 08 的注册表和 Lab 13 的访问令牌。命令输出均为教学示例，SID、时间和本地化文字以实际环境为准。需要管理员权限的操作会单独说明。
 
@@ -14,7 +14,7 @@ SERVER01，Windows Server 2025（桌面体验），工作组成员，不是域�
 
 Windows 需要一个持久化的账户数据库，保存本地用户、组及其账户属性。SAM（Security Accounts Manager，安全账户管理器）负责管理这些本地安全主体的信息。SAM 既可以指账户管理子系统，也常被用于指其持久化数据库；阅读技术资料时需要结合上下文判断。
 
-打开「服务器管理器 → 工具 → 计算机管理 → 系统工具 → 本地用户和组 → 用户」。双击 SamStudent，观察常规选项卡中的全名、描述、账户已禁用等字段。再切换到「隶属于」选项卡，观察账户所在的本地组。
+打开「计算机管理 → 系统工具 → 本地用户和组 → 用户」（compmgmt.msc），或直接运行 lusrmgr.msc。双击 SamStudent，观察常规选项卡中的全名、描述、账户已禁用等字段。再切换到「隶属于」选项卡，观察账户所在的本地组。
 
 在普通 PowerShell 中执行：
 
@@ -111,7 +111,7 @@ $before -eq $after
 
 Windows 本地密码身份验证涉及 NT 密码散列等凭据材料。NT Hash 是对密码的 UTF-16LE 表示计算 MD4 所得的 16 字节值；它不是可逆加密，也不是一次登录时发送的 NTLM 挑战响应。SAM 中的凭据材料还受到额外的存储保护。现代系统不应被假定一定保存 LM Hash。
 
-本课不读取真实凭据材料。使用教学观察器展示两个虚构账户记录的字段：Name、SID、Enabled、PasswordLastSet、CredentialPresent。观察器不得显示真实密码或可复用的凭据。
+本课不读取真实凭据材料。打开 `sam-inspector` 教学观察器，查看账户记录字段：Name、RID、Enabled、CredentialPresent、PasswordLastSet、SID。观察器不显示真实密码或可复用的凭据。先在提升窗口尝试用弱密码（如 `123`）重置 SamStudent，记录密码策略拒绝；再用符合策略的实验密码重置。
 
 管理员通过「计算机管理 → 本地用户和组 → 用户 → SamStudent → 设置密码」可以重置教学账户密码。注意界面关于加密文件、保存的凭据等可能受影响的警告。管理员重置密码与用户提供旧密码进行密码更改是不同操作。
 
@@ -148,7 +148,7 @@ Get-LocalUser -Name SamStudent | Select-Object Name,Enabled,SID
 在普通命令提示符中尝试建立一个新的本地登录上下文：
 
 ```cmd
-runas /user:SERVER01\SamStudent cmd.exe
+runas /user:WS01\SamStudent cmd.exe
 ```
 
 - `/user:`：指定登录账户，此处明确使用本机账户命名空间。
@@ -198,7 +198,7 @@ Get-CimInstance -ClassName Win32_ComputerSystem |
 - `Domain`：在工作组计算机上可能返回工作组名称，不能仅凭这个字段判断加入域。
 - `DomainRole`：计算机角色的数值属性。
 
-本实验为工作组环境。`SERVER01\Alice` 明确表示本机账户；在支持该写法的登录界面中，`.\Alice` 也表示本机账户。域环境中的 `CORP\Alice` 则指向另一个账户命名空间。两者即使名称和密码相同，也不是同一个安全主体。
+本实验为工作组环境。`WS01\alice` 明确表示本机账户；在支持该写法的登录界面中，`.\Alice` 也表示本机账户。域环境中的 `CORP\Alice` 则指向另一个账户命名空间。两者即使名称和密码相同，也不是同一个安全主体。
 
 成员服务器仍有本地 SAM，同时可以使用域账户。域账户由 AD DS 管理，不能把域用户数据库理解为每台成员机 SAM 的副本。域控制器正常运行时的账户管理以 AD DS 为中心，不提供普通成员机那样的本地用户和组管理；目录服务还原模式账户属于特殊情况。
 
@@ -210,7 +210,7 @@ Get-CimInstance -ClassName Win32_ComputerSystem |
 
 场景：管理员发现服务器上有多个名称相似的维护账户，需要判断哪些账户仍然启用、哪些具有管理员组成员关系、哪些只是普通账户。你只负责调查，不修改账户。
 
-预置数据由环境生成：一个改名的内置管理员账户、一个启用的普通维护账户、一个禁用的旧维护账户，以及一个普通名称但属于 Administrators 的账户。不要根据名称猜测权限。
+预置数据由环境生成：一个改名的内置管理员账户（RID 500，工作站上禁用）、一个启用的普通维护账户 MaintSvc、一个禁用的旧维护账户 OldMaint，以及一个普通名称但属于 Administrators 的账户 HelpDesk。不要根据名称猜测权限。
 
 使用本课命令及计算机管理，填写报告：
 

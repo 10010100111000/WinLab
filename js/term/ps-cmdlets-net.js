@@ -1180,6 +1180,8 @@
       for (const n of p.Name || p.SID || ['*']) {
         const hits = WS.sam.users().filter(u => wild(n, p.SID && !p.Name ? u.sid : u.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n);
+        if (WS.sam.note) hits.forEach(u => WS.sam.note('get-localuser', u.name, true,
+          { targetSid: u.sid, targetEnabled: !!u.enabled }));
         hits.forEach(u => ctx.out(userObj(u)));
       }
     } });
@@ -1245,11 +1247,13 @@
     } });
   memberCmd('Add-LocalGroupMember', true);
   memberCmd('Remove-LocalGroupMember', false);
-  cmdlet({ name: 'Get-LocalGroupMember', module: LA, version: '1.0.0.0', params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { pos: 1 } },
+  cmdlet({ name: 'Get-LocalGroupMember', module: LA, version: '1.0.0.0', params: { Group: { pos: 0, alias: ['Name'] }, SID: {}, Member: { pos: 1 } },
     async process(ctx, p) {
       await dcCheck(ctx);
-      const g = WS.sam.group(toStr(p.Group));
-      if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
+      const g = WS.sam.group(toStr(p.SID || p.Group));
+      if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.SID || p.Group} was not found.` }, p.SID || p.Group);
+      if (WS.sam.note) WS.sam.note('get-localgroupmember', g.name, true,
+        { targetSid: g.sid, bySid: !!p.SID, memberSids: [...(g.memberSids || [])] });
       for (const m of g.members) {
         if (p.Member && !wild(p.Member, m)) continue;
         const isGroup = !!WS.sam.group(m) || /^NT AUTHORITY\\/i.test(m);

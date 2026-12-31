@@ -17,6 +17,7 @@ import { DACL_LAB_CHECK, checkDaclLab } from '../validation/DaclLabCheck';
 import { SACL_LAB_CHECK, checkSaclLab } from '../validation/SaclLabCheck';
 import { INHERIT_LAB_CHECK, checkInheritLab } from '../validation/InheritLabCheck';
 import { MIC_LAB_CHECK, checkMicLab } from '../validation/MicLabCheck';
+import { SAM_LAB_CHECK, checkSamLab } from '../validation/SamLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -492,6 +493,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(SACL_LAB_CHECK)) registry.registerCheckHandler(SACL_LAB_CHECK, checkSaclLab, 'local-sam');
   if (!registry.getCheckHandler(INHERIT_LAB_CHECK)) registry.registerCheckHandler(INHERIT_LAB_CHECK, checkInheritLab, 'local-sam');
   if (!registry.getCheckHandler(MIC_LAB_CHECK)) registry.registerCheckHandler(MIC_LAB_CHECK, checkMicLab, 'local-sam');
+  if (!registry.getCheckHandler(SAM_LAB_CHECK)) registry.registerCheckHandler(SAM_LAB_CHECK, checkSamLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

@@ -2552,3 +2552,133 @@ test('Lab 19 MIC', async ({ page }) => {
   expect(out).toContain('Medium report');
   await check(page, 'complete');
 });
+
+/* Lab 20 expected values per Microsoft SAM behaviour: local account
+ * SID = machine account-domain SID + RID (500 built-in Administrator,
+ * 501 Guest, custom >= 1000); built-in groups live in S-1-5-32
+ * (Administrators 544); rename/password-reset keep the SID; a
+ * disabled account fails new logons (1331) but existing tokens keep
+ * working; HKLM\SAM is SYSTEM-only on a running system while account
+ * APIs enumerate normally; config\SAM hive file is locked.
+ * [SAM / LocalAccounts cmdlets / well-known SIDs] */
+test('Lab 20 SAM', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-sam');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runasCmd = async (password: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\SamStudent "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill(password);
+    await psWin.locator('.term-kbd').press('Enter');
+  };
+
+  // Task 1: two interfaces, same account record
+  let out = await runPs(page, 'Get-LocalUser -Name SamStudent | Format-List Name,FullName,Description,Enabled,SID,PasswordLastSet,LastLogon');
+  expect(out).toContain('SAM Training Account');
+  expect(out).toMatch(/S-1-5-21-\d+-\d+-\d+-\d+/);
+  out = await runPs(page, 'net user SamStudent');
+  expect(out).toMatch(/Account active\s+Yes/);
+  expect(out).toContain('Users');
+  await check(page, 'Task 2');
+
+  // Task 2: protected hive denied, metadata visible, API works
+  out = await runPs(page, 'reg query HKLM\\SAM');
+  expect(out).toMatch(/denied/i);
+  out = await runPs(page, 'Get-Item -LiteralPath "$env:SystemRoot\\System32\\config\\SAM" -Force | Select-Object FullName,Length,LastWriteTime,Attributes');
+  expect(out).toContain('SAM');
+  expect(out).toContain('262144');
+  out = await runPs(page, "Get-Content -LiteralPath 'C:\\Windows\\System32\\config\\SAM'");
+  expect(out).toMatch(/denied|being used by another process/i);
+  await check(page, 'Task 3');
+
+  // Task 3: RID/rename, group by SID
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, "reg query HKLM\\SAM; Get-LocalUser | Select-Object Name,SID,Enabled; Get-LocalGroupMember -SID 'S-1-5-32-544'");
+  expect(out).toMatch(/denied/i);
+  expect(out).toContain('MaintAdmin');
+  expect(out).toMatch(/-500/);
+  expect(out).toContain('HelpDesk');
+  out = await runIn(elevWin, '$before = (Get-LocalUser -Name SamStudent).SID.Value; Rename-LocalUser -Name SamStudent -NewName SamStudent2; $after = (Get-LocalUser -Name SamStudent2).SID.Value; $before -eq $after; Rename-LocalUser -Name SamStudent2 -NewName SamStudent; (Get-LocalUser -Name SamStudent).SID.Value -eq $before');
+  expect(out).toContain('True');
+  await check(page, 'Task 4');
+
+  // Task 4: inspector, weak password rejected, reset keeps SID
+  await runPs(page, 'sam-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'SAM Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('CredentialPresent');
+  await expect(inspector).toContainText('SamStudent');
+  out = await runIn(elevWin, "$weak = ConvertTo-SecureString '123' -AsPlainText -Force; Set-LocalUser -Name SamStudent -Password $weak");
+  expect(out).toMatch(/password/i);
+  out = await runIn(elevWin, "$pw = ConvertTo-SecureString 'SamLab2026!' -AsPlainText -Force; Set-LocalUser -Name SamStudent -Password $pw; Get-LocalUser -Name SamStudent | Select-Object SID,PasswordLastSet");
+  expect(out).toMatch(/S-1-5-21-\d+-\d+-\d+-\d+/);
+  await check(page, 'Task 5');
+
+  // Task 5: disable blocks new logon (1331), enable restores
+  out = await runIn(elevWin, 'Disable-LocalUser -Name SamStudent; Get-LocalUser -Name SamStudent | Select-Object Name,Enabled,SID');
+  expect(out).toContain('False');
+  await runasCmd('SamLab2026!', 'SamDisabled');
+  await expect(psWin).toContainText('1331', { timeout: 30_000 });
+  out = await runIn(elevWin, 'Enable-LocalUser -Name SamStudent');
+  await runasCmd('SamLab2026!', 'SamWin1');
+  await expect(termWindow(page, 'SamWin1')).toBeVisible({ timeout: 30_000 });
+  const samWin1 = await markWindow(page, 'SamWin1', 'sam-win1');
+  await typeInWin(samWin1, 'whoami /user');
+  await expect(samWin1).toContainText(/samstudent/i, { timeout: 30_000 });
+  await check(page, 'Task 6');
+
+  // Task 6: existing token survives disable; new logon fails
+  await typeInWin(samWin1, 'whoami /all');
+  await expect(samWin1).toContainText(/S-1-5-21-/, { timeout: 30_000 });
+  out = await runIn(elevWin, 'Disable-LocalUser -Name SamStudent');
+  await typeInWin(samWin1, 'whoami /user');
+  await expect(samWin1).toContainText(/samstudent/i, { timeout: 30_000 });
+  await runasCmd('SamLab2026!', 'SamDisabled2');
+  await expect(psWin).toContainText('1331', { timeout: 30_000 });
+  out = await runIn(elevWin, 'Enable-LocalUser -Name SamStudent; Get-LocalUser -Name SamStudent | Select-Object Name,Enabled');
+  expect(out).toContain('True');
+  await check(page, 'Task 7');
+
+  // Task 7: workgroup boundary
+  out = await runPs(page, "Get-CimInstance -ClassName Win32_ComputerSystem | Select-Object Name,Domain,PartOfDomain,DomainRole; Get-LocalGroupMember -SID 'S-1-5-32-544'");
+  expect(out).toContain('WS01');
+  expect(out).toContain('False');
+  expect(out).toContain('HelpDesk');
+  await check(page, 'Task 8');
+
+  // Task 8: investigate fixture accounts, two interfaces
+  out = await runPs(page, 'Get-LocalUser | Select-Object Name,SID,Enabled,PasswordLastSet');
+  expect(out).toContain('MaintAdmin');
+  expect(out).toContain('OldMaint');
+  expect(out).toContain('MaintSvc');
+  out = await runPs(page, 'net user OldMaint; net user HelpDesk');
+  expect(out).toMatch(/Account active\s+No/);
+  expect(out).toContain('Administrators');
+  await check(page, 'Task 9');
+
+  // Task 9: restore preset password, fixture intact
+  out = await runIn(elevWin, "$pw = ConvertTo-SecureString 'WinLab2026!' -AsPlainText -Force; Set-LocalUser -Name SamStudent -Password $pw; Get-LocalUser -Name SamStudent | Select-Object Name,Enabled,SID");
+  expect(out).toContain('True');
+  await check(page, 'complete');
+});

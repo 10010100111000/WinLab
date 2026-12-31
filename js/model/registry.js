@@ -202,6 +202,8 @@
     if (accessAllowed(path, right, opts)) return;
     const state = ensureState();
     audit(state, action || right, path, name, false);
+    if (WS.sam && WS.sam.note && /^HKLM\\(SAM|SECURITY)(\\|$)/i.test(norm(path)))
+      WS.sam.note('registry-hive-denied', norm(path), false);
     publish();
     const error = new Error('Access is denied.');
     error.code = 'AccessDenied';
@@ -467,6 +469,18 @@
     const cv = 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
     seeding = true; // before any getValue: it re-enters via ensureState
     try {
+      // SAM/SECURITY hives: SYSTEM-only, protected, no inheritance —
+      // even an elevated administrator cannot enumerate HKLM\SAM on a
+      // running system; account APIs are the authorised interface.
+      for (const hive of ['SAM', 'SECURITY']) {
+        if (!state.machine[hive.toLowerCase()]) {
+          state.machine[hive.toLowerCase()] = {
+            path: hive, values: {},
+            security: { owner: SYSTEM_SID, protected: true,
+              aces: [{ sid: SYSTEM_SID, type: 'allow', rights: ['FullControl'] }] }
+          };
+        }
+      }
       if (state.seeded && getValue(cv, 'UBR')) return;
       const m = WS.kvm && WS.kvm.machine ? WS.kvm.machine() : null;
       const ws = !!m && (m.kind === 'windows-workstation' || m.osProfileId === 'windows-11-workstation');

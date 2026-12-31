@@ -43,7 +43,14 @@ export const LabCredentialSpecSchema = z.object({
   note: z.string().optional(),
   /** Seed this account into the local Administrators group. The first
    * credential for a machine is the preset admin when none is flagged. */
-  administrator: z.boolean().optional()
+  administrator: z.boolean().optional(),
+  /** SAM record fields seeded with the account (Lab 20 fixtures). */
+  fullName: z.string().optional(),
+  description: z.string().optional(),
+  enabled: z.boolean().optional(),
+  /** Rename the built-in account with this RID to `username` instead of
+   * creating a new account (Lab 20: renamed RID 500 administrator). */
+  builtInRid: z.number().int().positive().optional()
 });
 
 /** Preset local SAM group seeded with the machine (members by username). */
