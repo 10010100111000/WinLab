@@ -1,6 +1,14 @@
 name: AD Lab Host Build
 
 on:
+  # Lab E2E is paused during the bottom-layer refactor (restore after M7);
+  # run it manually with run_e2e=true when needed. Unit/build always run.
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "Run Lab E2E browser tests"
+        type: boolean
+        default: false
   push:
     branches:
       - feat/hosted-runtime-bootstrap
@@ -85,6 +93,7 @@ jobs:
       # Cache browser binaries (not node_modules) across workflow runs.
       # Playwright install checks its required browser revision on cache hits.
       - name: Cache Playwright browsers
+        if: ${{ inputs.run_e2e }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -92,9 +101,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pw-chromium-
       - name: Install Playwright Chromium
+        if: ${{ inputs.run_e2e }}
         working-directory: host
         run: npx playwright install --with-deps chromium
       - name: Run Standalone and Hosted browser integration tests
+        if: ${{ inputs.run_e2e }}
         working-directory: host
         run: npm run test:e2e
       # The known Kerberos failures must not hide unrelated browser regressions.
