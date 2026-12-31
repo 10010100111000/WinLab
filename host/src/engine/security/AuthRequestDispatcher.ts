@@ -2,7 +2,8 @@ import { interactiveGroups } from './InteractiveLogonPolicy';
 import type { LabRepository } from '../../storage/LabRepository';
 import type { DirectoryAuthenticationEngine, DirectoryAuthSession } from '../directory/DirectoryAuthenticationEngine';
 import type { KerberosTicketCacheService } from '../protocol/KerberosTicketCacheService';
-import type { MachineSamEngine } from '../machine/MachineSamEngine';
+import { LocalSamError, type MachineSamEngine } from '../machine/MachineSamEngine';
+import type { LocalSamGroupRecord } from '../../types';
 import type { InteractiveLogonEngine } from './InteractiveLogonEngine';
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from './LsassSessionEngine';
 
@@ -51,13 +52,19 @@ async function finishDomainLogon(ctx: AuthDispatcherContext, session: DirectoryA
     const { runtimeState } = await ctx.repository.getLab(labId);
     const controller = Object.values(runtimeState.domainControllers).some(dc =>
       dc.machineId === machineId && dc.promotionState === 'active');
-    const sam = runtimeState.machines[machineId]?.localSam;
-    if (!controller && !sam) {
-      ctx.sendResponse({ ok: false, error: { code: 'SamNotInitialized', message: 'Local SAM is not initialized.', retryable: false } });
-      return true;
+    // Local alias groups come from the SAM hive container (the authority),
+    // never from the read-time localSam projection on the lab record.
+    let aliases: LocalSamGroupRecord[] | null = null;
+    if (!controller) {
+      try {
+        aliases = (await ctx.machineSamEngine.getProjection(labId, machineId)).groups;
+      } catch (error) {
+        if (!(error instanceof LocalSamError) || error.code !== 'SamNotInitialized') throw error;
+        ctx.sendResponse({ ok: false, error: { code: 'SamNotInitialized', message: 'Local SAM is not initialized.', retryable: false } });
+        return true;
+      }
     }
-    const tokenSids = interactiveGroups(session.principalSid, session.tokenSids,
-      controller ? null : Object.values(sam!.groups));
+    const tokenSids = interactiveGroups(session.principalSid, session.tokenSids, aliases);
     const decision = ctx.lsassSessionEngine.interactivePolicy.evaluate(machineId, tokenSids, controller);
     if (!decision.ok) {
       ctx.sendResponse({ ok: false, error: { code: decision.code, message: decision.message, retryable: false } });

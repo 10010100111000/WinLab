@@ -6,6 +6,8 @@ import nativesSource from '../../../../js/term/natives.js?raw';
 import clientSource from '../../../../js/model/directory-client.js?raw';
 import { handleAuthEngineRequest } from '../security/AuthRequestDispatcher';
 import { LsassSessionEngine } from '../security/LsassSessionEngine';
+import { MachineKernel } from '../machine/MachineKernel';
+import { MachineSamEngine } from '../machine/MachineSamEngine';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DirectoryObjectRecord, DomainState, LabRecord } from '../../types';
 import { createDefaultLab } from '../../storage/LabRepository';
@@ -146,6 +148,7 @@ describe('Kerberos KDC AS Exchange', () => {
   let network: NetworkEngine;
   let kdc: KerberosKdcEngine;
   let admin: DirectoryObjectRecord;
+  let samEngine: MachineSamEngine;
   let domain: DomainState;
 
   beforeEach(async () => {
@@ -158,6 +161,21 @@ describe('Kerberos KDC AS Exchange', () => {
     authentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => fixedNow, undefined, keyVault);
     network = new NetworkEngine(repository as any, () => fixedNow);
     kdc = new KerberosKdcEngine(repository as any, network, keyVault, () => fixedNow, globalThis.crypto, machineTrustVault);
+    // SAM authority lives in each machine's SAM hive container (M2); seed
+    // both machines and hand the engine to the auth dispatcher, mirroring
+    // LabServices production assembly.
+    const kernels = new Map<string, MachineKernel>();
+    const kernelFor = (id: string) => {
+      if (!kernels.has(id)) kernels.set(id, new MachineKernel({
+        id, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: id.toUpperCase()
+      }));
+      return kernels.get(id)!;
+    };
+    samEngine = new MachineSamEngine(repository as any, secretVault, new LsassSessionEngine(), {
+      now: () => fixedNow, policy: () => ({}), machine: kernelFor
+    });
+    await samEngine.ensureDefaultSam(labId, dcMachineId);
+    await samEngine.ensureDefaultSam(labId, clientMachineId);
 
     const bootstrap = await directory.execute(labId, dcMachineId, dcRuntimeId, 'forest.bootstrap', {
       domainDnsName: 'corp.example.test', netbiosName: 'CORP', dsrmPassword: 'DSRM-Lab-Pass!2026'
@@ -213,7 +231,7 @@ describe('Kerberos KDC AS Exchange', () => {
       let response: unknown;
       await handleAuthEngineRequest({
         identity: scope, repository, authenticationEngine: authentication,
-        kerberosTicketCacheService: service, lsassSessionEngine: lsass,
+        kerberosTicketCacheService: service, lsassSessionEngine: lsass, machineSamEngine: samEngine,
         getAuthSessionId: () => sessionId, setAuthSessionId: (id: string | null) => { sessionId = id; },
         getLdapConnection: () => null, clearLdapConnection: async () => {},
         sendResponse: (value: unknown) => { response = value; },

@@ -73,6 +73,16 @@ describe('M1 RegistryEngine authority and handles',()=>{
     expect(()=>r.createKey('HKLM\\SOFTWARE\\Test\\DeniedChild',user())).toThrow(/Access is denied/);
     const denied=r.getAudit().filter(a=>a.action==='setValue' && !a.ok);
     expect(denied).toHaveLength(1);
+    // Key operations audit the target key leaf name (Lab 08 checker matches
+    // createKey attempts by leaf name, e.g. 'Sub').
+    expect(r.getAudit()).toContainEqual(expect.objectContaining(
+      {action:'createKey',name:'DeniedChild',ok:false,principalSid:alice}));
+    r.createKey('HKLM\\SOFTWARE\\Test\\Sub',sys);
+    r.setSecurity('HKLM\\SOFTWARE\\Test\\Sub',{aces:[{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},sys);
+    r.deleteKey('HKLM\\SOFTWARE\\Test\\Sub',false,sys);
+    expect(r.getAudit()).toContainEqual(expect.objectContaining({action:'createKey',name:'Sub',ok:true}));
+    expect(r.getAudit()).toContainEqual(expect.objectContaining({action:'writeSecurity',name:'Sub',ok:true}));
+    expect(r.getAudit()).toContainEqual(expect.objectContaining({action:'deleteKey',name:'Sub',ok:true}));
     r.dispose();
   });
   it('honors deny-only group attributes during DACL authorization',()=>{

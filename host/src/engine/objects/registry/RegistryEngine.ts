@@ -13,6 +13,11 @@ const system = (userSid: string | null = null): RegistryCaller => ({ subject: SY
 const clone = <T>(value: T): T => structuredClone(value);
 function fail(code: string, message: string): never { throw Object.assign(new Error(message), { code }); }
 function fold(s: string): string { return s.toUpperCase(); }
+// Audit name for key operations is the target key leaf name; value
+// operations audit the value name. The full path stays in `path`.
+function keyLeafName(path: string): string {
+  return path.trim().replace(/\//g, '\\').replace(/\\+$/, '').split('\\').pop() ?? '';
+}
 
 /** Machine-owned registry. Persisted facts are stored only in os.registry.
  * Every public operation receives a caller token; SYSTEM is an explicit caller
@@ -158,7 +163,7 @@ export class RegistryEngine {
     return id === undefined ? undefined : { provider, id };
   }
   createKey(path: string, caller: RegistryCaller): {ok: true; path: string} {
-    return this.perform('createKey', path, '', caller, () => {
+    return this.perform('createKey', path, keyLeafName(path), caller, () => {
       const ref = this.reference(path, caller);
       if (ref.classes || ref.hive === 'users-root') fail('NotSupported', 'Cannot create this virtual registry root.');
       if (ref.hive === 'machine-root') return { ok: true as const, path };
@@ -263,7 +268,7 @@ export class RegistryEngine {
     });
   }
   deleteKey(path: string, recursive: boolean, caller: RegistryCaller): boolean {
-    return this.perform('deleteKey', path, '', caller, () => {
+    return this.perform('deleteKey', path, keyLeafName(path), caller, () => {
       const ref = this.reference(path, caller);
       if (ref.classes || ref.hive === 'users-root' || ref.hive === 'machine-root')
         fail('NotSupported','Cannot delete virtual registry roots.');
@@ -295,7 +300,7 @@ export class RegistryEngine {
     return this.descriptor(provider,id,ref.sid);
   }
   setSecurity(path: string, changes: Partial<SecurityDescriptor>, caller: RegistryCaller): SecurityDescriptor {
-    return this.perform('writeSecurity',path,'',caller,() => {
+    return this.perform('writeSecurity',path,keyLeafName(path),caller,() => {
       const ref = this.reference(path,caller);
       this.rejectRestrictedWrite(ref);
       const provider = this.provider(ref), id = provider?.locate(ref.parts);

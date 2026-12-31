@@ -2,6 +2,8 @@ import type { MachineKernel } from '../machine/MachineKernel';
 import type { LabRecord } from '../../types';
 import type { LsassSessionEngine } from './LsassSessionEngine';
 import { interactiveGroups } from './InteractiveLogonPolicy';
+import { ensureRegistryState } from '../objects/registry/RegistryEngine';
+import { loadSamFromHive } from '../sam/SamHive';
 
 interface CachedAccount {
   domainDnsName: string;
@@ -29,7 +31,10 @@ export async function cachedInteractiveLogon(machine: MachineKernel, lab: LabRec
   const state = lab.runtimeState;
   const runtime = state.machines[machine.id];
   const membership = runtime?.domainMembership;
-  if (!runtime?.localSam || membership?.phase !== 'joined' || Object.values(state.domainControllers)
+  // Alias groups come from the SAM hive container (the authority), not the
+  // read-time localSam projection on the lab record.
+  const sam = loadSamFromHive(ensureRegistryState(machine).sam);
+  if (!sam || membership?.phase !== 'joined' || Object.values(state.domainControllers)
     .some(dc => dc.machineId === machine.id && dc.promotionState === 'active')) return invalid;
   const domain = state.domains[membership.domainId]?.dnsName.toLowerCase();
   if (!domain || machine.identity.domain?.toLowerCase() !== domain) return invalid;
@@ -52,7 +57,7 @@ export async function cachedInteractiveLogon(machine: MachineKernel, lab: LabRec
   const labId = lab.metadata.id;
   const locked = resumeLogonId ? lsass.getCurrentInteractiveSession(labId, machine.id) : null;
   if (resumeLogonId && (!locked || locked.logonId !== resumeLogonId || locked.principalSid !== record.principalSid)) return invalid;
-  const tokenSids = interactiveGroups(record.principalSid, record.tokenSids, Object.values(runtime.localSam.groups));
+  const tokenSids = interactiveGroups(record.principalSid, record.tokenSids, Object.values(sam.groups));
   const decision = lsass.interactivePolicy.evaluate(machine.id, tokenSids);
   if (!decision.ok) return { ok: false, error: { code: decision.code, message: decision.message, retryable: false } };
   const session = locked ?? lsass.registerLogonSession({
