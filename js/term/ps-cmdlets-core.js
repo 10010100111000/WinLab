@@ -1464,6 +1464,235 @@
     params: { ...featOpParams, Remove: { type: 'switch' } },
     async process(ctx, p, item) { await featureOp(ctx, p, false, item && PS.typeName(item) === 'Microsoft.Windows.ServerManager.Commands.Feature' ? item : undefined); } });
 
+  /* ================================================================ scheduled tasks */
+  const TASKMOD = 'ScheduledTasks';
+  function taskObj(t) {
+    return psobj('MSFT_ScheduledTask', {
+      TaskName: t.name, TaskPath: t.path, State: t.state, Author: t.author,
+      Description: t.description, Date: new Date(t.registration.date),
+      URI: t.path + t.name, Source: WS.sys.name,
+      Principal: psobj('MSFT_TaskPrincipal', {
+        UserId: t.principal.userId, GroupId: '', LogonType: t.principal.logonType,
+        RunLevel: t.principal.runLevel, DisplayName: '', Id: 'Author'
+      }),
+      Actions: t.actions.map(a => psobj('MSFT_TaskExecAction', {
+        Execute: a.execute, Arguments: a.arguments, WorkingDirectory: a.workingDirectory, Id: ''
+      })),
+      Triggers: t.triggers.map(tr => psobj('MSFT_TaskDailyTrigger', {
+        Enabled: tr.enabled, StartBoundary: tr.at, DaysInterval: 1, Id: ''
+      })),
+      Settings: psobj('MSFT_TaskSettings', {
+        Enabled: t.settings.enabled, AllowDemandStart: t.settings.allowDemandStart,
+        MultipleInstances: t.settings.multipleInstances, StartWhenAvailable: false,
+        ExecutionTimeLimit: 'PT72H', Priority: 7
+      })
+    }, { str: t.path + t.name });
+  }
+  view('MSFT_ScheduledTask', {
+    table: { columns: [
+      { label: 'TaskPath', width: 20, value: 'TaskPath' },
+      { label: 'TaskName', width: 24, value: 'TaskName' },
+      { label: 'State', value: 'State' }
+    ] },
+    listProps: ['TaskName', 'TaskPath', 'State', 'Author', 'Description', 'Principal', 'Actions', 'Triggers', 'Settings']
+  });
+  function findTasks(ctx, p, cls) {
+    const path = p.TaskPath ? WS.tasks.normalizePath(p.TaskPath) : null;
+    if (p.TaskName) {
+      const out = [];
+      for (const n of p.TaskName) {
+        const hits = WS.tasks.list(path).filter(t => wild(n, t.name));
+        if (!hits.length && !hasWild(n)) ctx.error({
+          message: `No MSFT_ScheduledTask objects found with property 'TaskName' equal to '${n}'.  Verify the value of the property and retry.`,
+          category: 'ObjectNotFound', target: n, exception: 'CimJobException',
+          id: `CmdletizationQuery_NotFound_TaskName,Microsoft.PowerShell.Commands.${cls}Command` });
+        out.push(...hits);
+      }
+      return out;
+    }
+    return WS.tasks.list(path);
+  }
+  const taskParams = {
+    TaskName: { type: 'string[]', pos: 0, pipe: 'name' },
+    TaskPath: { type: 'string' },
+    InputObject: { type: 'object[]', pipe: 'value', accepts: v => PS.typeName(v) === 'MSFT_ScheduledTask' }
+  };
+  const taskTargets = (ctx, p, cls) => p.InputObject
+    ? toArray(p.InputObject).map(o => WS.tasks.get(getProp(o, 'TaskPath'), getProp(o, 'TaskName'))).filter(Boolean)
+    : findTasks(ctx, p, cls);
+  const taskFail = (ctx, r, cls) => ctx.error({
+    message: r.code === 'AccessDenied' ? 'Access is denied.'
+      : r.code === 'Disabled' ? 'The task is disabled.'
+      : r.code === 'NotSupported' ? r.error : r.error,
+    category: r.code === 'AccessDenied' ? 'PermissionDenied' : 'InvalidOperation',
+    target: '', exception: 'CimJobException',
+    id: `${r.code},Microsoft.PowerShell.Commands.${cls}Command` });
+  cmdlet({ name: 'Get-ScheduledTask', module: TASKMOD, synopsis: 'Gets the task definition object of a scheduled task that is registered on a local computer.',
+    params: taskParams,
+    process(ctx, p) { for (const t of taskTargets(ctx, p, 'GetScheduledTask')) ctx.out(taskObj(t)); } });
+  cmdlet({ name: 'Get-ScheduledTaskInfo', module: TASKMOD, synopsis: 'Gets the run-time information for a scheduled task.',
+    params: taskParams,
+    process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'GetScheduledTaskInfo')) ctx.out(psobj('MSFT_TaskInfo', {
+        LastRunTime: t.lastRunTime ? new Date(t.lastRunTime) : new Date(1999, 10, 30),
+        LastTaskResult: t.lastTaskResult,
+        NextRunTime: t.nextRunTime ? new Date(t.nextRunTime) : null,
+        NumberOfMissedRuns: t.numberOfMissedRuns,
+        TaskName: t.name, TaskPath: t.path
+      }));
+    } });
+  view('MSFT_TaskInfo', { listProps: ['LastRunTime', 'LastTaskResult', 'NextRunTime', 'NumberOfMissedRuns', 'TaskName', 'TaskPath'] });
+  cmdlet({ name: 'Start-ScheduledTask', module: TASKMOD, synopsis: 'Starts one or more instances of a scheduled task.',
+    params: taskParams,
+    process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'StartScheduledTask')) {
+        const r = WS.tasks.run(t.path, t.name);
+        if (!r.ok) taskFail(ctx, r, 'StartScheduledTask');
+      }
+    } });
+  cmdlet({ name: 'Stop-ScheduledTask', module: TASKMOD, synopsis: 'Stops all running instances of a scheduled task.',
+    params: taskParams,
+    process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'StopScheduledTask')) {
+        const r = WS.tasks.stop(t.path, t.name);
+        if (!r.ok && r.code !== 'NotRunning') taskFail(ctx, r, 'StopScheduledTask');
+      }
+    } });
+  cmdlet({ name: 'Enable-ScheduledTask', module: TASKMOD, synopsis: 'Enables a scheduled task.',
+    params: taskParams,
+    process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'EnableScheduledTask')) {
+        const r = WS.tasks.setEnabled(t.path, t.name, true);
+        if (!r.ok) taskFail(ctx, r, 'EnableScheduledTask'); else ctx.out(taskObj(r.task));
+      }
+    } });
+  cmdlet({ name: 'Disable-ScheduledTask', module: TASKMOD, synopsis: 'Disables a scheduled task.',
+    params: taskParams,
+    process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'DisableScheduledTask')) {
+        const r = WS.tasks.setEnabled(t.path, t.name, false);
+        if (!r.ok) taskFail(ctx, r, 'DisableScheduledTask'); else ctx.out(taskObj(r.task));
+      }
+    } });
+  cmdlet({ name: 'Unregister-ScheduledTask', module: TASKMOD, shouldProcess: true, synopsis: 'Unregisters a scheduled task.',
+    params: taskParams,
+    async process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'UnregisterScheduledTask')) {
+        if (!(await ctx.confirm('Unregister-ScheduledTask', t.path + t.name))) continue;
+        const r = WS.tasks.remove(t.path, t.name);
+        if (!r.ok) taskFail(ctx, r, 'UnregisterScheduledTask');
+      }
+    } });
+  cmdlet({ name: 'New-ScheduledTaskAction', module: TASKMOD, synopsis: 'Creates a scheduled task action.',
+    params: { Execute: { pos: 0, mandatory: true }, Argument: {}, WorkingDirectory: {} },
+    process(ctx, p) {
+      ctx.out(psobj('MSFT_TaskExecAction', {
+        Execute: p.Execute, Arguments: p.Argument || '', WorkingDirectory: p.WorkingDirectory || '', Id: ''
+      }));
+    } });
+  cmdlet({ name: 'New-ScheduledTaskTrigger', module: TASKMOD, synopsis: 'Creates a scheduled task trigger object.',
+    params: { Daily: { type: 'switch' }, At: {}, Once: { type: 'switch' }, DaysInterval: { type: 'int' } },
+    process(ctx, p) {
+      const at = p.At instanceof Date
+        ? String(p.At.getHours()).padStart(2, '0') + ':' + String(p.At.getMinutes()).padStart(2, '0')
+        : String(p.At || '09:00').replace(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i,
+          (m, h, min, ap) => String((+h % 12) + (/pm/i.test(ap || '') ? 12 : 0)).padStart(2, '0') + ':' + (min || '00'));
+      ctx.out(psobj('MSFT_TaskDailyTrigger', { Enabled: true, StartBoundary: at, DaysInterval: p.DaysInterval || 1, Id: '' }));
+    } });
+  cmdlet({ name: 'New-ScheduledTaskPrincipal', module: TASKMOD, synopsis: 'Creates an object that contains a scheduled task principal.',
+    params: { UserId: { pos: 0 }, GroupId: {}, LogonType: { type: 'enum', values: ['None', 'Password', 'S4U', 'Interactive', 'Group', 'ServiceAccount', 'InteractiveOrPassword'] },
+      RunLevel: { type: 'enum', values: ['Limited', 'Highest'] } },
+    process(ctx, p) {
+      ctx.out(psobj('MSFT_TaskPrincipal', {
+        UserId: p.UserId || '', GroupId: p.GroupId || '',
+        LogonType: p.LogonType || 'Interactive', RunLevel: p.RunLevel || 'Limited',
+        DisplayName: '', Id: 'Author'
+      }));
+    } });
+  const actionOf = o => ({
+    execute: getProp(o, 'Execute') || '', arguments: getProp(o, 'Arguments') || '',
+    workingDirectory: getProp(o, 'WorkingDirectory') || ''
+  });
+  const triggerOf = o => ({
+    type: 'Daily', at: String(getProp(o, 'StartBoundary') || '09:00').slice(0, 5),
+    enabled: getProp(o, 'Enabled') !== false
+  });
+  const principalOf = o => ({
+    userId: getProp(o, 'UserId') || '', logonType: getProp(o, 'LogonType') || 'Interactive',
+    runLevel: getProp(o, 'RunLevel') || 'Limited'
+  });
+  cmdlet({ name: 'Register-ScheduledTask', module: TASKMOD, synopsis: 'Registers a scheduled task definition on a local computer.',
+    params: { TaskName: { pos: 0, mandatory: true }, TaskPath: { type: 'string' },
+      Action: { type: 'object[]' }, Trigger: { type: 'object[]' }, Principal: { type: 'object' },
+      Description: {}, Force: { type: 'switch' } },
+    process(ctx, p) {
+      const r = WS.tasks.register({
+        name: p.TaskName, path: p.TaskPath || '\\',
+        principal: p.Principal ? principalOf(p.Principal)
+          : { userId: WS.sys.name + '\\' + (WS.session ? WS.session.user : ''), logonType: 'Interactive', runLevel: 'Limited' },
+        triggers: toArray(p.Trigger || []).map(triggerOf),
+        actions: toArray(p.Action || []).map(actionOf),
+        description: p.Description || '',
+        settings: { enabled: true, allowDemandStart: true, multipleInstances: 'IgnoreNew' }
+      }, { force: !!p.Force });
+      if (!r.ok) { taskFail(ctx, r, 'RegisterScheduledTask'); return; }
+      ctx.out(taskObj(r.task));
+    } });
+  cmdlet({ name: 'Set-ScheduledTask', module: TASKMOD, synopsis: 'Modifies a scheduled task.',
+    params: { ...taskParams, Action: { type: 'object[]' }, Trigger: { type: 'object[]' },
+      Principal: { type: 'object' }, Description: {} },
+    process(ctx, p) {
+      for (const t of taskTargets(ctx, p, 'SetScheduledTask')) {
+        const patch = {};
+        if (p.Action) patch.actions = toArray(p.Action).map(actionOf);
+        if (p.Trigger) patch.triggers = toArray(p.Trigger).map(triggerOf);
+        if (p.Principal) patch.principal = principalOf(p.Principal);
+        if (p.Description != null) patch.description = p.Description;
+        const r = WS.tasks.update(t.path, t.name, patch);
+        if (!r.ok) taskFail(ctx, r, 'SetScheduledTask'); else ctx.out(taskObj(r.task));
+      }
+    } });
+  cmdlet({ name: 'New-Object', module: UTIL, synopsis: 'Creates an instance of a Microsoft .NET Framework or COM object.',
+    params: { TypeName: { pos: 0 }, ComObject: {}, ArgumentList: { type: 'object[]' } },
+    process(ctx, p) {
+      if (p.ComObject && /^Schedule\.Service$/i.test(p.ComObject)) {
+        const folderObj = path => psobj('System.__ComObject', { Path: path }, {
+          str: 'System.__ComObject',
+          methods: {
+            GetTask(...args) {
+              const t = WS.tasks.get(path, toStr(args[0]));
+              if (!t) throw new Error('The system cannot find the file specified. (Exception from HRESULT: 0x80070002)');
+              return psobj('System.__ComObject', { Name: t.name, Path: t.path + t.name, Enabled: t.settings.enabled, State: t.state }, {
+                str: 'System.__ComObject',
+                methods: {
+                  GetSecurityDescriptor(...args) {
+                    if (Number(args[0]) !== 4) throw new Error('Only DACL_SECURITY_INFORMATION (4) is supported.');
+                    return WS.tasks.sddl(t.path, t.name);
+                  },
+                  Run() { const r = WS.tasks.run(t.path, t.name); if (!r.ok) throw new Error(r.error); }
+                }
+              });
+            },
+            GetTasks() { return WS.tasks.list(path).map(t => t.name); }
+          }
+        });
+        ctx.out(psobj('System.__ComObject', {}, {
+          str: 'System.__ComObject',
+          methods: {
+            Connect() {},
+            GetFolder(...args) { return folderObj(WS.tasks.normalizePath(toStr(args[0] || '\\'))); }
+          }
+        }));
+        return;
+      }
+      ctx.error({
+        message: p.ComObject
+          ? `Retrieving the COM class factory for component with CLSID {00000000-0000-0000-0000-000000000000} failed due to the following error: 80040154 Class not registered.`
+          : `Cannot find type [${p.TypeName}]: verify that the assembly containing this type is loaded.`,
+        category: 'NotSpecified', target: '', exception: 'COMException',
+        id: 'NewObjectCOMException,Microsoft.PowerShell.Commands.NewObjectCommand' });
+    } });
+
   /* ================================================================ event logs */
   const LOGNAME = l => WS.evt.logNames().find(x => x.toLowerCase() === String(l).toLowerCase());
   function eventObj(e, log) {

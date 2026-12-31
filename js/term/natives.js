@@ -2855,6 +2855,150 @@ MOUNTVOL drive: /S
     return fail((r.code === 'PathNotFound' ? 'The system cannot find the file specified.' : r.code === 'InUse' ? 'The volume mount point already exists.' : r.error) + '\n');
   });
 
+  /* ================================================================ schtasks */
+  defineNative('schtasks', (argv, io) => {
+    const T = WS.tasks;
+    const args = argv.slice();
+    const verb = (args.shift() || '').toLowerCase().replace(/^\//, '');
+    const opt = name => {
+      const i = args.findIndex(a => lc(a) === '/' + name);
+      return i >= 0 ? args[i + 1] : null;
+    };
+    const flag = name => args.some(a => lc(a) === '/' + name);
+    const err = msg => { io.writeLine('ERROR: ' + msg); return 1; };
+    const fmtTime = iso => {
+      if (!iso) return 'N/A';
+      const d = new Date(iso);
+      let h = d.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+      return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()} ${h}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${ap}`;
+    };
+    const tn = opt('tn');
+    const resolve = () => {
+      if (!tn) return null;
+      const s = T.splitFull(tn.startsWith('\\') ? tn : '\\' + tn);
+      return T.get(s.path, s.name);
+    };
+    if (verb === 'query') {
+      if (flag('xml')) {
+        const task = resolve();
+        if (!task) return err('The system cannot find the file specified.');
+        io.writeLine(T.toXml(task.path, task.name));
+        return 0;
+      }
+      const tasks = tn ? [resolve()].filter(Boolean) : T.list();
+      if (tn && !tasks.length) return err('The system cannot find the file specified.');
+      const fo = (opt('fo') || 'TABLE').toUpperCase();
+      if (fo === 'LIST') {
+        for (const t of tasks) {
+          const a = t.actions[0] || {};
+          const rows = [
+            ['Folder', t.path.replace(/\\$/, '') || '\\'],
+            ['HostName', WS.sys.name],
+            ['TaskName', t.path + t.name],
+            ['Next Run Time', fmtTime(t.nextRunTime)],
+            ['Status', t.state],
+            ['Logon Mode', t.principal.logonType === 'Interactive' ? 'Interactive only'
+              : t.principal.logonType === 'ServiceAccount' ? 'Interactive/Background' : t.principal.logonType],
+            ['Last Run Time', t.lastRunTime ? fmtTime(t.lastRunTime) : '11/30/1999 12:00:00 AM'],
+            ['Last Result', String(t.lastTaskResult)],
+            ['Author', t.author],
+            ['Task To Run', (a.execute + ' ' + a.arguments).trim()],
+            ['Start In', a.workingDirectory],
+            ['Comment', t.description || ''],
+            ['Scheduled Task State', t.settings.enabled ? 'Enabled' : 'Disabled'],
+            ['Idle Time', 'Disabled'],
+            ['Power Management', ''],
+            ['Run As User', t.principal.userId],
+            ['Delete Task If Not Rescheduled', 'Disabled'],
+            ['Stop Task If Runs X Hours and X Mins', '72:00:00'],
+            ['Schedule', (t.triggers[0] && t.triggers[0].enabled) ? 'Scheduling data is not available in this format.' : 'Disabled'],
+            ['Schedule Type', t.triggers[0] ? 'Daily' : 'One Time Only'],
+            ['Start Time', t.triggers[0] ? fmtTime(new Date(new Date().setHours(...(t.triggers[0].at || '09:00').split(':').map(Number), 0, 0)).toISOString()) : 'N/A'],
+            ['Start Date', fmtTime(new Date().toISOString()).split(' ')[0]],
+            ['End Date', 'N/A'],
+            ['Days', 'Every 1 day(s)'],
+            ['Months', ''],
+            ['Repeat: Every', 'Disabled'],
+            ['Repeat: Until: Time', 'Disabled'],
+            ['Repeat: Until: Duration', 'Disabled'],
+            ['Repeat: Stop If Still Running', 'Disabled']
+          ];
+          if (!flag('v')) rows.splice(8);
+          for (const [k, v] of rows) io.writeLine((k + ':').padEnd(38) + v);
+          io.writeLine('');
+        }
+        return 0;
+      }
+      if (fo === 'CSV') {
+        io.writeLine('"TaskName","Next Run Time","Status"');
+        for (const t of tasks) io.writeLine(`"${t.path + t.name}","${fmtTime(t.nextRunTime)}","${t.state}"`);
+        return 0;
+      }
+      const folders = [...new Set(tasks.map(t => t.path))];
+      for (const folder of folders) {
+        io.writeLine('');
+        io.writeLine('Folder: ' + (folder.replace(/\\$/, '') || '\\'));
+        io.writeLine('TaskName'.padEnd(40) + 'Next Run Time'.padEnd(23) + 'Status');
+        io.writeLine('='.repeat(40) + ' ' + '='.repeat(22) + ' ' + '='.repeat(15));
+        for (const t of tasks.filter(x => x.path === folder))
+          io.writeLine(t.name.padEnd(40) + fmtTime(t.nextRunTime).padEnd(23) + t.state);
+      }
+      io.writeLine('');
+      return 0;
+    }
+    if (verb === 'run' || verb === 'end' || verb === 'delete' || verb === 'change') {
+      if (!tn) return err('Invalid syntax. Mandatory option \'tn\' is missing.');
+      const s = T.splitFull(tn.startsWith('\\') ? tn : '\\' + tn);
+      if (verb === 'change') {
+        if (!flag('enable') && !flag('disable')) return err('Invalid syntax. No options were specified.');
+        const r = T.setEnabled(s.path, s.name, flag('enable'));
+        if (!r.ok) return err(r.error);
+        io.writeLine(`SUCCESS: The parameters of scheduled task "${s.path + s.name}" have been changed.`);
+        return 0;
+      }
+      const r = verb === 'run' ? T.run(s.path, s.name)
+        : verb === 'end' ? T.stop(s.path, s.name)
+        : T.remove(s.path, s.name);
+      if (!r.ok) return err(r.error);
+      io.writeLine(verb === 'run'
+        ? `SUCCESS: Attempted to run the scheduled task "${s.path + s.name}".`
+        : verb === 'end'
+          ? `SUCCESS: The scheduled task "${s.path + s.name}" has been terminated successfully.`
+          : `SUCCESS: The scheduled task "${s.path + s.name}" was successfully deleted.`);
+      return 0;
+    }
+    if (verb === 'create') {
+      if (!tn || !opt('tr')) return err('Invalid syntax. Mandatory option \'tn\' or \'tr\' is missing.');
+      const s = T.splitFull(tn.startsWith('\\') ? tn : '\\' + tn);
+      const tr = opt('tr');
+      const m = tr.match(/^"?([A-Za-z]:\\[^"]+?\.exe)"?\s*(.*)$/i) || [null, tr, ''];
+      const ru = opt('ru');
+      const r = T.register({
+        name: s.name, path: s.path,
+        principal: {
+          userId: ru || (WS.session ? WS.sys.name + '\\' + WS.session.user : ''),
+          logonType: ru && /system/i.test(ru) ? 'ServiceAccount' : 'Interactive',
+          runLevel: (opt('rl') || '').toUpperCase() === 'HIGHEST' ? 'Highest' : 'Limited'
+        },
+        triggers: [{ type: 'Daily', at: opt('st') || '09:00', enabled: true }],
+        actions: [{ execute: m[1], arguments: m[2] || '', workingDirectory: '' }],
+        settings: { enabled: true, allowDemandStart: true, multipleInstances: 'IgnoreNew' }
+      }, { force: flag('f') });
+      if (!r.ok) return err(r.code === 'AlreadyExists'
+        ? `The task "${s.path + s.name}" already exists. Use /F to overwrite.` : r.error);
+      io.writeLine(`SUCCESS: The scheduled task "${s.path + s.name}" has successfully been created.`);
+      return 0;
+    }
+    io.writeLine('SCHTASKS /parameter [arguments]');
+    io.writeLine('    /Create         Creates a new scheduled task.');
+    io.writeLine('    /Delete         Deletes the scheduled task(s).');
+    io.writeLine('    /Query          Displays all scheduled tasks.');
+    io.writeLine('    /Change         Changes the properties of scheduled task.');
+    io.writeLine('    /Run            Runs the scheduled task on demand.');
+    io.writeLine('    /End            Stops the currently running scheduled task.');
+    return verb ? 1 : 0;
+  });
+
   /* ================================================================ launchers */
   const LAUNCH = [
     ['notepad', 'notepad', 'Notepad'], ['servermanager', 'servermanager', 'Server Manager'], ['services.msc', 'services', 'Services'], ['sysdm.cpl', 'sysdm', 'System Properties'],

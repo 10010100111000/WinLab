@@ -19,7 +19,8 @@ export const DESKTOP_STYLESHEETS: readonly string[] = [
   'css/apps/control.css',
   'css/apps/edge.css',
   'css/apps/inetmgr.css',
-  'css/apps/terminal.css'
+  'css/apps/terminal.css',
+  'css/apps/taskschd.css'
 ];
 
 export const DESKTOP_SCRIPTS: readonly string[] = [
@@ -53,6 +54,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/model/gpo.js',
   'js/model/gpo-report.js',
   'js/model/processes.js',
+  'js/model/scheduled-tasks.js',
   'js/model/personal.js',
   'js/model/updates.js',
   'js/model/programs.js',
@@ -106,6 +108,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/apps/explorer.js',
   'js/apps/notepad.js',
   'js/apps/regedit.js',
+  'js/apps/taskschd.js',
   'js/apps/gpmc.js',
   'js/apps/gpme.js',
   'js/apps/taskmgr.js',
