@@ -278,6 +278,9 @@
       }
       return usage();
     } catch (error) {
+      if (error && error.code === 'AccessDenied' && key
+        && /^HKLM\\(SAM|SECURITY)(\\|$)/i.test(key) && WS.sam && WS.sam.note)
+        WS.sam.note('registry-hive-denied', key, false);
       io.writeLine('ERROR: ' + (error && error.code === 'AccessDenied' ? 'Access is denied.'
         : error instanceof Error ? error.message : String(error)));
       return 1;

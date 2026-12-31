@@ -2631,17 +2631,17 @@ test('Lab 20 SAM', async ({ page }) => {
   await expect(inspector).toContainText('SamStudent');
   out = await runIn(elevWin, "$weak = ConvertTo-SecureString '123' -AsPlainText -Force; Set-LocalUser -Name SamStudent -Password $weak");
   expect(out).toMatch(/password/i);
-  out = await runIn(elevWin, "$pw = ConvertTo-SecureString 'SamLab2026!' -AsPlainText -Force; Set-LocalUser -Name SamStudent -Password $pw; Get-LocalUser -Name SamStudent | Select-Object SID,PasswordLastSet");
+  out = await runIn(elevWin, "$pw = ConvertTo-SecureString 'Reset2026!x' -AsPlainText -Force; Set-LocalUser -Name SamStudent -Password $pw; Get-LocalUser -Name SamStudent | Select-Object SID,PasswordLastSet");
   expect(out).toMatch(/S-1-5-21-\d+-\d+-\d+-\d+/);
   await check(page, 'Task 5');
 
   // Task 5: disable blocks new logon (1331), enable restores
   out = await runIn(elevWin, 'Disable-LocalUser -Name SamStudent; Get-LocalUser -Name SamStudent | Select-Object Name,Enabled,SID');
   expect(out).toContain('False');
-  await runasCmd('SamLab2026!', 'SamDisabled');
+  await runasCmd('Reset2026!x', 'SamDisabled');
   await expect(psWin).toContainText('1331', { timeout: 30_000 });
   out = await runIn(elevWin, 'Enable-LocalUser -Name SamStudent');
-  await runasCmd('SamLab2026!', 'SamWin1');
+  await runasCmd('Reset2026!x', 'SamWin1');
   await expect(termWindow(page, 'SamWin1')).toBeVisible({ timeout: 30_000 });
   const samWin1 = await markWindow(page, 'SamWin1', 'sam-win1');
   await typeInWin(samWin1, 'whoami /user');
@@ -2654,7 +2654,7 @@ test('Lab 20 SAM', async ({ page }) => {
   out = await runIn(elevWin, 'Disable-LocalUser -Name SamStudent');
   await typeInWin(samWin1, 'whoami /user');
   await expect(samWin1).toContainText(/samstudent/i, { timeout: 30_000 });
-  await runasCmd('SamLab2026!', 'SamDisabled2');
+  await runasCmd('Reset2026!x', 'SamDisabled2');
   await expect(psWin).toContainText('1331', { timeout: 30_000 });
   out = await runIn(elevWin, 'Enable-LocalUser -Name SamStudent; Get-LocalUser -Name SamStudent | Select-Object Name,Enabled');
   expect(out).toContain('True');

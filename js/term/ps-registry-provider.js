@@ -8,6 +8,9 @@
   const present = v => v && v.type === 'REG_EXPAND_SZ' && WS.fs && WS.fs.expandEnv
     ? WS.fs.expandEnv(v.data) : v && v.data;
   function denied(ctx, e, target) {
+    if (e && e.code === 'AccessDenied' && WS.sam && WS.sam.note
+      && /^(HKLM[:\\])?(SAM|SECURITY)(\\|$)/i.test(String(target || '').replace(/^HKLM:/i, 'HKLM\\')))
+      WS.sam.note('registry-hive-denied', String(target).replace(/^HKLM:/i, 'HKLM\\'), false);
     ctx.error({ message: e.message, category: 'PermissionDenied', target,
       exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.RegistryProviderCommand' });
   }
