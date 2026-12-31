@@ -1998,3 +1998,201 @@ test('Lab 16 DACL', async ({ page }) => {
   await expect(alicePs).toContainText('Review document', { timeout: 30_000 });
   await check(page, 'complete');
 });
+
+/* Lab 17 expected values per Microsoft docs: file-access auditing
+ * needs BOTH the File System advanced audit subcategory
+ * {0CCE921D-69AE-11D9-BED3-505054503030} and a matching SACL audit
+ * ACE; 4656 = handle requested (success or failure), 4663 = access
+ * used (success only), 4670 = permissions changed with OldSd/NewSd;
+ * ACCESS_SYSTEM_SECURITY 0x01000000 + SeSecurityPrivilege gate SACL
+ * reads. [Audit generation / SACL access right / event 4656/4663/4670] */
+test('Lab 17 SACL', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-sacl');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasPs = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(termWindow(page, title)).toBeVisible({ timeout: 30_000 });
+    const win = await markWindow(page, title, 'sacl-' + user);
+    await typeInWin(win, 'powershell');
+    await expect(win).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+    return win;
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const openAdvanced = async () => {
+    await runPs(page, 'explorer');
+    const explorer = page.locator('.win:visible').filter({ hasText: 'This PC' }).last();
+    await expect(explorer).toBeVisible({ timeout: 30_000 });
+    const address = explorer.getByRole('textbox', { name: 'address' });
+    await address.fill('C:\\WinLab-Audit');
+    await address.press('Enter');
+    await expect(explorer.getByText('report', { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await explorer.getByText('report', { exact: true }).last().click({ button: 'right' });
+    await page.getByText(/^(Properties|属性)$/).last().click();
+    const props = page.locator('.dlg:visible, .win:visible').filter({ hasText: /Security|安全/ }).last();
+    await expect(props).toBeVisible({ timeout: 30_000 });
+    await props.getByText(/^(Security|安全)$/).first().click();
+    await props.getByRole('button', { name: /^(Advanced|高级)$/ }).click();
+    // Reading the SACL needs elevation (ACCESS_SYSTEM_SECURITY).
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first();
+    if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click();
+    const advanced = page.locator('.dlg:visible').filter({ hasText: /Advanced Security Settings|高级安全设置/ }).last();
+    await expect(advanced).toBeVisible({ timeout: 30_000 });
+    return { props, advanced };
+  };
+  const addAuditAce = async (principal: string, type: string, labels: string[]) => {
+    const { props, advanced } = await openAdvanced();
+    await advanced.getByText(/^(Auditing|审核)$/).first().click();
+    { const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first(); if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click(); }
+    await advanced.getByRole('button', { name: /^(Add|添加)$/ }).click();
+    const entry = page.locator('.dlg:visible').filter({ hasText: /Auditing Entry/ }).last();
+    await expect(entry).toBeVisible({ timeout: 30_000 });
+    await entry.getByText(/Select a principal/).click();
+    const picker = page.locator('.dlg:visible').filter({ hasText: /Select Users or Groups/ }).last();
+    await expect(picker).toBeVisible({ timeout: 30_000 });
+    await picker.locator('input[type="text"], input:not([type])').last().fill(principal);
+    await picker.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(entry).toContainText(new RegExp(principal, 'i'), { timeout: 30_000 });
+    await entry.locator('select').first().selectOption({ label: type });
+    await entry.getByText(/Show advanced permissions/).click();
+    for (const label of labels) {
+      const box = entry.locator('label').filter({ hasText: label }).locator('input[type="checkbox"]');
+      if (!(await box.isChecked())) await box.check();
+    }
+    await entry.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await advanced.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(advanced).toHaveCount(0, { timeout: 30_000 });
+    await props.getByRole('button', { name: /^(OK|确定|Cancel|取消)$/ }).last().evaluate(el => (el as HTMLElement).click());
+  };
+
+  // Task 1: alice read ok, append denied, policy off -> no events
+  const aliceWin = await runasPs('alice', 'SaclAlice');
+  let out = await runIn(aliceWin, 'whoami; Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Alice test\'');
+  expect(out).toContain('Quarterly report');
+  expect(out).toMatch(/denied/i);
+  await check(page, 'Task 2');
+
+  // Task 2: GUI audit ACE alice All RD/WD/AD; elevated Get-Acl -Audit
+  await addAuditAce('alice', 'All',
+    ['List folder / read data', 'Create files / write data', 'Create folders / append data']);
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, "$acl = Get-Acl -LiteralPath C:\\WinLab-Audit\\report.txt -Audit; $acl.Audit | Format-Table IdentityReference,FileSystemRights,AuditFlags,IsInherited -AutoSize | Out-String -Width 200");
+  expect(out).toMatch(/alice/i);
+  expect(out).toContain('ReadData, WriteData, AppendData');
+  expect(out).toContain('Success, Failure');
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Alice test\'');
+  expect(out).toContain('Quarterly report');
+  expect(out).toMatch(/denied/i);
+  await check(page, 'Task 3');
+
+  // Task 3: auditpol enable File System success+failure; alice ops; quiet
+  out = await runIn(elevWin, 'auditpol /list /subcategory:* /v; auditpol /get "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}"');
+  expect(out).toContain('0CCE921D-69AE-11D9-BED3-505054503030');
+  expect(out).toContain('No Auditing');
+  out = await runIn(elevWin, 'auditpol /set "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable; auditpol /get "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}"');
+  expect(out).toContain('Success and Failure');
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Alice test\'; Get-Content -LiteralPath C:\\WinLab-Audit\\quiet.txt');
+  expect(out).toContain('Quarterly report');
+  expect(out).toContain('Quiet document');
+  await check(page, 'Task 4');
+
+  // Task 4: read events + inspector
+  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4656,4663 } | Select-Object -First 10 TimeCreated,Id,RecordId | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toContain('4663');
+  expect(out).toContain('4656');
+  await runPs(page, 'sacl-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Audit Observer' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('Success and Failure');
+  await expect(inspector).toContainText('4663');
+  await check(page, 'Task 5');
+
+  // Task 5: bob ops, bob write ACE, alice -> Failure only
+  const bobWin = await runasPs('bob', 'SaclBob');
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Bob test\'');
+  expect(out).toContain('Quarterly report');
+  await addAuditAce('bob', 'Success',
+    ['Create files / write data', 'Create folders / append data']);
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Bob test\'');
+  expect(out).toContain('Quarterly report');
+  // edit alice ACE type to Failure via GUI
+  {
+    const { props, advanced } = await openAdvanced();
+    await advanced.getByText(/^(Auditing|审核)$/).first().click();
+    { const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first(); if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click(); }
+    await advanced.locator('tr').filter({ hasText: /alice/i }).first().click();
+    await advanced.getByRole('button', { name: /^(Edit|编辑)$/ }).click();
+    const entry = page.locator('.dlg:visible').filter({ hasText: /Auditing Entry/ }).last();
+    await expect(entry).toBeVisible({ timeout: 30_000 });
+    await entry.locator('select').first().selectOption({ label: 'Failure' });
+    await entry.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await advanced.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(advanced).toHaveCount(0, { timeout: 30_000 });
+    await props.getByRole('button', { name: /^(OK|确定|Cancel|取消)$/ }).last().evaluate(el => (el as HTMLElement).click());
+  }
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Alice test\'');
+  expect(out).toContain('Quarterly report');
+  await check(page, 'Task 6');
+
+  // Task 6: alice Get-Acl ok, -Audit denied; elevated ok
+  out = await runIn(aliceWin, 'whoami /priv; Get-Acl -LiteralPath C:\\WinLab-Audit\\report.txt | Select-Object Owner; Get-Acl -LiteralPath C:\\WinLab-Audit\\report.txt -Audit');
+  expect(out).toMatch(/unauthorized|denied/i);
+  out = await runIn(elevWin, 'whoami /priv | Select-String SeSecurityPrivilege; (Get-Acl -LiteralPath C:\\WinLab-Audit\\report.txt -Audit).Audit | Format-Table IdentityReference,AuditFlags -AutoSize | Out-String -Width 200');
+  expect(out).toContain('SeSecurityPrivilege');
+  expect(out).toMatch(/bob/i);
+  await check(page, 'Task 7');
+
+  // Task 7: SDDL + RawSecurityDescriptor SystemAcl
+  out = await runIn(elevWin, "$acl = Get-Acl -LiteralPath C:\\WinLab-Audit\\report.txt -Audit; $sddl = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All); $sddl; $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($sddl); $raw.SystemAcl | Format-List AceType,AceFlags,AccessMask,SecurityIdentifier | Out-String -Width 200");
+  expect(out).toContain('(AU;');
+  expect(out).toContain('SystemAudit');
+  await check(page, 'Task 8');
+
+  // Task 8: labadmin WRITE_DAC audit ACE, grant alice RA, 4670
+  await addAuditAce('labadmin', 'Success', ['Change permissions']);
+  out = await runIn(elevWin, "icacls C:\\WinLab-Audit\\report.txt /grant 'WS01\\Alice:(RA)'; Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4670 } | Select-Object -First 3 TimeCreated,Id,RecordId | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toContain('4670');
+  await check(page, 'Task 9');
+
+  // Task 9: practice investigation
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\practice.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\practice.txt -Value \'Alice test\'; Get-Content -LiteralPath C:\\WinLab-Audit\\quiet.txt');
+  expect(out).toContain('Practice report');
+  out = await runIn(bobWin, 'Add-Content -LiteralPath C:\\WinLab-Audit\\practice.txt -Value \'Bob test\'; Get-Content -LiteralPath C:\\WinLab-Audit\\practice.txt');
+  expect(out).toContain('Practice report');
+  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4656,4663,4670 } | Select-Object -First 15 Id,RecordId,Message | Format-List | Out-String -Width 200 | Select-String practice");
+  expect(out).toContain('practice.txt');
+  await check(page, 'Task 10');
+
+  // Task 10: restore policy off, DACL results unchanged
+  out = await runIn(elevWin, 'auditpol /set "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}" /success:disable /failure:disable; auditpol /get "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}"');
+  expect(out).toContain('No Auditing');
+  out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Alice test\'');
+  expect(out).toContain('Quarterly report');
+  expect(out).toMatch(/denied/i);
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Bob test\'');
+  expect(out).toContain('Quarterly report');
+  await check(page, 'complete');
+});

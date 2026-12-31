@@ -190,7 +190,8 @@
       message: e.message || '',
       task: e.task || 'None',
       user: e.user || (log === 'Security' || !SYSTEM_USER.has(e.source) ? 'N/A' : 'SYSTEM'),
-      computer: WS.sys.fqdn()
+      computer: WS.sys.fqdn(),
+      data: e.data || null
     };
     list.push(entry);
     if (list.length > CAP) list.splice(0, list.length - CAP);
@@ -214,21 +215,70 @@
     const logonId = formatLogonId(WS.session && WS.session.authenticationId);
     return `Subject:\n\tSecurity ID:\t\t${sid}\n\tAccount Name:\t\t${user}\n\tAccount Domain:\t\t${dom}\n\tLogon ID:\t\t${logonId}`;
   }
+  /* Advanced audit policy subcategories (auditpol / Advanced Audit
+   * Policy Configuration), keyed by subcategory GUID as on Windows so
+   * display language never matters. Mode bits: 1 success, 2 failure.
+   * An explicitly configured subcategory wins over the legacy category
+   * setting (AuditObjectAccess etc.); unset subcategories fall back to
+   * the legacy category, then to No Auditing. */
+  const AUDIT_SUBCATEGORIES = [
+    { guid: '0CCE921D-69AE-11D9-BED3-505054503030', name: 'File System', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE921E-69AE-11D9-BED3-505054503030', name: 'Registry', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE921F-69AE-11D9-BED3-505054503030', name: 'Kernel Object', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE9220-69AE-11D9-BED3-505054503030', name: 'SAM', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE9224-69AE-11D9-BED3-505054503030', name: 'File Share', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE9226-69AE-11D9-BED3-505054503030', name: 'Handle Manipulation', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE9215-69AE-11D9-BED3-505054503030', name: 'Logon', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
+    { guid: '0CCE9216-69AE-11D9-BED3-505054503030', name: 'Logoff', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
+    { guid: '0CCE922D-69AE-11D9-BED3-505054503030', name: 'Audit Policy Change', category: 'Policy Change', legacy: 'AuditPolicyChange' },
+    { guid: '0CCE922E-69AE-11D9-BED3-505054503030', name: 'Authentication Policy Change', category: 'Policy Change', legacy: 'AuditPolicyChange' }
+  ];
+  const subcategoryOf = key => {
+    const k = String(key || '').replace(/[{}]/g, '').toLowerCase();
+    return AUDIT_SUBCATEGORIES.find(s => s.guid.toLowerCase() === k
+      || s.name.toLowerCase() === String(key || '').trim().toLowerCase()) || null;
+  };
+  function auditSubcategoryMode(key) {
+    const sub = subcategoryOf(key);
+    if (!sub) return null;
+    const ev = WS.store.machineDomain('events');
+    const configured = ev.auditSubcategories || {};
+    if (Object.prototype.hasOwnProperty.call(configured, sub.guid))
+      return Number(configured[sub.guid]) & 3;
+    const legacy = (ev.auditPolicy || {})[sub.legacy];
+    return legacy == null ? 0 : Number(legacy) & 3;
+  }
+  function setAuditSubcategory(key, mode) {
+    const sub = subcategoryOf(key);
+    if (!sub) return null;
+    const ev = WS.store.machineDomain('events');
+    ev.auditSubcategories = { ...(ev.auditSubcategories || {}), [sub.guid]: Number(mode) & 3 };
+    WS.store.changed('events');
+    return sub;
+  }
   const AUDIT_ACCOUNT_MANAGEMENT_IDS = new Set([
     4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
     4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
   ]);
-  function audit(id, task, text, fields, outcome) {
+  function audit(id, task, text, fields, outcome, data) {
     const configured = WS.store.machineDomain('events').auditPolicy || {};
     const eventId = Number(id);
+    // Object-access events are governed by the File System advanced
+    // audit subcategory (explicit setting wins over the legacy
+    // category): success events need the success bit, failure events
+    // the failure bit. 4663 is never a failure event.
+    if (eventId === 4656 || eventId === 4663 || eventId === 4670) {
+      const mode = auditSubcategoryMode('File System');
+      const bit = outcome === 'failure' ? 2 : 1;
+      if ((mode & bit) === 0) return null;
+    }
     const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
       : eventId === 4719 ? 'AuditPolicyChange'
         : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents'
           : eventId === 4800 || eventId === 4801 ? 'AuditOtherLogonLogoffEvents'
             : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
             : eventId === 4673 || eventId === 4674 ? 'AuditPrivilegeUse'
-              : eventId === 4662 ? 'AuditDSAccess'
-            : (eventId === 4663 || eventId === 4656) ? 'AuditObjectAccess' : null;
+              : eventId === 4662 ? 'AuditDSAccess' : null;
     if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
       const mode = Number(configured[category]) & 3;
       const auditOutcome = outcome || (eventId === 4625 ? 'failure' : 'success');
@@ -243,7 +293,7 @@
     return write('Security', {
       id, source: 'Microsoft-Windows-Security-Auditing', task,
       level: (outcome || (eventId === 4625 ? 'failure' : 'success')) === 'failure' ? 'Audit Failure' : 'Audit Success',
-      message: body.join('\n')
+      message: body.join('\n'), data: data || null
     });
   }
 
@@ -317,6 +367,7 @@
     info: name => LOGS[name] || null,
     write,
     audit,
+    AUDIT_SUBCATEGORIES, subcategoryOf, auditSubcategoryMode, setAuditSubcategory,
     auditPrivilegeUse(kind, outcome, privilege, operation, fields) {
       if (!['service', 'object'].includes(kind) || !['success', 'failure'].includes(outcome)
         || typeof privilege !== 'string' || !privilege.trim()

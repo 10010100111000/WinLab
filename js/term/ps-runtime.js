@@ -464,6 +464,11 @@
       } });
     }
   };
+  // [System.Security.AccessControl.AccessControlSections]::All etc.
+  STATICS['security.accesscontrol.accesscontrolsections'] = {
+    none: 'None', access: 'Access', audit: 'Audit', owner: 'Owner',
+    group: 'Group', all: 'All'
+  };
   STATICS['bitconverter'] = {
     touint16: (arr, at) => (arr[Number(at || 0)] | (arr[Number(at || 0) + 1] << 8)) >>> 0,
     touint32: (arr, at) => { const o = Number(at || 0);

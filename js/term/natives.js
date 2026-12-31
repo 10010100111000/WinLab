@@ -3010,6 +3010,84 @@ MOUNTVOL drive: /S
     return 0;
   });
 
+  /* ================================================================ auditpol */
+  // auditpol /list /subcategory:* [/v], /get and /set read/write the
+  // advanced audit policy subcategories (GUID-keyed) in WS.evt — the
+  // same effective policy the SACL audit engine consults. /set needs
+  // an elevated token, as on Windows.
+  defineNative('auditpol', (argv, io) => {
+    const identity = (io.session && io.session.identity) || WS.session;
+    const elevated = !!(identity && identity.uac && identity.uac.currentToken
+      && identity.uac.currentToken.isElevated);
+    const args = argv.slice();
+    const verb = (args.shift() || '').toLowerCase().replace(/^\//, '');
+    const opt = name => {
+      const i = args.findIndex(a => lc(a).startsWith('/' + name + ':') || lc(a) === '/' + name);
+      if (i < 0) return null;
+      const a = args[i];
+      return a.includes(':') ? a.slice(a.indexOf(':') + 1) : (args[i + 1] || '');
+    };
+    const setting = mode => mode === 3 ? 'Success and Failure'
+      : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
+    const record = (action, ok) => {
+      if (WS.fs && WS.fs.recordSacl) WS.fs.recordSacl(action, 'File System', ok);
+    };
+    if (verb === 'list') {
+      const verbose = args.some(a => lc(a) === '/v');
+      io.writeLine('Category/Subcategory');
+      let category = null;
+      for (const sub of WS.evt.AUDIT_SUBCATEGORIES) {
+        if (sub.category !== category) { category = sub.category; io.writeLine(category); }
+        io.writeLine('  ' + sub.name + (verbose ? '\n    ' + sub.guid : ''));
+      }
+      record('auditpol-list', true);
+      return 0;
+    }
+    if (verb === 'get' || verb === 'set') {
+      const key = opt('subcategory');
+      const sub = key && WS.evt.subcategoryOf(key);
+      if (!sub) {
+        io.writeLine('Error: The subcategory specified is not valid.');
+        record('auditpol-' + verb, false);
+        return 1;
+      }
+      if (verb === 'set') {
+        if (!elevated) {
+          io.writeLine('Error: A required privilege is not held by the client.');
+          record('auditpol-set', false);
+          return 1;
+        }
+        let mode = WS.evt.auditSubcategoryMode(sub.guid);
+        const apply = (name, bit) => {
+          const v = opt(name);
+          if (v == null) return true;
+          if (/^enable$/i.test(v)) mode |= bit;
+          else if (/^disable$/i.test(v)) mode &= ~bit;
+          else return false;
+          return true;
+        };
+        if (!apply('success', 1) || !apply('failure', 2)) {
+          io.writeLine('The parameter is incorrect.');
+          record('auditpol-set', false);
+          return 1;
+        }
+        WS.evt.setAuditSubcategory(sub.guid, mode);
+        io.writeLine('The command was successfully executed.');
+        record('auditpol-set', true);
+        if (WS.fs && WS.fs.publishSaclLab) WS.fs.publishSaclLab();
+        return 0;
+      }
+      io.writeLine('System audit policy');
+      io.writeLine('Category/Subcategory                      Setting');
+      io.writeLine(sub.category);
+      io.writeLine('  ' + sub.name.padEnd(40) + setting(WS.evt.auditSubcategoryMode(sub.guid)));
+      record('auditpol-get', true);
+      return 0;
+    }
+    io.writeLine('NotSupported: only auditpol /list, /get and /set are modelled in WinLab.');
+    return 1;
+  });
+
   /* ================================================================ schtasks */
   defineNative('schtasks', (argv, io) => {
     const T = WS.tasks;
@@ -3161,7 +3239,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],
