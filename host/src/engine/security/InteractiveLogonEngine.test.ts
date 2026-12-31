@@ -1,3 +1,4 @@
+import { DirectoryAuthenticationEngine } from '../directory/DirectoryAuthenticationEngine';
 import { describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { LabPackageSpecSchema, type LabPackageSpec } from '../../labs/schema';
@@ -105,13 +106,15 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
       repo as LabRepository, cldapLocator, kerberosKdcEngine
     );
     const logonEngine = new InteractiveLogonEngine(
-      machineStateEngine, machineSamEngine, ticketCacheService, lsass
+      machineStateEngine, machineSamEngine, ticketCacheService, lsass,
+      new DirectoryAuthenticationEngine(repo as LabRepository, secretVault, undefined, undefined, kerberosKeyVault)
     );
 
     const labId = lab.metadata.id;
     const wsRuntimeId = lab.runtimeState.machineCapabilities['ws-01'].runtimeId;
     const dcRuntimeId = lab.runtimeState.machineCapabilities['dc-01'].runtimeId;
 
+    await machineSamEngine.ensureDefaultSam(labId, 'ws-01');
     // 1. Valid domain interactive logon on joined member server (CORP\alice) -> real DNS + CLDAP + Kerberos AS-REQ
     const okDomain = await logonEngine.logon(labId, 'ws-01', wsRuntimeId, {
       username: 'CORP\\alice',
@@ -143,7 +146,6 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
 
     // 4. Local SAM logon (.\Administrator) on joined member succeeds offline even while KDC is stopped;
     //    local SAM logon on the active DC is rejected.
-    await machineSamEngine.ensureDefaultSam(labId, 'ws-01');
     await machineSamEngine.setUserPassword(labId, 'ws-01', 'Administrator', 'Local-Admin!2026');
     await machineSamEngine.setUserEnabled(labId, 'ws-01', 'Administrator', true); // workstation built-in Administrator ships disabled
     const okLocal = await logonEngine.logon(labId, 'ws-01', wsRuntimeId, {

@@ -648,7 +648,6 @@
     for (const byte of bytes) binary += String.fromCharCode(byte);
     return btoa(binary);
   };
-  const base64ToBytes = value => Uint8Array.from(atob(value), ch => ch.charCodeAt(0));
   async function deriveCachedVerifier(password, salt, iterations) {
     if (!window.crypto || !window.crypto.subtle) throw new Error('Secure credential caching is unavailable in this browser.');
     const key = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -696,40 +695,16 @@
     WS.store.changed('security');
     return { ok: true, cached: true };
   }
-  async function verifyCachedDomainLogon(username, password, domainDnsName) {
-    if (!username || !password || !domainDnsName) return null;
-    const domain = String(domainDnsName).toLowerCase();
-    const name = String(username).toLowerCase();
-    const aliases = new Set([name]);
-    const at = name.lastIndexOf('@');
-    if (at > 0 && name.slice(at + 1) === domain) aliases.add(name.slice(0, at));
-    const records = enforceCachedLogonLimit(cachedLogonLimit());
-    const index = records.findIndex(item => item.domainDnsName === domain
-      && (item.principalName === name || item.principalName && aliases.has(item.principalName)
-        || Array.isArray(item.loginNames) && item.loginNames.some(alias => aliases.has(alias))));
-    const limit = cachedLogonLimit();
-    // CachedLogonsCount applies to existing entries too. Reducing the policy
-    // must not leave older cached identities usable beyond the configured limit.
-    if (!limit || index < 0 || index >= limit) return null;
-    const record = records[index];
-    if (record.iterations !== CACHE_ITERATIONS) return null;
-    try {
-      const actual = await deriveCachedVerifier(password, base64ToBytes(record.salt), record.iterations);
-      const expected = base64ToBytes(record.verifier);
-      if (actual.length !== expected.length) return null;
-      let difference = 0;
-      for (let i = 0; i < actual.length; i++) difference |= actual[i] ^ expected[i];
-      if (difference !== 0) return null;
-      record.lastUsed = Date.now();
-      WS.store.changed('security');
-      return {
-        principalSid: record.principalSid, principalName: record.principalName,
-        domain: record.domainDnsName, tokenSids: memberDomainTokenSids(record.tokenSids),
-        authenticationType: 'cached-interactive', accountAuthority: 'domain',
-        logonType: LOGON_TYPES.CachedInteractive, logonTypeName: 'CachedInteractive',
-        isCachedLogon: true
-      };
-    } catch { return null; }
+  async function verifyCachedDomainLogon(username, password, domainDnsName, resumeLogonId) {
+    if (!username || !password || !domainDnsName || !enforceCachedLogonLimit().length) return null;
+    const response = await WS.runtime.requestEngine({ engine: 'security', operation: 'lsass.cached-logon',
+      arguments: { username, password, ...(resumeLogonId ? { resumeLogonId } : {}) } });
+    if (!response.ok) {
+      if (response.error.code === 'CACHED_LOGON_UNAVAILABLE') return null;
+      throw Object.assign(new Error(response.error.message), { code: response.error.code });
+    }
+    return { ...response.result, authenticationType: 'cached-interactive', accountAuthority: 'domain',
+      logonType: LOGON_TYPES.CachedInteractive, logonTypeName: 'CachedInteractive', isCachedLogon: true };
   }
 
   /**
@@ -818,8 +793,8 @@
         let verified = false;
         const ok = await uacPrompt(appName, true, async (username, password) => {
           try {
-            const r = await WS.runtime.requestEngine({ engine: 'auth', operation: 'interactive.logon',
-              arguments: { username: '.\\' + username.split('\\').pop(), password } });
+            const r = await WS.runtime.requestEngine({ engine: 'auth', operation: 'local.authenticate',
+              arguments: { username: username.split('\\').pop(), password } });
             verified = !!(r && r.ok && r.result.principal.sid === session.principalSid);
           } catch (e) { verified = false; }
           return verified ? null : 'The user name or password is incorrect.';
@@ -848,8 +823,8 @@
     const ok = await uacPrompt(appName, true, async (username, password) => {
       try {
         response = await WS.runtime.requestEngine({
-          engine: 'auth', operation: 'interactive.logon',
-          arguments: { username: '.\\' + username.split('\\').pop(), password }
+          engine: 'auth', operation: 'local.authenticate',
+          arguments: { username: username.split('\\').pop(), password }
         });
       } catch (e) { response = { ok: false }; }
       return response.ok ? null : 'The user name or password is incorrect.';
@@ -1301,8 +1276,8 @@
     let response;
     try {
       response = await WS.runtime.requestEngine({ engine: 'auth',
-        operation: 'interactive.logon',
-        arguments: { username: '.\\' + username, password: opts.password || '' } });
+        operation: 'local.authenticate',
+        arguments: { username, password: opts.password || '' } });
     } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
     if (!response.ok) {
       const code = response.error && response.error.code || 'INVALID_CREDENTIALS';
@@ -1488,8 +1463,8 @@
     let response;
     try {
       response = await WS.runtime.requestEngine({ engine: 'auth',
-        operation: 'interactive.logon',
-        arguments: { username: '.\\' + username, password: opts.password || '' } });
+        operation: 'local.authenticate',
+        arguments: { username, password: opts.password || '' } });
     } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
     if (!response.ok) {
       const code = response.error && response.error.code || 'INVALID_CREDENTIALS';
@@ -1709,8 +1684,8 @@
       let response;
       try {
         response = await WS.runtime.requestEngine({ engine: 'auth',
-          operation: 'interactive.logon',
-          arguments: { username: '.\\' + username, password: opts.password || '' } });
+          operation: 'local.authenticate',
+          arguments: { username, password: opts.password || '' } });
       } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
       if (!response.ok) {
         writeLogonEvent({ success: false, typeName: 'Unlock', targetName: username, caller,

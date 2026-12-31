@@ -1,4 +1,3 @@
-import type { LsassAuthPackage, LsassLogonType } from "../../security/LsassSessionEngine";
 import type { RuntimeEngineRequest, RuntimeHandlerContext } from "./RuntimeHandlerContext";
 
 export async function handleSecurityEngineRequest(
@@ -21,38 +20,8 @@ export async function handleSecurityEngineRequest(
         ctx.sendResponse({ ok: true, result: { session } });
         return true;
       }
-      if (req.operation === 'lsass.session.register') {
-        const username = typeof args.username === 'string' && args.username.trim() ? args.username.trim() : '';
-        const domain = typeof args.domain === 'string' && args.domain.trim() ? args.domain.trim() : (ctx.mountedMachineDisplayName || identity.machineId);
-        const principalSid = typeof args.principalSid === 'string' && args.principalSid.trim() ? args.principalSid.trim() : '';
-        if (!username || !principalSid) {
-          ctx.sendResponse({
-            ok: false,
-            error: { code: 'InvalidArguments', message: 'username and principalSid are required.', retryable: false }
-          });
-          return true;
-        }
-        const logonType = (typeof args.logonType === 'string' ? args.logonType : 'Interactive') as LsassLogonType;
-        const authPackage = (typeof args.authPackage === 'string' ? args.authPackage : 'NTLM') as LsassAuthPackage;
-        const logonServer = typeof args.logonServer === 'string' && args.logonServer.trim()
-          ? args.logonServer.trim()
-          : (ctx.mountedMachineDisplayName || identity.machineId);
-        const keyVaultScope = await ctx.resolveDomainKeyVaultScope(identity.labId, domain, principalSid, username);
-        const session = ctx.lsassSessionEngine.registerLogonSession({
-          labId: identity.labId,
-          machineId: identity.machineId,
-          machineName: ctx.mountedMachineDisplayName || identity.machineId,
-          username,
-          domain,
-          principalSid,
-          logonType,
-          authPackage,
-          logonServer,
-          isAdmin: args.isAdmin === true,
-          ...(keyVaultScope ? { keyVaultScope } : {}),
-          ...(typeof args.localPassword === 'string' && args.localPassword.length > 0 ? { localPassword: args.localPassword } : {})
-        });
-        ctx.sendResponse({ ok: true, result: { session } });
+      if (req.operation === 'lsass.cached-logon') {
+        ctx.sendResponse(await ctx.cachedInteractiveLogon(args));
         return true;
       }
       if (req.operation === 'lsass.privilege.enable') {

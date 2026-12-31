@@ -10,6 +10,39 @@ import type { WorldConfiguration } from './LabWorld';
 import { LabServices } from './LabServices';
 
 describe('LabServices machine-bound clients', () => {
+  it('authorizes before committing an interactive session and reuses it on unlock', async () => {
+    const registry = createPluginRegistry();
+    registerBuiltinPlugins(registry);
+    const driver = new InMemoryPersistenceDriver<WorldConfiguration>();
+    const { world } = await new UnifiedProvisioner(registry).provision(WINDOWS_USERS_GROUPS_LAB, { persistenceDriver: driver });
+    const repository = new LabRepository();
+    const services = new LabServices(world, repository, WINDOWS_USERS_GROUPS_LAB);
+    const machine = world.requireMachine('ws-01');
+    const client = services.clientFor(machine);
+    const credentials = { username: 'labadmin', password: 'Password123!' };
+    const login = { operation: 'interactive.logon', arguments: { ...credentials, username: '.\\labadmin' } };
+    const sessions = () => services.lsassSessionEngine.listSessions(world.id, machine.id)
+      .filter(item => item.logonType === 'Interactive');
+    machine.setExtensionState('os.security', { userRights: {
+      SeInteractiveLogonRight: ['*S-1-5-32-544'], SeDenyInteractiveLogonRight: ['*S-1-5-11']
+    } });
+    expect(await client.auth({ operation: 'local.authenticate', arguments: credentials })).toMatchObject({ ok: true });
+    expect(await client.auth(login)).toMatchObject({ ok: false, error: { code: 'LOGON_TYPE_NOT_GRANTED' } });
+    expect(sessions()).toHaveLength(0);
+    machine.setExtensionState('os.security', { userRights: { SeInteractiveLogonRight: [] } });
+    expect((await client.auth(login)).ok).toBe(false);
+    machine.setExtensionState('os.security', { userRights: {} });
+    const first = await client.auth(login);
+    expect(first.ok).toBe(true);
+    const { logonId } = first.result as { logonId: string };
+    expect(await client.auth({ ...login, arguments: { ...login.arguments, resumeLogonId: logonId } }))
+      .toMatchObject({ ok: true, result: { logonId } });
+    await client.auth({ operation: 'local.authenticate', arguments: credentials });
+    expect(sessions().map(session => session.logonId)).toEqual([logonId]);
+    await repository.close();
+    await world.dispose();
+  });
+
   it('authenticates local interactive logon via real MachineSamEngine with real SID and rejects wrong password', async () => {
     const registry = createPluginRegistry();
     registerBuiltinPlugins(registry);

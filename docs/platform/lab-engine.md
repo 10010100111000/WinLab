@@ -126,3 +126,10 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - `MachineSamEngine` 从目标机器的 `os.security.policy` 读取策略，以机器时钟判断密码期限和锁定窗口。失败记录与密码历史引用随本机账户持久化。管理工具只能获取投影，不能读取凭据引用或历史引用。
 - 用户改密通过 `machine.sam.user.change-password` 校验原密码、改密权、最短期限及历史。强制首次改密不受最短期限限制。管理员重置走 `machine.sam.user.set-password`，仍检查长度和复杂度。重置密码与解除锁定是独立操作。
 - 模拟器使用 SecretVault 的 PBKDF2 验证器。它不复现 Windows SAM 的磁盘格式或 NT 哈希存储，不应作为底层凭据格式的教学依据。
+
+### 交互式登录事务
+
+- `local.authenticate` 只验证账户并返回主体。UAC 凭据确认、批处理及 RDP 重连不会因此创建交互式桌面会话。
+- 机器侧 `InteractiveLogonPolicy` 按登录目标展开组，再检查拒绝和允许交互式登录的用户权利。显式空允许列表拒绝所有人。成员机的 BUILTIN 来自本机 SAM，域控使用目录别名。仅新建 SAM 初始化 Users 的 INTERACTIVE 和 Authenticated Users 成员，已有成员关系原样保留。
+- 域登录只有在授权成功后才提交目录会话及 LSASS 登录会话。拒绝时撤销临时目录会话并清理本次 Kerberos 票据。离线验证读取机器持久化的缓存记录及当前 SAM，桌面不再自行登记 LSASS 会话。
+- 桌面 AuthenticationId 的高低位来自 LSASS 返回的登录 LUID。解锁核对原会话与主体后复用该 ID。非交互登录类型仍有各自的生命周期。

@@ -1,3 +1,4 @@
+import { InteractiveLogonPolicy } from '../security/InteractiveLogonPolicy';
 import mainSource from '../../../../js/main.js?raw';
 import shellSource from '../../../../js/shell/shell.js?raw';
 import securitySource from '../../../../js/model/security.js?raw';
@@ -181,7 +182,7 @@ describe('Kerberos KDC AS Exchange', () => {
     admin = currentReplica.objects[admin.id];
   });
 
-  function desktop(machineId = dcMachineId) {
+  function desktop(machineId = dcMachineId, policy = new InteractiveLogonPolicy()) {
     const runtimeId = 'runtime-' + machineId;
     const scope = { labId, machineId, runtimeId };
     const cache = new KerberosTicketCache();
@@ -189,7 +190,7 @@ describe('Kerberos KDC AS Exchange', () => {
       selected: { domainGuid: domain.domainGuid, address: '192.168.10.10' }
     } }));
     const service = new KerberosTicketCacheService(repository as any, { locate } as any, kdc, cache, () => fixedNow);
-    const lsass = new LsassSessionEngine();
+    const lsass = new LsassSessionEngine(Date.now, policy);
     let sessionId: string | null = null;
     const requestEngine = async (req: Parameters<typeof handleAuthEngineRequest>[1]) => {
       if (req.operation === 'domain.join.status') {
@@ -228,6 +229,17 @@ describe('Kerberos KDC AS Exchange', () => {
     return { WS, service, locate, tickets: () => cache.list(scope, fixedNow),
       interactive: () => lsass.listSessions(labId, machineId).filter(item => item.logonType === 'Interactive') };
   }
+
+  it('rolls back the provisional directory session and TGT on denied DC logon', async () => {
+    const d = desktop(dcMachineId, new InteractiveLogonPolicy(() => ({
+      SeDenyInteractiveLogonRight: ['*S-1-5-32-544']
+    })));
+    await expect(d.WS.directory.signIn('Administrator', adminPassword))
+      .rejects.toMatchObject({ code: 'LOGON_TYPE_NOT_GRANTED' });
+    expect(d.interactive()).toHaveLength(0);
+    expect(d.tickets().tickets).toHaveLength(0);
+    expect(await d.WS.directory.session()).toMatchObject({ authenticated: false });
+  });
 
   it('logs on to the local DC and unlocks with the same Kerberos session and TGT', async () => {
     const d = desktop();
@@ -288,6 +300,9 @@ describe('Kerberos KDC AS Exchange', () => {
     inputs.password.value = adminPassword;
     await submit();
     expect(WS.runtime.reportError).not.toHaveBeenCalled();
+    expect(WS.session.authenticationId).toEqual({
+      lowPart: Number(BigInt(d.interactive()[0].logonId)), highPart: 0
+    });
     expect(WS.session).toMatchObject({
       accountAuthority: 'domain', domain: domain.dnsName, domainNetbiosName: domain.netbiosName,
       principalName: 'Administrator', principalSid: admin.objectSid, logonId: d.interactive()[0]?.logonId,

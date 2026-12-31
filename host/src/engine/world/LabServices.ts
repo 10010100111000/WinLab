@@ -1,3 +1,5 @@
+import { cachedInteractiveLogon } from '../security/CachedInteractiveLogon';
+import { InteractiveLogonPolicy, type UserRights } from '../security/InteractiveLogonPolicy';
 import type { LocalAccountPolicy } from '../machine/LocalAccountPolicy';
 import type { LabPackageSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
@@ -90,7 +92,9 @@ export class LabServices {
     this.secretVault = new SecretVault();
     this.kerberosKeyVault = new KerberosKeyVault();
     this.machineTrustVault = new MachineTrustVault();
-    this.lsassSessionEngine = new LsassSessionEngine();
+    const logonPolicy = new InteractiveLogonPolicy(id =>
+      world.requireMachine(id).getExtensionState<{ userRights?: UserRights }>('os.security')?.userRights ?? {});
+    this.lsassSessionEngine = new LsassSessionEngine(Date.now, logonPolicy);
     this.machineStateEngine = new MachineStateEngine(repository);
     this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine, {
       now: id => world.requireMachine(id).clock.now().getTime(),
@@ -147,7 +151,8 @@ export class LabServices {
       this.machineStateEngine,
       this.machineSamEngine,
       this.kerberosTicketCacheService,
-      this.lsassSessionEngine
+      this.lsassSessionEngine,
+      this.authenticationEngine
     );
     this.drsuapiClientService = new DrsuapiClientService(this.rpcEngine, this.kerberosTicketCacheService);
     this.httpServiceEngine = new HttpServiceEngine(
@@ -354,6 +359,8 @@ export class LabServices {
         machineId,
         runtimeId: `kvm-${machineId}`
       },
+      cachedInteractiveLogon: async args => cachedInteractiveLogon(machine,
+        await this.repository.getLab(this.world.id), this.lsassSessionEngine, args),
       mountedMachineDisplayName: machine?.identity.computerName || machine?.displayName || machineId,
       machine,
       requestId,
@@ -403,7 +410,7 @@ export class LabServices {
         principalName,
         domainDnsName,
         _domainNetbiosName,
-        _tokenSids,
+        tokenSids,
         authPackage: LsassAuthPackage
       ) =>
         this.lsassSessionEngine.registerLogonSession({
@@ -414,6 +421,7 @@ export class LabServices {
           principalSid,
           logonServer: machine?.identity.computerName || targetMachineId,
           authPackage,
+          isAdmin: tokenSids.includes('S-1-5-32-544'),
           logonType: 'Interactive'
         })
     };

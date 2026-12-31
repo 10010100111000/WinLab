@@ -44,6 +44,7 @@ export interface RuntimeIdentity {
 export interface RuntimeHandlerContext {
   readonly identity: RuntimeIdentity;
   readonly mountedMachineDisplayName: string;
+  cachedInteractiveLogon(args: Record<string, unknown>): Promise<unknown>;
   readonly machine?: MachineKernel;
   readonly requestId: string | undefined;
   readonly requestCorrelationId: string;

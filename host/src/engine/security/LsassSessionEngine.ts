@@ -1,3 +1,4 @@
+import { InteractiveLogonPolicy } from './InteractiveLogonPolicy';
 import {
   bytesToHex,
   computeNtHash,
@@ -12,6 +13,8 @@ export type LsassLogonType =
   | 'Service'
   | 'Unlock'
   | 'CachedInteractive';
+
+const isDesktop = (type: LsassLogonType) => type === 'Interactive' || type === 'CachedInteractive';
 
 export type LsassAuthPackage = 'Kerberos' | 'NTLM' | 'Negotiate' | 'SYSTEM';
 
@@ -146,7 +149,8 @@ export class LsassSessionEngine {
   private readonly protectionByMachine = new Map<string, LsassMachineProtection>();
   private luidCounter = 0x14a00;
 
-  constructor(private readonly now: () => number = () => Date.now()) {}
+  constructor(private readonly now: () => number = () => Date.now(),
+    readonly interactivePolicy = new InteractiveLogonPolicy()) {}
 
   private nextLogonId(): string {
     this.luidCounter += 0x107;
@@ -186,12 +190,12 @@ export class LsassSessionEngine {
 
     const key = machineKey(input.labId, input.machineId);
     const list = this.sessionsByMachine.get(key) || [];
-    const replaceExisting = input.replaceExisting ?? (input.logonType === 'Interactive');
+    const replaceExisting = input.replaceExisting ?? isDesktop(input.logonType);
 
     if (replaceExisting) {
       const prevIndex = list.findIndex(item =>
         item.logonId !== '0x3e7'
-        && item.logonType === input.logonType
+        && (item.logonType === input.logonType || (isDesktop(item.logonType) && isDesktop(input.logonType)))
         && item.principalSid.toUpperCase() === input.principalSid.toUpperCase()
       );
       if (prevIndex >= 0) {
@@ -205,7 +209,7 @@ export class LsassSessionEngine {
     const isAdmin = Boolean(input.isAdmin);
     const session: LsassLogonSession = {
       logonId,
-      sessionId: input.sessionId ?? (input.logonType === 'Interactive' ? 1 : 0),
+      sessionId: input.sessionId ?? (isDesktop(input.logonType) ? 1 : 0),
       labId: input.labId,
       machineId: input.machineId,
       username: input.username,
@@ -271,7 +275,7 @@ export class LsassSessionEngine {
   getCurrentInteractiveSession(labId: string, machineId: string): LsassLogonSession | null {
     const list = this.sessionsByMachine.get(machineKey(labId, machineId)) || [];
     for (let index = list.length - 1; index >= 0; index--) {
-      if (list[index].logonType === 'Interactive' && list[index].state === 'Active') {
+      if (isDesktop(list[index].logonType) && list[index].state === 'Active') {
         return structuredClone(list[index]);
       }
     }

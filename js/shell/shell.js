@@ -387,7 +387,7 @@
           } else domainUser = raw;
           if (domainUser) {
             const offline = async () => WS.sec && WS.sec.verifyCachedDomainLogon
-              ? WS.sec.verifyCachedDomainLogon(domainUser, pw.value, system.domain) : null;
+              ? WS.sec.verifyCachedDomainLogon(domainUser, pw.value, system.domain, resumeLogonId) : null;
             if ((!WS.directory.available())) {
               identity = await offline();
               if (!identity) {
@@ -444,7 +444,15 @@
           accountName = identity.principalName;
           accountDomain = WS.sys.name;
         }
+        if (!identity || !/^0x[0-9a-f]{1,16}$/i.test(identity.logonId)) {
+          throw Object.assign(new Error('Missing machine logon ID.'), { code: 'INVALID_LOGON_SESSION' });
+        }
       } catch (cause) {
+        if (cause?.code === 'LOGON_TYPE_NOT_GRANTED') {
+          recordLogon(4625, attemptedName, localTarget ? WS.sys.name : system.domain || WS.sys.name, null, cause.message);
+          revealLogin(); msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
+          pw.value = ''; pw.focus(); return;
+        }
         recordLogon(4625, attemptedName, localTarget ? WS.sys.name : system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
         if (localTarget && ['PASSWORD_MUST_CHANGE', 'PASSWORD_EXPIRED'].includes(cause?.code)) {
           const current = pw.value;
@@ -463,9 +471,6 @@
         pw.value = ''; pw.focus(); return;
       }
 
-      // Domain group SIDs are cached independently of local group membership.
-      // Evaluate local groups now for logon rights, then expand them again when
-      // the new local session token is created.
       if (resuming) {
         const lockedSession = WS.session;
         const unlockIdentity = { ...identity, logonType: WS.sec.LOGON_TYPES.Unlock, logonTypeName: 'Unlock',
@@ -495,14 +500,10 @@
         resumeSession();
         return;
       }
-      const logonAuthorization = WS.sec.authorizeLogonType(identity, identity.logonType || WS.sec.LOGON_TYPES.Interactive);
-      if (!logonAuthorization.ok) {
-        recordLogon(4625, accountName, accountDomain, identity,
-          'The requested logon type is not granted.');
-        revealLogin(); msg.textContent = 'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.';
-        pw.value = ''; pw.focus(); return;
-      }
-      identity.authenticationId = WS.sec.createLogonSessionId();
+      // AuthenticationId is the LUID of the committed machine session.
+      const luid = BigInt(identity.logonId);
+      identity.authenticationId = { lowPart: Number(BigInt.asUintN(32, luid)),
+        highPart: Number(BigInt.asIntN(32, luid >> 32n)) };
       if (identity && identity.accountAuthority === 'domain' && !identity.isCachedLogon && !WS.sys.isDC()
         && WS.sec && WS.sec.cacheDomainLogon) {
         try { await WS.sec.cacheDomainLogon(identity, pw.value); }
@@ -581,18 +582,10 @@
     const prevSid = WS.session && WS.session.principalSid;
     const nextSid = sessionIdentity && sessionIdentity.principalSid;
     if (prevSid && nextSid && prevSid.toLowerCase() !== nextSid.toLowerCase()) teardownSession();
-    if (sessionIdentity && sessionIdentity.accountAuthority === 'domain' && !WS.sys.isDC()) {
-      sessionIdentity.tokenSids = WS.sec.memberLogonTokenSids(
-        Array.isArray(sessionIdentity.tokenSids) ? sessionIdentity.tokenSids : [sessionIdentity.principalSid]);
-    }
     WS.session = { loggedIn: true, user,
       domain: sessionIdentity && sessionIdentity.accountAuthority === 'local' ? WS.sys.view().computerName
         : sessionIdentity && sessionIdentity.domain || WS.sys.view().domain || WS.sys.view().computerName,
-      logonTime: new Date().toISOString(), ...(sessionIdentity || {}),
-      // LSA creates a new AuthenticationId for each successful logon. A
-      // lock/unlock resumes this session and therefore does not call startSession.
-      authenticationId: sessionIdentity && sessionIdentity.authenticationId
-        || (WS.sec?.createLogonSessionId ? WS.sec.createLogonSessionId() : null) };
+      logonTime: new Date().toISOString(), ...sessionIdentity };
     if (WS.sec && typeof WS.sec.createUacTokenPair === 'function') {
       WS.session.uac = WS.sec.createUacTokenPair(WS.session);
     }
@@ -603,27 +596,6 @@
     const shellUp = !WS.proc || WS.proc.explorerRunning();
     document.getElementById('taskbar').style.display = shellUp ? '' : 'none';
     // User policy is processed at sign-in via the authoritative Host Directory.
-    if (WS.protocol?.lsass && !WS.session.logonId && WS.session.principalSid) {
-      const localSid = WS.session.principalSid;
-      const isAdmin = String(user || '').toLowerCase() === 'administrator'
-        || (Array.isArray(WS.session.tokenSids) && WS.session.tokenSids.some(s =>
-          s === 'S-1-5-32-544' || s.endsWith('-500') || s.endsWith('-512') || s.endsWith('-519')));
-      const session = WS.session;
-      WS.protocol.lsass.registerSession({
-        username: user,
-        domain: WS.session.domain || WS.sys.view().computerName,
-        principalSid: localSid,
-        logonType: 'Interactive',
-        authPackage: WS.session.authenticationType === 'kerberos' ? 'Kerberos' : 'NTLM',
-        logonServer: WS.sys.view().computerName,
-        isAdmin
-      }).then(res => {
-        if (res?.session?.logonId) session.logonId = res.session.logonId;
-      }).catch(error => {
-        if (WS.session === session) WS.evt.write('System', { source: 'LSASS', level: 'Error', message: error.message });
-        else WS.runtime.reportError(error);
-      });
-    }
     if (WS.directory?.refreshPolicies) WS.directory.refreshPolicies({ target: 'user' })
       .catch(error => console.error('User Group Policy processing failed at sign-in', error));
     if (shellUp) { renderDesktop(); renderTaskbar(); }

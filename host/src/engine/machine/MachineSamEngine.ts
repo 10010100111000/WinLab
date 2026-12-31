@@ -1,3 +1,4 @@
+import { interactiveGroups } from '../security/InteractiveLogonPolicy';
 import { clearFailures, defaultPolicy, expired, locked, meetsPasswordPolicy, passwordDates, recordFailure, tooYoung,
   type LocalAccountPolicy, type SamEnvironment } from './LocalAccountPolicy';
 import type { LabRecord, LocalSamGroupRecord, LocalSamState, LocalSamUserRecord, MachineId } from '../../types';
@@ -52,6 +53,7 @@ export type LocalLogonResult =
         | 'INVALID_CREDENTIALS'
         | 'ACCOUNT_DISABLED'
         | 'ACCOUNT_LOCKED'
+        | 'LOGON_TYPE_NOT_GRANTED'
         | 'PASSWORD_EXPIRED'
         | 'PASSWORD_MUST_CHANGE'
         | 'MACHINE_NOT_FOUND';
@@ -109,6 +111,10 @@ function buildDefaultSam(machineId: string, workstation = false): LocalSamState 
   const machineSid = 'S-1-5-21-' + crypto.getRandomValues(new Uint32Array(3)).join('-');
   const adminSid = `${machineSid}-500`;
   const guestSid = `${machineSid}-501`;
+  const initialMembers = new Map<number, string[]>([
+    [544, [adminSid]], [545, ['S-1-5-4', 'S-1-5-11']], [546, [guestSid]],
+    [581, [`${machineSid}-503`]]
+  ]);
   return {
     machineSid,
     nextRid: 1002,
@@ -139,7 +145,7 @@ function buildDefaultSam(machineId: string, workstation = false): LocalSamState 
             description: g.description,
             sid,
             builtIn: true,
-            members: g.rid === 544 ? [adminSid] : g.rid === 546 ? [guestSid] : g.rid === 581 ? [`${machineSid}-503`] : []
+            members: g.rid === null ? [] : initialMembers.get(g.rid) ?? []
           }];
         })
     )
@@ -745,33 +751,40 @@ export class MachineSamEngine {
     });
   }
 
-  /**
-   * Authoritative local SAM interactive authentication.
-   * Rejects on active Domain Controllers (which have no local SAM logon authority),
-   * verifies PBKDF2 password verifier in SecretVault, computes local group token SIDs,
-   * and registers an interactive session in LsassSessionEngine.
-   */
-  async authenticateLocal(
-    labId: string,
-    machineId: MachineId,
-    username: string,
-    password: string,
-    resumeLogonId?: string
-  ): Promise<LocalLogonResult> {
+  // Credential checks and non-desktop logons must not replace a desktop session.
+  private async verifyAccount(labId: string, machineId: MachineId, username: string, password: string): Promise<VerificationResult> {
     const checked = await this.verifyLocal(labId, machineId, username, password);
     if (!checked.ok) return checked;
-    const { user, sam, computerName } = checked;
+    const { user } = checked;
     if (user.mustChange) {
       return { ok: false, code: 'PASSWORD_MUST_CHANGE', message: 'Your password must be changed before signing in.' };
     }
     if (expired(user, this.policy(machineId), this.env.now(machineId))) {
       return { ok: false, code: 'PASSWORD_EXPIRED', message: 'Your password has expired.' };
     }
-    const groupSids = Object.values(sam.groups)
-      .filter(g => g.members.some(m => m.toLowerCase() === user.sid.toLowerCase()))
-      .map(g => g.sid);
-    const tokenSids = [...new Set([user.sid, 'S-1-5-11', ...groupSids])];
-    const isAdmin = tokenSids.includes('S-1-5-32-544');
+    return checked;
+  }
+
+  async verifyPrincipal(labId: string, machineId: MachineId, username: string, password: string) {
+    const checked = await this.verifyAccount(labId, machineId, username, password);
+    if (!checked.ok) return checked;
+    const { user, sam, computerName } = checked;
+    const tokenSids = [user.sid, 'S-1-5-11', ...Object.values(sam.groups)
+      .filter(group => group.members.includes(user.sid)).map(group => group.sid)];
+    return { ok: true as const, principal: { name: user.name, sid: user.sid, domain: computerName,
+      tokenSids, isAdmin: tokenSids.includes('S-1-5-32-544') } };
+  }
+
+  async authenticateLocal(labId: string, machineId: MachineId, username: string, password: string,
+    resumeLogonId?: string): Promise<LocalLogonResult> {
+    const checked = await this.verifyAccount(labId, machineId, username, password);
+    if (!checked.ok) return checked;
+    const { user, sam, computerName } = checked;
+    const tokenSids = interactiveGroups(user.sid, ['S-1-5-113'], Object.values(sam.groups));
+    if (tokenSids.includes('S-1-5-32-544')) tokenSids.push('S-1-5-114');
+    const decision = this.lsassSessionEngine.interactivePolicy.evaluate(machineId, tokenSids);
+    if (!decision.ok) return decision;
+    const { isAdmin } = decision;
     const locked = resumeLogonId ? this.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId) : null;
     if (resumeLogonId && (!locked || locked.logonId !== resumeLogonId
       || locked.authPackage !== 'NTLM' || locked.principalSid !== user.sid)) {
