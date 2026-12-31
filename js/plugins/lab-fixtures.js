@@ -4,11 +4,7 @@
   'use strict';
   const WS = window.WS;
   const BUILTIN_ADMINISTRATORS_SID = 'S-1-5-32-544';
-  const tokenSids = ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'];
-  const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
-    principalSid: 'S-1-5-18', accountAuthority: 'wellknown', tokenSids,
-    uac: { currentToken: { tokenSids, denyOnlySids: [], integrityLevel: 'System',
-      isElevated: true, privileges: [] } } };
+  const system = () => WS.sec.systemIdentity();
 
   function seedPrivileges() {
     const sec = WS.store.machineDomain('security');
@@ -41,7 +37,7 @@
     // Fixture share + report. Share ACL and NTFS DACL both grant
     // alice Read; Administrators keep Full for management.
     const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
-    WS.fs.withIdentitySync(system, () => {
+    WS.fs.withIdentitySync(system(), () => {
       WS.fs.mkdir('C:\\WinLab-Logon', null, { existOk: true });
       WS.fs.mkdir('C:\\WinLab-Logon\\Reports', null, { existOk: true });
       if (!WS.fs.exists('C:\\WinLab-Logon\\Reports\\report.txt'))
@@ -79,7 +75,7 @@
     if (!alice) throw new Error('Missing SAM principals for ' + WS.context.labId);
     const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: false, ci: false, inherited: false });
     const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
-    WS.fs.withIdentitySync(system, () => {
+    WS.fs.withIdentitySync(system(), () => {
       WS.fs.mkdir('C:\\WinLab-Session', null, { existOk: true });
       if (!WS.fs.exists('C:\\WinLab-Session\\UserScope.txt'))
         WS.fs.writeFile('C:\\WinLab-Session\\UserScope.txt',
@@ -106,7 +102,7 @@
     const ace = (sid, rights, oi, ci) => ({ sid, type: 'allow', rights,
       oi: !!oi, ci: !!ci, inherited: false });
     const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
-    WS.fs.withIdentitySync(system, () => {
+    WS.fs.withIdentitySync(system(), () => {
       WS.fs.mkdir('C:\\WinLab-Impersonation', null, { existOk: true });
       if (!WS.fs.exists(IMP_REPORT))
         WS.fs.writeFile(IMP_REPORT, 'WinLab impersonation report: alice and DocService may read; bob may not.\r\n');
@@ -132,7 +128,7 @@
     const sec = WS.store.machineDomain('security');
     if (sec.logonScopeBound) return;
     const path = 'C:\\WinLab-Session\\LogonScope.txt';
-    WS.fs.withIdentitySync(system, () => {
+    WS.fs.withIdentitySync(system(), () => {
       if (!WS.fs.exists(path)) return;
       WS.fs.grantAccess(path, null, 'S-1-5-5-' + (auth.highPart >>> 0) + '-' + (auth.lowPart >>> 0), 'R');
       sec.logonScopeBound = true;
@@ -148,11 +144,8 @@
     if (!WS.context || WS.context.labId !== 'windows-processes') return;
     runtime.fixtureSeeded = true;
     const mk = (name, title) => {
-      const sid = WS.sam && WS.sam.principalSid ? WS.sam.principalSid(name) : null;
-      const identity = { loggedIn: true, user: name, principalName: name, principalSid: sid,
-        accountAuthority: 'local',
-        tokenSids: ['S-1-1-0', 'S-1-5-32-545', sid, 'S-1-5-4', 'S-1-2-1', 'S-1-5-11', 'S-1-5-113', 'S-1-2-0'].filter(Boolean) };
-      identity.uac = WS.sec && WS.sec.createUacTokenPair ? WS.sec.createUacTokenPair(identity) : null;
+      const identity = WS.sec.samLogonIdentity(name);
+      if (!identity) return;
       spawn({ image: 'cmd.exe', cmdLine: `cmd.exe /d /k title ${title}`, title,
         identity, user: name, fixture: true, parentPid: null });
     };

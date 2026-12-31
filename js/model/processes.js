@@ -188,88 +188,18 @@
    * processes take the token of the logon identity that created them
    * (filtered vs elevated vs runas are distinct tokens); services take
    * their service logon token; core processes take well-known SIDs. */
-  const INTEGRITY_SID = { Untrusted: 'S-1-16-0', Low: 'S-1-16-4096', Medium: 'S-1-16-8192', High: 'S-1-16-12288', System: 'S-1-16-16384' };
-  const WELL_KNOWN = {
-    'SYSTEM': ['S-1-5-18', 'System'], 'LOCAL SERVICE': ['S-1-5-19', 'System'],
-    'NETWORK SERVICE': ['S-1-5-20', 'System']
-  };
-  function completeToken(base) {
-    const tokenSids = [...new Set((base.tokenSids || []).filter(Boolean))];
-    const denyOnlySids = (base.denyOnlySids || []).slice();
-    const integrityLevel = base.integrityLevel || 'Medium';
-    return {
-      principalSid: base.principalSid || null,
-      principalName: base.principalName || base.user || null,
-      accountAuthority: base.accountAuthority || 'local',
-      tokenSids, denyOnlySids,
-      integrityLevel, integritySid: INTEGRITY_SID[integrityLevel] || INTEGRITY_SID.Medium,
-      isElevated: !!base.isElevated,
-      elevationType: base.elevationType || (base.isElevated ? 'Full' : 'Default'),
-      tokenType: base.tokenType || (base.isElevated ? 'Full' : 'Default'),
-      tokenId: base.tokenId || null, tokenIdLuid: base.tokenIdLuid || null,
-      modifiedId: base.modifiedId || null, impersonationLevel: base.impersonationLevel || null,
-      ownerSid: base.ownerSid || base.principalSid || null,
-      primaryGroupSid: base.primaryGroupSid || 'S-1-5-32-545',
-      defaultDacl: base.defaultDacl || [], logonSid: base.logonSid || null,
-      authenticationId: base.authenticationId || null,
-      logonType: base.logonType ?? null, logonTypeName: base.logonTypeName || null,
-      sessionId: base.sessionId ?? null,
-      privileges: Array.isArray(base.privileges) ? base.privileges
-        : (WS.sec && WS.sec.tokenPrivileges ? WS.sec.tokenPrivileges(tokenSids, denyOnlySids) : [])
-    };
+  function tokenOfIdentity(identity) {
+    const token = WS.sec.accessToken(identity);
+    return token ? Object.freeze({ ...token, principalName: identity.principalName || identity.user,
+      accountAuthority: identity.accountAuthority, logonType: identity.logonType,
+      logonTypeName: identity.logonTypeName }) : null;
   }
-  /** Token of a logon identity object (desktop session, runas, elevated). */
-  function tokenOfIdentity(identity, sessionId) {
-    if (!identity || !identity.principalSid) return null;
-    const cur = identity.uac && identity.uac.currentToken;
-    return completeToken({
-      principalSid: identity.principalSid,
-      principalName: identity.principalName || identity.user,
-      accountAuthority: identity.accountAuthority || 'local',
-      tokenSids: (cur && cur.tokenSids) || identity.tokenSids || [identity.principalSid],
-      denyOnlySids: (cur && cur.denyOnlySids) || [],
-      integrityLevel: (cur && cur.integrityLevel) || 'Medium',
-      isElevated: !!(cur && cur.isElevated),
-      elevationType: cur && cur.elevationType, tokenType: cur && cur.tokenType,
-      tokenId: cur && cur.tokenId, tokenIdLuid: cur && cur.tokenIdLuid,
-      modifiedId: cur && cur.modifiedId, impersonationLevel: cur && cur.impersonationLevel,
-      ownerSid: cur && cur.ownerSid,
-      primaryGroupSid: cur && cur.primaryGroupSid, defaultDacl: cur && cur.defaultDacl,
-      logonSid: cur && cur.logonSid,
-      authenticationId: identity.authenticationId || (cur && cur.authenticationId) || null,
-      logonType: identity.logonType ?? 2, logonTypeName: identity.logonTypeName || 'Interactive',
-      sessionId: sessionId ?? 1,
-      privileges: cur && cur.privileges
-    });
+  function tokenOfUser(user, sessionId) {
+    const token = WS.context.accessTokens.wellKnown(String(user || 'SYSTEM'), sessionId);
+    return token ? Object.freeze({ ...token, accountAuthority: 'wellknown',
+      logonType: 5, logonTypeName: 'Service' }) : null;
   }
-  /** Token for a process known only by account name (core/service/custom). */
-  function tokenOfUser(user, sessionId, extra = {}) {
-    const name = String(user || 'SYSTEM');
-    const wk = WELL_KNOWN[name.toUpperCase()];
-    if (wk) return completeToken({ principalSid: wk[0], principalName: name.toUpperCase(),
-      accountAuthority: 'wellknown', tokenSids: [wk[0], 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-      integrityLevel: wk[1], isElevated: true, elevationType: 'Default',
-      logonType: 5, logonTypeName: 'Service', sessionId: sessionId ?? 0, ...extra });
-    if (/^UMFD-/.test(name) || /^DWM-/.test(name)) return completeToken({
-      principalSid: null, principalName: name, accountAuthority: 'wellknown',
-      tokenSids: ['S-1-1-0'], integrityLevel: 'System', isElevated: true,
-      logonType: 5, logonTypeName: 'Service', sessionId: sessionId ?? 0, ...extra });
-    const sid = extra.principalSid || (WS.sam && WS.sam.principalSid ? WS.sam.principalSid(name) : null);
-    const isAdmin = extra.tokenSids && extra.tokenSids.some(x => x.toUpperCase() === 'S-1-5-32-544');
-    return completeToken({
-      principalSid: sid, principalName: name,
-      accountAuthority: extra.accountAuthority || 'local',
-      tokenSids: extra.tokenSids || [sid, 'S-1-5-32-545', 'S-1-1-0', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1'].filter(Boolean),
-      denyOnlySids: extra.denyOnlySids || (isAdmin && !extra.isElevated ? ['S-1-5-32-544', 'S-1-5-114'] : []),
-      integrityLevel: extra.integrityLevel || (extra.isElevated ? 'High' : 'Medium'),
-      isElevated: !!extra.isElevated, elevationType: extra.elevationType,
-      authenticationId: extra.authenticationId || null,
-      logonType: extra.logonType ?? (sessionId === 0 ? 5 : 2),
-      logonTypeName: extra.logonTypeName || (sessionId === 0 ? 'Service' : 'Interactive'),
-      sessionId: sessionId ?? 1, privileges: extra.privileges
-    });
-  }
-  const sessionToken = () => tokenOfIdentity(WS.session, 1);
+  const sessionToken = () => tokenOfIdentity(WS.session);
 
   /* Plain snapshot for the lab checker (host reads volatile state):
    * live processes with token facts, exited-process history and the
@@ -379,11 +309,11 @@
         threads: 6, handles: 200, services: [], windows: [], critical: false, protected: false, hidden: false, respawn: false, status: 'Running', disk: 0, net: 0, leakKBps: 0 }, p);
       proc.path = proc.path === undefined ? pathOfImage(proc.image) : proc.path;
       if (!proc.token) {
-        proc.token = proc.identity ? tokenOfIdentity(proc.identity, proc.session)
+        proc.token = proc.identity ? tokenOfIdentity(proc.identity)
           : (proc.user && WS.session && WS.session.principalSid
               && proc.user.toLowerCase() === String(WS.session.user || '').toLowerCase() && proc.session !== 0)
             ? sessionToken()
-            : tokenOfUser(proc.user, proc.session, proc);
+            : tokenOfUser(proc.user, proc.session);
       }
       if (proc.token && proc.token.principalName && !proc.user) proc.user = proc.token.principalName;
       proc.name = proc.image.replace(/\.exe$/i, '');
@@ -414,11 +344,7 @@
       const user = serviceToken
         ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
         : (s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase());
-      const tokenFields = serviceToken ? {
-        tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
-        logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
-        principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority
-      } : {};
+      const tokenFields = serviceToken?.uac?.currentToken ? { token: tokenOfIdentity(serviceToken) } : {};
       if (/^svchost\.exe$/i.test(image)) {
         // One host process per -k group: services sharing a group
         // share a PID, as tasklist /svc shows on real Windows.
@@ -471,9 +397,7 @@
         : c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
       add(key, { image: c.image, path: c.path || 'C:\\Program Files\\' + c.image, description: c.description || c.image.replace(/\.exe$/i, ''), company: c.company || '', version: c.version,
         user, session: serviceToken ? 0 : /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1,
-        ...(serviceToken ? { tokenSids: serviceToken.tokenSids, authenticationId: serviceToken.authenticationId,
-          logonType: serviceToken.logonType, logonTypeName: serviceToken.logonTypeName,
-          principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority } : {}),
+        ...(serviceToken?.uac?.currentToken ? { token: tokenOfIdentity(serviceToken) } : {}),
         kind: c.kind || 'background', cpuBase: c.cpu || 0, memBase: c.mem || 4000, leakKBps: c.leakKBps || 0,
         disk: c.disk || 0, net: c.net || 0, threads: c.threads || 8, handles: c.handles || 240, status: c.status || 'Running', services: w.startsWith('service:') ? [w.slice(8)] : [],
         parentKey: w.startsWith('service:') ? 'services' : w === 'boot' ? 'services' : 'explorer', cmdLine: c.cmdLine || `"${c.path || c.image}"`, customId: c.id });

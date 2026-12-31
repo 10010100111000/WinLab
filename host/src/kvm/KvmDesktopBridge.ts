@@ -1,3 +1,4 @@
+import { desktopTokenAccess } from '../engine/security/DesktopTokenAccess';
 import type { MachineKernel } from '../engine/machine/MachineKernel';
 import type { HostPluginRegistry } from '../engine/plugins/PluginRegistry';
 import type { LabWorld } from '../engine/world/LabWorld';
@@ -142,11 +143,12 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
   const shadow = container.shadowRoot ?? container.attachShadow({ mode: 'open' });
   const report = (error: unknown) => reportError(error instanceof Error ? error.message : String(error));
   const registryEngine = new RegistryEngine(machine);
+  const accessTokens = desktopTokenAccess(labServices.lsassSessionEngine, world.id, machine);
   const lsaProvider = new LsaProvider(machine);
   const lsaAuthentication = new LsaAuthenticationEngine(lsaProvider);
   const app: DesktopApplication = {
     context: {
-      registryEngine, registryFile,
+      registryEngine, registryFile, accessTokens,
       // The host supplies the authenticated identity and group SIDs from
       // LSASS; the desktop cannot forge an offline admin token in the cache.
       lsaCache: {
@@ -214,6 +216,7 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
 
   return () => {
     abort.abort();
+    accessTokens.dispose();
     registryEngine.dispose();
     if (machine.getVolatile('ui.desktopControls') === app.kvm) machine.deleteVolatile('ui.desktopControls');
     if (app.store) void app.store.save().catch(report);

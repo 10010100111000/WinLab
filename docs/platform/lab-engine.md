@@ -149,3 +149,10 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - `RegistryAccess.ts` 实施 M1 注册表权限检查，后续统一 SRM 应复用其公共访问语义，不在桌面 JS 中再构造令牌或计算 DACL。适配器不提供隐式 SYSTEM：调用方必须显式声明 `{user:true}`（交互令牌）或 `{system:true}`（系统上下文），都不传或都传直接报错；服务、GPO、环境预置等系统模型显式标注 system，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
 - `RegistryRegFile.ts` 仅负责 .reg 文本的导入导出，`RegistryLabCheck.ts` 从相同 Machine-owned RegistryEngine 读取事实并计算检查结果，不再依赖桌面发布的易失快照。
 - sam/security 容器根自预置起为 SYSTEM 独占 DACL（protected）。M2 起 SAM 账户数据直接落入 sam 容器并经 `SamProvider` 受控视图暴露；LSA 密钥待 M3 落入 security 容器，不另建第二份存储。
+
+### M4 访问令牌
+
+- LSASS 继续管理登录会话与凭据。登录通过后，`LogonTokenFactory` 根据已验证的账户、组和当时的有效用户权限策略生成令牌，由 `TokenManager` 保存。SAM、目录成员关系或权限策略的后续修改在下一次登录时生效。
+- `TokenManager` 在内存中保存按实验和机器隔离的令牌，每个对象拥有独立的 TokenId 和 ModifiedId。句柄包含授权掩码，复制保留 AuthenticationId，并创建独立的组和权限状态。完整令牌和受限令牌分别保存，通过链接关联。完整性标签独立于普通授权组。
+- LSASS 会话和已打开的句柄分别持有令牌引用。注销释放会话引用，关闭句柄释放该句柄的引用。机器重启由 `LabServices` 撤销该机器的所有令牌和句柄。KVM 桌面通过 `DesktopTokenAccess` 读取不可变视图，现有进程模型使用这些视图，进程和线程的内核引用管理留待 M6。
+- 现有 UAC 交互继续选择已建立的完整或受限令牌。UAC 策略和流程由 M5 负责，SRM 授权、完整性强制与权限使用记录由 M6 负责。

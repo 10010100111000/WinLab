@@ -424,9 +424,8 @@ loopback                 127
     ? [...new Set(rights.split(',').map(code => SPECIAL_COVER[code]).filter(Boolean))]
     : (RIGHTS_COVER[rights] || []);
   function tokenOf(identity) {
-    const token = identity && identity.uac && identity.uac.currentToken;
-    const sids = (token && token.tokenSids) || (identity && identity.tokenSids)
-      || (identity && identity.principalSid ? [identity.principalSid] : []);
+    const token = WS.sec.accessToken(identity);
+    const sids = token?.tokenSids || [];
     const denyOnly = new Set(((token && token.denyOnlySids) || []).map(s => s.toLowerCase()));
     return { enabled: new Set(sids.map(s => s.toLowerCase()).filter(s => !denyOnly.has(s))),
       denyOnly, all: new Set(sids.map(s => s.toLowerCase())) };
@@ -448,8 +447,7 @@ loopback                 127
     // not a read-data access and is not blocked here.
     {
       const rank = { Untrusted: 0, Low: 1, Medium: 2, High: 3, System: 4 };
-      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel)
-        || id.integrityLevel || 'Medium';
+      const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
       const objectIl = sec.integrity || 'Medium';
       const policy = sec.integrityPolicy == null ? 1 : sec.integrityPolicy;
       const bit = right === 'read' ? 2 : right === 'execute' ? 4
@@ -490,7 +488,7 @@ loopback                 127
   /** Enabled privilege in the caller's captured token, if any. */
   function privilegeEnabled(name) {
     const id = currentIdentity();
-    const token = id && id.uac && id.uac.currentToken;
+    const token = WS.sec.accessToken(id);
     const privilege = token && (token.privileges || []).find(p => p.name === name);
     return !!(privilege && privilege.enabled);
   }
@@ -1197,7 +1195,7 @@ loopback                 127
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       tokenSids: (token && token.tokenSids) || id.tokenSids || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
-      integrityLevel: (token && token.integrityLevel) || id.integrityLevel || null,
+      integrityLevel: (token && token.integrityLevel) || null,
       integrityRid: IL_RID[(token && token.integrityLevel) || id.integrityLevel] ?? null,
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
     if (micAudit.length > 600) micAudit.splice(0, micAudit.length - 600);
@@ -1207,16 +1205,9 @@ loopback                 127
    *  set explicitly (a Low process for alice; bob High only as an
    *  observer contrast — bob cannot obtain it himself). */
   function micIdentity(name, level) {
-    const user = samUser(name);
-    if (!user) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
-    const groups = (WS.sam.groups() || [])
-      .filter(g => (g.memberSids || []).some(s => s.toLowerCase() === user.sid.toLowerCase()))
-      .map(g => g.sid);
-    const tokenSids = [...new Set([user.sid, USERS_SID, 'S-1-5-11', ...groups])];
-    return { principalName: user.name, user: user.name, principalSid: user.sid,
-      tokenSids, integrityLevel: level,
-      uac: { currentToken: { tokenSids, denyOnlySids: [], integrityLevel: level,
-        isElevated: level === 'High', mandatoryPolicy: 1, privileges: [] } } };
+    const identity = WS.context.accessTokens.fixture(name, level);
+    if (!identity) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
+    return identity;
   }
   /** MIC Probe batch. kind: 'low' (alice Low read/append matrix),
    *  'bob-high' (DACL contrast), 'execute' (NW vs NW+NX image
@@ -1234,8 +1225,8 @@ loopback                 127
       });
       recordMic(mode === 'read' ? 'probe-read' : 'probe-write', path, ok,
         { probe: label, principalName: identity.principalName,
-          principalSid: identity.principalSid, integrityLevel: identity.integrityLevel,
-          integrityRid: IL_RID[identity.integrityLevel], isElevated: identity.integrityLevel === 'High' });
+          principalSid: identity.principalSid, integrityLevel: identity.uac.currentToken.integrityLevel,
+          integrityRid: IL_RID[identity.uac.currentToken.integrityLevel], isElevated: identity.uac.currentToken.integrityLevel === 'High' });
       lines.push(`${label} ${mode} ${path} -> ${ok ? 'ALLOWED' : 'DENIED'}${mode === 'read' && ok ? ' (' + text + ')' : ''}`);
       return ok;
     };
@@ -1978,7 +1969,7 @@ loopback                 127
         // Administrators does not confer it).
         const auditPriv = (() => {
           const id = currentIdentity();
-          const token = id && id.uac && id.uac.currentToken;
+          const token = WS.sec.accessToken(id);
           const held = token && (token.privileges || [])
             .some(pr => pr.name === 'SeSecurityPrivilege');
           return privilegeEnabled('SeSecurityPrivilege')
@@ -2097,8 +2088,7 @@ loopback                 127
     setIntegrityLevel: (path, cwd, level, flags) => {
       const rank = { Low: 1, Medium: 2, High: 3, System: 4 };
       const id = currentIdentity() || {};
-      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel)
-        || id.integrityLevel || 'Medium';
+      const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
       if ((rank[level] || 2) > (rank[tokenIl] || 2)
         && !privilegeEnabled('SeRelabelPrivilege'))
         throw new FsError('AccessDenied',

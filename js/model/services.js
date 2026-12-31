@@ -97,14 +97,14 @@
    * runas are distinct), falling back to the desktop session. */
   function callerToken() {
     const identity = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session;
-    if (!identity || !identity.principalSid) return undefined;
-    const token = identity.uac && identity.uac.currentToken;
-    return {
-      tokenSids: (token && token.tokenSids) || identity.tokenSids || [identity.principalSid],
-      denyOnlySids: (token && token.denyOnlySids) || []
-    };
+    if (!identity?.loggedIn) return undefined;
+    const token = WS.sec.accessToken(identity);
+    return { tokenSids: token?.tokenSids ?? [], denyOnlySids: token?.denyOnlySids ?? [] };
   }
+  const serviceIdentities = new Map();
   async function changeKernelService(name, action, opts = {}) {
+    let identity = null;
+    const key = name.toLowerCase();
     // Lab 22: a dedicated-account service start is a Service (type 5)
     // logon; a denied logon right fails the start with 1069.
     if (action === 'start' && WS.sec && WS.sec.serviceLogonStart) {
@@ -112,14 +112,18 @@
       if (current && current.status !== 'running') {
         const logon = await WS.sec.serviceLogonStart({ name: current.name });
         if (!logon.ok) return { ok: false, code: logon.code, error: logon.error, detail: logon.error };
+        identity = logon.identity || null;
       }
     }
     try {
       const service = await manager()[action](name, { ...opts, caller: opts.system ? undefined : callerToken() });
       syncRegistry(kernelView(service)); publish();
       const status = kernelView(service).status;
-      if (action === 'stop' && WS.sec && WS.sec.serviceLogonStop)
-        WS.sec.serviceLogonStop({ name: service.name });
+      if (identity) serviceIdentities.set(key, identity);
+      if (action === 'stop') {
+        serviceIdentities.delete(key);
+        WS.sec?.serviceLogonStop?.({ name: service.name });
+      }
       if (WS.sec && WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab();
       WS.store.changed('services');
       for (const hook of statusHooks) hook(service.name, status);
@@ -189,7 +193,7 @@
 
   WS.svc = {
     list, find, pathOf, crash: unsupported, define: unsupported, configureLogonAccount: unsupported,
-    logonToken: () => null,
+    logonToken: name => serviceIdentities.get(name.toLowerCase()) ?? null,
     impersonateServiceClient: unsupported,
     withClientImpersonation: async () => unsupported(),
     checkClientLocalAccess: unsupported,

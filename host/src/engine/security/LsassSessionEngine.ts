@@ -1,3 +1,5 @@
+import { PrivilegeAttributes, TokenAccess, TokenManager, type TokenHandle, type IntegrityLevel, type TokenGroup } from './TokenManager';
+import { logonLuid, makeLogonToken, type ReadLogonTokenPolicy } from './LogonTokenFactory';
 import { InteractiveLogonPolicy } from './InteractiveLogonPolicy';
 import {
   bytesToHex,
@@ -12,16 +14,14 @@ export type LsassLogonType =
   | 'Batch'
   | 'Service'
   | 'Unlock'
-  | 'CachedInteractive';
+  | 'CachedInteractive'
+  | 'RemoteInteractive'
+  | 'NetworkCleartext'
+  | 'NewCredentials';
 
 const isDesktop = (type: LsassLogonType) => type === 'Interactive' || type === 'CachedInteractive';
 
 export type LsassAuthPackage = 'Kerberos' | 'NTLM' | 'Negotiate' | 'SYSTEM';
-
-export interface LsassPrivilege {
-  name: string;
-  enabled: boolean;
-}
 
 export interface LsassLogonSession {
   logonId: string;
@@ -39,7 +39,8 @@ export interface LsassLogonSession {
   logonTime: number;
   state: 'Active' | 'Disconnected';
   isAdmin: boolean;
-  privileges: LsassPrivilege[];
+  tokenId: string;
+  desktop: boolean;
   keyVaultScope?: KerberosKeyScope;
   keyReferenceId?: string;
 }
@@ -85,55 +86,19 @@ export interface RegisterLogonSessionInput {
   principalSid: string;
   /** Host-verified enabled group SIDs for reusing the logon identity in LSA. */
   tokenSids?: string[];
+  verifiedGroups?: readonly TokenGroup[];
+  primaryGroupSid?: string;
   logonType: LsassLogonType;
   authPackage: LsassAuthPackage;
   logonServer: string;
-  isAdmin?: boolean;
+  desktop?: boolean;
+  fixtureIntegrity?: IntegrityLevel;
   sessionId?: number;
   keyVaultScope?: KerberosKeyScope;
   keyReferenceId?: string;
   /** Optional raw password for local SAM sessions; immediately hashed to NT hash and never stored in plaintext. */
   localPassword?: string;
   replaceExisting?: boolean;
-}
-
-const ADMIN_DEFAULT_PRIVILEGES: ReadonlyArray<LsassPrivilege> = [
-  { name: 'SeSecurityPrivilege', enabled: false },
-  { name: 'SeBackupPrivilege', enabled: false },
-  { name: 'SeRestorePrivilege', enabled: false },
-  { name: 'SeDebugPrivilege', enabled: false },
-  { name: 'SeTakeOwnershipPrivilege', enabled: false },
-  { name: 'SeLoadDriverPrivilege', enabled: false },
-  { name: 'SeSystemtimePrivilege', enabled: false },
-  { name: 'SeShutdownPrivilege', enabled: false },
-  { name: 'SeChangeNotifyPrivilege', enabled: true },
-  { name: 'SeImpersonatePrivilege', enabled: true },
-  { name: 'SeIncreaseWorkingSetPrivilege', enabled: false }
-];
-
-const STANDARD_USER_PRIVILEGES: ReadonlyArray<LsassPrivilege> = [
-  { name: 'SeShutdownPrivilege', enabled: false },
-  { name: 'SeChangeNotifyPrivilege', enabled: true },
-  { name: 'SeUndockPrivilege', enabled: false },
-  { name: 'SeIncreaseWorkingSetPrivilege', enabled: false },
-  { name: 'SeTimeZonePrivilege', enabled: false }
-];
-
-const SYSTEM_PRIVILEGES: ReadonlyArray<LsassPrivilege> = [
-  { name: 'SeAssignPrimaryTokenPrivilege', enabled: true },
-  { name: 'SeTcbPrivilege', enabled: true },
-  { name: 'SeSecurityPrivilege', enabled: true },
-  { name: 'SeTakeOwnershipPrivilege', enabled: true },
-  { name: 'SeLoadDriverPrivilege', enabled: true },
-  { name: 'SeBackupPrivilege', enabled: true },
-  { name: 'SeRestorePrivilege', enabled: true },
-  { name: 'SeDebugPrivilege', enabled: true },
-  { name: 'SeImpersonatePrivilege', enabled: true },
-  { name: 'SeChangeNotifyPrivilege', enabled: true }
-];
-
-function clonePrivileges(list: ReadonlyArray<LsassPrivilege>): LsassPrivilege[] {
-  return list.map(item => ({ name: item.name, enabled: item.enabled }));
 }
 
 function machineKey(labId: string, machineId: string): string {
@@ -151,10 +116,14 @@ export class LsassSessionEngine {
   private readonly sessionsByMachine = new Map<string, LsassLogonSession[]>();
   private readonly localNtHashes = new Map<string, string>();
   private readonly protectionByMachine = new Map<string, LsassMachineProtection>();
+  readonly tokens = new TokenManager();
+  private readonly tokenTickets = new Map<string, { labId: string; machineId: string; tokenId: string }>();
   private luidCounter = 0x14a00;
+  private nextRemoteSessionId = 2;
 
   constructor(private readonly now: () => number = () => Date.now(),
-    readonly interactivePolicy = new InteractiveLogonPolicy()) {}
+    readonly interactivePolicy = new InteractiveLogonPolicy(),
+    private readonly tokenPolicy: ReadLogonTokenPolicy = () => ({})) {}
 
   private nextLogonId(): string {
     this.luidCounter += 0x107;
@@ -167,6 +136,9 @@ export class LsassSessionEngine {
     const existing = list.find(item => item.logonId === '0x3e7');
     if (existing) return structuredClone(existing);
 
+    const scope = { labId, machineId };
+    const tokenId = this.tokens.create(scope, makeLogonToken({ logonId: '0x3e7',
+      principalSid: 'S-1-5-18', sessionId: 0, logonType: 'Service', local: false }, this.tokenPolicy(scope)).current);
     const systemSession: LsassLogonSession = {
       logonId: '0x3e7',
       sessionId: 0,
@@ -181,7 +153,7 @@ export class LsassSessionEngine {
       logonTime: this.now(),
       state: 'Active',
       isAdmin: true,
-      privileges: clonePrivileges(SYSTEM_PRIVILEGES)
+      tokenId, desktop: false
     };
     list.unshift(systemSession);
     this.sessionsByMachine.set(key, list);
@@ -194,26 +166,34 @@ export class LsassSessionEngine {
 
     const key = machineKey(input.labId, input.machineId);
     const list = this.sessionsByMachine.get(key) || [];
-    const replaceExisting = input.replaceExisting ?? isDesktop(input.logonType);
+    const desktop = input.desktop ?? isDesktop(input.logonType);
+    const replaceExisting = input.replaceExisting ?? desktop;
+    const logonId = this.nextLogonId();
+    const sessionId = input.sessionId ?? (input.logonType === 'RemoteInteractive'
+      ? this.nextRemoteSessionId++ : desktop ? 1 : 0);
+    const pair = makeLogonToken({ ...input, logonId, sessionId, local: input.authPackage === 'NTLM' },
+      this.tokenPolicy(input));
+    const scope = { labId: input.labId, machineId: input.machineId };
+    const tokenId = this.tokens.create(scope, pair.current, pair.linked);
 
     if (replaceExisting) {
       const prevIndex = list.findIndex(item =>
         item.logonId !== '0x3e7'
-        && (item.logonType === input.logonType || (isDesktop(item.logonType) && isDesktop(input.logonType)))
+        && item.desktop && desktop
         && item.principalSid.toUpperCase() === input.principalSid.toUpperCase()
       );
       if (prevIndex >= 0) {
         const prev = list[prevIndex];
         this.localNtHashes.delete(`${key}::${prev.logonId}`);
+        this.releaseToken(prev);
         list.splice(prevIndex, 1);
       }
     }
 
-    const logonId = this.nextLogonId();
-    const isAdmin = Boolean(input.isAdmin);
+    const isAdmin = input.tokenSids?.includes('S-1-5-32-544') ?? false;
     const session: LsassLogonSession = {
       logonId,
-      sessionId: input.sessionId ?? (isDesktop(input.logonType) ? 1 : 0),
+      sessionId,
       labId: input.labId,
       machineId: input.machineId,
       username: input.username,
@@ -226,7 +206,7 @@ export class LsassSessionEngine {
       logonTime: this.now(),
       state: 'Active',
       isAdmin,
-      privileges: clonePrivileges(isAdmin ? ADMIN_DEFAULT_PRIVILEGES : STANDARD_USER_PRIVILEGES),
+      tokenId, desktop,
       ...(input.keyVaultScope ? { keyVaultScope: { ...input.keyVaultScope } } : {}),
       ...(input.keyReferenceId ? { keyReferenceId: input.keyReferenceId } : {})
     };
@@ -240,6 +220,7 @@ export class LsassSessionEngine {
       }
     }
 
+    if (desktop) for (const previous of list) if (previous.desktop) previous.state = 'Disconnected';
     list.push(session);
     this.sessionsByMachine.set(key, list);
     return structuredClone(session);
@@ -253,6 +234,7 @@ export class LsassSessionEngine {
     const index = list.findIndex(item => item.logonId.toLowerCase() === logonId.toLowerCase());
     if (index < 0) return false;
     this.localNtHashes.delete(`${key}::${list[index].logonId}`);
+    this.releaseToken(list[index]);
     list.splice(index, 1);
     return true;
   }
@@ -280,7 +262,7 @@ export class LsassSessionEngine {
   getCurrentInteractiveSession(labId: string, machineId: string): LsassLogonSession | null {
     const list = this.sessionsByMachine.get(machineKey(labId, machineId)) || [];
     for (let index = list.length - 1; index >= 0; index--) {
-      if (isDesktop(list[index].logonType) && list[index].state === 'Active') {
+      if (list[index].desktop && list[index].state === 'Active') {
         return structuredClone(list[index]);
       }
     }
@@ -298,16 +280,62 @@ export class LsassSessionEngine {
     if (!session) {
       return { ok: false, errorCode: 'SESSION_NOT_FOUND', message: `Logon session ${logonId} was not found.` };
     }
-    const privilege = session.privileges.find(item => item.name.toLowerCase() === privilegeName.toLowerCase());
-    if (!privilege) {
-      return {
-        ok: false,
-        errorCode: 'PRIVILEGE_NOT_HELD',
-        message: `ERROR kuhl_m_privilege_simple ; RtlAdjustPrivilege (${privilegeName}) c0000061`
+    const scope = { labId, machineId };
+    const handle = this.tokens.openTrusted(scope, session.tokenId, TokenAccess.TOKEN_ADJUST_PRIVILEGES);
+    try {
+      const result = this.tokens.adjustPrivileges(scope, handle,
+        [{ name: privilegeName, attributes: PrivilegeAttributes.SE_PRIVILEGE_ENABLED }], false);
+      return result.lastError === 0 ? { ok: true } : {
+        ok: false, errorCode: 'PRIVILEGE_NOT_HELD', message: 'The token does not hold the requested privilege.'
       };
+    } finally { this.tokens.close(scope, handle); }
+  }
+
+  /** Existing runas /netonly workflow, with an independent logon LUID and
+   * the source token's local security state. Outbound credentials stay with the caller. */
+  newCredentialsSession(labId: string, machineId: string, source: TokenHandle): LsassLogonSession | null {
+    const scope = { labId, machineId };
+    const token = this.tokens.query(scope, source);
+    const session = this.getSession(labId, machineId, token.authenticationId);
+    if (!session || token.tokenType !== 'TokenPrimary' || session.principalSid !== token.userSid
+      || session.authPackage === 'SYSTEM') return null;
+    const logonId = this.nextLogonId();
+    const { lowPart, highPart } = logonLuid(logonId);
+    const groups = token.groups.map(group => group.sid.startsWith('S-1-5-5-')
+      ? { ...group, sid: 'S-1-5-5-' + (highPart >>> 0) + '-' + lowPart } : group);
+    const tokenId = this.tokens.create(scope, { ...token, authenticationId: logonId, groups,
+      elevationType: 'TokenElevationTypeDefault' });
+    const next: LsassLogonSession = {
+      ...scope, logonId, tokenId, desktop: false, logonType: 'NewCredentials', authPackage: 'Negotiate',
+      logonServer: session.logonServer, sessionId: session.sessionId, username: session.username,
+      domain: session.domain, principalSid: session.principalSid, logonTime: this.now(), state: 'Active',
+      isAdmin: session.isAdmin
+    };
+    this.sessionsByMachine.get(machineKey(labId, machineId))!.push(next);
+    return structuredClone(next);
+  }
+
+  /** One-use credential proof for a secondary logon. Excluded from session enumeration. */
+  issueTokenTicket(session: LsassLogonSession): string {
+    const current = this.getSession(session.labId, session.machineId, session.logonId);
+    if (!current || current.tokenId !== session.tokenId) throw new Error('Logon session has expired.');
+    const ticket = crypto.randomUUID();
+    this.tokenTickets.set(ticket, { labId: current.labId, machineId: current.machineId, tokenId: current.tokenId });
+    return ticket;
+  }
+
+  redeemTokenTicket(labId: string, machineId: string, ticket: string, access: number): TokenHandle | null {
+    const grant = this.tokenTickets.get(ticket);
+    if (!grant || grant.labId !== labId || grant.machineId !== machineId) return null;
+    this.tokenTickets.delete(ticket);
+    return this.tokens.openTrusted(grant, grant.tokenId, access);
+  }
+
+  private releaseToken(session: LsassLogonSession): void {
+    this.tokens.releaseOwner(session, session.tokenId);
+    for (const [ticket, grant] of this.tokenTickets) {
+      if (grant.tokenId === session.tokenId) this.tokenTickets.delete(ticket);
     }
-    privilege.enabled = true;
-    return { ok: true };
   }
 
   setMachineProtection(labId: string, machineId: string, protection: Partial<LsassMachineProtection>): LsassMachineProtection {
@@ -344,7 +372,10 @@ export class LsassSessionEngine {
     }
 
     if (caller.logonId !== '0x3e7') {
-      const debugPriv = caller.privileges.find(item => item.name === 'SeDebugPrivilege');
+      const scope = { labId, machineId };
+      const query = this.tokens.openTrusted(scope, caller.tokenId, TokenAccess.TOKEN_QUERY);
+      const debugPriv = this.tokens.query(scope, query).privileges.find(item => item.name === 'SeDebugPrivilege');
+      this.tokens.close(scope, query);
       if (!debugPriv) {
         return {
           ok: false,
@@ -352,7 +383,7 @@ export class LsassSessionEngine {
           message: 'ERROR kuhl_m_sekurlsa_acquireLSA ; Handle on memory (0x00000005 - Access Denied, SeDebugPrivilege not held)'
         };
       }
-      if (!debugPriv.enabled) {
+      if (!(debugPriv.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED)) {
         return {
           ok: false,
           errorCode: 'PRIVILEGE_NOT_ENABLED',
@@ -407,6 +438,9 @@ export class LsassSessionEngine {
   }
 
   clearMachine(labId: string, machineId: string): void {
+    this.tokens.invalidate(labId, machineId);
+    for (const [ticket, grant] of this.tokenTickets)
+      if (grant.labId === labId && grant.machineId === machineId) this.tokenTickets.delete(ticket);
     const key = machineKey(labId, machineId);
     this.sessionsByMachine.delete(key);
     this.protectionByMachine.delete(key);
@@ -417,6 +451,9 @@ export class LsassSessionEngine {
   }
 
   clearLab(labId: string): void {
+    this.tokens.invalidate(labId);
+    for (const [ticket, grant] of this.tokenTickets)
+      if (grant.labId === labId) this.tokenTickets.delete(ticket);
     const prefix = `${labId}::`;
     for (const key of [...this.sessionsByMachine.keys()]) {
       if (key.startsWith(prefix)) this.sessionsByMachine.delete(key);

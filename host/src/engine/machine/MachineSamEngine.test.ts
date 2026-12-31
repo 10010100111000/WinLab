@@ -1,3 +1,4 @@
+import { GroupAttributes, TokenAccess } from '../security/TokenManager';
 import { describe, expect, it } from 'vitest';
 import { createDefaultLab } from '../../storage/LabRepository';
 import { LabRecordSchema } from '../../storage/lab-schema';
@@ -177,13 +178,24 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     expect(userLogon.principal.tokenSids).not.toContain('S-1-5-32-544');
     expect(lsass.listSessions(labId, 'server-01').some(s => s.logonId === userLogon.session.logonId)).toBe(true);
 
-    // Adding ops to Administrators elevates tokenSids and isAdmin
+    const scope = { labId, machineId: 'server-01' };
+    const before = lsass.tokens.openTrusted(scope, userLogon.session.tokenId, TokenAccess.TOKEN_QUERY);
+    // Existing handles preserve the logon snapshot when the SAM changes.
     await samEngine.addGroupMember(labId, 'server-01', 'Administrators', 'ops');
+    expect(lsass.tokens.query(scope, before).groups.map(group => group.sid)).not.toContain('S-1-5-32-544');
     const adminLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'Example!2026');
     expect(adminLogon.ok).toBe(true);
     if (!adminLogon.ok) throw new Error('Expected elevated ops logon to succeed');
     expect(adminLogon.principal.isAdmin).toBe(true);
     expect(adminLogon.principal.tokenSids).toContain('S-1-5-32-544');
+    const after = lsass.tokens.openTrusted(scope, adminLogon.session.tokenId, TokenAccess.TOKEN_QUERY);
+    expect(lsass.tokens.query(scope, after)).toMatchObject({
+      authenticationId: adminLogon.session.logonId, userSid: opsUser.sid,
+      groups: expect.arrayContaining([{ sid: 'S-1-5-32-544', attributes: GroupAttributes.SE_GROUP_USE_FOR_DENY_ONLY }])
+    });
+    expect(lsass.tokens.query(scope, before).groups.map(group => group.sid)).not.toContain('S-1-5-32-544');
+    lsass.tokens.close(scope, before);
+    lsass.tokens.close(scope, after);
 
     // Reopening a lab cannot restore the preset password over a saved SAM account.
     await samEngine.setUserPassword(labId, 'server-01', 'ops', 'Changed!2026');

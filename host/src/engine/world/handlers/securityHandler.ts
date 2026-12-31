@@ -27,7 +27,7 @@ export async function handleSecurityEngineRequest(
       if (req.operation === 'lsass.privilege.enable') {
         const privilegeName = typeof args.privilege === 'string' ? args.privilege : '';
         const current = ctx.lsassSessionEngine.getCurrentInteractiveSession(identity.labId, identity.machineId);
-        const logonId = typeof args.logonId === 'string' && args.logonId ? args.logonId : (current?.logonId || '');
+        const logonId = current && (!args.logonId || args.logonId === current.logonId) ? current.logonId : '';
         const outcome = ctx.lsassSessionEngine.enablePrivilege(identity.labId, identity.machineId, logonId, privilegeName);
         ctx.sendResponse(outcome.ok
           ? { ok: true, result: { logonId, privilege: privilegeName, enabled: true } }
@@ -36,7 +36,7 @@ export async function handleSecurityEngineRequest(
       }
       if (req.operation === 'lsass.credentials.read') {
         const current = ctx.lsassSessionEngine.getCurrentInteractiveSession(identity.labId, identity.machineId);
-        const logonId = typeof args.logonId === 'string' && args.logonId ? args.logonId : (current?.logonId || '');
+        const logonId = current && (!args.logonId || args.logonId === current.logonId) ? current.logonId : '';
         const outcome = await ctx.lsassSessionEngine.readSessionCredentials(
           identity.labId, identity.machineId, logonId, ctx.kerberosKeyVault
         );

@@ -588,6 +588,13 @@
       logonTime: new Date().toISOString(), ...sessionIdentity };
     if (WS.sec && typeof WS.sec.createUacTokenPair === 'function') {
       WS.session.uac = WS.sec.createUacTokenPair(WS.session);
+      if (!WS.session.uac && sessionIdentity) throw new Error('The authenticated logon has no access token.');
+      if (WS.session.uac) {
+        const token = WS.session.uac.currentToken;
+        WS.session.principalSid = token.principalSid;
+        WS.session.authenticationId = token.authenticationId;
+        WS.session.tokenSids = token.tokenSids;
+      }
     }
     clearOverlay();
     if (WS.fs && WS.fs.ensureProfile) WS.fs.ensureProfile(user);

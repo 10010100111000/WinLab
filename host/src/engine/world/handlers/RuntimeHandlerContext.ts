@@ -92,7 +92,8 @@ export interface RuntimeHandlerContext {
     domainDnsName: string,
     domainNetbiosName: string | undefined,
     tokenSids: string[],
-    authPackage: LsassAuthPackage
+    authPackage: LsassAuthPackage,
+    primaryGroupSid?: string
   ): LsassLogonSession;
   stripHostOnlyDirectoryFields(value: unknown): unknown;
 }

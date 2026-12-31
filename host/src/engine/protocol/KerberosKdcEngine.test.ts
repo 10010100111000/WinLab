@@ -1,3 +1,4 @@
+import { desktopTokenAccess } from '../security/DesktopTokenAccess';
 import { InteractiveLogonPolicy } from '../security/InteractiveLogonPolicy';
 import mainSource from '../../../../js/main.js?raw';
 import shellSource from '../../../../js/shell/shell.js?raw';
@@ -239,15 +240,15 @@ describe('Kerberos KDC AS Exchange', () => {
         getLdapConnection: () => null, clearLdapConnection: async () => {},
         sendResponse: (value: unknown) => { response = value; },
         registerDomainLsassSession: (labId: string, machineId: string, principalSid: string, username: string,
-          logonServer: string, domain: string, _sids: string[], authPackage: 'Kerberos' | 'Negotiate') =>
+          logonServer: string, domain: string, sids: string[], authPackage: 'Kerberos' | 'Negotiate') =>
           lsass.registerLogonSession({ labId, machineId, username, domain, principalSid, logonServer,
-            authPackage, logonType: 'Interactive' })
+            authPackage, tokenSids: sids, logonType: 'Interactive' })
       } as any, req);
       return response;
     };
     const WS: any = { runtime: { hosted: true, status: 'ready', initPayload: scope, requestEngine } };
     new Function('window', clientSource)({ WS });
-    return { WS, service, locate, tickets: () => cache.list(scope, fixedNow),
+    return { WS, service, locate, lsass, tickets: () => cache.list(scope, fixedNow),
       interactive: () => lsass.listSessions(labId, machineId).filter(item => item.logonType === 'Interactive') };
   }
 
@@ -308,13 +309,11 @@ describe('Kerberos KDC AS Exchange', () => {
     const win = { WS, crypto: globalThis.crypto };
     // Mirror KvmDesktopBridge: mount a real RegistryEngine on the desktop
     // context and load the guest registry adapter before main.js boots.
-    WS.context = {
-      labId,
-      registryEngine: new RegistryEngine(new MachineKernel({
-        id: dcMachineId, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'SERVER01'
-      })),
-      registryFile
-    };
+    const desktopMachine = new MachineKernel({
+      id: dcMachineId, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'SERVER01'
+    });
+    WS.context = { labId, registryEngine: new RegistryEngine(desktopMachine),
+      accessTokens: desktopTokenAccess(d.lsass, labId, desktopMachine), registryFile };
     new Function('window', registrySource)(win);
     // security.js initializeFixtures delegates to the lab-fixtures plugin,
     // which this fixture does not load; stub its surface.

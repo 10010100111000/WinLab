@@ -38,7 +38,8 @@ export interface AuthDispatcherContext {
     domainDnsName: string,
     domainNetbiosName: string | undefined,
     tokenSids: string[],
-    authPackage: LsassAuthPackage
+    authPackage: LsassAuthPackage,
+    primaryGroupSid?: string
   ): LsassLogonSession;
 }
 
@@ -73,7 +74,7 @@ async function finishDomainLogon(ctx: AuthDispatcherContext, session: DirectoryA
     await ctx.clearLdapConnection();
     const previous = ctx.getAuthSessionId();
     const active = locked ?? ctx.registerDomainLsassSession(labId, machineId, session.principalSid,
-      session.principalName, session.domainDnsName, session.domainNetbiosName, tokenSids, authPackage);
+      session.principalName, session.domainDnsName, session.domainNetbiosName, tokenSids, authPackage, session.primaryGroupSid);
     if (previous && previous !== session.sessionId) ctx.authenticationEngine.revoke(previous, labId, machineId, runtimeId);
     ctx.setAuthSessionId(session.sessionId);
     committed = true;
@@ -137,7 +138,7 @@ export async function handleAuthEngineRequest(
             });
         return true;
       }
-      if (req.operation === 'local.authenticate') {
+      if (req.operation === 'local.authenticate' || req.operation === 'local.logon') {
         const username = req.arguments.username;
         const password = req.arguments.password;
         if (typeof username !== 'string' || typeof password !== 'string') {
@@ -147,12 +148,36 @@ export async function handleAuthEngineRequest(
           });
           return true;
         }
-        const result = await ctx.machineSamEngine.verifyPrincipal(
-          ctx.identity.labId, ctx.identity.machineId, username, password
-        );
-        ctx.sendResponse(result.ok
-          ? { ok: true, result: { principal: result.principal } }
-          : { ok: false, error: { code: result.code, message: result.message, retryable: false } });
+        const { labId, machineId } = ctx.identity;
+        const result = await ctx.machineSamEngine.verifyPrincipal(labId, machineId, username, password);
+        if (!result.ok) {
+          ctx.sendResponse({ ok: false, error: { code: result.code, message: result.message, retryable: false } });
+          return true;
+        }
+        const { principal } = result;
+        if (req.operation === 'local.authenticate') {
+          ctx.sendResponse({ ok: true, result: { principal } });
+          return true;
+        }
+        const type = req.arguments.logonType;
+        if (type !== 'Interactive' && type !== 'Network' && type !== 'NetworkCleartext'
+          && type !== 'Service' && type !== 'Batch' && type !== 'RemoteInteractive') {
+          ctx.sendResponse({ ok: false, error: { code: 'InvalidLogonType', message: 'Unsupported secondary logon type.' } });
+          return true;
+        }
+        const decision = ctx.lsassSessionEngine.interactivePolicy.evaluateSecondary(machineId, principal.tokenSids, type);
+        if (!decision.ok) {
+          ctx.sendResponse({ ok: false, error: decision });
+          return true;
+        }
+        const session = ctx.lsassSessionEngine.registerLogonSession({
+          labId, machineId, username: principal.name, principalSid: principal.sid,
+          domain: principal.domain, tokenSids: decision.tokenSids, logonType: type, authPackage: 'NTLM',
+          logonServer: principal.domain, desktop: false, replaceExisting: false,
+          ...(type === 'Interactive' ? { sessionId: 1 } : {})
+        });
+        const tokenTicket = ctx.lsassSessionEngine.issueTokenTicket(session);
+        ctx.sendResponse({ ok: true, result: { principal, logonId: session.logonId, tokenTicket } });
         return true;
       }
       if (req.operation === 'password.prepare-forest-administrator') {

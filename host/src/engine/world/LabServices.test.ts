@@ -1,3 +1,4 @@
+import { desktopTokenAccess } from '../security/DesktopTokenAccess';
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { WINDOWS_USERS_GROUPS_LAB } from '../../labs/presets/windows-users-groups';
@@ -69,6 +70,26 @@ describe('LabServices machine-bound clients', () => {
     expect(result.logonId).toBeTruthy();
     expect(result.principal.sid).toMatch(/^S-1-5-21-/);
     expect(result.principal.sid).not.toBe('S-1-5-21-0-0-0-500');
+    const machine = world.requireMachine('ws-01');
+    const access = desktopTokenAccess(services.lsassSessionEngine, world.id, machine);
+    const admin = access.interactive(result.logonId)!;
+    expect(admin.currentToken).toMatchObject({ principalSid: result.principal.sid, elevationType: 'Limited' });
+    expect(admin.linkedToken).toMatchObject({ elevationType: 'Full', integrityLevel: 'High' });
+
+    await services.machineSamEngine.createUser(world.id, machine.id, { name: 'student', password: 'Blue-Clover!2026' });
+    const student = await client.auth({
+      operation: 'interactive.logon',
+      arguments: { username: 'student', password: 'Blue-Clover!2026', tokenSids: ['S-1-5-32-544'],
+        isAdmin: true, integrityLevel: 'System', privileges: [{ name: 'SeDebugPrivilege', attributes: 2 }] }
+    });
+    expect(student.ok).toBe(true);
+    const studentToken = access.interactive((student.result as { logonId: string }).logonId)!.currentToken;
+    expect(studentToken).toMatchObject({ elevationType: 'Default', integrityLevel: 'Medium' });
+    expect(studentToken.tokenSids).not.toContain('S-1-5-32-544');
+    expect(studentToken.privileges.some(privilege => privilege.name === 'SeDebugPrivilege')).toBe(false);
+    expect(await client.security({ operation: 'lsass.privilege.enable',
+      arguments: { logonId: '0x3e7', privilege: 'SeDebugPrivilege' } }))
+      .toMatchObject({ ok: false, error: { code: 'SESSION_NOT_FOUND' } });
 
     // Wrong password must fail authentication cleanly
     const badResp = await client.auth({
@@ -77,9 +98,11 @@ describe('LabServices machine-bound clients', () => {
     });
     expect(badResp.ok).toBe(false);
 
-    const machine = world.requireMachine('ws-01');
     expect(services.lsassSessionEngine.listSessions(world.id, machine.id).length).toBeGreaterThan(0);
     await machine.reboot();
+    expect(() => admin.currentToken.tokenId).toThrow('Invalid token handle');
+    expect(() => studentToken.tokenId).toThrow('Invalid token handle');
+    access.dispose();
     expect(services.lsassSessionEngine.listSessions(world.id, machine.id)).toHaveLength(0);
     const login = { operation: 'interactive.logon', arguments: { username: 'labadmin', password: 'Password123!' } };
     expect(await client.auth(login)).toMatchObject({ ok: false, error: { code: 'RuntimeNotReady' } });

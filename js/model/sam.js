@@ -21,14 +21,11 @@
   const isSamLab = () => !!(WS.context && WS.context.labId === 'windows-sam');
   function callerFacts() {
     const id = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || {};
-    const token = id.uac && id.uac.currentToken;
-    const sids = ((token && token.tokenSids) || id.tokenSids || []).map(s => String(s).toUpperCase());
-    const denyOnly = ((token && token.denyOnlySids) || []).map(s => String(s).toUpperCase());
+    const token = WS.sec.accessToken(id);
     return {
       principalName: id.principalName || id.user || null,
-      principalSid: id.principalSid || null,
-      isElevated: !!(token && token.isElevated)
-        || (sids.includes('S-1-5-32-544') && !denyOnly.includes('S-1-5-32-544'))
+      principalSid: token?.principalSid || null,
+      isElevated: !!token?.isElevated
     };
   }
   function publishSamLab() {

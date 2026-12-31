@@ -660,8 +660,7 @@ export class MachineSamEngine {
     const checked = await this.verifyAccount(labId, machineId, username, password);
     if (!checked.ok) return checked;
     const { user, sam, computerName } = checked;
-    const tokenSids = [user.sid, 'S-1-5-11', ...Object.values(sam.groups)
-      .filter(group => group.members.includes(user.sid)).map(group => group.sid)];
+    const tokenSids = interactiveGroups(user.sid, ['S-1-5-113'], Object.values(sam.groups), false);
     return { ok: true as const, principal: { name: user.name, sid: user.sid, domain: computerName,
       tokenSids, isAdmin: tokenSids.includes('S-1-5-32-544') } };
   }
@@ -689,10 +688,10 @@ export class MachineSamEngine {
       username: user.name,
       domain: computerName,
       principalSid: user.sid,
+      tokenSids,
       logonType: 'Interactive',
       authPackage: 'NTLM',
       logonServer: computerName,
-      isAdmin,
       // Only the successfully verified interactive password is retained as a
       // volatile NT hash by LSASS; never write it to the SAM projection.
       localPassword: password

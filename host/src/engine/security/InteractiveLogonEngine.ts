@@ -158,6 +158,7 @@ export class InteractiveLogonEngine {
       purge();
       return { ok: false, code: 'KRB_CACHE_INVALID_RESULT', message: 'Missing verified principal SID.' };
     }
+    let primaryGroupSid: string | undefined;
     let tokenSids: string[];
     let resolvedName: string, resolvedRealm: string, domainLabel: string;
     try {
@@ -170,6 +171,7 @@ export class InteractiveLogonEngine {
       }
       this.directory.revoke(auth.session.sessionId, labId, machineId, runtimeId);
       resolvedName = auth.session.principalName;
+      primaryGroupSid = auth.session.primaryGroupSid;
       resolvedRealm = auth.session.domainDnsName.toUpperCase();
       domainLabel = auth.session.domainNetbiosName;
       const aliases = controller ? null : (await this.machineSamEngine.getProjection(labId, machineId)).groups;
@@ -201,7 +203,7 @@ export class InteractiveLogonEngine {
       logonType: 'Interactive',
       authPackage: 'Kerberos',
       logonServer: (tgt.kdcHost || resolvedRealm).toUpperCase(),
-      isAdmin
+      primaryGroupSid
     });
 
     return {

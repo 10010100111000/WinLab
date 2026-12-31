@@ -1,0 +1,215 @@
+import { ensureRegistryState } from '../objects/registry/RegistryEngine';
+import { loadSamFromHive } from '../sam/SamHive';
+import { interactiveGroups } from './InteractiveLogonPolicy';
+import { effectiveUserRights, type UserRights } from './TokenPolicy';
+import { logonLuid } from './LogonTokenFactory';
+import { GroupAttributes, PrivilegeAttributes, TokenAccess, isEnabledGroup,
+  type AccessToken, type TokenHandle, type TokenKind, type TokenPrivilege, type IntegrityLevel } from './TokenManager';
+import type { LsassSessionEngine } from './LsassSessionEngine';
+import type { MachineKernel } from '../machine/MachineKernel';
+
+const query = TokenAccess.TOKEN_QUERY;
+const desktopAccess = query | TokenAccess.TOKEN_ADJUST_PRIVILEGES | TokenAccess.TOKEN_DUPLICATE;
+
+const serviceAccounts: Record<string, string> = {
+  SYSTEM: 'S-1-5-18', 'LOCAL SERVICE': 'S-1-5-19', 'NETWORK SERVICE': 'S-1-5-20'
+};
+
+const fixtureAccounts: Readonly<Record<string, readonly string[]>> = {
+  'windows-processes': ['alice', 'bob'],
+  'windows-token': ['alice', 'bob'],
+  'windows-privileges': ['alice', 'bob'],
+  'windows-mic': ['alice', 'bob'],
+  'windows-impersonation': ['alice', 'bob', 'docservice']
+};
+
+function freeze<T>(value: T): T {
+  if (value && typeof value === 'object') {
+    Object.values(value).forEach(freeze);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function project(token: AccessToken, principalName?: string) {
+  const denyOnlySids = token.groups.filter(group => group.attributes & GroupAttributes.SE_GROUP_USE_FOR_DENY_ONLY)
+    .map(group => group.sid);
+  const tokenSids = [token.userSid, ...token.groups.filter(isEnabledGroup).map(group => group.sid), ...denyOnlySids];
+  return freeze({
+    ...token, principalSid: token.userSid, principalName: principalName ?? token.userSid, tokenSids, denyOnlySids, mandatoryPolicy: 1,
+    logonSid: token.groups.find(group => group.sid.startsWith('S-1-5-5-'))?.sid ?? null,
+    tokenType: token.tokenType === 'TokenPrimary' ? 'Primary' : 'Impersonation',
+    impersonationLevel: token.impersonationLevel?.slice('Security'.length) ?? null,
+    elevationType: token.elevationType.slice('TokenElevationType'.length),
+    authenticationId: logonLuid(token.authenticationId),
+    privileges: token.privileges.map(privilege => ({
+      ...privilege, enabled: !!(privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED),
+      enabledByDefault: !!(privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED_BY_DEFAULT)
+    }))
+  });
+}
+type Projection = ReturnType<typeof project>;
+
+/**
+ * Machine-bound adapter. It exposes immutable views and accepts only views
+ * it issued as operation capabilities. Token IDs are informational.
+ */
+export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, machine: MachineKernel) {
+  const scope = { labId, machineId: machine.id };
+  const { tokens } = lsass;
+  const handles = new Map<object, TokenHandle>();
+  const systemViews = new Map<string, Projection>();
+  const names = new Map<string, string>();
+  const bootId = machine.bootId;
+  let closed = false;
+  const live = () => !closed && machine.bootId === bootId;
+
+  function view(handle: TokenHandle): Projection {
+    const token = tokens.query(scope, handle);
+    const principalName = names.get(token.authenticationId)
+      ?? lsass.getSession(labId, machine.id, token.authenticationId)?.username;
+    let cached = project(token, principalName);
+    const projection = {} as Projection;
+    const read = () => {
+      const version = tokens.revision(scope, handle);
+      if (version !== cached.modifiedId.lowPart) cached = project(tokens.query(scope, handle), principalName);
+      return cached;
+    };
+    for (const key of Object.keys(cached) as Array<keyof Projection>) {
+      Object.defineProperty(projection, key, { enumerable: true, get: () => read()[key] });
+    }
+    handles.set(projection, handle);
+    return Object.freeze(projection);
+  }
+
+  function close(projection: object) {
+    const handle = handles.get(projection);
+    if (!handle) return;
+    handles.delete(projection);
+    try { tokens.close(scope, handle); }
+    catch (error) {
+      if ((error as { code?: string }).code !== 'InvalidHandle') throw error;
+    }
+  }
+
+  function pair(handle: TokenHandle) {
+    const currentToken = view(handle);
+    const partner = tokens.openLinked(scope, handle, desktopAccess);
+    const linkedToken = partner ? view(partner) : null;
+    return Object.freeze({
+      currentToken, linkedToken, elevationType: currentToken.elevationType,
+      adminApprovalMode: linkedToken !== null,
+      isAdministrator: currentToken.tokenSids.includes('S-1-5-32-544'),
+      isBuiltInAdministrator: currentToken.userSid.endsWith('-500')
+    });
+  }
+
+  const rights = () => machine.getExtensionState<{ userRights?: UserRights }>('os.security')?.userRights ?? {};
+  function privilegedOperation<T>(projection: object, call: (handle: TokenHandle) => T) {
+    try {
+      const handle = handles.get(projection);
+      if (!handle || !live()) return { ok: false as const, code: 'InvalidToken', errorCode: 6, error: 'Invalid token reference.' };
+      return call(handle);
+    } catch (cause) {
+      const { code, message } = cause as Error & { code?: string };
+      return { ok: false as const, code: code ?? 'InvalidParameter',
+        errorCode: code === 'AccessDenied' ? 5 : code === 'InvalidHandle' ? 6 : 87, error: message };
+    }
+  }
+
+  return {
+    interactive(logonId: string) {
+      if (!live()) return null;
+      const current = lsass.getCurrentInteractiveSession(labId, machine.id);
+      return current?.logonId === logonId
+        ? pair(tokens.openTrusted(scope, current.tokenId, desktopAccess)) : null;
+    },
+    secondary(ticket: string) {
+      if (!live()) return null;
+      const handle = lsass.redeemTokenTicket(labId, machine.id, ticket, desktopAccess);
+      return handle ? pair(handle) : null;
+    },
+    wellKnown(name: string, sessionId = 0) {
+      if (!live()) return null;
+      name = name.toUpperCase();
+      const sid = serviceAccounts[name]
+        ?? (/^(?:DWM|UMFD)-\d+$/.test(name) ? 'S-1-5-' + (name.startsWith('DWM') ? '90' : '96') + '-0-' + sessionId : null);
+      if (!sid || !Number.isSafeInteger(sessionId) || sessionId < 0) return null;
+      const key = name + '/' + sessionId;
+      const cached = systemViews.get(key);
+      if (cached) return cached;
+      const system = lsass.ensureBootSessions(labId, machine.id, machine.identity.computerName);
+      const session = name === 'SYSTEM' ? system : lsass.registerLogonSession({
+        ...scope, username: name, domain: 'NT AUTHORITY', principalSid: sid,
+        logonType: 'Service', authPackage: 'SYSTEM', logonServer: machine.identity.computerName, sessionId
+      });
+      names.set(session.logonId, name);
+      const projection = view(tokens.openTrusted(scope, session.tokenId, query));
+      systemViews.set(key, projection);
+      return projection;
+    },
+    fixture(name: string, variant?: string) {
+      if (!live() || !fixtureAccounts[labId]?.includes(name)) return null;
+      const sam = loadSamFromHive(ensureRegistryState(machine).sam);
+      const user = sam && Object.values(sam.users).find(candidate => candidate.name.toLowerCase() === name);
+      if (!sam || !user?.enabled) return null;
+      let fixtureIntegrity: IntegrityLevel | undefined;
+      if (labId === 'windows-mic') {
+        if (name === 'alice' && variant === 'Low') fixtureIntegrity = 'Low';
+        if (name === 'bob' && variant === 'High') fixtureIntegrity = 'High';
+      }
+      const logonType = labId !== 'windows-impersonation' ? 'Interactive' : name === 'docservice' ? 'Service' : 'Network';
+      const interactive = logonType === 'Interactive';
+      const session = lsass.registerLogonSession({ ...scope, username: user.name, domain: machine.identity.computerName,
+        principalSid: user.sid, tokenSids: interactiveGroups(user.sid, [], Object.values(sam.groups), interactive),
+        logonType, authPackage: 'NTLM', logonServer: machine.identity.computerName, desktop: false,
+        sessionId: interactive ? 1 : 0, fixtureIntegrity });
+      const uac = pair(tokens.openTrusted(scope, session.tokenId, desktopAccess));
+      lsass.logoffSession(labId, machine.id, session.logonId);
+      return { loggedIn: true, user: user.name, principalName: user.name, principalSid: user.sid,
+        accountAuthority: 'local', authPackage: 'NTLM', logonTypeName: logonType,
+        authenticationId: uac.currentToken.authenticationId, tokenSids: uac.currentToken.tokenSids, uac };
+    },
+    getIssued(projection: object | undefined): Projection | null {
+      if (!projection || !live()) return null;
+      const handle = handles.get(projection);
+      if (!handle) return null;
+      tokens.revision(scope, handle);
+      return projection as Projection;
+    },
+    endSecondary(projection: object) {
+      return privilegedOperation(projection, handle => {
+        const token = tokens.query(scope, handle);
+        const session = lsass.getSession(labId, machine.id, token.authenticationId);
+        if (session && !session.desktop && session.authPackage !== 'SYSTEM')
+          lsass.logoffSession(labId, machine.id, token.authenticationId);
+        return { ok: true as const };
+      });
+    },
+    defaultUserRights: () => effectiveUserRights({}),
+    effectiveUserRights: () => effectiveUserRights(rights()),
+    authorizeLogonType: (projection: object, type: string) => privilegedOperation(projection, handle => {
+      const token = tokens.query(scope, handle);
+      const enabledSids = token.groups.filter(isEnabledGroup).map(group => group.sid);
+      const denyOnly = token.groups.filter(group => group.attributes & GroupAttributes.SE_GROUP_USE_FOR_DENY_ONLY);
+      return lsass.interactivePolicy.evaluateSecondary(machine.id, [token.userSid, ...enabledSids], type,
+        denyOnly.map(group => group.sid));
+    }),
+    adjustPrivileges: (projection: object, requests: Array<Pick<TokenPrivilege, 'name' | 'attributes'>>) =>
+      privilegedOperation(projection, handle => tokens.adjustPrivileges(scope, handle, requests)),
+    duplicate: (projection: object, kind: TokenKind, queryOnly = false) =>
+      privilegedOperation(projection, handle => ({ ok: true as const,
+        token: view(tokens.duplicate(scope, handle, kind, queryOnly ? query : desktopAccess)) })),
+    newCredentials: (projection: object) => privilegedOperation(projection, handle => {
+      const session = lsass.newCredentialsSession(labId, machine.id, handle);
+      return session
+        ? { ok: true as const, uac: pair(tokens.openTrusted(scope, session.tokenId, desktopAccess)) }
+        : { ok: false as const, code: 'InvalidToken' };
+    }),
+    close,
+    dispose() {
+      for (const projection of handles.keys()) close(projection);
+      closed = true;
+    }
+  };
+}

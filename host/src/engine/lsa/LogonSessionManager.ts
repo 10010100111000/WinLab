@@ -26,7 +26,7 @@ export class LogonSessionManager {
     const session = current ?? this.lsass.registerLogonSession({
       labId,machineId:machine.id,machineName:machine.identity.computerName,
       username:principalName,domain,principalSid,tokenSids,logonType:'CachedInteractive',
-      authPackage:'Negotiate',logonServer:machine.identity.computerName,isAdmin:policy.isAdmin
+      authPackage:'Negotiate',logonServer:machine.identity.computerName
     });
     return {ok:true,session};
   }

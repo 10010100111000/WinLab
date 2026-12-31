@@ -45,13 +45,11 @@
     }
     if (opts?.system) return { subject: {principalSid:SYSTEM,tokenSids:[SYSTEM]}, userSid, view:opts?.view };
     const identity = WS.fs?.currentIdentity?.() || WS.session || {};
-    const token = identity.uac?.currentToken;
-    const principalSid = identity.principalSid || token?.principalSid ||
-      identity.interactiveSid || userSid;
-    const tokenSids = token?.tokenSids || identity.tokenSids || WS.session?.tokenSids;
-    if (!principalSid || !Array.isArray(tokenSids))
+    const token = WS.sec.accessToken(identity);
+    const principalSid = token?.principalSid;
+    if (!principalSid || !Array.isArray(token.tokenSids))
       throw new Error('Registry access requires an authenticated process access token.');
-    return { subject: {principalSid,tokenSids,denyOnlySids:token?.denyOnlySids || identity.denyOnlySids || []},
+    return { subject: {principalSid,tokenSids:token.tokenSids,denyOnlySids:token.denyOnlySids},
       userSid, view:opts?.view };
   }
   function changed() {

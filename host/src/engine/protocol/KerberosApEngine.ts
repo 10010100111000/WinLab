@@ -34,6 +34,8 @@ export interface KerberosApAuthentication {
   realm: string;
   groupSids: string[];
   extraSids: string[];
+  authorizationGroups?: { sid: string; attributes: number }[];
+  primaryGroupSid?: string;
   ticketEncryptionType: number;
   sessionKeyType: number;
   ticketFlags: string;
@@ -519,6 +521,15 @@ export class KerberosApEngine {
         clientSid,
         realm: domain.dnsName,
         groupSids,
+        primaryGroupSid: domain.domainSid + '-' + pacLogon.primaryGroupId,
+        authorizationGroups: [
+          ...pacLogon.groupIds.map(group => ({ sid: domain.domainSid + '-' + group.relativeId, attributes: group.attributes })),
+          ...pacLogon.resourceGroupIds.map(group => ({
+            sid: (pacLogon.resourceGroupDomainSid || domain.domainSid) + '-' + group.relativeId,
+            attributes: (group.attributes | 0x20000000) >>> 0
+          })),
+          ...pacLogon.extraSids
+        ],
         extraSids: pacLogon.extraSids.map(value => value.sid).sort(),
         ticketEncryptionType: ticketEtype,
         sessionKeyType: ticketPart.key.etype,

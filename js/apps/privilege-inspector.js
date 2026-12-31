@@ -27,7 +27,7 @@
       f.privileges.map(p => h('tr', null,
         h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee', fontFamily: 'Consolas, monospace' } }, p.name),
         h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee' } },
-          (WS.sec.PRIVILEGE_DESCRIPTIONS || {})[p.name] || ''),
+          p.description || ''),
         h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee', fontFamily: 'Consolas, monospace' } },
           '{0,' + p.luid + '}'),
         h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee', fontFamily: 'Consolas, monospace' } },

@@ -32,9 +32,8 @@
     return (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || null;
   }
   function tokenOf(identity) {
-    const cur = identity && identity.uac && identity.uac.currentToken;
-    const sids = (cur && cur.tokenSids) || (identity && identity.tokenSids)
-      || (identity && identity.principalSid ? [identity.principalSid] : []);
+    const cur = WS.sec.accessToken(identity);
+    const sids = cur?.tokenSids || [];
     const denyOnly = new Set(((cur && cur.denyOnlySids) || []).map(s => s.toLowerCase()));
     return {
       all: new Set(sids.map(s => String(s).toLowerCase())),
@@ -204,36 +203,23 @@
     const p = task.principal;
     if (p.logonType === 'ServiceAccount' || p.sid === SYSTEM_SID
       || /^(nt authority\\)?(system|local ?system)$/i.test(p.userId)) {
-      return {
-        loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM', principalSid: SYSTEM_SID,
-        accountAuthority: 'wellknown',
-        tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-        logonType: 5, logonTypeName: 'Service',
-        uac: { currentToken: {
-          tokenType: 'Default', elevationType: 'Default',
-          tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-          denyOnlySids: [], integrityLevel: 'System', isElevated: true,
-          privileges: WS.sec && WS.sec.tokenPrivileges ? WS.sec.tokenPrivileges([SYSTEM_SID, ADMIN_SID]) : []
-        }, linkedToken: null }
-      };
+      return WS.sec.systemIdentity();
     }
     const name = p.userId.replace(/^.*\\/, '');
     const account = WS.sam && WS.sam.user ? WS.sam.user(name) : null;
-    const sid = p.sid || (account && account.sid);
-    const groupSids = WS.sam && WS.sam.groups
-      ? WS.sam.groups().filter(g => (g.memberSids || []).some(m => sid && m.toLowerCase() === sid.toLowerCase())).map(g => g.sid)
-      : [];
-    const identity = {
-      loggedIn: true, user: name, principalName: name, principalSid: sid,
-      accountAuthority: 'local',
-      tokenSids: [...new Set([sid, ...groupSids, USERS_SID].filter(Boolean))],
-      logonType: 2, logonTypeName: 'Interactive'
-    };
-    identity.uac = WS.sec && WS.sec.createUacTokenPair ? WS.sec.createUacTokenPair(identity) : null;
+    const sid = p.sid || account?.sid;
+    const auth = caller();
+    const active = [auth, WS.session].find(identity => identity?.uac?.currentToken?.principalSid === sid);
+    const identity = active ? { ...active } : { principalSid: sid, principalName: name };
     // RunLevel Highest selects the linked full token for an admin; for a
     // standard user there is no linked token and nothing is gained.
-    if (p.runLevel === 'Highest' && identity.uac && identity.uac.linkedToken)
-      identity.uac = { ...identity.uac, currentToken: identity.uac.linkedToken };
+    if (identity.uac?.linkedToken) {
+      const limited = identity.uac.currentToken.elevationType === 'Limited'
+        ? identity.uac.currentToken : identity.uac.linkedToken;
+      const full = identity.uac.currentToken.elevationType === 'Full'
+        ? identity.uac.currentToken : identity.uac.linkedToken;
+      identity.uac = { ...identity.uac, currentToken: p.runLevel === 'Highest' ? full : limited };
+    }
     return identity;
   }
 
@@ -343,12 +329,7 @@
     changed();
     // Interactive logon needs that user's interactive session.
     if (task.principal.logonType === 'Interactive') {
-      const desktop = WS.session && WS.session.user;
-      const want = task.principal.userId.replace(/^.*\\/, '');
-      const callerIsPrincipal = caller() && caller().principalSid
-        && identity.principalSid
-        && caller().principalSid.toLowerCase() === identity.principalSid.toLowerCase();
-      if (!callerIsPrincipal && (!desktop || desktop.toLowerCase() !== want.toLowerCase())) {
+      if (!identity.uac?.currentToken) {
         running.delete(key);
         instance.ended = timestamp();
         instance.result = 0x80070569;

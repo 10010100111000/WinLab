@@ -30,7 +30,7 @@ describe('LsassSessionEngine', () => {
       logonType: 'Interactive',
       authPackage: 'Kerberos',
       logonServer: 'DC01',
-      isAdmin: true
+      tokenSids: ['S-1-5-32-544']
     });
 
     const sessions = engine.listSessions(labId, machineId);
@@ -54,7 +54,7 @@ describe('LsassSessionEngine', () => {
       logonType: 'Interactive',
       authPackage: 'Kerberos',
       logonServer: 'DC01',
-      isAdmin: false
+      tokenSids: ['S-1-5-32-545']
     });
     const adminUser = engine.registerLogonSession({
       labId,
@@ -66,7 +66,7 @@ describe('LsassSessionEngine', () => {
       logonType: 'Interactive',
       authPackage: 'Kerberos',
       logonServer: 'DC01',
-      isAdmin: true,
+      tokenSids: ['S-1-5-32-544'],
       keyVaultScope: adminScope,
       keyReferenceId: keyRef.id
     });
@@ -120,7 +120,7 @@ describe('LsassSessionEngine', () => {
       logonType: 'Interactive',
       authPackage: 'NTLM',
       logonServer: 'WS01',
-      isAdmin: true,
+      tokenSids: ['S-1-5-32-544'],
       localPassword: 'password'
     });
 

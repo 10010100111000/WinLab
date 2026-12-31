@@ -39,6 +39,7 @@ export interface DirectoryAuthSession {
   expiresAt: number;
   authenticationType: 'password' | 'kerberos';
   domainNetbiosName: string;
+  primaryGroupSid?: string;
 }
 
 export type DirectoryAuthenticationFailure = { ok: false; code: string; message: string };
@@ -682,7 +683,10 @@ export class DirectoryAuthenticationEngine {
     if (!currentPrincipal) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account is unavailable.' };
     context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid, replica.id);
     this.sessions.set(sessionId, context);
+    const primaryRid = integerAttribute(currentPrincipal, 'primaryGroupID');
+    const primaryGroupSid = primaryRid == null ? undefined : domain.domainSid + '-' + primaryRid;
     return { ok: true, session: {
+      ...(primaryGroupSid && context.tokenSids.includes(primaryGroupSid) ? { primaryGroupSid } : {}),
       sessionId, principalSid: context.principalSid,
       principalName: stringAttribute(user, 'sAMAccountName') || user.rdnValue,
       domainDnsName: domain.dnsName, tokenSids: [...context.tokenSids], expiresAt: context.expiresAt,
@@ -778,7 +782,10 @@ export class DirectoryAuthenticationEngine {
     if (!currentPrincipal) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account is unavailable.' };
     context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid, replica.id);
     this.sessions.set(sessionId, context);
+    const primaryRid = integerAttribute(currentPrincipal, 'primaryGroupID');
+    const primaryGroupSid = primaryRid == null ? undefined : domain.domainSid + '-' + primaryRid;
     return { ok: true, session: {
+      ...(primaryGroupSid && context.tokenSids.includes(primaryGroupSid) ? { primaryGroupSid } : {}),
       sessionId, principalSid: context.principalSid,
       principalName: stringAttribute(currentPrincipal, 'sAMAccountName') || currentPrincipal.rdnValue,
       domainDnsName: domain.dnsName, domainNetbiosName: domain.netbiosName,

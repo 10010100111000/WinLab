@@ -33,11 +33,7 @@ window.WS.provisionTasks = function ({ state, changed, keyOf, normalizeDef, defa
   const alice = WS.sam && WS.sam.user ? WS.sam.user('alice') : null;
   const bob = WS.sam && WS.sam.user ? WS.sam.user('bob') : null;
   if (!labadmin || !alice || !bob) throw new Error('Missing scheduled task principals');
-  const system = {
-    loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM', principalSid: SYSTEM_SID,
-    accountAuthority: 'wellknown', tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-    uac: { currentToken: { tokenSids: [SYSTEM_SID, 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'], denyOnlySids: [], integrityLevel: 'System', isElevated: true } }
-  };
+  const system = WS.sec.systemIdentity();
   const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
   const seedDir = (path, owner, aces) => {
     WS.fs.mkdir(path, null, { existOk: true });
