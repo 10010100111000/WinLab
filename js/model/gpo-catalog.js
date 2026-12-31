@@ -229,6 +229,9 @@
   opt('ConsentPromptBehaviorAdmin', 'User Account Control: Behavior of the elevation prompt for administrators in Admin Approval Mode', 'select', 'This policy setting controls the behavior of the elevation prompt for administrators.', { choices: [
     { value: 0, label: 'Elevate without prompting' }, { value: 1, label: 'Prompt for credentials on the secure desktop' }, { value: 2, label: 'Prompt for consent on the secure desktop' },
     { value: 3, label: 'Prompt for credentials' }, { value: 4, label: 'Prompt for consent' }, { value: 5, label: 'Prompt for consent for non-Windows binaries' }] });
+  opt('ConsentPromptBehaviorUser', 'User Account Control: Behavior of the elevation prompt for standard users', 'select', 'This policy setting controls the behavior of the elevation prompt for standard users.', { choices: [
+    { value: 0, label: 'Automatically deny elevation requests' }, { value: 1, label: 'Prompt for credentials on the secure desktop' }, { value: 3, label: 'Prompt for credentials' }] });
+  opt('PromptOnSecureDesktop', 'User Account Control: Switch to the secure desktop when prompting for elevation', 'bool', 'This policy setting controls whether the elevation prompt is displayed on the secure desktop.');
   opt('EnableLUA', 'User Account Control: Run all administrators in Admin Approval Mode', 'bool', 'This policy setting controls the behavior of all User Account Control (UAC) policy settings for the computer. If you change this policy setting, you must restart your computer.');
   // Event Log
   const LOGS = [['Application', 'application'], ['Security', 'security'], ['System', 'system']];
