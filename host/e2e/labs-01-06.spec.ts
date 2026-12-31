@@ -1509,3 +1509,181 @@ test('Lab 13 access token', async ({ page }) => {
   expect(out).toContain('Training report');
   await check(page, 'complete');
 });
+
+/* Lab 14 expected values per Microsoft docs: privileges are assigned by
+ * User Rights Assignment and captured in the logon token (policy change
+ * applies at next logon); logon rights never appear in whoami /priv;
+ * AdjustTokenPrivileges cannot add a privilege, absent request returns
+ * ERROR_NOT_ALL_ASSIGNED (1300) with partial success; LUIDs per
+ * [MS-LSAD] (SeBackup 17, SeDebug 20, SeChangeNotify 23, SeTimeZone 34);
+ * SeChangeNotifyPrivilege skips traverse checks only; backup/restore
+ * intent (FILE_FLAG_BACKUP_SEMANTICS) overrides the DACL only with the
+ * privilege enabled. */
+test('Lab 14 privileges', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-privileges');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasCmd = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    const win = termWindow(page, title);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+
+  // Task 1: alice privileges vs readme DACL
+  const aliceOld = await runasCmd('alice', 'PrivAliceOld');
+  await typeInWin(aliceOld, 'whoami /user & whoami /priv & icacls C:\\WinLab-Privileges\\readme.txt & type C:\\WinLab-Privileges\\readme.txt');
+  await expect(aliceOld).toContainText(/ws01\\alice\s+S-1-5-21-[\d-]+-1003/, { timeout: 30_000 });
+  await expect(aliceOld).toContainText('SeChangeNotifyPrivilege');
+  await expect(aliceOld).toContainText('BUILTIN\\Users:(RX)');
+  await expect(aliceOld).toContainText('Privileges teaching directory');
+  await expect(aliceOld).not.toContainText('SeBackupPrivilege');
+  await expect(aliceOld).not.toContainText('SeTimeZonePrivilege');
+  await check(page, 'Task 2');
+
+  // Task 2: secpol GUI + secedit export from elevated token
+  await runPs(page, 'secpol.msc');
+  const secpol = page.locator('.win:visible').filter({ hasText: /Local Security Policy|Local Group Policy/ }).last();
+  await expect(secpol).toBeVisible({ timeout: 30_000 });
+  const elevWin = await elevatePs();
+  let out = await runIn(elevWin, 'secedit /export /cfg C:\\WinLab-Privileges\\rights.inf /areas USER_RIGHTS; Select-String -Path C:\\WinLab-Privileges\\rights.inf -Pattern \'^SeTimeZonePrivilege\\s*=\'');
+  expect(out).toContain('SeTimeZonePrivilege = *S-1-5-32-544');
+  expect(out).toContain('*S-1-5-19');
+  await check(page, 'Task 3');
+
+  // Task 3: add WinLabOperators in secpol, old token unchanged, new logon gains
+  const openTimeZone = async () => {
+    await secpol.locator('.win-title').first().click();
+    const existingRow = secpol.getByText('Change the time zone', { exact: true }).first();
+    for (const label of await existingRow.isVisible().catch(() => false)
+      ? [] : ['Windows Settings', 'Security Settings', 'Local Policies', 'User Rights Assignment']) {
+      const node = secpol.locator('.tv-row').filter({ hasText: label }).first();
+      if (await node.isVisible().catch(() => false)) await node.dblclick();
+    }
+    const row = secpol.getByText('Change the time zone', { exact: true }).first();
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    await row.dblclick();
+    const dlg = page.locator('.win:visible, .dlg-shade:visible').filter({ hasText: 'Change the time zone Properties' }).last();
+    await expect(dlg).toBeVisible({ timeout: 30_000 });
+    return dlg;
+  };
+  let dlg = await openTimeZone();
+  await dlg.getByRole('button', { name: /Add User or Group/ }).click();
+  const picker = page.locator('.dlg-shade:visible').filter({ hasText: 'Select Users' }).last();
+  await expect(picker).toBeVisible({ timeout: 30_000 });
+  await picker.locator('.op-box').click();
+  await page.keyboard.type('WinLabOperators');
+  await picker.getByRole('button', { name: 'Check Names' }).click();
+  await picker.getByRole('button', { name: 'OK' }).click();
+  await expect(dlg).toContainText('WinLabOperators', { timeout: 30_000 });
+  await dlg.getByRole('button', { name: 'OK' }).click();
+  await typeInWin(aliceOld, 'cls & whoami /priv');
+  await expect(aliceOld).toContainText('SeChangeNotifyPrivilege', { timeout: 30_000 });
+  await expect(aliceOld).not.toContainText('SeTimeZonePrivilege');
+  const aliceNew = await runasCmd('alice', 'PrivAliceNew');
+  await typeInWin(aliceNew, 'whoami /priv');
+  await expect(aliceNew).toContainText('SeTimeZonePrivilege', { timeout: 30_000 });
+  // Revoke in secpol; retained token keeps it, fresh logon loses it
+  dlg = await openTimeZone();
+  await dlg.getByText(/WinLabOperators/).first().click();
+  await dlg.getByRole('button', { name: 'Remove' }).click();
+  await dlg.getByRole('button', { name: 'OK' }).click();
+  await typeInWin(aliceNew, 'cls & whoami /priv');
+  await expect(aliceNew).toContainText('SeTimeZonePrivilege', { timeout: 30_000 });
+  const aliceFresh = await runasCmd('alice', 'PrivAliceFresh');
+  await typeInWin(aliceFresh, 'whoami /priv');
+  await expect(aliceFresh).toContainText('SeChangeNotifyPrivilege', { timeout: 30_000 });
+  await expect(aliceFresh).not.toContainText('SeTimeZonePrivilege');
+  await check(page, 'Task 4');
+
+  // Task 4: filtered vs elevated privileges + Inspector LUID table
+  out = await runPs(page, 'whoami /priv');
+  expect(out).toContain('SeChangeNotifyPrivilege');
+  expect(out).not.toContain('SeDebugPrivilege');
+  out = await runIn(elevWin, 'whoami /priv');
+  expect(out).toContain('SeDebugPrivilege');
+  expect(out).toMatch(/SeDebugPrivilege\s+Debug programs\s+Disabled/);
+  await runPs(page, 'privilege-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Privilege Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('SeChangeNotifyPrivilege');
+  await expect(inspector).toContainText('{0,23}');
+  await check(page, 'Task 5');
+
+  // Task 5: adjust demo
+  await inspector.getByRole('button', { name: 'Adjust demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('ERROR_NOT_ALL_ASSIGNED', { timeout: 30_000 });
+  await expect(inspector).toContainText('partial success');
+  await expect(inspector).toContainText('TOKEN_ADJUST_PRIVILEGES');
+  await check(page, 'Task 6');
+
+  // Task 6: traverse known path vs list, demo disables privilege
+  await typeInWin(aliceFresh, 'cls & dir C:\\WinLab-Privileges\\Traverse & type C:\\WinLab-Privileges\\Traverse\\Known\\note.txt');
+  await expect(aliceFresh).toContainText('Known-path note', { timeout: 30_000 });
+  await expect(aliceFresh).toContainText(/Access is denied|denied/i);
+  await inspector.getByRole('button', { name: 'Traverse demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('SeChangeNotifyPrivilege Disabled', { timeout: 30_000 });
+  await expect(inspector).toContainText('note.txt = denied');
+  await check(page, 'Task 7');
+
+  // Task 7: bob into Backup Operators, backup/restore intent demo
+  out = await runIn(elevWin, 'net localgroup "Backup Operators" bob /add; net localgroup "Backup Operators"');
+  expect(out).toContain('bob');
+  const bobWin = await runasCmd('bob', 'PrivBob');
+  await typeInWin(bobWin, 'whoami /priv & type C:\\WinLab-Privileges\\BackupDemo.txt');
+  await expect(bobWin).toContainText(/SeBackupPrivilege\s+Back up files and directories\s+Disabled/, { timeout: 30_000 });
+  await expect(bobWin).toContainText(/Access is denied|denied/i);
+  await inspector.getByRole('button', { name: 'Backup demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('backup-intent read, privilege Enabled = allowed', { timeout: 30_000 });
+  await expect(inspector).toContainText('ordinary read, privilege Enabled = denied');
+  await expect(inspector).toContainText('restore-intent write, Enabled = allowed');
+  await check(page, 'Task 8');
+
+  // Task 8: service contexts
+  await inspector.getByRole('button', { name: 'Service contexts' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('LOCAL SERVICE', { timeout: 30_000 });
+  await expect(inspector).toContainText('SeImpersonatePrivilege');
+  await check(page, 'Task 9');
+
+  // Task 9: three contexts review
+  await typeInWin(aliceFresh, 'whoami /user & whoami /groups & whoami /priv');
+  await expect(aliceFresh).toContainText('SeChangeNotifyPrivilege', { timeout: 30_000 });
+  out = await runPs(page, 'whoami /user; whoami /groups; whoami /priv');
+  expect(out).toContain('deny only');
+  out = await runIn(elevWin, 'whoami /user; whoami /groups; whoami /priv');
+  expect(out).toContain('SeDebugPrivilege');
+  await check(page, 'Task 10');
+
+  // Task 10: restore (delete rights.inf, fresh alice token clean)
+  out = await runIn(elevWin, 'del C:\\WinLab-Privileges\\rights.inf; Test-Path C:\\WinLab-Privileges\\rights.inf');
+  expect(out).toContain('False');
+  const aliceFinal = await runasCmd('alice', 'PrivAliceFinal');
+  await typeInWin(aliceFinal, 'whoami /priv');
+  await expect(aliceFinal).toContainText('SeChangeNotifyPrivilege', { timeout: 30_000 });
+  await expect(aliceFinal).not.toContainText('SeTimeZonePrivilege');
+  await check(page, 'complete');
+});

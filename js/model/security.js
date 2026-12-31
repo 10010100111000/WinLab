@@ -9,6 +9,15 @@
     s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
     if (!Number.isSafeInteger(s.security.policy.cachedLogonsCount)) s.security.policy.cachedLogonsCount = 10;
     if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
+    // Lab 14 snapshot adjustment (lesson Task 3): the real default for
+    // SeTimeZonePrivilege includes Users; the teaching snapshot removes
+    // Users so alice starts without it and the assignment change is
+    // observable. Administrators / Local Service keep the right.
+    if (WS.context && WS.context.labId === 'windows-privileges'
+      && !(s.security.userRights && s.security.userRights.SeTimeZonePrivilege)) {
+      s.security.userRights = { ...(s.security.userRights || {}),
+        SeTimeZonePrivilege: ['*S-1-5-32-544', '*S-1-5-19'] };
+    }
   });
 
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -97,8 +106,53 @@
     SeSystemProfilePrivilege: [BUILTIN_ADMINISTRATORS_SID],
     SeSystemtimePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-19', 'S-1-5-32-549'],
     SeTakeOwnershipPrivilege: [BUILTIN_ADMINISTRATORS_SID],
+    // Real client default: Administrators, Local Service, Users.
+    SeTimeZonePrivilege: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-19', 'S-1-5-32-545'],
     SeUndockPrivilege: [BUILTIN_ADMINISTRATORS_SID]
   });
+  // Logon rights live in the same User Rights Assignment policy but are
+  // checked by the logon process; they never enter TokenPrivileges.
+  const DEFAULT_LOGON_RIGHT_ASSIGNMENTS = Object.freeze({
+    SeNetworkLogonRight: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545', 'S-1-1-0'],
+    SeInteractiveLogonRight: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545'],
+    SeRemoteInteractiveLogonRight: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-555'],
+    SeBatchLogonRight: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551'],
+    SeServiceLogonRight: ['S-1-5-80-0'],
+    SeDenyNetworkLogonRight: [],
+    SeDenyInteractiveLogonRight: [],
+    SeDenyRemoteInteractiveLogonRight: [],
+    SeDenyBatchLogonRight: [],
+    SeDenyServiceLogonRight: []
+  });
+  // Well-known privilege LUID low parts ([MS-LSAD] privilege table;
+  // LookupPrivilegeValue resolves name -> LUID on the local system).
+  const PRIVILEGE_LUIDS = Object.freeze({
+    SeCreateTokenPrivilege: 2, SeAssignPrimaryTokenPrivilege: 3,
+    SeLockMemoryPrivilege: 4, SeIncreaseQuotaPrivilege: 5,
+    SeMachineAccountPrivilege: 6, SeTcbPrivilege: 7,
+    SeSecurityPrivilege: 8, SeTakeOwnershipPrivilege: 9,
+    SeLoadDriverPrivilege: 10, SeSystemProfilePrivilege: 11,
+    SeSystemtimePrivilege: 12, SeProfileSingleProcessPrivilege: 13,
+    SeIncreaseBasePriorityPrivilege: 14, SeCreatePagefilePrivilege: 15,
+    SeCreatePermanentPrivilege: 16, SeBackupPrivilege: 17,
+    SeRestorePrivilege: 18, SeShutdownPrivilege: 19,
+    SeDebugPrivilege: 20, SeAuditPrivilege: 21,
+    SeSystemEnvironmentPrivilege: 22, SeChangeNotifyPrivilege: 23,
+    SeRemoteShutdownPrivilege: 24, SeUndockPrivilege: 25,
+    SeSyncAgentPrivilege: 26, SeEnableDelegationPrivilege: 27,
+    SeManageVolumePrivilege: 28, SeImpersonatePrivilege: 29,
+    SeCreateGlobalPrivilege: 30, SeTrustedCredManAccessPrivilege: 31,
+    SeRelabelPrivilege: 32, SeIncreaseWorkingSetPrivilege: 33,
+    SeTimeZonePrivilege: 34, SeCreateSymbolicLinkPrivilege: 35,
+    SeDelegateSessionUserImpersonatePrivilege: 36
+  });
+  const SE_PRIVILEGE_ENABLED_BY_DEFAULT = 0x1;
+  const SE_PRIVILEGE_ENABLED = 0x2;
+  const SE_PRIVILEGE_REMOVED = 0x4;
+  function privilegeAttributes(privilege) {
+    return (privilege.enabledByDefault ? SE_PRIVILEGE_ENABLED_BY_DEFAULT : 0)
+      | (privilege.enabled ? SE_PRIVILEGE_ENABLED : 0);
+  }
   const DEFAULT_ENABLED_PRIVILEGES = new Set([
     'SeChangeNotifyPrivilege', 'SeCreateGlobalPrivilege', 'SeImpersonatePrivilege'
   ]);
@@ -143,12 +197,15 @@
       const assignedSids = assigned.map(normalizePrivilegeSid).filter(Boolean);
       if (!assignedSids.some(sid => token.has(sid))) return [];
       const enabledByDefault = DEFAULT_ENABLED_PRIVILEGES.has(name);
-      return [{
+      const privilege = {
         name,
         description: PRIVILEGE_DESCRIPTIONS[name] || name,
+        luid: { lowPart: PRIVILEGE_LUIDS[name] || 0, highPart: 0 },
         enabled: enabledByDefault,
         enabledByDefault
-      }];
+      };
+      privilege.attributes = privilegeAttributes(privilege);
+      return [privilege];
     });
   }
 
@@ -359,7 +416,67 @@
       error: 'The token does not hold the requested privilege.'
     };
     privilege.enabled = !!enable;
+    privilege.attributes = privilegeAttributes(privilege);
     return { ok: true, name: privilege.name, enabled: privilege.enabled };
+  }
+
+  /**
+   * AdjustTokenPrivileges semantics (Microsoft Learn): the handle needs
+   * TOKEN_ADJUST_PRIVILEGES; only privileges already in the token can be
+   * enabled/disabled/removed — requesting an absent privilege does not
+   * fail the call, it succeeds with GetLastError() ==
+   * ERROR_NOT_ALL_ASSIGNED (1300) and the other requests still apply
+   * (partial success). Removal is irreversible and the removed name is
+   * not returned in PreviousState.
+   * requests: [{ name, attributes }] with SE_PRIVILEGE_* bits.
+   */
+  function adjustTokenPrivileges(token, requests, opts = {}) {
+    if (!token || !Array.isArray(token.privileges)) {
+      return { ok: false, code: 'InvalidToken', errorCode: 6, error: 'A captured access token is required.' };
+    }
+    const handleAccess = opts.handleAccess || ['TOKEN_QUERY', 'TOKEN_ADJUST_PRIVILEGES'];
+    if (!handleAccess.includes('TOKEN_ADJUST_PRIVILEGES')) {
+      return { ok: false, code: 'AccessDenied', errorCode: 5,
+        error: 'The token handle does not have TOKEN_ADJUST_PRIVILEGES access.' };
+    }
+    const previousState = [];
+    let notAllAssigned = false;
+    for (const request of Array.isArray(requests) ? requests : []) {
+      const privilege = token.privileges.find(item =>
+        item.name.toLowerCase() === String(request.name || '').toLowerCase());
+      if (!privilege) { notAllAssigned = true; continue; }
+      const attributes = Number(request.attributes) || 0;
+      if (attributes & SE_PRIVILEGE_REMOVED) {
+        token.privileges = token.privileges.filter(item => item !== privilege);
+        continue; // removed privileges are absent from PreviousState
+      }
+      previousState.push({ name: privilege.name,
+        luid: { ...(privilege.luid || { lowPart: PRIVILEGE_LUIDS[privilege.name] || 0, highPart: 0 }) },
+        attributes: privilegeAttributes(privilege), enabled: !!privilege.enabled });
+      privilege.enabled = !!(attributes & SE_PRIVILEGE_ENABLED);
+      privilege.attributes = privilegeAttributes(privilege);
+    }
+    return { ok: true, lastError: notAllAssigned ? 1300 : 0,
+      code: notAllAssigned ? 'ERROR_NOT_ALL_ASSIGNED' : 'ERROR_SUCCESS',
+      previousState };
+  }
+
+  /**
+   * Effective User Rights Assignment: policy overrides replace the
+   * default list for that right; unspecified rights keep defaults.
+   * Values are SID strings ('*S-1-...' in policy storage). This is the
+   * single source secpol.msc edits (via GPO apply) and secedit exports.
+   */
+  function effectiveUserRights() {
+    const policy = WS.store.machineDomain('security').userRights || {};
+    const out = {};
+    const defaults = { ...DEFAULT_PRIVILEGE_ASSIGNMENTS, ...DEFAULT_LOGON_RIGHT_ASSIGNMENTS };
+    for (const [name, sids] of Object.entries(defaults)) out[name] = sids.slice();
+    for (const [name, value] of Object.entries(policy)) {
+      if (!Array.isArray(value)) continue;
+      out[name] = value.map(v => normalizePrivilegeSid(v) || String(v).replace(/^\*/, ''));
+    }
+    return out;
   }
 
   /**
@@ -775,7 +892,9 @@
       defaultDacl: cur ? (cur.defaultDacl || []) : [],
       logonSid: cur ? cur.logonSid || null : null,
       authenticationId: (identity && identity.authenticationId) || (cur && cur.authenticationId) || null,
-      privileges: cur ? (cur.privileges || []).map(x => ({ name: x.name, enabled: !!x.enabled })) : []
+      privileges: cur ? (cur.privileges || []).map(x => ({ name: x.name, enabled: !!x.enabled,
+        luid: x.luid ? x.luid.lowPart : (PRIVILEGE_LUIDS[x.name] || 0),
+        attributes: privilegeAttributes(x) })) : []
     };
   }
   function publishTokenLab() {
@@ -852,11 +971,187 @@
     return r;
   }
 
+  /* ---------------- Lab 14 (windows-privileges) ---------------- */
+  const privilegeAudit = [];
+  let privilegeDemos = {};
+  function publishPrivilegeLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-privileges') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const groups = WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid,
+        members: (g.members || []).map(x => typeof x === 'string' ? x : x.name || x.sid),
+        memberSids: g.memberSids || []
+      })) : [];
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      const secOf = path => {
+        try { return WS.fs.getSecurity(path); } catch (e) { return { error: String(e && e.message || e) }; }
+      };
+      let rightsInf = null;
+      try { rightsInf = WS.fs.readFile('C:\\WinLab-Privileges\\rights.inf'); } catch (e) {}
+      m.setVolatile('lab.privileges', {
+        audit: privilegeAudit.slice(-300), groups, users,
+        userRights: effectiveUserRights(),
+        readme: secOf('C:\\WinLab-Privileges\\readme.txt'),
+        traverse: secOf('C:\\WinLab-Privileges\\Traverse'),
+        note: secOf('C:\\WinLab-Privileges\\Traverse\\Known\\note.txt'),
+        backupDemo: secOf('C:\\WinLab-Privileges\\BackupDemo.txt'),
+        rightsInfPresent: rightsInf != null,
+        rightsInfHasTimeZone: !!rightsInf && /^SeTimeZonePrivilege\s*=/m.test(rightsInf),
+        demos: privilegeDemos
+      });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordPrivilegeQuery(action, detail, identity, ok = true, extra = {}) {
+    privilegeAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...tokenFacts(identity || WS.session), ...extra });
+    if (privilegeAudit.length > 500) privilegeAudit.splice(0, privilegeAudit.length - 500);
+    publishPrivilegeLab();
+  }
+  /** Build a logon identity from current SAM membership (the same group
+   *  resolution a fresh logon performs), for the inspector's isolated
+   *  test tokens. Never invents membership: groups come from SAM. */
+  function samLogonIdentity(username) {
+    const user = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === username);
+    if (!user) return null;
+    const groupSids = WS.sam.groups()
+      .filter(g => (g.memberSids || []).some(sid => sid.toLowerCase() === user.sid.toLowerCase()))
+      .map(g => g.sid);
+    const id = { loggedIn: true, user: user.name, principalName: user.name,
+      principalSid: user.sid, accountAuthority: 'local',
+      tokenSids: ['S-1-1-0', ...groupSids, user.sid, 'S-1-5-4', 'S-1-2-1', 'S-1-5-11', 'S-1-5-113', 'S-1-2-0'] };
+    id.uac = createUacTokenPair(id);
+    return id;
+  }
+  const privState = (identity, name) => {
+    const p = identity.uac.currentToken.privileges.find(x => x.name === name);
+    return p ? (p.enabled ? 'Enabled' : 'Disabled') : 'Absent';
+  };
+  /** Task 5 demo on a copy of the caller's token: enable/disable a held
+   *  privilege, request an absent one (1300), a mixed request (partial
+   *  success), a handle without TOKEN_ADJUST_PRIVILEGES, and removal on
+   *  the copy (irreversible). The real token is untouched. */
+  function runAdjustDemo(identity) {
+    const cur = identity && identity.uac && identity.uac.currentToken;
+    if (!cur) return { ok: false, error: 'no token' };
+    const copy = { privileges: cur.privileges.map(p => ({ ...p, luid: { ...p.luid } })) };
+    const held = copy.privileges.find(p => p.name === 'SeTimeZonePrivilege')
+      || copy.privileges.find(p => p.name === 'SeChangeNotifyPrivilege');
+    const absentName = copy.privileges.some(p => p.name === 'SeDebugPrivilege')
+      ? 'SeTcbPrivilege' : 'SeDebugPrivilege';
+    const lines = [];
+    let r = adjustTokenPrivileges(copy, [{ name: held.name, attributes: SE_PRIVILEGE_ENABLED }]);
+    lines.push(held.name + ' enable: ok, lastError=' + r.lastError + ', now Enabled');
+    r = adjustTokenPrivileges(copy, [{ name: held.name, attributes: 0 }]);
+    lines.push(held.name + ' disable: ok, lastError=' + r.lastError + ', now Disabled');
+    r = adjustTokenPrivileges(copy, [{ name: absentName, attributes: SE_PRIVILEGE_ENABLED }]);
+    lines.push(absentName + ' enable: returned ok but lastError=' + r.lastError
+      + ' ERROR_NOT_ALL_ASSIGNED (not held; cannot be added)');
+    r = adjustTokenPrivileges(copy, [
+      { name: held.name, attributes: SE_PRIVILEGE_ENABLED },
+      { name: absentName, attributes: SE_PRIVILEGE_ENABLED }]);
+    lines.push('mixed request: lastError=' + r.lastError + ', ' + held.name
+      + ' adjusted (partial success), ' + absentName + ' still absent');
+    r = adjustTokenPrivileges(copy, [{ name: held.name, attributes: 0 }],
+      { handleAccess: ['TOKEN_QUERY'] });
+    lines.push('handle without TOKEN_ADJUST_PRIVILEGES: ' + r.code + ' (' + r.errorCode + ')');
+    r = adjustTokenPrivileges(copy, [{ name: held.name, attributes: SE_PRIVILEGE_REMOVED }]);
+    const afterRemove = adjustTokenPrivileges(copy, [{ name: held.name, attributes: SE_PRIVILEGE_ENABLED }]);
+    lines.push(held.name + ' removed from copy; re-enable lastError=' + afterRemove.lastError
+      + ' (removal is irreversible)');
+    privilegeDemos = { ...privilegeDemos, adjust: {
+      held: held.name, absent: absentName, mixedPartial: true,
+      handleDenied: true, removedIrreversible: afterRemove.lastError === 1300,
+      at: new Date().toISOString() } };
+    recordPrivilegeQuery('adjust-demo', held.name + '/' + absentName, identity, true);
+    return { ok: true, lines };
+  }
+  /** Task 6 demo: alice's isolated test token reads the known path with
+   *  SeChangeNotifyPrivilege enabled (traverse bypass), then disabled
+   *  (traverse check applies), then re-enabled. Listing Traverse is
+   *  denied either way: the privilege grants no list/read right. */
+  async function runTraverseDemo() {
+    const alice = samLogonIdentity('alice');
+    if (!alice) return { ok: false, error: 'alice not found' };
+    const note = 'C:\\WinLab-Privileges\\Traverse\\Known\\note.txt';
+    const dir = 'C:\\WinLab-Privileges\\Traverse';
+    const tryOp = async fn => {
+      try { await WS.fs.withIdentity(alice, fn); return true; }
+      catch (e) { return false; }
+    };
+    const listEnabled = await tryOp(() => WS.fs.list(dir));
+    const readEnabled = await tryOp(() => WS.fs.readFile(note));
+    adjustTokenPrivilege(alice.uac.currentToken, 'SeChangeNotifyPrivilege', false);
+    const readDisabled = await tryOp(() => WS.fs.readFile(note));
+    adjustTokenPrivilege(alice.uac.currentToken, 'SeChangeNotifyPrivilege', true);
+    const readRestored = await tryOp(() => WS.fs.readFile(note));
+    privilegeDemos = { ...privilegeDemos, traverse: {
+      listEnabled, readEnabled, readDisabled, readRestored,
+      at: new Date().toISOString() } };
+    recordPrivilegeQuery('traverse-demo', note, alice,
+      readEnabled && !readDisabled && readRestored && !listEnabled);
+    return { ok: true, listEnabled, readEnabled, readDisabled, readRestored };
+  }
+  /** Task 7 demo: bob's isolated test token (real SAM membership; the
+   *  learner adds bob to Backup Operators first). Ordinary read is
+   *  denied by the DACL whether SeBackupPrivilege is enabled or not;
+   *  backup-intent open (FILE_FLAG_BACKUP_SEMANTICS) succeeds only with
+   *  the privilege enabled. Restore-intent write mirrors it. */
+  async function runBackupDemo() {
+    const bob = samLogonIdentity('bob');
+    if (!bob) return { ok: false, error: 'bob not found' };
+    const path = 'C:\\WinLab-Privileges\\BackupDemo.txt';
+    const restorePath = 'C:\\WinLab-Privileges\\RestoreDemo.txt';
+    const held = privState(bob, 'SeBackupPrivilege') !== 'Absent';
+    const tryOp = async fn => {
+      try { await WS.fs.withIdentity(bob, fn); return true; }
+      catch (e) { return false; }
+    };
+    const result = { held, at: new Date().toISOString() };
+    result.normalDisabled = await tryOp(() => WS.fs.readFile(path));
+    result.backupDisabled = await tryOp(() => WS.fs.readFile(path, undefined, { backupSemantics: true }));
+    if (held) {
+      adjustTokenPrivilege(bob.uac.currentToken, 'SeBackupPrivilege', true);
+      adjustTokenPrivilege(bob.uac.currentToken, 'SeRestorePrivilege', true);
+    }
+    result.normalEnabled = await tryOp(() => WS.fs.readFile(path));
+    result.backupEnabled = await tryOp(() => WS.fs.readFile(path, undefined, { backupSemantics: true }));
+    result.restoreNormal = await tryOp(() =>
+      WS.fs.writeFile(restorePath, 'restore demo\r\n', undefined, {}));
+    result.restoreIntent = await tryOp(() =>
+      WS.fs.writeFile(restorePath, 'restore demo\r\n', undefined, { backupSemantics: true }));
+    privilegeDemos = { ...privilegeDemos, backup: result };
+    recordPrivilegeQuery('backup-demo', path, bob,
+      held && !result.normalEnabled && result.backupEnabled && !result.backupDisabled);
+    return { ok: true, ...result };
+  }
+  /** Task 8: two preset service contexts' privilege sets, resolved from
+   *  the same assignment policy (Local Service / Network Service). */
+  function servicePrivilegeContexts() {
+    const mk = (name, sid) => ({
+      name, sid,
+      privileges: resolveTokenPrivileges([sid, 'S-1-5-6', 'S-1-1-0', 'S-1-5-11'])
+        .map(p => ({ name: p.name, enabled: p.enabled }))
+    });
+    const contexts = [mk('NT AUTHORITY\\LOCAL SERVICE', 'S-1-5-19'),
+      mk('NT AUTHORITY\\NETWORK SERVICE', 'S-1-5-20')];
+    privilegeDemos = { ...privilegeDemos, services: {
+      contexts: contexts.map(c => ({ name: c.name,
+        privileges: c.privileges.map(p => p.name) })),
+      at: new Date().toISOString() } };
+    recordPrivilegeQuery('service-contexts', contexts.map(c => c.name).join(','), WS.session, true);
+    return contexts;
+  }
+
 
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
-    adjustTokenPrivilege, authorizeServicePrimaryToken, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
+    adjustTokenPrivilege, adjustTokenPrivileges, effectiveUserRights,
+    recordPrivilegeQuery, publishPrivilegeLab, runAdjustDemo, runTraverseDemo,
+    runBackupDemo, servicePrivilegeContexts, samLogonIdentity,
+    PRIVILEGE_LUIDS, PRIVILEGE_DESCRIPTIONS,
+    authorizeServicePrimaryToken, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
     currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,

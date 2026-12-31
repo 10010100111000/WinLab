@@ -1,7 +1,7 @@
 # Lab 14：Windows 特权（Privileges）
 
 **前置课程：** Lab 04 文件访问权限、Lab 06 UAC、Lab 13 访问令牌。  
-**参考环境：** Windows Server 2025 Desktop Experience，独立工作组 SERVER01，64 位 Windows PowerShell 5.1。  
+**参考环境：** WS01，Windows 11 Pro，独立工作组，64 位 Windows PowerShell 5.1。以 labadmin 登录桌面，alice/bob 用 runas 打开独立窗口（新登录会话）；旧窗口的令牌不会因策略变化而改变，这正是 Task 3 要观察的现象。  
 **建议时间：** 120–150 分钟。
 
 你可能已经注意到，`whoami /priv` 的输出中存在不少名称以 `Se` 开头的项目。有些显示 Enabled，有些显示 Disabled。即使两个进程使用同一个账户，它们的特权也可能不同。
@@ -10,9 +10,9 @@
 
 ## 实验准备
 
-使用独立实验快照，不在生产系统调整安全策略。LabAdmin 是可提升的本地管理员，Alice 和 Bob 是普通本地用户。预置 `WinLabOperators` 本地组，初始仅包含 Alice；该组初始没有额外用户权限分配。预置 `C:\WinLab-Privileges` 教学目录，普通用户可读取其中的说明文件。所有输出均为教学示例，实际 SID、LUID、语言和特权集合以实验环境为准。
+使用独立实验快照，不在生产系统调整安全策略。labadmin 是可提升的本地管理员，alice 和 bob 是普通本地用户。预置 `WinLabOperators` 本地组，初始仅包含 Alice；该组初始没有额外用户权限分配。预置 `C:\WinLab-Privileges` 教学目录，普通用户可读取其中的说明文件。所有输出均为教学示例，实际 SID、LUID、语言和特权集合以实验环境为准。
 
-本课需要一个待实现的 WinLab 特权观察器（Privilege Inspector）。它不是 Windows 自带工具；在真实 Windows 中可使用调用相应 Win32 API 的教学辅助程序替代。观察器只操作自己的令牌和专用教学对象，不提供任意进程控制或身份获取功能。
+本课使用 WinLab 特权观察器（Privilege Inspector，命令 `privilege-inspector`）。它不是 Windows 自带工具；在真实 Windows 中可使用调用相应 Win32 API 的教学辅助程序替代。观察器只操作自己的令牌和专用教学对象，不提供任意进程控制或身份获取功能。
 
 ## Task 1：特权和访问权限有什么区别？
 
@@ -50,7 +50,7 @@ SeShutdownPrivilege        Shut down the system         Disabled
 
 ## Task 2：谁赋予用户特权？
 
-以 LabAdmin 打开「开始」→「Windows 工具」→「本地安全策略」，或者运行 `secpol.msc`。
+以 labadmin 打开「开始」→「Windows 工具」→「本地安全策略」，或者运行 `secpol.msc`。
 
 展开「安全设置」→「本地策略」→「用户权限分配」。找到「更改时区」和「从网络访问此计算机」。双击项目，观察被分配的账户或组。
 
@@ -110,7 +110,7 @@ Select-String -Path C:\WinLab-Privileges\rights.inf -Pattern '^SeTimeZonePrivile
 
 ## Task 4：阅读特权的名称、LUID 和状态
 
-以 LabAdmin 打开普通和提升后的 PowerShell，分别执行 `whoami /priv`。在教学观察器中查看自身令牌的 TokenPrivileges。
+以 labadmin 打开普通和提升后的 PowerShell，分别执行 `whoami /priv`。在教学观察器中查看自身令牌的 TokenPrivileges。
 
 观察器展示以下字段：
 
@@ -135,7 +135,7 @@ LUID 是 Locally Unique Identifier。程序通常通过 `LookupPrivilegeValue` �
 
 ## Task 5：程序如何启用已有特权？
 
-打开特权观察器，选择自身令牌中的一个可调整特权（优先使用专门分配给教学账户的 SeTimeZonePrivilege）。观察器提供启用、禁用和恢复原状态操作，不改变真实系统时间。
+执行 `privilege-inspector` 打开特权观察器，选择自身令牌中的一个可调整特权（优先使用专门分配给教学账户的 SeTimeZonePrivilege）。观察器提供启用、禁用和恢复原状态操作，不改变真实系统时间。
 
 真实 Windows 的 API 调用关系如下：
 

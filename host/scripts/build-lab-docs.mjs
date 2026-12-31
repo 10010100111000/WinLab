@@ -28,7 +28,8 @@ const docs = [
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab09.md'), out: 'lab09Doc.ts', exportName: 'LAB09_DOC_SECTIONS' },
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab10.md'), out: 'lab10Doc.ts', exportName: 'LAB10_DOC_SECTIONS' },
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab12.md'), out: 'lab12Doc.ts', exportName: 'LAB12_DOC_SECTIONS' },
-  { source: resolve(hostDir, '../docs/labs/WinLab-Lab13.md'), out: 'lab13Doc.ts', exportName: 'LAB13_DOC_SECTIONS' }
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab13.md'), out: 'lab13Doc.ts', exportName: 'LAB13_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab14.md'), out: 'lab14Doc.ts', exportName: 'LAB14_DOC_SECTIONS' }
 ];
 
 const processor = unified()

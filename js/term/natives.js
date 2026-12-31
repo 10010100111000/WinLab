@@ -1014,6 +1014,7 @@
     const identity = (io.session && io.session.identity) || WS.session;
     if (WS.sys.recordQuery) WS.sys.recordQuery('whoami', argv.join(' '), identity);
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('whoami', argv.join(' ') || '(none)', identity);
+    if (WS.sec && WS.sec.recordPrivilegeQuery) WS.sec.recordPrivilegeQuery('whoami', argv.join(' ') || '(none)', identity);
     const writePrivilegeBlock = token => {
       if (!token || !Array.isArray(token.privileges)) {
         io.writeLine('ERROR: The current logon token privilege list is unavailable.');
@@ -2925,6 +2926,60 @@ MOUNTVOL drive: /S
     return fail((r.code === 'PathNotFound' ? 'The system cannot find the file specified.' : r.code === 'InUse' ? 'The volume mount point already exists.' : r.error) + '\n');
   });
 
+  /* ================================================================ secedit */
+  // secedit /export /cfg <file> /areas USER_RIGHTS writes the effective
+  // User Rights Assignment as a security template ([Privilege Rights],
+  // principals as *SID) from the same policy secpol.msc edits.
+  // Exporting requires an elevated token, as on Windows.
+  defineNative('secedit', async (argv, io) => {
+    const identity = (io.session && io.session.identity) || WS.session;
+    const elevated = !!(identity && identity.uac && identity.uac.currentToken
+      && identity.uac.currentToken.isElevated);
+    const args = argv.slice();
+    const verb = (args.shift() || '').toLowerCase().replace(/^\//, '');
+    const opt = name => {
+      const i = args.findIndex(a => lc(a) === '/' + name);
+      return i >= 0 ? args[i + 1] : null;
+    };
+    if (verb !== 'export') {
+      io.writeLine('NotSupported: only secedit /export is modelled in WinLab.');
+      return 1;
+    }
+    const cfg = opt('cfg');
+    const areas = opt('areas');
+    if (!cfg) { io.writeLine('The parameter is incorrect.'); return 1; }
+    if (areas && lc(areas) !== 'user_rights') {
+      io.writeLine('NotSupported: only /areas USER_RIGHTS is modelled in WinLab.');
+      return 1;
+    }
+    if (!elevated) {
+      io.writeLine('You do not have sufficient permissions to perform this operation.');
+      if (WS.sec && WS.sec.recordPrivilegeQuery)
+        WS.sec.recordPrivilegeQuery('secedit-export', cfg, identity, false);
+      return 1;
+    }
+    const rights = WS.sec.effectiveUserRights();
+    const lines = ['[Unicode]', 'Unicode=yes', '[Version]',
+      'signature="$CHICAGO$"', 'Revision=1', '[Privilege Rights]'];
+    for (const name of Object.keys(rights).sort()) {
+      const sids = rights[name];
+      if (!sids.length) continue;
+      lines.push(name + ' = ' + sids.map(sid => '*' + sid).join(','));
+    }
+    try {
+      await WS.fs.withIdentity(identity, () =>
+        WS.fs.writeFile(cfg, lines.join('\r\n') + '\r\n', io.cwd));
+    } catch (e) {
+      io.writeLine('An error occurred while exporting the security template.');
+      return 1;
+    }
+    io.writeLine('The task has completed successfully.');
+    io.writeLine('See log %windir%\\security\\logs\\scesrv.log for detail info.');
+    if (WS.sec && WS.sec.recordPrivilegeQuery)
+      WS.sec.recordPrivilegeQuery('secedit-export', cfg, identity, true);
+    return 0;
+  });
+
   /* ================================================================ schtasks */
   defineNative('schtasks', (argv, io) => {
     const T = WS.tasks;
@@ -3076,7 +3131,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],
