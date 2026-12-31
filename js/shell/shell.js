@@ -800,14 +800,30 @@
     if (!screen || screen.dataset.tbRevealHooked) return;
     screen.dataset.tbRevealHooked = '1';
     const ZONE = 10; // px from the guest bottom edge that reveals the bar
-    let prev = null, hideTimer = null;
+    let prev = null, hideTimer = null, last = null;
     const reveal = () => {
       clearTimeout(hideTimer); hideTimer = null;
       tb.classList.add('tb-revealed');
     };
+    // Pointer resting in the trigger band (or on the bar, or a few px
+    // past the bottom edge) holds the bar up, same as hovering the bar.
+    // A stationary pointer fires no pointermove, so the hide timer must
+    // re-check the last known position instead of hiding blindly --
+    // otherwise parking on the edge reveals, then hides ~1s later and
+    // never re-reveals until the pointer moves again.
+    const holding = () => {
+      if (!last) return false;
+      const r = screen.getBoundingClientRect();
+      const fromBottom = r.bottom - last.y;
+      return last.x >= r.left && last.x <= r.right &&
+        fromBottom <= Math.max(ZONE, tb.offsetHeight) && fromBottom >= -ZONE;
+    };
     const scheduleHide = () => {
       if (hideTimer || !tb.classList.contains('tb-revealed')) return;
-      hideTimer = setTimeout(() => { hideTimer = null; tb.classList.remove('tb-revealed'); }, 300);
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        if (!holding()) tb.classList.remove('tb-revealed');
+      }, 300);
     };
     document.addEventListener('pointermove', e => {
       const r = screen.getBoundingClientRect();
@@ -818,16 +834,20 @@
       const crossed = prev && inX && prev.x >= r.left && prev.x <= r.right &&
         r.bottom - prev.y > ZONE && fromBottom <= ZONE;
       prev = { x: e.clientX, y: e.clientY };
+      last = prev;
       if (!inX) return scheduleHide();
+      if (fromBottom < -ZONE) return scheduleHide();
       if (fromBottom <= ZONE || crossed) return reveal();
       if (fromBottom <= tb.offsetHeight) { clearTimeout(hideTimer); hideTimer = null; return; }
       scheduleHide();
     }, { passive: true });
     // Fast exit through the bottom edge: reveal, then let the grace
     // delay take it away again if the pointer does not come back.
+    // If it parks on the edge instead, holding() keeps the bar up.
     screen.addEventListener('pointerleave', e => {
       const r = screen.getBoundingClientRect();
       prev = null;
+      last = { x: e.clientX, y: e.clientY };
       if (e.clientY >= r.bottom - ZONE && e.clientX >= r.left && e.clientX <= r.right) {
         reveal(); scheduleHide();
       } else scheduleHide();

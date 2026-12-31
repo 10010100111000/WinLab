@@ -3490,4 +3490,21 @@ test('taskbar auto-hide reveals on fast sweep, hides after a grace delay', async
   await page.mouse.move(edge.x, bottom + 18, { steps: 1 });
   await page.waitForTimeout(400);
   expect(await barTop()).toBeLessThan(bottom - 20);
+
+  // Parking stationary in the edge band holds the bar up (regression:
+  // it used to reveal, hide ~1s later, and stay hidden until the
+  // pointer moved again).
+  await hidden();
+  await page.mouse.move(edge.x, bottom - 5, { steps: 1 });
+  await page.waitForTimeout(500);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+  await page.waitForTimeout(1500);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+
+  // Parking just past the bottom edge holds it too; leaving the band
+  // and the bar lets the grace delay hide it again.
+  await page.mouse.move(edge.x, bottom + 5, { steps: 1 });
+  await page.waitForTimeout(1200);
+  expect(await barTop()).toBeLessThan(bottom - 20);
+  await hidden();
 });
