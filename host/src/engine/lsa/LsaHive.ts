@@ -37,6 +37,21 @@ export class LsaHive {
     this.hive.set(id, name, value);
   }
 
+  /** Effective cached-logon count policy, owned by the SECURITY container.
+   * Absent means the Windows default of 10. */
+  cachedLogonPolicyLimit(): number {
+    const stored = this.value(['Policy'], 'CachedLogonsCount');
+    if (!stored) return 10;
+    if (stored.type !== 'REG_DWORD' || typeof stored.data !== 'number')
+      throw new Error('Corrupt LSA cached-logon policy.');
+    return Math.max(0, Math.min(50, Math.trunc(stored.data)));
+  }
+
+  replaceCachedLogonPolicyLimit(limit: number): void {
+    this.set(['Policy'], 'CachedLogonsCount',
+      {type:'REG_DWORD', data:Math.max(0, Math.min(50, Math.trunc(limit)))});
+  }
+
   cachedLogons(): CachedDomainLogonRecord[] {
     const stored = this.value(['CachedDomainLogons'], 'Records');
     if (!stored) return [];

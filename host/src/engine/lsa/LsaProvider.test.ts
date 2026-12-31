@@ -130,6 +130,18 @@ describe('M3 LSA host authority', () => {
       .toEqual(principal.tokenSids);
   });
 
+  it('stores the cache-count policy in SECURITY and host trim enforces it',async()=>{
+    const m=machine(),lsa=new LsaProvider(m),auth=new LsaAuthenticationEngine(lsa);
+    expect(lsa.cachedLogonPolicyLimit()).toBe(10);
+    await auth.cacheSuccessfulDomainLogon(principal,'Correct2026!',10);
+    expect(lsa.applyCachedLogonPolicy(0)).toBe(0);
+    expect(lsa.cachedLogonPolicyLimit()).toBe(0);
+    expect(lsa.cachedLogonCount()).toBe(0);
+    const registry=new RegistryEngine(m),system={subject:SYSTEM,userSid:null};
+    expect(registry.getValue('HKLM\\SECURITY\\WinLab\\LSA\\Policy','CachedLogonsCount',system)).toBeNull();
+    registry.dispose();
+  });
+
   it('does not create a second LSASS session table',()=>{
     const m=machine(),lsass=new LsassSessionEngine(),manager=new LogonSessionManager(lsass);
     const signed=manager.cachedInteractive({labId:'lab-1',machine:m,

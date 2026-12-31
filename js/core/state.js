@@ -34,7 +34,7 @@
     return WS.kvm.machine().getOrCreatePluginState('os.' + key, () => {
       const defaults = {};
       initializers.get(key)?.(defaults);
-      return Object.hasOwn(defaults, key) ? defaults[key] : (key === 'domainLogonCache' ? [] : {});
+      return Object.hasOwn(defaults, key) ? defaults[key] : {};
     });
   }
 

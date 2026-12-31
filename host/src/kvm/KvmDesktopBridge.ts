@@ -150,7 +150,7 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
       // The host supplies the authenticated identity and group SIDs from
       // LSASS; the desktop cannot forge an offline admin token in the cache.
       lsaCache: {
-        trim: (maximum: number) => lsaProvider.trimCachedDomainLogons(maximum),
+        trim: (maximum: number) => lsaProvider.applyCachedLogonPolicy(maximum),
         record: (hint: { principalSid: string; domain: string }, password: string, maximum: number) => {
           const active = labServices.lsassSessionEngine.getCurrentInteractiveSession(world.id, machine.id);
           const domain = machine.identity.domain;
@@ -160,10 +160,11 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
             active.principalSid.toUpperCase() !== hint?.principalSid?.toUpperCase() ||
             !domain || domain.toLowerCase() !== hint?.domain?.toLowerCase())
             throw Object.assign(new Error('A verified domain logon is required.'), {code:'AuthenticationRequired'});
+          lsaProvider.applyCachedLogonPolicy(maximum);
           return lsaAuthentication.cacheSuccessfulDomainLogon({
             accountAuthority:'domain',domain,principalName:active.username,
             principalSid:active.principalSid,tokenSids:active.tokenSids
-          }, password, maximum);
+          }, password, lsaProvider.cachedLogonPolicyLimit());
         }
       },
       machine, labId: world.id, capabilities: world.capabilities, registry, credentials,

@@ -17,6 +17,14 @@ export class LsaProvider {
     return this.hive.cachedLogons();
   }
   cachedLogonCount(): number { return this.cachedDomainLogons().length; }
+  /** The effective cache-count policy lives in SECURITY, not guest state.
+   * Winlogon reports the GPO/local effective value; host logon enforces it. */
+  cachedLogonPolicyLimit(): number { return this.hive.cachedLogonPolicyLimit(); }
+  applyCachedLogonPolicy(maximum: number): number {
+    const limit = cachedLogonLimit(maximum);
+    this.hive.replaceCachedLogonPolicyLimit(limit);
+    return this.trimCachedDomainLogons(limit);
+  }
   trimCachedDomainLogons(maximum: number): number {
     const list = this.cachedDomainLogons();
     const limit = cachedLogonLimit(maximum);

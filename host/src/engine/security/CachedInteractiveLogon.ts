@@ -26,7 +26,12 @@ export async function cachedInteractiveLogon(machine:MachineKernel,lab:LabRecord
     .some(dc=>dc.machineId===machine.id&&dc.promotionState==='active'))return invalid;
   const domain=state.domains[membership.domainId]?.dnsName.toLowerCase();
   if(!domain||machine.identity.domain?.toLowerCase()!==domain)return invalid;
-  const auth=new LsaAuthenticationEngine(new LsaProvider(machine));
+  const lsa=new LsaProvider(machine);
+  // Host enforces the SECURITY-owned cache-count policy even when the
+  // desktop trim path was skipped; zero means no cached logon at all.
+  try { if (lsa.trimCachedDomainLogons(lsa.cachedLogonPolicyLimit())===0) return invalid; }
+  catch { return invalid; }
+  const auth=new LsaAuthenticationEngine(lsa);
   // A malformed persisted verifier is not a success and must never fall back
   // to the obsolete os.domainLogonCache extension.
   let principal;
