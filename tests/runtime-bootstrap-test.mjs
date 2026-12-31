@@ -53,6 +53,9 @@ test('startup shows sign-in without using the local credential, including after 
   for (const isDC of [false, true]) {
     const { WS, calls } = createDesktop('server-01');
     let prompts = 0;
+    let registryInitializations = 0;
+    WS.registry = { initialize: () => { assert.equal(prompts, 0); registryInitializations++; } };
+    WS.runtime.reportError = error => { throw error; };
     WS.sys = { isDC: () => isDC };
     WS.sam = { available: () => false };
     WS.shell = { lock: () => { prompts++; } };
@@ -60,6 +63,7 @@ test('startup shows sign-in without using the local credential, including after 
     vm.runInNewContext(mainSource, { window: { WS } });
     await WS.startDesktop();
     assert.equal(prompts, 1);
+    assert.equal(registryInitializations, 1);
     assert.deepEqual(calls, []);
   }
   assert.doesNotMatch(shellSource, /autoLogon|preset\.password/);
