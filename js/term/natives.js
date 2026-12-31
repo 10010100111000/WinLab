@@ -1230,7 +1230,36 @@
       }
       throw e;
     }
+    if (opts.includes('/verify')) {
+      // icacls /verify: report non-canonical ACLs (explicit deny,
+      // explicit allow, inherited deny, inherited allow is canonical).
+      const targets = [full];
+      if (opts.includes('/t')) {
+        const walkDir = dir => {
+          let entries = [];
+          try { entries = WS.fs.list(dir); } catch (e) { return; }
+          for (const e of entries) {
+            const child = dir.replace(/\\$/, '') + '\\' + e.name;
+            targets.push(child);
+            if (e.type === 'dir') walkDir(child);
+          }
+        };
+        walkDir(full);
+      }
+      let bad = 0;
+      for (const t of targets) {
+        try {
+          const sec = WS.fs.getSecurity(t);
+          if (!WS.fs.isCanonical(sec.aces)) { io.writeLine(t + ': ACL is not in canonical order.'); bad++; }
+        } catch (e) { /* unreadable descriptor: verify reports nothing for it */ }
+      }
+      if (WS.fs.recordDacl) WS.fs.recordDacl('icacls-verify', full, bad === 0);
+      io.writeLine(`Successfully processed ${targets.length} files; Failed processing 0 files`);
+      return 0;
+    }
     if (opts.length || grants.length) {
+      if (WS.fs.recordDacl && /WinLab-DACL/i.test(full))
+        WS.fs.recordDacl('icacls-edit', full, true);
       io.writeLine(`processed file: ${full}`);
       io.writeLine('Successfully processed 1 files; Failed processing 0 files');
       return 0;
@@ -2145,6 +2174,7 @@
       if (!s) return notFound('OpenService');
       const r = WS.svc.sdshow(s.name);
       if (!r || !r.ok) { io.writeLine(`[SC] QueryServiceObjectSecurity FAILED ${r && r.code || 5}:\n\n${r && r.error || 'Access is denied.'}\n`); return r && r.code || 5; }
+      if (WS.fs.recordDacl) WS.fs.recordDacl('sdshow', s.name, true);
       io.writeLine(r.sddl + '\n');
       return 0;
     }
@@ -3131,7 +3161,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

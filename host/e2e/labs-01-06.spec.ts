@@ -1829,3 +1829,172 @@ test('Lab 15 security descriptor', async ({ page }) => {
   expect(out).toContain('D:(A;;');
   await check(page, 'complete');
 });
+
+/* Lab 16 expected values per Microsoft docs: AccessCheck walks ACEs
+ * in stored order, shrinking RemainingAccess; a matching deny that
+ * intersects the unsatisfied remainder denies, full satisfaction
+ * grants and stops [How DACLs Control Access]; canonical order is
+ * explicit deny, explicit allow, inherited deny, inherited allow
+ * [Order of ACEs in a DACL]; FILE_GENERIC_READ 0x00120089,
+ * FILE_GENERIC_WRITE 0x00120116, FILE_GENERIC_EXECUTE 0x001200A0,
+ * FILE_ALL_ACCESS 0x001F01FF [File Security and Access Rights];
+ * deny-only SIDs match deny ACEs only; MAXIMUM_ALLOWED 0x02000000
+ * returns the granted set; an open handle keeps its granted access
+ * after DACL edits. */
+test('Lab 16 DACL', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-dacl');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasCmd = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    const win = termWindow(page, title);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+
+  // Task 1: alice reads report via group, bob denied
+  const aliceWin = await runasCmd('alice', 'DaclAlice');
+  await typeInWin(aliceWin, 'whoami /user & whoami /groups & type C:\\WinLab-DACL\\report.txt');
+  await expect(aliceWin).toContainText('WinLabReaders', { timeout: 30_000 });
+  await expect(aliceWin).toContainText('Quarterly training report', { timeout: 30_000 });
+  const bobWin = await runasCmd('bob', 'DaclBob');
+  await typeInWin(bobWin, 'whoami /user & type C:\\WinLab-DACL\\report.txt');
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  await check(page, 'Task 2');
+
+  // Task 2: mask arithmetic + raw ACE masks + observer
+  let out = await runPs(page, "$read = 0x1; $write = 0x2; $request = $read -bor $write; '{0:X8}' -f $request; ($request -band $write) -eq $write");
+  expect(out).toContain('00000003');
+  expect(out).toContain('True');
+  out = await runPs(page, "$p = 'C:\\WinLab-DACL\\report.txt'; (Get-Acl -LiteralPath $p).Access | Format-Table IdentityReference,AccessControlType,FileSystemRights,IsInherited -AutoSize | Out-String -Width 200; icacls $p");
+  expect(out).toContain('WinLabReaders');
+  expect(out).toContain('WinLabReaders:(R)');
+  await runPs(page, 'dacl-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Access Check Observer' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await inspector.getByRole('button', { name: 'Access mask' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('narrow.txt alice request 0x1: GRANTED', { timeout: 30_000 });
+  await expect(inspector).toContainText('narrow.txt alice request 0x3: DENIED');
+  await check(page, 'Task 3');
+
+  // Task 3: generic mapping
+  await inspector.getByRole('button', { name: 'Generic mapping' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('file GENERIC_READ -> 0x00120089', { timeout: 30_000 });
+  await expect(inspector).toContainText('narrow.txt alice request GENERIC_READ: DENIED');
+  await expect(inspector).toContainText('report.txt alice request GENERIC_READ: GRANTED');
+  await check(page, 'Task 4');
+
+  // Task 4: manual derivation
+  await inspector.getByRole('button', { name: 'Manual derivation' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('two allows request 0x3: GRANTED', { timeout: 30_000 });
+  await expect(inspector).toContainText('second ACE deny request 0x3: DENIED');
+  await expect(inspector).toContainText('second ACE wrong bit request 0x3: DENIED');
+  await expect(inspector).toContainText('deny write, request 0x1 only: GRANTED');
+  await check(page, 'Task 5');
+
+  // Task 5: ACE order + canonical + verify
+  await inspector.getByRole('button', { name: 'ACE order' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('order-a (deny first) request 0x1: GRANTED', { timeout: 30_000 });
+  await expect(inspector).toContainText('order-a request 0x3: DENIED');
+  await expect(inspector).toContainText('order-b request 0x3: GRANTED');
+  out = await runPs(page, "(Get-Acl -LiteralPath 'C:\\WinLab-DACL\\report.txt').AreAccessRulesCanonical; icacls C:\\WinLab-DACL /verify /T");
+  expect(out).toContain('True');
+  expect(out).toContain('Successfully processed');
+  await check(page, 'Task 6');
+
+  // Task 6: group attributes
+  await inspector.getByRole('button', { name: 'Group attributes' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('enabled group-allow only: GRANTED', { timeout: 30_000 });
+  await expect(inspector).toContainText('disabled group-allow only: DENIED');
+  await expect(inspector).toContainText('disabled group-deny then user-allow: GRANTED');
+  await expect(inspector).toContainText('denyOnly group-allow only: DENIED');
+  await expect(inspector).toContainText('denyOnly group-deny then user-allow: DENIED');
+  await check(page, 'Task 7');
+
+  // Task 7: edit DACL with native tools, verify by new opens
+  await typeInWin(bobWin, 'cls & type C:\\WinLab-DACL\\edit.txt');
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, "icacls C:\\WinLab-DACL\\edit.txt /grant 'WS01\\WinLabReaders:(R)'; icacls C:\\WinLab-DACL\\edit.txt /grant 'WS01\\Bob:(R)'; icacls C:\\WinLab-DACL\\edit.txt");
+  expect(out).toContain('WinLabReaders:(R)');
+  expect(out).toContain('bob:(R)');
+  await typeInWin(bobWin, 'cls & type C:\\WinLab-DACL\\edit.txt');
+  await expect(bobWin).toContainText('Editable DACL document', { timeout: 30_000 });
+  await typeInWin(aliceWin, 'cls & type C:\\WinLab-DACL\\edit.txt');
+  await expect(aliceWin).toContainText('Editable DACL document', { timeout: 30_000 });
+  out = await runIn(elevWin, "icacls C:\\WinLab-DACL\\edit.txt /remove:g 'WS01\\Bob'; icacls C:\\WinLab-DACL\\edit.txt");
+  expect(out).not.toContain('bob:(R)');
+  await typeInWin(bobWin, 'cls & type C:\\WinLab-DACL\\edit.txt');
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  await check(page, 'Task 8');
+
+  // Task 8: MAXIMUM_ALLOWED + open handle survives DACL removal
+  await inspector.getByRole('button', { name: 'MAXIMUM_ALLOWED' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('explicit request 0x3: DENIED', { timeout: 30_000 });
+  await expect(inspector).toContainText('MAXIMUM_ALLOWED: GRANTED grantedMask=0x00000001');
+  const alicePs = await markWindow(page, 'DaclAlice', 'dacl-alice');
+  await typeInWin(alicePs, 'powershell');
+  await expect(alicePs).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  await typeInWin(alicePs, "$h = [System.IO.File]::Open('C:\\WinLab-DACL\\handle.txt',[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::ReadWrite); $h.ReadByte()");
+  await expect(alicePs).toContainText('72', { timeout: 30_000 });
+  out = await runIn(elevWin, "icacls C:\\WinLab-DACL\\handle.txt /remove:g 'WS01\\Alice'; icacls C:\\WinLab-DACL\\handle.txt");
+  expect(out).not.toContain('alice:(R)');
+  await typeInWin(alicePs, '$h.ReadByte(); Get-Content -LiteralPath C:\\WinLab-DACL\\handle.txt');
+  await expect(alicePs).toContainText('97', { timeout: 30_000 });
+  await expect(alicePs).toContainText(/denied/i, { timeout: 30_000 });
+  await typeInWin(alicePs, '$h.Dispose()');
+  await check(page, 'Task 9');
+
+  // Task 9: object types
+  out = await runPs(page, "Get-Acl -LiteralPath 'HKLM:\\SOFTWARE\\WinLab\\DaclDemo' | Format-List Owner,Sddl | Out-String -Width 200; sc.exe sdshow WinLabDemo");
+  expect(out).toContain('Sddl');
+  expect(out).toContain('D:(A;;');
+  await inspector.getByRole('button', { name: 'Object types' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('FILE_WRITE_DATA', { timeout: 30_000 });
+  await expect(inspector).toContainText('KEY_SET_VALUE');
+  await expect(inspector).toContainText('SERVICE_CHANGE_CONFIG');
+  await check(page, 'Task 10');
+
+  // Task 10: review investigation + revoke bob read
+  await inspector.getByRole('button', { name: 'Review' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('review.txt alice read: GRANTED', { timeout: 30_000 });
+  await expect(inspector).toContainText('review.txt bob read: GRANTED');
+  await expect(inspector).toContainText('review.txt bob write: DENIED');
+  await expect(inspector).toContainText('review.txt bob read+write: DENIED');
+  await typeInWin(alicePs, 'cls; Get-Content C:\\WinLab-DACL\\review.txt');
+  await expect(alicePs).toContainText('Review document', { timeout: 30_000 });
+  await typeInWin(bobWin, 'cls & type C:\\WinLab-DACL\\review.txt & echo extra>>C:\\WinLab-DACL\\review.txt');
+  await expect(bobWin).toContainText('Review document', { timeout: 30_000 });
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  out = await runIn(elevWin, "icacls C:\\WinLab-DACL\\review.txt /remove:g 'WS01\\Bob'; icacls C:\\WinLab-DACL\\review.txt");
+  expect(out).toContain('(DENY)(WD)');
+  await typeInWin(bobWin, 'cls & type C:\\WinLab-DACL\\review.txt');
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  await typeInWin(alicePs, 'cls; Get-Content C:\\WinLab-DACL\\review.txt');
+  await expect(alicePs).toContainText('Review document', { timeout: 30_000 });
+  await check(page, 'complete');
+});

@@ -13,6 +13,7 @@ import { WINDOWS_SYSTEM_INFO_LAB } from './windows-system-info';
 import { WINDOWS_TOKEN_LAB } from './windows-token';
 import { WINDOWS_PRIVILEGES_LAB } from './windows-privileges';
 import { WINDOWS_SECURITY_DESCRIPTOR_LAB } from './windows-security-descriptor';
+import { WINDOWS_DACL_LAB } from './windows-dacl';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -34,7 +35,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_SYSTEM_INFO_LAB,
   WINDOWS_TOKEN_LAB,
   WINDOWS_PRIVILEGES_LAB,
-  WINDOWS_SECURITY_DESCRIPTOR_LAB
+  WINDOWS_SECURITY_DESCRIPTOR_LAB,
+  WINDOWS_DACL_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

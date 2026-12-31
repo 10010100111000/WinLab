@@ -4,11 +4,11 @@
 
 ## 实验环境
 
-使用独立的 SERVER01（Windows Server 2025 Desktop Experience，工作组，NTFS，64 位 Windows PowerShell 5.1）。LabAdmin 是管理员，Alice 和 Bob 是普通用户，WinLabReaders 是本地安全组，初始仅 Alice 属于该组。管理员负责准备对象；访问测试必须使用指定普通用户的新登录会话。所有文件均为虚构教学资料，不涉及系统文件。以下输出为预期示例，并非实机采集记录。
+WS01，Windows 11 Pro，工作组环境。桌面主体为 labadmin（本地管理员），alice、bob 为普通用户（凭据见实验凭据面板，用 runas 打开各自的窗口），WinLabReaders 是本地安全组，初始仅 alice 属于该组。管理员负责准备对象；访问测试必须使用指定普通用户的新登录会话。所有文件均为虚构教学资料，不涉及系统文件。以下输出为预期示例，并非实机采集记录。
 
 预置 C:\WinLab-DACL，允许两名普通用户遍历该目录，但不允许修改实验配置。每个测试文件使用独立的受保护 DACL，保留 SYSTEM 和 Administrators 的完全控制，除特别说明外所有者为 Administrators。不要在系统目录上执行本课的权限修改。
 
-本课需要一个待实现的 WinLab「访问检查观察器」，用于选择真实模拟令牌、对象及请求掩码，并展示访问检查过程。它不是 Windows 自带工具；没有该工具时，可以先进行原生 GUI 和命令实验，其余步骤作为结构推演。观察器不得通过固定答案代替底层授权。
+本课使用 WinLab「访问检查观察器」（命令 `dacl-inspector` 打开），用于选择真实模拟令牌、对象及请求掩码，并展示访问检查过程。它不是 Windows 自带工具；观察器调用实际授权引擎，不以固定答案代替底层授权。
 
 ## Task 1：从一次读取失败开始
 
@@ -165,7 +165,7 @@ icacls C:\WinLab-DACL /verify /T
 
 复习 Lab 13。令牌中的组不是简单的 SID 列表。启用组可以参与允许和拒绝匹配；仅用于拒绝的组（SE_GROUP_USE_FOR_DENY_ONLY）不能满足允许 ACE，但仍可参与拒绝 ACE 匹配。普通未启用且非 deny-only 的组不用于这两种匹配。
 
-在 Alice 的普通登录会话执行 `whoami /groups`。再使用 LabAdmin 的普通和提升窗口比较 Administrators 组属性。不要把 LabAdmin 的 UAC 双令牌误认为 Alice 也拥有管理员组。
+在 Alice 的普通登录会话执行 `whoami /groups`。再使用 labadmin 的普通和提升窗口比较 Administrators 组属性。不要把 labadmin 的 UAC 双令牌误认为 Alice 也拥有管理员组。
 
 观察器提供三个来自真实模拟令牌状态的组属性场景：Enabled、Disabled、Deny-only。对同一个只允许该组读取的对象请求 0x1，再对一个先拒绝该组读取、随后允许用户读取的对象请求 0x1。
 
@@ -181,15 +181,15 @@ icacls C:\WinLab-DACL /verify /T
 
 ## Task 7：使用原生工具修改与核实 DACL
 
-管理员准备 edit.txt，其初始 DACL 仅包含管理员和 SYSTEM 的完全控制。使用图形界面「属性 → 安全 → 编辑 → 添加」，输入 SERVER01\WinLabReaders，检查名称后授予读取。切换 Alice 和 Bob 验证。
+管理员准备 edit.txt，其初始 DACL 仅包含管理员和 SYSTEM 的完全控制。使用图形界面「属性 → 安全 → 编辑 → 添加」，输入 WS01\WinLabReaders，检查名称后授予读取。切换 Alice 和 Bob 验证。
 
 随后在管理员 PowerShell 中操作同一文件：
 
 ```powershell
 $f = 'C:\WinLab-DACL\edit.txt'
-icacls $f /grant 'SERVER01\Bob:(R)'
+icacls $f /grant 'WS01\Bob:(R)'
 icacls $f
-icacls $f /remove:g 'SERVER01\Bob'
+icacls $f /remove:g 'WS01\Bob'
 icacls $f
 ```
 
