@@ -298,6 +298,39 @@ loopback                 127
       ace(USERS_SID, 'RX', false, false)] };
     root.children['winlab-token'] = dir;
   }
+  /** Lab 14 (windows-privileges) seed: C:\WinLab-Privileges teaching
+   *  tree. readme.txt is Users-readable (DACL grant, no privilege
+   *  needed); Traverse grants Users nothing (no list, no traverse) but
+   *  Known\note.txt grants Users R, so a known path is reachable only
+   *  via the enabled SeChangeNotifyPrivilege traverse bypass;
+   *  BackupDemo/RestoreDemo are SYSTEM/Administrators-only, readable
+   *  or writable by bob only through backup/restore intent with the
+   *  privilege enabled. */
+  function seedPrivilegeLab(root) {
+    const file = (name, content, aces) => {
+      const f = F(name, content);
+      f.security = { owner: ADMIN_SID, protected: true, aces };
+      return f;
+    };
+    const adminOnly = [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')];
+    const known = D('Known', file('note.txt', 'Known-path note.\r\n',
+      [...adminOnly, ace(USERS_SID, 'R')]));
+    known.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
+    const traverse = D('Traverse', known);
+    traverse.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
+    const dir = D('WinLab-Privileges',
+      file('readme.txt', 'Privileges teaching directory.\r\n',
+        [...adminOnly, ace(USERS_SID, 'RX')]),
+      traverse,
+      file('BackupDemo.txt', 'Backup demo document.\r\n', adminOnly.slice()),
+      file('RestoreDemo.txt', 'Restore demo document.\r\n', adminOnly.slice()));
+    dir.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', false, false)] };
+    root.children['winlab-privileges'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -307,6 +340,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-services') seedServicesLab(c);
     if (WS.context && WS.context.labId === 'windows-environment') seedEnvironmentLab(c);
     if (WS.context && WS.context.labId === 'windows-token') seedTokenLab(c);
+    if (WS.context && WS.context.labId === 'windows-privileges') seedPrivilegeLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -611,6 +645,44 @@ loopback                 127
   function requireAccess(node, right, p) {
     if (!accessAllowed(node, right)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
   }
+  /** Enabled privilege in the caller's captured token, if any. */
+  function privilegeEnabled(name) {
+    const id = currentIdentity();
+    const token = id && id.uac && id.uac.currentToken;
+    const privilege = token && (token.privileges || []).find(p => p.name === name);
+    return !!(privilege && privilege.enabled);
+  }
+  /**
+   * Directory traverse check on opening a known path: each ancestor
+   * directory needs FILE_TRAVERSE (execute) unless the token holds the
+   * enabled SeChangeNotifyPrivilege, which skips traversal checks
+   * (it grants neither listing nor target access). Ancestors without a
+   * modelled descriptor are unrestricted, as elsewhere.
+   */
+  function requireTraverse(p) {
+    if (!p || !Array.isArray(p.parts) || p.parts.length < 2) return;
+    if (privilegeEnabled('SeChangeNotifyPrivilege')) return;
+    let node = root(p.drive);
+    for (let i = 0; i < p.parts.length - 1; i++) {
+      const entry = node && node.children && node.children[p.parts[i].toLowerCase()];
+      if (!entry) return;
+      node = deref(entry);
+      if (node && node.security && !accessAllowed(node, 'execute'))
+        throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
+      try { node = enter(entry, { drive: p.drive, parts: p.parts.slice(0, i + 1) }); }
+      catch (e) { return; }
+    }
+  }
+  /**
+   * Backup/restore intent (FILE_FLAG_BACKUP_SEMANTICS): with the
+   * matching privilege enabled, the open overrides the target DACL for
+   * read (SeBackupPrivilege) or write (SeRestorePrivilege) only.
+   * Ordinary opens are always evaluated against the DACL.
+   */
+  function backupIntentAllowed(right, opts) {
+    if (!opts || !opts.backupSemantics) return false;
+    return privilegeEnabled(right === 'write' ? 'SeRestorePrivilege' : 'SeBackupPrivilege');
+  }
   const defaultAces = () => [
     { sid: 'S-1-5-32-544', type: 'allow', rights: 'F', oi: true, ci: true, inherited: true },
     { sid: 'S-1-5-18', type: 'allow', rights: 'F', oi: true, ci: true, inherited: true },
@@ -705,6 +777,7 @@ loopback                 127
   function list(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node || w.broken) throw notFound(w.p);
+    requireTraverse(w.p);
     requireAccess(w.node, 'read', w.p);
     if (w.node.type !== 'dir') return [info(w.node, fmt(w.p), w.entry)];
     const base = full(path, cwd).replace(/\\$/, '');
@@ -767,7 +840,9 @@ loopback                 127
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
-    requireAccess(w.node, opts.access === 'write' ? 'write' : 'read', w.p);
+    requireTraverse(w.p);
+    if (!backupIntentAllowed(opts.access === 'write' ? 'write' : 'read', opts))
+      requireAccess(w.node, opts.access === 'write' ? 'write' : 'read', w.p);
     requireSharing(path, cwd, opts.access === 'write' ? 'write' : 'read');
     const handle = { id: ++handleSeq, path: full(path, cwd), access: opts.access || 'read',
       share: opts.share || 'None', ownerPid: opts.ownerPid || null };
@@ -795,7 +870,8 @@ loopback                 127
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
-    requireAccess(w.node, 'read', w.p);
+    requireTraverse(w.p);
+    if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
     if (!opts.handle) requireSharing(path, cwd, 'read');
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
     let text;
@@ -868,7 +944,8 @@ loopback                 127
     if (w.node && w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     if (w.node && opts.noClobber && !opts.stream) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
-    if (w.node) requireAccess(w.node, 'write', w.p);
+    requireTraverse(w.p);
+    if (w.node && !backupIntentAllowed('write', opts)) requireAccess(w.node, 'write', w.p);
     if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
     if (!node) {
@@ -1129,6 +1206,14 @@ loopback                 127
    *  learner are never overwritten. A save from before the fixture
    *  existed gets the whole tree seeded here. */
   function ensureLabFixtures() {
+    if (WS.context && WS.context.labId === 'windows-privileges') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (rootNode && !rootNode.children['winlab-privileges']) {
+        seedPrivilegeLab(rootNode); changed();
+      }
+      return;
+    }
     if (WS.context && WS.context.labId === 'windows-token') {
       let rootNode;
       try { rootNode = walk('C:\\').node; } catch (e) { return; }

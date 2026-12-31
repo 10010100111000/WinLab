@@ -5,6 +5,10 @@
 
   WS.store.init('gp', s => {
     s.gp = { local: { name: 'Local Group Policy', computer: {}, user: {}, registry: { computer: [], user: [] }, computerVersion: 0, userVersion: 0, modified: null }, applied: { computer: null, user: null, users: {} }, prefs: {}, computerBaseline: null };
+    // Lab 14 snapshot: SeTimeZonePrivilege defined without Users (see
+    // security.js seed); secpol shows the same list the policy holds.
+    if (WS.context && WS.context.labId === 'windows-privileges')
+      s.gp.local.computer.SeTimeZonePrivilege = ['Administrators', 'LOCAL SERVICE'];
   });
 
   const WK = {

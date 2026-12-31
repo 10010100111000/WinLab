@@ -11,6 +11,7 @@ import { WINDOWS_SCHEDULED_TASKS_LAB } from './windows-scheduled-tasks';
 import { WINDOWS_ENVIRONMENT_LAB } from './windows-environment';
 import { WINDOWS_SYSTEM_INFO_LAB } from './windows-system-info';
 import { WINDOWS_TOKEN_LAB } from './windows-token';
+import { WINDOWS_PRIVILEGES_LAB } from './windows-privileges';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -30,7 +31,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_SCHEDULED_TASKS_LAB,
   WINDOWS_ENVIRONMENT_LAB,
   WINDOWS_SYSTEM_INFO_LAB,
-  WINDOWS_TOKEN_LAB
+  WINDOWS_TOKEN_LAB,
+  WINDOWS_PRIVILEGES_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

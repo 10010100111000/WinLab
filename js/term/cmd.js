@@ -318,7 +318,11 @@
       let totalFiles = 0, totalBytes = 0, totalDirs = 0, found = 0;
       const listOne = (dirPath, top) => {
         let items;
-        try { items = WS.fs.list(dirPath, null, { hidden: true }); } catch (e) { return; }
+        try { items = WS.fs.list(dirPath, null, { hidden: true }); }
+        catch (e) {
+          if (top && e && e.code === 'AccessDenied') { o.line('Access is denied.'); code = 1; }
+          return;
+        }
         const shown = items.filter(it => attrOk(it) && (!pattern || U.wildcardToRegex(pattern).test(it.name)));
         found += shown.length;
         if (bare) {
