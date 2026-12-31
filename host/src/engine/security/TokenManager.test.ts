@@ -5,6 +5,7 @@ import { makeLogonToken } from './LogonTokenFactory';
 import { LsassSessionEngine } from './LsassSessionEngine';
 import { desktopTokenAccess } from './DesktopTokenAccess';
 import { MachineKernel } from '../machine/MachineKernel';
+import { interactiveGroups } from './InteractiveLogonPolicy';
 
 const scope = { labId: 'lab', machineId: 'server' };
 const userSid = 'S-1-5-21-1-2-3-1101';
@@ -167,6 +168,52 @@ describe('Authoritative access tokens', () => {
     expect(secondView.userSid).toBe(userSid);
     engine.clearMachine(scope.labId, scope.machineId);
     expect(() => secondView.tokenId).toThrow('Invalid token handle');
+    desktop.dispose();
+  });
+
+  it('rejects forged frontend projections claiming extra groups or privileges', () => {
+    const engine = new LsassSessionEngine();
+    const kernel = new MachineKernel({ id: scope.machineId, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'SERVER' });
+    const desktop = desktopTokenAccess(engine, scope.labId, kernel);
+    const session = engine.registerLogonSession({ ...defaultLogon, tokenSids: [usersSid] });
+    const view = desktop.interactive(session.logonId)!.currentToken;
+    const forged = { ...view, tokenSids: [...view.tokenSids, adminSid],
+      privileges: [...view.privileges, { name: 'SeDebugPrivilege', enabled: true }] };
+    expect(desktop.getIssued(forged)).toBeNull();
+    expect(desktop.getIssued(view)).toBe(view);
+    expect(desktop.adjustPrivileges(forged, [{ name: 'SeDebugPrivilege', attributes: 2 }]).ok).toBe(false);
+    expect(desktop.authorizeLogonType(forged, 'Interactive').ok).toBe(false);
+    expect(view.tokenSids).not.toContain(adminSid);
+    desktop.dispose();
+  });
+
+  it('closed handles cannot be reused and restart invalidation kills issued tokens', () => {
+    const manager = new TokenManager();
+    const id = manager.create(scope, seed().current);
+    const handle = manager.openTrusted(scope, id, fullAccess);
+    manager.close(scope, handle);
+    expect(() => manager.query(scope, handle)).toThrow('Invalid token handle');
+    expect(() => manager.close(scope, handle)).toThrow('Invalid token handle');
+    expect(() => manager.adjustPrivileges(scope, handle, [])).toThrow('Invalid token handle');
+    const live = manager.openTrusted(scope, id, fullAccess);
+    manager.invalidate(scope.labId, scope.machineId);
+    expect(() => manager.query(scope, live)).toThrow('Invalid token handle');
+    expect(() => manager.openTrusted(scope, id, Access.TOKEN_QUERY)).toThrow('unavailable');
+  });
+
+  it('group membership changes affect only new logons, never issued tokens', () => {
+    const engine = new LsassSessionEngine();
+    const aliases = [{ id: 'admins', name: 'Administrators', sid: adminSid, builtIn: true, members: [] as string[] }];
+    const logon = () => engine.registerLogonSession({ ...defaultLogon,
+      tokenSids: interactiveGroups(userSid, [usersSid], aliases) });
+    const kernel = new MachineKernel({ id: scope.machineId, kind: 'windows-server', osProfileId: 'windows-server-2025', computerName: 'SERVER' });
+    const desktop = desktopTokenAccess(engine, scope.labId, kernel);
+    const first = desktop.interactive(logon().logonId)!.currentToken;
+    expect(first.tokenSids).not.toContain(adminSid);
+    aliases[0].members.push(userSid);
+    const second = desktop.interactive(logon().logonId)!.currentToken;
+    expect(second.tokenSids).toContain(adminSid);
+    expect(first.tokenSids).not.toContain(adminSid);
     desktop.dispose();
   });
 });

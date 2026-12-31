@@ -19,8 +19,12 @@ function loadRegistry() {
       importReg: (...args)=>{ calls.push({method:'importReg',args});return 3; }
     } },
     session: { user: { sid:alice } },
+    // The desktop only forwards the host-issued token view; it never
+    // synthesizes token SIDs itself (M4 TokenManager authority).
+    sec: { accessToken: identity => identity?.uac?.currentToken ?? null },
     fs: { currentIdentity: () => ({
-      principalSid:alice,tokenSids:[alice,'S-1-5-32-545'],denyOnlySids:[]
+      principalSid:alice,
+      uac:{ currentToken:{ principalSid:alice,tokenSids:[alice,'S-1-5-32-545'],denyOnlySids:[] } }
     }) },
     sam: { user: name => name === 'alice' ? {sid:alice}
       : name === 'bob' ? {sid:'S-1-5-21-100-200-300-1102'} : null },
