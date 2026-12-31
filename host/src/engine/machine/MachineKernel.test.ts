@@ -110,8 +110,10 @@ describe('ServiceManager', () => {
     expect(ports.isListening('tcp', 135)).toBe(true);
     expect(ports.isListening('tcp', 389)).toBe(true);
 
-    // Stopping RpcSs automatically stops dependent NTDS first and unbinds both ports
-    await services.stop('RpcSs');
+    // Without force, running dependents block the stop (1051, as
+    // Stop-Service / sc.exe stop behave); force stops NTDS first.
+    await expect(services.stop('RpcSs')).rejects.toMatchObject({ code: 1051 });
+    await services.stop('RpcSs', { force: true });
     expect(order).toEqual(['start:RpcSs', 'start:NTDS', 'stop:NTDS', 'stop:RpcSs']);
     expect(ports.isListening('tcp', 135)).toBe(false);
     expect(ports.isListening('tcp', 389)).toBe(false);
@@ -152,7 +154,32 @@ describe('ServiceManager', () => {
     services.register({ name: 'C', displayName: 'C', defaultStartupType: 'disabled' });
 
     await expect(services.start('A')).rejects.toThrow(/Circular service dependency/);
-    await expect(services.start('C')).rejects.toThrow(/disabled/);
+    await expect(services.start('C')).rejects.toMatchObject({ code: 1058 });
+  });
+
+  it('enforces the service-object DACL against the caller token', async () => {
+    const events = new MachineEventBus();
+    const services = new ServiceManager('ws01', new PortBindingTable('ws01', events), events);
+    services.register({ name: 'Demo', displayName: 'Demo', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\WinLab\\Service\\Demo.exe' });
+    const alice = { tokenSids: ['S-1-5-21-1-2-3-1003', 'S-1-5-32-545', 'S-1-5-11'] };
+    const filteredAdmin = { tokenSids: ['S-1-5-21-1-2-3-1002', 'S-1-5-32-544', 'S-1-5-32-545'],
+      denyOnlySids: ['S-1-5-32-544'] };
+    const elevatedAdmin = { tokenSids: filteredAdmin.tokenSids };
+    expect(services.accessCheck('Demo', 'queryStatus', alice)).toBe(true);
+    expect(services.accessCheck('Demo', 'stop', alice)).toBe(false);
+    await expect(services.start('Demo', { caller: alice })).rejects.toMatchObject({ code: 5 });
+    await expect(services.start('Demo', { caller: filteredAdmin })).rejects.toMatchObject({ code: 5 });
+    await services.start('Demo', { caller: elevatedAdmin });
+    expect(services.get('Demo')?.status).toBe('running');
+    expect(services.get('Demo')?.logonAccount).toBe('Local Service');
+    expect(() => services.setStartupType('Demo', 'auto',
+      { delayedAutoStart: true, caller: alice })).toThrowError(expect.objectContaining({ code: 5 }));
+    services.setStartupType('Demo', 'auto', { delayedAutoStart: true, caller: elevatedAdmin });
+    expect(services.get('Demo')?.delayedAutoStart).toBe(true);
+    expect(services.exportPersistentState()['demo'])
+      .toEqual({ startupType: 'auto', delayedAutoStart: true });
+    expect(services.auditEntries().some(a => a.action === 'start' && !a.ok && a.code === 5)).toBe(true);
   });
 });
 
@@ -257,7 +284,7 @@ describe('MachineKernel', () => {
 
     const snap = machine.exportConfiguration();
     expect(snap.installedRoles).toEqual(['dns']);
-    expect(snap.services['dns']).toEqual({ startupType: 'auto' });
+    expect(snap.services['dns']).toEqual({ startupType: 'auto', delayedAutoStart: false });
     expect(snap.extensions['dns.zones']).toEqual(['contoso.local']);
     // Volatile state must never appear in durable configuration
     expect('powerState' in snap).toBe(false);

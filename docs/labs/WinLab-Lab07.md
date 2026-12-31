@@ -4,7 +4,7 @@
 
 ## 实验环境
 
-使用独立的 Windows 11 Pro 实验机 CLIENT01，Windows PowerShell 5.1。准备普通用户 Alice 和管理员 LabAdmin。实验预置一个无业务依赖的教学服务 WinLabDemo，显示名称为 WinLab 教学服务，使用 LocalService 账户，手动启动，初始停止。它是能够响应 SCM 控制请求的真实服务程序，而不是普通控制台程序。其程序位于 `C:\WinLab\Service\WinLabDemo.exe`，目录由管理员控制，普通用户只有读取和执行权限。服务不访问外部网络。另预置一个共享宿主教学场景供观察。所有修改仅针对教学服务，不修改系统服务。每个 Task 的输出均为预期或示意，不是实测记录。
+使用独立的 Windows 11 Pro 实验机 WS01，Windows PowerShell 5.1。普通用户 alice、bob 和管理员 labadmin 见凭据面板。实验预置一个无业务依赖的教学服务 WinLabDemo，显示名称为 WinLab 教学服务，使用 LocalService 账户，手动启动，初始停止。它是能够响应 SCM 控制请求的真实服务程序，而不是普通控制台程序。其程序位于 `C:\WinLab\Service\WinLabDemo.exe`，目录由管理员控制，普通用户只有读取和执行权限。服务不访问外部网络。另预置 WinLabHostA、WinLabHostB 两个共享同一 svchost 宿主进程的教学服务供观察，WinLabReport 依赖 EventLog。所有修改仅针对教学服务，不修改系统服务。每个 Task 的输出均为预期或示意，不是实测记录。
 
 ## Task 1：为什么关闭窗口以后服务还在运行？
 
@@ -86,7 +86,7 @@ ProcessId  : 0
 
 ## Task 3：服务对象与服务进程
 
-使用 LabAdmin 打开提升后的 PowerShell，执行：
+使用 labadmin 打开提升后的 PowerShell，执行：
 
 ```powershell
 Start-Service -Name WinLabDemo
@@ -186,7 +186,7 @@ whoami /user
 - `-MethodName GetOwner`：查询进程所有者账户信息。
 - `ReturnValue`：方法返回状态，0 表示成功；失败时不能把空用户名解释为 SYSTEM。
 
-预期服务进程显示 NT AUTHORITY\LOCAL SERVICE，而当前管理员命令行显示 LabAdmin。管理员启动服务不意味着服务继承管理员的身份；SCM 根据服务配置建立服务运行上下文。
+预期服务进程显示 NT AUTHORITY\LOCAL SERVICE，而当前管理员命令行显示 labadmin。管理员启动服务不意味着服务继承管理员的身份；SCM 根据服务配置建立服务运行上下文。
 
 服务登录通常属于登录类型 5（Service）。服务通常在 Session 0 中运行，而交互桌面在其他会话中。Session ID 与安全登录会话标识符不是同一概念。后续审计课程将介绍如何从安全日志观察登录类型。
 
@@ -248,7 +248,7 @@ Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control 
 
 Lab 04 中我们学习了文件的 DACL。服务对象也具有安全描述符，但服务对象的访问权限与文件权限是两套不同的权限集合。
 
-在普通用户 Alice 的命令行中执行：
+在普通用户 alice 的命令行中执行：
 
 ```cmd
 sc.exe query WinLabDemo
@@ -260,25 +260,25 @@ icacls C:\WinLab\Service
 - `sdshow`：请求读取服务安全描述符，以 SDDL 形式显示；需要相应读取权限。
 - `icacls`：显示文件或目录的 DACL。
 
-预置实验中 Alice 可以查询服务状态，但不能修改服务配置或停止服务；可以读取程序文件，但不能修改程序文件。若 sdshow 被拒绝，记录结果并由管理员查看，不将读取失败解释为没有 DACL。
+预置实验中 alice 可以查询服务状态，但不能修改服务配置或停止服务；可以读取程序文件，但不能修改程序文件。若 sdshow 被拒绝，记录结果并由管理员查看，不将读取失败解释为没有 DACL。
 
 服务对象常见访问权包括 SERVICE_QUERY_STATUS、SERVICE_QUERY_CONFIG、SERVICE_START、SERVICE_STOP、SERVICE_CHANGE_CONFIG，以及 READ_CONTROL、WRITE_DAC 等标准访问权。它们分别控制不同操作。读取服务状态不意味着可以停止服务；能够停止服务也不意味着可以修改配置。
 
 SDDL 中的 ACE 包含类型、标志、访问权、对象 GUID（如适用）和主体 SID。服务对象的访问权缩写必须按服务对象语义解释，不能套用文件权限名称。此课只要求识别主体与访问权类别，详细 SDDL 解码留到安全描述符课程。
 
-在 Alice 会话中尝试停止正在运行的教学服务：
+在 alice 会话中尝试停止正在运行的教学服务：
 
 ```cmd
 sc.exe stop WinLabDemo
 ```
 
-预期访问被拒绝，服务继续运行。再由 LabAdmin 在提升后的终端执行相同命令，预期服务停止。随后恢复运行状态。若普通用户操作成功，应检查预置服务 DACL，而不是将异常当成正常 Windows 行为。
+预期访问被拒绝，服务继续运行。再由 labadmin 在提升后的终端执行相同命令，预期服务停止。随后恢复运行状态。若普通用户操作成功，应检查预置服务 DACL，而不是将异常当成正常 Windows 行为。
 
 安全调查中应分别记录：服务运行身份、服务对象管理权限、程序文件及父目录权限。单独一个字段不足以判断风险。这里仅进行授权检查，不替换程序、不改变服务运行身份、不执行提权。
 
 ## Task 9：独立服务调查
 
-实验额外预置 WinLabReport 服务，使用独立的无害教学程序和明确的访问控制配置。学员以 Alice 登录，不预先告知服务的显示名称、状态或启动类型。管理员终端仅用于最后复核。
+实验额外预置 WinLabReport 服务，使用独立的无害教学程序和明确的访问控制配置。学员以 alice 登录，不预先告知服务的显示名称、状态或启动类型。管理员终端仅用于最后复核。
 
 完成一份调查记录：找到服务名称和显示名称；记录当前状态、启动类型、配置账户、程序路径；如果运行，关联 PID 并核对进程身份；检查是否能够查询服务配置和安全描述符；检查程序文件及父目录权限；解释哪些结论已经有证据、哪些还不能确认。不得修改系统服务或尝试替换服务程序。
 

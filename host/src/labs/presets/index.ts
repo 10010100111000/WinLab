@@ -5,6 +5,7 @@ import { WINDOWS_FILESYSTEM_LAB } from './windows-filesystem';
 import { WINDOWS_ACCESS_LAB } from './windows-access';
 import { WINDOWS_PROCESSES_LAB } from './windows-processes';
 import { WINDOWS_UAC_LAB } from './windows-uac';
+import { WINDOWS_SERVICES_LAB } from './windows-services';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -18,7 +19,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_FILESYSTEM_LAB,
   WINDOWS_ACCESS_LAB,
   WINDOWS_PROCESSES_LAB,
-  WINDOWS_UAC_LAB
+  WINDOWS_UAC_LAB,
+  WINDOWS_SERVICES_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;
