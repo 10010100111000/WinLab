@@ -279,6 +279,25 @@ loopback                 127
       dir('AuditA', check('AuditA')), dir('AuditB', check('AuditB')));
     root.children['winlab-env'] = envDir;
   }
+
+  /** Lab 13 (windows-token) seed: C:\\WinLab-Token\\report.txt readable
+   *  only via SYSTEM/Administrators until the learner grants
+   *  WinLabReaders RX (Task 3); client-report.txt adds bob's ACE in
+   *  ensureLabFixtures (impersonation demo, Task 7). No Users ACE:
+   *  a filtered admin token (Administrators deny-only) cannot read. */
+  function seedTokenLab(root) {
+    const mk = (name, prot) => {
+      const f = F(name, 'Training report\r\n');
+      f.security = { owner: ADMIN_SID, protected: prot, aces: [
+        ace(ADMIN_SID, 'F', false, false, !prot), ace(SYSTEM_SID, 'F', false, false, !prot)] };
+      return f;
+    };
+    const dir = D('WinLab-Token', mk('report.txt', false), mk('client-report.txt', true));
+    dir.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', false, false)] };
+    root.children['winlab-token'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -287,6 +306,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-uac') seedUacLab(c);
     if (WS.context && WS.context.labId === 'windows-services') seedServicesLab(c);
     if (WS.context && WS.context.labId === 'windows-environment') seedEnvironmentLab(c);
+    if (WS.context && WS.context.labId === 'windows-token') seedTokenLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -1109,6 +1129,20 @@ loopback                 127
    *  learner are never overwritten. A save from before the fixture
    *  existed gets the whole tree seeded here. */
   function ensureLabFixtures() {
+    if (WS.context && WS.context.labId === 'windows-token') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (!rootNode) return;
+      if (!rootNode.children['winlab-token']) { seedTokenLab(rootNode); changed(); }
+      const client = rootNode.children['winlab-token'].children['client-report.txt'];
+      if (!client || client.labSeeded) return;
+      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+      if (!bob) return;
+      client.security.aces.push(ace(bob.sid, 'R'));
+      client.labSeeded = true;
+      changed();
+      return;
+    }
     if (!WS.context || WS.context.labId !== 'windows-access') return;
     let rootNode;
     try { rootNode = walk('C:\\').node; } catch (e) { return; }

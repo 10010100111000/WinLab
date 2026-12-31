@@ -978,6 +978,19 @@
     return 0;
   });
 
+  defineNative('query', async (argv, io) => {
+    if (lc(argv[0] || '') !== 'session') {
+      io.writeLine('QUERY { PROCESS | SESSION | TERMSERVER | USER }');
+      return 1;
+    }
+    const user = (io.session && io.session.identity && io.session.identity.principalName)
+      || (WS.session && WS.session.user) || 'Administrator';
+    io.writeLine(' SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE');
+    io.writeLine(' services                                    0  Disc');
+    io.writeLine('>console           ' + String(user).padEnd(24) + ' 1  Active');
+    return 0;
+  });
+
   /* ================================================================ hostname / whoami / systeminfo */
   defineNative('hostname', (argv, io) => { if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, (io.session && io.session.identity) || WS.session); io.writeLine(WS.sys.name); return 0; });
   const logonGroupNames = new Map([
@@ -1000,6 +1013,7 @@
     // A runas window carries its own logon identity; the desktop session is the default.
     const identity = (io.session && io.session.identity) || WS.session;
     if (WS.sys.recordQuery) WS.sys.recordQuery('whoami', argv.join(' '), identity);
+    if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('whoami', argv.join(' ') || '(none)', identity);
     const writePrivilegeBlock = token => {
       if (!token || !Array.isArray(token.privileges)) {
         io.writeLine('ERROR: The current logon token privilege list is unavailable.');
@@ -1026,9 +1040,8 @@
         io.writeLine('ERROR: The current logon session ID is unavailable.');
         return 1;
       }
-      const high = (id.highPart >>> 0).toString(16).padStart(8, '0');
-      const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
-      io.writeLine('0x' + high + ':0x' + low);
+      // Real whoami /logonid prints the logon SID S-1-5-5-<high>-<low>.
+      io.writeLine('S-1-5-5-' + (id.highPart >>> 0) + '-' + (id.lowPart >>> 0));
       return 0;
     }
     const writeHostedUser = (withHeader) => {
@@ -1107,6 +1120,11 @@
       }
       return writePrivilegeBlock(token);
     };
+    if ((a.length === 1) && a[0] === '/claims') {
+      io.writeLine('\nCLAIMS INFORMATION\n------------------\n');
+      io.writeLine('No claims are present in the current access token.');
+      return 0;
+    }
     if ((a.length === 1) && a[0] === '/priv') {
       return writeHostedPriv();
     }
@@ -1264,6 +1282,7 @@
     const identity = {
       loggedIn: true, principalSid: principal.sid, principalName: principal.username || principal.name,
       tokenSids: principal.tokenSids, accountAuthority: 'local',
+      authenticationId: WS.sec.createLogonSessionId(),
       user: principal.username || principal.name, domain: null
     };
     identity.uac = WS.sec.createUacTokenPair(identity);
@@ -3057,7 +3076,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

@@ -229,6 +229,9 @@
     return out;
   }
   const elevationAudit = [];
+  let tokenSeq = 0;
+  const tokenAudit = [];
+  let impersonationDemo = null;
   function effectiveUacBoolean(key, fallback) {
     const reg = uacPolicy()[key];
     if (typeof reg === 'number') return reg !== 0;
@@ -294,7 +297,21 @@
     const filterAdministratorToken = effectiveUacBoolean('FilterAdministratorToken', false);
     const adminApprovalMode = isAdministrator && enableLUA
       && (!isBuiltInAdministrator || filterAdministratorToken);
+    const logonSid = authenticationId
+      ? 'S-1-5-5-' + (authenticationId.highPart >>> 0) + '-' + (authenticationId.lowPart >>> 0) : null;
+    const tokenFields = elevated => ({
+      tokenId: 'token-' + (++tokenSeq),
+      ownerSid: elevated && isAdministrator ? BUILTIN_ADMINISTRATORS_SID : principalSid,
+      primaryGroupSid: 'S-1-5-32-545',
+      defaultDacl: [
+        { sid: 'S-1-5-18', type: 'allow', rights: 'F' },
+        { sid: BUILTIN_ADMINISTRATORS_SID, type: 'allow', rights: 'F' },
+        ...(principalSid ? [{ sid: principalSid, type: 'allow', rights: 'F' }] : [])
+      ],
+      logonSid, sessionId: 1, impersonationLevel: null
+    });
     const fullToken = {
+      ...tokenFields(true),
       tokenType: adminApprovalMode ? 'Full' : 'Default',
       elevationType: adminApprovalMode ? 'Full' : 'Default',
       tokenSids: tokenSids.slice(),
@@ -305,6 +322,7 @@
       privileges: resolveTokenPrivileges(tokenSids)
     };
     const currentToken = adminApprovalMode ? {
+      ...tokenFields(false),
       tokenType: 'Limited',
       elevationType: 'Limited',
       tokenSids: tokenSids.slice(),
@@ -736,10 +754,109 @@
     return identity;
   }
 
+  /** Lab 13: record a real token query (whoami / WindowsIdentity /
+   *  Token Inspector) with the caller's captured token facts, and
+   *  publish the checker snapshot. Group membership is read from SAM
+   *  at publish time; token SIDs in audit entries are the captured
+   *  logon token, so old-token vs new-logon differences are visible. */
+  function tokenFacts(identity) {
+    const cur = identity && identity.uac && identity.uac.currentToken;
+    return {
+      principalName: (identity && (identity.principalName || identity.user)) || null,
+      principalSid: (identity && identity.principalSid) || null,
+      tokenSids: cur ? cur.tokenSids.slice() : ((identity && identity.tokenSids) || []).slice(),
+      denyOnlySids: cur ? (cur.denyOnlySids || []).slice() : [],
+      integrityLevel: cur ? cur.integrityLevel : null,
+      isElevated: !!(cur && cur.isElevated),
+      elevationType: cur ? cur.elevationType : null,
+      tokenId: cur ? cur.tokenId || null : null,
+      ownerSid: cur ? cur.ownerSid || null : null,
+      primaryGroupSid: cur ? cur.primaryGroupSid || null : null,
+      defaultDacl: cur ? (cur.defaultDacl || []) : [],
+      logonSid: cur ? cur.logonSid || null : null,
+      authenticationId: (identity && identity.authenticationId) || (cur && cur.authenticationId) || null,
+      privileges: cur ? (cur.privileges || []).map(x => ({ name: x.name, enabled: !!x.enabled })) : []
+    };
+  }
+  function publishTokenLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-token') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const groups = WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid,
+        members: (g.members || []).map(x => typeof x === 'string' ? x : x.name || x.sid)
+      })) : [];
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      let report = null, clientReport = null;
+      try { report = WS.fs.getSecurity('C:\\WinLab-Token\\report.txt'); } catch (e) { report = { error: String(e && e.message || e) }; }
+      try { clientReport = WS.fs.getSecurity('C:\\WinLab-Token\\client-report.txt'); } catch (e) { clientReport = { error: String(e && e.message || e) }; }
+      let demoFile = null;
+      try { demoFile = WS.fs.readFile('C:\\Users\\alice\\AppData\\Local\\Temp\\WinLab-token-demo.txt'); } catch (e) {}
+      m.setVolatile('lab.token', {
+        audit: tokenAudit.slice(-200), groups, users, report, clientReport,
+        impersonation: impersonationDemo, demoFilePresent: demoFile != null
+      });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordTokenQuery(action, detail, identity, ok = true) {
+    tokenAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...tokenFacts(identity || WS.session) });
+    if (tokenAudit.length > 400) tokenAudit.splice(0, tokenAudit.length - 400);
+    publishTokenLab();
+  }
+  /** Controlled impersonation demo (Lab 13 Task 7): process primary
+   *  token stays alice; thread A impersonates the pre-authorized bob
+   *  client at Impersonation level and reads the bob-only report via
+   *  the real DACL check; Identification level is refused; thread B
+   *  (alice) is refused; after revert thread A is alice again. */
+  async function runImpersonationDemo() {
+    const alice = WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+    const bob = WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+    if (!alice || !bob) return { ok: false, error: 'alice/bob not found' };
+    const mkIdentity = u => {
+      const id = { loggedIn: true, user: u.name, principalName: u.name, principalSid: u.sid,
+        accountAuthority: 'local',
+        tokenSids: ['S-1-1-0', 'S-1-5-32-545', u.sid, 'S-1-5-4', 'S-1-2-1', 'S-1-5-11', 'S-1-5-113', 'S-1-2-0'] };
+      id.uac = createUacTokenPair(id);
+      return id;
+    };
+    const aliceId = mkIdentity(alice), bobId = mkIdentity(bob);
+    const path = 'C:\\WinLab-Token\\client-report.txt';
+    const tryRead = async id => {
+      try { return { ok: true, content: await WS.fs.withIdentity(id, () => WS.fs.readFile(path)) }; }
+      catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+    };
+    const identification = authorizeImpersonatedLocalAccess(
+      { tokenType: 'Impersonation', impersonationLevel: 'Identification', tokenSids: bobId.uac.currentToken.tokenSids },
+      [bob.sid]);
+    const threadA = await tryRead(bobId);       // impersonating bob
+    const threadB = await tryRead(aliceId);     // primary token alice
+    const afterRevert = await tryRead(aliceId); // reverted
+    impersonationDemo = {
+      processUser: 'alice', threadAUser: 'bob', threadBUser: 'alice',
+      impersonationLevel: 'Impersonation',
+      identificationRefused: !identification.ok && identification.code === 'BadImpersonationLevel',
+      threadARead: threadA.ok, threadBRead: threadB.ok, afterRevertRead: afterRevert.ok,
+      aliceSid: alice.sid, bobSid: bob.sid, at: new Date().toISOString()
+    };
+    recordTokenQuery('impersonation-demo', path, aliceId, threadA.ok && !threadB.ok);
+    return { ok: true, ...impersonationDemo };
+  }
+  /** Privilege adjust demo on the caller's own token (Lab 13 Task 5):
+   *  enable/disable a present privilege; absent privilege fails with
+   *  PrivilegeNotHeld (AdjustTokenPrivileges cannot add privileges). */
+  function adjustOwnPrivilege(identity, name, enable) {
+    const cur = identity && identity.uac && identity.uac.currentToken;
+    const r = adjustTokenPrivilege(cur, name, enable);
+    recordTokenQuery('adjust-privilege', name + '=' + (enable ? 'enable' : 'disable') + ':' + (r.ok ? 'ok' : r.code), identity, r.ok);
+    return r;
+  }
+
+
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
-    adjustTokenPrivilege, authorizeServicePrimaryToken,
+    adjustTokenPrivilege, authorizeServicePrimaryToken, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
     currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,

@@ -10,6 +10,7 @@ import { REGISTRY_LAB_CHECK, checkRegistryLab } from '../validation/RegistryLabC
 import { SCHEDULED_TASK_LAB_CHECK, checkScheduledTaskLab } from '../validation/ScheduledTaskLabCheck';
 import { ENVIRONMENT_LAB_CHECK, checkEnvironmentLab } from '../validation/EnvironmentLabCheck';
 import { SYSTEM_INFO_LAB_CHECK, checkSystemInfoLab } from '../validation/SystemInfoLabCheck';
+import { TOKEN_LAB_CHECK, checkTokenLab } from '../validation/TokenLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -478,6 +479,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(SCHEDULED_TASK_LAB_CHECK)) registry.registerCheckHandler(SCHEDULED_TASK_LAB_CHECK, checkScheduledTaskLab, 'local-sam');
   if (!registry.getCheckHandler(ENVIRONMENT_LAB_CHECK)) registry.registerCheckHandler(ENVIRONMENT_LAB_CHECK, checkEnvironmentLab, 'local-sam');
   if (!registry.getCheckHandler(SYSTEM_INFO_LAB_CHECK)) registry.registerCheckHandler(SYSTEM_INFO_LAB_CHECK, checkSystemInfoLab, 'local-sam');
+  if (!registry.getCheckHandler(TOKEN_LAB_CHECK)) registry.registerCheckHandler(TOKEN_LAB_CHECK, checkTokenLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],
