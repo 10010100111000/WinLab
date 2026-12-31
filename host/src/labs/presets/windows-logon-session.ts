@@ -70,7 +70,7 @@ export const WINDOWS_LOGON_SESSION_LAB: LabPackageSpec = LabPackageSpecSchema.pa
       'logon-sid-scope', '用户 SID 作用域与登录 SID 作用域分离'),
     task('enumerate', 'Task 4：枚举登录会话',
       '提升 PowerShell 查 Win32_LogonSession，做十进制/十六进制转换，再用 Win32_LoggedOnUser 关联账户。',
-      "Get-CimInstance Win32_LogonSession | Select-Object LogonId,LogonType,StartTime,AuthenticationPackage\n$s = Get-CimInstance Win32_LogonSession | Where-Object LogonType -eq 2 | Select-Object -First 1\n'{0:X}' -f [uint64]$s.LogonId\nGet-CimAssociatedInstance -InputObject $s -Association Win32_LoggedOnUser",
+      "Get-CimInstance Win32_LogonSession | Select-Object LogonId,LogonType,StartTime,AuthenticationPackage\n$s = Get-CimInstance Win32_LogonSession | Where-Object LogonType -eq 2 | Select-Object -First 1\n'{0:X}' -f [uint64]$s.LogonId\nGet-CimInstance Win32_LogonSession | Where-Object LogonType -eq 2 | ForEach-Object { Get-CimAssociatedInstance -InputObject $_ -Association Win32_LoggedOnUser }",
       'enumerate', 'CIM 枚举与账户关联真实'),
     task('terminal-vs-logon', 'Task 5：登录会话不是终端服务会话',
       '任务管理器 Session ID、query user、query session 与 alice 窗口 Get-Process SessionId 对照 AuthenticationId。',

@@ -198,7 +198,7 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
     case 'identity': {
       const instances = practice?.runtime.instances ?? [];
       const limited = instances.find(i => i.runLevel === 'Limited'
-        && i.arguments.includes('identity.txt'));
+        && i.arguments.includes('identity-limited.txt'));
       const highest = instances.find(i => i.runLevel === 'Highest'
         && i.arguments.includes('identity.txt'));
       item('Limited run: same labadmin SID, Medium integrity, Administrators deny-only',

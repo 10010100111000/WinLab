@@ -184,6 +184,28 @@ describe('Lab 09 scheduled task checks', () => {
     expect((await checkMode('practice', wrong)).passed).toBe(false);
   });
 
+  it('identity matches the Limited identity-limited.txt run', async () => {
+    const practice = task('PracticeReport', {
+      actions: [{ execute: 'C:\\Windows\\System32\\cmd.exe',
+        arguments: '/d /c "echo practice >> C:\\WinLab-Tasks\\Daily\\practice.log"',
+        workingDirectory: 'C:\\WinLab-Tasks\\Daily' }],
+      runtime: { instances: [
+        instance({ arguments: '/d /c "whoami /all > C:\\WinLab-Tasks\\Daily\\identity-limited.txt"' }),
+        instance({ id: '{2}', runLevel: 'Highest', integrityLevel: 'High',
+          denyOnlySids: [],
+          arguments: '/d /c "whoami /all > C:\\WinLab-Tasks\\Daily\\identity.txt"' })
+      ] }
+    });
+    const maintenance = task('MaintenanceReport', {
+      principal: { userId: 'NT AUTHORITY\\SYSTEM', sid: 'S-1-5-18', logonType: 'ServiceAccount', runLevel: 'Highest' }
+    });
+    const snap = { ...base, tasks: [practice, maintenance],
+      files: { ...base.files,
+        identityLimited: `${LABADMIN} S-1-16-8192`,
+        identity: 'S-1-16-12288' } };
+    expect((await checkMode('identity', snap)).passed).toBe(true);
+  });
+
   it('fails cleanly before the desktop publishes tasks', async () => {
     const { lab, world } = setup({});
     const result = await evaluateCheckRule(WINDOWS_SCHEDULED_TASKS_LAB.tasks[0].check,

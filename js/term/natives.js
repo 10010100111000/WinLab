@@ -3201,8 +3201,11 @@ MOUNTVOL drive: /S
       'signature="$CHICAGO$"', 'Revision=1', '[Privilege Rights]'];
     for (const name of Object.keys(rights).sort()) {
       const sids = rights[name];
-      if (!sids.length) continue;
-      lines.push(name + ' = ' + sids.map(sid => '*' + sid).join(','));
+      // Defined-but-empty assignments export as a bare "Name =" line so
+      // the template distinguishes them from undefined rights.
+      lines.push(sids.length
+        ? name + ' = ' + sids.map(sid => '*' + sid).join(',')
+        : name + ' =');
     }
     try {
       await WS.fs.withIdentity(identity, () =>

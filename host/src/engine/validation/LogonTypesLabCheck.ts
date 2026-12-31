@@ -273,8 +273,10 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
       && [0, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13]
         .every(t => rows.some(r => r.type === t)),
       'Open logon-inspector and read the type table.');
-    item('types 0/7/8/11/12/13 are concept-only (no fabricated contexts or events)',
-      [0, 7, 8, 11, 12, 13].every(t => !contexts.some(c => c.logonType === t)
+    // Type 7 (Unlock) is legitimately produced by the Task 4 RDP
+    // disconnect/reconnect, so it is not in the concept-only set.
+    item('types 0/8/11/12/13 are concept-only (no fabricated contexts or events)',
+      [0, 8, 11, 12, 13].every(t => !contexts.some(c => c.logonType === t)
         && !events.some(e => e.data.LogonType === String(t))),
       'Type 8 is not proof of cleartext on the wire; 11 is cached domain logon, not workgroup SAM.');
     item('observed contexts keep logon type distinct from token type',
