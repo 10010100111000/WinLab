@@ -43,7 +43,8 @@ function term(page: Page): Locator {
   return page.locator('.term-page:visible').last();
 }
 
-/** Taskbar auto-hides (3px sliver); hover the guest bottom edge to reveal. */
+/** Taskbar auto-hides (3px sliver, 10px reveal band); sweep the guest
+ * bottom edge to reveal. */
 async function revealTaskbar(page: Page) {
   const screen = await page.locator('#screen').boundingBox();
   if (!screen) throw new Error('guest screen not found');
@@ -3438,7 +3439,7 @@ test('right-click never leaks the browser menu inside the guest window', async (
   expect(await prevented(page.locator('.brand-name'))).toBe(false);
 });
 
-test('taskbar auto-hide reveals on sweep, hides after a grace delay', async ({ page }) => {
+test('taskbar auto-hide reveals on fast sweep, hides after a grace delay', async ({ page }) => {
   test.setTimeout(180_000);
   await openLab(page, 'windows-users-groups');
   const screen = await page.locator('#screen').boundingBox();
@@ -3447,14 +3448,19 @@ test('taskbar auto-hide reveals on sweep, hides after a grace delay', async ({ p
   const barTop = async () => (await page.locator('#taskbar').boundingBox())!.y;
   const center = { x: screen.x + screen.width / 2, y: screen.y + screen.height / 2 };
   const edge = { x: screen.x + screen.width / 2, y: bottom - 2 };
+  const hidden = async () => {
+    await page.mouse.move(center.x, center.y, { steps: 1 });
+    await page.waitForTimeout(1000);
+    expect(await barTop()).toBeGreaterThan(bottom - 6);
+  };
 
   // Start hidden: only the 3px sliver shows.
   await page.mouse.click(center.x, center.y);
-  await page.waitForTimeout(900);
-  expect(await barTop()).toBeGreaterThan(bottom - 6);
+  await hidden();
 
-  // Sweeping the sliver reveals the bar at once, no dwell needed.
-  await page.mouse.move(edge.x, edge.y);
+  // A single fast jump into the bottom 10px band (8px up, above the 3px
+  // sliver a :hover-only trigger would need) reveals the bar at once.
+  await page.mouse.move(edge.x, bottom - 8, { steps: 1 });
   await page.waitForTimeout(500);
   expect(await barTop()).toBeLessThan(bottom - 20);
 
@@ -3464,9 +3470,24 @@ test('taskbar auto-hide reveals on sweep, hides after a grace delay', async ({ p
   expect(await barTop()).toBeLessThan(bottom - 20);
 
   // Moving away hides it again, but only after the short grace delay.
-  await page.mouse.move(center.x, center.y);
+  await page.mouse.move(center.x, center.y, { steps: 1 });
   await page.waitForTimeout(150);
   expect(await barTop()).toBeLessThan(bottom - 20);
   await page.waitForTimeout(900);
   expect(await barTop()).toBeGreaterThan(bottom - 6);
+
+  // Rapid up/down sweeps: each single-step plunge to the bottom edge
+  // reveals it again, no dwell and no flicker back to hidden.
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.move(edge.x, edge.y, { steps: 1 });
+    await page.waitForTimeout(400);
+    expect(await barTop()).toBeLessThan(bottom - 20);
+    await hidden();
+  }
+
+  // Fast exit clean through the bottom edge (next sample lands below
+  // the guest, on the host bar) still reveals it.
+  await page.mouse.move(edge.x, bottom + 18, { steps: 1 });
+  await page.waitForTimeout(400);
+  expect(await barTop()).toBeLessThan(bottom - 20);
 });
